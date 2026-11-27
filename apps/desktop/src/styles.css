@@ -32,7 +32,7 @@ h1 {
 
 /* The view transition captures the changing workspace, leaving the shell controls live. */
 :root[data-praxis-transition] { view-transition-name: none; }
-:root[data-praxis-transition] .workspace .route-content { view-transition-name: praxis-workspace; }
+:root[data-praxis-snapshot] .workspace .route-content { view-transition-name: praxis-workspace; }
 
 ::view-transition { pointer-events: none; }
 

@@ -20,8 +20,15 @@ export function animateWorkspace({ transition, from, to }: ViewTransitionInfo): 
   const root = document.documentElement;
   active = transition;
   root.dataset.praxisTransition = direction;
+  root.dataset.praxisSnapshot = "";
+  // The destination stays in the live document while only the outgoing snapshot animates.
+  const exposeDestination = () => {
+    if (active === transition) delete root.dataset.praxisSnapshot;
+  };
+  void transition.updateCallbackDone.then(exposeDestination, exposeDestination);
   const finish = () => {
     if (active !== transition) return;
+    exposeDestination();
     active = undefined;
     delete root.dataset.praxisTransition;
   };
