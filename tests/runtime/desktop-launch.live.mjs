@@ -38,7 +38,9 @@ async function verifyLoopbackHost(executable) {
   assert.match(address, /^127\.0\.0\.1:\d+$/);
   const response = await fetch(`http://${address}/api/desktop/status`, { signal: AbortSignal.timeout(4_000) });
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { protocolVersion: 1, nodeVersion: process.versions.node });
+  assert.deepEqual(await response.json(), {
+    protocolVersion: 1, nodeVersion: process.versions.node, managerConnection: "unconfigured",
+  });
   const settings = await fetch(`http://${address}/api/settings`, { signal: AbortSignal.timeout(4_000) });
   assert.equal(settings.status, 200);
   assert.equal(typeof (await settings.json()).manager.profile, "string");

@@ -55,7 +55,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
     const railIsAbove = rail.y + rail.height <= content.y;
     assert.ok(railIsLeft || railIsAbove, "the open rail leaves workspace controls uncovered");
     await capture(page, "shell-menu-open-" + viewport.width);
-    await page.keyboard.press("Tab");
+    await menu.press("ArrowDown");
     assert.equal(await nav.getByRole("link", { name: "Manager" }).evaluate((node) => node === document.activeElement), true);
     assert.equal(await nav.getByRole("link", { name: "Manager" }).getAttribute("aria-current"), "page");
     await page.keyboard.press("Escape");
