@@ -61,10 +61,14 @@ async function verifyWindowControls(desktop, binary) {
   assert.ok((flags & 2) && decorations === 0, "the packaged window should use the in-app frame");
   const state = () => execute("xprop", ["-id", window, "_NET_WM_STATE"]);
   const maximized = () => state().includes("_NET_WM_STATE_MAXIMIZED_VERT") && state().includes("_NET_WM_STATE_MAXIMIZED_HORZ");
+  const viewport = () => desktop.execute("return innerWidth + '×' + innerHeight");
+  const restoredViewport = await viewport();
   await (await desktop.element('button[aria-label="Maximize window"]')).click();
   await until(maximized, "The window manager did not maximize Praxis.");
+  await until(async () => await viewport() !== restoredViewport, "The webview did not reach its maximized size.");
   await (await desktop.element('button[aria-label="Restore window"]')).click();
   await until(() => !maximized(), "The window manager did not restore Praxis.");
+  await until(async () => await viewport() === restoredViewport, "The webview did not return to its windowed size.");
 
   await (await desktop.element('button[aria-label="Minimize window"]')).click();
   await until(() => state().includes("_NET_WM_STATE_HIDDEN"), "The window manager did not minimize Praxis.");
