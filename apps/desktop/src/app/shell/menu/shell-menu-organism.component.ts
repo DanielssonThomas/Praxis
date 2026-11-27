@@ -1,11 +1,13 @@
-import { Component, computed, ElementRef, input, output, signal, viewChild, viewChildren } from "@angular/core";
+import { Component, computed, ElementRef, inject, input, output, signal, viewChild, viewChildren } from "@angular/core";
 import { RouterLink } from "@angular/router";
+import { DesktopBridge } from "../../native/desktop-bridge.service";
 import { ButtonAtom } from "../../ui/button/button-atom.component";
 import type { ShellView } from "../shell-view.model";
+import { WindowControlsMolecule } from "../window-controls/window-controls-molecule.component";
 
 @Component({
   selector: "praxis-shell-menu",
-  imports: [ButtonAtom, RouterLink],
+  imports: [ButtonAtom, RouterLink, WindowControlsMolecule],
   templateUrl: "./shell-menu-organism.component.html",
   styleUrl: "./shell-menu-organism.component.css",
   host: { "(document:keydown.escape)": "close()" },
@@ -17,6 +19,7 @@ export class ShellMenuOrganism {
   readonly activityOpened = input(false);
   readonly activityAttentionCount = input(0);
   readonly activityToggled = output<void>();
+  protected readonly native = inject(DesktopBridge).available;
   protected readonly open = signal(false);
   protected readonly sections = computed(() => [
     { id: "workspace", label: "Workspace", views: this.views().filter(({ section }) => section === "workspace") },

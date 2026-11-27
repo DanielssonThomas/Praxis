@@ -1,5 +1,6 @@
 import { Injectable } from "@angular/core";
 import { Channel, isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commands } from "../../generated/desktop-ipc";
 import type { ManagerFrame, ManagerTurnRequest } from "../../generated/desktop-ipc";
 
@@ -32,6 +33,14 @@ export class DesktopBridge {
   readonly kanbanOpenIssue = commands.kanbanOpenIssue;
   readonly readSettings = commands.readSettings;
   readonly saveSettings = commands.saveSettings;
+
+  windowAction(action: "minimize" | "toggleMaximize" | "close"): Promise<void> {
+    return getCurrentWindow()[action]();
+  }
+
+  windowIsMaximized(): Promise<boolean> {
+    return getCurrentWindow().isMaximized();
+  }
   readonly unlockReports = commands.unlockReports;
   readonly lockReports = commands.lockReports;
   readonly readReports = commands.readReports;

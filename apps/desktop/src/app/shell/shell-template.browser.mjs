@@ -37,6 +37,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
     const nav = page.getByRole("navigation", { name: "Main navigation" });
     await heading(page, "Manager");
     await assertLayout(page);
+    assert.equal(await page.getByRole("group", { name: "Window controls" }).count(), 0);
     await capture(page, "shell-default-" + viewport.width);
     await page.keyboard.press("Tab");
     assert.equal(await menu.evaluate((node) => node === document.activeElement), true);
@@ -98,6 +99,71 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
     assert.equal(await field.evaluate((node) => node === document.activeElement), true);
   });
 }
+
+function installWindowFixture() {
+  window.isTauri = true;
+  let maximized = false;
+  let hidden = false;
+  const actions = [];
+  window.windowFixture = {
+    actions,
+    checks: 0,
+    setHidden(value) {
+      hidden = value;
+      document.dispatchEvent(new Event("visibilitychange"));
+    },
+  };
+  Object.defineProperty(document, "hidden", { get: () => hidden });
+  window.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: "main" } },
+    async invoke(command, args) {
+      if (command === "host_status") {
+        window.windowFixture.checks += 1;
+        return { stage: "ready", nodeVersion: "24.22.3" };
+      }
+      if (command === "plugin:window|is_maximized") return maximized;
+      if (["toggle_maximize", "minimize", "close"].some((action) => command === "plugin:window|" + action)) {
+        if (command.endsWith("toggle_maximize")) maximized = !maximized;
+        actions.push({ command, label: args.label });
+      }
+    },
+  };
+}
+
+test("the native header has dark, keyboard-accessible window controls at minimum width", async (t) => {
+  const page = await open(t, { width: 360, height: 620 }, "native-window-controls", "", { initialize: installWindowFixture });
+  const header = page.getByRole("banner");
+  const controls = header.getByRole("group", { name: "Window controls" });
+  const dragArea = header.locator("[data-tauri-drag-region]");
+  await dragArea.waitFor();
+  await controls.waitFor();
+  assert.equal(await controls.locator("[data-tauri-drag-region]").count(), 0);
+  assert.equal(await header.evaluate((node) => getComputedStyle(node).colorScheme), "dark");
+  await assertLayout(page);
+  await controls.getByRole("button", { name: "Maximize window" }).press("Enter");
+  await controls.getByRole("button", { name: "Restore window" }).press("Enter");
+  await controls.getByRole("button", { name: "Maximize window" }).waitFor();
+  await controls.getByRole("button", { name: "Minimize window" }).click();
+  await controls.getByRole("button", { name: "Close window" }).click();
+  assert.deepEqual(await page.evaluate(() => window.windowFixture.actions), [
+    "toggle_maximize", "toggle_maximize", "minimize", "close",
+  ].map((action) => ({ command: "plugin:window|" + action, label: "main" })));
+  await capture(page, "native-dark-window-controls");
+});
+
+test("the ready host avoids rapid checks and refreshes as soon as the window returns", async (t) => {
+  const page = await open(t, { width: 1120, height: 760 }, "host-check-visibility", "", { initialize: installWindowFixture });
+  await page.getByText("Local Praxis host ready.", { exact: true }).waitFor();
+  const checks = () => page.evaluate(() => window.windowFixture.checks);
+  const first = await checks();
+  await page.waitForTimeout(1_050);
+  assert.equal(await checks(), first, "a ready host should not be checked several times per second");
+  await page.evaluate(() => window.windowFixture.setHidden(true));
+  await page.waitForTimeout(3_250);
+  assert.equal(await checks(), first, "a hidden window should not check the host");
+  await page.evaluate(() => window.windowFixture.setHidden(false));
+  await page.waitForFunction((count) => window.windowFixture.checks > count, first, { timeout: 1_000 });
+});
 
 function installSyntheticDesktop() {
   window.isTauri = true;

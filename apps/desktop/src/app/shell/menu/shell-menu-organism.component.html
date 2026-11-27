@@ -1,4 +1,4 @@
-<header>
+<header [class.native]="native">
   <button
     praxisButton
     #toggle
@@ -11,6 +11,9 @@
     (click)="open.set(!open())"
     (keydown.arrowdown)="focusNavigation($event)"
   ><span class="menu-icon" aria-hidden="true"></span></button>
+  @if (native) {
+    <div class="window-title" data-tauri-drag-region>Praxis</div>
+  }
   @if (activityAvailable()) {
     <button praxisButton #activityToggle type="button" id="activity-toggle" aria-label="Activity"
       aria-controls="desktop-activity" [attr.aria-expanded]="activityOpened()"
@@ -25,6 +28,9 @@
         {{ count }} pending {{ count === 1 ? "approval" : "approvals" }}
       }
     </span>
+  }
+  @if (native) {
+    <praxis-window-controls />
   }
 </header>
 <nav id="main-navigation" aria-label="Main navigation" [hidden]="!open()">

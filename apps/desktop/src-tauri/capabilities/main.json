@@ -4,6 +4,9 @@
   "description": "Scoped commands for the packaged Praxis features in the primary window.",
   "windows": ["main"],
   "permissions": [
+    "core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-is-maximized", "core:window:allow-toggle-maximize",
+    "core:window:allow-minimize", "core:window:allow-close",
     "allow-host-status", "allow-retry-host",
     "allow-unlock-manager", "allow-lock-manager", "allow-manager-turn",
     "allow-unlock-overview", "allow-lock-overview", "allow-read-overview", "allow-control-session",

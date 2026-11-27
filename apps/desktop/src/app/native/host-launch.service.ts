@@ -1,9 +1,13 @@
 import { DestroyRef, Injectable, inject, signal } from "@angular/core";
+import { DOCUMENT } from "@angular/common";
 import { DesktopBridge } from "./desktop-bridge.service";
+
+const HEALTH_CHECK_INTERVAL_MS = 3_000;
 
 @Injectable({ providedIn: "root" })
 export class HostLaunchService {
   private readonly bridge = inject(DesktopBridge);
+  private readonly document = inject(DOCUMENT);
   readonly native = this.bridge.available;
   readonly status = signal<string | null>("Starting the local Praxis host.");
   readonly runtimeVersion = signal<string | null>(null);
@@ -12,14 +16,20 @@ export class HostLaunchService {
   private refreshing = false;
   private destroyed = false;
   private timer?: ReturnType<typeof setTimeout>;
+  private readonly visibilityChanged = () => {
+    clearTimeout(this.timer);
+    if (!this.document.hidden) void this.refresh();
+  };
 
   constructor() {
     if (!this.native) return;
+    this.document.addEventListener("visibilitychange", this.visibilityChanged);
     inject(DestroyRef).onDestroy(() => {
       this.destroyed = true;
       clearTimeout(this.timer);
+      this.document.removeEventListener("visibilitychange", this.visibilityChanged);
     });
-    void this.refresh();
+    this.visibilityChanged();
   }
 
   async retry(): Promise<void> {
@@ -39,9 +49,9 @@ export class HostLaunchService {
   }
 
   private async refresh(): Promise<void> {
-    if (this.refreshing) return;
+    if (this.refreshing || this.destroyed) return;
     this.refreshing = true;
-    let nextPoll = 750;
+    let nextPoll = HEALTH_CHECK_INTERVAL_MS;
     try {
       const result = await this.bridge.hostStatus();
       if (result.status === "error") {
@@ -61,7 +71,9 @@ export class HostLaunchService {
     } finally {
       this.refreshing = false;
       clearTimeout(this.timer);
-      if (!this.destroyed) this.timer = setTimeout(() => { void this.refresh(); }, nextPoll);
+      if (!this.destroyed && !this.document.hidden) {
+        this.timer = setTimeout(() => { void this.refresh(); }, nextPoll);
+      }
     }
   }
 

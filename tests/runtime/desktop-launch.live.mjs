@@ -46,13 +46,41 @@ async function verifyLoopbackHost(executable) {
   return pid;
 }
 
-async function closeWindow(binary, sidecar) {
+async function visibleWindow(binary) {
   const pid = await until(() => pidFor(binary), "The packaged desktop process did not start.");
   const window = execute("xdotool", ["search", "--onlyvisible", "--pid", String(pid), "--name", "^Praxis$"]);
   assert.match(window, /^\d+$/, "the desktop should have exactly one visible Praxis window");
-  execute("xdotool", ["windowactivate", "--sync", window, "key", "alt+F4"]);
+  return window;
+}
+
+async function verifyWindowControls(desktop, binary) {
+  const window = await visibleWindow(binary);
+  // GTK asks the X11 window manager to omit its own frame.
+  const hints = execute("xprop", ["-id", window, "_MOTIF_WM_HINTS"]).split(" = ").at(1);
+  const [flags, , decorations] = hints?.split(", ").map(Number) ?? [];
+  assert.ok((flags & 2) && decorations === 0, "the packaged window should use the in-app frame");
+  const state = () => execute("xprop", ["-id", window, "_NET_WM_STATE"]);
+  const maximized = () => state().includes("_NET_WM_STATE_MAXIMIZED_VERT") && state().includes("_NET_WM_STATE_MAXIMIZED_HORZ");
+  await (await desktop.element('button[aria-label="Maximize window"]')).click();
+  await until(maximized, "The window manager did not maximize Praxis.");
+  await (await desktop.element('button[aria-label="Restore window"]')).click();
+  await until(() => !maximized(), "The window manager did not restore Praxis.");
+
+  await (await desktop.element('button[aria-label="Minimize window"]')).click();
+  await until(() => state().includes("_NET_WM_STATE_HIDDEN"), "The window manager did not minimize Praxis.");
+  execute("xdotool", ["windowactivate", "--sync", window]);
+  await until(() => !state().includes("_NET_WM_STATE_HIDDEN"), "Praxis did not return from the taskbar.");
+}
+
+async function verifyWindowClosed(binary, sidecar) {
   await until(async () => (await pidFor(binary)) === undefined, "The desktop stayed running after closing its window.");
   await until(async () => (await pidFor(sidecar)) === undefined, "The desktop-owned host survived its owner.");
+}
+
+async function closeWindow(binary, sidecar) {
+  const window = await visibleWindow(binary);
+  execute("xdotool", ["windowactivate", "--sync", window, "key", "alt+F4"]);
+  await verifyWindowClosed(binary, sidecar);
 }
 
 test("packaged Linux desktop recovers the local host and leaves independent Hermes work running", {
@@ -117,13 +145,18 @@ test("packaged Linux desktop recovers the local host and leaves independent Herm
     await verifyNativeStatus(desktop);
     const hostPid = await verifyLoopbackHost(sidecar);
     if (evidence) await desktop.screenshot(join(evidence, "desktop-host-ready.png"));
+    await verifyWindowControls(desktop, binary);
 
     process.kill(hostPid, "SIGKILL");
     await desktop.waitForText(launchStatus, "The local Praxis host stopped.");
     await (await desktop.element(retryButton)).click();
     await verifyNativeStatus(desktop);
     assert.notEqual(await verifyLoopbackHost(sidecar), hostPid);
-    await closeWindow(binary, sidecar);
+    const close = await desktop.element('button[aria-label="Close window"]');
+    await close.click().catch((error) => {
+      if (error.code !== "no such window" && error.code !== "invalid session id") throw error;
+    });
+    await verifyWindowClosed(binary, sidecar);
     await desktop.close();
     desktop = undefined;
     assert.equal((await runtime.inspectAssignment(run)).status, "running");
@@ -137,7 +170,7 @@ test("packaged Linux desktop recovers the local host and leaves independent Herm
     await closeWindow(binary, sidecar);
     await desktop.close();
     desktop = undefined;
-    t.diagnostic(`One Linux window (WebKitGTK ${webkitVersion}, Wry ${wryVersion}), redacted failure, retry, loopback binding, host cleanup, reopen and continuing Hermes work passed.`);
+    t.diagnostic(`One Linux window (WebKitGTK ${webkitVersion}, Wry ${wryVersion}), custom frame, minimize, maximize, restore, close, retry and continuing Hermes work passed.`);
   } finally {
     release();
   }

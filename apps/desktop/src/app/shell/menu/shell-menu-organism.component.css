@@ -8,6 +8,26 @@ header {
   padding: 0.9rem var(--shell-gutter) 0.5rem;
 }
 
+header.native {
+  gap: 0.4rem;
+  min-block-size: 2.75rem;
+  padding: 0 0.4rem;
+  border-block-end: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.window-title {
+  display: flex;
+  flex: 1 1 auto;
+  align-self: stretch;
+  align-items: center;
+  min-inline-size: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 650;
+  user-select: none;
+}
+
 .menu-toggle {
   display: grid;
   inline-size: 2.5rem;
