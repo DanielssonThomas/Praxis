@@ -147,7 +147,7 @@ class DesktopWindow {
       try {
         return await this.request('POST', '/element', { using: 'css selector', value: selector });
       } catch (error) {
-        if (error.code === 'no such element') return undefined;
+        if (error.code === 'no such element' || error.code === 'stale element reference') return undefined;
         throw error;
       }
     }, `Expected desktop control ${selector} did not appear.`);
@@ -162,8 +162,13 @@ class DesktopWindow {
 
   async waitForText(selector, expected) {
     const actual = await eventually(async () => {
-      const text = await (await this.element(selector)).text();
-      return (typeof expected === 'string' ? text === expected : expected.test(text)) ? text : undefined;
+      try {
+        const text = await (await this.element(selector)).text();
+        return (typeof expected === 'string' ? text === expected : expected.test(text)) ? text : undefined;
+      } catch (error) {
+        if (error.code === 'stale element reference') return undefined;
+        throw error;
+      }
     }, `Expected visible desktop text did not appear at ${selector}.`);
     return actual;
   }
