@@ -56,6 +56,25 @@ test("packaged first run provisions local access and opens Manager with a reused
   await desktop.waitForText("h1", "Setup");
   await desktop.waitForText(".requirements", /Hermes Agent 0\.23\.3 is ready/);
   await desktop.waitForText(".requirements", /Praxis found an existing Hermes configuration/);
+  assert.equal(await desktop.execute(`
+    const rows = [...document.querySelectorAll('.requirements > li')].map(row => row.getBoundingClientRect());
+    return rows.length === 7 && rows.every((row, index) => index === 0 || row.top >= rows[index - 1].bottom);
+  `), true, "the packaged checklist uses one column of rows");
+  const operatorHelp = '[aria-controls="setup-operator-help"]';
+  await desktop.execute(`
+    const explanation = document.getElementById('setup-operator-help');
+    window.operatorHelpTransitions = 0;
+    explanation.addEventListener('transitionend', event => {
+      if (event.target === explanation && event.propertyName === 'grid-template-rows') window.operatorHelpTransitions++;
+    });
+  `);
+  for (const [count, expanded] of [[1, "true"], [2, "false"]]) {
+    await (await desktop.element(operatorHelp)).click();
+    await eventually(() => desktop.execute(`
+      return window.operatorHelpTransitions === arguments[0] &&
+        document.querySelector(arguments[1]).getAttribute('aria-expanded') === arguments[2];
+    `, count, operatorHelp, expanded), "The operator access explanation did not transition.");
+  }
   await assert.rejects(access(root), { code: "ENOENT" });
   assert.equal(await desktop.execute("return document.querySelectorAll('praxis-command-bar, #main-navigation, #activity-toggle').length"), 0);
 

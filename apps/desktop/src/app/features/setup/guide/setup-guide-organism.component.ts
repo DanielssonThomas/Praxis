@@ -31,6 +31,7 @@ export class SetupGuideOrganism {
   protected readonly applying = signal(false);
   protected readonly installWorker = signal(true);
   protected readonly reuseProvider = signal(true);
+  protected readonly operatorHelpOpen = signal(false);
   protected readonly setupStatus = signal("");
   protected readonly step = signal(0);
   protected readonly checkingConnection = signal(false);

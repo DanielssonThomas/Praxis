@@ -5,6 +5,12 @@ import { desktopBrowserSuite } from "../../shell/desktop-browser-fixture.mjs";
 const { open, capture } = desktopBrowserSuite();
 const wide = { width: 1280, height: 800 };
 const narrow = { width: 360, height: 620 };
+const onboardingInventory = {
+  nodeVersion: "24.22.3", systemNodeVersion: "22.18.0", hermesVersion: null, hermesReady: false,
+  axiomRequired: true, axiomReady: true, managerProfile: "praxis-manager", managerReady: false,
+  workerProfile: "praxis-worker", workerReady: false, localAccessReady: false, provider: "reusable",
+  modelCommand: null, workerModelCommand: null, manual: false, problem: null,
+};
 
 function installFixture(options = {}) {
   let host = options.host ?? "starting";
@@ -63,14 +69,8 @@ function installFixture(options = {}) {
 }
 
 test("first run explains detected requirements and provisions only after approval", async (t) => {
-  const inventory = {
-    nodeVersion: "24.22.3", systemNodeVersion: "22.18.0", hermesVersion: null, hermesReady: false,
-    axiomRequired: true, axiomReady: true, managerProfile: "praxis-manager", managerReady: false,
-    workerProfile: "praxis-worker", workerReady: false, localAccessReady: false, provider: "reusable",
-    modelCommand: null, workerModelCommand: null, manual: false, problem: null,
-  };
   const page = await open(t, narrow, "setup-install-approval", "", {
-    initialize: `(${installFixture.toString()})(${JSON.stringify({ host: "ready", inventory })})`,
+    initialize: `(${installFixture.toString()})(${JSON.stringify({ host: "ready", inventory: onboardingInventory })})`,
     workspaceConnected: false,
   });
   const requirements = page.getByRole("list", { name: "Praxis requirements" });
@@ -78,7 +78,16 @@ test("first run explains detected requirements and provisions only after approva
   await requirements.getByText(/Bundled 24\.22\.3/).waitFor();
   await requirements.getByText(/Install Hermes Agent/).waitFor();
   assert.equal(await page.evaluate(() => window.setupFixture.setupRequest()), null);
-  await page.setViewportSize({ width: 1120, height: 760 });
+  for (const viewport of [narrow, { width: 1120, height: 760 }]) {
+    await page.setViewportSize(viewport);
+    const stacked = await requirements.getByRole("listitem").evaluateAll((elements) => {
+      const rows = elements.map((element) => element.getBoundingClientRect());
+      return rows.length === 7 && rows.every((row, index) => index === 0 ||
+        (Math.abs(row.left - rows[0].left) < 1 && Math.abs(row.width - rows[0].width) < 1 && row.top >= rows[index - 1].bottom));
+    });
+    assert.ok(stacked, `the requirements form one column of rows at ${viewport.width}px`);
+    await assertLayout(page);
+  }
   const approve = page.getByRole("button", { name: "Approve and set up" });
   const approval = await approve.boundingBox();
   await capture(page, "setup-install-approval");
@@ -91,6 +100,45 @@ test("first run explains detected requirements and provisions only after approva
   await page.getByRole("button", { name: "Open workspace" }).waitFor();
   assert.equal(await page.getByRole("textbox", { name: "Operator token" }).count(), 0);
   await assertLayout(page);
+});
+
+test("the operator access explanation expands and collapses with motion and supports reduced motion", async (t) => {
+  const page = await open(t, wide, "setup-operator-explanation", "", {
+    initialize: `(${installFixture.toString()})(${JSON.stringify({ host: "ready", inventory: onboardingInventory })})`,
+    workspaceConnected: false,
+  });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const button = page.getByRole("button", { name: "What is operator access?" });
+  await button.waitFor();
+  assert.equal(await button.getAttribute("aria-expanded"), "false");
+  const panel = page.locator(`#${await button.getAttribute("aria-controls")}`);
+  await panel.evaluate((element) => {
+    const heights = [];
+    window.operatorHelpHeights = heights;
+    for (const type of ["transitionstart", "transitionend"]) {
+      element.addEventListener(type, (event) => {
+        if (event.target === element && event.propertyName === "grid-template-rows") heights.push(element.getBoundingClientRect().height);
+      });
+    }
+  });
+  assert.equal(await panel.getAttribute("aria-hidden"), "true");
+  await button.press("Enter");
+  await page.waitForFunction(() => window.operatorHelpHeights.length === 2);
+  assert.equal(await button.getAttribute("aria-expanded"), "true");
+  assert.equal(await panel.getAttribute("aria-hidden"), "false");
+  await button.press("Space");
+  await page.waitForFunction(() => window.operatorHelpHeights.length === 4);
+  assert.equal(await button.getAttribute("aria-expanded"), "false");
+  const [opening, opened, closing, closed] = await page.evaluate(() => window.operatorHelpHeights);
+  assert.ok(opening < opened && closing > closed && closed === 0, "both transitions change the explanation height");
+  assert.equal(await panel.getAttribute("aria-hidden"), "true");
+  assert.equal(await focused(button), true);
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await button.press("Enter");
+  await page.getByRole("button", { name: "What is operator access?", expanded: true }).waitFor();
+  assert.equal(await panel.evaluate((element) => element.getAnimations().length), 0);
+  assert.ok((await panel.boundingBox())?.height > 0);
 });
 
 test("a disconnected native window exposes only Setup, even on saved workspace routes", async (t) => {

@@ -42,11 +42,18 @@
       <span aria-hidden="true">{{ current.localAccessReady ? '✓' : '○' }}</span>
       <div>
         <strong>Local access</strong>
-        <p>{{ current.localAccessReady ? 'Local credentials are saved on this device.' : 'Praxis will create the local credentials.' }}</p>
-        <details class="operator-help">
-          <summary>What is operator access?</summary>
-          <p>The gateway key authenticates Praxis to Hermes. Operator access authorizes your actions in Praxis, including reviewing and approving agent requests. Praxis manages both local credentials when you approve setup. Your model provider uses its own sign-in.</p>
-        </details>
+        <div class="operator-access-details">
+          <p>{{ current.localAccessReady ? 'Local credentials are saved on this device.' : 'Praxis will create the local credentials.' }}</p>
+          <button type="button" class="operator-help-toggle" aria-controls="setup-operator-help"
+            [attr.aria-expanded]="operatorHelpOpen()" (click)="operatorHelpOpen.set(!operatorHelpOpen())">
+            What is operator access?
+          </button>
+          <div id="setup-operator-help" class="operator-help-content" [attr.aria-hidden]="!operatorHelpOpen()">
+            <div>
+              <p>The gateway key authenticates Praxis to Hermes. Operator access authorizes your actions in Praxis, including reviewing and approving agent requests. Praxis manages both local credentials when you approve setup. Your model provider uses its own sign-in.</p>
+            </div>
+          </div>
+        </div>
       </div>
     </li>
     <li [class.ready]="current.provider === 'ready'">
