@@ -327,3 +327,29 @@ test("the routed Overview respects reduced motion", async (t) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   assert.equal(await animation(), "none");
 });
+
+test("the workspace zooms out from Manager and back from Overview", async (t) => {
+  const page = await open(t, { width: 960, height: 720 }, "manager-overview-zoom", "#/manager");
+  const field = commandField(page);
+  const composer = await field.boundingBox();
+  const zoom = (name) => page.waitForFunction((animationName) => document.getAnimations().some(
+    (animation) => animation.animationName === animationName &&
+      animation.effect?.pseudoElement === "::view-transition-old(praxis-workspace)"
+  ), name, { timeout: 3_000 });
+  await heading(page, "Manager");
+  await command(page, "/overview");
+  await zoom("manager-zoom-away");
+  await heading(page, "Overview");
+  assert.deepEqual(await field.boundingBox(), composer);
+  await command(page, "/manager");
+  await zoom("overview-zoom-back");
+  await heading(page, "Manager");
+  assert.deepEqual(await field.boundingBox(), composer);
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await command(page, "/overview");
+  await heading(page, "Overview");
+  assert.equal(await page.evaluate(() => document.getAnimations().some(
+    (animation) => animation.animationName === "manager-zoom-away"
+  )), false);
+});

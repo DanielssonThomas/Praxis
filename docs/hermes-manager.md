@@ -1,19 +1,18 @@
 # Install the Praxis Hermes manager
 
-The installer supports Linux x64 with Hermes Agent 0.23.3. The native setup was tested with Hermes source `caafe5389ae585ef77387a962aee05b1bcf17029`. The default manager uses the canonical Axiom core and its six skills from Axiom v1.0.0. The [desktop release guide](desktop-release.md) describes the packaged installer and checksum verification.
+Use Hermes Agent 0.23.3 for your operating system. Include its `messaging` and `mcp` extras when building from source. The profile installer uses the same named gateway and scoped Praxis MCP connection on Windows, Linux and macOS. The default manager uses the canonical Axiom core and its six skills from Axiom v1.0.0. [Hermes installation](https://hermes-agent.nousresearch.com/docs/getting-started/installation)
 
 ## Install
 
-Use the extracted Axiom v1 runtime. The installer assembles the default native artifact with Axiom's own assembler and verifies the qualified Hermes bundle digest. For a source development checkout, run `npm ci` and `npm run build` before invoking the source copy of the installer. [Axiom v1.0.0 assets](https://github.com/DanielssonThomas/Axiom/releases/tag/v1.0.0)
+When Axiom is enabled, use the extracted Axiom v1 runtime on Linux x64. On Windows, macOS and Linux arm64, build a clean checkout of Axiom at `ef35e6f5fb881db878a9547f124f8c28a08b414e` with its pinned package manager using `pnpm install --frozen-lockfile` and `pnpm run build`. Use that checkout as the runtime directory. The installer assembles the artifact with Axiom's assembler and verifies the same pinned Hermes bundle digest on each platform. [Axiom v1.0.0 assets](https://github.com/DanielssonThomas/Axiom/releases/tag/v1.0.0)
+
+Set `PRAXIS_AXIOM_ROOT` to the absolute runtime directory, or supply `--axiom-root`. In the packaged app, use the command under **Setup → Hermes profile → Prepare the Manager profile**. From a Praxis development checkout, run `npm ci` and `npm run build` first.
 
 ```sh
-node scripts/install-hermes-manager.mjs \
-  --hermes-bin /absolute/path/to/hermes \
-  --hermes-home /absolute/path/to/dedicated-praxis-hermes \
-  --axiom-root /absolute/path/to/axiom-runtime
+node scripts/install-hermes-manager.mjs
 ```
 
-Select an empty dedicated root or one previously initialized by this installer. The dedicated root has its own profiles and account state. The installer reads the manager profile name from [portable settings](settings.md). The default is `praxis-manager`. Use lowercase letters and digits separated by single hyphens in its name. Pass `--mcp-origin http://127.0.0.1:PORT/mcp` if Praxis MCP listens on a different local port.
+The installer searches PATH and common local install locations for the native Hermes launcher. Use `--hermes-bin` to select a specific executable, ending in `hermes.exe` on Windows. By default the installer uses a dedicated `hermes-manager` folder beside the [portable settings file](settings.md). Use `--hermes-home` to select an empty dedicated root or one previously initialized by this installer. The manager name comes from Settings and defaults to `praxis-manager`. Use lowercase letters and digits separated by single hyphens. Pass `--mcp-origin http://127.0.0.1:PORT/mcp` if Praxis MCP listens on a different local port.
 
 The installed profile's `SOUL.md` and native configuration are independently editable. Reinstalls preserve existing edits and the existing Praxis MCP entry. A failed seed leaves the profile unmarked. Restore the seed from [the manager template](../scripts/hermes-manager-soul.md) before retrying or select a fresh profile name. To replace a previously managed Axiom artifact with the pinned one, rerun with `--update`. Axiom enablement follows the selected profile's existing lifecycle configuration on updates. An enabled and installed bundle can be observed separately from loaded policy in a real native turn.
 
@@ -26,13 +25,13 @@ With `policy.axiomEnabled` disabled, the installer skips Axiom assembly and life
 3. Start the native gateway from its explicit default profile under the dedicated root. Set `HERMES_HOME` to the installed root, `API_SERVER_ENABLED=true`, `API_SERVER_HOST=127.0.0.1`, `API_SERVER_PORT` to the chosen local port, and `API_SERVER_KEY` to the default gateway's bearer. Run `hermes -p default gateway run`.
 4. Set `PRAXIS_HERMES_ORIGIN` to the named gateway URL, such as `http://127.0.0.1:8642/p/praxis-manager`. Set `PRAXIS_HERMES_API_KEY` to the named profile's bearer. [Hermes connection details](hermes-runtime.md)
 
-The [foreground manager endpoint](manager-foreground.md) uses this named connection.
+Launch Praxis from the shell/session where you set these variables and the [operator token and authority configuration](approvals.md#configure-operator-access). In PowerShell use `$env:NAME = 'value'`. In a POSIX shell use `export NAME='value'`. The [foreground manager endpoint](manager-foreground.md) authenticates the named connection.
 
 New profiles include instructions for [related task and worker cards](manager-foreground.md#related-tasks-and-workers). To opt in with an existing editable profile, copy the reference paragraph from the [manager template](../scripts/hermes-manager-soul.md) into that profile's `SOUL.md`.
 
 ## Verify the setup
 
-With a built checkout of Praxis, use Chromium, the pinned Hermes source executable and the pinned built Axiom checkout for the following native smoke test. Set `PRAXIS_TEST_CHROMIUM` to use an installed system browser. The fixture creates disposable user and Hermes roots and uses a scripted localhost provider.
+With a built checkout of Praxis, use Chromium, the Hermes executable from source `caafe5389ae585ef77387a962aee05b1bcf17029` and the pinned built Axiom checkout for the following native smoke test. On Windows, set the same variables with `$env:PRAXIS_HERMES_BIN` and `$env:PRAXIS_AXIOM_ROOT` before running Node. Set `PRAXIS_TEST_CHROMIUM` to use an installed system browser. The fixture creates disposable user and Hermes roots and uses a scripted localhost provider.
 
 ```sh
 PRAXIS_HERMES_BIN=/absolute/path/to/hermes \

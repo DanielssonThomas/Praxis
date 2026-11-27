@@ -77,6 +77,7 @@ test("packaged Setup recovers a missing sidecar and hands off authenticated Mana
   await desktop.waitForText("h1", "Manager");
   await command(desktop, "/setup");
   await desktop.waitForText("h1", "Setup");
+  await desktop.waitForText("praxis-setup-guide section > p", "Praxis detected Linux (x64).");
   await desktop.waitForText(hostStatus, "The local Praxis host resources are missing.");
   await desktop.waitForText(".host-check p:nth-child(2)", "Check the desktop installation, then retry the local host.");
   assert.equal(await desktop.execute("return !document.querySelector('praxis-host-launch')"), true);

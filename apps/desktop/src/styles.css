@@ -29,3 +29,36 @@ h1 {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+/* The view transition captures the changing workspace, leaving the shell controls live. */
+:root[data-praxis-transition] { view-transition-name: none; }
+:root[data-praxis-transition] .workspace .route-content { view-transition-name: praxis-workspace; }
+
+::view-transition { pointer-events: none; }
+
+::view-transition-group(praxis-workspace),
+::view-transition-new(praxis-workspace) {
+  animation: none;
+}
+
+::view-transition-old(praxis-workspace),
+::view-transition-new(praxis-workspace) {
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(praxis-workspace) { z-index: 1; }
+
+:root[data-praxis-transition="overview"]::view-transition-old(praxis-workspace) {
+  animation: manager-zoom-away 300ms cubic-bezier(.3, .7, .25, 1) both;
+}
+
+:root[data-praxis-transition="manager"]::view-transition-old(praxis-workspace) {
+  animation: overview-zoom-back 250ms ease-in both;
+}
+
+@keyframes manager-zoom-away { to { transform: scale(.68); opacity: 0; } }
+@keyframes overview-zoom-back { to { transform: scale(1.12); opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-praxis-transition]::view-transition-old(praxis-workspace) { animation: none; }
+}

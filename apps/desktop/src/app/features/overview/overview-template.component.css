@@ -62,4 +62,16 @@ p:empty { margin: 0; }
   to { opacity: 1; transform: translateY(0); }
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  :host-context([data-view-arrival="overview"]) .workers > praxis-overview-worker {
+    animation: pane-arrive 430ms cubic-bezier(.16, 1, .3, 1) both;
+    animation-delay: calc(100ms + var(--pane-index) * 45ms);
+  }
+}
+
+@keyframes pane-arrive {
+  from { opacity: 0; transform: translateY(24px) scale(.95); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
 @media (prefers-reduced-motion: reduce) { :host { animation: none; } }

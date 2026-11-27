@@ -2,6 +2,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let commands = tauri_build::AppManifest::new().commands(&[
         "host_status",
         "retry_host",
+        "setup_environment",
         "kanban_list",
         "kanban_unlock",
         "kanban_lock",

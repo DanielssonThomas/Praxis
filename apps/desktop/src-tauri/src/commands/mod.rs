@@ -14,6 +14,7 @@ pub(crate) fn registry() -> Builder<Wry> {
         .commands(collect_commands![
             host::host_status,
             host::retry_host,
+            host::setup_environment,
             kanban::kanban_list,
             kanban::kanban_unlock,
             kanban::kanban_lock,

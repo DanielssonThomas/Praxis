@@ -8,9 +8,11 @@ import { fileURLToPath } from "node:url";
 const repository = fileURLToPath(new URL("../../../", import.meta.url));
 const desktop = join(repository, "apps", "desktop");
 const nodeVersion = (await readFile(join(repository, ".node-version"), "utf8")).trim();
-const windows = process.platform === "win32";
-if ((!windows && process.platform !== "linux") || process.arch !== "x64" || process.version !== `v${nodeVersion}`) {
-  throw new Error(`Package Praxis on Linux or Windows x64 with the pinned Node.js ${nodeVersion} distribution.`);
+const targets = { linux: "deb", win32: "nsis", darwin: "dmg" };
+const target = targets[process.platform];
+const windows = target === "nsis";
+if (!target || !["x64", "arm64"].includes(process.arch) || process.version !== `v${nodeVersion}`) {
+  throw new Error(`Package Praxis on Windows, Linux, or macOS with the pinned native Node.js ${nodeVersion} distribution.`);
 }
 
 const args = process.argv.slice(2);
@@ -61,20 +63,18 @@ try {
     filter: (source) => source !== join(workspace, "node_modules", ".bin"),
   });
 
-  if (!windows) {
-    const setup = join(host, "setup");
-    await mkdir(setup);
-    for (const file of ["install-hermes-manager.mjs", "hermes-profile-setup.mjs", "hermes-manager-soul.md"]) {
-      await cp(join(repository, "scripts", file), join(setup, file));
-    }
+  const setup = join(host, "setup");
+  await mkdir(setup);
+  for (const file of ["install-hermes-manager.mjs", "hermes-profile-setup.mjs", "hermes-manager-soul.md"]) {
+    await cp(join(repository, "scripts", file), join(setup, file));
   }
 
   const bundle = JSON.stringify({
-    ...(release && !windows ? { version: "1.0.0" } : {}),
+    ...(release && target === "deb" ? { version: "1.0.0" } : {}),
     bundle: { resources: { [host]: "host" } },
   });
   const profile = release ? [] : ["--debug"];
-  run(tauri, ["build", ...profile, "--bundles", windows ? "nsis" : "deb", "--ci", "--config", bundle, "--", "--locked"], desktop);
+  run(tauri, ["build", ...profile, "--bundles", target, "--ci", "--config", bundle, "--", "--locked"], desktop);
 } finally {
   await rm(workspace, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 }

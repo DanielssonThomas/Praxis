@@ -98,6 +98,29 @@ async function updateProjection(page, next) {
   await page.evaluate((next) => { window.overviewFixture.projection = next; }, next);
 }
 
+test("workers arrive in order when returning from the Manager", async (t) => {
+  const page = await openOverview(t, { width: 1280, height: 800 }, "overview-pane-arrival", 3);
+  assert.equal(await workers(page).count(), 3);
+  const command = page.getByRole("textbox", { name: "Command" });
+  await command.fill("/manager");
+  await command.press("Enter");
+  await page.getByRole("heading", { name: "Manager", level: 1 }).waitFor();
+  await command.fill("/overview");
+  await command.press("Enter");
+  await page.waitForFunction(() => {
+    const panes = [...document.querySelectorAll("praxis-overview-worker")];
+    return panes.length === 3 && panes.every((pane, index) => {
+      const style = getComputedStyle(pane);
+      return style.animationName.endsWith("pane-arrive")
+        && Math.abs(parseFloat(style.animationDelay) - (0.1 + index * 0.045)) < 0.001;
+    });
+  });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  assert.deepEqual(await page.locator("praxis-overview-worker").evaluateAll(
+    (panes) => panes.map((pane) => getComputedStyle(pane).animationName)
+  ), ["none", "none", "none"]);
+});
+
 async function assertNoHorizontalOverflow(page) {
   assert.equal(await page.evaluate(() => {
     const main = document.querySelector("main");

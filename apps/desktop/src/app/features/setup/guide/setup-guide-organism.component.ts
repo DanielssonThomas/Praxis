@@ -1,7 +1,9 @@
-import { Component, Injector, afterNextRender, inject, signal } from "@angular/core";
+import { Component, Injector, afterNextRender, computed, inject, signal } from "@angular/core";
 import { RouterLink } from "@angular/router";
+import { DesktopBridge, type SetupEnvironment } from "../../../native/desktop-bridge.service";
 import { HostLaunchService } from "../../../native/host-launch.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
+import { managerSetupFor } from "./setup-platform.model";
 
 @Component({
   selector: "praxis-setup-guide",
@@ -11,6 +13,12 @@ import { ButtonAtom } from "../../../ui/button/button-atom.component";
 })
 export class SetupGuideOrganism {
   private readonly injector = inject(Injector);
+  private readonly bridge = inject(DesktopBridge);
+  private readonly environment = signal<SetupEnvironment | null>(null);
+  protected readonly platform = computed(() => {
+    const environment = this.environment();
+    return environment ? managerSetupFor(environment) : null;
+  });
   protected readonly host = inject(HostLaunchService);
   protected readonly step = signal(0);
   protected readonly steps = [
@@ -18,6 +26,14 @@ export class SetupGuideOrganism {
     { label: "Hermes profile", heading: "Connect a named Hermes profile" },
     { label: "Operator access", heading: "Open Manager with your operator token" },
   ];
+
+  constructor() {
+    if (this.host.native) {
+      void this.bridge.setupEnvironment().then((result) => {
+        if (result.status === "ok") this.environment.set(result.data);
+      }).catch(() => {});
+    }
+  }
 
   protected selectStep(index: number, heading: HTMLElement): void {
     this.step.set(index);

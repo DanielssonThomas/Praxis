@@ -3,9 +3,9 @@
   [activityAttentionCount]="activity.attentionCount()"
   (activityToggled)="activity.toggle()" />
 <div class="workspace">
-  <main>
+  <main [attr.data-view-arrival]="navigation.viewArrival()">
     @if (navigation.view().id !== 'setup') { <praxis-host-launch /> }
-    <router-outlet />
+    <div class="route-content"><router-outlet /></div>
   </main>
   @if (activity.supported) {
     <praxis-activity-panel [hidden]="!activity.opened()" (dismissed)="menu.focusActivity()" />

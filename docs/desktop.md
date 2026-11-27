@@ -30,18 +30,18 @@ npm run package:desktop
 
 The npm lockfile pins the Tauri CLI and frontend API. Cargo.lock pins the Rust dependencies. The package command builds both the Angular app and the existing host, stages the host's locked production dependencies, and produces the amd64 development `.deb` under `apps/desktop/src-tauri/target/debug/bundle/deb` unless Cargo's target directory is overridden. The desktop launcher opens the bundled Angular app in one window. Tauri starts the packaged Node host on an operating-system-selected loopback port and the window reports startup failure and exposes retry. The local host still owns credentials, authorization and operational storage. Closing Praxis releases the process it launched. Hermes remains independently managed.
 
-## Windows x64 native preview
+## Native Windows and macOS builds
 
-Use the official Windows x64 ZIP distribution for the pinned Node.js version, the MSVC Rust toolchain, and Microsoft Edge WebView2. [Tauri build prerequisites](https://v2.tauri.app/start/prerequisites/#windows)
+Use the official Node.js archive for the pinned version and your build machine's architecture. Windows uses the ZIP distribution, the MSVC Rust toolchain and Microsoft Edge WebView2. macOS uses the macOS tar archive and Xcode command-line tools. Use the native Rust toolchain matching the Node.js process. [Tauri build prerequisites](https://v2.tauri.app/start/prerequisites/)
 
-```powershell
+```sh
 npm ci
 npm run package:native --workspace @praxis/desktop -- --release
 ```
 
-Run the setup executable under `apps/desktop/src-tauri/target/release/bundle/nsis` or the equivalent directory in `CARGO_TARGET_DIR`, then open **Praxis** from the Start menu. The Windows preview includes its own `node.exe` and starts the host on Windows loopback. Open **Menu → Setup** to check the host version.
+On Windows, run the setup executable under `apps/desktop/src-tauri/target/release/bundle/nsis`, then open **Praxis** from Start. On macOS, open the image under `apps/desktop/src-tauri/target/release/bundle/dmg` and copy Praxis to Applications. The paths use `CARGO_TARGET_DIR` when set. These builds include a native Node runtime and start it on loopback.
 
-The bundled Axiom and named Hermes Manager installation procedure is qualified on Linux x64. The Windows preview covers the desktop window, local host, and portable settings.
+Open **Menu → Setup** to see the detected platform, runtime version and the bundled profile command for the installed app. Connect a named native [Hermes Manager](hermes-manager.md) after setting up its model and scoped Praxis MCP grant. macOS distribution requires signing and notarization before release.
 
 ## Native validation
 
@@ -84,10 +84,10 @@ The readiness command queries the supervised Node host and returns the running N
 
 ## Local setup
 
-In the Linux x64 package, open **Menu → Setup**, or enter `/setup` or `/su` in the command bar.
+Open **Menu → Setup**, or enter `/setup` or `/su` in the command bar.
 
 1. **Local host** shows the startup result for the packaged Node.js sidecar. Check the desktop installation and choose **Retry local host** if startup fails.
-2. **Hermes profile** links to the existing Settings editor and gives the pinned [named Manager installation and connection steps](hermes-manager.md). Match the profile name in Settings to the named gateway path and set `PRAXIS_MCP_CONFIG_FILE` to the same authority file used by Praxis MCP in the desktop launch environment.
+2. **Hermes profile** uses the detected operating system and the installed bundle path to show the native profile command. Match the profile name in Settings to the named gateway and set `PRAXIS_MCP_CONFIG_FILE` to the same authority file used by Praxis MCP in the desktop launch environment. [Named Manager setup](hermes-manager.md)
 3. **Operator access** explains the local operator token and opens Manager. Use the [operator access setup](approvals.md#configure-operator-access) to configure its digest, then enter the token in the existing Manager unlock form.
 
 The ready indication and version on the first step come from the supervised local host. Manager checks the authenticated named profile by loading its transcript on unlock. [Hermes Manager setup](hermes-manager.md#verify-the-setup) documents the separate native Axiom checks. [Release verification](https://github.com/DanielssonThomas/Praxis/issues/24) owns the clean-install exercise and final packaged artifact.
@@ -99,6 +99,8 @@ Run `node --test tests/runtime/desktop-setup.live.mjs` with the package, pinned 
 Open **Manager** and enter the local operator credential. Text in the permanent command bar starts a turn on the configured named Hermes profile. The command shortcuts remain available while replies stream. A disconnected turn keeps the original prompt and turn ID in memory for reconnect. Reopening Manager reads the bounded user and assistant transcript from that same authenticated Hermes session. Related cards follow the Node host's work scope and saved automatic presentation preference.
 
 **Overview** reads registered worker sessions using its own operator unlock. Worker output and usage come from the existing host projection, including unavailable usage and truncated replay markers. The native bridge retains each verified operator credential in memory until that view is locked or Praxis closes.
+
+Switch between Manager and Overview through the menu or slash commands. The workspace zooms out into Overview, visible panes arrive in order, and the zoom reverses on return. The command bar and Activity panel stay in place. Reduced motion skips the zoom and pane animations.
 
 Run `npm run test:desktop:manager` with the same package and display setup as the native lifecycle smoke. The driver starts a disposable, pinned named Hermes profile with a scripted local provider, observes Manager and Overview in the bundled window, and verifies both views across reopen.
 

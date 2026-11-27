@@ -7,6 +7,7 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 export const commands = {
 	hostStatus: (options?: InvokeOptions) => typedError<HostStatus_Serialize, IpcError>(__TAURI_INVOKE("host_status", undefined, options)),
 	retryHost: (options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("retry_host", undefined, options)),
+	setupEnvironment: (options?: InvokeOptions) => typedError<SetupEnvironment, IpcError>(__TAURI_INVOKE("setup_environment", undefined, options)),
 	kanbanList: (options?: InvokeOptions) => typedError<KanbanBoard_Serialize, KanbanError>(__TAURI_INVOKE("kanban_list", undefined, options)),
 	kanbanUnlock: (credential: string, options?: InvokeOptions) => typedError<KanbanBoard_Serialize, KanbanError>(__TAURI_INVOKE("kanban_unlock", { credential }, options)),
 	kanbanLock: (options?: InvokeOptions) => __TAURI_INVOKE<void>("kanban_lock", undefined, options),
@@ -76,6 +77,8 @@ export type DecideActivityRequest = {
 	approvalId: string,
 	decision: OperatorDecision,
 };
+
+export type DesktopOs = "windows" | "linux" | "macos" | "other";
 
 export type DisplayPreferences = {
 	autoPresent: boolean,
@@ -451,6 +454,12 @@ export type SessionStatus = "queued" | "running" | "waiting_for_approval" | "sto
 export type SessionSummary = {
 	id: string,
 	taskId: string,
+};
+
+export type SetupEnvironment = {
+	os: DesktopOs,
+	architecture: string,
+	hostDirectory: string,
 };
 
 export type TaskSummary = {

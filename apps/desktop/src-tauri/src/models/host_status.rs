@@ -2,6 +2,44 @@ use serde::Serialize;
 use specta::Type;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum DesktopOs {
+    Windows,
+    Linux,
+    MacOS,
+    Other,
+}
+
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SetupEnvironment {
+    os: DesktopOs,
+    architecture: &'static str,
+    host_directory: String,
+}
+
+impl SetupEnvironment {
+    pub(crate) fn native(host_directory: String) -> Self {
+        let os = match std::env::consts::OS {
+            "windows" => DesktopOs::Windows,
+            "linux" => DesktopOs::Linux,
+            "macos" => DesktopOs::MacOS,
+            _ => DesktopOs::Other,
+        };
+        let architecture = match std::env::consts::ARCH {
+            "x86_64" => "x64",
+            "aarch64" => "arm64",
+            other => other,
+        };
+        Self {
+            os,
+            architecture,
+            host_directory,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum HostStage {
     Starting,

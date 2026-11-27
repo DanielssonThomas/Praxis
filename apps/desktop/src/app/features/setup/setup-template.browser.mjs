@@ -6,7 +6,7 @@ const { open, capture } = desktopBrowserSuite();
 const wide = { width: 1280, height: 800 };
 const narrow = { width: 360, height: 620 };
 
-function installFixture() {
+function installFixture(options = {}) {
   let host = "starting";
   let retries = 0;
   let unlocks = 0;
@@ -18,6 +18,8 @@ function installFixture() {
   window.__TAURI_INTERNALS__ = {
     async invoke(command) {
       switch (command) {
+        case "setup_environment":
+          return options.environment ?? { os: "linux", architecture: "x64", hostDirectory: "/usr/lib/Praxis/host" };
         case "host_status":
           if (host === "unavailable") {
             throw { code: "host_unavailable", message: "The local Praxis host resources are missing." };
@@ -37,6 +39,27 @@ function installFixture() {
       }
     },
   };
+}
+
+for (const environment of [
+  { os: "windows", architecture: "x64", hostDirectory: "C:\\Program Files\\Praxis\\host", label: "Windows", node: "bin\\node.exe" },
+  { os: "linux", architecture: "x64", hostDirectory: "/usr/lib/Praxis/host", label: "Linux", node: "bin/node" },
+  { os: "macos", architecture: "arm64", hostDirectory: "/Applications/Praxis.app/Contents/Resources/host", label: "macOS", node: "bin/node" },
+]) {
+  test(`Setup detects ${environment.label} and offers its native Manager profile installer`, async (t) => {
+    const page = await open(t, narrow, `setup-${environment.os}`, "#/setup", {
+      initialize: { content: `(${installFixture.toString()})(${JSON.stringify({ environment })})` },
+    });
+    await page.getByRole("button", { name: "Hermes profile" }).click();
+    await page.getByText(`Praxis detected ${environment.label} (${environment.architecture}).`, { exact: true }).waitFor({ timeout: 3_000 });
+    await page.getByText("Prepare the Manager profile", { exact: true }).click();
+    const command = page.locator("pre").filter({ hasText: "install-hermes-manager.mjs" });
+    const text = await command.innerText();
+    assert.ok(text.includes(environment.hostDirectory));
+    assert.ok(text.includes(environment.node));
+    assert.equal(text.startsWith("& "), environment.os === "windows");
+    await assertLayout(page);
+  });
 }
 
 async function command(page, value) {
@@ -99,8 +122,9 @@ for (const viewport of [wide, narrow]) {
     assert.equal(await focused(profile), true);
     assert.equal(await steps.getByRole("button", { name: "Hermes profile" }).getAttribute("aria-current"), "step");
     assert.match(await page.getByRole("link", { name: "Open Settings" }).getAttribute("href"), /#\/settings$/);
-    await page.getByText("Install and connect the default Manager on Linux x64", { exact: true }).press("Enter");
+    await page.getByText("Prepare the Manager profile", { exact: true }).press("Enter");
     await page.getByText(/\/usr\/lib\/Praxis\/host\/setup\/install-hermes-manager\.mjs/).waitFor();
+    await page.getByText("Connect the named gateway", { exact: true }).press("Enter");
     await page.getByText("PRAXIS_HERMES_ORIGIN", { exact: true }).waitFor();
     assert.equal(await page.getByText("PRAXIS_MCP_CONFIG_FILE", { exact: true }).count(), 1,
       "the guide identifies the authority file required by the configured local host");

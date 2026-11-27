@@ -2,7 +2,7 @@
 
 ## Runtime and desktop target
 
-Praxis v1 ships an Angular application in a Tauri desktop window, targeting Linux x64 first. The [desktop development guide](desktop.md) covers the Angular workspace, atomic UI composition and production bundle. Tauri owns desktop startup, local host supervision and the native IPC boundary. Release readiness and platform coverage follow verified evidence in [#24](https://github.com/DanielssonThomas/Praxis/issues/24).
+Praxis ships an Angular application in a Tauri desktop window. The [desktop development guide](desktop.md) covers native builds on Windows, Linux and macOS, Angular composition and validation. Tauri owns desktop startup, local host supervision, operating system detection and the native IPC boundary. The published v1.0.0 release is verified on Linux x64. [Release evidence](https://github.com/DanielssonThomas/Praxis/issues/24)
 
 The existing Node.js 24 host listens on loopback and owns credentials, execution authority and operational storage. Angular renders local state and uses the desktop bridge to request host operations. Hermes runs separately and owns orchestration, dispatch and native session lifecycles. The [Hermes runtime adapter](hermes-runtime.md) maps native run identifiers and capabilities into Praxis session snapshots. Closing Praxis leaves independently running Hermes work active.
 
