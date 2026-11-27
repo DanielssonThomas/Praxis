@@ -1,4 +1,4 @@
-import { afterNextRender, afterRenderEffect, Component, computed, ElementRef, input, output, viewChild } from "@angular/core";
+import { afterRenderEffect, Component, computed, ElementRef, input, output, viewChild } from "@angular/core";
 import type { ActivityCard, OperatorDecision } from "../../../native/desktop-bridge.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
 import { activityActionLabel, activityDetail, activityLabels } from "../activity-presentation";
@@ -36,8 +36,12 @@ export class ActivityReviewMolecule {
   }));
 
   constructor() {
-    afterNextRender(() => {
-      this.dialog().nativeElement.showModal();
+    afterRenderEffect(() => {
+      // A fresh review can arrive before Angular removes the previously closed dialog.
+      this.reviewed();
+      const dialog = this.dialog().nativeElement;
+      if (dialog.open) return;
+      dialog.showModal();
       this.closeButton().nativeElement.focus();
     });
     afterRenderEffect(() => {

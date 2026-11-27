@@ -152,10 +152,13 @@ test("packaged Linux desktop recovers the local host and leaves independent Herm
     await (await desktop.element(retryButton)).click();
     await verifyNativeStatus(desktop);
     assert.notEqual(await verifyLoopbackHost(sidecar), hostPid);
-    const close = await desktop.element('button[aria-label="Close window"]');
-    await close.click().catch((error) => {
-      if (error.code !== "no such window" && error.code !== "invalid session id") throw error;
-    });
+    assert.equal(await desktop.execute(`
+      const button = document.querySelector('button[aria-label="Close window"]');
+      if (!button) return false;
+      // Acknowledge the script before the button destroys the WebDriver session.
+      setTimeout(() => button.click(), 100);
+      return true;
+    `), true);
     await verifyWindowClosed(binary, sidecar);
     await desktop.close();
     desktop = undefined;

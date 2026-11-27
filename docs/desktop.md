@@ -43,7 +43,7 @@ cargo clippy --locked --all-targets -- -D warnings
 
 Keep `main.rs` focused on starting the executable and `lib.rs` on composing the app. Commands acquire managed resources and delegate work. Services own process and network operations, and state owns managed resources and synchronization. Keep handwritten Rust files around 400 lines and below 500 by default. Document any exception in the owning module and validation report. The workspace check verifies line counts, keeps direct infrastructure imports out of entry points and commands, and keeps Tauri imports out of services and state.
 
-The packaged lifecycle smoke uses `WebKitWebDriver` from the distribution's WebKitGTK package, Xvfb, Xauth, Openbox, xdotool, `ss` from iproute2, and the pinned [Hermes runtime](hermes-manager.md). Run it from the repository root. Provide absolute paths to the development package and to the test Hermes executable. The test extracts the package to a disposable directory, uses a scripted loopback provider for an independent real Hermes run, and verifies that work continues across native app closure and reopen.
+The packaged lifecycle smoke uses `WebKitWebDriver` from the distribution's WebKitGTK package, Xvfb, Xauth, Openbox, xdotool, `xprop` from x11-utils, `ss` from iproute2, and the pinned [Hermes runtime](hermes-manager.md). Run it from the repository root. Provide absolute paths to the development package and to the test Hermes executable. The test extracts the package to a disposable directory, checks the window frame and controls, and verifies that a real Hermes run with a scripted loopback provider continues across native app closure and reopen.
 
 ```sh
 PRAXIS_DESKTOP_DEB=/absolute/path/to/Praxis_0.1.0_amd64.deb \
