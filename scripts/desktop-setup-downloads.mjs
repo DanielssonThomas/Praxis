@@ -1,0 +1,109 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { constants, createWriteStream } from "node:fs";
+import { access, mkdir, readFile, readdir, stat } from "node:fs/promises";
+import { delimiter, isAbsolute, join } from "node:path";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { promisify } from "node:util";
+
+export const run = promisify(execFile);
+const hermesRevision = "caafe5389ae585ef77387a962aee05b1bcf17029";
+export const hermesVersion = "0.23.3";
+export const axiomDigest = "sha256:59724db639fe977f032157fbaa3ee45b883a18bc152b6d0bc5e3b7ab9a337c9d";
+
+export async function findExecutable(name, extraDirectories = [], includePath = true) {
+  const nativeName = process.platform === "win32" ? name + ".exe" : name;
+  const path = includePath ? (process.env.PATH ?? "").split(delimiter) : [];
+  const directories = [...path, ...extraDirectories].filter(isAbsolute);
+  for (const directory of new Set(directories)) {
+    const executable = join(directory, nativeName);
+    try {
+      await access(executable, constants.X_OK);
+      if ((await stat(executable)).isFile()) return executable;
+    } catch (error) {
+      if (!["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes(error.code)) throw error;
+    }
+  }
+}
+
+async function download(artifact, target, limit) {
+  const url = new URL(artifact.url);
+  if (url.protocol !== "https:" || !["github.com", "codeload.github.com"].includes(url.hostname)
+      || !/^[0-9a-f]{64}$/.test(artifact.sha256)) throw new Error("Invalid pinned setup download.");
+  const response = await fetch(url, { signal: AbortSignal.timeout(240_000) });
+  if (!response.ok || !response.body || new URL(response.url).protocol !== "https:") {
+    throw new Error("The pinned setup download is unavailable.");
+  }
+  const hash = createHash("sha256");
+  let size = 0;
+  await pipeline(response.body, new Transform({
+    transform(chunk, _encoding, callback) {
+      size += chunk.length;
+      if (size > limit) return callback(new Error("The setup archive exceeded its expected size."));
+      hash.update(chunk);
+      callback(null, chunk);
+    },
+  }), createWriteStream(target, { flags: "wx", mode: 0o600 }));
+  if (hash.digest("hex") !== artifact.sha256) throw new Error("The setup archive checksum did not match.");
+}
+
+async function unpack(artifact, temporary, destination, tar, limit) {
+  await download(artifact, temporary, limit);
+  await mkdir(destination, { recursive: true, mode: 0o700 });
+  await run(tar, ["-xf", temporary, "-C", destination], { timeout: 120_000, windowsHide: true });
+}
+
+async function tarExecutable() {
+  const windowsSystem = process.env.SystemRoot && join(process.env.SystemRoot, "System32");
+  const tar = await findExecutable("tar", [windowsSystem, "/usr/bin", "/bin"].filter(Boolean));
+  if (!tar) throw new Error("The system archive tool could not be found.");
+  return tar;
+}
+
+export async function bundleDesktopAxiom(workspace, destination) {
+  const tar = await tarExecutable();
+  const extracted = join(workspace, "axiom-distribution");
+  await unpack({
+    url: "https://github.com/DanielssonThomas/Axiom/releases/download/v1.0.0/axiom-v1.0.0-native-linux-x64.tar.gz",
+    sha256: "3122dc6a0ceca3b3d7d96ddbe7076eb04f804862e7d4711a7a62dcfacca69060",
+  }, join(workspace, "axiom-native.tar.gz"), extracted, tar, 1024 * 1024);
+  const repository = join(extracted, "axiom-native", "hermes");
+  const bundle = join(workspace, "axiom-hermes.tar");
+  await run("git", ["--git-dir", repository, "archive", "--format=tar", "-o", bundle,
+    "d13c176a257ec5c9589742f8401e9df8640053c1"], { timeout: 15_000, windowsHide: true });
+  await mkdir(destination);
+  await run(tar, ["-xf", bundle, "-C", destination], { timeout: 15_000, windowsHide: true });
+  if (JSON.parse(await readFile(join(destination, "axiom-bundle.json"), "utf8")).digest !== axiomDigest) {
+    throw new Error("The packaged Axiom policy does not match the qualified Hermes bundle.");
+  }
+}
+
+export async function downloadHermes(directory) {
+  const tar = await tarExecutable();
+  const sourceRoot = join(directory, "source");
+  await unpack({
+    url: `https://codeload.github.com/NousResearch/hermes-agent/tar.gz/${hermesRevision}`,
+    sha256: "3dffc702249874db2e6f60d93370a8d3c11e57e3ab5ee321447969e170a51aef",
+  }, join(directory, "hermes.tar.gz"), sourceRoot, tar, 128 * 1024 * 1024);
+  const source = join(sourceRoot, `hermes-agent-${hermesRevision}`);
+  const { packages } = JSON.parse(await readFile(join(source, "pm", "lock.json"), "utf8"));
+  const platform = `${process.platform}-${process.arch}`;
+  const uvArtifact = packages.uv.artifacts[platform];
+  const pythonArtifact = packages.python.artifacts[platform];
+  if (!uvArtifact || !pythonArtifact) throw new Error("No pinned native Hermes runtime covers this platform.");
+
+  const uvRoot = join(directory, "uv");
+  const windows = process.platform === "win32";
+  await unpack(uvArtifact, join(directory, windows ? "uv.zip" : "uv.tar.gz"), uvRoot, tar, 64 * 1024 * 1024);
+  await unpack(pythonArtifact, join(directory, "python.tar.gz"), directory, tar, 128 * 1024 * 1024);
+  const uv = await findExecutable("uv", [uvRoot, ...(await readdir(uvRoot, { withFileTypes: true }))
+    .filter((entry) => entry.isDirectory()).map((entry) => join(uvRoot, entry.name))], false);
+  if (!uv) throw new Error("The pinned uv launcher was not found.");
+  const python = join(directory, "python", ...(windows ? ["python.exe"] : ["bin", "python3.14"]));
+  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(UV_|PYTHON|VIRTUAL_ENV)/i.test(name))),
+    UV_NO_CONFIG: "1", UV_CACHE_DIR: join(directory, "cache") };
+  await run(uv, ["sync", "--frozen", "--no-dev", "--python", python, "--no-python-downloads",
+    "--extra", "messaging", "--extra", "mcp"], { cwd: source, env, timeout: 600_000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 });
+  return join(source, ".venv", windows ? "Scripts" : "bin", windows ? "hermes.exe" : "hermes");
+}

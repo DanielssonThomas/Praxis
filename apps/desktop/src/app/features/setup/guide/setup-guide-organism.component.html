@@ -1,7 +1,108 @@
 <header>
   <h1>Setup</h1>
-  <p>Connect a named Hermes Manager to open the workspace.</p>
+  <p>Prepare this device and connect a Hermes Manager to open the workspace.</p>
 </header>
+@if (checklist(); as current) {
+<section aria-labelledby="setup-requirements">
+  @if (platform(); as detected) {
+    <p>Praxis detected {{ detected.name }} ({{ detected.architecture }}).</p>
+  }
+  <h2 id="setup-requirements">Requirements</h2>
+  <ul class="requirements" aria-label="Praxis requirements">
+    <li class="ready">
+      <span aria-hidden="true">✓</span>
+      <div><strong>Node.js</strong><p>Bundled {{ current.nodeVersion }} is ready.
+        @if (current.systemNodeVersion) { System Node.js {{ current.systemNodeVersion }} was also detected. }
+      </p></div>
+    </li>
+    <li [class.ready]="current.hermesReady">
+      <span aria-hidden="true">{{ current.hermesReady ? '✓' : '○' }}</span>
+      <div><strong>Hermes</strong><p>
+        @if (current.hermesReady) { Hermes Agent {{ current.hermesVersion }} is ready. }
+        @else if (current.hermesVersion) { Found Hermes {{ current.hermesVersion }}. Install Hermes Agent 0.23.3 for Praxis. }
+        @else { Install Hermes Agent 0.23.3. }
+      </p></div>
+    </li>
+    @if (current.axiomRequired) {
+      <li [class.ready]="current.axiomReady">
+        <span aria-hidden="true">{{ current.axiomReady ? '✓' : '○' }}</span>
+        <div><strong>Axiom policy</strong><p>{{ current.axiomReady ? 'Bundled Axiom v1 is ready.' : 'The packaged Axiom policy is missing.' }}</p></div>
+      </li>
+    }
+    <li [class.ready]="current.managerReady">
+      <span aria-hidden="true">{{ current.managerReady ? '✓' : '○' }}</span>
+      <div><strong>Manager profile</strong><p><code>{{ current.managerProfile }}</code> {{ current.managerReady ? 'is prepared.' : 'will be created.' }}</p></div>
+    </li>
+    <li [class.ready]="current.workerReady">
+      <span aria-hidden="true">{{ current.workerReady ? '✓' : '○' }}</span>
+      <div><strong>Worker profile</strong><p><code>{{ current.workerProfile }}</code> {{ current.workerReady ? 'is prepared.' : 'is optional.' }}</p></div>
+    </li>
+    <li [class.ready]="current.localAccessReady">
+      <span aria-hidden="true">{{ current.localAccessReady ? '✓' : '○' }}</span>
+      <div><strong>Local access</strong><p>{{ current.localAccessReady ? 'Gateway and operator credentials are stored on this device.' : 'Praxis will create the gateway and operator credentials for this device.' }}</p></div>
+    </li>
+    <li [class.ready]="current.provider === 'ready'">
+      <span aria-hidden="true">{{ current.provider === 'ready' ? '✓' : '○' }}</span>
+      <div><strong>Model provider</strong><p>
+        @switch (current.provider) {
+          @case ('ready') { The Manager has a model configured. }
+          @case ('reusable') { Praxis found compatible model settings in your Hermes installation. }
+          @default { Sign in to a model provider or choose a local model after the profile is prepared. }
+        }
+      </p></div>
+    </li>
+  </ul>
+
+  @if (!current.localAccessReady) {
+    <div class="setup-options">
+      <label><input type="checkbox" [checked]="installWorker()" [disabled]="applying()"
+        (change)="installWorker.set($any($event.target).checked)"> Prepare the default Hermes worker profile</label>
+      @if (current.provider === 'reusable') {
+        <label><input type="checkbox" [checked]="reuseProvider()" [disabled]="applying()"
+          (change)="reuseProvider.set($any($event.target).checked)"> Reuse my detected Hermes model and API credential</label>
+      }
+    </div>
+    <p class="setup-consent">
+      @if (!current.hermesReady) { Praxis will download Hermes and its Python dependencies into your local Praxis data folder. }
+      Approval lets Praxis prepare the selected profiles, create local credentials, and start the connection.
+    </p>
+  }
+  @if (current.modelCommand; as command) {
+    <div class="host-check">
+      <h3>Connect a model provider</h3>
+      <p>Run this in {{ platform()?.shell ?? 'your terminal' }} and follow Hermes' model setup. Then choose <strong>Finish setup</strong>.</p>
+      <pre><code>{{ command }}</code></pre>
+      <p><a href="https://hermes-agent.nousresearch.com/docs/getting-started/quickstart" target="_blank" rel="noreferrer">Hermes provider setup</a></p>
+    </div>
+  }
+  @if (current.workerModelCommand; as command) {
+    <details><summary>Choose a model for the worker</summary><pre><code>{{ command }}</code></pre></details>
+  }
+  <details>
+    <summary>What is operator access?</summary>
+    <p>The gateway key authenticates Praxis to Hermes. Operator access authorizes your actions in Praxis, including reviewing and approving agent requests. Praxis manages both local credentials when you approve setup. Your model provider uses its own sign-in.</p>
+  </details>
+  <p class="feedback setup-status" role="status">
+    @if (applying()) { Preparing this device. Downloads can take a few minutes. }
+    @else if (scanning()) { Checking installed requirements… }
+    @else if (current.problem || setupStatus()) { {{ current.problem || setupStatus() }} }
+    @else if (host.managerConnection() === 'connected') { The Hermes Manager connection is verified. }
+    @else if (current.provider === 'ready') { Waiting for the local Hermes and Praxis services. }
+  </p>
+  <footer>
+    <button praxisButton type="button" [disabled]="scanning() || applying()" (click)="scanSetup()">Scan again</button>
+    <button praxisButton type="button" [disabled]="applying()" (click)="showingAdvanced.set(true)">Advanced setup</button>
+    @if (host.managerConnection() === 'connected' && workspaceEntry()) {
+      <button praxisButton type="button" class="primary" (click)="workspaceRequested.emit()">Open workspace</button>
+    } @else if (host.managerConnection() !== 'connected') {
+      <button praxisButton type="button" class="primary"
+        [disabled]="applying() || scanning() || (current.axiomRequired && !current.axiomReady)" (click)="applySetup()">
+        {{ current.localAccessReady ? 'Finish setup' : 'Approve and set up' }}
+      </button>
+    }
+  </footer>
+</section>
+} @else {
 <section aria-labelledby="setup-step-heading">
   @if (platform(); as current) {
     <p>Praxis detected {{ current.name }} ({{ current.architecture }}).</p>
@@ -24,7 +125,7 @@
 
   @switch (step()) {
     @case (0) {
-      <p>Praxis starts its bundled Node.js sidecar when the desktop opens.</p>
+      <p>Praxis includes Node.js and starts it when the desktop opens.</p>
       <div class="host-check">
         <p #status id="setup-host-status" role="status" tabindex="-1">
           @if (!host.native) {
@@ -86,9 +187,17 @@
       </details>
     }
     @case (2) {
-      <p>Generate a separate operator token. Set its lowercase SHA-256 hex digest as
-        <code>PRAXIS_OPERATOR_TOKEN_DIGEST</code> in the desktop launch environment.</p>
-      <p>Restart Praxis after changing the gateway or the operator configuration.</p>
+      <p>Operator access identifies you as the person opening workspace views and approving agent requests.
+        The Hermes gateway has a separate API key. Your chosen model provider has its own sign-in.</p>
+      <p>For a manual connection, keep the original operator token for opening workspace views. Set its SHA-256 digest as
+        <code>PRAXIS_OPERATOR_TOKEN_DIGEST</code> in the Praxis launch environment, then relaunch Praxis.</p>
+      @if (platform(); as current) {
+        <details>
+          <summary>Generate an operator token on this computer</summary>
+          <p>Run this in {{ current.shell }}. Keep the original token somewhere private and use the digest line for the launch environment.</p>
+          <pre><code>{{ current.operatorCommand }}</code></pre>
+        </details>
+      }
       <p #connectionStatus class="connection-status" role="status" tabindex="-1">
         @if (checkingConnection()) {
           Checking the Manager connection…
@@ -107,6 +216,9 @@
   }
 
   <footer>
+    @if (inventory() && !inventory()?.manual) {
+      <button praxisButton type="button" (click)="showingAdvanced.set(false)">Requirements</button>
+    }
     @if (step() > 0) {
       <button praxisButton type="button" (click)="selectStep(step() - 1, chapter)">Back</button>
     }
@@ -118,3 +230,4 @@
     }
   </footer>
 </section>
+}

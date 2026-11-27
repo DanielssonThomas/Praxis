@@ -1,5 +1,5 @@
 import { Component, Injector, afterNextRender, computed, effect, inject, input, output, signal, untracked } from "@angular/core";
-import { DesktopBridge, type SetupEnvironment } from "../../../native/desktop-bridge.service";
+import { DesktopBridge, type SetupEnvironment, type SetupInventory } from "../../../native/desktop-bridge.service";
 import { HostLaunchService } from "../../../native/host-launch.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
 import { managerSetupFor } from "./setup-platform.model";
@@ -21,6 +21,17 @@ export class SetupGuideOrganism {
     return environment ? managerSetupFor(environment) : null;
   });
   protected readonly host = inject(HostLaunchService);
+  protected readonly inventory = signal<SetupInventory | null>(null);
+  protected readonly showingAdvanced = signal(false);
+  protected readonly checklist = computed(() => {
+    const inventory = this.inventory();
+    return inventory && !inventory.manual && !this.showingAdvanced() ? inventory : null;
+  });
+  protected readonly scanning = signal(false);
+  protected readonly applying = signal(false);
+  protected readonly installWorker = signal(true);
+  protected readonly reuseProvider = signal(true);
+  protected readonly setupStatus = signal("");
   protected readonly step = signal(0);
   protected readonly checkingConnection = signal(false);
   protected readonly profile = signal<string | null>(null);
@@ -42,6 +53,42 @@ export class SetupGuideOrganism {
           untracked(() => { void this.loadProfile(); });
         }
       });
+      afterNextRender(() => { void this.scanSetup(); });
+    }
+  }
+
+  protected async scanSetup(): Promise<void> {
+    if (this.scanning() || this.applying()) return;
+    this.scanning.set(true);
+    this.setupStatus.set("");
+    try {
+      const result = await this.bridge.inspectSetup();
+      if (result.status === "ok") this.inventory.set(result.data);
+      else this.setupStatus.set(result.error.message);
+      await this.host.refresh();
+    } catch {
+      this.setupStatus.set("Praxis could not check the local requirements.");
+    } finally {
+      this.scanning.set(false);
+    }
+  }
+
+  protected async applySetup(): Promise<void> {
+    if (this.applying() || this.scanning()) return;
+    this.applying.set(true);
+    this.setupStatus.set("");
+    try {
+      const result = await this.bridge.applySetup({
+        approved: true, installWorker: this.installWorker(),
+        reuseProvider: this.inventory()?.provider === "reusable" && this.reuseProvider(),
+      });
+      if (result.status === "ok") this.inventory.set(result.data);
+      else this.setupStatus.set(result.error.message);
+      await this.host.refresh();
+    } catch {
+      this.setupStatus.set("Praxis could not finish setting up this device.");
+    } finally {
+      this.applying.set(false);
     }
   }
 

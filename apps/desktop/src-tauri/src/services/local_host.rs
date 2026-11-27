@@ -22,19 +22,30 @@ pub(crate) enum LaunchStatus {
 
 pub(crate) enum HostCommand {
     Retry,
+    Reload,
     Shutdown,
 }
 
 pub(crate) fn supervise(
     root: PathBuf,
+    setup_data: PathBuf,
     commands: Receiver<HostCommand>,
     publish: impl Fn(LaunchStatus),
 ) {
-    let mut child = launch(&root, &publish);
+    let mut child = launch(&root, &setup_data, &publish);
     loop {
         match commands.recv_timeout(CHECK_INTERVAL) {
             Ok(HostCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
-            Ok(HostCommand::Retry) if child.is_none() => child = launch(&root, &publish),
+            Ok(HostCommand::Retry) if child.is_none() => {
+                child = launch(&root, &setup_data, &publish)
+            }
+            Ok(HostCommand::Reload) => {
+                publish(LaunchStatus::Starting);
+                if let Some(owned) = child.take() {
+                    owned.stop();
+                }
+                child = launch(&root, &setup_data, &publish);
+            }
             Ok(HostCommand::Retry) | Err(RecvTimeoutError::Timeout) => {}
         }
         if let Some(owned) = &mut child {
@@ -55,9 +66,9 @@ pub(crate) fn supervise(
     }
 }
 
-fn launch(root: &Path, publish: &impl Fn(LaunchStatus)) -> Option<OwnedHost> {
+fn launch(root: &Path, setup_data: &Path, publish: &impl Fn(LaunchStatus)) -> Option<OwnedHost> {
     publish(LaunchStatus::Starting);
-    match OwnedHost::spawn(root) {
+    match OwnedHost::spawn(root, setup_data) {
         Ok(child) => Some(child),
         Err(message) => {
             publish(LaunchStatus::Failed(message));
@@ -75,7 +86,7 @@ struct OwnedHost {
 }
 
 impl OwnedHost {
-    fn spawn(root: &Path) -> Result<Self, &'static str> {
+    fn spawn(root: &Path, setup_data: &Path) -> Result<Self, &'static str> {
         let node = root
             .join("bin")
             .join(format!("node{}", std::env::consts::EXE_SUFFIX));
@@ -93,6 +104,7 @@ impl OwnedHost {
             .arg(entrypoint)
             .current_dir(root)
             .env("PRAXIS_DESKTOP_HOST", "1")
+            .env("PRAXIS_MANAGED_HOME", setup_data)
             .env("PRAXIS_PORT", "0")
             .env_remove("NODE_OPTIONS")
             .env_remove("NODE_PATH")

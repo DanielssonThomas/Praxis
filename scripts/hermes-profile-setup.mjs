@@ -79,7 +79,7 @@ export async function prepareDedicatedRoot(home, markerName, contents) {
   }
 }
 
-export function hermesCommand(binary, home) {
+export function hermesEnvironment(home) {
   const env = {
     PATH: process.env.PATH,
     HOME: homedir(),
@@ -91,7 +91,11 @@ export function hermesCommand(binary, home) {
   for (const name of ["SystemRoot", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "HERMES_RUNTIME_DIR"]) {
     if (process.env[name]) env[name] = process.env[name];
   }
-  return (args) => execute(binary, args, { env, timeout: 30_000, windowsHide: true });
+  return env;
+}
+
+export function hermesCommand(binary, home) {
+  return (args) => execute(binary, args, { env: hermesEnvironment(home), timeout: 30_000, windowsHide: true });
 }
 
 export async function checkHermes(binary, home) {

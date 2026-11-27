@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { bundleDesktopAxiom } from "../../../scripts/desktop-setup-downloads.mjs";
 
 const repository = fileURLToPath(new URL("../../../", import.meta.url));
 const desktop = join(repository, "apps", "desktop");
@@ -65,9 +66,14 @@ try {
 
   const setup = join(host, "setup");
   await mkdir(setup);
-  for (const file of ["install-hermes-manager.mjs", "hermes-profile-setup.mjs", "hermes-manager-soul.md"]) {
+  for (const file of [
+    "install-hermes-manager.mjs", "install-hermes-worker.mjs", "hermes-profile-setup.mjs",
+    "hermes-manager-soul.md", "hermes-worker-soul.md", "desktop-setup.mjs",
+    "desktop-setup-downloads.mjs", "desktop-setup-profiles.mjs", "desktop-setup-runtime.mjs",
+  ]) {
     await cp(join(repository, "scripts", file), join(setup, file));
   }
+  await bundleDesktopAxiom(workspace, join(setup, "axiom"));
 
   const bundle = JSON.stringify({
     ...(release && target === "deb" ? { version: "1.0.0" } : {}),

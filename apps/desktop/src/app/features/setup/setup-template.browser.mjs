@@ -12,18 +12,30 @@ function installFixture(options = {}) {
   let retries = 0;
   let unlocks = 0;
   let settings = { manager: { profile: "praxis-manager", runtime: "hermes", model: null }, display: { autoPresent: true } };
+  let inventory = options.inventory;
+  let setupRequest = null;
   window.isTauri = true;
   window.setupFixture = {
     failHost() { host = "unavailable"; },
     setManagerConnection(next) { managerConnection = next; },
     settings() { return settings; },
     requests() { return { retries, unlocks }; },
+    setupRequest() { return setupRequest; },
   };
   window.__TAURI_INTERNALS__ = {
     async invoke(command, args) {
       switch (command) {
         case "setup_environment":
           return options.environment ?? { os: "linux", architecture: "x64", hostDirectory: "/usr/lib/Praxis/host" };
+        case "inspect_setup":
+          if (inventory) return inventory;
+          throw new Error("Fixture uses manual setup");
+        case "apply_setup":
+          setupRequest = args.request;
+          inventory = { ...inventory, hermesVersion: "0.23.3", hermesReady: true, managerReady: true,
+            workerReady: setupRequest.installWorker, localAccessReady: true, provider: "ready" };
+          managerConnection = "connected";
+          return inventory;
         case "host_status":
           if (host === "unavailable") {
             throw { code: "host_unavailable", message: "The local Praxis host resources are missing." };
@@ -49,6 +61,32 @@ function installFixture(options = {}) {
     },
   };
 }
+
+test("first run explains detected requirements and provisions only after approval", async (t) => {
+  const inventory = {
+    nodeVersion: "24.22.3", systemNodeVersion: "22.18.0", hermesVersion: null, hermesReady: false,
+    axiomRequired: true, axiomReady: true, managerProfile: "praxis-manager", managerReady: false,
+    workerProfile: "praxis-worker", workerReady: false, localAccessReady: false, provider: "reusable",
+    modelCommand: null, workerModelCommand: null, manual: false, problem: null,
+  };
+  const page = await open(t, narrow, "setup-install-approval", "", {
+    initialize: `(${installFixture.toString()})(${JSON.stringify({ host: "ready", inventory })})`,
+    workspaceConnected: false,
+  });
+  const requirements = page.getByRole("list", { name: "Praxis requirements" });
+  await requirements.getByText("Node.js", { exact: true }).waitFor();
+  await requirements.getByText(/Bundled 24\.22\.3/).waitFor();
+  await requirements.getByText(/Install Hermes Agent/).waitFor();
+  assert.equal(await page.evaluate(() => window.setupFixture.setupRequest()), null);
+  await page.getByRole("button", { name: "Approve and set up" }).click();
+  await requirements.getByText(/Hermes Agent 0\.23\.3 is ready/).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.setupFixture.setupRequest()), {
+    approved: true, installWorker: true, reuseProvider: true,
+  });
+  await page.getByRole("button", { name: "Open workspace" }).waitFor();
+  assert.equal(await page.getByRole("textbox", { name: "Operator token" }).count(), 0);
+  await assertLayout(page);
+});
 
 test("a disconnected native window exposes only Setup, even on saved workspace routes", async (t) => {
   const page = await open(t, narrow, "setup-only-deep-link", "#/overview", {

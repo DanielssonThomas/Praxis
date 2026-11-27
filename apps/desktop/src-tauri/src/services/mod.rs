@@ -7,3 +7,4 @@ pub(crate) mod overview;
 pub(crate) mod reports;
 pub(crate) mod session_control;
 pub(crate) mod settings;
+pub(crate) mod setup;

@@ -24,8 +24,9 @@ pub(crate) async fn unlock(
     credential: &str,
     days: u8,
 ) -> Result<ReportResult, WorkflowError> {
-    let authorization =
-        OperatorSessions::authorization(credential).ok_or_else(rejected_credential)?;
+    let authorization = sessions
+        .resolve(credential)
+        .ok_or_else(rejected_credential)?;
     let result = request(
         client,
         host,

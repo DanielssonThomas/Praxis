@@ -7,7 +7,7 @@ import type { ManagerFrame, ManagerTurnRequest } from "../../generated/desktop-i
 export type {
   ActivityCard, DecideActivityRequest, ManagerConnection, ManagerFrame, ManagerMessage, ManagerResource,
   OperatorDecision, OverviewPane, OverviewProjection, SessionControl, SessionControlRequest,
-  SetupEnvironment, UsageMeasurement, WorkflowError,
+  SetupEnvironment, SetupInventory, UsageMeasurement, WorkflowError,
 } from "../../generated/desktop-ipc";
 
 @Injectable({ providedIn: "root" })
@@ -16,6 +16,8 @@ export class DesktopBridge {
   readonly hostStatus = commands.hostStatus;
   readonly retryHost = commands.retryHost;
   readonly setupEnvironment = commands.setupEnvironment;
+  readonly inspectSetup = commands.inspectSetup;
+  readonly applySetup = commands.applySetup;
   readonly unlockManager = commands.unlockManager;
   readonly lockManager = commands.lockManager;
   readonly unlockOverview = commands.unlockOverview;

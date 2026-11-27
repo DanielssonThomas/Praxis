@@ -1,6 +1,8 @@
 use crate::models::host_status::{HostStatus, SetupEnvironment};
 use crate::models::ipc_error::{IpcError, IpcErrorCode};
+use crate::models::setup::{SetupInventory, SetupRequest};
 use crate::services::host_http::HostClient;
+use crate::services::setup::{DesktopSetup, setup_failed};
 use crate::state::host::ManagedHost;
 use tauri::{AppHandle, Manager, State};
 
@@ -32,4 +34,33 @@ pub(crate) async fn host_status(
 pub(crate) fn retry_host(host: State<'_, ManagedHost>) -> Result<(), IpcError> {
     host.retry()
         .map_err(|message| IpcError::new(IpcErrorCode::HostRetryFailed, message))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn inspect_setup(
+    setup: State<'_, DesktopSetup>,
+) -> Result<SetupInventory, IpcError> {
+    let setup = setup.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || setup.inspect())
+        .await
+        .map_err(setup_failed)?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn apply_setup(
+    request: SetupRequest,
+    setup: State<'_, DesktopSetup>,
+    host: State<'_, ManagedHost>,
+) -> Result<SetupInventory, IpcError> {
+    let setup = setup.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || setup.apply(request))
+        .await
+        .map_err(setup_failed)??;
+    if result.can_connect() {
+        host.reload()
+            .map_err(|message| IpcError::new(IpcErrorCode::HostRetryFailed, message))?;
+    }
+    Ok(result)
 }

@@ -10,6 +10,7 @@ const settled = new Set(["completed", "failed", "interrupted", "stopped", "unkno
 export class ManagerService {
   private readonly native = inject(DesktopBridge);
   private generation = 0;
+  private deviceAttempted = false;
   private readonly pending = signal<{ turnId: string; prompt: string } | null>(null);
   private readonly selection = signal<ManagerCardSelection | null>(null);
   readonly supported = this.native.available;
@@ -22,6 +23,12 @@ export class ManagerService {
   readonly selectedCard = this.selection.asReadonly();
   readonly usage = signal<UsageMeasurement | null>(null);
   readonly status = signal(this.supported ? "" : "The desktop Manager connection is unavailable.");
+
+  unlockDevice(): void {
+    if (this.deviceAttempted) return;
+    this.deviceAttempted = true;
+    if (!this.unlocked()) void this.unlock("");
+  }
 
   async unlock(token: string): Promise<void> {
     if (this.unlocking()) return;
@@ -59,7 +66,7 @@ export class ManagerService {
 
   submit(prompt: string): string | undefined {
     if (!this.supported) return "The desktop Manager connection is unavailable.";
-    if (!this.unlocked()) return "Open Manager with the operator token before sending.";
+    if (!this.unlocked()) return "Open Manager before sending.";
     if (this.pending()) return this.active() ? "Wait for the current turn." : "Reconnect to continue the current turn.";
     const turnId = crypto.randomUUID();
     this.turns.update((turns) => [...turns, {

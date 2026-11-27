@@ -1,0 +1,182 @@
+import { chmod, mkdir, mkdtemp, open, realpath, rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { isAbsolute, join } from "node:path";
+import { readSettings, saveSettings, settingsPath } from "@praxis/settings";
+import { downloadHermes, findExecutable, hermesVersion, run } from "./desktop-setup-downloads.mjs";
+import { hermesEnvironment, isPhysicalPath } from "./hermes-profile-setup.mjs";
+import {
+  bundledPolicy, policyInstalled, providerReady, provisionProfile, reusableProvider, workerProfile, writeLocalFile,
+} from "./desktop-setup-profiles.mjs";
+import {
+  connectionFile, externalWorkspace, managerHome, mcpEndpoint, newConnection, profileLocation, readConnection, workerHome, writeAuthority,
+} from "./desktop-setup-runtime.mjs";
+
+const windows = process.platform === "win32";
+const portablePaths = [join(homedir(), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"];
+const windowsHermes = windows && process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "hermes", "bin");
+const root = process.env.PRAXIS_MANAGED_HOME;
+if (!root || !isAbsolute(root)) throw new Error("The local Praxis data folder is unavailable.");
+
+async function systemNode() {
+  const executable = await findExecutable("node", portablePaths);
+  if (!executable || await realpath(executable) === await realpath(process.execPath)) return null;
+  try {
+    const { stdout } = await run(executable, ["--version"], {
+      env: hermesEnvironment(tmpdir()), timeout: 4_000, windowsHide: true, maxBuffer: 8192,
+    });
+    return /^v(\d+\.\d+\.\d+)\s*$/.exec(stdout)?.[1] ?? null;
+  } catch { return null; }
+}
+
+async function probeHermes(binary, home, portable = false) {
+  const { stdout } = await run(binary, ["--version"], {
+    env: hermesEnvironment(home), timeout: 15_000, windowsHide: true, maxBuffer: 16 * 1024,
+  });
+  const version = /^Hermes Agent v(\d+\.\d+\.\d+|unknown)\b/m.exec(stdout)?.[1];
+  // The verified source archive omits Git metadata, which upstream's version command uses for its display version.
+  if (portable && version === "unknown") return hermesVersion;
+  return version === "unknown" ? null : version ?? null;
+}
+
+async function inspectHermes(state) {
+  const system = await findExecutable("hermes", [...portablePaths, windowsHermes].filter(Boolean));
+  const configured = isAbsolute(process.env.PRAXIS_HERMES_BIN ?? "") ? process.env.PRAXIS_HERMES_BIN : undefined;
+  const candidates = new Set([state?.binary, configured, system].filter(Boolean));
+  if (!candidates.size) return { version: null, ready: false };
+  const temp = await mkdtemp(join(await realpath(tmpdir()), "praxis-hermes-discovery-"));
+  let detected;
+  try {
+    for (const binary of candidates) {
+      try {
+        const portable = state?.portableHermes && binary === state.binary;
+        const version = await probeHermes(binary, temp, portable);
+        if (version === hermesVersion) return { binary, version, ready: true, portable: Boolean(portable) };
+        if (!detected) detected = { binary, version, ready: false };
+      } catch { /* Other native launchers may still be usable. */ }
+    }
+    return detected ?? { version: null, ready: false };
+  } finally {
+    await rm(temp, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+function modelCommand(binary, home, profile) {
+  if (windows) {
+    const quote = (value) => "'" + value.replaceAll("'", "''") + "'";
+    return `$env:HERMES_HOME = ${quote(home)}\n& ${quote(binary)} -p ${profile} model`;
+  }
+  const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
+  return `HERMES_HOME=${quote(home)} ${quote(binary)} -p ${profile} model`;
+}
+
+async function inspect(problem = null) {
+  const settings = await readSettings(settingsPath());
+  const manual = externalWorkspace();
+  const state = manual ? undefined : await readConnection(root);
+  const [hermes, systemNodeVersion, axiomReady] = await Promise.all([
+    inspectHermes(state), systemNode(), policyInstalled(bundledPolicy),
+  ]);
+  const installed = Boolean(state?.prepared);
+  const managerProfile = state?.managerProfile ?? settings.manager.profile;
+  const provider = state?.managerModelReady ? "ready"
+    : hermes.binary && await reusableProvider(hermes.binary) ? "reusable" : "signIn";
+  return {
+    nodeVersion: process.versions.node, systemNodeVersion, hermesVersion: hermes.version, hermesReady: hermes.ready,
+    axiomRequired: settings.policy.axiomEnabled, axiomReady, managerProfile, managerReady: installed,
+    workerProfile, workerReady: installed && state.installWorker, localAccessReady: installed,
+    provider, modelCommand: installed && !state.managerModelReady ? modelCommand(state.binary, managerHome(root), managerProfile) : null,
+    workerModelCommand: installed && state.installWorker && !state.workerModelReady
+      ? modelCommand(state.binary, workerHome(root), workerProfile) : null,
+    manual, problem,
+  };
+}
+
+async function apply(installWorker, reuse) {
+  if (externalWorkspace()) return inspect("This desktop already uses a manually configured connection.");
+  let problem = "Praxis could not prepare the local setup folder.";
+  try {
+    await mkdir(root, { recursive: true, mode: 0o700 });
+    if (!await isPhysicalPath(root)) throw new Error("The setup directory is redirected.");
+    if (!windows) await chmod(root, 0o700);
+    const lockPath = join(root, ".setup.lock");
+    const lock = await open(lockPath, "wx", 0o600).catch((error) => {
+      if (error.code === "EEXIST") problem = "Setup is already running. Close any other Praxis window and try again.";
+      throw error;
+    });
+    try {
+      problem = "Review the Manager profile name and Axiom selection in Advanced setup.";
+      const settings = await readSettings(settingsPath());
+      const profile = settings.manager.profile;
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(profile) || ["default", workerProfile].includes(profile) || profile.length > 64 ||
+          (settings.policy.axiomEnabled && settings.policy.profiles.length > 0)) throw new Error("Unsupported setup selection.");
+
+      problem = "The packaged Axiom policy is missing. Reinstall the Praxis app and try again.";
+      if (settings.policy.axiomEnabled && !await policyInstalled(bundledPolicy)) throw new Error("Missing Axiom policy.");
+      let state = await readConnection(root);
+      if (state && state.managerProfile !== profile) {
+        problem = "Restore the Manager profile name originally prepared for this device before retrying.";
+        throw new Error("Managed profile name changed.");
+      }
+      const hermes = await inspectHermes(state);
+      let binary = hermes.binary;
+      let portableHermes = hermes.portable ?? false;
+      if (!hermes.ready) {
+        problem = "Praxis could not download or prepare Hermes Agent. Check the network connection and try again.";
+        const directory = await mkdtemp(join(root, "hermes-runtime-"));
+        try {
+          binary = await downloadHermes(directory);
+          if (await probeHermes(binary, join(directory, "probe-home"), true) !== hermesVersion) {
+            throw new Error("The downloaded Hermes launcher could not be verified.");
+          }
+          portableHermes = true;
+        } catch (error) {
+          await rm(directory, { recursive: true, force: true, maxRetries: 3 });
+          throw error;
+        }
+      }
+
+      problem = "Praxis could not prepare the selected Hermes profiles and their local credentials.";
+      if (!state) state = await newConnection(binary, profile, installWorker, portableHermes);
+      state.binary = binary;
+      state.portableHermes = portableHermes;
+      const stateFile = connectionFile(root);
+      await writeLocalFile(stateFile, JSON.stringify(state));
+      const imported = reuse ? await reusableProvider(binary) : undefined;
+      for (const role of state.installWorker ? ["manager", "worker"] : ["manager"]) {
+        const worker = role === "worker";
+        const home = worker ? workerHome(root) : managerHome(root);
+        await provisionProfile(binary, home, worker ? workerProfile : profile, role, mcpEndpoint(state), state[role],
+          settings.policy.axiomEnabled, imported);
+      }
+      await writeAuthority(root, state);
+      if (state.installWorker && settings.worker.runtime !== "hermes") {
+        await saveSettings(settingsPath(), { ...settings, worker: { ...settings.worker, runtime: "hermes" } });
+      }
+      state.managerModelReady = await providerReady(binary, managerHome(root), profile);
+      state.workerModelReady = state.installWorker && await providerReady(binary, workerHome(root), workerProfile);
+      state.prepared = true;
+      await writeLocalFile(stateFile, JSON.stringify(state));
+      return inspect();
+    } finally {
+      await lock.close();
+      await rm(lockPath, { force: true });
+    }
+  } catch {
+    return inspect(problem);
+  }
+}
+
+try {
+  const [action, ...flags] = process.argv.slice(2);
+  if (action === "inspect" && !flags.length) console.log(JSON.stringify(await inspect()));
+  else if (action === "apply" && flags.includes("--approved") && flags.every((flag) =>
+    ["--approved", "--worker", "--reuse-provider"].includes(flag))) {
+    console.log(JSON.stringify(await apply(flags.includes("--worker"), flags.includes("--reuse-provider"))));
+  } else {
+    console.error("Praxis setup requires explicit approval before it can install or configure anything.");
+    process.exitCode = 1;
+  }
+} catch {
+  console.error("Praxis could not inspect the local setup.");
+  process.exitCode = 1;
+}

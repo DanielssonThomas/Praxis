@@ -25,7 +25,7 @@ pub(crate) async fn unlock(
     sessions: &OperatorSessions,
     token: &str,
 ) -> Result<Vec<ActivityCard>, WorkflowError> {
-    let authorization = OperatorSessions::authorization(token).ok_or_else(denied)?;
+    let authorization = sessions.resolve(token).ok_or_else(denied)?;
     let cards = read(client, host, Some(authorization.clone())).await?;
     sessions.remember(SCOPE, authorization);
     Ok(cards)

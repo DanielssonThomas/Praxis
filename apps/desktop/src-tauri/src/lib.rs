@@ -4,6 +4,7 @@ mod services;
 mod state;
 
 use services::host_http::HostClient;
+use services::setup::DesktopSetup;
 use specta_typescript::Typescript;
 use state::host::ManagedHost;
 use state::manager_stream::ManagerStreams;
@@ -19,9 +20,11 @@ pub fn run() -> tauri::Result<()> {
     tauri::Builder::default()
         .setup(|app| {
             let root = app.path().resource_dir()?.join("host");
+            let setup_data = app.path().app_local_data_dir()?.join("setup");
             app.manage(HostClient::new()?);
-            app.manage(ManagedHost::start(root)?);
-            app.manage(OperatorSessions::default());
+            app.manage(DesktopSetup::new(root.clone(), setup_data.clone()));
+            app.manage(OperatorSessions::with_device(&setup_data));
+            app.manage(ManagedHost::start(root, setup_data)?);
             app.manage(ManagerStreams::default());
             Ok(())
         })

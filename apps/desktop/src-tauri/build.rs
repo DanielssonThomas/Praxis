@@ -3,6 +3,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "host_status",
         "retry_host",
         "setup_environment",
+        "inspect_setup",
+        "apply_setup",
         "kanban_list",
         "kanban_unlock",
         "kanban_lock",

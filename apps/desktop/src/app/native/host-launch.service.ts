@@ -12,6 +12,7 @@ export class HostLaunchService {
   readonly status = signal<string | null>("Starting the local Praxis host.");
   readonly runtimeVersion = signal<string | null>(null);
   readonly managerConnection = signal<ManagerConnection | null>(this.native ? null : "unconfigured");
+  readonly deviceOperator = signal(false);
   readonly canRetry = signal(false);
   readonly retrying = signal(false);
   private pendingCheck?: Promise<void>;
@@ -68,6 +69,7 @@ export class HostLaunchService {
       const starting = result.data.stage === "starting";
       this.status.set(starting ? "Starting the local Praxis host." : null);
       this.runtimeVersion.set(result.data.nodeVersion);
+      this.deviceOperator.set(result.data.deviceOperator === true);
       if (!starting) this.managerConnection.set(result.data.managerConnection ?? "unavailable");
       else if (this.managerConnection() !== null) this.managerConnection.set("unavailable");
       this.canRetry.set(false);
@@ -87,6 +89,7 @@ export class HostLaunchService {
     this.status.set(message);
     this.runtimeVersion.set(null);
     this.managerConnection.set("unavailable");
+    this.deviceOperator.set(false);
     this.canRetry.set(true);
   }
 }

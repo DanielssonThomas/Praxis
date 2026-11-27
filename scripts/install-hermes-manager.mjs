@@ -11,7 +11,7 @@ import {
 const rootContents = '{"owner":"praxis","schemaVersion":1}\n';
 const mcpSetting = "mcp_servers.praxis";
 
-async function prepareRoot(home) {
+export async function prepareManagerRoot(home) {
   await prepareDedicatedRoot(home, ".praxis-manager-root", rootContents);
   const config = join(home, "config.yaml");
   if (!await present(config)) {
@@ -90,7 +90,7 @@ async function install(values) {
     const axiom = policy.axiomEnabled
       ? await assembleAxiom(absolute(values["axiom-root"] ?? process.env.PRAXIS_AXIOM_ROOT, "--axiom-root"), staging)
       : undefined;
-    await prepareRoot(home);
+    await prepareManagerRoot(home);
     await ensureProfile(hermesCommand(binary, home), home, profile, endpoint);
 
     const localPolicy = applyAxiom(axiom, { home, profile }, values.update);

@@ -8,6 +8,8 @@ export const commands = {
 	hostStatus: (options?: InvokeOptions) => typedError<HostStatus_Serialize, IpcError>(__TAURI_INVOKE("host_status", undefined, options)),
 	retryHost: (options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("retry_host", undefined, options)),
 	setupEnvironment: (options?: InvokeOptions) => typedError<SetupEnvironment, IpcError>(__TAURI_INVOKE("setup_environment", undefined, options)),
+	inspectSetup: (options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("inspect_setup", undefined, options)),
+	applySetup: (request: SetupRequest, options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("apply_setup", { request }, options)),
 	kanbanList: (options?: InvokeOptions) => typedError<KanbanBoard_Serialize, KanbanError>(__TAURI_INVOKE("kanban_list", undefined, options)),
 	kanbanUnlock: (credential: string, options?: InvokeOptions) => typedError<KanbanBoard_Serialize, KanbanError>(__TAURI_INVOKE("kanban_unlock", { credential }, options)),
 	kanbanLock: (options?: InvokeOptions) => __TAURI_INVOKE<void>("kanban_lock", undefined, options),
@@ -94,6 +96,7 @@ export type HostStatus_Deserialize = {
 	stage: HostStage,
 	nodeVersion?: string | null,
 	managerConnection?: ManagerConnection | null,
+	deviceOperator?: boolean | null,
 	retryAfterMs?: number | null,
 };
 
@@ -101,6 +104,7 @@ export type HostStatus_Serialize = {
 	stage: HostStage,
 	nodeVersion: string | null,
 	managerConnection?: ManagerConnection,
+	deviceOperator?: boolean,
 	retryAfterMs?: number,
 };
 
@@ -113,7 +117,7 @@ export type IpcError = {
 	message: string,
 };
 
-export type IpcErrorCode = "host_unavailable" | "host_timed_out" | "invalid_host_response" | "host_retry_failed";
+export type IpcErrorCode = "host_unavailable" | "host_timed_out" | "invalid_host_response" | "host_retry_failed" | "setup_failed";
 
 export type IssueNumber = number;
 
@@ -329,6 +333,8 @@ export type PortableSettings_Serialize = {
 	reports?: ReportPreferences_Serialize,
 };
 
+export type ProviderSetup = "ready" | "reusable" | "signIn";
+
 export type ReportBucket = ReportBucket_Serialize | ReportBucket_Deserialize;
 
 export type ReportBucket_Deserialize = {
@@ -464,6 +470,52 @@ export type SetupEnvironment = {
 	os: DesktopOs,
 	architecture: string,
 	hostDirectory: string,
+};
+
+export type SetupInventory = SetupInventory_Serialize | SetupInventory_Deserialize;
+
+export type SetupInventory_Deserialize = {
+	nodeVersion: string,
+	systemNodeVersion?: string | null,
+	hermesVersion?: string | null,
+	hermesReady: boolean,
+	axiomRequired: boolean,
+	axiomReady: boolean,
+	managerProfile: string,
+	managerReady: boolean,
+	workerProfile: string,
+	workerReady: boolean,
+	localAccessReady: boolean,
+	provider: ProviderSetup,
+	modelCommand?: string | null,
+	workerModelCommand?: string | null,
+	manual: boolean,
+	problem?: string | null,
+};
+
+export type SetupInventory_Serialize = {
+	nodeVersion: string,
+	systemNodeVersion: string | null,
+	hermesVersion: string | null,
+	hermesReady: boolean,
+	axiomRequired: boolean,
+	axiomReady: boolean,
+	managerProfile: string,
+	managerReady: boolean,
+	workerProfile: string,
+	workerReady: boolean,
+	localAccessReady: boolean,
+	provider: ProviderSetup,
+	modelCommand: string | null,
+	workerModelCommand: string | null,
+	manual: boolean,
+	problem: string | null,
+};
+
+export type SetupRequest = {
+	approved: boolean,
+	installWorker: boolean,
+	reuseProvider: boolean,
 };
 
 export type TaskSummary = {

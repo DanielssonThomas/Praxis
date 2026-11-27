@@ -12,6 +12,11 @@ import { overviewRoutesFromEnv } from "./overview-server.js";
 import { reportsRoutesFromEnv } from "./reports-server.js";
 
 const desktopLaunch = process.env.PRAXIS_DESKTOP_HOST === "1";
+const desktopConnection: { ready(): Promise<boolean> } | undefined = desktopLaunch && process.env.PRAXIS_MANAGED_HOME
+  ? await import(new URL("../../setup/desktop-setup-runtime.mjs", import.meta.url).href)
+    .then(({ restoreDesktopConnection }) => restoreDesktopConnection(process.env.PRAXIS_MANAGED_HOME))
+    .catch(() => undefined)
+  : undefined;
 const port = Number(process.env.PRAXIS_PORT ?? 3210);
 if (!Number.isInteger(port) || port < 0 || port > 65535) {
   throw new Error("Set PRAXIS_PORT to an integer from 0 to 65535.");
@@ -59,11 +64,16 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
       response.writeHead(405, { Allow: "GET" }).end();
       return;
     }
+    let managerConnection = await managerForeground.connection();
+    if (managerConnection === "connected" && desktopConnection && !await desktopConnection.ready()) {
+      managerConnection = "unavailable";
+    }
     response.writeHead(200, {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
     }).end(JSON.stringify({
-      protocolVersion: 1, nodeVersion: process.versions.node, managerConnection: await managerForeground.connection(),
+      protocolVersion: 1, nodeVersion: process.versions.node, managerConnection,
+      ...(desktopConnection ? { deviceOperator: true } : {}),
     }));
     return;
   }

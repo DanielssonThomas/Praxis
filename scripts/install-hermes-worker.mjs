@@ -37,7 +37,7 @@ async function configureProfile(native, profile, endpoint) {
   }
 }
 
-async function installProfile(home, profile, binary, endpoint, axiom, replace) {
+export async function installWorkerProfile(home, profile, binary, endpoint, axiom, replace) {
   const profiles = join(home, "profiles");
   const directory = join(profiles, profile);
   const seed = await readFile(new URL("./hermes-worker-soul.md", import.meta.url));
@@ -106,22 +106,24 @@ async function install(values) {
     await prepareDedicatedRoot(home, rootMarker, JSON.stringify({ owner: "praxis", schemaVersion: 1, profile }) + "\n");
     const marker = join(home, rootMarker);
     if (await realpath(marker) !== marker) throw new Error("Use a physical Hermes worker installation marker.");
-    const localPolicy = await installProfile(home, profile, binary, endpoint, axiom, values.replace);
+    const localPolicy = await installWorkerProfile(home, profile, binary, endpoint, axiom, values.replace);
     console.log(JSON.stringify({ profile, home, policy: localPolicy }));
   } finally {
     await rm(staging, { recursive: true, force: true });
   }
 }
 
-try {
-  const { values } = parseArgs({ options: {
-    "hermes-bin": { type: "string" }, "hermes-home": { type: "string" }, profile: { type: "string" },
-    "axiom-root": { type: "string" }, "mcp-origin": { type: "string" }, replace: { type: "boolean" },
-    help: { type: "boolean", short: "h" },
-  } });
-  if (values.help) console.log(usage);
-  else await install(values);
-} catch (error) {
-  console.error(error.message);
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    const { values } = parseArgs({ options: {
+      "hermes-bin": { type: "string" }, "hermes-home": { type: "string" }, profile: { type: "string" },
+      "axiom-root": { type: "string" }, "mcp-origin": { type: "string" }, replace: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    } });
+    if (values.help) console.log(usage);
+    else await install(values);
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 }

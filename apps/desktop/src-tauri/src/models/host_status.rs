@@ -62,6 +62,8 @@ pub(crate) struct HostStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     manager_connection: Option<ManagerConnection>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    device_operator: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     retry_after_ms: Option<u16>,
 }
 
@@ -71,15 +73,21 @@ impl HostStatus {
             stage: HostStage::Starting,
             node_version: None,
             manager_connection: None,
+            device_operator: None,
             retry_after_ms: Some(250),
         }
     }
 
-    pub(crate) fn ready(node_version: String, manager_connection: ManagerConnection) -> Self {
+    pub(crate) fn ready(
+        node_version: String,
+        manager_connection: ManagerConnection,
+        device_operator: Option<bool>,
+    ) -> Self {
         Self {
             stage: HostStage::Ready,
             node_version: Some(node_version),
             manager_connection: Some(manager_connection),
+            device_operator,
             retry_after_ms: None,
         }
     }
@@ -100,7 +108,8 @@ mod tests {
         assert_eq!(
             to_value(HostStatus::ready(
                 "24.22.3".into(),
-                ManagerConnection::Connected
+                ManagerConnection::Connected,
+                None,
             ))
             .unwrap(),
             json!({"stage": "ready", "nodeVersion": "24.22.3", "managerConnection": "connected"})

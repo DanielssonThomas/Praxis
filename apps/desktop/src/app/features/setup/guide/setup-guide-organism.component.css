@@ -54,7 +54,33 @@ section {
 }
 
 h2 { margin: 0 0 0.5rem; font-size: clamp(1.15rem, 3vw, 1.4rem); line-height: 1.25; }
+h3 { margin: 0 0 0.45rem; font-size: 0.95rem; }
 p { margin: 0 0 0.65rem; color: var(--muted); font-size: 0.87rem; overflow-wrap: anywhere; }
+
+.requirements {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.requirements li {
+  display: grid;
+  grid-template-columns: 1.3rem minmax(0, 1fr);
+  align-items: start;
+  gap: 0.48rem;
+  padding-block: 0.39rem;
+  border-block-end: 1px solid var(--border);
+  font-size: 0.86rem;
+}
+
+.requirements li > span { color: var(--muted); text-align: center; }
+.requirements .ready > span { color: var(--accent); }
+.requirements p { margin: 0; }
+.setup-options { display: grid; gap: 0.5rem; margin-block: 0.85rem; font-size: 0.87rem; }
+.setup-options label { display: flex; align-items: flex-start; gap: 0.45rem; }
+.setup-options input { margin-block-start: 0.3rem; accent-color: var(--accent); }
+.setup-consent { margin-block-start: 0.75rem; }
+.setup-status { margin-block-start: 0.7rem; color: var(--text); }
 
 .host-check, details {
   margin-block-start: 0.9rem;

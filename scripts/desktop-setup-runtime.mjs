@@ -1,0 +1,170 @@
+import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { HermesRuntime } from "@praxis/hermes-runtime";
+import { mcpAuthoritySchema } from "@praxis/mcp";
+import { hermesEnvironment } from "./hermes-profile-setup.mjs";
+import { readLocalFile, workerProfile } from "./desktop-setup-profiles.mjs";
+
+const managerPrincipal = "principal_praxis_manager";
+const workerPrincipal = "principal_praxis_worker";
+const token = () => randomBytes(32).toString("base64url");
+const digest = (credential) => createHash("sha256").update(credential).digest("hex");
+const localhost = (port) => `http://127.0.0.1:${port}`;
+const profiles = (directory, profile) => join(directory, "profiles", profile);
+export const connectionFile = (root) => join(root, "connection.json");
+export const managerHome = (root) => join(root, "hermes-manager");
+export const workerHome = (root) => join(root, "hermes-worker");
+export const managerOrigin = (state) => `${localhost(state.manager.port)}/p/${state.managerProfile}`;
+export const mcpEndpoint = (state) => `${localhost(state.mcpPort)}/mcp`;
+
+export function externalWorkspace() {
+  return ["PRAXIS_HERMES_ORIGIN", "PRAXIS_HERMES_API_KEY", "PRAXIS_MCP_CONFIG_FILE", "PRAXIS_OPERATOR_TOKEN_DIGEST"]
+    .some((name) => Boolean(process.env[name]));
+}
+
+function validCredentials(credential) {
+  return credential && /^[A-Za-z0-9_-]{43}$/.test(credential.gateway) && /^[A-Za-z0-9_-]{43}$/.test(credential.mcp)
+    && /^[A-Za-z0-9_-]{43}$/.test(credential.defaultGateway) && validPort(credential.port);
+}
+
+function validPort(port) { return Number.isInteger(port) && port > 1023 && port < 65536; }
+
+export async function readConnection(root) {
+  const content = await readLocalFile(connectionFile(root));
+  if (content === undefined) return;
+  const state = JSON.parse(content);
+  if (state.schemaVersion !== 1 || typeof state.binary !== "string" || !isAbsolute(state.binary) ||
+      !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(state.managerProfile) ||
+      ["default", workerProfile].includes(state.managerProfile) || state.managerProfile.length > 64 ||
+      !/^[A-Za-z0-9_-]{43}$/.test(state.operatorToken) || !validCredentials(state.manager) ||
+      !validCredentials(state.worker) || !validPort(state.mcpPort) ||
+      new Set([state.mcpPort, state.manager.port, state.worker.port]).size !== 3 ||
+      ![state.prepared, state.installWorker, state.managerModelReady, state.workerModelReady, state.portableHermes]
+        .every((value) => typeof value === "boolean")) {
+    throw new Error("The local connection file is invalid.");
+  }
+  return state;
+}
+
+async function reservePorts() {
+  // Keep all three reservations open together so a port cannot appear twice in the plan.
+  const servers = Array.from({ length: 3 }, () => createServer());
+  try {
+    return await Promise.all(servers.map(async (server) => {
+      await once(server.listen(0, "127.0.0.1"), "listening");
+      return server.address().port;
+    }));
+  } finally {
+    await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
+  }
+}
+
+export async function newConnection(binary, managerProfile, installWorker, portableHermes) {
+  const [mcpPort, managerPort, workerPort] = await reservePorts();
+  const credentials = (port) => ({ port, gateway: token(), defaultGateway: token(), mcp: token() });
+  return {
+    schemaVersion: 1, binary, managerProfile, installWorker, portableHermes, prepared: false, mcpPort,
+    managerModelReady: false, workerModelReady: false, operatorToken: token(),
+    manager: credentials(managerPort), worker: credentials(workerPort),
+  };
+}
+
+export async function writeAuthority(root, state) {
+  const file = join(root, "authority.json");
+  const principals = [[managerPrincipal, state.manager], ...(state.installWorker ? [[workerPrincipal, state.worker]] : [])];
+  const grants = principals.map(([principalId, value]) => ({
+    principalId, tokenDigest: digest(value.mcp), taskIds: [], sessions: [], actionKinds: [],
+  }));
+  const authority = mcpAuthoritySchema.parse({ schemaVersion: 1, database: join(root, "operations.sqlite"), grants });
+  const existing = await readLocalFile(file);
+  if (existing === undefined) {
+    await writeFile(file, JSON.stringify(authority) + "\n", { flag: "wx", mode: 0o600 });
+    return;
+  }
+  const prior = mcpAuthoritySchema.parse(JSON.parse(existing));
+  if (prior.database !== authority.database || grants.some(({ principalId, tokenDigest }) =>
+    !prior.grants.some((grant) => grant.principalId === principalId && grant.tokenDigest === tokenDigest))) {
+    throw new Error("The managed authority file does not match these profiles.");
+  }
+}
+
+async function mcpAvailable(state) {
+  try {
+    const response = await fetch(mcpEndpoint(state), {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(700),
+      headers: { authorization: "Bearer " + state.manager.mcp, "content-type": "application/json",
+        accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {
+        protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "praxis-desktop", version: "1" },
+      } }),
+    });
+    if (!response.ok) { await response.body?.cancel(); return false; }
+    const value = await response.json();
+    return value.result?.serverInfo?.name === "praxis";
+  } catch { return false; }
+}
+
+function launch(program, args, env) {
+  const service = spawn(program, args, { env, detached: true, windowsHide: true, stdio: "ignore" });
+  service.once("error", () => {});
+  service.unref();
+}
+
+async function gatewayAvailable(profile, credential) {
+  try {
+    const runtime = new HermesRuntime({ origin: `${localhost(credential.port)}/p/${profile}`, apiKey: credential.gateway });
+    return (await runtime.capabilities(AbortSignal.timeout(700))).submission.available;
+  } catch { return false; }
+}
+
+async function startGateway(state, home, profile, credential, multiplex) {
+  if (await gatewayAvailable(profile, credential)) return;
+  launch(state.binary, ["-p", multiplex ? "default" : profile, "gateway", "run"], {
+    ...hermesEnvironment(home),
+    PRAXIS_MANAGED_HOME: process.env.PRAXIS_MANAGED_HOME,
+    API_SERVER_ENABLED: "true", API_SERVER_HOST: "127.0.0.1", API_SERVER_PORT: String(credential.port),
+    ...(multiplex ? { API_SERVER_KEY: credential.defaultGateway } : {}),
+    AXIOM_HERMES_NODE: process.execPath,
+  });
+}
+
+export async function restoreDesktopConnection(root) {
+  if (externalWorkspace()) return;
+  const state = await readConnection(root);
+  if (!state?.prepared || !state.managerModelReady) return;
+  const authority = join(root, "authority.json");
+  const access = {
+    PRAXIS_MCP_CONFIG_FILE: authority,
+    PRAXIS_HERMES_ORIGIN: managerOrigin(state),
+    PRAXIS_HERMES_API_KEY: state.manager.gateway,
+    PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID: managerPrincipal,
+  };
+  // Restoration never downloads or changes profiles. These detached services can serve ongoing Hermes work after the window closes.
+  void (async () => {
+    if (!await mcpAvailable(state)) {
+      const cli = fileURLToPath(new URL("./cli.js", import.meta.resolve("@praxis/mcp")));
+      launch(process.execPath, [cli], {
+        ...hermesEnvironment(managerHome(root)), ...access, PRAXIS_MANAGED_HOME: root, PRAXIS_MCP_PORT: String(state.mcpPort),
+      });
+    }
+    await startGateway(state, managerHome(root), state.managerProfile, state.manager, true);
+    if (state.installWorker && state.workerModelReady) {
+      await startGateway(state, workerHome(root), workerProfile, state.worker, false);
+    }
+  })().catch(() => {});
+  Object.assign(process.env, access, {
+    PRAXIS_OPERATOR_TOKEN_DIGEST: digest(state.operatorToken),
+    PRAXIS_KANBAN_HERMES_BIN: state.binary,
+    PRAXIS_KANBAN_HERMES_HOME: managerHome(root),
+  });
+  return { ready: () => mcpAvailable(state) };
+}
+
+export function profileLocation(root, profile, worker = false) {
+  return profiles(worker ? workerHome(root) : managerHome(root), profile);
+}
