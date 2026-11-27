@@ -19,6 +19,7 @@
       <span aria-hidden="true">{{ current.hermesReady ? '✓' : '○' }}</span>
       <div><strong>Hermes</strong><p>
         @if (current.hermesReady) { Hermes Agent {{ current.hermesVersion }} is ready. }
+        @else if (current.hermesVersion === 'unknown') { Hermes was detected. Praxis will install its compatible Hermes Agent 0.23.3. }
         @else if (current.hermesVersion) { Found Hermes {{ current.hermesVersion }}. Install Hermes Agent 0.23.3 for Praxis. }
         @else { Install Hermes Agent 0.23.3. }
       </p></div>
@@ -39,14 +40,21 @@
     </li>
     <li [class.ready]="current.localAccessReady">
       <span aria-hidden="true">{{ current.localAccessReady ? '✓' : '○' }}</span>
-      <div><strong>Local access</strong><p>{{ current.localAccessReady ? 'Gateway and operator credentials are stored on this device.' : 'Praxis will create the gateway and operator credentials for this device.' }}</p></div>
+      <div>
+        <strong>Local access</strong>
+        <p>{{ current.localAccessReady ? 'Local credentials are saved on this device.' : 'Praxis will create the local credentials.' }}</p>
+        <details class="operator-help">
+          <summary>What is operator access?</summary>
+          <p>The gateway key authenticates Praxis to Hermes. Operator access authorizes your actions in Praxis, including reviewing and approving agent requests. Praxis manages both local credentials when you approve setup. Your model provider uses its own sign-in.</p>
+        </details>
+      </div>
     </li>
     <li [class.ready]="current.provider === 'ready'">
       <span aria-hidden="true">{{ current.provider === 'ready' ? '✓' : '○' }}</span>
       <div><strong>Model provider</strong><p>
         @switch (current.provider) {
           @case ('ready') { The Manager has a model configured. }
-          @case ('reusable') { Praxis found compatible model settings in your Hermes installation. }
+          @case ('reusable') { Praxis found an existing Hermes configuration. Compatible model settings can be reused. }
           @default { Sign in to a model provider or choose a local model after the profile is prepared. }
         }
       </p></div>
@@ -59,7 +67,7 @@
         (change)="installWorker.set($any($event.target).checked)"> Prepare the default Hermes worker profile</label>
       @if (current.provider === 'reusable') {
         <label><input type="checkbox" [checked]="reuseProvider()" [disabled]="applying()"
-          (change)="reuseProvider.set($any($event.target).checked)"> Reuse my detected Hermes model and API credential</label>
+          (change)="reuseProvider.set($any($event.target).checked)"> Reuse my compatible Hermes model and API credential</label>
       }
     </div>
     <p class="setup-consent">
@@ -78,10 +86,6 @@
   @if (current.workerModelCommand; as command) {
     <details><summary>Choose a model for the worker</summary><pre><code>{{ command }}</code></pre></details>
   }
-  <details>
-    <summary>What is operator access?</summary>
-    <p>The gateway key authenticates Praxis to Hermes. Operator access authorizes your actions in Praxis, including reviewing and approving agent requests. Praxis manages both local credentials when you approve setup. Your model provider uses its own sign-in.</p>
-  </details>
   <p class="feedback setup-status" role="status">
     @if (applying()) { Preparing this device. Downloads can take a few minutes. }
     @else if (scanning()) { Checking installed requirements… }

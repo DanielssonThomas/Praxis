@@ -55,7 +55,7 @@ test("packaged first run provisions local access and opens Manager with a reused
   desktop = await startDesktop(binary, { environment });
   await desktop.waitForText("h1", "Setup");
   await desktop.waitForText(".requirements", /Hermes Agent 0\.23\.3 is ready/);
-  await desktop.waitForText(".requirements", /Praxis found compatible model settings/);
+  await desktop.waitForText(".requirements", /Praxis found an existing Hermes configuration/);
   await assert.rejects(access(root), { code: "ENOENT" });
   assert.equal(await desktop.execute("return document.querySelectorAll('praxis-command-bar, #main-navigation, #activity-toggle').length"), 0);
 

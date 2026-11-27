@@ -58,10 +58,15 @@ h3 { margin: 0 0 0.45rem; font-size: 0.95rem; }
 p { margin: 0 0 0.65rem; color: var(--muted); font-size: 0.87rem; overflow-wrap: anywhere; }
 
 .requirements {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  column-gap: 1rem;
   margin: 0;
   padding: 0;
   list-style: none;
 }
+
+.requirements li:last-child { grid-column: 1 / -1; }
 
 .requirements li {
   display: grid;
@@ -76,6 +81,8 @@ p { margin: 0 0 0.65rem; color: var(--muted); font-size: 0.87rem; overflow-wrap:
 .requirements li > span { color: var(--muted); text-align: center; }
 .requirements .ready > span { color: var(--accent); }
 .requirements p { margin: 0; }
+.operator-help { margin-block-start: 0.15rem; padding: 0; border: 0; background: transparent; }
+.operator-help summary { color: var(--text); font-size: 0.8rem; }
 .setup-options { display: grid; gap: 0.5rem; margin-block: 0.85rem; font-size: 0.87rem; }
 .setup-options label { display: flex; align-items: flex-start; gap: 0.45rem; }
 .setup-options input { margin-block-start: 0.3rem; accent-color: var(--accent); }

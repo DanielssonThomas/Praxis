@@ -1,11 +1,12 @@
-import { chmod, mkdir, mkdtemp, open, realpath, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, open, realpath, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { readSettings, saveSettings, settingsPath } from "@praxis/settings";
-import { downloadHermes, findExecutable, hermesVersion, run } from "./desktop-setup-downloads.mjs";
+import { downloadHermes, findExecutable, findExecutables, hermesVersion, run } from "./desktop-setup-downloads.mjs";
 import { hermesEnvironment, isPhysicalPath } from "./hermes-profile-setup.mjs";
 import {
-  bundledPolicy, policyInstalled, providerReady, provisionProfile, reusableProvider, workerProfile, writeLocalFile,
+  bundledPolicy, existingProviderSettings, policyInstalled, providerReady, provisionProfile, readLocalFile, reusableProvider,
+  workerProfile, writeLocalFile,
 } from "./desktop-setup-profiles.mjs";
 import {
   connectionFile, externalWorkspace, managerHome, mcpEndpoint, newConnection, profileLocation, readConnection, workerHome, writeAuthority,
@@ -39,9 +40,9 @@ async function probeHermes(binary, home, portable = false) {
 }
 
 async function inspectHermes(state) {
-  const system = await findExecutable("hermes", [...portablePaths, windowsHermes].filter(Boolean));
+  const system = await findExecutables("hermes", [...portablePaths, windowsHermes].filter(Boolean));
   const configured = isAbsolute(process.env.PRAXIS_HERMES_BIN ?? "") ? process.env.PRAXIS_HERMES_BIN : undefined;
-  const candidates = new Set([state?.binary, configured, system].filter(Boolean));
+  const candidates = new Set([state?.binary, configured, ...system].filter(Boolean));
   if (!candidates.size) return { version: null, ready: false };
   const temp = await mkdtemp(join(await realpath(tmpdir()), "praxis-hermes-discovery-"));
   let detected;
@@ -51,10 +52,10 @@ async function inspectHermes(state) {
         const portable = state?.portableHermes && binary === state.binary;
         const version = await probeHermes(binary, temp, portable);
         if (version === hermesVersion) return { binary, version, ready: true, portable: Boolean(portable) };
-        if (!detected) detected = { binary, version, ready: false };
+        if (version && !detected) detected = { version, ready: false };
       } catch { /* Other native launchers may still be usable. */ }
     }
-    return detected ?? { version: null, ready: false };
+    return detected ?? { version: "unknown", ready: false };
   } finally {
     await rm(temp, { recursive: true, force: true, maxRetries: 3 });
   }
@@ -79,7 +80,7 @@ async function inspect(problem = null) {
   const installed = Boolean(state?.prepared);
   const managerProfile = state?.managerProfile ?? settings.manager.profile;
   const provider = state?.managerModelReady ? "ready"
-    : hermes.binary && await reusableProvider(hermes.binary) ? "reusable" : "signIn";
+    : !installed && await existingProviderSettings() ? "reusable" : "signIn";
   return {
     nodeVersion: process.versions.node, systemNodeVersion, hermesVersion: hermes.version, hermesReady: hermes.ready,
     axiomRequired: settings.policy.axiomEnabled, axiomReady, managerProfile, managerReady: installed,
@@ -91,6 +92,36 @@ async function inspect(problem = null) {
   };
 }
 
+async function claimSetup(path) {
+  async function create() {
+    const handle = await open(path, "wx", 0o600);
+    try {
+      await handle.writeFile(String(process.pid));
+      return handle;
+    } catch (error) {
+      await handle.close();
+      await rm(path, { force: true });
+      throw error;
+    }
+  }
+  try { return await create(); }
+  catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    const previous = await lstat(path);
+    const owner = Number(await readLocalFile(path));
+    if (!Number.isSafeInteger(owner) || owner <= 0) throw error;
+    try { process.kill(owner, 0); }
+    catch (probe) {
+      if (probe.code !== "ESRCH") throw error;
+      const current = await lstat(path);
+      if (previous.ino !== current.ino || previous.mtimeMs !== current.mtimeMs) throw error;
+      await rm(path, { force: true });
+      return await create();
+    }
+    throw error;
+  }
+}
+
 async function apply(installWorker, reuse) {
   if (externalWorkspace()) return inspect("This desktop already uses a manually configured connection.");
   let problem = "Praxis could not prepare the local setup folder.";
@@ -99,7 +130,7 @@ async function apply(installWorker, reuse) {
     if (!await isPhysicalPath(root)) throw new Error("The setup directory is redirected.");
     if (!windows) await chmod(root, 0o700);
     const lockPath = join(root, ".setup.lock");
-    const lock = await open(lockPath, "wx", 0o600).catch((error) => {
+    const lock = await claimSetup(lockPath).catch((error) => {
       if (error.code === "EEXIST") problem = "Setup is already running. Close any other Praxis window and try again.";
       throw error;
     });

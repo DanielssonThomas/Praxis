@@ -12,19 +12,25 @@ const hermesRevision = "caafe5389ae585ef77387a962aee05b1bcf17029";
 export const hermesVersion = "0.23.3";
 export const axiomDigest = "sha256:59724db639fe977f032157fbaa3ee45b883a18bc152b6d0bc5e3b7ab9a337c9d";
 
-export async function findExecutable(name, extraDirectories = [], includePath = true) {
+export async function findExecutables(name, extraDirectories = [], includePath = true) {
   const nativeName = process.platform === "win32" ? name + ".exe" : name;
   const path = includePath ? (process.env.PATH ?? "").split(delimiter) : [];
   const directories = [...path, ...extraDirectories].filter(isAbsolute);
+  const executables = [];
   for (const directory of new Set(directories)) {
     const executable = join(directory, nativeName);
     try {
       await access(executable, constants.X_OK);
-      if ((await stat(executable)).isFile()) return executable;
+      if ((await stat(executable)).isFile()) executables.push(executable);
     } catch (error) {
       if (!["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes(error.code)) throw error;
     }
   }
+  return executables;
+}
+
+export async function findExecutable(name, extraDirectories = [], includePath = true) {
+  return (await findExecutables(name, extraDirectories, includePath))[0];
 }
 
 async function download(artifact, target, limit) {

@@ -78,7 +78,12 @@ test("first run explains detected requirements and provisions only after approva
   await requirements.getByText(/Bundled 24\.22\.3/).waitFor();
   await requirements.getByText(/Install Hermes Agent/).waitFor();
   assert.equal(await page.evaluate(() => window.setupFixture.setupRequest()), null);
-  await page.getByRole("button", { name: "Approve and set up" }).click();
+  await page.setViewportSize({ width: 1120, height: 760 });
+  const approve = page.getByRole("button", { name: "Approve and set up" });
+  const approval = await approve.boundingBox();
+  await capture(page, "setup-install-approval");
+  assert.ok(approval && approval.y + approval.height <= 760, "approval is in view at the default desktop size");
+  await approve.click();
   await requirements.getByText(/Hermes Agent 0\.23\.3 is ready/).waitFor();
   assert.deepEqual(await page.evaluate(() => window.setupFixture.setupRequest()), {
     approved: true, installWorker: true, reuseProvider: true,

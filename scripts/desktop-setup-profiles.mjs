@@ -103,11 +103,23 @@ function localModel(model) {
   return ["127.0.0.1", "localhost", "[::1]"].includes(hostname);
 }
 
-export async function reusableProvider(binary) {
+function existingHermesHomes() {
+  if (isAbsolute(process.env.HERMES_HOME ?? "")) return [process.env.HERMES_HOME];
   const windows = process.platform === "win32";
   const preferred = windows && process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, "hermes") : join(homedir(), ".hermes");
-  const homes = [process.env.HERMES_HOME, preferred, join(homedir(), ".hermes")].filter((home) => home && isAbsolute(home));
-  for (const source of new Set(homes)) {
+  return [...new Set([preferred, join(homedir(), ".hermes")])];
+}
+
+export async function existingProviderSettings() {
+  for (const source of existingHermesHomes()) {
+    const file = await lstat(join(source, "config.yaml")).catch(() => undefined);
+    if (file?.isFile() && file.size > 0 && file.size <= 1_048_576) return true;
+  }
+  return false;
+}
+
+export async function reusableProvider(binary) {
+  for (const source of existingHermesHomes()) {
     const config = await readLocalFile(join(source, "config.yaml")).catch(() => undefined);
     if (!config) continue;
     const staging = await mkdtemp(join(await realpath(tmpdir()), "praxis-model-discovery-"));
