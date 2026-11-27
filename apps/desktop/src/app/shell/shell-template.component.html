@@ -5,7 +5,7 @@
 <div class="workspace">
   <main [attr.data-view-arrival]="navigation.viewArrival()">
     @if (navigation.view().id !== 'setup') { <praxis-host-launch /> }
-    <div class="route-content"><router-outlet /></div>
+    <router-outlet />
   </main>
   @if (activity.supported) {
     <praxis-activity-panel [hidden]="!activity.opened()" (dismissed)="menu.focusActivity()" />

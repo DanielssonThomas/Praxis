@@ -47,8 +47,10 @@ for (const environment of [
   { os: "macos", architecture: "arm64", hostDirectory: "/Applications/Praxis.app/Contents/Resources/host", label: "macOS", node: "bin/node" },
 ]) {
   test(`Setup detects ${environment.label} and offers its native Manager profile installer`, async (t) => {
+    const nativeEnvironment = environment.os === "windows"
+      ? { ...environment, hostDirectory: "\\\\?\\" + environment.hostDirectory } : environment;
     const page = await open(t, narrow, `setup-${environment.os}`, "#/setup", {
-      initialize: { content: `(${installFixture.toString()})(${JSON.stringify({ environment })})` },
+      initialize: { content: `(${installFixture.toString()})(${JSON.stringify({ environment: nativeEnvironment })})` },
     });
     await page.getByRole("button", { name: "Hermes profile" }).click();
     await page.getByText(`Praxis detected ${environment.label} (${environment.architecture}).`, { exact: true }).waitFor({ timeout: 3_000 });
@@ -58,6 +60,7 @@ for (const environment of [
     assert.ok(text.includes(environment.hostDirectory));
     assert.ok(text.includes(environment.node));
     assert.equal(text.startsWith("& "), environment.os === "windows");
+    assert.equal(text.includes("\\\\?\\"), false);
     await assertLayout(page);
   });
 }
