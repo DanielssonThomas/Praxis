@@ -73,6 +73,37 @@ test("a disconnected native window exposes only Setup, even on saved workspace r
   await capture(page, "setup-only-deep-link");
 });
 
+test("Setup is centered when it fits and remains scrollable when the guide grows", async (t) => {
+  const page = await open(t, wide, "setup-centered", "", {
+    initialize: `(${installFixture.toString()})({host:"ready"})`, workspaceConnected: false,
+  });
+  await page.getByText("Node.js 24.22.3", { exact: true }).waitFor();
+  const main = page.getByRole("main");
+  const setup = page.locator("praxis-setup");
+  const [viewport, guide] = await Promise.all([main.boundingBox(), setup.boundingBox()]);
+  assert.ok(viewport && guide);
+  assert.ok(Math.abs(guide.x + guide.width / 2 - viewport.x - viewport.width / 2) < 2,
+    "Setup is centered across the window");
+  assert.ok(Math.abs(guide.y + guide.height / 2 - viewport.y - viewport.height / 2) < 2,
+    "Setup is centered between the title bar and the bottom of the window");
+  await capture(page, "setup-centered");
+
+  await page.setViewportSize({ width: 360, height: 480 });
+  await page.getByRole("button", { name: "Hermes profile" }).click();
+  await page.getByText("Prepare the Manager profile", { exact: true }).click();
+  await page.getByText("Connect the named gateway", { exact: true }).click();
+  await main.evaluate((node) => { node.scrollTop = 0; });
+  const [narrowViewport, tallGuide] = await Promise.all([main.boundingBox(), setup.boundingBox()]);
+  assert.ok(narrowViewport && tallGuide && tallGuide.height > narrowViewport.height);
+  assert.ok(tallGuide.y >= narrowViewport.y, "the top of the tall guide stays reachable");
+  const next = page.getByRole("button", { name: "Continue" });
+  await next.scrollIntoViewIfNeeded();
+  const button = await next.boundingBox();
+  assert.ok(button && button.y + button.height <= narrowViewport.y + narrowViewport.height,
+    "the last step action stays reachable by scrolling");
+  await assertLayout(page);
+});
+
 test("Setup stays put after verification until the user opens the workspace, and returns on disconnect", async (t) => {
   const page = await open(t, wide, "setup-explicit-entry", "#/reports", {
     initialize: `(${installFixture.toString()})({host:"ready"})`,

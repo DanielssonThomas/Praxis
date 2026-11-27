@@ -1,9 +1,7 @@
 :host {
   display: grid;
+  flex: 1 0 auto;
   grid-template-rows: auto 1fr;
-  min-block-size: 100%;
-  max-inline-size: 49rem;
-  margin-inline: auto;
 }
 
 header {

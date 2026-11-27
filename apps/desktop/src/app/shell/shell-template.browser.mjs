@@ -30,6 +30,47 @@ async function assertLayout(page) {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 }
 
+async function assertPageCentered(page, view) {
+  await heading(page, view);
+  const placement = await page.locator(`praxis-${view.toLowerCase()}`).evaluate((element) => {
+    const main = element.closest("main");
+    const view = element.getBoundingClientRect();
+    const status = main.querySelector("praxis-host-launch")?.getBoundingClientRect();
+    return {
+      center: view.left + view.width / 2,
+      midpoint: main.getBoundingClientRect().left + main.clientWidth / 2,
+      width: view.width,
+      statusOffset: status && status.left - view.left,
+    };
+  });
+  assert.ok(Math.abs(placement.center - placement.midpoint) < 2,
+    `${view} stays centered in the available workspace`);
+  assert.ok(placement.width <= 1_536, `${view} has a readable width on a wide window`);
+  if (placement.statusOffset !== undefined) {
+    assert.ok(Math.abs(placement.statusOffset) < 2, `${view} and the host status share a content edge`);
+  }
+}
+
+test("pages share a centered content area on wide windows and between open panels", async (t) => {
+  const page = await open(t, { width: 2560, height: 1080 }, "centered-pages");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await assertPageCentered(page, "Manager");
+  for (const view of ["Overview", "Kanban", "Reports", "Settings", "Setup"]) {
+    await command(page, `/${view.toLowerCase()}`);
+    await assertPageCentered(page, view);
+  }
+
+  await command(page, "/overview");
+  await heading(page, "Overview");
+  await page.getByRole("button", { name: "Menu", exact: true }).click();
+  await page.getByRole("navigation", { name: "Main navigation" }).waitFor();
+  await page.getByRole("button", { name: "Activity", exact: true }).click();
+  await page.getByRole("complementary", { name: "Activity" }).waitFor();
+  await assertPageCentered(page, "Overview");
+  await assertLayout(page);
+  await capture(page, "centered-pages-with-panels");
+});
+
 for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 }]) {
   test(`menu keyboard access and permanent shell layout at ${viewport.width} × ${viewport.height}`, async (t) => {
     const page = await open(t, viewport, `menu-${viewport.width}`);

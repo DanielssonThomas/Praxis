@@ -32,8 +32,8 @@ h1 {
 
 /* The view transition captures the changing workspace, leaving the shell controls live. */
 :root[data-praxis-transition] { view-transition-name: none; }
-:root[data-praxis-snapshot="overview"] .workspace > main > praxis-manager,
-:root[data-praxis-snapshot="manager"] .workspace > main > praxis-overview {
+:root[data-praxis-snapshot="overview"] .page-content > praxis-manager,
+:root[data-praxis-snapshot="manager"] .page-content > praxis-overview {
   view-transition-name: praxis-workspace;
 }
 

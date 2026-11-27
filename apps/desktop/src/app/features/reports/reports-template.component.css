@@ -1,4 +1,4 @@
-:host { display: block; max-inline-size: 78rem; margin-inline: auto; }
+:host { display: block; }
 
 .report-header, .collection {
   display: flex;
