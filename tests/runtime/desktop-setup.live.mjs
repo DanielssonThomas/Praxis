@@ -34,7 +34,7 @@ test("packaged Setup recovers a missing sidecar and hands off authenticated Mana
     try {
       await desktop?.close();
     } finally {
-      await rm(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     }
   });
   const installed = join(directory, "installed");
