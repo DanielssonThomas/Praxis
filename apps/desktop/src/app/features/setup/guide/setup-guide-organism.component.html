@@ -1,3 +1,7 @@
+<header>
+  <h1>Setup</h1>
+  <p>Connect a named Hermes Manager to open the workspace.</p>
+</header>
 <section aria-labelledby="setup-step-heading">
   @if (platform(); as current) {
     <p>Praxis detected {{ current.name }} ({{ current.architecture }}).</p>
@@ -40,8 +44,16 @@
     }
     @case (1) {
       <p>Use a named Hermes profile. Praxis uses <code>praxis-manager</code> by default.</p>
-      <p>If you already have a named profile, select it in Settings and connect its gateway below.</p>
-      <a routerLink="/settings" class="action">Open Settings</a>
+      @if (profile(); as currentProfile) {
+        <form class="profile-form" aria-label="Manager profile" (submit)="saveProfile($event, profileName.value)">
+          <label for="setup-profile-name">Manager profile name</label>
+          <div>
+            <input #profileName id="setup-profile-name" [value]="currentProfile" required maxlength="80" />
+            <button praxisButton type="submit" [disabled]="profileBusy()">Save profile</button>
+          </div>
+        </form>
+      }
+      <p class="feedback" role="status">{{ profileStatus() }}</p>
       @if (platform(); as current) {
         <details>
           <summary>Prepare the Manager profile</summary>
@@ -57,7 +69,7 @@
                 target="_blank" rel="noreferrer">Axiom v1.0.0 source</a>
               for {{ current.name }} with <code>pnpm install --frozen-lockfile</code> and <code>pnpm run build</code>.</p>
           }
-          <p>Run this in {{ current.shell }}. Praxis looks for Hermes and prepares a dedicated profile using your Settings.</p>
+          <p>Run this in {{ current.shell }}. Praxis looks for Hermes and prepares the selected profile.</p>
           <pre><code>{{ current.command }}</code></pre>
         </details>
       } @else {
@@ -76,8 +88,21 @@
     @case (2) {
       <p>Generate a separate operator token. Set its lowercase SHA-256 hex digest as
         <code>PRAXIS_OPERATOR_TOKEN_DIGEST</code> in the desktop launch environment.</p>
-      <p>Restart Praxis and enter the original token in Manager to authenticate and read the named Hermes transcript.</p>
-      <p>See <code>docs/approvals.md</code> and <code>docs/manager-foreground.md</code> for the full steps.</p>
+      <p>Restart Praxis after changing the gateway or the operator configuration.</p>
+      <p #connectionStatus class="connection-status" role="status" tabindex="-1">
+        @if (checkingConnection()) {
+          Checking the Manager connection…
+        } @else {
+          @switch (host.managerConnection()) {
+            @case ("connected") { The named Hermes Manager is connected. }
+            @case ("unconfigured") { Configure the named Hermes Manager and local operator access. }
+            @case ("unavailable") { The named Hermes Manager could not be verified. }
+            @default { Waiting for the local Praxis host. }
+          }
+        }
+      </p>
+      <button praxisButton type="button" [disabled]="!host.runtimeVersion() || checkingConnection()"
+        (click)="checkConnection(connectionStatus)">Check connection</button>
     }
   }
 
@@ -88,8 +113,8 @@
     @if (step() < steps.length - 1) {
       <button praxisButton type="button" class="primary"
         (click)="selectStep(step() + 1, chapter)">Continue</button>
-    } @else {
-      <a routerLink="/manager" class="action primary">Open Manager</a>
+    } @else if (workspaceEntry() && host.managerConnection() === "connected") {
+      <button praxisButton type="button" class="primary" (click)="workspaceRequested.emit()">Open workspace</button>
     }
   </footer>
 </section>

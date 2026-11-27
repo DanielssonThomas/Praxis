@@ -84,15 +84,15 @@ The readiness command queries the supervised Node host and returns the running N
 
 ## Local setup
 
-Open **Menu → Setup**, or enter `/setup` or `/su` in the command bar.
+Praxis shows only **Setup** while the named Hermes Manager is disconnected. The app keeps the requested URL and withholds workspace navigation, Activity, and the command bar. An already verified connection lets a fresh window open its requested workspace view. From the connected workspace, use **Menu → Setup**, `/setup`, or `/su` to review setup again.
 
 1. **Local host** shows the startup result for the packaged Node.js sidecar. Check the desktop installation and choose **Retry local host** if startup fails.
-2. **Hermes profile** uses the detected operating system and the installed bundle path to show the native profile command. Match the profile name in Settings to the named gateway and set `PRAXIS_MCP_CONFIG_FILE` to the same authority file used by Praxis MCP in the desktop launch environment. [Named Manager setup](hermes-manager.md)
-3. **Operator access** explains the local operator token and opens Manager. Use the [operator access setup](approvals.md#configure-operator-access) to configure its digest, then enter the token in the existing Manager unlock form.
+2. **Hermes profile** uses the detected operating system and installed bundle path for the native profile command. Save the profile name in Setup and match it to the named gateway. Use the same `PRAXIS_MCP_CONFIG_FILE` as Praxis MCP. [Named Manager setup](hermes-manager.md)
+3. **Operator access** explains the local operator configuration. Choose **Check connection** to verify the named gateway, then **Open workspace** when connected. Use the original token in Manager after entering the workspace. [Operator access setup](approvals.md#configure-operator-access)
 
-The ready indication and version on the first step come from the supervised local host. Manager checks the authenticated named profile by loading its transcript on unlock. [Hermes Manager setup](hermes-manager.md#verify-the-setup) documents the separate native Axiom checks. [Release verification](https://github.com/DanielssonThomas/Praxis/issues/24) owns the clean-install exercise and final packaged artifact.
+Node readiness reports the supervised local host. Workspace access requires an authenticated capabilities response from the selected named Manager with run submission and inspection available. The desktop rechecks while visible and shows Setup if the connection is lost. The Manager unlock reads the bounded transcript after operator authentication. [Hermes setup verification](hermes-manager.md#verify-the-setup)
 
-Run `node --test tests/runtime/desktop-setup.live.mjs` with the package, pinned Hermes and display setup from native validation. The test temporarily withholds the packaged sidecar from a disposable extraction, recovers through Setup, then unlocks the named Manager using a disposable Hermes profile and loopback provider.
+Run `node --test tests/runtime/desktop-setup.live.mjs` with the package, pinned Hermes and display setup from native validation. The test temporarily withholds the packaged sidecar, verifies the Setup-only window, saves the selected profile, and opens the workspace after verifying the connection. It uses a disposable Hermes profile and loopback provider, then stops the gateway to check the return to Setup.
 
 ## Manager and Overview
 

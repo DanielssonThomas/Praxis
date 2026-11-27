@@ -1,19 +1,26 @@
 <praxis-shell-menu #menu [views]="views" [activeView]="navigation.view().id"
+  [navigationAvailable]="access.open()"
   [activityAvailable]="activity.supported" [activityOpened]="activity.opened()"
   [activityAttentionCount]="activity.attentionCount()"
   (activityToggled)="activity.toggle()" />
 <div class="workspace">
   <main [attr.data-view-arrival]="navigation.viewArrival()">
-    @if (navigation.view().id !== 'setup') { <praxis-host-launch /> }
-    <router-outlet />
+    @if (access.open()) {
+      @if (navigation.view().id !== 'setup') { <praxis-host-launch /> }
+      <router-outlet />
+    } @else {
+      <praxis-setup [workspaceEntry]="true" (workspaceRequested)="openWorkspace()" />
+    }
   </main>
-  @if (activity.supported) {
+  @if (access.open() && activity.supported) {
     <praxis-activity-panel [hidden]="!activity.opened()" (dismissed)="menu.focusActivity()" />
   }
 </div>
-<praxis-command-bar
-  [command]="navigation.command"
-  [feedback]="feedback()"
-  [placeholder]="navigation.view().id === 'manager' ? 'Message the manager or type /…' : 'Type / for commands…'"
-  (commandSubmitted)="submit($event)"
-/>
+@if (access.open()) {
+  <praxis-command-bar
+    [command]="navigation.command"
+    [feedback]="feedback()"
+    [placeholder]="navigation.view().id === 'manager' ? 'Message the manager or type /…' : 'Type / for commands…'"
+    (commandSubmitted)="submit($event)"
+  />
+}

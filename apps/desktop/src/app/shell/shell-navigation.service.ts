@@ -1,7 +1,7 @@
 import { DestroyRef, inject, Injectable, signal } from "@angular/core";
 import { takeUntilDestroyed } from "@angular/core/rxjs-interop";
 import { FormControl } from "@angular/forms";
-import { NavigationEnd, Router } from "@angular/router";
+import { NavigationEnd, Router, type NavigationExtras } from "@angular/router";
 import { filter } from "rxjs";
 import { managerView, views } from "./shell-navigation";
 import { workspaceDirection } from "./shell-transition";
@@ -43,7 +43,7 @@ export class ShellNavigationService {
     });
   }
 
-  async navigate(viewId: string): Promise<void> {
-    await this.router.navigate(["/", viewId]);
+  async navigate(viewId: string, extras?: NavigationExtras): Promise<void> {
+    await this.router.navigate(["/", viewId], extras);
   }
 }

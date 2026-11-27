@@ -1,1 +1,1 @@
-export { SetupTemplate } from "./setup-template.component";
+export { SetupGuideOrganism } from "./guide/setup-guide-organism.component";

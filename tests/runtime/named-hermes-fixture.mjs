@@ -82,5 +82,5 @@ export async function startNamedHermesFixture(t, profile, respond, { mcpOrigin, 
       throw error;
     }
   }, "The authenticated named Hermes profile did not start.");
-  return { origin, apiKey, runtime };
+  return { origin, apiKey, runtime, stop: () => stopProcess(gateway) };
 }

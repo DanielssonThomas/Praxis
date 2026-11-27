@@ -37,7 +37,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
     const nav = page.getByRole("navigation", { name: "Main navigation" });
     await heading(page, "Manager");
     await assertLayout(page);
-    assert.equal(await page.getByRole("group", { name: "Window controls" }).count(), 0);
+    assert.equal(await page.getByRole("group", { name: "Window controls" }).count(), 1);
     await capture(page, "shell-default-" + viewport.width);
     await page.keyboard.press("Tab");
     assert.equal(await menu.evaluate((node) => node === document.activeElement), true);
@@ -210,6 +210,8 @@ test("the permanent composer sends multiline text and retains native status and 
   await page.getByText("The local Praxis host is offline.").waitFor();
   await page.getByRole("button", { name: "Retry local host" }).click();
   await page.getByText("Local Praxis host ready.").waitFor();
+  await page.getByRole("button", { name: "Operator access" }).click();
+  await page.getByRole("button", { name: "Open workspace", exact: true }).click();
 
   const menu = page.getByRole("button", { name: "Menu" });
   const activity = page.getByRole("button", { name: "Activity", exact: true });
@@ -249,6 +251,9 @@ test("the narrow shell keeps Activity controls and slash options within separate
   const page = await open(t, { width: 360, height: 620 }, "narrow-activity-and-composer", "", {
     initialize: installSyntheticDesktop,
   });
+  await page.getByRole("button", { name: "Retry local host" }).click();
+  await page.getByRole("button", { name: "Operator access" }).click();
+  await page.getByRole("button", { name: "Open workspace", exact: true }).click();
   await page.getByRole("button", { name: "Activity", exact: true }).click();
   const unlock = page.getByRole("form", { name: "Unlock activity" });
   await unlock.getByLabel("Operator token").fill("synthetic-browser-fixture");

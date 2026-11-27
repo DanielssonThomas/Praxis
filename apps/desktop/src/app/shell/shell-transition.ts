@@ -12,7 +12,7 @@ let active: ViewTransition | undefined;
 
 export function animateWorkspace({ transition, from, to }: ViewTransitionInfo): void {
   const document = inject(DOCUMENT);
-  const direction = workspaceDirection(from.firstChild?.routeConfig?.path, to.firstChild?.routeConfig?.path);
+  const direction = workspaceDirection(from.firstChild?.firstChild?.routeConfig?.path, to.firstChild?.firstChild?.routeConfig?.path);
   if (!direction || document.defaultView?.matchMedia("(prefers-reduced-motion: reduce)").matches) {
     transition.skipTransition();
     return;

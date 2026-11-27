@@ -7,16 +7,15 @@ import { test } from "node:test";
 import { startDesktop } from "./desktop-fixture.mjs";
 import { startHermesFixture, until } from "./hermes-fixture.mjs";
 
-const launchStatus = "praxis-host-launch [role=status]";
-const retryButton = "praxis-host-launch button";
+const launchStatus = "#setup-host-status";
+const retryButton = ".host-check button";
 const readyMessage = "Local Praxis host ready.";
 
 async function verifyNativeStatus(desktop) {
-  await desktop.waitForText(launchStatus, readyMessage);
-  const description = await desktop.execute(
-    'return document.querySelector("praxis-host-launch [role=status]").getAttribute("title")',
-  );
-  assert.equal(description, `Node.js ${process.versions.node}`);
+  await desktop.waitForText("h1", "Setup");
+  await desktop.waitForText(launchStatus, new RegExp(readyMessage));
+  await desktop.waitForText(launchStatus + " span", `Node.js ${process.versions.node}`);
+  assert.equal(await desktop.execute("return !document.querySelector('praxis-command-bar, #main-navigation')"), true);
 }
 
 function execute(command, args) {
@@ -140,7 +139,7 @@ test("packaged Linux desktop recovers the local host and leaves independent Herm
     const webkitVersion = execute("pkg-config", ["--modversion", "webkit2gtk-4.1"]);
     assert.equal((await desktop.handles()).length, 1);
     assert.deepEqual(await desktop.execute("return [location.protocol, location.host]"), ["tauri:", "localhost"]);
-    await desktop.waitForText("h1", "Manager");
+    await desktop.waitForText("h1", "Setup");
     await desktop.waitForText(launchStatus, "The local Praxis host resources are missing.");
     if (evidence) await desktop.screenshot(join(evidence, "desktop-host-missing.png"));
 

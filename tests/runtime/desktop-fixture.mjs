@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { writeFile } from 'node:fs/promises';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -11,6 +13,36 @@ const desktopEnvironmentKeys = ['PATH', 'HOME', 'LANG', 'LC_ALL', 'DISPLAY', 'XA
 const elementKey = 'element-6066-11e4-a52e-4f735466cecf';
 export const enter = '\uE007';
 export const tab = '\uE004';
+
+export async function desktopManagerConnection(t, directory, database) {
+  const apiKey = randomUUID();
+  const authority = join(directory, 'manager-authority.json');
+  await writeFile(authority, JSON.stringify({
+    schemaVersion: 1, database,
+    grants: [{ principalId: 'principal_desktop_fixture', tokenDigest: 'b'.repeat(64), taskIds: [], sessions: [], actionKinds: [] }],
+  }), { mode: 0o600 });
+  const gateway = createHttpServer((request, response) => {
+    if (request.method !== 'GET' || request.url !== '/p/praxis-manager/v1/capabilities' ||
+        request.headers.authorization !== `Bearer ${apiKey}`) {
+      response.writeHead(404).end();
+      return;
+    }
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+      platform: 'hermes-agent', auth: { type: 'bearer', required: true },
+      features: { run_submission: true, run_status: true },
+    }));
+  }).listen(0, '127.0.0.1');
+  await once(gateway, 'listening');
+  t.after(async () => {
+    gateway.closeAllConnections();
+    await new Promise((resolve) => gateway.close(resolve));
+  });
+  return {
+    PRAXIS_MCP_CONFIG_FILE: authority,
+    PRAXIS_HERMES_ORIGIN: `http://127.0.0.1:${gateway.address().port}/p/praxis-manager`,
+    PRAXIS_HERMES_API_KEY: apiKey,
+  };
+}
 
 async function loopbackPort() {
   const server = createServer().listen(0, '127.0.0.1');

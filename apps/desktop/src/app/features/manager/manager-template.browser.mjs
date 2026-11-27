@@ -46,7 +46,7 @@ async function open(t, viewport, observation, options = {}) {
       unregisterCallback(id) { callbacks.delete(id); },
       async invoke(command, args) {
         switch (command) {
-          case "host_status": return { stage: "ready", nodeVersion: "24.22.3" };
+          case "host_status": return { stage: "ready", nodeVersion: "24.22.3", managerConnection: "connected" };
           case "unlock_manager":
             if (setupRequired) throw { code: "setup_required", message: "Configure the local operator and named Hermes manager." };
             return history;

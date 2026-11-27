@@ -7,16 +7,20 @@ const wide = { width: 1280, height: 800 };
 const narrow = { width: 360, height: 620 };
 
 function installFixture(options = {}) {
-  let host = "starting";
+  let host = options.host ?? "starting";
+  let managerConnection = options.managerConnection ?? "unconfigured";
   let retries = 0;
   let unlocks = 0;
+  let settings = { manager: { profile: "praxis-manager", runtime: "hermes", model: null }, display: { autoPresent: true } };
   window.isTauri = true;
   window.setupFixture = {
     failHost() { host = "unavailable"; },
+    setManagerConnection(next) { managerConnection = next; },
+    settings() { return settings; },
     requests() { return { retries, unlocks }; },
   };
   window.__TAURI_INTERNALS__ = {
-    async invoke(command) {
+    async invoke(command, args) {
       switch (command) {
         case "setup_environment":
           return options.environment ?? { os: "linux", architecture: "x64", hostDirectory: "/usr/lib/Praxis/host" };
@@ -25,12 +29,17 @@ function installFixture(options = {}) {
             throw { code: "host_unavailable", message: "The local Praxis host resources are missing." };
           }
           return host === "ready"
-            ? { stage: "ready", nodeVersion: "24.22.3" }
+            ? { stage: "ready", nodeVersion: "24.22.3", managerConnection }
             : { stage: "starting", nodeVersion: null, retryAfterMs: 40 };
         case "retry_host":
           retries += 1;
           host = "ready";
           return null;
+        case "read_settings":
+          return settings;
+        case "save_settings":
+          settings = args.settings;
+          return settings;
         case "unlock_manager":
           unlocks += 1;
           throw { code: "setup_required", message: "Configure the local operator and named Hermes manager." };
@@ -41,6 +50,62 @@ function installFixture(options = {}) {
   };
 }
 
+test("a disconnected native window exposes only Setup, even on saved workspace routes", async (t) => {
+  const page = await open(t, narrow, "setup-only-deep-link", "#/overview", {
+    initialize: `(${installFixture.toString()})({host:"ready"})`,
+    workspaceConnected: false,
+  });
+  await page.getByRole("heading", { name: "Setup", exact: true, level: 1 }).waitFor({ timeout: 3_000 });
+  for (const fragment of ["#/overview", "#/manager", "#/kanban", "#/reports", "#/settings"]) {
+    await page.evaluate((fragment) => { location.hash = fragment; }, fragment);
+    await page.getByRole("heading", { name: "Setup", exact: true, level: 1 }).waitFor();
+    assert.equal(new URL(page.url()).hash, fragment);
+    assert.equal(await page.getByRole("heading", { level: 1 }).count(), 1);
+    assert.equal(await page.getByRole("button", { name: "Menu", exact: true }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Activity", exact: true }).count(), 0);
+    assert.equal(await page.getByRole("textbox", { name: "Command", exact: true }).count(), 0);
+  }
+  await page.getByRole("button", { name: "Hermes profile" }).click();
+  assert.equal(await page.getByRole("link", { name: "Open Settings" }).count(), 0);
+  await page.getByRole("button", { name: "Operator access" }).click();
+  assert.equal(await page.getByRole("link", { name: "Open Manager" }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Open workspace" }).count(), 0);
+  await capture(page, "setup-only-deep-link");
+});
+
+test("Setup stays put after verification until the user opens the workspace, and returns on disconnect", async (t) => {
+  const page = await open(t, wide, "setup-explicit-entry", "#/reports", {
+    initialize: `(${installFixture.toString()})({host:"ready"})`,
+    workspaceConnected: false,
+  });
+  await page.getByRole("heading", { name: "Setup", exact: true, level: 1 }).waitFor({ timeout: 3_000 });
+  await page.getByRole("button", { name: "Operator access" }).click();
+  await page.evaluate(() => window.setupFixture.setManagerConnection("unavailable"));
+  await page.getByRole("button", { name: "Check connection", exact: true }).click();
+  await page.getByText("The named Hermes Manager could not be verified.", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Open workspace" }).count(), 0);
+  await page.evaluate(() => window.setupFixture.setManagerConnection("connected"));
+  await page.getByRole("button", { name: "Check connection", exact: true }).click();
+  const enter = page.getByRole("button", { name: "Open workspace", exact: true });
+  await enter.waitFor();
+  assert.equal(new URL(page.url()).hash, "#/reports");
+  assert.equal(await page.getByRole("button", { name: "Menu", exact: true }).count(), 0);
+  await enter.click();
+  await page.getByRole("heading", { name: "Manager", exact: true, level: 1 }).waitFor();
+  assert.equal(new URL(page.url()).hash, "#/manager");
+
+  await page.evaluate(() => window.setupFixture.setManagerConnection("unavailable"));
+  await page.getByRole("heading", { name: "Setup", exact: true, level: 1 }).waitFor({ timeout: 5_000 });
+  assert.equal(new URL(page.url()).hash, "#/manager");
+  assert.equal(await page.getByRole("textbox", { name: "Command", exact: true }).count(), 0);
+
+  await page.evaluate(() => window.setupFixture.setManagerConnection("connected"));
+  await page.getByRole("button", { name: "Operator access" }).click();
+  await page.getByRole("button", { name: "Check connection", exact: true }).click();
+  await enter.click();
+  await page.getByRole("heading", { name: "Manager", exact: true, level: 1 }).waitFor();
+});
+
 for (const environment of [
   { os: "windows", architecture: "x64", hostDirectory: "C:\\Program Files\\Praxis\\host", label: "Windows", node: "bin\\node.exe" },
   { os: "linux", architecture: "x64", hostDirectory: "/usr/lib/Praxis/host", label: "Linux", node: "bin/node" },
@@ -50,6 +115,7 @@ for (const environment of [
     const nativeEnvironment = environment.os === "windows"
       ? { ...environment, hostDirectory: "\\\\?\\" + environment.hostDirectory } : environment;
     const page = await open(t, narrow, `setup-${environment.os}`, "#/setup", {
+      workspaceConnected: false,
       initialize: { content: `(${installFixture.toString()})(${JSON.stringify({ environment: nativeEnvironment })})` },
     });
     await page.getByRole("button", { name: "Hermes profile" }).click();
@@ -65,12 +131,6 @@ for (const environment of [
   });
 }
 
-async function command(page, value) {
-  const field = page.getByRole("textbox", { name: "Command", exact: true });
-  await field.fill(value);
-  await field.press("Enter");
-}
-
 function focused(locator) {
   return locator.evaluate((node) => node === document.activeElement);
 }
@@ -81,26 +141,20 @@ async function assertLayout(page) {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 }
 
-test("Setup is a keyboard-accessible configuration destination from a fresh window", async (t) => {
-  const page = await open(t, wide, "setup-menu");
-  await page.getByRole("heading", { name: "Manager", level: 1 }).waitFor();
-  await page.getByRole("button", { name: "Menu" }).press("Enter");
-  const config = page.getByRole("group", { name: "Configuration" });
-  await config.getByRole("link", { name: "Settings", exact: true }).waitFor();
-  const setup = config.getByRole("link", { name: "Setup", exact: true });
-  assert.equal(await setup.count(), 1, "the configuration menu must offer a Setup destination");
-  await setup.press("Enter");
+test("a browser without the native bridge shows only Setup", async (t) => {
+  const page = await open(t, wide, "setup-browser-unavailable", "#/manager", { workspaceConnected: false });
   await page.getByRole("heading", { name: "Setup", level: 1 }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Menu" }).count(), 0);
   await page.getByText("Open the Praxis desktop app to check the local host.", { exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Retry local host" }).count(), 0);
   await capture(page, "setup-browser-unavailable");
 });
 
 for (const viewport of [wide, narrow]) {
-  test(`Setup guides host recovery and Manager handoff at ${viewport.width} × ${viewport.height}`, async (t) => {
-    const page = await open(t, viewport, `setup-keyboard-${viewport.width}`, "", { initialize: installFixture });
-    await page.getByRole("heading", { name: "Manager", level: 1 }).waitFor();
-    await command(page, viewport.width === wide.width ? "/setup" : "/su");
+  test(`Setup guides host recovery and verifies the connection at ${viewport.width} × ${viewport.height}`, async (t) => {
+    const page = await open(t, viewport, `setup-keyboard-${viewport.width}`, "", {
+      initialize: installFixture, workspaceConnected: false,
+    });
     await page.getByRole("heading", { name: "Setup", level: 1 }).waitFor();
     const guide = page.getByRole("region", { name: "Check the local Praxis host" });
     const status = guide.getByRole("status");
@@ -124,7 +178,13 @@ for (const viewport of [wide, narrow]) {
     await profile.waitFor();
     assert.equal(await focused(profile), true);
     assert.equal(await steps.getByRole("button", { name: "Hermes profile" }).getAttribute("aria-current"), "step");
-    assert.match(await page.getByRole("link", { name: "Open Settings" }).getAttribute("href"), /#\/settings$/);
+    const name = page.getByLabel("Manager profile name");
+    await name.fill("praxis-test-manager");
+    await page.getByRole("button", { name: "Save profile" }).click();
+    await page.getByText("Profile saved. Continue to verify the connection.").waitFor();
+    assert.deepEqual(await page.evaluate(() => window.setupFixture.settings()), {
+      manager: { profile: "praxis-test-manager", runtime: "hermes", model: null }, display: { autoPresent: true },
+    });
     await page.getByText("Prepare the Manager profile", { exact: true }).press("Enter");
     await page.getByText(/\/usr\/lib\/Praxis\/host\/setup\/install-hermes-manager\.mjs/).waitFor();
     await page.getByText("Connect the named gateway", { exact: true }).press("Enter");
@@ -135,7 +195,7 @@ for (const viewport of [wide, narrow]) {
     await assertLayout(page);
     await capture(page, `setup-profile-${viewport.width}`);
     await next.press("Enter");
-    const access = page.getByRole("heading", { name: "Open Manager with your operator token" });
+    const access = page.getByRole("heading", { name: "Verify the Manager connection" });
     await access.waitFor();
     assert.equal(await focused(access), true);
     assert.equal(await page.getByRole("main").locator("input").count(), 0);
@@ -145,13 +205,8 @@ for (const viewport of [wide, narrow]) {
     await steps.getByRole("button", { name: "Operator access" }).press("Enter");
     await access.waitFor();
     await capture(page, `setup-operator-${viewport.width}`);
-    await page.getByRole("link", { name: "Open Manager", exact: true }).press("Enter");
-    const form = page.getByRole("form", { name: "Open Manager" });
-    await form.waitFor();
+    await page.getByRole("button", { name: "Check connection", exact: true }).press("Enter");
+    await page.getByText("Configure the named Hermes Manager and local operator access.", { exact: true }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.setupFixture.requests()), { retries: 1, unlocks: 0 });
-    await form.getByLabel("Operator token").fill("fixture-operator");
-    await form.getByRole("button", { name: "Open manager", exact: true }).press("Enter");
-    await page.getByText("Configure the local operator and named Hermes manager.", { exact: true }).waitFor();
-    assert.deepEqual(await page.evaluate(() => window.setupFixture.requests()), { retries: 1, unlocks: 1 });
   });
 }

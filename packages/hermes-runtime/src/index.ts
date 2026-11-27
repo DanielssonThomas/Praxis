@@ -183,8 +183,8 @@ export class HermesRuntime {
     this.#apiKey = options.apiKey;
   }
 
-  async capabilities(): Promise<HermesCapabilities> {
-    const response = await this.#request("/v1/capabilities");
+  async capabilities(signal?: AbortSignal): Promise<HermesCapabilities> {
+    const response = await this.#request("/v1/capabilities", { signal });
     const { features } = parse(nativeCapabilitiesSchema, response, "invalid_response",
       "Hermes did not report an authenticated API capabilities document.");
     return {

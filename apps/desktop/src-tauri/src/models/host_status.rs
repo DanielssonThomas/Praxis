@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -46,11 +46,21 @@ pub(crate) enum HostStage {
     Ready,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ManagerConnection {
+    Unconfigured,
+    Unavailable,
+    Connected,
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HostStatus {
     stage: HostStage,
     node_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    manager_connection: Option<ManagerConnection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     retry_after_ms: Option<u16>,
 }
@@ -60,14 +70,16 @@ impl HostStatus {
         Self {
             stage: HostStage::Starting,
             node_version: None,
+            manager_connection: None,
             retry_after_ms: Some(250),
         }
     }
 
-    pub(crate) fn ready(node_version: String) -> Self {
+    pub(crate) fn ready(node_version: String, manager_connection: ManagerConnection) -> Self {
         Self {
             stage: HostStage::Ready,
             node_version: Some(node_version),
+            manager_connection: Some(manager_connection),
             retry_after_ms: None,
         }
     }
@@ -86,8 +98,12 @@ mod tests {
             json!({"stage": "starting", "nodeVersion": null, "retryAfterMs": 250})
         );
         assert_eq!(
-            to_value(HostStatus::ready("24.22.3".into())).unwrap(),
-            json!({"stage": "ready", "nodeVersion": "24.22.3"})
+            to_value(HostStatus::ready(
+                "24.22.3".into(),
+                ManagerConnection::Connected
+            ))
+            .unwrap(),
+            json!({"stage": "ready", "nodeVersion": "24.22.3", "managerConnection": "connected"})
         );
     }
 

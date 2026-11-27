@@ -71,18 +71,28 @@ async function streamTurn(response: ServerResponse, runtime: HermesRuntime, assi
   }
 }
 
-export async function managerForegroundFromEnv(settingsFile: string, readManagerResources?: ReadManagerResources) {
+export function managerForegroundFromEnv(settingsFile: string, readManagerResources?: ReadManagerResources) {
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
   const apiKey = process.env.PRAXIS_HERMES_API_KEY;
   const digest = process.env.PRAXIS_OPERATOR_TOKEN_DIGEST;
   const guard = digest ? localOperatorGuard(digest) : undefined;
-  let runtime: HermesRuntime | undefined;
-  if (origin && apiKey && guard) {
-    // Keep the dedicated manager route off when the configured runtime is a worker or the default gateway.
+  const pathname = origin && URL.parse(origin)?.pathname.replace(/\/$/, "");
+  const gateway = origin && apiKey && guard ? new HermesRuntime({ origin, apiKey }) : undefined;
+  const selectedRuntime = async () => {
+    if (!gateway) return;
     const settings = await readSettings(settingsFile).catch(() => undefined);
-    const pathname = URL.parse(origin)?.pathname.replace(/\/$/, "");
-    if (settings && pathname === `/p/${settings.manager.profile}` && settings.manager.profile !== "default") {
-      runtime = new HermesRuntime({ origin, apiKey });
+    const profile = settings?.manager.profile;
+    if (profile && profile !== "default" && pathname === `/p/${profile}`) return gateway;
+  };
+
+  async function connection(): Promise<"unconfigured" | "unavailable" | "connected"> {
+    const runtime = await selectedRuntime();
+    if (!runtime) return "unconfigured";
+    try {
+      const { submission, inspection } = await runtime.capabilities(AbortSignal.timeout(1_000));
+      return submission.available && inspection.available ? "connected" : "unavailable";
+    } catch {
+      return "unavailable";
     }
   }
   const readResources: ReadManagerResources = async (references) => {
@@ -94,6 +104,7 @@ export async function managerForegroundFromEnv(settingsFile: string, readManager
 
   const serve = async (request: IncomingMessage, response: ServerResponse): Promise<boolean> => {
     if (request.url !== route) return false;
+    const runtime = await selectedRuntime();
     if (!runtime || !guard) {
       sendError(response, 503, "Configure the local operator and named Hermes manager.");
       return true;
@@ -147,5 +158,5 @@ export async function managerForegroundFromEnv(settingsFile: string, readManager
     if (!response.destroyed) await streamTurn(response, runtime, assignment, readResources);
     return true;
   };
-  return { available: runtime !== undefined, serve };
+  return { available: async () => (await selectedRuntime()) !== undefined, connection, serve };
 }

@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { defaultSettings, readSettings, saveSettings } from "@praxis/settings";
 import { OperationalStore } from "@praxis/state";
 import { populateReports } from "../fixtures/reports.mjs";
-import { desktopPackageRoot, enter, eventually, startDesktop } from "./desktop-fixture.mjs";
+import { desktopManagerConnection, desktopPackageRoot, enter, eventually, startDesktop } from "./desktop-fixture.mjs";
 
 const up = "\uE013";
 const portableForm = 'form[aria-label="Portable settings"]';
@@ -45,12 +45,12 @@ async function fixture(t) {
     .filter((name) => name.startsWith("PRAXIS_"))
     .map((name) => [name, undefined]));
   Object.assign(environment, {
+    ...await desktopManagerConnection(t, directory, database),
     HOME: home,
     XDG_CONFIG_HOME: config,
     XDG_DATA_HOME: join(home, ".local/share"),
     XDG_CACHE_HOME: join(home, ".cache"),
     PRAXIS_CONFIG_FILE: settings,
-    PRAXIS_REPORTS_DATABASE: database,
     PRAXIS_OPERATOR_TOKEN_DIGEST: createHash("sha256").update(token).digest("hex"),
   });
   const open = async () => {

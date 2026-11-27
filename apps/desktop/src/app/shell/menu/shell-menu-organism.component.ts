@@ -1,4 +1,4 @@
-import { Component, computed, ElementRef, inject, input, output, signal, viewChild, viewChildren } from "@angular/core";
+import { Component, computed, effect, ElementRef, inject, input, output, signal, viewChild, viewChildren } from "@angular/core";
 import { RouterLink } from "@angular/router";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
 import { ButtonAtom } from "../../ui/button/button-atom.component";
@@ -15,6 +15,7 @@ import { WindowControlsMolecule } from "../window-controls/window-controls-molec
 export class ShellMenuOrganism {
   readonly views = input.required<readonly ShellView[]>();
   readonly activeView = input.required<string>();
+  readonly navigationAvailable = input(false);
   readonly activityAvailable = input(false);
   readonly activityOpened = input(false);
   readonly activityAttentionCount = input(0);
@@ -25,9 +26,15 @@ export class ShellMenuOrganism {
     { id: "workspace", label: "Workspace", views: this.views().filter(({ section }) => section === "workspace") },
     { id: "configuration", label: "Configuration", views: this.views().filter(({ section }) => section === "configuration") },
   ]);
-  private readonly toggle = viewChild.required("toggle", { read: ElementRef<HTMLButtonElement> });
+  private readonly toggle = viewChild("toggle", { read: ElementRef<HTMLButtonElement> });
   private readonly activityToggle = viewChild("activityToggle", { read: ElementRef<HTMLButtonElement> });
   private readonly destinations = viewChildren<ElementRef<HTMLAnchorElement>>("destination");
+
+  constructor() {
+    effect(() => {
+      if (!this.navigationAvailable()) this.open.set(false);
+    });
+  }
 
   focusActivity(): void {
     this.activityToggle()?.nativeElement.focus();
@@ -42,6 +49,6 @@ export class ShellMenuOrganism {
   protected close(event?: MouseEvent): void {
     if (!this.open() || event?.ctrlKey || event?.metaKey || event?.shiftKey || event?.altKey || (event && event.button !== 0)) return;
     this.open.set(false);
-    this.toggle().nativeElement.focus();
+    this.toggle()?.nativeElement.focus();
   }
 }

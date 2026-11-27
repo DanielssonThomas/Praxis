@@ -1,6 +1,6 @@
 import { DestroyRef, Injectable, inject, signal } from "@angular/core";
 import { DOCUMENT } from "@angular/common";
-import { DesktopBridge } from "./desktop-bridge.service";
+import { DesktopBridge, type ManagerConnection } from "./desktop-bridge.service";
 
 const HEALTH_CHECK_INTERVAL_MS = 3_000;
 
@@ -11,9 +11,10 @@ export class HostLaunchService {
   readonly native = this.bridge.available;
   readonly status = signal<string | null>("Starting the local Praxis host.");
   readonly runtimeVersion = signal<string | null>(null);
+  readonly managerConnection = signal<ManagerConnection | null>(this.native ? null : "unconfigured");
   readonly canRetry = signal(false);
   readonly retrying = signal(false);
-  private refreshing = false;
+  private pendingCheck?: Promise<void>;
   private destroyed = false;
   private timer?: ReturnType<typeof setTimeout>;
   private readonly visibilityChanged = () => {
@@ -48,9 +49,12 @@ export class HostLaunchService {
     }
   }
 
-  private async refresh(): Promise<void> {
-    if (this.refreshing || this.destroyed) return;
-    this.refreshing = true;
+  refresh(): Promise<void> {
+    if (!this.native || this.destroyed) return Promise.resolve();
+    return this.pendingCheck ??= this.checkStatus();
+  }
+
+  private async checkStatus(): Promise<void> {
     let nextPoll = HEALTH_CHECK_INTERVAL_MS;
     try {
       const result = await this.bridge.hostStatus();
@@ -64,12 +68,14 @@ export class HostLaunchService {
       const starting = result.data.stage === "starting";
       this.status.set(starting ? "Starting the local Praxis host." : null);
       this.runtimeVersion.set(result.data.nodeVersion);
+      if (!starting) this.managerConnection.set(result.data.managerConnection ?? "unavailable");
+      else if (this.managerConnection() !== null) this.managerConnection.set("unavailable");
       this.canRetry.set(false);
       nextPoll = result.data.retryAfterMs ?? nextPoll;
     } catch {
       this.reportFailure("The local Praxis host status is unavailable.");
     } finally {
-      this.refreshing = false;
+      this.pendingCheck = undefined;
       clearTimeout(this.timer);
       if (!this.destroyed && !this.document.hidden) {
         this.timer = setTimeout(() => { void this.refresh(); }, nextPoll);
@@ -80,6 +86,7 @@ export class HostLaunchService {
   private reportFailure(message: string): void {
     this.status.set(message);
     this.runtimeVersion.set(null);
+    this.managerConnection.set("unavailable");
     this.canRetry.set(true);
   }
 }

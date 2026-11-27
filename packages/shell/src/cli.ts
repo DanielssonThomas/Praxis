@@ -34,7 +34,7 @@ const activity = await approvalRoutesFromEnv(codex && {
 });
 const kanban = await kanbanRoutesFromEnv();
 const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => codex.list()));
-const managerForeground = await managerForegroundFromEnv(config, overview?.readManagerResources);
+const managerForeground = managerForegroundFromEnv(config, overview?.readManagerResources);
 const reports = await reportsRoutesFromEnv(config);
 const assets = new Map([
   ["/", { url: new URL("../web/index.html", import.meta.url), type: "text/html; charset=utf-8" }],
@@ -62,7 +62,9 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
     response.writeHead(200, {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
-    }).end(JSON.stringify({ protocolVersion: 1, nodeVersion: process.versions.node }));
+    }).end(JSON.stringify({
+      protocolVersion: 1, nodeVersion: process.versions.node, managerConnection: await managerForeground.connection(),
+    }));
     return;
   }
   if (await serveSettings(request, response, config)) return;
@@ -84,7 +86,7 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
   const body = await readFile(asset.url);
   const payload = path === "/"
     ? body.toString("utf8")
-      .replace('data-manager="unavailable"', `data-manager="${managerForeground.available ? "available" : "unavailable"}"`)
+      .replace('data-manager="unavailable"', `data-manager="${await managerForeground.available() ? "available" : "unavailable"}"`)
       .replace('data-activity="unavailable"', `data-activity="${activity === undefined ? "unavailable" : "available"}"`)
       .replace('data-kanban="unavailable"', `data-kanban="${kanban === undefined ? "unavailable" : "available"}"`)
       .replace('data-overview="unavailable"', `data-overview="${overview === undefined ? "unavailable" : "available"}"`)

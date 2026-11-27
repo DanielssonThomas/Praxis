@@ -93,12 +93,14 @@ export type HostStatus = HostStatus_Serialize | HostStatus_Deserialize;
 export type HostStatus_Deserialize = {
 	stage: HostStage,
 	nodeVersion?: string | null,
+	managerConnection?: ManagerConnection | null,
 	retryAfterMs?: number | null,
 };
 
 export type HostStatus_Serialize = {
 	stage: HostStage,
 	nodeVersion: string | null,
+	managerConnection?: ManagerConnection,
 	retryAfterMs?: number,
 };
 
@@ -182,6 +184,8 @@ export type KanbanTask_Serialize = {
 	assignee: string | null,
 	links: KanbanIssue[],
 };
+
+export type ManagerConnection = "unconfigured" | "unavailable" | "connected";
 
 export type ManagerFrame = ManagerFrame_Serialize | ManagerFrame_Deserialize;
 
