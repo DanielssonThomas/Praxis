@@ -15,13 +15,14 @@
         @if (current.systemNodeVersion) { System Node.js {{ current.systemNodeVersion }} was also detected. }
       </p></div>
     </li>
-    <li [class.ready]="current.hermesReady">
-      <span aria-hidden="true">{{ current.hermesReady ? '✓' : '○' }}</span>
+    <li [class.ready]="current.hermesReady" [class.detected]="!current.hermesReady && current.hermesVersion !== null">
+      <span aria-hidden="true">{{ current.hermesReady ? '✓' : current.hermesVersion ? '!' : '○' }}</span>
       <div><strong>Hermes</strong><p>
         @if (current.hermesReady) { Hermes Agent {{ current.hermesVersion }} is ready. }
-        @else if (current.hermesVersion === 'unknown') { Hermes was detected. Praxis will install its compatible Hermes Agent 0.23.3. }
-        @else if (current.hermesVersion) { Found Hermes {{ current.hermesVersion }}. Install Hermes Agent 0.23.3 for Praxis. }
-        @else { Install Hermes Agent 0.23.3. }
+        @else if (current.hermesVersion === 'unknown') { Detected. Version unverified. Praxis requires 0.23.3. }
+        @else if (current.hermesVersion === '0.23.3') { Detected 0.23.3. Praxis couldn’t verify the launcher. }
+        @else if (current.hermesVersion) { Detected {{ current.hermesVersion }}. Praxis requires 0.23.3. }
+        @else { Missing. Install Hermes Agent 0.23.3. }
       </p></div>
     </li>
     @if (current.axiomRequired) {

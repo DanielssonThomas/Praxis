@@ -102,6 +102,20 @@ test("first run explains detected requirements and provisions only after approva
   await assertLayout(page);
 });
 
+test("Setup shows an installed Hermes launcher distinctly from a missing requirement", async (t) => {
+  const inventory = { ...onboardingInventory, hermesVersion: "0.23.1+1.g6ebd6d7" };
+  const page = await open(t, wide, "setup-hermes-detected", "", {
+    initialize: `(${installFixture.toString()})(${JSON.stringify({ host: "ready", inventory })})`,
+    workspaceConnected: false,
+  });
+  const row = page.getByRole("list", { name: "Praxis requirements" }).getByRole("listitem")
+    .filter({ has: page.getByText("Hermes", { exact: true }) });
+  await row.getByText(/Detected 0\.23\.1\+1\.g6ebd6d7/).waitFor();
+  await row.getByText("!", { exact: true }).waitFor();
+  assert.equal(await row.getByText("○", { exact: true }).count(), 0);
+  assert.equal(await page.evaluate(() => window.setupFixture.setupRequest()), null);
+});
+
 test("the operator access explanation expands and collapses with motion and supports reduced motion", async (t) => {
   const page = await open(t, wide, "setup-operator-explanation", "", {
     initialize: `(${installFixture.toString()})(${JSON.stringify({ host: "ready", inventory: onboardingInventory })})`,

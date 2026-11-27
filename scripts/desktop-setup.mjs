@@ -1,6 +1,6 @@
-import { chmod, lstat, mkdir, mkdtemp, open, realpath, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, open, realpath, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { readSettings, saveSettings, settingsPath } from "@praxis/settings";
 import { downloadHermes, findExecutable, findExecutables, hermesVersion, run } from "./desktop-setup-downloads.mjs";
 import { hermesEnvironment, isPhysicalPath } from "./hermes-profile-setup.mjs";
@@ -33,29 +33,46 @@ async function probeHermes(binary, home, portable = false) {
   const { stdout } = await run(binary, ["--version"], {
     env: hermesEnvironment(home), timeout: 15_000, windowsHide: true, maxBuffer: 16 * 1024,
   });
-  const version = /^Hermes Agent v(\d+\.\d+\.\d+|unknown)\b/m.exec(stdout)?.[1];
+  const version = /^Hermes Agent v(\S+)/m.exec(stdout)?.[1];
   // The verified source archive omits Git metadata, which upstream's version command uses for its display version.
   if (portable && version === "unknown") return hermesVersion;
-  return version === "unknown" ? null : version ?? null;
+  return reportedHermesVersion(version);
+}
+
+function reportedHermesVersion(value) {
+  return typeof value === "string" && /^\d+\.\d+\.\d+(?:[+-][a-z0-9.-]{1,64})?$/i.test(value) ? value : null;
+}
+
+async function installedHermesVersion(binary) {
+  const bin = dirname(binary);
+  if (basename(bin).toLowerCase() !== "bin") return null;
+  try {
+    const contents = await readLocalFile(join(dirname(bin), "hermes-agent", "install-stamp.json"));
+    if (!contents) return null;
+    const { displayVersion, baseVersion } = JSON.parse(contents);
+    // The published launcher's sibling checkout can identify the install even when its dependencies cannot load in an isolated home.
+    return reportedHermesVersion(displayVersion) ?? reportedHermesVersion(baseVersion);
+  } catch { return null; }
 }
 
 async function inspectHermes(state) {
   const system = await findExecutables("hermes", [...portablePaths, windowsHermes].filter(Boolean));
-  const configured = isAbsolute(process.env.PRAXIS_HERMES_BIN ?? "") ? process.env.PRAXIS_HERMES_BIN : undefined;
-  const candidates = new Set([state?.binary, configured, ...system].filter(Boolean));
-  if (!candidates.size) return { version: null, ready: false };
+  const configured = new Set([state?.binary, process.env.PRAXIS_HERMES_BIN, ...system]);
+  const candidates = [];
+  for (const binary of configured) {
+    if (binary && isAbsolute(binary) && (await stat(binary).catch(() => undefined))?.isFile()) candidates.push(binary);
+  }
+  if (!candidates.length) return { version: null, ready: false };
   const temp = await mkdtemp(join(await realpath(tmpdir()), "praxis-hermes-discovery-"));
   let detected;
   try {
     for (const binary of candidates) {
-      try {
-        const portable = state?.portableHermes && binary === state.binary;
-        const version = await probeHermes(binary, temp, portable);
-        if (version === hermesVersion) return { binary, version, ready: true, portable: Boolean(portable) };
-        if (version && !detected) detected = { version, ready: false };
-      } catch { /* Other native launchers may still be usable. */ }
+      const portable = state?.portableHermes && binary === state.binary;
+      const version = await probeHermes(binary, temp, portable).catch(() => null);
+      if (version === hermesVersion) return { binary, version, ready: true, portable: Boolean(portable) };
+      detected ??= version ?? await installedHermesVersion(binary);
     }
-    return detected ?? { version: "unknown", ready: false };
+    return { version: detected ?? "unknown", ready: false };
   } finally {
     await rm(temp, { recursive: true, force: true, maxRetries: 3 });
   }

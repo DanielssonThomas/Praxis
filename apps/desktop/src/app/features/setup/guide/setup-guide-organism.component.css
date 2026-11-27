@@ -74,6 +74,7 @@ p { margin: 0 0 0.65rem; color: var(--muted); font-size: 0.87rem; overflow-wrap:
 
 .requirements li > span { flex: 0 0 1.3rem; color: var(--muted); text-align: center; }
 .requirements .ready > span { color: var(--accent); }
+.requirements .detected > span { color: #d3b584; font-weight: 650; }
 .requirements li > div {
   display: flex;
   flex: 1;
