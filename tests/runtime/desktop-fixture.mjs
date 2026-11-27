@@ -14,7 +14,7 @@ const elementKey = 'element-6066-11e4-a52e-4f735466cecf';
 export const enter = '\uE007';
 export const tab = '\uE004';
 
-export async function desktopManagerConnection(t, directory, database) {
+export async function desktopManagerConnection(t, directory, database, profile = 'praxis-manager') {
   const apiKey = randomUUID();
   const authority = join(directory, 'manager-authority.json');
   await writeFile(authority, JSON.stringify({
@@ -22,7 +22,7 @@ export async function desktopManagerConnection(t, directory, database) {
     grants: [{ principalId: 'principal_desktop_fixture', tokenDigest: 'b'.repeat(64), taskIds: [], sessions: [], actionKinds: [] }],
   }), { mode: 0o600 });
   const gateway = createHttpServer((request, response) => {
-    if (request.method !== 'GET' || request.url !== '/p/praxis-manager/v1/capabilities' ||
+    if (request.method !== 'GET' || request.url !== `/p/${profile}/v1/capabilities` ||
         request.headers.authorization !== `Bearer ${apiKey}`) {
       response.writeHead(404).end();
       return;
@@ -39,7 +39,7 @@ export async function desktopManagerConnection(t, directory, database) {
   });
   return {
     PRAXIS_MCP_CONFIG_FILE: authority,
-    PRAXIS_HERMES_ORIGIN: `http://127.0.0.1:${gateway.address().port}/p/praxis-manager`,
+    PRAXIS_HERMES_ORIGIN: `http://127.0.0.1:${gateway.address().port}/p/${profile}`,
     PRAXIS_HERMES_API_KEY: apiKey,
   };
 }

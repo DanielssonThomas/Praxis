@@ -14,7 +14,7 @@ const portableForm = 'form[aria-label="Portable settings"]';
 const reportUnlock = 'form[aria-label="Open reports"]';
 const preferences = 'form[aria-label="Report preferences"]';
 
-async function fixture(t) {
+async function fixture(t, managerProfile) {
   const deb = process.env.PRAXIS_DESKTOP_DEB;
   assert.ok(deb && isAbsolute(deb), "Set PRAXIS_DESKTOP_DEB to the absolute development package path.");
   const directory = await mkdtemp(join(tmpdir(), "praxis-desktop-reports-settings-"));
@@ -45,7 +45,7 @@ async function fixture(t) {
     .filter((name) => name.startsWith("PRAXIS_"))
     .map((name) => [name, undefined]));
   Object.assign(environment, {
-    ...await desktopManagerConnection(t, directory, database),
+    ...await desktopManagerConnection(t, directory, database, managerProfile),
     HOME: home,
     XDG_CONFIG_HOME: config,
     XDG_DATA_HOME: join(home, ".local/share"),
@@ -108,10 +108,10 @@ async function capture(app, name) {
 test("packaged Settings edits an existing portable file, rejects invalid settings and restores them after restart", {
   timeout: 90_000,
 }, async (t) => {
-  const { open, close, settings } = await fixture(t);
   const initial = defaultSettings();
   initial.manager.profile = "existing-manager";
   initial.worker.model = "legacy-worker";
+  const { open, close, settings } = await fixture(t, initial.manager.profile);
   await saveSettings(settings, initial);
   let app = await open();
   await navigate(app, "Settings");
@@ -125,11 +125,11 @@ test("packaged Settings edits an existing portable file, rejects invalid setting
     const main = document.querySelector("main").getBoundingClientRect();
     return save.top >= main.top && save.bottom <= main.bottom;
   `), true, "Save settings is visible in the narrow workspace before scrolling.");
-  await setInput(app, "[name=managerProfile]", "desktop-manager");
+  await setInput(app, "[name=managerModel]", "desktop-manager-model");
   await (await app.element("[name=autoPresent]")).click();
   await (await app.element(`${portableForm} button[type=submit]`)).click();
   await app.waitForText("praxis-settings [role=status]", "Settings saved.");
-  assert.equal((await readSettings(settings)).manager.profile, "desktop-manager");
+  assert.equal((await readSettings(settings)).manager.model, "desktop-manager-model");
   assert.equal((await readSettings(settings)).worker.model, "legacy-worker");
   assert.equal((await readSettings(settings)).display.autoPresent, false);
   await capture(app, "settings-saved-narrow.png");
@@ -137,7 +137,7 @@ test("packaged Settings edits an existing portable file, rejects invalid setting
   await setInput(app, "[name=managerProfile]", "INVALID PROFILE");
   await (await app.element(`${portableForm} button[type=submit]`)).click();
   await app.waitForText("praxis-settings [role=status]", /settings.*(valid|check)|Check.*settings/i);
-  assert.equal((await readSettings(settings)).manager.profile, "desktop-manager");
+  assert.equal((await readSettings(settings)).manager.profile, "existing-manager");
   assert.doesNotMatch(await readFile(settings, "utf8"), /INVALID PROFILE|operatorToken|apiKey/);
   await app.execute("document.querySelector('praxis-settings [role=status]').scrollIntoView({block:'nearest'})");
   await capture(app, "settings-validation-narrow.png");
@@ -145,7 +145,7 @@ test("packaged Settings edits an existing portable file, rejects invalid setting
   await close();
   app = await open();
   await navigate(app, "Settings");
-  await eventually(() => app.execute("return document.querySelector('[name=managerProfile]')?.value === 'desktop-manager'"),
+  await eventually(() => app.execute("return document.querySelector('[name=managerModel]')?.value === 'desktop-manager-model'"),
     "The saved setting did not survive a desktop restart.");
   assert.equal(await app.execute("return document.querySelector('[name=autoPresent]').checked"), false);
   await assertNarrow(app);
