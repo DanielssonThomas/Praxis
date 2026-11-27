@@ -1,5 +1,7 @@
 use std::io::{self, BufRead, BufReader, Read};
 use std::net::{Ipv4Addr, SocketAddrV4};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
@@ -74,12 +76,20 @@ struct OwnedHost {
 
 impl OwnedHost {
     fn spawn(root: &Path) -> Result<Self, &'static str> {
-        let node = root.join("bin/node");
+        let node = root
+            .join("bin")
+            .join(format!("node{}", std::env::consts::EXE_SUFFIX));
         let entrypoint = root.join("app/dist/cli.js");
         if !node.is_file() || !entrypoint.is_file() {
             return Err("The local Praxis host resources are missing.");
         }
-        let mut child = Command::new(node)
+        let mut command = Command::new(node);
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = command
             .arg(entrypoint)
             .current_dir(root)
             .env("PRAXIS_DESKTOP_HOST", "1")

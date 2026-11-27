@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { cp, mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,8 +8,9 @@ import { fileURLToPath } from "node:url";
 const repository = fileURLToPath(new URL("../../../", import.meta.url));
 const desktop = join(repository, "apps", "desktop");
 const nodeVersion = (await readFile(join(repository, ".node-version"), "utf8")).trim();
-if (process.platform !== "linux" || process.arch !== "x64" || process.version !== `v${nodeVersion}`) {
-  throw new Error(`Package Praxis on Linux x64 with the pinned Node.js ${nodeVersion} distribution.`);
+const windows = process.platform === "win32";
+if ((!windows && process.platform !== "linux") || process.arch !== "x64" || process.version !== `v${nodeVersion}`) {
+  throw new Error(`Package Praxis on Linux or Windows x64 with the pinned Node.js ${nodeVersion} distribution.`);
 }
 
 const args = process.argv.slice(2);
@@ -17,10 +19,15 @@ if (args.length > 1 || (args.length === 1 && args[0] !== "--release")) {
 }
 const release = args[0] === "--release";
 
-const run = (command, args, cwd) => execFileSync(command, args, { cwd, stdio: "inherit" });
-const workspace = await mkdtemp(join(tmpdir(), "praxis-linux-package-"));
+const nodeBin = dirname(process.execPath);
+const nodeRoot = windows ? nodeBin : dirname(nodeBin);
+const npm = process.env.npm_execpath ??
+  join(nodeRoot, windows ? "node_modules" : "lib/node_modules", "npm/bin/npm-cli.js");
+const tauri = createRequire(import.meta.url).resolve("@tauri-apps/cli/tauri.js");
+const run = (script, args, cwd) => execFileSync(process.execPath, [script, ...args], { cwd, stdio: "inherit" });
+const workspace = await mkdtemp(join(tmpdir(), "praxis-desktop-package-"));
 try {
-  run("npm", ["run", "build"], repository);
+  run(npm, ["run", "build"], repository);
   await cp(join(repository, "package.json"), join(workspace, "package.json"));
   await cp(join(repository, "package-lock.json"), join(workspace, "package-lock.json"));
   for (const group of ["apps", "packages"]) {
@@ -32,7 +39,7 @@ try {
       await cp(join(source, "package.json"), join(target, "package.json"));
     }
   }
-  run("npm", ["ci", "--omit=dev", "--ignore-scripts", "--workspace", "@praxis/shell"], workspace);
+  run(npm, ["ci", "--omit=dev", "--ignore-scripts", "--workspace", "@praxis/shell"], workspace);
 
   for (const name of await readdir(join(workspace, "node_modules", "@praxis"))) {
     const source = join(repository, "packages", name);
@@ -45,8 +52,8 @@ try {
 
   const host = join(workspace, "host");
   await mkdir(join(host, "bin"), { recursive: true });
-  await cp(process.execPath, join(host, "bin", "node"));
-  await cp(join(dirname(process.execPath), "..", "LICENSE"), join(host, "bin", "LICENSE"));
+  await cp(process.execPath, join(host, "bin", windows ? "node.exe" : "node"));
+  await cp(join(nodeRoot, "LICENSE"), join(host, "bin", "LICENSE"));
   await cp(join(workspace, "packages", "shell"), join(host, "app"), { recursive: true });
   await cp(join(workspace, "node_modules"), join(host, "node_modules"), {
     recursive: true,
@@ -54,18 +61,20 @@ try {
     filter: (source) => source !== join(workspace, "node_modules", ".bin"),
   });
 
-  const setup = join(host, "setup");
-  await mkdir(setup);
-  for (const file of ["install-hermes-manager.mjs", "hermes-profile-setup.mjs", "hermes-manager-soul.md"]) {
-    await cp(join(repository, "scripts", file), join(setup, file));
+  if (!windows) {
+    const setup = join(host, "setup");
+    await mkdir(setup);
+    for (const file of ["install-hermes-manager.mjs", "hermes-profile-setup.mjs", "hermes-manager-soul.md"]) {
+      await cp(join(repository, "scripts", file), join(setup, file));
+    }
   }
 
   const bundle = JSON.stringify({
-    ...(release ? { version: "1.0.0" } : {}),
+    ...(release && !windows ? { version: "1.0.0" } : {}),
     bundle: { resources: { [host]: "host" } },
   });
   const profile = release ? [] : ["--debug"];
-  run("tauri", ["build", ...profile, "--bundles", "deb", "--ci", "--config", bundle, "--", "--locked"], desktop);
+  run(tauri, ["build", ...profile, "--bundles", windows ? "nsis" : "deb", "--ci", "--config", bundle, "--", "--locked"], desktop);
 } finally {
-  await rm(workspace, { recursive: true, force: true });
+  await rm(workspace, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 }

@@ -30,6 +30,19 @@ npm run package:desktop
 
 The npm lockfile pins the Tauri CLI and frontend API. Cargo.lock pins the Rust dependencies. The package command builds both the Angular app and the existing host, stages the host's locked production dependencies, and produces the amd64 development `.deb` under `apps/desktop/src-tauri/target/debug/bundle/deb` unless Cargo's target directory is overridden. The desktop launcher opens the bundled Angular app in one window. Tauri starts the packaged Node host on an operating-system-selected loopback port and the window reports startup failure and exposes retry. The local host still owns credentials, authorization and operational storage. Closing Praxis releases the process it launched. Hermes remains independently managed.
 
+## Windows x64 native preview
+
+Use the official Windows x64 ZIP distribution for the pinned Node.js version, the MSVC Rust toolchain, and Microsoft Edge WebView2. [Tauri build prerequisites](https://v2.tauri.app/start/prerequisites/#windows)
+
+```powershell
+npm ci
+npm run package:native --workspace @praxis/desktop -- --release
+```
+
+Run the setup executable under `apps/desktop/src-tauri/target/release/bundle/nsis` or the equivalent directory in `CARGO_TARGET_DIR`, then open **Praxis** from the Start menu. The Windows preview includes its own `node.exe` and starts the host on Windows loopback. Open **Menu → Setup** to check the host version.
+
+The bundled Axiom and named Hermes Manager installation procedure is qualified on Linux x64. The Windows preview covers the desktop window, local host, and portable settings.
+
 ## Native validation
 
 ```sh

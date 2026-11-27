@@ -21,7 +21,7 @@
       <div class="host-check">
         <p #status id="setup-host-status" role="status" tabindex="-1">
           @if (!host.native) {
-            Open the Linux x64 Praxis desktop package to check the local host.
+            Open the Praxis desktop app to check the local host.
           } @else if (host.runtimeVersion(); as version) {
             Local Praxis host ready. <span>Node.js {{ version }}</span>
           } @else {
@@ -40,7 +40,7 @@
       <p>Set the profile name in Settings. It must match the named gateway URL used to launch Praxis.</p>
       <a routerLink="/settings" class="action">Open Settings</a>
       <details>
-        <summary>Install and connect the default manager</summary>
+        <summary>Install and connect the default Manager on Linux x64</summary>
         <p>Download and verify the <a href="https://github.com/DanielssonThomas/Axiom/releases/tag/v1.0.0"
           target="_blank" rel="noreferrer">Axiom v1.0.0</a> Linux x64 release. Extract
           <code>axiom-v1.0.0-runtime-linux-x64.tar.gz</code>, then run the bundled installer.</p>

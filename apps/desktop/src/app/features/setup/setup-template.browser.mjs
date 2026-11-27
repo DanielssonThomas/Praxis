@@ -65,7 +65,7 @@ test("Setup is a keyboard-accessible configuration destination from a fresh wind
   assert.equal(await setup.count(), 1, "the configuration menu must offer a Setup destination");
   await setup.press("Enter");
   await page.getByRole("heading", { name: "Setup", level: 1 }).waitFor();
-  await page.getByText("Open the Linux x64 Praxis desktop package to check the local host.", { exact: true }).waitFor();
+  await page.getByText("Open the Praxis desktop app to check the local host.", { exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Retry local host" }).count(), 0);
   await capture(page, "setup-browser-unavailable");
 });
@@ -99,7 +99,7 @@ for (const viewport of [wide, narrow]) {
     assert.equal(await focused(profile), true);
     assert.equal(await steps.getByRole("button", { name: "Hermes profile" }).getAttribute("aria-current"), "step");
     assert.match(await page.getByRole("link", { name: "Open Settings" }).getAttribute("href"), /#\/settings$/);
-    await page.getByText("Install and connect the default manager", { exact: true }).press("Enter");
+    await page.getByText("Install and connect the default Manager on Linux x64", { exact: true }).press("Enter");
     await page.getByText(/\/usr\/lib\/Praxis\/host\/setup\/install-hermes-manager\.mjs/).waitFor();
     await page.getByText("PRAXIS_HERMES_ORIGIN", { exact: true }).waitFor();
     assert.equal(await page.getByText("PRAXIS_MCP_CONFIG_FILE", { exact: true }).count(), 1,
