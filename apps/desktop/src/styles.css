@@ -1,6 +1,14 @@
+@font-face {
+  font-family: Montserrat;
+  src: url("./fonts/Montserrat.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
 :root {
   color-scheme: dark;
-  font: 16px/1.5 system-ui, sans-serif;
+  font: 16px/1.5 Montserrat, system-ui, sans-serif;
   --surface: #111214;
   --panel: #16181b;
   --panel-raised: #1c1f23;
@@ -16,6 +24,7 @@
 }
 
 body { margin: 0; }
+button, input, select, textarea { font-family: inherit; }
 
 [hidden] { display: none !important; }
 

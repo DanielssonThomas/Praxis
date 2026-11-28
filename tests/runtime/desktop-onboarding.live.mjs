@@ -56,11 +56,21 @@ test("packaged first run provisions a Manager and Worker with a reused model", {
   desktop = await startDesktop(binary, { environment });
   await desktop.waitForText("h1", "Setup");
   await desktop.waitForText(".requirements", /Hermes Agent 0\.23\.3 is ready/);
-  await desktop.waitForText("#setup-provider", /Detected Hermes model/);
+  await eventually(() => desktop.execute(`
+    return [...document.fonts].some(face => face.family.includes('Montserrat') && face.status === 'loaded');
+  `), "The packaged Setup headings did not load the bundled font.");
+  await desktop.waitForText(".provider-details", /fake-model/);
+  assert.equal(await desktop.execute("return document.querySelector('#setup-provider').value"), "existingHermes");
+  await desktop.waitForText(".requirements", /Ready for both profiles/);
   assert.equal(await desktop.execute(`
-    const rows = [...document.querySelectorAll('.requirements > li')].map(row => row.getBoundingClientRect());
-    return rows.length === 7 && rows.every((row, index) => index === 0 || row.top >= rows[index - 1].bottom);
-  `), true, "the packaged checklist uses one column of rows");
+    const requirements = document.querySelector('.requirements');
+    const actions = document.querySelector('.setup-actions');
+    return requirements.nextElementSibling?.tagName === 'HR' &&
+      [[requirements, 4], [actions, 3]].every(([list, count]) => {
+        const rows = [...list.children].map(row => row.getBoundingClientRect());
+        return rows.length === count && rows.every((row, index) => index === 0 || row.top >= rows[index - 1].bottom);
+      });
+  `), true, "the package shows distinct requirement and setup action rows");
   const operatorHelp = '[aria-controls="setup-operator-help"]';
   await desktop.execute(`
     const explanation = document.getElementById('setup-operator-help');
@@ -81,13 +91,7 @@ test("packaged first run provisions a Manager and Worker with a reused model", {
 
   const approval = "praxis-setup footer .primary";
   await desktop.waitForText(approval, "Approve and set up");
-  assert.equal(await desktop.execute("return document.querySelector(arguments[0]).disabled", approval), true);
-  await desktop.execute(`
-    const provider = document.querySelector('#setup-provider');
-    provider.value = 'existingHermes';
-    provider.dispatchEvent(new Event('change', { bubbles: true }));
-  `);
-  await desktop.waitForText(".provider-details", /fake-model/);
+  assert.equal(await desktop.execute("return document.querySelector(arguments[0]).disabled", approval), false);
   await (await desktop.element(approval)).click();
   await eventually(() => desktop.execute("return document.querySelector('praxis-setup footer .primary')?.textContent.trim() === 'Open workspace'"),
     "The approved Manager connection was not verified.", 60_000);

@@ -35,6 +35,7 @@ function installFixture(options = {}) {
   window.isTauri = true;
   window.setupFixture = {
     failHost() { host = "unavailable"; },
+    setInventory(next) { inventory = next; },
     setManagerConnection(next) { managerConnection = next; },
     settings() { return settings; },
     requests() { return { retries, unlocks }; },
@@ -93,24 +94,34 @@ test("first run explains detected requirements and provisions only after approva
   await requirements.getByText("Node.js", { exact: true }).waitFor();
   await requirements.getByText(/Bundled 24\.22\.3/).waitFor();
   await requirements.getByText(/Install Hermes Agent/).waitFor();
-  await requirements.getByText(/Codex CLI and Claude Code/).waitFor();
-  await requirements.getByText(/praxis-worker.*will be created/).waitFor();
+  const provider = requirements.getByRole("listitem").filter({ has: page.getByText("Model provider", { exact: true }) });
+  const choose = page.getByLabel("Provider for both profiles");
+  await choose.waitFor();
+  assert.equal(await choose.inputValue(), "existingHermes");
+  await provider.getByText("✓", { exact: true }).waitFor();
+  await page.getByText(/Use saved-model for both profiles/).waitFor();
+  const actions = page.getByRole("list", { name: "Setup actions" });
+  await actions.getByText(/praxis-manager.*will be created/).waitFor();
+  await actions.getByText(/praxis-worker.*will be created/).waitFor();
+  assert.equal(await requirements.getByText("Manager profile", { exact: true }).count(), 0);
+  assert.equal(await actions.getByText("○", { exact: true }).count(), 0);
+  assert.ok(await requirements.evaluate((list) => list.nextElementSibling?.tagName === "HR"));
   assert.equal(await page.getByRole("checkbox").count(), 0);
   assert.equal(await page.evaluate(() => window.setupFixture.setupRequest()), null);
   for (const viewport of [narrow, { width: 1120, height: 760 }]) {
     await page.setViewportSize(viewport);
-    const stacked = await requirements.getByRole("listitem").evaluateAll((elements) => {
-      const rows = elements.map((element) => element.getBoundingClientRect());
-      return rows.length === 7 && rows.every((row, index) => index === 0 ||
-        (Math.abs(row.left - rows[0].left) < 1 && Math.abs(row.width - rows[0].width) < 1 && row.top >= rows[index - 1].bottom));
-    });
-    assert.ok(stacked, `the requirements form one column of rows at ${viewport.width}px`);
+    for (const [list, count] of [[requirements, 4], [actions, 3]]) {
+      const stacked = await list.getByRole("listitem").evaluateAll((elements, count) => {
+        const rows = elements.map((element) => element.getBoundingClientRect());
+        return rows.length === count && rows.every((row, index) => index === 0 ||
+          (Math.abs(row.left - rows[0].left) < 1 && Math.abs(row.width - rows[0].width) < 1 && row.top >= rows[index - 1].bottom));
+      }, count);
+      assert.ok(stacked, `each list forms one column of rows at ${viewport.width}px`);
+    }
     await assertLayout(page);
   }
   const approve = page.getByRole("button", { name: "Approve and set up" });
-  assert.equal(await approve.isDisabled(), true);
-  await page.getByLabel("Provider for both profiles").selectOption("existingHermes");
-  await page.getByText(/Use saved-model for both profiles/).waitFor();
+  assert.equal(await approve.isEnabled(), true);
   const approval = await approve.boundingBox();
   await capture(page, "setup-install-approval");
   assert.ok(approval && approval.y + approval.height <= 760, "approval is in view at the default desktop size");
@@ -124,6 +135,60 @@ test("first run explains detected requirements and provisions only after approva
   await page.getByRole("button", { name: "Open workspace" }).waitFor();
   assert.equal(await page.getByRole("textbox", { name: "Operator token" }).count(), 0);
   await assertLayout(page);
+});
+
+test("Setup selects usable detections from a scan and retains explicit provider choices", async (t) => {
+  const openai = onboardingInventory.providers.find(({ kind }) => kind === "openai");
+  const anthropic = onboardingInventory.providers.find(({ kind }) => kind === "anthropic");
+  const ollama = onboardingInventory.providers.find(({ kind }) => kind === "ollama");
+  const inventory = { ...onboardingInventory, providers: [openai, { ...anthropic, credentialDetected: false }] };
+  const page = await open(t, wide, "setup-provider-scan", "", {
+    initialize: `(${installFixture.toString()})(${JSON.stringify({ host: "ready", inventory })})`,
+    workspaceConnected: false,
+  });
+  const choose = page.getByLabel("Provider for both profiles");
+  const row = page.getByRole("list", { name: "Praxis requirements" }).getByRole("listitem")
+    .filter({ has: page.getByText("Model provider", { exact: true }) });
+  const scan = page.getByRole("button", { name: "Scan again" });
+  await scan.waitFor();
+  await row.getByText(/Codex CLI and Claude Code/).waitFor();
+  assert.equal(await choose.inputValue(), "");
+  await row.getByText("○", { exact: true }).waitFor();
+
+  const scanWith = async (providers, expected) => {
+    await page.evaluate((next) => window.setupFixture.setInventory(next), { ...inventory, providers });
+    await scan.click();
+    await page.waitForFunction((expected) => {
+      const select = document.getElementById("setup-provider");
+      return select?.value === expected && !select.disabled;
+    }, expected);
+  };
+  await scanWith([...inventory.providers, ollama], "ollama");
+  assert.equal(await choose.inputValue(), "ollama");
+  await row.getByText("✓", { exact: true }).waitFor();
+  await scanWith([openai, anthropic], "anthropic");
+  assert.equal(await choose.inputValue(), "anthropic");
+  await row.getByText("✓", { exact: true }).waitFor();
+
+  await choose.selectOption("openai");
+  await page.getByLabel("OpenAI API key").waitFor();
+  await row.getByText("○", { exact: true }).waitFor();
+  await scanWith(onboardingInventory.providers, "openai");
+  await choose.locator('option[value="existingHermes"]').waitFor({ state: "attached" });
+  assert.equal(await choose.inputValue(), "openai");
+  await row.getByText("○", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Approve and set up" }).isDisabled(), true);
+  assert.equal(await page.evaluate(() => window.setupFixture.setupRequest()), null);
+});
+
+test("Setup renders with the bundled Montserrat font", async (t) => {
+  const page = await open(t, wide, "setup-montserrat", "", { workspaceConnected: false });
+  const font = await page.getByRole("heading", { name: "Setup", exact: true }).evaluate(async (heading) => {
+    const face = await document.fonts.load('650 16px "Montserrat"', "Praxis Åäö");
+    return { family: getComputedStyle(heading).fontFamily, loaded: face.some((entry) => entry.status === "loaded") };
+  });
+  assert.match(font.family, /^Montserrat\b/i);
+  assert.equal(font.loaded, true);
 });
 
 test("Setup supports approved API keys, profile defaults and detected local models", async (t) => {

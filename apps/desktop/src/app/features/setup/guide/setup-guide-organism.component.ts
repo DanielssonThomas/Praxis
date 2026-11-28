@@ -17,6 +17,7 @@ export class SetupGuideOrganism {
   readonly workspaceRequested = output<void>();
   private readonly injector = inject(Injector);
   private readonly bridge = inject(DesktopBridge);
+  private providerSelectedByUser = false;
   private readonly environment = signal<SetupEnvironment | null>(null);
   protected readonly platform = computed(() => {
     const environment = this.environment();
@@ -55,13 +56,18 @@ export class SetupGuideOrganism {
   protected readonly workerEffort = signal<SetupEffort>("medium");
   protected readonly apiKey = signal("");
   protected readonly revealKey = signal(false);
+  protected readonly providerReady = computed(() => {
+    if (this.inventory()?.provider === "ready") return true;
+    const selected = this.providerOption();
+    if (!selected) return false;
+    const models = [this.managerModel().trim(), this.workerModel().trim()];
+    return models.every((model) => model && (!selected.models.length || selected.models.includes(model))) &&
+      (!this.hostedProvider() || selected.credentialDetected || Boolean(this.apiKey().trim()));
+  });
   protected readonly canApprove = computed(() => {
     const inventory = this.checklist();
     if (!inventory || this.applying() || this.scanning() || (inventory.axiomRequired && !inventory.axiomReady)) return false;
-    if (inventory.provider === "ready") return true;
-    const option = this.providerOption();
-    return Boolean(option && this.managerModel().trim() && this.workerModel().trim() &&
-      (!this.hostedProvider() || option.credentialDetected || this.apiKey().trim()));
+    return this.providerReady();
   });
   protected readonly operatorHelpOpen = signal(false);
   protected readonly setupStatus = signal("");
@@ -96,8 +102,10 @@ export class SetupGuideOrganism {
     this.setupStatus.set("");
     try {
       const result = await this.bridge.inspectSetup();
-      if (result.status === "ok") this.inventory.set(result.data);
-      else this.setupStatus.set(result.error.message);
+      if (result.status === "ok") {
+        this.inventory.set(result.data);
+        this.refreshProviderSelection(result.data);
+      } else this.setupStatus.set(result.error.message);
       await this.host.refresh();
     } catch {
       this.setupStatus.set("Praxis could not check the local requirements.");
@@ -136,7 +144,25 @@ export class SetupGuideOrganism {
   }
 
   protected selectProvider(value: string): void {
-    const option = this.inventory()?.providers.find(({ kind }) => kind === value);
+    this.providerSelectedByUser = true;
+    this.setProvider(this.inventory()?.providers.find(({ kind }) => kind === value));
+  }
+
+  private refreshProviderSelection(inventory: SetupInventory): void {
+    if (inventory.manual || inventory.provider === "ready") return;
+    const selected = this.providerOption();
+    if (selected?.kind === "existingHermes") {
+      this.managerModel.set(selected.managerModel);
+      this.workerModel.set(selected.workerModel);
+    } else if (!selected) {
+      const detected = this.providerSelectedByUser ? undefined : inventory.providers.find(
+        ({ kind, credentialDetected, models }) => kind === "existingHermes" || credentialDetected || models.length > 0,
+      );
+      this.setProvider(detected);
+    }
+  }
+
+  private setProvider(option: SetupInventory["providers"][number] | undefined): void {
     this.providerKind.set(option?.kind ?? null);
     this.managerModel.set(option?.managerModel ?? "");
     this.workerModel.set(option?.workerModel ?? "");

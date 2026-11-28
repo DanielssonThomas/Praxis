@@ -8,7 +8,7 @@ import { chromium } from "playwright";
 
 const bundle = new URL("../../../dist/browser/", import.meta.url);
 const desktopConfig = new URL("../../../src-tauri/tauri.conf.json", import.meta.url);
-const contentTypes = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
+const contentTypes = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2" };
 const evidence = process.env.PRAXIS_UI_EVIDENCE_DIR;
 const nonce = "cHJheGlzLWJyb3dzZXItdGVzdA==";
 
@@ -34,7 +34,7 @@ export function desktopBrowserSuite() {
   const server = createServer(async (request, response) => {
     const pathname = new URL(request.url, "http://127.0.0.1").pathname;
     const file = pathname === "/" ? "index.html" : pathname.slice(1);
-    if (!/^[\w.-]+$/.test(file)) {
+    if (!/^(?:[\w.-]+|media\/[\w-]+\.woff2)$/.test(file)) {
       response.writeHead(404).end();
       return;
     }

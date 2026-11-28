@@ -57,25 +57,26 @@ h2 { margin: 0 0 0.5rem; font-size: clamp(1.15rem, 3vw, 1.4rem); line-height: 1.
 h3 { margin: 0 0 0.45rem; font-size: 0.95rem; }
 p { margin: 0 0 0.65rem; color: var(--muted); font-size: 0.87rem; overflow-wrap: anywhere; }
 
-.requirements {
+.setup-rows {
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.requirements li {
+.setup-rows li {
   display: flex;
   align-items: baseline;
   gap: 0.48rem;
-  padding-block: 0.39rem;
+  padding-block: 0.3rem;
   border-block-end: 1px solid var(--border);
   font-size: 0.86rem;
 }
 
+.setup-rows li:last-child { border-block-end: 0; }
 .requirements li > span { flex: 0 0 1.3rem; color: var(--muted); text-align: center; }
 .requirements .ready > span { color: var(--accent); }
 .requirements .detected > span { color: #d3b584; font-weight: 650; }
-.requirements li > div {
+.setup-rows li > div {
   display: flex;
   flex: 1;
   flex-wrap: wrap;
@@ -84,10 +85,19 @@ p { margin: 0 0 0.65rem; color: var(--muted); font-size: 0.87rem; overflow-wrap:
   min-inline-size: 0;
 }
 
-.requirements strong { flex: 0 0 7.6rem; }
-.requirements li > div > p,
+.setup-rows strong { flex: 0 0 7.6rem; }
+.setup-rows li > div > p,
 .operator-access-details { flex: 1 1 16rem; min-inline-size: 0; }
-.requirements p { margin: 0; }
+.setup-rows p { margin: 0; }
+
+.setup-divider {
+  margin-block: 0.7rem;
+  border: 0;
+  border-block-start: 1px solid var(--border);
+}
+
+.setup-actions-heading { margin-block-end: 0.2rem; font-size: 1rem; }
+.setup-actions li { padding-inline-start: 1.78rem; }
 
 .operator-help-toggle {
   display: inline-flex;
@@ -131,7 +141,14 @@ p { margin: 0 0 0.65rem; color: var(--muted); font-size: 0.87rem; overflow-wrap:
   .operator-help-toggle::before, .operator-help-content { transition: none; }
 }
 
-.setup-options { display: grid; gap: 0.4rem; margin-block: 0.8rem; font-size: 0.87rem; }
+.setup-options {
+  display: grid;
+  flex: 1 1 100%;
+  gap: 0.4rem;
+  margin-block-start: 0.25rem;
+  min-inline-size: 0;
+  font-size: 0.87rem;
+}
 .setup-options label { font-weight: 600; }
 .setup-options input, .setup-options select {
   box-sizing: border-box;
