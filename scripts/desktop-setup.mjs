@@ -1,15 +1,16 @@
-import { chmod, lstat, mkdir, mkdtemp, open, realpath, rm, stat } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { chmod, lstat, mkdir, open, rm } from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
 import { readSettings, saveSettings, settingsPath } from "@praxis/settings";
-import { downloadHermes, findExecutable, findExecutables, hermesVersion, run } from "./desktop-setup-downloads.mjs";
-import { hermesEnvironment, isPhysicalPath } from "./hermes-profile-setup.mjs";
+import { hermesLaunchers, hermesPython, inspectHermes, prepareHermesRuntime, systemNode } from "./desktop-setup-hermes.mjs";
+import { isPhysicalPath, present } from "./hermes-profile-setup.mjs";
+import { hermesCodexModelCatalog, hermesCodexSignInStatus } from "./desktop-setup-models.mjs";
 import {
   bundledPolicy, policyInstalled, providerReady, provisionProfile, readLocalFile,
   workerProfile, writeLocalFile,
 } from "./desktop-setup-profiles.mjs";
 import {
-  detectHermesCodexSignIn, installedAgentTools, selectedSetupProfiles, setupProviderOptions, SetupProviderError,
+  detectHermesCodexSignIn, hermesRoots, hostedModelCatalog, installedAgentTools, selectedSetupProfiles,
+  setupProviderOptions, SetupProviderError,
 } from "./desktop-setup-providers.mjs";
 import {
   connectionFile, externalWorkspace, managerHome, mcpEndpoint, newConnection, readConnection, workerHome, writeAuthority,
@@ -18,78 +19,33 @@ import { checkSharedCodexTargets, provisionSharedCodexProfile, sharedCodexProfil
 import { prepareManagerRoot } from "./install-hermes-manager.mjs";
 
 const windows = process.platform === "win32";
-const portablePaths = [join(homedir(), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"];
-const windowsHermes = windows && process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "hermes", "bin");
 const root = process.env.PRAXIS_MANAGED_HOME;
 if (!root || !isAbsolute(root)) throw new Error("The local Praxis data folder is unavailable.");
 
-async function systemNode() {
-  const executable = await findExecutable("node", portablePaths);
-  if (!executable || await realpath(executable) === await realpath(process.execPath)) return null;
-  try {
-    const { stdout } = await run(executable, ["--version"], {
-      env: hermesEnvironment(tmpdir()), timeout: 4_000, windowsHide: true, maxBuffer: 8192,
-    });
-    return /^v(\d+\.\d+\.\d+)\s*$/.exec(stdout)?.[1] ?? null;
-  } catch { return null; }
-}
-
-async function probeHermes(binary, home, portable = false) {
-  const { stdout } = await run(binary, ["--version"], {
-    env: hermesEnvironment(home), timeout: 15_000, windowsHide: true, maxBuffer: 16 * 1024,
-  });
-  const version = /^Hermes Agent v(\S+)/m.exec(stdout)?.[1];
-  // The verified source archive omits Git metadata, which upstream's version command uses for its display version.
-  if (portable && version === "unknown") return hermesVersion;
-  return reportedHermesVersion(version);
-}
-
-function reportedHermesVersion(value) {
-  return typeof value === "string" && /^\d+\.\d+\.\d+(?:[+-][a-z0-9.-]{1,64})?$/i.test(value) ? value : null;
-}
-
-async function installedHermesVersion(binary) {
-  const bin = dirname(binary);
-  if (basename(bin).toLowerCase() !== "bin") return null;
-  try {
-    const contents = await readLocalFile(join(dirname(bin), "hermes-agent", "install-stamp.json"));
-    if (!contents) return null;
-    const { displayVersion, baseVersion } = JSON.parse(contents);
-    // The published launcher's sibling checkout can identify the install even when its dependencies cannot load in an isolated home.
-    return reportedHermesVersion(displayVersion) ?? reportedHermesVersion(baseVersion);
-  } catch { return null; }
-}
-
-async function inspectHermes(state) {
-  const system = await findExecutables("hermes", [...portablePaths, windowsHermes].filter(Boolean));
-  const configured = new Set([state?.binary, process.env.PRAXIS_HERMES_BIN, ...system]);
-  const candidates = [];
-  for (const binary of configured) {
-    if (binary && isAbsolute(binary) && (await stat(binary).catch(() => undefined))?.isFile()) candidates.push(binary);
+async function nativeHermesHome() {
+  const homes = hermesRoots();
+  for (const home of homes) {
+    if (await present(join(home, "config.yaml")) || await present(join(home, "bin")) || await present(join(home, "auth.json"))) return home;
   }
-  if (!candidates.length) return { version: null, ready: false };
-  const temp = await mkdtemp(join(await realpath(tmpdir()), "praxis-hermes-discovery-"));
-  let detected;
-  try {
-    for (const binary of candidates) {
-      const portable = state?.portableHermes && binary === state.binary;
-      const version = await probeHermes(binary, temp, portable).catch(() => null);
-      if (version === hermesVersion) return { binary, version, ready: true, portable: Boolean(portable) };
-      detected ??= version ?? await installedHermesVersion(binary);
-    }
-    return { version: detected ?? "unknown", ready: false };
-  } finally {
-    await rm(temp, { recursive: true, force: true, maxRetries: 3 });
-  }
+  return homes[0];
+}
+
+async function pythonFor(home, state) {
+  const { candidates } = await hermesLaunchers(root, state, home);
+  return hermesPython(home, candidates);
+}
+
+function detectCodex(state) {
+  return detectHermesCodexSignIn(async (home, owner) => hermesCodexSignInStatus(await pythonFor(owner, state), home));
 }
 
 async function inspect(problem = null) {
   const settings = await readSettings(settingsPath());
   const manual = externalWorkspace();
   const state = manual ? undefined : await readConnection(root);
-  const codex = manual ? Promise.resolve({ found: false }) : detectHermesCodexSignIn();
+  const codex = manual ? Promise.resolve({ found: false }) : detectCodex(state);
   const [hermes, systemNodeVersion, axiomReady, installedTools, providers, hermesCodex] = await Promise.all([
-    inspectHermes(state), systemNode(), policyInstalled(bundledPolicy),
+    nativeHermesHome().then((home) => inspectHermes(root, state, home)), systemNode(), policyInstalled(bundledPolicy),
     installedAgentTools(), manual ? [] : codex.then(({ sharedHome }) =>
       setupProviderOptions(fetch, !state?.prepared || state.sharedCodexHome === sharedHome ? sharedHome : undefined)), codex,
   ]);
@@ -135,19 +91,76 @@ async function claimSetup(path) {
   }
 }
 
+async function withSetupLock(work) {
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  if (!await isPhysicalPath(root)) throw new Error("The setup directory is redirected.");
+  if (!windows) await chmod(root, 0o700);
+  const lockPath = join(root, ".setup.lock");
+  const lock = await claimSetup(lockPath).catch((error) => {
+    if (error.code === "EEXIST") throw new SetupProviderError("Setup is already running. Close any other Praxis window and try again.");
+    throw error;
+  });
+  try { return await work(); }
+  finally {
+    await lock.close();
+    await rm(lockPath, { force: true });
+  }
+}
+
+async function readCodexModels(home, state) {
+  return hermesCodexModelCatalog(await pythonFor(home, state), home);
+}
+
+async function readModels(selection) {
+  try {
+    if (selection?.kind === "hermesCodex") {
+      const state = await readConnection(root);
+      const { sharedHome } = await detectCodex(state);
+      if (!sharedHome) throw new SetupProviderError("Sign in to ChatGPT through Hermes to load your Codex models.");
+      const catalog = await readCodexModels(sharedHome, state);
+      if (catalog?.live) return { ...catalog, problem: null };
+      return { models: catalog?.models ?? [], live: false,
+        problem: "Hermes could not confirm your account’s model list. Refresh the models to try again." };
+    }
+    return { models: await hostedModelCatalog(selection?.kind, selection?.apiKey), live: true, problem: null };
+  } catch (error) {
+    return { models: [], live: false, problem: error instanceof SetupProviderError ? error.message
+      : "The model catalog is temporarily unavailable. Try refreshing the models." };
+  }
+}
+
+async function prepareCodexLogin(install) {
+  try {
+    if (externalWorkspace() || (await readConnection(root))?.prepared) {
+      throw new SetupProviderError("This workspace already has a configured connection.");
+    }
+    if ((await detectCodex()).sharedHome) return { signedIn: true };
+    const home = await nativeHermesHome();
+    if (!home || home === dirname(home)) throw new Error("Invalid Hermes home.");
+    const hermes = await inspectHermes(root, undefined, home);
+    let python = await hermesPython(home, hermes.candidates);
+    if (install && (!python || !hermes.ready)) {
+      const binary = await withSetupLock(async () => {
+        const current = await inspectHermes(root, undefined, home);
+        return current.ready ? current.binary : prepareHermesRuntime(root);
+      });
+      python = await hermesPython(home, [binary]);
+    }
+    if (!python) throw new SetupProviderError("Praxis could not start sign-in with the existing Hermes tools. Approve installation of a compatible Hermes runtime to continue.");
+    if (await present(join(home, "auth.json")) && await hermesCodexSignInStatus(python, home)) return { signedIn: true };
+    await mkdir(home, { recursive: true, mode: 0o700 });
+    if (!await isPhysicalPath(home)) throw new Error("The Hermes home is redirected.");
+    return { python, home };
+  } catch (error) {
+    return { problem: error instanceof SetupProviderError ? error.message : "Praxis could not prepare Hermes for ChatGPT sign-in. Check the installation and try again." };
+  }
+}
+
 async function apply(selection) {
   if (externalWorkspace()) return inspect("This desktop already uses a manually configured connection.");
   let problem = "Praxis could not prepare the local setup folder.";
   try {
-    await mkdir(root, { recursive: true, mode: 0o700 });
-    if (!await isPhysicalPath(root)) throw new Error("The setup directory is redirected.");
-    if (!windows) await chmod(root, 0o700);
-    const lockPath = join(root, ".setup.lock");
-    const lock = await claimSetup(lockPath).catch((error) => {
-      if (error.code === "EEXIST") problem = "Setup is already running. Close any other Praxis window and try again.";
-      throw error;
-    });
-    try {
+    return await withSetupLock(async () => {
       problem = "Review the Manager profile name and Axiom selection in Advanced setup.";
       const settings = await readSettings(settingsPath());
       const profile = settings.manager.profile;
@@ -164,7 +177,10 @@ async function apply(selection) {
       if (!selection && !(state?.managerModelReady && state.workerModelReady)) {
         throw new SetupProviderError("Choose a model provider for the Manager and Worker.");
       }
-      const models = selection ? await selectedSetupProfiles(selection) : undefined;
+      const codex = selection?.kind === "hermesCodex" ? await detectCodex(state) : undefined;
+      const models = selection ? await selectedSetupProfiles(selection, fetch, codex && {
+        sharedHome: codex.sharedHome, models: () => readCodexModels(codex.sharedHome, state),
+      }) : undefined;
       const selectedCodexHome = models?.sharedCodexHome;
       if (selection && state?.sharedCodexHome && state.sharedCodexHome !== selectedCodexHome) {
         throw new SetupProviderError("This setup already uses profiles in the linked Hermes home. Restore its saved Codex sign-in to continue.");
@@ -172,22 +188,13 @@ async function apply(selection) {
       if (selectedCodexHome && state?.prepared && !state.sharedCodexHome) {
         throw new SetupProviderError("Using the existing Hermes sign-in requires preparing new Praxis profiles.");
       }
-      const hermes = await inspectHermes(state);
+      const hermes = await inspectHermes(root, state, selectedCodexHome ?? await nativeHermesHome());
       let binary = hermes.binary;
       let portableHermes = hermes.portable ?? false;
       if (!hermes.ready) {
         problem = "Praxis could not download or prepare Hermes Agent. Check the network connection and try again.";
-        const directory = await mkdtemp(join(root, "hermes-runtime-"));
-        try {
-          binary = await downloadHermes(directory);
-          if (await probeHermes(binary, join(directory, "probe-home"), true) !== hermesVersion) {
-            throw new Error("The downloaded Hermes launcher could not be verified.");
-          }
-          portableHermes = true;
-        } catch (error) {
-          await rm(directory, { recursive: true, force: true, maxRetries: 3 });
-          throw error;
-        }
+        binary = await prepareHermesRuntime(root);
+        portableHermes = true;
       }
 
       problem = "Praxis could not prepare the selected Hermes profiles and their local credentials.";
@@ -232,10 +239,7 @@ async function apply(selection) {
       state.prepared = true;
       await writeLocalFile(stateFile, JSON.stringify(state));
       return inspect();
-    } finally {
-      await lock.close();
-      await rm(lockPath, { force: true });
-    }
+    });
   } catch (error) {
     return inspect(error instanceof SetupProviderError ? error.message : problem);
   }
@@ -259,6 +263,11 @@ async function readSelection() {
 try {
   const [action, ...flags] = process.argv.slice(2);
   if (action === "inspect" && !flags.length) console.log(JSON.stringify(await inspect()));
+  else if (action === "models" && !flags.length) console.log(JSON.stringify(await readModels(await readSelection())));
+  else if (action === "prepare-codex" && flags[0] === "--approved" &&
+    (flags.length === 1 || (flags.length === 2 && flags[1] === "--install"))) {
+    console.log(JSON.stringify(await prepareCodexLogin(flags.includes("--install"))));
+  }
   else if (action === "apply" && flags.length === 1 && flags[0] === "--approved") {
     console.log(JSON.stringify(await apply(await readSelection())));
   } else {

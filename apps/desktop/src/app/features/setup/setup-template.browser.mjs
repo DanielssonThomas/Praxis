@@ -5,6 +5,10 @@ import { desktopBrowserSuite } from "../../shell/desktop-browser-fixture.mjs";
 const { open, capture } = desktopBrowserSuite();
 const wide = { width: 1280, height: 800 };
 const narrow = { width: 360, height: 620 };
+const sol = { id: "gpt-6.2-sol", efforts: ["low", "medium", "high", "xhigh", "max"] };
+const terra = { id: "gpt-6.1-terra", efforts: ["none", "low", "medium", "high", "xhigh"] };
+const codexOption = { kind: "hermesCodex", managerModel: sol.id, workerModel: terra.id,
+  managerEffort: "high", workerEffort: "medium", models: [sol, terra], credentialDetected: false };
 const onboardingInventory = {
   nodeVersion: "24.22.3", systemNodeVersion: "22.18.0", hermesVersion: null, hermesReady: false,
   hermesCodexSignIn: false,
@@ -13,13 +17,17 @@ const onboardingInventory = {
   installedTools: ["codex", "claudeCode"],
   providers: [
     { kind: "existingHermes", managerModel: "saved-model", workerModel: "saved-model",
-      managerEffort: null, workerEffort: null, models: [], credentialDetected: true },
+      managerEffort: null, workerEffort: null, models: [{ id: "saved-model", efforts: [] }], credentialDetected: true },
+    codexOption,
     { kind: "openai", managerModel: "gpt-6.2-sol", workerModel: "gpt-6.1-terra",
-      managerEffort: "high", workerEffort: "medium", models: [], credentialDetected: false },
+      managerEffort: "high", workerEffort: "medium", models: [sol, terra], credentialDetected: false },
     { kind: "anthropic", managerModel: "claude-opus-5-5", workerModel: "claude-sonnet-5-5",
-      managerEffort: "high", workerEffort: "medium", models: [], credentialDetected: true },
+      managerEffort: "high", workerEffort: "medium", models: [
+        { id: "claude-opus-5-5", efforts: ["low", "medium", "high", "xhigh", "max"] },
+        { id: "claude-sonnet-5-5", efforts: ["low", "medium", "high", "xhigh", "max"] },
+      ], credentialDetected: true },
     { kind: "ollama", managerModel: "local-a:latest", workerModel: "local-a:latest",
-      managerEffort: null, workerEffort: null, models: ["local-a:latest", "local-b:latest"], credentialDetected: false },
+      managerEffort: null, workerEffort: null, models: ["local-a:latest", "local-b:latest"].map((id) => ({ id, efforts: [] })), credentialDetected: false },
   ],
   manual: false, problem: null,
 };
@@ -32,7 +40,9 @@ function installFixture(options = {}) {
   let settings = { manager: { profile: "praxis-manager", runtime: "hermes", model: null }, display: { autoPresent: true } };
   let inventory = options.inventory;
   let setupRequest = null;
+  let completeLogin = false;
   const openedPages = [];
+  const signInRequests = [];
   window.isTauri = true;
   window.setupFixture = {
     failHost() { host = "unavailable"; },
@@ -42,6 +52,8 @@ function installFixture(options = {}) {
     requests() { return { retries, unlocks }; },
     setupRequest() { return setupRequest; },
     openedPages() { return openedPages; },
+    signInRequests() { return signInRequests; },
+    completeLogin() { completeLogin = true; },
   };
   window.__TAURI_INTERNALS__ = {
     async invoke(command, args) {
@@ -57,6 +69,19 @@ function installFixture(options = {}) {
             workerReady: true, localAccessReady: true, provider: "ready" };
           managerConnection = "connected";
           return inventory;
+        case "setup_model_catalog": {
+          const models = options.catalogs?.[args.request.kind] ?? inventory.providers.find(({ kind }) => kind === args.request.kind)?.models ?? [];
+          return { live: true, models, problem: null };
+        }
+        case "setup_codex_sign_in":
+          signInRequests.push(args.request);
+          if (args.request.action === "cancel") return { stage: "idle", deviceCode: null, problem: null };
+          if (args.request.action === "status" && completeLogin) {
+            inventory = { ...inventory, hermesVersion: "0.23.3", hermesReady: true, hermesCodexSignIn: true,
+              providers: inventory.providers.map((option) => option.kind === "hermesCodex" ? { ...option, credentialDetected: true } : option) };
+            return { stage: "complete", deviceCode: null, problem: null };
+          }
+          return { stage: "pending", deviceCode: null, problem: null };
         case "open_setup_provider_page":
           openedPages.push(args.page);
           return null;
@@ -130,7 +155,7 @@ test("first run explains detected requirements and provisions only after approva
   await requirements.getByText(/Hermes Agent 0\.23\.3 is ready/).waitFor();
   assert.deepEqual(await page.evaluate(() => window.setupFixture.setupRequest()), {
     approved: true, provider: {
-      kind: "existingHermes", managerModel: "saved-model", workerModel: "saved-model", workerEffort: null, apiKey: null,
+      kind: "existingHermes", managerModel: "saved-model", workerModel: "saved-model", managerEffort: null, workerEffort: null, apiKey: null,
     },
   });
   await page.getByRole("button", { name: "Open workspace" }).waitFor();
@@ -193,11 +218,9 @@ test("Setup renders with the bundled Montserrat font", async (t) => {
 });
 
 test("Setup shows a saved Codex sign-in alongside the separately selected model", async (t) => {
-  const inventory = { ...onboardingInventory, hermesVersion: "0.23.1", hermesCodexSignIn: true, providers: [
-    ...onboardingInventory.providers,
-    { kind: "hermesCodex", managerModel: "gpt-6.2-sol", workerModel: "gpt-6.1-terra",
-      managerEffort: "high", workerEffort: "medium", models: [], credentialDetected: true },
-  ] };
+  const inventory = { ...onboardingInventory, hermesVersion: "0.23.1", hermesCodexSignIn: true,
+    providers: onboardingInventory.providers.map((option) => option.kind === "hermesCodex" ? { ...option, credentialDetected: true } : option),
+  };
   const page = await open(t, { width: 1120, height: 760 }, "setup-codex-signin", "", {
     initialize: `(${installFixture.toString()})(${JSON.stringify({ host: "ready", inventory })})`,
     workspaceConnected: false,
@@ -210,17 +233,18 @@ test("Setup shows a saved Codex sign-in alongside the separately selected model"
   await select.selectOption("openai");
   const key = page.getByLabel("OpenAI API key");
   await key.waitFor();
-  await page.getByText(/This option uses an OpenAI API key/).waitFor();
+  await page.getByRole("button", { name: "Use ChatGPT subscription" }).waitFor();
   assert.equal(await key.inputValue(), "");
   assert.equal(await page.getByText(/Key detected. Leave this field blank/).count(), 0);
   assert.equal(await page.getByRole("button", { name: "Approve and set up" }).isDisabled(), true);
   assert.equal(await page.evaluate(() => window.setupFixture.setupRequest()), null);
 
-  await select.selectOption({ label: "Codex (existing Hermes sign-in)" });
-  await page.getByText(/share the saved Codex sign-in/).waitFor();
+  await page.getByRole("button", { name: "Use ChatGPT subscription" }).click();
+  await page.getByText(/share that subscription sign-in/).waitFor();
   assert.equal(await page.getByLabel(/Manager model/).inputValue(), "gpt-6.2-sol");
   assert.equal(await page.getByLabel("Worker model", { exact: true }).inputValue(), "gpt-6.1-terra");
   assert.equal(await page.getByLabel("Worker effort").inputValue(), "medium");
+  assert.equal(await page.getByLabel("Manager effort").inputValue(), "high");
   assert.equal(await key.count(), 0);
   assert.equal(await page.evaluate(() => window.setupFixture.setupRequest()), null);
   await page.getByRole("button", { name: "Approve and set up" }).click();
@@ -228,9 +252,49 @@ test("Setup shows a saved Codex sign-in alongside the separately selected model"
   assert.deepEqual(await page.evaluate(() => window.setupFixture.setupRequest()), {
     approved: true, provider: {
       kind: "hermesCodex", managerModel: "gpt-6.2-sol", workerModel: "gpt-6.1-terra",
-      workerEffort: "medium", apiKey: null,
+      managerEffort: "high", workerEffort: "medium", apiKey: null,
     },
   });
+});
+
+test("first-run Codex install and existing Hermes sign-in both wait for consent and load account models", async (t) => {
+  for (const install of [false, true]) {
+    const inventory = { ...onboardingInventory, hermesVersion: install ? null : "0.23.3", hermesReady: !install,
+      providers: [codexOption] };
+    const alternate = { id: "gpt-6-luna", efforts: ["low", "medium", "high", "xhigh", "max"] };
+    const accountCatalog = [alternate, { id: "gpt-6-sol", efforts: ["low", "medium", "high", "max"] }];
+    const page = await open(t, wide, `setup-codex-${install ? "fresh" : "installed"}`, "", {
+      initialize: `(${installFixture.toString()})(${JSON.stringify({ host: "ready", inventory, catalogs: { hermesCodex: accountCatalog } })})`,
+      workspaceConnected: false,
+    });
+    await page.getByLabel("Provider for both profiles").selectOption("hermesCodex");
+    const checkbox = page.getByRole("checkbox", { name: "Sign in to ChatGPT after installing Hermes" });
+    if (install) {
+      assert.equal(await page.getByRole("button", { name: "Sign in with ChatGPT" }).isDisabled(), true);
+      await checkbox.check();
+    } else assert.equal(await checkbox.count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.setupFixture.signInRequests()), []);
+    await page.getByRole("button", { name: install ? "Approve installation and sign in" : "Sign in with ChatGPT" }).click();
+    await page.getByText("Finish signing in with ChatGPT in your browser.").waitFor();
+    assert.deepEqual((await page.evaluate(() => window.setupFixture.signInRequests()))[0],
+      { action: "start", approved: true, installHermes: install });
+    assert.equal(await page.evaluate(() => window.setupFixture.setupRequest()), null);
+    await page.evaluate(() => window.setupFixture.completeLogin());
+    const manager = page.getByRole("combobox", { name: "Manager model" });
+    const worker = page.getByRole("combobox", { name: "Worker model" });
+    await manager.getByRole("option", { name: "gpt-6-luna" }).waitFor({ state: "attached" });
+    assert.equal(await manager.inputValue(), "gpt-6-sol");
+    assert.equal(await worker.inputValue(), "gpt-6-luna");
+    await manager.selectOption("gpt-6-luna");
+    await page.getByRole("combobox", { name: "Manager effort" }).selectOption("xhigh");
+    await page.getByRole("combobox", { name: "Worker effort" }).selectOption("low");
+    assert.equal(await page.getByLabel(/API key/).count(), 0);
+    await page.getByRole("button", { name: "Approve and set up" }).click();
+    await page.getByRole("button", { name: "Open workspace" }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.setupFixture.setupRequest()), { approved: true, provider: {
+      kind: "hermesCodex", managerModel: "gpt-6-luna", workerModel: "gpt-6-luna", managerEffort: "xhigh", workerEffort: "low", apiKey: null,
+    } });
+  }
 });
 
 test("Setup supports approved API keys, profile defaults and detected local models", async (t) => {
@@ -282,7 +346,7 @@ test("Setup supports approved API keys, profile defaults and detected local mode
   assert.deepEqual(await page.evaluate(() => window.setupFixture.setupRequest()), {
     approved: true, provider: {
       kind: "openai", managerModel: "gpt-6.2-sol", workerModel: "gpt-6.1-terra",
-      workerEffort: "high", apiKey: "fixture-key-for-checking-the-full-value",
+      managerEffort: "high", workerEffort: "high", apiKey: "fixture-key-for-checking-the-full-value",
     },
   });
 });

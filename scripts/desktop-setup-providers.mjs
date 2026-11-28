@@ -4,7 +4,8 @@ import { parseEnv } from "node:util";
 import { parse } from "yaml";
 import { findExecutables } from "./desktop-setup-downloads.mjs";
 import { cleanModel, localModel, modelKey, readLocalFile, validApiKey, validModelName } from "./desktop-setup-profiles.mjs";
-import { isPhysicalPath } from "./hermes-profile-setup.mjs";
+import { isPhysicalPath, present } from "./hermes-profile-setup.mjs";
+import { modelChoice, openAiTextModel, readCatalogBody, setupEfforts } from "./desktop-setup-models.mjs";
 
 const windows = process.platform === "win32";
 const openaiModels = { managerModel: "gpt-6.2-sol", workerModel: "gpt-6.1-terra" };
@@ -35,45 +36,39 @@ export async function installedAgentTools() {
     (await findExecutables(name, directories, true, suffixes)).length ? label : null))).filter(Boolean);
 }
 
-function existingHermesHomes() {
+export function existingHermesHomes() {
   if (isAbsolute(process.env.HERMES_HOME ?? "")) return [process.env.HERMES_HOME];
   const fallback = join(homedir(), ".hermes");
   return windows && process.env.LOCALAPPDATA ? [join(process.env.LOCALAPPDATA, "hermes"), fallback] : [fallback];
 }
 
-async function codexSignInSaved(home) {
-  try {
-    const content = await readLocalFile(join(home, "auth.json"));
-    if (!content) return false;
-    const auth = JSON.parse(content.replace(/^\uFEFF/, ""));
-    const hasTokenPair = (entry) => [entry?.access_token, entry?.refresh_token]
-      .every((token) => typeof token === "string" && token.trim().length > 0);
-    const pool = auth?.credential_pool?.["openai-codex"];
-    return hasTokenPair(auth?.providers?.["openai-codex"]?.tokens) ||
-      (Array.isArray(pool) && pool.some((entry) => entry?.auth_type === "oauth" && hasTokenPair(entry)));
-  } catch { return false; }
+export function hermesRoots() {
+  return [...new Set(existingHermesHomes().map((home) => basename(dirname(home)).toLowerCase() === "profiles"
+    ? dirname(dirname(home)) : home))];
 }
 
-export async function detectHermesCodexSignIn() {
+export async function detectHermesCodexSignIn(nativeStatus) {
+  const saved = (home, root) => present(join(home, "auth.json"))
+    .then((exists) => exists && nativeStatus(home, root)).catch(() => false);
   let found = false;
   for (const home of existingHermesHomes()) {
     const parent = dirname(home);
-    const namedHome = basename(parent) === "profiles";
+    const namedHome = basename(parent).toLowerCase() === "profiles";
     const root = namedHome ? dirname(parent) : home;
-    if (await codexSignInSaved(root)) {
+    if (await saved(root, root)) {
       found = true;
       if (root !== dirname(root) && await isPhysicalPath(root).catch(() => false)) {
         return { found, sharedHome: root };
       }
     }
     if (namedHome) {
-      found ||= await codexSignInSaved(home);
+      found ||= await saved(home, root);
       continue;
     }
     const active = (await readLocalFile(join(home, "active_profile")).catch(() => undefined))?.trim();
     if (active && active !== "default" && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(active)) {
       const named = join(home, "profiles", active);
-      if (await isPhysicalPath(named).catch(() => false)) found ||= await codexSignInSaved(named);
+      if (await isPhysicalPath(named).catch(() => false)) found ||= await saved(named, root);
     }
   }
   return { found, sharedHome: undefined };
@@ -105,7 +100,7 @@ async function existingHermesModel() {
       const key = modelKey(original, environment) ?? (localModel(model) ? undefined : directKeyForModel(model, process.env));
       if ((!key && !localModel(model)) || model.default === key) continue;
       const effort = config.agent?.reasoning_effort;
-      return { model, key, effort: ["none", "low", "medium", "high", "xhigh", "max", "ultra"].includes(effort) ? effort : null };
+      return { model, key, effort: setupEfforts.includes(effort) ? effort : null };
     } catch {
       // Unreadable files and YAML aliases in an existing install leave manual provider choice available.
     }
@@ -136,15 +131,7 @@ async function localCatalog(kind, request = fetch) {
   try {
     const response = await request(origin + catalog, { redirect: "error", signal: AbortSignal.timeout(850) });
     if (!response.ok) { await response.body?.cancel(); return []; }
-    const decoder = new TextDecoder();
-    let contents = "";
-    let bytes = 0;
-    for await (const chunk of response.body) {
-      bytes += chunk.byteLength;
-      if (bytes > 65_536) return [];
-      contents += decoder.decode(chunk, { stream: true });
-    }
-    const data = JSON.parse(contents + decoder.decode());
+    const data = await readCatalogBody(response);
     const rows = kind === "ollama" ? data.models : data.data;
     if (!Array.isArray(rows)) return [];
     const names = rows.flatMap((row) => {
@@ -152,12 +139,12 @@ async function localCatalog(kind, request = fetch) {
       const name = kind === "ollama" ? row?.name : row?.id;
       return validModelName(name) && !name.endsWith(":cloud") ? [name] : [];
     });
-    return [...new Set(names)].slice(0, 24);
+    return [...new Set(names)].slice(0, 1000);
   } catch { return []; }
 }
 
 function providerOption(kind, managerModel, workerModel, { managerEffort = null, workerEffort = null,
-  models = [], credentialDetected = false } = {}) {
+  models = [...new Set([managerModel, workerModel])].map((id) => modelChoice(kind, id)), credentialDetected = false } = {}) {
   return { kind, managerModel, workerModel, managerEffort, workerEffort, models, credentialDetected };
 }
 
@@ -166,9 +153,10 @@ export async function setupProviderOptions(request = fetch, sharedCodexHome) {
   const options = [];
   if (existing) options.push(providerOption("existingHermes", existing.model.default, existing.model.default, {
     managerEffort: existing.effort, workerEffort: existing.effort, credentialDetected: Boolean(existing.key),
+    models: [{ id: existing.model.default, efforts: existing.effort ? [existing.effort] : [] }],
   }));
-  if (sharedCodexHome) options.push(providerOption("hermesCodex", openaiModels.managerModel, openaiModels.workerModel, {
-    managerEffort: "high", workerEffort: "medium", credentialDetected: true,
+  options.push(providerOption("hermesCodex", openaiModels.managerModel, openaiModels.workerModel, {
+    managerEffort: "high", workerEffort: "medium", credentialDetected: Boolean(sharedCodexHome),
   }));
   for (const [kind, { managerModel, workerModel }] of Object.entries(hosted)) {
     options.push(providerOption(kind, managerModel, workerModel, {
@@ -177,9 +165,46 @@ export async function setupProviderOptions(request = fetch, sharedCodexHome) {
   }
   const localOptions = await Promise.all(Object.keys(local).map(async (kind) => {
     const models = await localCatalog(kind, request);
-    return models.length ? providerOption(kind, models[0], models[0], { models }) : null;
+    return models.length ? providerOption(kind, models[0], models[0], { models: models.map((id) => modelChoice(kind, id)) }) : null;
   }));
   return [...options, ...localOptions.filter(Boolean)];
+}
+
+function providerHeaders(kind, key, catalog = false) {
+  return kind === "anthropic" ? { "x-api-key": key, "anthropic-version": catalog ? "2026-10-21" : "2023-06-01" }
+    : { authorization: "Bearer " + key };
+}
+
+export async function hostedModelCatalog(kind, apiKey, request = fetch) {
+  if (!Object.hasOwn(hosted, kind)) throw new SetupProviderError("Choose an API provider to load its models.");
+  const key = apiKey ?? hostedKey(kind, await existingHermesModel());
+  if (!validApiKey(key)) throw new SetupProviderError("Enter an API key to load the available models.");
+  const { origin } = hosted[kind];
+  const models = new Map();
+  const deadline = AbortSignal.timeout(12_000);
+  let cursor;
+  do {
+    const url = new URL(origin + "/v1/models");
+    if (kind === "anthropic") url.search = new URLSearchParams({ limit: "1000", ...(cursor ? { after_id: cursor } : {}) });
+    const response = await request(url.href, { headers: providerHeaders(kind, key, true), redirect: "error", signal: deadline });
+    if (!response.ok) {
+      await response.body?.cancel();
+      if ([401, 403].includes(response.status)) throw new SetupProviderError("The provider rejected the API key. Check the key and try again.");
+      throw new Error("The provider catalog is unavailable.");
+    }
+    const catalog = await readCatalogBody(response);
+    if (!Array.isArray(catalog.data)) throw new Error("The provider did not return a model catalog.");
+    for (const row of catalog.data) {
+      if (!validModelName(row?.id) || (kind === "openai" && !openAiTextModel(row.id))) continue;
+      models.set(row.id, modelChoice(kind, row.id, row.capabilities?.effort));
+      if (models.size > 1000) throw new Error("The provider catalog is too large.");
+    }
+    const next = kind === "anthropic" && catalog.has_more ? catalog.last_id : undefined;
+    if (next && (next === cursor || !validModelName(next))) throw new Error("The provider returned an invalid catalog cursor.");
+    cursor = next;
+  } while (cursor);
+  if (!models.size) throw new SetupProviderError("The provider returned no compatible models for this account.");
+  return [...models.values()];
 }
 
 async function verifyHostedModels(preset, names, key, request) {
@@ -203,7 +228,14 @@ async function verifyHostedModels(preset, names, key, request) {
   throw new SetupProviderError("Praxis could not check the provider’s models. Check the connection and try again.");
 }
 
-export async function selectedSetupProfiles(selection, request = fetch) {
+function chosenEffort(value, fallback) {
+  if (value === null) return null;
+  const effort = value ?? fallback;
+  if (!setupEfforts.includes(effort)) throw new SetupProviderError("Choose a supported effort for each profile.");
+  return effort;
+}
+
+export async function selectedSetupProfiles(selection, request = fetch, codex) {
   if (selection.kind === "existingHermes") {
     const existing = await existingHermesModel();
     if (!existing || selection.managerModel !== existing.model.default || selection.workerModel !== existing.model.default) {
@@ -217,16 +249,25 @@ export async function selectedSetupProfiles(selection, request = fetch) {
     return { manager: profile, worker: profile };
   }
 
-  const { kind, managerModel, workerModel, apiKey, workerEffort } = selection;
+  const { kind, managerModel, workerModel, apiKey } = selection;
   if (![managerModel, workerModel].every(validModelName)) throw new SetupProviderError("Enter a valid model ID for each profile.");
   if (kind === "hermesCodex") {
-    const { sharedHome } = await detectHermesCodexSignIn();
+    const sharedHome = codex?.sharedHome;
     if (!sharedHome) throw new SetupProviderError("The shared Hermes Codex sign-in is unavailable. Scan again and check the provider.");
-    if (apiKey != null || !["medium", "high"].includes(workerEffort)) {
-      throw new SetupProviderError("Choose a supported Worker effort for the saved Codex sign-in.");
+    if (apiKey != null) throw new SetupProviderError("Select the Hermes sign-in for Codex subscription access.");
+    const managerEffort = chosenEffort(selection.managerEffort, "high");
+    const workerEffort = chosenEffort(selection.workerEffort, "medium");
+    const catalog = await codex.models();
+    if (catalog?.live) {
+      for (const [id, effort] of [[managerModel, managerEffort], [workerModel, workerEffort]]) {
+        const model = catalog.models.find((option) => option.id === id);
+        if (!model || (effort && !model.efforts.includes(effort))) {
+          throw new SetupProviderError("The Codex account no longer offers a selected model or effort. Refresh the models and try again.");
+        }
+      }
     }
     const profile = (model, effort) => ({ model: { provider: "openai-codex", default: model }, effort });
-    return { sharedCodexHome: sharedHome, manager: profile(managerModel, "high"), worker: profile(workerModel, workerEffort) };
+    return { sharedCodexHome: sharedHome, manager: profile(managerModel, managerEffort), worker: profile(workerModel, workerEffort) };
   }
   if (Object.hasOwn(local, kind)) {
     const models = await localCatalog(kind, request);
@@ -237,7 +278,7 @@ export async function selectedSetupProfiles(selection, request = fetch) {
     return { manager: profile(managerModel), worker: profile(workerModel) };
   }
 
-  if (!Object.hasOwn(hosted, kind) || !["medium", "high"].includes(workerEffort)) {
+  if (!Object.hasOwn(hosted, kind)) {
     throw new SetupProviderError("Choose a model provider and a supported Worker effort.");
   }
   const preset = hosted[kind];
@@ -248,5 +289,8 @@ export async function selectedSetupProfiles(selection, request = fetch) {
     model: { provider: preset.provider, default: model, base_url: preset.origin + "/v1" },
     key: { name: preset.variable, value: key }, effort,
   });
-  return { manager: profile(managerModel, "high"), worker: profile(workerModel, workerEffort) };
+  return {
+    manager: profile(managerModel, chosenEffort(selection.managerEffort, "high")),
+    worker: profile(workerModel, chosenEffort(selection.workerEffort, "medium")),
+  };
 }

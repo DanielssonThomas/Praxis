@@ -1,6 +1,9 @@
 use crate::models::host_status::{HostStatus, SetupEnvironment};
 use crate::models::ipc_error::{IpcError, IpcErrorCode};
-use crate::models::setup::{SetupInventory, SetupProviderPage, SetupRequest};
+use crate::models::setup::{
+    SetupCatalogRequest, SetupCodexRequest, SetupCodexStatus, SetupInventory, SetupModelCatalog,
+    SetupProviderPage, SetupRequest,
+};
 use crate::services::host_http::HostClient;
 use crate::services::setup::{DesktopSetup, open_provider_page, setup_failed};
 use crate::state::host::ManagedHost;
@@ -63,6 +66,30 @@ pub(crate) async fn apply_setup(
             .map_err(|message| IpcError::new(IpcErrorCode::HostRetryFailed, message))?;
     }
     Ok(result)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn setup_model_catalog(
+    request: SetupCatalogRequest,
+    setup: State<'_, DesktopSetup>,
+) -> Result<SetupModelCatalog, IpcError> {
+    let setup = setup.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || setup.models(request))
+        .await
+        .map_err(setup_failed)?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn setup_codex_sign_in(
+    request: SetupCodexRequest,
+    setup: State<'_, DesktopSetup>,
+) -> Result<SetupCodexStatus, IpcError> {
+    let setup = setup.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || setup.codex(request))
+        .await
+        .map_err(setup_failed)?
 }
 
 #[tauri::command]

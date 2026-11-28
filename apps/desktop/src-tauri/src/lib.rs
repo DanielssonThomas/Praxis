@@ -32,6 +32,7 @@ pub fn run() -> tauri::Result<()> {
         .build(tauri::generate_context!())?
         .run(|app, event| {
             if matches!(event, RunEvent::Exit) {
+                app.state::<DesktopSetup>().stop_sign_in();
                 app.state::<ManagedHost>().shutdown();
             }
         });

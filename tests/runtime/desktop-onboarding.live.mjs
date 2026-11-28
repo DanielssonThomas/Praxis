@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { access, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { test } from "node:test";
 import { HermesRuntime } from "@praxis/hermes-runtime";
 import { parse } from "yaml";
@@ -155,6 +155,7 @@ test("packaged first run reuses the shared Hermes Codex sign-in for both roles",
   })}.fixture`;
   const modelCalls = [];
   let responseCount = 0;
+  let catalogRequests = 0;
   const provider = createServer(async (request, response) => {
     const path = new URL(request.url, "http://127.0.0.1").pathname;
     if (request.headers.authorization !== `Bearer ${accessToken}`) {
@@ -162,6 +163,7 @@ test("packaged first run reuses the shared Hermes Codex sign-in for both roles",
       return;
     }
     if (request.method === "GET" && path === "/v1/models") {
+      catalogRequests++;
       response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
         data: models.map((id) => ({ id, object: "model" })), models: models.map((slug) => ({ slug })),
       }));
@@ -221,7 +223,7 @@ test("packaged first run reuses the shared Hermes Codex sign-in for both roles",
     PRAXIS_HERMES_BIN: hermes,
   };
   desktop = await startDesktop(binary, { environment });
-  await desktop.waitForText("#setup-provider option[value=hermesCodex]", "Codex (existing Hermes sign-in)");
+  await desktop.waitForText("#setup-provider option[value=hermesCodex]", "Codex subscription (Hermes)");
   await desktop.execute(`
     const select = document.querySelector('#setup-provider');
     select.value = 'hermesCodex';
@@ -238,6 +240,11 @@ test("packaged first run reuses the shared Hermes Codex sign-in for both roles",
   const occupied = join(worker, "owned-by-existing-user");
   await writeFile(occupied, "Existing Worker\n");
   const approval = "praxis-setup footer .primary";
+  await eventually(() => desktop.execute("return document.querySelector(arguments[0])?.disabled === false", approval),
+    "The saved Codex catalog did not finish loading.");
+  assert.ok(catalogRequests > 0, "Hermes queried the saved account before profile approval");
+  assert.equal(await desktop.execute("return document.getElementById('setup-model-Manager').value"), models[0]);
+  assert.equal(await desktop.execute("return document.getElementById('setup-model-Worker').value"), models[1]);
   await (await desktop.element(approval)).click();
   await desktop.waitForText(".setup-status", /Hermes already has a profile named praxis-worker/);
   assert.equal(await readFile(occupied, "utf8"), "Existing Worker\n");
@@ -301,4 +308,139 @@ test("packaged first run reuses the shared Hermes Codex sign-in for both roles",
     "The Manager transcript did not reopen through the same shared-sign-in profile.");
   for (const [file, contents] of seed) assert.equal((await readFile(file, "utf8")) === contents, true, `Preserved ${file}`);
   t.diagnostic("Both profiles answered through the one disposable Hermes Codex grant, and Praxis reopened without an operator token prompt.");
+});
+
+test("packaged Setup starts and cancels Hermes browser sign-in, then loads the signed-in account catalog", { timeout: 100_000 }, async (t) => {
+  const deb = process.env.PRAXIS_DESKTOP_DEB;
+  const hermes = process.env.PRAXIS_HERMES_BIN;
+  assert.ok([deb, hermes].every((value) => value && isAbsolute(value)), "Set the packaged app and pinned Hermes paths.");
+  const python = join(dirname(hermes), "python");
+  const directory = await mkdtemp(join(tmpdir(), "praxis-desktop-codex-browser-"));
+  const source = join(directory, ".hermes");
+  const bin = join(directory, "bin");
+  const launcher = join(bin, "hermes");
+  const data = join(directory, "data");
+  const setup = join(data, "app.praxis.desktop", "setup");
+  const browserOpened = join(directory, "browser-opened");
+  const approve = join(directory, "approve-fixture");
+  const processFile = join(directory, "hermes-login-pid");
+  const loginErrors = join(directory, "hermes-login-errors");
+  const authFile = join(source, "auth.json");
+  const token = "fixture-codex-browser-access";
+  const refresh = "fixture-codex-browser-refresh";
+  let modelProbes = 0;
+  const provider = createServer((request, response) => {
+    if (request.method === "GET" && request.url.startsWith("/v1/models?") && request.headers.authorization === `Bearer ${token}`) {
+      modelProbes++;
+      response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+        models: [{ slug: "gpt-6-sol", priority: 1 }, { slug: "gpt-6-luna", priority: 2 }],
+      }));
+    } else response.writeHead(404).end();
+  }).listen(0, "127.0.0.1");
+  let desktop;
+  t.after(async () => {
+    try { await desktop?.close(); }
+    finally {
+      provider.closeAllConnections();
+      await new Promise((resolve) => provider.close(resolve));
+      await rm(directory, { recursive: true, force: true, maxRetries: 4 });
+    }
+  });
+  await once(provider, "listening");
+  await mkdir(source);
+  await mkdir(bin);
+  const config = "model:\n  provider: ollama\n  default: qwen-fixture\n";
+  await writeFile(join(source, "config.yaml"), config);
+  const patch = join(directory, "fixture-login.py");
+  const pythonString = JSON.stringify;
+  // The real CLI handles the callback and persistence. Only the external token exchange is replaced.
+  await writeFile(patch, [
+    "import os, sys",
+    "from pathlib import Path",
+    `sys.stderr = open(${pythonString(loginErrors)}, 'w', encoding='utf-8')`,
+    "from hermes_cli import auth, auth_codex, auth_codex_browser",
+    `Path(${pythonString(processFile)}).write_text(str(os.getpid()))`,
+    "def no_device_code(): raise RuntimeError('The disposable fixture requires the browser callback port.')",
+    "auth._codex_device_code_login = no_device_code",
+    `auth_codex._codex_base_url = lambda: ${pythonString(`http://127.0.0.1:${provider.address().port}/v1`)}`,
+    `auth_codex_browser._codex_browser_exchange_code = lambda code, **kwargs: {"access_token": ${pythonString(token)}, "refresh_token": ${pythonString(refresh)}}`,
+    "from hermes_cli.main import main",
+    "main()",
+  ].join("\n"));
+  await writeFile(launcher, `#!/usr/bin/python3\nimport os, sys\nos.execv(${pythonString(hermes)}, [${pythonString(hermes)}, *sys.argv[1:]])\n`, { mode: 0o700 });
+  await writeFile(join(bin, "python"), [
+    "#!/usr/bin/python3", "import os, sys", "args = sys.argv[1:]",
+    `if '-m' in args and args[args.index('-m')+1] == 'hermes_cli.main': args = ['-I', '-u', ${pythonString(patch)}, *args[args.index('-m')+2:]]`,
+    `os.execv(${pythonString(python)}, [${pythonString(python)}, *args])`, "",
+  ].join("\n"), { mode: 0o700 });
+  await writeFile(join(bin, "gio"), [
+    `#!${process.execPath}`, "const { appendFile, access } = require('node:fs/promises');",
+    "async function authorize() {",
+    "  const url = new URL(process.argv[3]);",
+    "  if (process.argv[2] !== 'open' || url.origin !== 'https://auth.openai.com' || url.pathname !== '/oauth/authorize') throw Error('Unexpected browser action');",
+    `  await appendFile(${JSON.stringify(browserOpened)}, 'open\\n');`,
+    `  if (!await access(${JSON.stringify(approve)}).then(() => true, () => false)) return;`,
+    "  const callback = new URL(url.searchParams.get('redirect_uri'));",
+    "  if (callback.href !== 'http://localhost:1455/auth/callback') throw Error('Unexpected Hermes callback');",
+    "  callback.hostname = '127.0.0.1';",
+    "  callback.searchParams.set('code', 'fixture-approval');",
+    "  callback.searchParams.set('state', url.searchParams.get('state'));",
+    "  const result = await fetch(callback, { signal: AbortSignal.timeout(3000) });",
+    "  if (!result.ok) throw Error('The native callback refused fixture authorization');",
+    "}", "authorize().catch(() => { process.exitCode = 1; });", "",
+  ].join("\n"), { mode: 0o700 });
+  const binary = join(desktopPackageRoot(deb, directory), "usr/bin/praxis-desktop");
+  desktop = await startDesktop(binary, { environment: {
+    HOME: directory, HERMES_HOME: source, XDG_DATA_HOME: data, XDG_CONFIG_HOME: join(directory, "config"),
+    XDG_CACHE_HOME: join(directory, "cache"), PRAXIS_CONFIG_FILE: join(directory, "settings.json"),
+    PRAXIS_HERMES_BIN: launcher, PATH: `${bin}${delimiter}${process.env.PATH}`,
+  } });
+  await desktop.waitForText("#setup-provider option[value=hermesCodex]", "Codex subscription (Hermes)");
+  await desktop.execute(`
+    const select = document.querySelector('#setup-provider');
+    select.value = 'hermesCodex';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  `);
+  await assert.rejects(access(authFile), { code: "ENOENT" });
+  await assert.rejects(access(setup), { code: "ENOENT" });
+  assert.equal(modelProbes, 0);
+  const click = async (label) => {
+    assert.equal(await desktop.execute(`
+      const button = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === arguments[0]);
+      if (button && !button.disabled) { button.click(); return true; }
+      return false;
+    `, label), true, `Missing enabled ${label} button.`);
+  };
+  await click("Sign in with ChatGPT");
+  try {
+    await eventually(() => access(browserOpened).then(() => true, () => false), "Hermes did not open the browser sign-in.");
+  } catch (error) {
+    t.diagnostic(await desktop.execute("return document.querySelector('.provider-details [role=status]')?.textContent.trim()"));
+    t.diagnostic((await readFile(loginErrors, "utf8").catch(() => "Hermes did not start.")).replace(/https?:[^\s]+/g, "[URL]"));
+    throw error;
+  }
+  const pendingPid = Number(await readFile(processFile, "utf8"));
+  assert.ok(pendingPid > 1);
+  await click("Cancel sign-in");
+  await eventually(() => {
+    try { process.kill(pendingPid, 0); return false; }
+    catch (error) { if (error.code === "ESRCH") return true; throw error; }
+  }, "Cancel did not stop the Hermes sign-in process.");
+  await assert.rejects(access(authFile), { code: "ENOENT" });
+  await writeFile(approve, "Browser fixture authorized.\n");
+  await eventually(() => desktop.execute("return Array.from(document.querySelectorAll('button')).some(b => b.textContent.trim() === 'Sign in with ChatGPT' && !b.disabled)"),
+    "The sign-in control did not return after canceling.");
+  await click("Sign in with ChatGPT");
+  await desktop.waitForText(".requirements", /Hermes is signed in to ChatGPT/);
+  await eventually(() => desktop.execute("return document.getElementById('setup-model-Manager')?.value === 'gpt-6-sol'"),
+    "The account catalog did not replace the unavailable Manager default.");
+  assert.equal(await desktop.execute("return document.querySelector('#setup-model-Worker').value"), "gpt-6-sol");
+  assert.ok(modelProbes > 0);
+  const auth = JSON.parse(await readFile(authFile, "utf8"));
+  assert.equal(auth.credential_pool?.["openai-codex"]?.some((row) => row.auth_type === "oauth" &&
+    row.access_token === token && row.refresh_token === refresh), true);
+  assert.equal(await readFile(join(source, "config.yaml"), "utf8"), config);
+  await assert.rejects(access(setup), { code: "ENOENT" });
+  await assert.rejects(access(join(source, "profiles", "praxis-manager")), { code: "ENOENT" });
+  t.diagnostic("The real Hermes CLI owned the OAuth listener and token persistence. The packaged UI opened the browser, canceled and retried, then loaded the disposable account's model catalog.");
 });

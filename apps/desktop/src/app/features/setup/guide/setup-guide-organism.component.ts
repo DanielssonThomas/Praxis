@@ -1,10 +1,12 @@
-import { Component, Injector, afterNextRender, computed, effect, inject, input, output, signal, untracked } from "@angular/core";
+import { Component, DestroyRef, Injector, afterNextRender, computed, effect, inject, input, output, signal, untracked } from "@angular/core";
 import {
-  DesktopBridge, type SetupEffort, type SetupEnvironment, type SetupInventory, type SetupProviderKind, type SetupProviderPage,
+  DesktopBridge, type SetupCodexStatus, type SetupEffort, type SetupEnvironment, type SetupInventory, type SetupModelChoice,
+  type SetupProviderKind, type SetupProviderPage,
 } from "../../../native/desktop-bridge.service";
 import { HostLaunchService } from "../../../native/host-launch.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
 import { managerSetupFor } from "./setup-platform.model";
+import { effortLabels, preferredEffort, preferredModel, setupRoles, type SetupRole } from "./setup-model-selection.model";
 
 @Component({
   selector: "praxis-setup",
@@ -35,7 +37,7 @@ export class SetupGuideOrganism {
   protected readonly providerKind = signal<SetupProviderKind | null>(null);
   protected readonly providerLabels: Record<SetupProviderKind, string> = {
     existingHermes: "Detected Hermes model",
-    hermesCodex: "Codex (existing Hermes sign-in)",
+    hermesCodex: "Codex subscription (Hermes)",
     openai: "OpenAI API",
     anthropic: "Claude API",
     ollama: "Ollama",
@@ -53,22 +55,38 @@ export class SetupGuideOrganism {
     }
   });
   protected readonly codexProvider = computed(() => this.providerKind() === "hermesCodex");
-  protected readonly managerModel = signal("");
-  protected readonly workerModel = signal("");
-  protected readonly workerEffort = signal<SetupEffort>("medium");
+  protected readonly roles = setupRoles;
+  protected readonly effortLabels = effortLabels;
+  protected readonly roleModels = { Manager: signal(""), Worker: signal("") };
+  protected readonly roleEfforts = { Manager: signal<SetupEffort | null>(null), Worker: signal<SetupEffort | null>(null) };
+  private catalogSequence = 0;
+  private readonly catalogModels = signal<SetupModelChoice[] | null>(null);
+  protected readonly models = computed(() => this.catalogModels() ?? this.providerOption()?.models ?? []);
+  protected readonly catalogLoading = signal(false);
+  protected readonly catalogProblem = signal("");
+  protected readonly allowHermesInstall = signal(false);
+  protected readonly codexStarting = signal(false);
+  protected readonly codexStatus = signal<SetupCodexStatus | null>(null);
+  protected readonly codexBusy = computed(() => this.codexStarting() || this.codexStatus()?.stage === "pending");
+  protected readonly codexNeedsInstall = computed(() => !this.inventory()?.hermesVersion);
+  protected readonly codexOffersInstall = computed(() =>
+    this.codexNeedsInstall() || (!this.inventory()?.hermesReady && this.codexStatus()?.stage === "failed"));
+  private signInTimer: number | undefined;
+  private signInSequence = 0;
   protected readonly apiKey = signal("");
   protected readonly revealKey = signal(false);
   protected readonly providerReady = computed(() => {
     if (this.inventory()?.provider === "ready") return true;
     const selected = this.providerOption();
     if (!selected) return false;
-    const models = [this.managerModel().trim(), this.workerModel().trim()];
-    return models.every((model) => model && (!selected.models.length || selected.models.includes(model))) &&
+    return (!this.codexProvider() || selected.credentialDetected) && this.roles.every((role) =>
+      this.models().some(({ id }) => id === this.roleModels[role]())) &&
       (!this.hostedProvider() || selected.credentialDetected || Boolean(this.apiKey().trim()));
   });
   protected readonly canApprove = computed(() => {
     const inventory = this.checklist();
-    if (!inventory || this.applying() || this.scanning() || (inventory.axiomRequired && !inventory.axiomReady)) return false;
+    if (!inventory || this.applying() || this.scanning() || this.codexBusy() || this.catalogLoading() ||
+      (inventory.axiomRequired && !inventory.axiomReady)) return false;
     return this.providerReady();
   });
   protected readonly operatorHelpOpen = signal(false);
@@ -85,6 +103,11 @@ export class SetupGuideOrganism {
   ];
 
   constructor() {
+    inject(DestroyRef).onDestroy(() => {
+      this.catalogSequence += 1;
+      this.signInSequence += 1;
+      window.clearTimeout(this.signInTimer);
+    });
     if (this.host.native) {
       void this.bridge.setupEnvironment().then((result) => {
         if (result.status === "ok") this.environment.set(result.data);
@@ -127,9 +150,10 @@ export class SetupGuideOrganism {
         approved: true,
         provider: providerKind && this.inventory()?.provider !== "ready" ? {
           kind: providerKind,
-          managerModel: this.managerModel().trim(),
-          workerModel: this.workerModel().trim(),
-          workerEffort: this.hostedProvider() || this.codexProvider() ? this.workerEffort() : null,
+          managerModel: this.roleModels.Manager(),
+          workerModel: this.roleModels.Worker(),
+          managerEffort: this.roleEfforts.Manager(),
+          workerEffort: this.roleEfforts.Worker(),
           apiKey: this.hostedProvider() ? this.apiKey().trim() || null : null,
         } : null,
       });
@@ -154,11 +178,10 @@ export class SetupGuideOrganism {
     if (inventory.manual || inventory.provider === "ready") return;
     const selected = this.providerOption();
     if (selected?.kind === "existingHermes") {
-      this.managerModel.set(selected.managerModel);
-      this.workerModel.set(selected.workerModel);
+      this.syncRoleSelections();
     } else if (!selected) {
       const detected = this.providerSelectedByUser ? undefined : inventory.providers.find(
-        ({ kind, credentialDetected, models }) => kind === "existingHermes" || credentialDetected || models.length > 0,
+        ({ kind, credentialDetected }) => kind === "existingHermes" || credentialDetected || kind === "ollama" || kind === "lmstudio",
       );
       this.setProvider(detected);
     }
@@ -166,12 +189,130 @@ export class SetupGuideOrganism {
 
   private setProvider(option: SetupInventory["providers"][number] | undefined): void {
     this.providerKind.set(option?.kind ?? null);
-    this.managerModel.set(option?.managerModel ?? "");
-    this.workerModel.set(option?.workerModel ?? "");
-    this.workerEffort.set(option?.workerEffort === "high" ? "high" : "medium");
+    this.clearCatalog();
+    this.syncRoleSelections(true);
     this.apiKey.set("");
     this.revealKey.set(false);
     this.setupStatus.set("");
+    this.codexStatus.set(null);
+    this.allowHermesInstall.set(false);
+    if (option?.credentialDetected && (this.hostedProvider() || this.codexProvider())) void this.loadModels();
+  }
+
+  protected effortsFor(role: SetupRole): SetupEffort[] {
+    return this.models().find(({ id }) => id === this.roleModels[role]())?.efforts ?? [];
+  }
+
+  protected selectRoleModel(role: SetupRole, model: string): void {
+    this.roleModels[role].set(model);
+    const option = this.providerOption();
+    const preference = role === "Manager" ? option?.managerEffort : option?.workerEffort;
+    this.roleEfforts[role].set(preferredEffort(this.effortsFor(role), this.roleEfforts[role](), preference ?? null));
+  }
+
+  private syncRoleSelections(reset = false): void {
+    const option = this.providerOption();
+    for (const role of this.roles) {
+      if (reset) this.roleEfforts[role].set(null);
+      const preferred = role === "Manager" ? option?.managerModel : option?.workerModel;
+      const model = preferredModel(this.models(), reset ? "" : this.roleModels[role](), preferred ?? "");
+      this.selectRoleModel(role, model);
+    }
+  }
+
+  private clearCatalog(): void {
+    this.catalogSequence += 1;
+    this.catalogModels.set(null);
+    this.catalogLoading.set(false);
+    this.catalogProblem.set("");
+  }
+
+  protected setApiKey(value: string): void {
+    this.apiKey.set(value);
+    if (!this.catalogLoading() && !this.catalogModels() && !this.catalogProblem()) return;
+    this.clearCatalog();
+    this.syncRoleSelections();
+  }
+
+  protected async loadModels(): Promise<void> {
+    const provider = this.providerOption();
+    if (!provider || this.catalogLoading() || (!provider.credentialDetected && !this.apiKey().trim())) return;
+    const sequence = ++this.catalogSequence;
+    this.catalogLoading.set(true);
+    this.catalogProblem.set("");
+    try {
+      const result = await this.bridge.setupModelCatalog({ kind: provider.kind, apiKey: this.apiKey().trim() || null });
+      if (sequence !== this.catalogSequence) return;
+      if (result.status === "ok") {
+        if (result.data.models.length && (result.data.live || !this.catalogModels())) {
+          this.catalogModels.set(result.data.models);
+          this.syncRoleSelections();
+        }
+        this.catalogProblem.set(result.data.problem ?? "");
+      } else this.catalogProblem.set(result.error.message);
+    } catch {
+      if (sequence === this.catalogSequence) this.catalogProblem.set("Praxis could not load the model catalog.");
+    } finally {
+      if (sequence === this.catalogSequence) this.catalogLoading.set(false);
+    }
+  }
+
+  protected async startCodexSignIn(): Promise<void> {
+    if (this.codexBusy() || (this.codexNeedsInstall() && !this.allowHermesInstall())) return;
+    const sequence = ++this.signInSequence;
+    this.codexStarting.set(true);
+    this.codexStatus.set(null);
+    try {
+      const result = await this.bridge.setupCodexSignIn({ action: "start", approved: true,
+        installHermes: this.allowHermesInstall() });
+      if (sequence !== this.signInSequence) return;
+      if (result.status === "ok") await this.updateSignIn(result.data, sequence);
+      else this.signInFailed(result.error.message);
+    } catch {
+      if (sequence === this.signInSequence) this.signInFailed();
+    } finally {
+      if (sequence === this.signInSequence) this.codexStarting.set(false);
+    }
+  }
+
+  private async updateSignIn(status: SetupCodexStatus, sequence: number): Promise<void> {
+    this.codexStatus.set(status);
+    if (status.stage === "pending") {
+      this.signInTimer = window.setTimeout(() => { void this.pollSignIn(sequence); }, 1000);
+    } else if (status.stage === "complete") {
+      await this.scanSetup();
+      if (sequence !== this.signInSequence) return;
+      if (this.providerOption()?.credentialDetected) await this.loadModels();
+      else this.signInFailed("Hermes hasn’t reported a saved Codex sign-in. Try again.");
+    }
+  }
+
+  private async pollSignIn(sequence: number): Promise<void> {
+    try {
+      const result = await this.bridge.setupCodexSignIn({ action: "status" });
+      if (sequence !== this.signInSequence) return;
+      if (result.status === "ok") await this.updateSignIn(result.data, sequence);
+      else this.signInFailed(result.error.message);
+    } catch {
+      if (sequence === this.signInSequence) this.signInFailed();
+    }
+  }
+
+  protected async cancelCodexSignIn(): Promise<void> {
+    const sequence = ++this.signInSequence;
+    window.clearTimeout(this.signInTimer);
+    try {
+      const result = await this.bridge.setupCodexSignIn({ action: "cancel" });
+      if (sequence !== this.signInSequence) return;
+      if (result.status === "ok") this.codexStatus.set(null);
+      else this.signInFailed(result.error.message);
+    } catch {
+      if (sequence === this.signInSequence) this.signInFailed();
+    }
+  }
+
+  private signInFailed(problem = "Praxis could not reach the Hermes sign-in. Try again."): void {
+    this.codexStatus.set({ stage: "failed", deviceCode: null, problem });
   }
 
   protected async openProviderPage(page: SetupProviderPage): Promise<void> {

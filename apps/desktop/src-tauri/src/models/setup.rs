@@ -14,6 +14,7 @@ pub(crate) struct SetupProviderSelection {
     kind: SetupProviderKind,
     manager_model: Option<String>,
     worker_model: Option<String>,
+    manager_effort: Option<SetupEffort>,
     worker_effort: Option<SetupEffort>,
     api_key: Option<String>,
 }
@@ -34,8 +35,66 @@ pub(crate) enum SetupProviderKind {
 #[derive(Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum SetupEffort {
+    None,
+    Minimal,
+    Low,
     Medium,
     High,
+    #[serde(rename = "xhigh")]
+    ExtraHigh,
+    Max,
+    Ultra,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SetupCatalogRequest {
+    pub(crate) kind: SetupProviderKind,
+    pub(crate) api_key: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SetupModelChoice {
+    id: String,
+    efforts: Vec<SetupEffort>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SetupModelCatalog {
+    models: Vec<SetupModelChoice>,
+    live: bool,
+    problem: Option<String>,
+}
+
+#[derive(Deserialize, Type)]
+#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum SetupCodexRequest {
+    Start {
+        approved: bool,
+        #[serde(rename = "installHermes")]
+        install_hermes: bool,
+    },
+    Status,
+    Cancel,
+}
+
+#[derive(Clone, Serialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SetupCodexStage {
+    Idle,
+    Pending,
+    Complete,
+    Failed,
+}
+
+#[derive(Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SetupCodexStatus {
+    pub(crate) stage: SetupCodexStage,
+    pub(crate) device_code: Option<String>,
+    pub(crate) problem: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Type)]
@@ -51,9 +110,9 @@ pub(crate) struct SetupProviderOption {
     kind: SetupProviderKind,
     manager_model: String,
     worker_model: String,
-    manager_effort: Option<String>,
-    worker_effort: Option<String>,
-    models: Vec<String>,
+    manager_effort: Option<SetupEffort>,
+    worker_effort: Option<SetupEffort>,
+    models: Vec<SetupModelChoice>,
     credential_detected: bool,
 }
 

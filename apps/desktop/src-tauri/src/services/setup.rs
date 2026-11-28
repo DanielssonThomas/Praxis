@@ -1,21 +1,32 @@
 use crate::models::ipc_error::{IpcError, IpcErrorCode};
-use crate::models::setup::{SetupInventory, SetupProviderPage, SetupRequest};
+use crate::models::setup::{
+    SetupCatalogRequest, SetupCodexRequest, SetupCodexStage, SetupCodexStatus, SetupInventory,
+    SetupModelCatalog, SetupProviderPage, SetupRequest,
+};
 use crate::services::browser;
+use crate::services::setup_codex::{CodexLoginPlan, CodexSignIn};
+use serde::{Serialize, de::DeserializeOwned};
 use std::io::Write;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub(crate) struct DesktopSetup {
     resources: PathBuf,
     data: PathBuf,
+    codex: Arc<CodexSignIn>,
 }
 
 impl DesktopSetup {
     pub(crate) fn new(resources: PathBuf, data: PathBuf) -> Self {
-        Self { resources, data }
+        Self {
+            resources,
+            data,
+            codex: Arc::default(),
+        }
     }
 
     pub(crate) fn inspect(&self) -> Result<SetupInventory, IpcError> {
@@ -29,21 +40,56 @@ impl DesktopSetup {
                 "Approve the setup plan before Praxis makes changes.",
             ));
         }
-        let selection = serde_json::to_vec(&request.provider).map_err(setup_failed)?;
-        if selection.len() > 4096 {
-            return Err(IpcError::new(
-                IpcErrorCode::SetupFailed,
-                "The provider setup input is too long.",
-            ));
-        }
-        self.run(&["apply", "--approved"], Some(&selection))
+        self.run(
+            &["apply", "--approved"],
+            Some(&setup_input(&request.provider)?),
+        )
     }
 
-    fn run(
+    pub(crate) fn models(
+        &self,
+        request: SetupCatalogRequest,
+    ) -> Result<SetupModelCatalog, IpcError> {
+        self.run(&["models"], Some(&setup_input(&request)?))
+    }
+
+    pub(crate) fn codex(&self, request: SetupCodexRequest) -> Result<SetupCodexStatus, IpcError> {
+        match request {
+            SetupCodexRequest::Status => self.codex.status(),
+            SetupCodexRequest::Cancel => self.codex.stop(false),
+            SetupCodexRequest::Start {
+                approved: true,
+                install_hermes,
+            } => {
+                let status = self.codex.status()?;
+                if status.stage == SetupCodexStage::Pending {
+                    return Ok(status);
+                }
+                let mut args = vec!["prepare-codex", "--approved"];
+                if install_hermes {
+                    args.push("--install");
+                }
+                let plan: CodexLoginPlan = self.run(&args, None)?;
+                self.codex.start(plan)
+            }
+            SetupCodexRequest::Start {
+                approved: false, ..
+            } => Err(IpcError::new(
+                IpcErrorCode::SetupFailed,
+                "Approve the Hermes sign-in plan first.",
+            )),
+        }
+    }
+
+    pub(crate) fn stop_sign_in(&self) {
+        let _ = self.codex.stop(true);
+    }
+
+    fn run<T: DeserializeOwned>(
         &self,
         arguments: &[&str],
         selection: Option<&[u8]>,
-    ) -> Result<SetupInventory, IpcError> {
+    ) -> Result<T, IpcError> {
         let executable = self
             .resources
             .join("bin")
@@ -88,11 +134,22 @@ impl DesktopSetup {
             }
         }
         let output = child.wait_with_output().map_err(setup_failed)?;
-        if !output.status.success() || output.stdout.len() > 16 * 1024 {
+        if !output.status.success() || output.stdout.len() > 256 * 1024 {
             return Err(setup_failed(()));
         }
         serde_json::from_slice(&output.stdout).map_err(setup_failed)
     }
+}
+
+fn setup_input(value: &impl Serialize) -> Result<Vec<u8>, IpcError> {
+    let bytes = serde_json::to_vec(value).map_err(setup_failed)?;
+    if bytes.len() <= 4096 {
+        return Ok(bytes);
+    }
+    Err(IpcError::new(
+        IpcErrorCode::SetupFailed,
+        "The provider setup input is too long.",
+    ))
 }
 
 pub(crate) fn open_provider_page(page: SetupProviderPage) -> Result<(), IpcError> {

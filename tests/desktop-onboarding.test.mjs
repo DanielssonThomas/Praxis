@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { access, chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { selectedSetupProfiles, setupProviderOptions } from "../scripts/desktop-setup-providers.mjs";
+import { detectHermesCodexSignIn, hostedModelCatalog, selectedSetupProfiles, setupProviderOptions } from "../scripts/desktop-setup-providers.mjs";
 
 const execute = promisify(execFile);
 
@@ -36,11 +36,17 @@ test("setup finds installed CLIs and real Hermes configuration without exposing 
   assert.deepEqual(missing.installedTools, ["codex", "claudeCode"]);
   assert.deepEqual(missing.providers.find(({ kind }) => kind === "openai"), {
     kind: "openai", managerModel: "gpt-6.2-sol", workerModel: "gpt-6.1-terra",
-    managerEffort: "high", workerEffort: "medium", models: [], credentialDetected: true,
+    managerEffort: "high", workerEffort: "medium", models: [
+      { id: "gpt-6.2-sol", efforts: ["low", "medium", "high", "xhigh", "max"] },
+      { id: "gpt-6.1-terra", efforts: ["none", "low", "medium", "high", "xhigh", "max"] },
+    ], credentialDetected: true,
   });
   assert.deepEqual(missing.providers.find(({ kind }) => kind === "anthropic"), {
     kind: "anthropic", managerModel: "claude-opus-5-5", workerModel: "claude-sonnet-5-5",
-    managerEffort: "high", workerEffort: "medium", models: [], credentialDetected: false,
+    managerEffort: "high", workerEffort: "medium", models: [
+      { id: "claude-opus-5-5", efforts: ["low", "medium", "high", "xhigh", "max"] },
+      { id: "claude-sonnet-5-5", efforts: ["low", "medium", "high", "xhigh", "max"] },
+    ], credentialDetected: false,
   });
 
   await writeFile(join(home, "config.yaml"), "model:\n  default: saved-model\n  provider: anthropic\nagent:\n  reasoning_effort: high\n");
@@ -49,14 +55,14 @@ test("setup finds installed CLIs and real Hermes configuration without exposing 
   const configured = await inspect();
   assert.deepEqual(configured.providers.find(({ kind }) => kind === "existingHermes"), {
     kind: "existingHermes", managerModel: "saved-model", workerModel: "saved-model",
-    managerEffort: "high", workerEffort: "high", models: [], credentialDetected: true,
+    managerEffort: "high", workerEffort: "high", models: [{ id: "saved-model", efforts: ["high"] }], credentialDetected: true,
   });
   assert.equal(configured.providers.find(({ kind }) => kind === "anthropic").credentialDetected, true);
   await assert.rejects(access(managed), { code: "ENOENT" });
 });
 
 test("setup offers the shared Hermes Codex sign-in separately from API keys and local models", async (t) => {
-  const home = await mkdtemp(join(tmpdir(), "praxis-codex-signin-"));
+  const home = await mkdtemp(join(await realpath(tmpdir()), "praxis-codex-signin-"));
   t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
   const managed = join(home, "managed");
   const env = {
@@ -73,38 +79,42 @@ test("setup offers the shared Hermes Codex sign-in separately from API keys and 
     for (const token of [accessToken, refreshToken]) assert.ok(!result.stdout.includes(token) && !result.stderr.includes(token));
     return JSON.parse(result.stdout);
   };
-  assert.equal((await inspect()).hermesCodexSignIn, false);
+  const signedOut = await inspect();
+  assert.equal(signedOut.hermesCodexSignIn, false);
+  assert.equal(signedOut.providers.find(({ kind }) => kind === "hermesCodex")?.credentialDetected, false,
+    "the subscription can be selected before Hermes has a saved grant");
 
   const auth = join(home, "auth.json");
-  const apiOnly = JSON.stringify({ credential_pool: { "openai-codex": [{ auth_type: "api_key", ...credentials }] } });
-  await writeFile(auth, apiOnly);
-  assert.equal((await inspect()).hermesCodexSignIn, false);
-
   const oauth = JSON.stringify({ credential_pool: { "openai-codex": [{ auth_type: "oauth", ...credentials }] } });
   await writeFile(auth, oauth);
+  assert.equal((await inspect()).hermesCodexSignIn, false, "Praxis relies on the native status instead of reading tokens itself");
   await writeFile(join(home, "config.yaml"), "model:\n  default: gpt-6.2-sol\n  provider: openai-codex\n");
-  const result = await inspect();
-  assert.equal(result.hermesCodexSignIn, true);
-  assert.deepEqual(result.providers.find(({ kind }) => kind === "hermesCodex"), {
+  const previousHome = process.env.HERMES_HOME;
+  t.after(() => { if (previousHome === undefined) delete process.env.HERMES_HOME; else process.env.HERMES_HOME = previousHome; });
+  process.env.HERMES_HOME = home;
+  const sharedSignIn = await detectHermesCodexSignIn(async (profile, owner) => profile === home && owner === home);
+  assert.deepEqual(sharedSignIn, { found: true, sharedHome: home });
+  const options = await setupProviderOptions(async () => new Response(null, { status: 404 }), sharedSignIn.sharedHome);
+  assert.deepEqual(options.find(({ kind }) => kind === "hermesCodex"), {
     kind: "hermesCodex", managerModel: "gpt-6.2-sol", workerModel: "gpt-6.1-terra",
-    managerEffort: "high", workerEffort: "medium", models: [], credentialDetected: true,
+    managerEffort: "high", workerEffort: "medium", models: [
+      { id: "gpt-6.2-sol", efforts: ["low", "medium", "high", "xhigh", "max"] },
+      { id: "gpt-6.1-terra", efforts: ["none", "low", "medium", "high", "xhigh", "max"] },
+    ], credentialDetected: true,
   });
-  assert.equal(result.providers.find(({ kind }) => kind === "openai").credentialDetected, false);
-  assert.ok(!result.providers.some(({ kind }) => kind === "existingHermes"));
-  assert.equal(result.provider, "choose");
+  assert.ok(!options.some(({ kind }) => kind === "existingHermes"));
   assert.equal(await readFile(auth, "utf8"), oauth);
   await assert.rejects(access(managed), { code: "ENOENT" });
 
   const named = join(home, "profiles", "active-work");
   await mkdir(named, { recursive: true });
-  assert.equal((await inspect(named)).hermesCodexSignIn, true, "named Hermes homes inherit the root sign-in");
-  await writeFile(auth, apiOnly);
+  process.env.HERMES_HOME = named;
+  assert.deepEqual(await detectHermesCodexSignIn(async (profile) => profile === home), sharedSignIn);
+  process.env.HERMES_HOME = home;
   await writeFile(join(home, "active_profile"), "active-work\n");
   await writeFile(join(named, "auth.json"), JSON.stringify({ providers: { "openai-codex": { tokens: credentials } } }));
-  const privateSignIn = await inspect();
-  assert.equal(privateSignIn.hermesCodexSignIn, true, "the active named profile can own a sign-in");
-  assert.ok(!privateSignIn.providers.some(({ kind }) => kind === "hermesCodex"),
-    "a private named-profile credential is not shared by sibling profiles");
+  const privateSignIn = await detectHermesCodexSignIn(async (profile, owner) => profile === named && owner === home);
+  assert.deepEqual(privateSignIn, { found: true, sharedHome: undefined }, "a private grant is not shared by sibling profiles");
 });
 
 test("hosted setup checks both role models against the selected provider and plans separate profiles", async () => {
@@ -112,7 +122,7 @@ test("hosted setup checks both role models against the selected provider and pla
     ["openai", "https://api.openai.com", "gpt-6.2-sol", "gpt-6.1-terra", "OPENAI_API_KEY"],
     ["anthropic", "https://api.anthropic.com", "claude-opus-5-5", "claude-sonnet-5-5", "ANTHROPIC_API_KEY"],
   ]) {
-    const selection = { kind, managerModel, workerModel, workerEffort: "medium", apiKey: "fixture-provider-key" };
+    const selection = { kind, managerModel, workerModel, managerEffort: "xhigh", workerEffort: "low", apiKey: "fixture-provider-key" };
     const checked = [];
     const profiles = await selectedSetupProfiles(selection, async (url, options) => {
       assert.ok(url.startsWith(origin + "/v1/models/"));
@@ -123,7 +133,7 @@ test("hosted setup checks both role models against the selected provider and pla
       return new Response(null, { status: 200 });
     });
     assert.deepEqual(checked, [managerModel, workerModel]);
-    for (const [role, model, effort] of [["manager", managerModel, "high"], ["worker", workerModel, "medium"]]) {
+    for (const [role, model, effort] of [["manager", managerModel, "xhigh"], ["worker", workerModel, "low"]]) {
       assert.equal(profiles[role].model.default, model);
       assert.equal(profiles[role].model.base_url, origin + "/v1");
       assert.deepEqual(profiles[role].key, { name: keyName, value: selection.apiKey });
@@ -133,6 +143,28 @@ test("hosted setup checks both role models against the selected provider and pla
     await assert.rejects(selectedSetupProfiles(selection, async () => new Response(selection.apiKey, { status: 401 })),
       { message: "The provider rejected the API key. Check the key and try again." });
   }
+});
+
+test("hosted catalogs return the account’s text models and published reasoning levels", async () => {
+  const openai = await hostedModelCatalog("openai", "fixture-key", async (url, init) => {
+    assert.equal(url, "https://api.openai.com/v1/models");
+    assert.equal(init.headers.authorization, "Bearer fixture-key");
+    assert.equal(init.redirect, "error");
+    return Response.json({ data: [{ id: "gpt-6.1-terra" }, { id: "gpt-6.2-sol" }, { id: "gpt-image-2" }] });
+  });
+  assert.deepEqual(openai.map(({ id }) => id), ["gpt-6.1-terra", "gpt-6.2-sol"]);
+  assert.ok(openai[0].efforts.includes("none") && !openai[1].efforts.includes("none"));
+  const claude = await hostedModelCatalog("anthropic", "fixture-key", async (url, init) => {
+    assert.equal(new URL(url).origin, "https://api.anthropic.com");
+    assert.equal(init.headers["x-api-key"], "fixture-key");
+    const next = new URL(url).searchParams.get("after_id");
+    if (!next) return Response.json({ data: [{ id: "claude-opus-5-5", capabilities: { effort: {
+      supported: true, low: { supported: true }, max: { supported: true },
+    } } }], has_more: true, last_id: "claude-opus-5-5" });
+    assert.equal(next, "claude-opus-5-5");
+    return Response.json({ data: [{ id: "claude-sonnet-5-5", capabilities: { effort: { supported: false } } }], has_more: false });
+  });
+  assert.deepEqual(claude, [{ id: "claude-opus-5-5", efforts: ["low", "max"] }, { id: "claude-sonnet-5-5", efforts: [] }]);
 });
 
 test("local setup enumerates loopback catalogs and rechecks selected models before configuring them", async () => {
@@ -145,8 +177,8 @@ test("local setup enumerates loopback catalogs and rechecks selected models befo
     return Response.json({ data: [{ id: "org/local-c" }] });
   };
   const options = await setupProviderOptions(response);
-  assert.deepEqual(options.find(({ kind }) => kind === "ollama")?.models, ["local-a:latest", "local-b:latest"]);
-  assert.deepEqual(options.find(({ kind }) => kind === "lmstudio")?.models, ["org/local-c"]);
+  assert.deepEqual(options.find(({ kind }) => kind === "ollama")?.models.map(({ id }) => id), ["local-a:latest", "local-b:latest"]);
+  assert.deepEqual(options.find(({ kind }) => kind === "lmstudio")?.models.map(({ id }) => id), ["org/local-c"]);
   const selection = { kind: "ollama", managerModel: "local-a:latest", workerModel: "local-b:latest" };
   const { manager, worker } = await selectedSetupProfiles(selection, response);
   assert.equal(manager.model.default, "local-a:latest");
@@ -172,6 +204,7 @@ test("first-run inspection reports bundled Node and leaves setup untouched until
   await assert.rejects(access(managed), { code: "ENOENT" });
 
   await assert.rejects(setup("apply"), /approval/i);
+  await assert.rejects(setup("prepare-codex"), /approval/i);
   await assert.rejects(access(managed), { code: "ENOENT" });
 });
 

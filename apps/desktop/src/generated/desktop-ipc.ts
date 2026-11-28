@@ -10,6 +10,8 @@ export const commands = {
 	setupEnvironment: (options?: InvokeOptions) => typedError<SetupEnvironment, IpcError>(__TAURI_INVOKE("setup_environment", undefined, options)),
 	inspectSetup: (options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("inspect_setup", undefined, options)),
 	applySetup: (request: SetupRequest_Deserialize, options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("apply_setup", { request }, options)),
+	setupModelCatalog: (request: SetupCatalogRequest_Deserialize, options?: InvokeOptions) => typedError<SetupModelCatalog_Serialize, IpcError>(__TAURI_INVOKE("setup_model_catalog", { request }, options)),
+	setupCodexSignIn: (request: SetupCodexRequest, options?: InvokeOptions) => typedError<SetupCodexStatus_Serialize, IpcError>(__TAURI_INVOKE("setup_codex_sign_in", { request }, options)),
 	openSetupProviderPage: (page: SetupProviderPage, options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("open_setup_provider_page", { page }, options)),
 	kanbanList: (options?: InvokeOptions) => typedError<KanbanBoard_Serialize, KanbanError>(__TAURI_INVOKE("kanban_list", undefined, options)),
 	kanbanUnlock: (credential: string, options?: InvokeOptions) => typedError<KanbanBoard_Serialize, KanbanError>(__TAURI_INVOKE("kanban_unlock", { credential }, options)),
@@ -469,7 +471,37 @@ export type SessionSummary = {
 	taskId: string,
 };
 
-export type SetupEffort = "medium" | "high";
+export type SetupCatalogRequest = SetupCatalogRequest_Serialize | SetupCatalogRequest_Deserialize;
+
+export type SetupCatalogRequest_Deserialize = {
+	kind: SetupProviderKind,
+	apiKey?: string | null,
+};
+
+export type SetupCatalogRequest_Serialize = {
+	kind: SetupProviderKind,
+	apiKey: string | null,
+};
+
+export type SetupCodexRequest = { action: "start"; approved: boolean; installHermes: boolean } | { action: "status" } | { action: "cancel" };
+
+export type SetupCodexStage = "idle" | "pending" | "complete" | "failed";
+
+export type SetupCodexStatus = SetupCodexStatus_Serialize | SetupCodexStatus_Deserialize;
+
+export type SetupCodexStatus_Deserialize = {
+	stage: SetupCodexStage,
+	deviceCode?: string | null,
+	problem?: string | null,
+};
+
+export type SetupCodexStatus_Serialize = {
+	stage: SetupCodexStage,
+	deviceCode: string | null,
+	problem: string | null,
+};
+
+export type SetupEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 
 export type SetupEnvironment = {
 	os: DesktopOs,
@@ -519,6 +551,25 @@ export type SetupInventory_Serialize = {
 	problem: string | null,
 };
 
+export type SetupModelCatalog = SetupModelCatalog_Serialize | SetupModelCatalog_Deserialize;
+
+export type SetupModelCatalog_Deserialize = {
+	models: SetupModelChoice[],
+	live: boolean,
+	problem?: string | null,
+};
+
+export type SetupModelCatalog_Serialize = {
+	models: SetupModelChoice[],
+	live: boolean,
+	problem: string | null,
+};
+
+export type SetupModelChoice = {
+	id: string,
+	efforts: SetupEffort[],
+};
+
 export type SetupProviderKind = "existingHermes" | "hermesCodex" | "openai" | "anthropic" | "ollama" | "lmstudio";
 
 export type SetupProviderOption = SetupProviderOption_Serialize | SetupProviderOption_Deserialize;
@@ -527,9 +578,9 @@ export type SetupProviderOption_Deserialize = {
 	kind: SetupProviderKind,
 	managerModel: string,
 	workerModel: string,
-	managerEffort?: string | null,
-	workerEffort?: string | null,
-	models: string[],
+	managerEffort?: SetupEffort | null,
+	workerEffort?: SetupEffort | null,
+	models: SetupModelChoice[],
 	credentialDetected: boolean,
 };
 
@@ -537,9 +588,9 @@ export type SetupProviderOption_Serialize = {
 	kind: SetupProviderKind,
 	managerModel: string,
 	workerModel: string,
-	managerEffort: string | null,
-	workerEffort: string | null,
-	models: string[],
+	managerEffort: SetupEffort | null,
+	workerEffort: SetupEffort | null,
+	models: SetupModelChoice[],
 	credentialDetected: boolean,
 };
 
@@ -551,6 +602,7 @@ export type SetupProviderSelection_Deserialize = {
 	kind: SetupProviderKind,
 	managerModel?: string | null,
 	workerModel?: string | null,
+	managerEffort?: SetupEffort | null,
 	workerEffort?: SetupEffort | null,
 	apiKey?: string | null,
 };
@@ -559,6 +611,7 @@ export type SetupProviderSelection_Serialize = {
 	kind: SetupProviderKind,
 	managerModel: string | null,
 	workerModel: string | null,
+	managerEffort: SetupEffort | null,
 	workerEffort: SetupEffort | null,
 	apiKey: string | null,
 };

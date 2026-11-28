@@ -71,6 +71,7 @@ try {
     "hermes-manager-soul.md", "hermes-worker-soul.md", "desktop-setup.mjs",
     "desktop-setup-downloads.mjs", "desktop-setup-profiles.mjs", "desktop-setup-providers.mjs", "desktop-setup-runtime.mjs",
     "desktop-setup-shared-codex.mjs",
+    "desktop-setup-hermes.mjs", "desktop-setup-models.mjs", "hermes-codex-models.py",
   ]) {
     await cp(join(repository, "scripts", file), join(setup, file));
   }

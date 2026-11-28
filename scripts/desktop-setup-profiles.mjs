@@ -156,7 +156,9 @@ async function configureCredentials(native, directory, profile, credential, prov
 
 export async function configureProfileModel(native, profile, provider) {
   await native(["-p", profile, "config", "set", "model", JSON.stringify(provider.model)]);
-  if (provider.effort) await native(["-p", profile, "config", "set", "agent.reasoning_effort", provider.effort]);
+  if (provider.effort !== undefined) {
+    await native(["-p", profile, "config", "set", "agent.reasoning_effort", provider.effort ?? "null"]);
+  }
 }
 
 export async function provisionProfile(binary, home, profile, role, mcpOrigin, credential, useAxiom, provider, preserveModel) {

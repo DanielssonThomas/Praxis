@@ -178,7 +178,9 @@ p { margin: 0 0 0.65rem; color: var(--muted); font-size: 0.87rem; overflow-wrap:
   gap: 0.35rem 0.6rem;
   padding-block: 0.25rem;
 }
-.profile-models label small { display: block; color: var(--muted); font-size: 0.78rem; font-weight: 400; }
+.sign-in-choice { display: flex; gap: 0.5rem; align-items: center; }
+.sign-in-choice input[type="checkbox"] { accent-color: var(--accent); min-block-size: auto; }
+.sign-in-code { user-select: all; }
 .provider-key { display: grid; gap: 0.3rem; }
 .provider-key div { display: flex; gap: 0.45rem; }
 .provider-key input { flex: 1; }
