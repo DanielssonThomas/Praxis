@@ -17,6 +17,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             host::setup_environment,
             host::inspect_setup,
             host::apply_setup,
+            host::open_setup_provider_page,
             kanban::kanban_list,
             kanban::kanban_unlock,
             kanban::kanban_lock,

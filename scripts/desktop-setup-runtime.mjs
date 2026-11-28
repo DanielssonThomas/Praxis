@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { HermesRuntime } from "@praxis/hermes-runtime";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { hermesEnvironment } from "./hermes-profile-setup.mjs";
-import { readLocalFile, workerProfile } from "./desktop-setup-profiles.mjs";
+import { readLocalFile, workerProfile, writeLocalFile } from "./desktop-setup-profiles.mjs";
 
 const managerPrincipal = "principal_praxis_manager";
 const workerPrincipal = "principal_praxis_worker";
@@ -64,17 +64,17 @@ async function reservePorts() {
   }
 }
 
-export async function newConnection(binary, managerProfile, installWorker, portableHermes) {
+export async function newConnection(binary, managerProfile, portableHermes) {
   const [mcpPort, managerPort, workerPort] = await reservePorts();
   const credentials = (port) => ({ port, gateway: token(), defaultGateway: token(), mcp: token() });
   return {
-    schemaVersion: 1, binary, managerProfile, installWorker, portableHermes, prepared: false, mcpPort,
+    schemaVersion: 1, binary, managerProfile, installWorker: true, portableHermes, prepared: false, mcpPort,
     managerModelReady: false, workerModelReady: false, operatorToken: token(),
     manager: credentials(managerPort), worker: credentials(workerPort),
   };
 }
 
-export async function writeAuthority(root, state) {
+export async function writeAuthority(root, state, addWorker = false) {
   const file = join(root, "authority.json");
   const principals = [[managerPrincipal, state.manager], ...(state.installWorker ? [[workerPrincipal, state.worker]] : [])];
   const grants = principals.map(([principalId, value]) => ({
@@ -87,10 +87,17 @@ export async function writeAuthority(root, state) {
     return;
   }
   const prior = mcpAuthoritySchema.parse(JSON.parse(existing));
-  if (prior.database !== authority.database || grants.some(({ principalId, tokenDigest }) =>
-    !prior.grants.some((grant) => grant.principalId === principalId && grant.tokenDigest === tokenDigest))) {
+  const missing = grants.filter(({ principalId, tokenDigest }) =>
+    !prior.grants.some((grant) => grant.principalId === principalId && grant.tokenDigest === tokenDigest));
+  if (prior.database !== authority.database) throw new Error("The managed authority file does not match these profiles.");
+  if (missing.length === 0) return;
+  if (!addWorker || missing.length !== 1 || missing[0].principalId !== workerPrincipal ||
+      prior.grants.some((grant) => grant.principalId === workerPrincipal || grant.tokenDigest === missing[0].tokenDigest)) {
     throw new Error("The managed authority file does not match these profiles.");
   }
+  // A legacy manager-only server reads its grants at startup. Avoid restarting a service with work in progress.
+  if (await mcpAvailable(state)) throw new Error("The manager-only authority is currently in use.");
+  await writeLocalFile(file, JSON.stringify(mcpAuthoritySchema.parse({ ...prior, grants: [...prior.grants, ...missing] })) + "\n");
 }
 
 async function mcpAvailable(state) {

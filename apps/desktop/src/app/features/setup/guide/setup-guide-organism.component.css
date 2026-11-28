@@ -131,9 +131,52 @@ p { margin: 0 0 0.65rem; color: var(--muted); font-size: 0.87rem; overflow-wrap:
   .operator-help-toggle::before, .operator-help-content { transition: none; }
 }
 
-.setup-options { display: grid; gap: 0.5rem; margin-block: 0.85rem; font-size: 0.87rem; }
-.setup-options label { display: flex; align-items: flex-start; gap: 0.45rem; }
-.setup-options input { margin-block-start: 0.3rem; accent-color: var(--accent); }
+.setup-options { display: grid; gap: 0.4rem; margin-block: 0.8rem; font-size: 0.87rem; }
+.setup-options label { font-weight: 600; }
+.setup-options input, .setup-options select {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  min-block-size: 2.15rem;
+  padding: 0.32rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+  color: var(--text);
+  background: var(--surface);
+  font: inherit;
+}
+.provider-details { display: grid; gap: 0.55rem; animation: show-provider 170ms ease-out; }
+.provider-details p { margin: 0; }
+@keyframes show-provider {
+  from { opacity: 0; transform: translateY(-0.24rem); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .provider-details { animation: none; }
+}
+.profile-models {
+  display: grid;
+  grid-template-columns: minmax(0, 9.5rem) minmax(0, 1fr);
+  align-items: center;
+  gap: 0.35rem 0.6rem;
+  padding-block: 0.25rem;
+}
+.profile-models label small { display: block; color: var(--muted); font-size: 0.78rem; font-weight: 400; }
+.provider-key { display: grid; gap: 0.3rem; }
+.provider-key div { display: flex; gap: 0.45rem; }
+.provider-key input { flex: 1; }
+.provider-key button { flex: none; }
+.provider-links { display: flex; flex-wrap: wrap; gap: 0.25rem 0.85rem; }
+.provider-links button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.provider-links button:disabled { opacity: 0.65; cursor: default; }
 .setup-consent { margin-block-start: 0.75rem; }
 .setup-status { margin-block-start: 0.7rem; color: var(--text); }
 
@@ -187,6 +230,7 @@ button:not(.steps button) { font-size: 0.85rem; }
 .primary:hover { background: var(--accent); text-decoration: underline; }
 
 @media (max-width: 26rem) {
+  .profile-models { grid-template-columns: minmax(0, 1fr); gap: 0.25rem; }
   .steps button {
     flex-direction: column;
     justify-content: center;

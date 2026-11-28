@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { cp, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 import { axiomDigest } from "./desktop-setup-downloads.mjs";
@@ -11,11 +10,12 @@ import { installWorkerProfile } from "./install-hermes-worker.mjs";
 
 export const workerProfile = "praxis-worker";
 export const bundledPolicy = fileURLToPath(new URL("./axiom/", import.meta.url));
-const providerEnvironment = {
+const providerEnvironment = Object.freeze({
   anthropic: "ANTHROPIC_API_KEY", custom: "OPENAI_API_KEY", deepseek: "DEEPSEEK_API_KEY",
   gemini: "GEMINI_API_KEY", groq: "GROQ_API_KEY", kimi: "KIMI_API_KEY", mistral: "MISTRAL_API_KEY",
-  openai: "OPENAI_API_KEY", openrouter: "OPENROUTER_API_KEY", xai: "XAI_API_KEY",
-};
+  openai: "OPENAI_API_KEY", "openai-api": "OPENAI_API_KEY", openrouter: "OPENROUTER_API_KEY", xai: "XAI_API_KEY",
+});
+const managedModelKeys = ["PRAXIS_MODEL_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"];
 
 export async function readLocalFile(file) {
   try {
@@ -72,10 +72,15 @@ async function activatePolicy(native, directory, profile) {
   }
 }
 
-function cleanModel(model) {
+export function validModelName(value) {
+  return typeof value === "string" && /^[a-z0-9][a-z0-9._:/@+-]{0,159}$/i.test(value)
+    && !/^sk-(?:ant-|proj-|svcacct-|admin-)/.test(value) && !value.split("/").some((part) => [".", ".."].includes(part));
+}
+
+export function cleanModel(model) {
   if (!model || typeof model !== "object" || typeof model.provider !== "string" ||
       !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(model.provider) || model.provider === "auto" ||
-      typeof model.default !== "string" || !model.default.trim()) return;
+      !validModelName(model.default)) return;
   const result = { provider: model.provider, default: model.default };
   if (model.base_url) {
     const url = URL.parse(model.base_url);
@@ -84,6 +89,7 @@ function cleanModel(model) {
     result.base_url = model.base_url;
   }
   if (Number.isSafeInteger(model.context_length) && model.context_length > 0) result.context_length = model.context_length;
+  if (["chat_completions", "codex_responses", "anthropic_messages"].includes(model.api_mode)) result.api_mode = model.api_mode;
   return result;
 }
 
@@ -92,52 +98,21 @@ async function readModel(native, profile) {
   catch { return; }
 }
 
-function modelKey(model, environment) {
-  const named = typeof model.api_key === "string" && /^\$\{([A-Z0-9_]+)\}$/.exec(model.api_key);
-  const key = named ? environment[named[1]] : model.api_key || environment[providerEnvironment[model.provider]];
-  return typeof key === "string" && /^[!-~]{1,2048}$/.test(key) ? key : undefined;
+export function validApiKey(key) {
+  // The value is written as one quoted dotenv assignment, without shell or nested variable expansion.
+  return typeof key === "string" && /^[!-~]{1,2048}$/.test(key) && !/["'\\$]/.test(key);
 }
 
-function localModel(model) {
+export function modelKey(model, environment) {
+  const named = typeof model.api_key === "string" && /^\$\{([A-Z0-9_]+)\}$/.exec(model.api_key);
+  const variable = named ? named[1] : providerEnvironment[model.provider];
+  const key = named ? environment[variable] : model.api_key || environment[variable];
+  return validApiKey(key) ? key : undefined;
+}
+
+export function localModel(model) {
   const hostname = model.base_url && URL.parse(model.base_url)?.hostname;
   return ["127.0.0.1", "localhost", "[::1]"].includes(hostname);
-}
-
-function existingHermesHomes() {
-  if (isAbsolute(process.env.HERMES_HOME ?? "")) return [process.env.HERMES_HOME];
-  const windows = process.platform === "win32";
-  const preferred = windows && process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, "hermes") : join(homedir(), ".hermes");
-  return [...new Set([preferred, join(homedir(), ".hermes")])];
-}
-
-export async function existingProviderSettings() {
-  for (const source of existingHermesHomes()) {
-    const file = await lstat(join(source, "config.yaml")).catch(() => undefined);
-    if (file?.isFile() && file.size > 0 && file.size <= 1_048_576) return true;
-  }
-  return false;
-}
-
-export async function reusableProvider(binary) {
-  for (const source of existingHermesHomes()) {
-    const config = await readLocalFile(join(source, "config.yaml")).catch(() => undefined);
-    if (!config) continue;
-    const staging = await mkdtemp(join(await realpath(tmpdir()), "praxis-model-discovery-"));
-    try {
-      // Read the existing model under a disposable Hermes home so the native parser cannot change the original profile.
-      await writeFile(join(staging, "config.yaml"), config, { mode: 0o600, flag: "wx" });
-      const original = await readModel(hermesCommand(binary, staging), "default");
-      const model = cleanModel(original);
-      if (!model) continue;
-      const environment = parseEnv(await readLocalFile(join(source, ".env")) ?? "");
-      const key = modelKey(original, environment);
-      if (!key && !localModel(model)) continue;
-      // OAuth refresh grants and unrelated settings stay in their original profile.
-      return { model: { ...model, ...(key ? { api_key: "${PRAXIS_MODEL_KEY}" } : {}) }, key };
-    } finally {
-      await rm(staging, { recursive: true, force: true, maxRetries: 3 });
-    }
-  }
 }
 
 export async function providerReady(binary, home, profile) {
@@ -162,16 +137,27 @@ async function configureCredentials(native, directory, profile, credential, prov
   const existing = await readLocalFile(file) ?? "";
   const environment = parseEnv(existing);
   const values = { API_SERVER_KEY: credential.gateway, PRAXIS_MCP_TOKEN: credential.mcp };
-  if (provider?.key) values.PRAXIS_MODEL_KEY = provider.key;
+  if (provider?.key) values[provider.key.name] = provider.key.value;
   const added = Object.entries(values).flatMap(([key, value]) => {
-    if (environment[key] && environment[key] !== value) throw new Error("A managed profile credential was changed outside Praxis.");
+    if (environment[key] && environment[key] !== value && key !== provider?.key?.name) {
+      throw new Error("A managed profile credential was changed outside Praxis.");
+    }
     return environment[key] === value ? [] : [`${key}=${JSON.stringify(value)}`];
   });
-  if (added.length) await writeLocalFile(file, [existing.trimEnd(), ...added, ""].join("\n"));
-  if (provider) await native(["-p", profile, "config", "set", "model", JSON.stringify(provider.model)]);
+  const removed = provider ? managedModelKeys.filter((key) => key !== provider.key?.name && environment[key]) : [];
+  if (added.length || removed.length) {
+    const names = new Set([...removed, ...added.map((line) => line.split("=", 1)[0])]);
+    const preserved = existing.split(/\r?\n/)
+      .filter((line) => !names.has(/^\s*(?:export\s+)?([A-Z_]+)\s*=/.exec(line)?.[1]));
+    await writeLocalFile(file, [preserved.join("\n").trimEnd(), ...added, ""].join("\n"));
+  }
+  if (provider) {
+    await native(["-p", profile, "config", "set", "model", JSON.stringify(provider.model)]);
+    if (provider.effort) await native(["-p", profile, "config", "set", "agent.reasoning_effort", provider.effort]);
+  }
 }
 
-export async function provisionProfile(binary, home, profile, role, mcpOrigin, credential, useAxiom, provider) {
+export async function provisionProfile(binary, home, profile, role, mcpOrigin, credential, useAxiom, provider, preserveModel) {
   const native = hermesCommand(binary, home);
   if (role === "manager") {
     await prepareManagerRoot(home);
@@ -182,7 +168,7 @@ export async function provisionProfile(binary, home, profile, role, mcpOrigin, c
   }
   const directory = join(home, "profiles", profile);
   if (!await isPhysicalPath(directory)) throw new Error("The managed profile directory was redirected.");
-  const model = provider && !await providerReady(binary, home, profile) ? provider : undefined;
+  const model = provider && !(preserveModel && await providerReady(binary, home, profile)) ? provider : undefined;
   await configureCredentials(native, directory, profile, credential, model);
   if (useAxiom) await activatePolicy(native, directory, profile);
 }

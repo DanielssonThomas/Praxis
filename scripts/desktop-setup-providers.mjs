@@ -1,0 +1,200 @@
+import { homedir } from "node:os";
+import { isAbsolute, join } from "node:path";
+import { parseEnv } from "node:util";
+import { parse } from "yaml";
+import { findExecutables } from "./desktop-setup-downloads.mjs";
+import { cleanModel, localModel, modelKey, readLocalFile, validApiKey, validModelName } from "./desktop-setup-profiles.mjs";
+
+const windows = process.platform === "win32";
+const hosted = {
+  openai: {
+    provider: "openai-api", origin: "https://api.openai.com", variable: "OPENAI_API_KEY",
+    endpointVariable: "OPENAI_BASE_URL", managerModel: "gpt-6.2-sol", workerModel: "gpt-6.1-terra",
+  },
+  anthropic: {
+    provider: "anthropic", origin: "https://api.anthropic.com", variable: "ANTHROPIC_API_KEY",
+    endpointVariable: "ANTHROPIC_BASE_URL", managerModel: "claude-opus-5-5", workerModel: "claude-sonnet-5-5",
+  },
+};
+
+const local = {
+  ollama: { origin: "http://127.0.0.1:11434", catalog: "/api/tags" },
+  lmstudio: { origin: "http://127.0.0.1:1234", catalog: "/v1/models" },
+};
+
+export class SetupProviderError extends Error {}
+
+export async function installedAgentTools() {
+  const directories = [join(homedir(), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"];
+  if (windows && process.env.APPDATA) directories.push(join(process.env.APPDATA, "npm"));
+  const suffixes = windows ? [".exe", ".cmd"] : [""];
+  const candidates = [["codex", "codex"], ["claude", "claudeCode"]];
+  return (await Promise.all(candidates.map(async ([name, label]) =>
+    (await findExecutables(name, directories, true, suffixes)).length ? label : null))).filter(Boolean);
+}
+
+function existingHermesHomes() {
+  if (isAbsolute(process.env.HERMES_HOME ?? "")) return [process.env.HERMES_HOME];
+  const fallback = join(homedir(), ".hermes");
+  return windows && process.env.LOCALAPPDATA ? [join(process.env.LOCALAPPDATA, "hermes"), fallback] : [fallback];
+}
+
+function existingModel(config) {
+  const model = config?.model;
+  if (!model?.provider?.startsWith?.("custom:")) return model;
+  const name = model.provider.slice(7).toLowerCase().replaceAll(" ", "-");
+  const entries = Array.isArray(config.custom_providers) ? config.custom_providers : [];
+  const custom = entries.find((entry) => typeof entry?.name === "string" &&
+    entry.name.toLowerCase().replaceAll(" ", "-") === name);
+  if (!custom) return;
+  return { ...model, provider: "custom", base_url: model.base_url ?? custom.base_url ?? custom.api,
+    api_key: model.api_key ?? custom.api_key, api_mode: model.api_mode ?? custom.api_mode ?? custom.transport };
+}
+
+async function existingHermesModel() {
+  for (const source of existingHermesHomes()) {
+    try {
+      const configText = await readLocalFile(join(source, "config.yaml"));
+      if (!configText) continue;
+      const config = parse(configText, { maxAliasCount: 0, logLevel: "silent" });
+      const original = existingModel(config);
+      const model = cleanModel(original);
+      if (!model) continue;
+      const environment = parseEnv(await readLocalFile(join(source, ".env")) ?? "");
+      // A custom endpoint can reuse its own configured key. Environment keys for a hosted API stay bound to that API.
+      const key = modelKey(original, environment) ?? (localModel(model) ? undefined : directKeyForModel(model, process.env));
+      if ((!key && !localModel(model)) || model.default === key) continue;
+      const effort = config.agent?.reasoning_effort;
+      return { model, key, effort: ["none", "low", "medium", "high", "xhigh", "max", "ultra"].includes(effort) ? effort : null };
+    } catch {
+      // Unreadable files and YAML aliases in an existing install leave manual provider choice available.
+    }
+  }
+}
+
+function officialEndpoint(value, origin) {
+  return !value || URL.parse(value)?.origin === origin;
+}
+
+function directKeyForModel(model, environment) {
+  const preset = Object.values(hosted).find(({ provider }) => provider === model.provider);
+  if (!preset || !officialEndpoint(model.base_url, preset.origin) ||
+      !officialEndpoint(environment[preset.endpointVariable], preset.origin)) return;
+  const key = environment[preset.variable];
+  if (validApiKey(key)) return key;
+}
+
+function hostedKey(kind, existing) {
+  const preset = hosted[kind];
+  const key = process.env[preset.variable];
+  if (validApiKey(key) && officialEndpoint(process.env[preset.endpointVariable], preset.origin)) return key;
+  if (existing?.model.provider === preset.provider && officialEndpoint(existing.model.base_url, preset.origin)) return existing.key;
+}
+
+async function localCatalog(kind, request = fetch) {
+  const { origin, catalog } = local[kind];
+  try {
+    const response = await request(origin + catalog, { redirect: "error", signal: AbortSignal.timeout(850) });
+    if (!response.ok) { await response.body?.cancel(); return []; }
+    const decoder = new TextDecoder();
+    let contents = "";
+    let bytes = 0;
+    for await (const chunk of response.body) {
+      bytes += chunk.byteLength;
+      if (bytes > 65_536) return [];
+      contents += decoder.decode(chunk, { stream: true });
+    }
+    const data = JSON.parse(contents + decoder.decode());
+    const rows = kind === "ollama" ? data.models : data.data;
+    if (!Array.isArray(rows)) return [];
+    const names = rows.flatMap((row) => {
+      if (row?.remote_host || row?.remote_model) return [];
+      const name = kind === "ollama" ? row?.name : row?.id;
+      return validModelName(name) && !name.endsWith(":cloud") ? [name] : [];
+    });
+    return [...new Set(names)].slice(0, 24);
+  } catch { return []; }
+}
+
+function providerOption(kind, managerModel, workerModel, { managerEffort = null, workerEffort = null,
+  models = [], credentialDetected = false } = {}) {
+  return { kind, managerModel, workerModel, managerEffort, workerEffort, models, credentialDetected };
+}
+
+export async function setupProviderOptions(request = fetch) {
+  const existing = await existingHermesModel();
+  const options = [];
+  if (existing) options.push(providerOption("existingHermes", existing.model.default, existing.model.default, {
+    managerEffort: existing.effort, workerEffort: existing.effort, credentialDetected: Boolean(existing.key),
+  }));
+  for (const [kind, { managerModel, workerModel }] of Object.entries(hosted)) {
+    options.push(providerOption(kind, managerModel, workerModel, {
+      managerEffort: "high", workerEffort: "medium", credentialDetected: Boolean(hostedKey(kind, existing)),
+    }));
+  }
+  const localOptions = await Promise.all(Object.keys(local).map(async (kind) => {
+    const models = await localCatalog(kind, request);
+    return models.length ? providerOption(kind, models[0], models[0], { models }) : null;
+  }));
+  return [...options, ...localOptions.filter(Boolean)];
+}
+
+async function verifyHostedModels(preset, names, key, request) {
+  const headers = preset.provider === "anthropic"
+    ? { "x-api-key": key, "anthropic-version": "2023-06-01" }
+    : { authorization: "Bearer " + key };
+  const results = await Promise.all([...new Set(names)].map(async (name) => {
+    try {
+      const response = await request(preset.origin + "/v1/models/" + encodeURIComponent(name), {
+        headers, redirect: "error", signal: AbortSignal.timeout(8_000),
+      });
+      await response.body?.cancel();
+      return response.status;
+    } catch { return null; }
+  }));
+  if (results.every((status) => status === 200)) return;
+  if (results.includes(401)) throw new SetupProviderError("The provider rejected the API key. Check the key and try again.");
+  if (results.includes(403) || results.includes(404)) {
+    throw new SetupProviderError("The API key could not read one of the selected models. Check model access and Models read permission.");
+  }
+  throw new SetupProviderError("Praxis could not check the provider’s models. Check the connection and try again.");
+}
+
+export async function selectedSetupProfiles(selection, request = fetch) {
+  if (selection.kind === "existingHermes") {
+    const existing = await existingHermesModel();
+    if (!existing || selection.managerModel !== existing.model.default || selection.workerModel !== existing.model.default) {
+      throw new SetupProviderError("The detected Hermes configuration changed. Scan again and select a provider.");
+    }
+    const profile = { model: { ...existing.model }, effort: existing.effort };
+    if (existing.key) {
+      profile.key = { name: "PRAXIS_MODEL_KEY", value: existing.key };
+      profile.model.api_key = "${PRAXIS_MODEL_KEY}";
+    }
+    return { manager: profile, worker: profile };
+  }
+
+  const { kind, managerModel, workerModel, apiKey, workerEffort } = selection;
+  if (![managerModel, workerModel].every(validModelName)) throw new SetupProviderError("Enter a valid model ID for each profile.");
+  if (Object.hasOwn(local, kind)) {
+    const models = await localCatalog(kind, request);
+    if (![managerModel, workerModel].every((model) => models.includes(model))) {
+      throw new SetupProviderError("A selected local model is no longer available. Start the local model server and scan again.");
+    }
+    const profile = (model) => ({ model: { provider: "custom", default: model, base_url: local[kind].origin + "/v1" } });
+    return { manager: profile(managerModel), worker: profile(workerModel) };
+  }
+
+  if (!Object.hasOwn(hosted, kind) || !["medium", "high"].includes(workerEffort)) {
+    throw new SetupProviderError("Choose a model provider and a supported Worker effort.");
+  }
+  const preset = hosted[kind];
+  const key = apiKey ?? hostedKey(kind, await existingHermesModel());
+  if (!validApiKey(key)) throw new SetupProviderError("Enter an API key for the selected provider.");
+  await verifyHostedModels(preset, [managerModel, workerModel], key, request);
+  const profile = (model, effort) => ({
+    model: { provider: preset.provider, default: model, base_url: preset.origin + "/v1" },
+    key: { name: preset.variable, value: key }, effort,
+  });
+  return { manager: profile(managerModel, "high"), worker: profile(workerModel, workerEffort) };
+}

@@ -3,6 +3,7 @@ import { access, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { test } from "node:test";
+import { HermesRuntime } from "@praxis/hermes-runtime";
 import { desktopPackageRoot, enter, eventually, startDesktop } from "./desktop-fixture.mjs";
 import { providerFixture } from "./hermes-fixture.mjs";
 
@@ -18,7 +19,7 @@ async function stopFixtureServices(root) {
   }
 }
 
-test("packaged first run provisions local access and opens Manager with a reused model", { timeout: 150_000 }, async (t) => {
+test("packaged first run provisions a Manager and Worker with a reused model", { timeout: 150_000 }, async (t) => {
   const deb = process.env.PRAXIS_DESKTOP_DEB;
   const hermes = process.env.PRAXIS_HERMES_BIN;
   assert.ok([deb, hermes].every((value) => value && isAbsolute(value)), "Set the packaged app and pinned Hermes paths.");
@@ -55,7 +56,7 @@ test("packaged first run provisions local access and opens Manager with a reused
   desktop = await startDesktop(binary, { environment });
   await desktop.waitForText("h1", "Setup");
   await desktop.waitForText(".requirements", /Hermes Agent 0\.23\.3 is ready/);
-  await desktop.waitForText(".requirements", /Praxis found an existing Hermes configuration/);
+  await desktop.waitForText("#setup-provider", /Detected Hermes model/);
   assert.equal(await desktop.execute(`
     const rows = [...document.querySelectorAll('.requirements > li')].map(row => row.getBoundingClientRect());
     return rows.length === 7 && rows.every((row, index) => index === 0 || row.top >= rows[index - 1].bottom);
@@ -80,6 +81,13 @@ test("packaged first run provisions local access and opens Manager with a reused
 
   const approval = "praxis-setup footer .primary";
   await desktop.waitForText(approval, "Approve and set up");
+  assert.equal(await desktop.execute("return document.querySelector(arguments[0]).disabled", approval), true);
+  await desktop.execute(`
+    const provider = document.querySelector('#setup-provider');
+    provider.value = 'existingHermes';
+    provider.dispatchEvent(new Event('change', { bubbles: true }));
+  `);
+  await desktop.waitForText(".provider-details", /fake-model/);
   await (await desktop.element(approval)).click();
   await eventually(() => desktop.execute("return document.querySelector('praxis-setup footer .primary')?.textContent.trim() === 'Open workspace'"),
     "The approved Manager connection was not verified.", 60_000);
@@ -92,6 +100,9 @@ test("packaged first run provisions local access and opens Manager with a reused
     { principalId: "principal_praxis_manager", sessions: [], actionKinds: [] },
     { principalId: "principal_praxis_worker", sessions: [], actionKinds: [] },
   ]);
+  const worker = new HermesRuntime({ origin: `http://127.0.0.1:${state.worker.port}/p/praxis-worker`, apiKey: state.worker.gateway });
+  await eventually(async () => (await worker.capabilities().catch(() => null))?.submission.available,
+    "The approved Worker gateway did not start.", 30_000);
   assert.equal(await readFile(join(source, "config.yaml"), "utf8"), original);
   assert.equal(await desktop.execute("return document.querySelectorAll('input[type=password]').length"), 0);
   await (await desktop.element(approval)).click();

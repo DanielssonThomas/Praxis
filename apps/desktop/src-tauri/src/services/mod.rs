@@ -1,4 +1,5 @@
 pub(crate) mod activity;
+mod browser;
 pub(crate) mod host_http;
 pub(crate) mod kanban;
 pub(crate) mod local_host;

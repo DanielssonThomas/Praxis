@@ -1,5 +1,7 @@
 use crate::models::ipc_error::{IpcError, IpcErrorCode};
-use crate::models::setup::{SetupInventory, SetupRequest};
+use crate::models::setup::{SetupInventory, SetupProviderPage, SetupRequest};
+use crate::services::browser;
+use std::io::Write;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -17,7 +19,7 @@ impl DesktopSetup {
     }
 
     pub(crate) fn inspect(&self) -> Result<SetupInventory, IpcError> {
-        self.run(&["inspect"])
+        self.run(&["inspect"], None)
     }
 
     pub(crate) fn apply(&self, request: SetupRequest) -> Result<SetupInventory, IpcError> {
@@ -27,17 +29,21 @@ impl DesktopSetup {
                 "Approve the setup plan before Praxis makes changes.",
             ));
         }
-        let mut arguments = vec!["apply", "--approved"];
-        if request.install_worker {
-            arguments.push("--worker");
+        let selection = serde_json::to_vec(&request.provider).map_err(setup_failed)?;
+        if selection.len() > 4096 {
+            return Err(IpcError::new(
+                IpcErrorCode::SetupFailed,
+                "The provider setup input is too long.",
+            ));
         }
-        if request.reuse_provider {
-            arguments.push("--reuse-provider");
-        }
-        self.run(&arguments)
+        self.run(&["apply", "--approved"], Some(&selection))
     }
 
-    fn run(&self, arguments: &[&str]) -> Result<SetupInventory, IpcError> {
+    fn run(
+        &self,
+        arguments: &[&str],
+        selection: Option<&[u8]>,
+    ) -> Result<SetupInventory, IpcError> {
         let executable = self
             .resources
             .join("bin")
@@ -52,22 +58,60 @@ impl DesktopSetup {
         let mut command = Command::new(executable);
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
-        let output = command
+        let mut child = command
             .arg(script)
             .args(arguments)
             .env("PRAXIS_MANAGED_HOME", &self.data)
             .env_remove("NODE_OPTIONS")
             .env_remove("NODE_PATH")
             .current_dir(&self.resources)
-            .stdin(Stdio::null())
+            .stdin(if selection.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .output()
+            .spawn()
             .map_err(setup_failed)?;
+        // Keep provider credentials out of command-line arguments and the child environment.
+        if let Some(selection) = selection {
+            let sent = child
+                .stdin
+                .take()
+                .ok_or(())
+                .and_then(|mut pipe| pipe.write_all(selection).map_err(|_| ()));
+            if sent.is_err() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(setup_failed(()));
+            }
+        }
+        let output = child.wait_with_output().map_err(setup_failed)?;
         if !output.status.success() || output.stdout.len() > 16 * 1024 {
             return Err(setup_failed(()));
         }
         serde_json::from_slice(&output.stdout).map_err(setup_failed)
     }
+}
+
+pub(crate) fn open_provider_page(page: SetupProviderPage) -> Result<(), IpcError> {
+    let url = match page {
+        SetupProviderPage::OpenAiKeys => "https://platform.openai.com/api-keys",
+        SetupProviderPage::OpenAiCredits => {
+            "https://developers.openai.com/api/docs/guides/chatgpt-api-credits"
+        }
+        SetupProviderPage::AnthropicKeys => "https://platform.claude.com/settings/keys",
+        SetupProviderPage::AnthropicCredits => {
+            "https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers"
+        }
+    };
+    browser::open(url).map_err(|_| {
+        IpcError::new(
+            IpcErrorCode::SetupFailed,
+            "Praxis could not open the provider’s website in your browser.",
+        )
+    })
 }
 
 pub(crate) fn setup_failed(_: impl Sized) -> IpcError {

@@ -1,8 +1,8 @@
 use crate::models::host_status::{HostStatus, SetupEnvironment};
 use crate::models::ipc_error::{IpcError, IpcErrorCode};
-use crate::models::setup::{SetupInventory, SetupRequest};
+use crate::models::setup::{SetupInventory, SetupProviderPage, SetupRequest};
 use crate::services::host_http::HostClient;
-use crate::services::setup::{DesktopSetup, setup_failed};
+use crate::services::setup::{DesktopSetup, open_provider_page, setup_failed};
 use crate::state::host::ManagedHost;
 use tauri::{AppHandle, Manager, State};
 
@@ -63,4 +63,12 @@ pub(crate) async fn apply_setup(
             .map_err(|message| IpcError::new(IpcErrorCode::HostRetryFailed, message))?;
     }
     Ok(result)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn open_setup_provider_page(page: SetupProviderPage) -> Result<(), IpcError> {
+    tauri::async_runtime::spawn_blocking(move || open_provider_page(page))
+        .await
+        .map_err(setup_failed)?
 }

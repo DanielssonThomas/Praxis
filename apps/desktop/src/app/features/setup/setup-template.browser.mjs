@@ -8,8 +8,19 @@ const narrow = { width: 360, height: 620 };
 const onboardingInventory = {
   nodeVersion: "24.22.3", systemNodeVersion: "22.18.0", hermesVersion: null, hermesReady: false,
   axiomRequired: true, axiomReady: true, managerProfile: "praxis-manager", managerReady: false,
-  workerProfile: "praxis-worker", workerReady: false, localAccessReady: false, provider: "reusable",
-  modelCommand: null, workerModelCommand: null, manual: false, problem: null,
+  workerProfile: "praxis-worker", workerReady: false, localAccessReady: false, provider: "choose",
+  installedTools: ["codex", "claudeCode"],
+  providers: [
+    { kind: "existingHermes", managerModel: "saved-model", workerModel: "saved-model",
+      managerEffort: null, workerEffort: null, models: [], credentialDetected: true },
+    { kind: "openai", managerModel: "gpt-6.2-sol", workerModel: "gpt-6.1-terra",
+      managerEffort: "high", workerEffort: "medium", models: [], credentialDetected: false },
+    { kind: "anthropic", managerModel: "claude-opus-5-5", workerModel: "claude-sonnet-5-5",
+      managerEffort: "high", workerEffort: "medium", models: [], credentialDetected: true },
+    { kind: "ollama", managerModel: "local-a:latest", workerModel: "local-a:latest",
+      managerEffort: null, workerEffort: null, models: ["local-a:latest", "local-b:latest"], credentialDetected: false },
+  ],
+  manual: false, problem: null,
 };
 
 function installFixture(options = {}) {
@@ -20,6 +31,7 @@ function installFixture(options = {}) {
   let settings = { manager: { profile: "praxis-manager", runtime: "hermes", model: null }, display: { autoPresent: true } };
   let inventory = options.inventory;
   let setupRequest = null;
+  const openedPages = [];
   window.isTauri = true;
   window.setupFixture = {
     failHost() { host = "unavailable"; },
@@ -27,6 +39,7 @@ function installFixture(options = {}) {
     settings() { return settings; },
     requests() { return { retries, unlocks }; },
     setupRequest() { return setupRequest; },
+    openedPages() { return openedPages; },
   };
   window.__TAURI_INTERNALS__ = {
     async invoke(command, args) {
@@ -39,9 +52,12 @@ function installFixture(options = {}) {
         case "apply_setup":
           setupRequest = args.request;
           inventory = { ...inventory, hermesVersion: "0.23.3", hermesReady: true, managerReady: true,
-            workerReady: setupRequest.installWorker, localAccessReady: true, provider: "ready" };
+            workerReady: true, localAccessReady: true, provider: "ready" };
           managerConnection = "connected";
           return inventory;
+        case "open_setup_provider_page":
+          openedPages.push(args.page);
+          return null;
         case "host_status":
           if (host === "unavailable") {
             throw { code: "host_unavailable", message: "The local Praxis host resources are missing." };
@@ -77,6 +93,9 @@ test("first run explains detected requirements and provisions only after approva
   await requirements.getByText("Node.js", { exact: true }).waitFor();
   await requirements.getByText(/Bundled 24\.22\.3/).waitFor();
   await requirements.getByText(/Install Hermes Agent/).waitFor();
+  await requirements.getByText(/Codex CLI and Claude Code/).waitFor();
+  await requirements.getByText(/praxis-worker.*will be created/).waitFor();
+  assert.equal(await page.getByRole("checkbox").count(), 0);
   assert.equal(await page.evaluate(() => window.setupFixture.setupRequest()), null);
   for (const viewport of [narrow, { width: 1120, height: 760 }]) {
     await page.setViewportSize(viewport);
@@ -89,17 +108,76 @@ test("first run explains detected requirements and provisions only after approva
     await assertLayout(page);
   }
   const approve = page.getByRole("button", { name: "Approve and set up" });
+  assert.equal(await approve.isDisabled(), true);
+  await page.getByLabel("Provider for both profiles").selectOption("existingHermes");
+  await page.getByText(/Use saved-model for both profiles/).waitFor();
   const approval = await approve.boundingBox();
   await capture(page, "setup-install-approval");
   assert.ok(approval && approval.y + approval.height <= 760, "approval is in view at the default desktop size");
   await approve.click();
   await requirements.getByText(/Hermes Agent 0\.23\.3 is ready/).waitFor();
   assert.deepEqual(await page.evaluate(() => window.setupFixture.setupRequest()), {
-    approved: true, installWorker: true, reuseProvider: true,
+    approved: true, provider: {
+      kind: "existingHermes", managerModel: "saved-model", workerModel: "saved-model", workerEffort: null, apiKey: null,
+    },
   });
   await page.getByRole("button", { name: "Open workspace" }).waitFor();
   assert.equal(await page.getByRole("textbox", { name: "Operator token" }).count(), 0);
   await assertLayout(page);
+});
+
+test("Setup supports approved API keys, profile defaults and detected local models", async (t) => {
+  const page = await open(t, { width: 1120, height: 760 }, "setup-provider", "", {
+    initialize: `(${installFixture.toString()})(${JSON.stringify({ host: "ready", inventory: onboardingInventory })})`,
+    workspaceConnected: false,
+  });
+  const choose = page.getByLabel("Provider for both profiles");
+  const manager = page.getByLabel(/Manager model/);
+  const worker = page.getByLabel("Worker model", { exact: true });
+  const approve = page.getByRole("button", { name: "Approve and set up" });
+  await choose.selectOption("ollama");
+  await worker.selectOption("local-b:latest");
+  assert.equal(await manager.inputValue(), "local-a:latest");
+  assert.equal(await worker.inputValue(), "local-b:latest");
+  await choose.selectOption("anthropic");
+  await page.getByLabel("Claude API key").waitFor();
+  assert.equal(await manager.inputValue(), "claude-opus-5-5");
+  assert.equal(await worker.inputValue(), "claude-sonnet-5-5");
+  await page.getByText(/Key detected/).waitFor();
+  assert.equal(await page.getByLabel("Claude API key").inputValue(), "");
+  assert.equal(await approve.isEnabled(), true);
+  await page.getByRole("button", { name: "Subscription API credits" }).click();
+  await choose.selectOption("openai");
+  await page.getByLabel("OpenAI API key").waitFor();
+  assert.equal(await manager.inputValue(), "gpt-6.2-sol");
+  assert.equal(await worker.inputValue(), "gpt-6.1-terra");
+  assert.equal(await page.getByLabel("Worker effort").inputValue(), "medium");
+  await page.getByLabel("Worker effort").selectOption("high");
+  await page.getByRole("button", { name: "Create API key" }).click();
+  assert.deepEqual(await page.evaluate(() => window.setupFixture.openedPages()), ["anthropicCredits", "openAiKeys"]);
+  assert.equal(await approve.isDisabled(), true);
+  const key = page.getByLabel("OpenAI API key");
+  await key.fill("fixture-key-for-checking-the-full-value");
+  assert.equal(await key.getAttribute("type"), "password");
+  await page.getByRole("button", { name: "Show key" }).click();
+  await page.getByRole("button", { name: "Hide key" }).waitFor();
+  assert.equal(await key.getAttribute("type"), "text");
+  assert.equal(await key.inputValue(), "fixture-key-for-checking-the-full-value");
+  await page.getByRole("button", { name: "Hide key" }).click();
+  await page.getByRole("button", { name: "Show key" }).waitFor();
+  assert.equal(await key.getAttribute("type"), "password");
+  assert.equal(await page.evaluate(() => window.setupFixture.setupRequest()), null);
+  await page.setViewportSize(narrow);
+  await assertLayout(page);
+  await approve.click();
+  await page.getByRole("button", { name: "Open workspace" }).waitFor();
+  assert.equal(await key.count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.setupFixture.setupRequest()), {
+    approved: true, provider: {
+      kind: "openai", managerModel: "gpt-6.2-sol", workerModel: "gpt-6.1-terra",
+      workerEffort: "high", apiKey: "fixture-key-for-checking-the-full-value",
+    },
+  });
 });
 
 test("Setup shows an installed Hermes launcher distinctly from a missing requirement", async (t) => {

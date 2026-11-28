@@ -1,5 +1,7 @@
 import { Component, Injector, afterNextRender, computed, effect, inject, input, output, signal, untracked } from "@angular/core";
-import { DesktopBridge, type SetupEnvironment, type SetupInventory } from "../../../native/desktop-bridge.service";
+import {
+  DesktopBridge, type SetupEffort, type SetupEnvironment, type SetupInventory, type SetupProviderKind, type SetupProviderPage,
+} from "../../../native/desktop-bridge.service";
 import { HostLaunchService } from "../../../native/host-launch.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
 import { managerSetupFor } from "./setup-platform.model";
@@ -29,8 +31,38 @@ export class SetupGuideOrganism {
   });
   protected readonly scanning = signal(false);
   protected readonly applying = signal(false);
-  protected readonly installWorker = signal(true);
-  protected readonly reuseProvider = signal(true);
+  protected readonly providerKind = signal<SetupProviderKind | null>(null);
+  protected readonly providerLabels: Record<SetupProviderKind, string> = {
+    existingHermes: "Detected Hermes model",
+    openai: "OpenAI API",
+    anthropic: "Claude API",
+    ollama: "Ollama",
+    lmstudio: "LM Studio or compatible local server",
+  };
+  protected readonly providerOption = computed(() =>
+    this.inventory()?.providers.find(({ kind }) => kind === this.providerKind()) ?? null);
+  protected readonly installedTools = computed(() => this.inventory()?.installedTools
+    .map((tool) => tool === "codex" ? "Codex CLI" : "Claude Code").join(" and ") ?? "");
+  protected readonly hostedProvider = computed(() => {
+    switch (this.providerKind()) {
+      case "openai": return { keys: "openAiKeys", credits: "openAiCredits", name: "OpenAI", plan: "ChatGPT Pro and Business" } as const;
+      case "anthropic": return { keys: "anthropicKeys", credits: "anthropicCredits", name: "Claude", plan: "Claude Max, Ultra, and Team" } as const;
+      default: return null;
+    }
+  });
+  protected readonly managerModel = signal("");
+  protected readonly workerModel = signal("");
+  protected readonly workerEffort = signal<SetupEffort>("medium");
+  protected readonly apiKey = signal("");
+  protected readonly revealKey = signal(false);
+  protected readonly canApprove = computed(() => {
+    const inventory = this.checklist();
+    if (!inventory || this.applying() || this.scanning() || (inventory.axiomRequired && !inventory.axiomReady)) return false;
+    if (inventory.provider === "ready") return true;
+    const option = this.providerOption();
+    return Boolean(option && this.managerModel().trim() && this.workerModel().trim() &&
+      (!this.hostedProvider() || option.credentialDetected || this.apiKey().trim()));
+  });
   protected readonly operatorHelpOpen = signal(false);
   protected readonly setupStatus = signal("");
   protected readonly step = signal(0);
@@ -75,21 +107,51 @@ export class SetupGuideOrganism {
   }
 
   protected async applySetup(): Promise<void> {
-    if (this.applying() || this.scanning()) return;
+    if (!this.canApprove()) return;
     this.applying.set(true);
     this.setupStatus.set("");
+    this.revealKey.set(false);
     try {
+      const providerKind = this.providerKind();
       const result = await this.bridge.applySetup({
-        approved: true, installWorker: this.installWorker(),
-        reuseProvider: this.inventory()?.provider === "reusable" && this.reuseProvider(),
+        approved: true,
+        provider: providerKind && this.inventory()?.provider !== "ready" ? {
+          kind: providerKind,
+          managerModel: this.managerModel().trim(),
+          workerModel: this.workerModel().trim(),
+          workerEffort: this.hostedProvider() ? this.workerEffort() : null,
+          apiKey: this.hostedProvider() ? this.apiKey().trim() || null : null,
+        } : null,
       });
-      if (result.status === "ok") this.inventory.set(result.data);
-      else this.setupStatus.set(result.error.message);
+      if (result.status === "ok") {
+        this.inventory.set(result.data);
+        if (result.data.provider === "ready") this.apiKey.set("");
+      } else this.setupStatus.set(result.error.message);
       await this.host.refresh();
     } catch {
       this.setupStatus.set("Praxis could not finish setting up this device.");
     } finally {
       this.applying.set(false);
+    }
+  }
+
+  protected selectProvider(value: string): void {
+    const option = this.inventory()?.providers.find(({ kind }) => kind === value);
+    this.providerKind.set(option?.kind ?? null);
+    this.managerModel.set(option?.managerModel ?? "");
+    this.workerModel.set(option?.workerModel ?? "");
+    this.workerEffort.set(option?.workerEffort === "high" ? "high" : "medium");
+    this.apiKey.set("");
+    this.revealKey.set(false);
+    this.setupStatus.set("");
+  }
+
+  protected async openProviderPage(page: SetupProviderPage): Promise<void> {
+    try {
+      const result = await this.bridge.openSetupProviderPage(page);
+      if (result.status === "error") this.setupStatus.set(result.error.message);
+    } catch {
+      this.setupStatus.set("Praxis could not open the provider’s website in your browser.");
     }
   }
 

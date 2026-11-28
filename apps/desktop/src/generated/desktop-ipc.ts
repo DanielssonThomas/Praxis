@@ -9,7 +9,8 @@ export const commands = {
 	retryHost: (options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("retry_host", undefined, options)),
 	setupEnvironment: (options?: InvokeOptions) => typedError<SetupEnvironment, IpcError>(__TAURI_INVOKE("setup_environment", undefined, options)),
 	inspectSetup: (options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("inspect_setup", undefined, options)),
-	applySetup: (request: SetupRequest, options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("apply_setup", { request }, options)),
+	applySetup: (request: SetupRequest_Deserialize, options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("apply_setup", { request }, options)),
+	openSetupProviderPage: (page: SetupProviderPage, options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("open_setup_provider_page", { page }, options)),
 	kanbanList: (options?: InvokeOptions) => typedError<KanbanBoard_Serialize, KanbanError>(__TAURI_INVOKE("kanban_list", undefined, options)),
 	kanbanUnlock: (credential: string, options?: InvokeOptions) => typedError<KanbanBoard_Serialize, KanbanError>(__TAURI_INVOKE("kanban_unlock", { credential }, options)),
 	kanbanLock: (options?: InvokeOptions) => __TAURI_INVOKE<void>("kanban_lock", undefined, options),
@@ -111,6 +112,8 @@ export type HostStatus_Serialize = {
 export type InspectActivityRequest = {
 	requestId: string,
 };
+
+export type InstalledAgentTool = "codex" | "claudeCode";
 
 export type IpcError = {
 	code: IpcErrorCode,
@@ -333,7 +336,7 @@ export type PortableSettings_Serialize = {
 	reports?: ReportPreferences_Serialize,
 };
 
-export type ProviderSetup = "ready" | "reusable" | "signIn";
+export type ProviderSetup = "ready" | "choose";
 
 export type ReportBucket = ReportBucket_Serialize | ReportBucket_Deserialize;
 
@@ -466,6 +469,8 @@ export type SessionSummary = {
 	taskId: string,
 };
 
+export type SetupEffort = "medium" | "high";
+
 export type SetupEnvironment = {
 	os: DesktopOs,
 	architecture: string,
@@ -487,8 +492,8 @@ export type SetupInventory_Deserialize = {
 	workerReady: boolean,
 	localAccessReady: boolean,
 	provider: ProviderSetup,
-	modelCommand?: string | null,
-	workerModelCommand?: string | null,
+	installedTools: InstalledAgentTool[],
+	providers: SetupProviderOption_Deserialize[],
 	manual: boolean,
 	problem?: string | null,
 };
@@ -506,16 +511,66 @@ export type SetupInventory_Serialize = {
 	workerReady: boolean,
 	localAccessReady: boolean,
 	provider: ProviderSetup,
-	modelCommand: string | null,
-	workerModelCommand: string | null,
+	installedTools: InstalledAgentTool[],
+	providers: SetupProviderOption_Serialize[],
 	manual: boolean,
 	problem: string | null,
 };
 
-export type SetupRequest = {
+export type SetupProviderKind = "existingHermes" | "openai" | "anthropic" | "ollama" | "lmstudio";
+
+export type SetupProviderOption = SetupProviderOption_Serialize | SetupProviderOption_Deserialize;
+
+export type SetupProviderOption_Deserialize = {
+	kind: SetupProviderKind,
+	managerModel: string,
+	workerModel: string,
+	managerEffort?: string | null,
+	workerEffort?: string | null,
+	models: string[],
+	credentialDetected: boolean,
+};
+
+export type SetupProviderOption_Serialize = {
+	kind: SetupProviderKind,
+	managerModel: string,
+	workerModel: string,
+	managerEffort: string | null,
+	workerEffort: string | null,
+	models: string[],
+	credentialDetected: boolean,
+};
+
+export type SetupProviderPage = "openAiKeys" | "openAiCredits" | "anthropicKeys" | "anthropicCredits";
+
+export type SetupProviderSelection = SetupProviderSelection_Serialize | SetupProviderSelection_Deserialize;
+
+export type SetupProviderSelection_Deserialize = {
+	kind: SetupProviderKind,
+	managerModel?: string | null,
+	workerModel?: string | null,
+	workerEffort?: SetupEffort | null,
+	apiKey?: string | null,
+};
+
+export type SetupProviderSelection_Serialize = {
+	kind: SetupProviderKind,
+	managerModel: string | null,
+	workerModel: string | null,
+	workerEffort: SetupEffort | null,
+	apiKey: string | null,
+};
+
+export type SetupRequest = SetupRequest_Serialize | SetupRequest_Deserialize;
+
+export type SetupRequest_Deserialize = {
 	approved: boolean,
-	installWorker: boolean,
-	reuseProvider: boolean,
+	provider?: SetupProviderSelection_Deserialize | null,
+};
+
+export type SetupRequest_Serialize = {
+	approved: boolean,
+	provider: SetupProviderSelection_Serialize | null,
 };
 
 export type TaskSummary = {

@@ -5,6 +5,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "setup_environment",
         "inspect_setup",
         "apply_setup",
+        "open_setup_provider_page",
         "kanban_list",
         "kanban_unlock",
         "kanban_lock",

@@ -37,7 +37,7 @@
     </li>
     <li [class.ready]="current.workerReady">
       <span aria-hidden="true">{{ current.workerReady ? '✓' : '○' }}</span>
-      <div><strong>Worker profile</strong><p><code>{{ current.workerProfile }}</code> {{ current.workerReady ? 'is prepared.' : 'is optional.' }}</p></div>
+      <div><strong>Worker profile</strong><p><code>{{ current.workerProfile }}</code> {{ current.workerReady ? 'is prepared.' : 'will be created.' }}</p></div>
     </li>
     <li [class.ready]="current.localAccessReady">
       <span aria-hidden="true">{{ current.localAccessReady ? '✓' : '○' }}</span>
@@ -60,39 +60,90 @@
     <li [class.ready]="current.provider === 'ready'">
       <span aria-hidden="true">{{ current.provider === 'ready' ? '✓' : '○' }}</span>
       <div><strong>Model provider</strong><p>
-        @switch (current.provider) {
-          @case ('ready') { The Manager has a model configured. }
-          @case ('reusable') { Praxis found an existing Hermes configuration. Compatible model settings can be reused. }
-          @default { Sign in to a model provider or choose a local model after the profile is prepared. }
+        @if (current.provider === 'ready') {
+          Models are configured for both profiles.
+        } @else if (installedTools()) {
+          Detected {{ installedTools() }}.
+        } @else {
+          Choose a service or a detected local model.
         }
       </p></div>
     </li>
   </ul>
 
-  @if (!current.localAccessReady) {
+  @if (current.provider !== 'ready') {
     <div class="setup-options">
-      <label><input type="checkbox" [checked]="installWorker()" [disabled]="applying()"
-        (change)="installWorker.set($any($event.target).checked)"> Prepare the default Hermes worker profile</label>
-      @if (current.provider === 'reusable') {
-        <label><input type="checkbox" [checked]="reuseProvider()" [disabled]="applying()"
-          (change)="reuseProvider.set($any($event.target).checked)"> Reuse my compatible Hermes model and API credential</label>
+      <label for="setup-provider">Provider for both profiles</label>
+      <select id="setup-provider" [value]="providerKind() ?? ''" [disabled]="scanning() || applying()"
+        (change)="selectProvider($any($event.target).value)">
+        <option value="">Choose a provider</option>
+        @for (option of current.providers; track option.kind) {
+          <option [value]="option.kind">{{ providerLabels[option.kind] }}</option>
+        }
+      </select>
+      @if (providerOption(); as selected) {
+        <div class="provider-details">
+          @if (selected.kind === 'existingHermes') {
+            <p>Use <code>{{ selected.managerModel }}</code> for both profiles.
+              @if (selected.credentialDetected) { Praxis will use the detected API key. }
+            </p>
+          } @else if (hostedProvider(); as hosted) {
+            <div class="profile-models">
+              <label for="setup-manager-model">Manager model <small>High effort</small></label>
+              <input id="setup-manager-model" type="text" maxlength="160" [disabled]="applying()"
+                [value]="managerModel()" (input)="managerModel.set($any($event.target).value)" spellcheck="false">
+              <label for="setup-worker-model">Worker model</label>
+              <input id="setup-worker-model" type="text" maxlength="160" [disabled]="applying()"
+                [value]="workerModel()" (input)="workerModel.set($any($event.target).value)" spellcheck="false">
+              <label for="setup-worker-effort">Worker effort</label>
+              <select id="setup-worker-effort" [value]="workerEffort()" [disabled]="applying()"
+                (change)="workerEffort.set($any($event.target).value)">
+                <option value="medium">Medium</option><option value="high">High</option>
+              </select>
+            </div>
+            <div class="provider-key">
+              <label for="setup-provider-key">{{ hosted.name }} API key</label>
+              <div>
+                <input id="setup-provider-key" [type]="revealKey() ? 'text' : 'password'" autocomplete="off"
+                  autocapitalize="off" spellcheck="false" maxlength="2048" [disabled]="applying()"
+                  [attr.aria-describedby]="selected.credentialDetected ? 'setup-key-detected' : null"
+                  [value]="apiKey()" (input)="apiKey.set($any($event.target).value)">
+                <button praxisButton type="button" [disabled]="!apiKey() || applying()" (click)="revealKey.set(!revealKey())">
+                  {{ revealKey() ? 'Hide key' : 'Show key' }}
+                </button>
+              </div>
+              @if (selected.credentialDetected) {
+                <p id="setup-key-detected">Key detected. Leave this field blank to use it.</p>
+              }
+            </div>
+            <div class="provider-links">
+              <button type="button" [disabled]="applying()" (click)="openProviderPage(hosted.keys)">Create API key</button>
+              <button type="button" [disabled]="applying()" (click)="openProviderPage(hosted.credits)">Subscription API credits</button>
+            </div>
+            <p>API requests use your provider account. Eligible {{ hosted.plan }} plans can claim API credits.</p>
+          } @else {
+            <div class="profile-models">
+              <label for="setup-local-manager-model">Manager model</label>
+              <select id="setup-local-manager-model" [value]="managerModel()" [disabled]="applying()"
+                (change)="managerModel.set($any($event.target).value)">
+                @for (model of selected.models; track model) { <option [value]="model">{{ model }}</option> }
+              </select>
+              <label for="setup-local-worker-model">Worker model</label>
+              <select id="setup-local-worker-model" [value]="workerModel()" [disabled]="applying()"
+                (change)="workerModel.set($any($event.target).value)">
+                @for (model of selected.models; track model) { <option [value]="model">{{ model }}</option> }
+              </select>
+            </div>
+          }
+        </div>
       }
     </div>
+  }
+  @if (!current.localAccessReady) {
     <p class="setup-consent">
       @if (!current.hermesReady) { Praxis will download Hermes and its Python dependencies into your local Praxis data folder. }
-      Approval lets Praxis prepare the selected profiles, create local credentials, and start the connection.
+      Approval lets Praxis set up both profiles, save credentials on this device, and start the connection.
     </p>
-  }
-  @if (current.modelCommand; as command) {
-    <div class="host-check">
-      <h3>Connect a model provider</h3>
-      <p>Run this in {{ platform()?.shell ?? 'your terminal' }} and follow Hermes' model setup. Then choose <strong>Finish setup</strong>.</p>
-      <pre><code>{{ command }}</code></pre>
-      <p><a href="https://hermes-agent.nousresearch.com/docs/getting-started/quickstart" target="_blank" rel="noreferrer">Hermes provider setup</a></p>
-    </div>
-  }
-  @if (current.workerModelCommand; as command) {
-    <details><summary>Choose a model for the worker</summary><pre><code>{{ command }}</code></pre></details>
   }
   <p class="feedback setup-status" role="status">
     @if (applying()) { Preparing this device. Downloads can take a few minutes. }
@@ -108,7 +159,7 @@
       <button praxisButton type="button" class="primary" (click)="workspaceRequested.emit()">Open workspace</button>
     } @else if (host.managerConnection() !== 'connected') {
       <button praxisButton type="button" class="primary"
-        [disabled]="applying() || scanning() || (current.axiomRequired && !current.axiomReady)" (click)="applySetup()">
+        [disabled]="!canApprove()" (click)="applySetup()">
         {{ current.localAccessReady ? 'Finish setup' : 'Approve and set up' }}
       </button>
     }

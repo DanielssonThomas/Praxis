@@ -5,9 +5,10 @@ import { readSettings, saveSettings, settingsPath } from "@praxis/settings";
 import { downloadHermes, findExecutable, findExecutables, hermesVersion, run } from "./desktop-setup-downloads.mjs";
 import { hermesEnvironment, isPhysicalPath } from "./hermes-profile-setup.mjs";
 import {
-  bundledPolicy, existingProviderSettings, policyInstalled, providerReady, provisionProfile, readLocalFile, reusableProvider,
+  bundledPolicy, policyInstalled, providerReady, provisionProfile, readLocalFile,
   workerProfile, writeLocalFile,
 } from "./desktop-setup-profiles.mjs";
+import { installedAgentTools, selectedSetupProfiles, setupProviderOptions, SetupProviderError } from "./desktop-setup-providers.mjs";
 import {
   connectionFile, externalWorkspace, managerHome, mcpEndpoint, newConnection, profileLocation, readConnection, workerHome, writeAuthority,
 } from "./desktop-setup-runtime.mjs";
@@ -78,34 +79,22 @@ async function inspectHermes(state) {
   }
 }
 
-function modelCommand(binary, home, profile) {
-  if (windows) {
-    const quote = (value) => "'" + value.replaceAll("'", "''") + "'";
-    return `$env:HERMES_HOME = ${quote(home)}\n& ${quote(binary)} -p ${profile} model`;
-  }
-  const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
-  return `HERMES_HOME=${quote(home)} ${quote(binary)} -p ${profile} model`;
-}
-
 async function inspect(problem = null) {
   const settings = await readSettings(settingsPath());
   const manual = externalWorkspace();
   const state = manual ? undefined : await readConnection(root);
-  const [hermes, systemNodeVersion, axiomReady] = await Promise.all([
+  const [hermes, systemNodeVersion, axiomReady, installedTools, providers] = await Promise.all([
     inspectHermes(state), systemNode(), policyInstalled(bundledPolicy),
+    installedAgentTools(), manual ? [] : setupProviderOptions(),
   ]);
   const installed = Boolean(state?.prepared);
   const managerProfile = state?.managerProfile ?? settings.manager.profile;
-  const provider = state?.managerModelReady ? "ready"
-    : !installed && await existingProviderSettings() ? "reusable" : "signIn";
+  const provider = state?.managerModelReady && state.workerModelReady ? "ready" : "choose";
   return {
     nodeVersion: process.versions.node, systemNodeVersion, hermesVersion: hermes.version, hermesReady: hermes.ready,
     axiomRequired: settings.policy.axiomEnabled, axiomReady, managerProfile, managerReady: installed,
     workerProfile, workerReady: installed && state.installWorker, localAccessReady: installed,
-    provider, modelCommand: installed && !state.managerModelReady ? modelCommand(state.binary, managerHome(root), managerProfile) : null,
-    workerModelCommand: installed && state.installWorker && !state.workerModelReady
-      ? modelCommand(state.binary, workerHome(root), workerProfile) : null,
-    manual, problem,
+    provider, installedTools, providers, manual, problem,
   };
 }
 
@@ -139,7 +128,7 @@ async function claimSetup(path) {
   }
 }
 
-async function apply(installWorker, reuse) {
+async function apply(selection) {
   if (externalWorkspace()) return inspect("This desktop already uses a manually configured connection.");
   let problem = "Praxis could not prepare the local setup folder.";
   try {
@@ -165,6 +154,10 @@ async function apply(installWorker, reuse) {
         problem = "Restore the Manager profile name originally prepared for this device before retrying.";
         throw new Error("Managed profile name changed.");
       }
+      if (!selection && !(state?.managerModelReady && state.workerModelReady)) {
+        throw new SetupProviderError("Choose a model provider for the Manager and Worker.");
+      }
+      const models = selection ? await selectedSetupProfiles(selection) : undefined;
       const hermes = await inspectHermes(state);
       let binary = hermes.binary;
       let portableHermes = hermes.portable ?? false;
@@ -184,24 +177,26 @@ async function apply(installWorker, reuse) {
       }
 
       problem = "Praxis could not prepare the selected Hermes profiles and their local credentials.";
-      if (!state) state = await newConnection(binary, profile, installWorker, portableHermes);
+      if (!state) state = await newConnection(binary, profile, portableHermes);
       state.binary = binary;
       state.portableHermes = portableHermes;
       const stateFile = connectionFile(root);
       await writeLocalFile(stateFile, JSON.stringify(state));
-      const imported = reuse ? await reusableProvider(binary) : undefined;
-      for (const role of state.installWorker ? ["manager", "worker"] : ["manager"]) {
+      for (const role of ["manager", "worker"]) {
         const worker = role === "worker";
         const home = worker ? workerHome(root) : managerHome(root);
         await provisionProfile(binary, home, worker ? workerProfile : profile, role, mcpEndpoint(state), state[role],
-          settings.policy.axiomEnabled, imported);
+          settings.policy.axiomEnabled, models?.[role], state.prepared);
       }
-      await writeAuthority(root, state);
-      if (state.installWorker && settings.worker.runtime !== "hermes") {
+      const addWorker = !state.installWorker;
+      state.installWorker = true;
+      await writeAuthority(root, state, addWorker);
+      if (settings.worker.runtime !== "hermes") {
         await saveSettings(settingsPath(), { ...settings, worker: { ...settings.worker, runtime: "hermes" } });
       }
       state.managerModelReady = await providerReady(binary, managerHome(root), profile);
-      state.workerModelReady = state.installWorker && await providerReady(binary, workerHome(root), workerProfile);
+      state.workerModelReady = await providerReady(binary, workerHome(root), workerProfile);
+      if (!state.managerModelReady || !state.workerModelReady) throw new Error("The selected profile models are incomplete.");
       state.prepared = true;
       await writeLocalFile(stateFile, JSON.stringify(state));
       return inspect();
@@ -209,17 +204,31 @@ async function apply(installWorker, reuse) {
       await lock.close();
       await rm(lockPath, { force: true });
     }
-  } catch {
-    return inspect(problem);
+  } catch (error) {
+    return inspect(error instanceof SetupProviderError ? error.message : problem);
   }
+}
+
+async function readSelection() {
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of process.stdin) {
+    bytes += chunk.length;
+    if (bytes > 4096) throw new Error("The approved setup request is too large.");
+    chunks.push(chunk);
+  }
+  const selection = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  if (selection !== null && (typeof selection !== "object" || typeof selection.kind !== "string")) {
+    throw new Error("The approved setup selection is invalid.");
+  }
+  return selection;
 }
 
 try {
   const [action, ...flags] = process.argv.slice(2);
   if (action === "inspect" && !flags.length) console.log(JSON.stringify(await inspect()));
-  else if (action === "apply" && flags.includes("--approved") && flags.every((flag) =>
-    ["--approved", "--worker", "--reuse-provider"].includes(flag))) {
-    console.log(JSON.stringify(await apply(flags.includes("--worker"), flags.includes("--reuse-provider"))));
+  else if (action === "apply" && flags.length === 1 && flags[0] === "--approved") {
+    console.log(JSON.stringify(await apply(await readSelection())));
   } else {
     console.error("Praxis setup requires explicit approval before it can install or configure anything.");
     process.exitCode = 1;
