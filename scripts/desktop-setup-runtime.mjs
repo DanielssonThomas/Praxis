@@ -4,18 +4,19 @@ import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { isAbsolute, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { HermesRuntime } from "@praxis/hermes-runtime";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { hermesEnvironment } from "./hermes-profile-setup.mjs";
 import { readLocalFile, workerProfile, writeLocalFile } from "./desktop-setup-profiles.mjs";
+import { ownsSharedCodexProfile, sharedCodexProfileDirectory } from "./desktop-setup-shared-codex.mjs";
 
 const managerPrincipal = "principal_praxis_manager";
 const workerPrincipal = "principal_praxis_worker";
 const token = () => randomBytes(32).toString("base64url");
 const digest = (credential) => createHash("sha256").update(credential).digest("hex");
 const localhost = (port) => `http://127.0.0.1:${port}`;
-const profiles = (directory, profile) => join(directory, "profiles", profile);
 export const connectionFile = (root) => join(root, "connection.json");
 export const managerHome = (root) => join(root, "hermes-manager");
 export const workerHome = (root) => join(root, "hermes-worker");
@@ -39,6 +40,7 @@ export async function readConnection(root) {
   if (content === undefined) return;
   const state = JSON.parse(content);
   if (state.schemaVersion !== 1 || typeof state.binary !== "string" || !isAbsolute(state.binary) ||
+      (state.sharedCodexHome !== undefined && (typeof state.sharedCodexHome !== "string" || !isAbsolute(state.sharedCodexHome))) ||
       !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(state.managerProfile) ||
       ["default", workerProfile].includes(state.managerProfile) || state.managerProfile.length > 64 ||
       !/^[A-Za-z0-9_-]{43}$/.test(state.operatorToken) || !validCredentials(state.manager) ||
@@ -129,12 +131,22 @@ async function gatewayAvailable(profile, credential) {
   } catch { return false; }
 }
 
-async function startGateway(state, home, profile, credential, multiplex) {
+async function waitForGateway(profile, credential) {
+  const deadline = Date.now() + 25_000;
+  while (Date.now() < deadline) {
+    if (await gatewayAvailable(profile, credential)) return true;
+    await delay(250);
+  }
+  return false;
+}
+
+async function startGateway(state, home, profile, credential, multiplex, kanbanHome) {
   if (await gatewayAvailable(profile, credential)) return;
   launch(state.binary, ["-p", multiplex ? "default" : profile, "gateway", "run"], {
     ...hermesEnvironment(home),
     PRAXIS_MANAGED_HOME: process.env.PRAXIS_MANAGED_HOME,
     API_SERVER_ENABLED: "true", API_SERVER_HOST: "127.0.0.1", API_SERVER_PORT: String(credential.port),
+    ...(kanbanHome ? { HERMES_KANBAN_HOME: kanbanHome } : {}),
     ...(multiplex ? { API_SERVER_KEY: credential.defaultGateway } : {}),
     AXIOM_HERMES_NODE: process.execPath,
   });
@@ -144,6 +156,9 @@ export async function restoreDesktopConnection(root) {
   if (externalWorkspace()) return;
   const state = await readConnection(root);
   if (!state?.prepared || !state.managerModelReady) return;
+  const sharedCodex = state.sharedCodexHome !== undefined;
+  if (sharedCodex && (!await ownsSharedCodexProfile(state, state.managerProfile) ||
+      !await ownsSharedCodexProfile(state, workerProfile))) return;
   const authority = join(root, "authority.json");
   const access = {
     PRAXIS_MCP_CONFIG_FILE: authority,
@@ -159,9 +174,13 @@ export async function restoreDesktopConnection(root) {
         ...hermesEnvironment(managerHome(root)), ...access, PRAXIS_MANAGED_HOME: root, PRAXIS_MCP_PORT: String(state.mcpPort),
       });
     }
-    await startGateway(state, managerHome(root), state.managerProfile, state.manager, true);
+    const home = (profile, dedicated) => sharedCodex ? sharedCodexProfileDirectory(state, profile) : dedicated;
+    const kanbanHome = sharedCodex ? managerHome(root) : undefined;
+    await startGateway(state, home(state.managerProfile, managerHome(root)), state.managerProfile, state.manager, !sharedCodex, kanbanHome);
     if (state.installWorker && state.workerModelReady) {
-      await startGateway(state, workerHome(root), workerProfile, state.worker, false);
+      // Hermes checks sibling gateways during startup. Let the Manager publish its profile before starting the Worker.
+      if (sharedCodex && !await waitForGateway(state.managerProfile, state.manager)) return;
+      await startGateway(state, home(workerProfile, workerHome(root)), workerProfile, state.worker, false, kanbanHome);
     }
   })().catch(() => {});
   Object.assign(process.env, access, {
@@ -170,8 +189,4 @@ export async function restoreDesktopConnection(root) {
     PRAXIS_KANBAN_HERMES_HOME: managerHome(root),
   });
   return { ready: () => mcpAvailable(state) };
-}
-
-export function profileLocation(root, profile, worker = false) {
-  return profiles(worker ? workerHome(root) : managerHome(root), profile);
 }

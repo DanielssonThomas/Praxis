@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { access, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { test } from "node:test";
 import { HermesRuntime } from "@praxis/hermes-runtime";
+import { parse } from "yaml";
 import { desktopPackageRoot, enter, eventually, startDesktop } from "./desktop-fixture.mjs";
 import { providerFixture } from "./hermes-fixture.mjs";
 
@@ -128,4 +131,174 @@ test("packaged first run provisions a Manager and Worker with a reused model", {
   await desktop.waitForText("#manager-lock", "Lock manager");
   assert.equal(await desktop.execute("return document.querySelectorAll('input[type=password]').length"), 0);
   t.diagnostic("Inspected before consent, reused the configured Hermes model, and generated separate local credentials. The authenticated Manager answered with Axiom policy and reopened without a token prompt.");
+});
+
+test("packaged first run reuses the shared Hermes Codex sign-in for both roles", { timeout: 150_000 }, async (t) => {
+  const deb = process.env.PRAXIS_DESKTOP_DEB;
+  const hermes = process.env.PRAXIS_HERMES_BIN;
+  assert.ok([deb, hermes].every((value) => value && isAbsolute(value)), "Set the packaged app and pinned Hermes paths.");
+  const directory = await mkdtemp(join(tmpdir(), "praxis-desktop-codex-signin-"));
+  const data = join(directory, "data");
+  const root = join(data, "app.praxis.desktop", "setup");
+  const source = join(directory, "existing-hermes");
+  const profiles = join(source, "profiles");
+  const sibling = join(profiles, "ivy-fixture");
+  const manager = join(profiles, "praxis-manager");
+  const worker = join(profiles, "praxis-worker");
+  const models = ["gpt-6.2-sol", "gpt-6.1-terra"];
+  const reply = "The existing Hermes Codex sign-in answered.";
+  const managerPrompt = "Check the Manager's saved sign-in.";
+  const workerPrompt = "Check the Worker's saved sign-in.";
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const accessToken = `${encode({ alg: "RS256" })}.${encode({ exp: Math.floor(Date.now() / 1000) + 3600,
+    "https://api.openai.com/auth": { chatgpt_account_id: "fixture-account" },
+  })}.fixture`;
+  const modelCalls = [];
+  let responseCount = 0;
+  const provider = createServer(async (request, response) => {
+    const path = new URL(request.url, "http://127.0.0.1").pathname;
+    if (request.headers.authorization !== `Bearer ${accessToken}`) {
+      response.writeHead(401).end();
+      return;
+    }
+    if (request.method === "GET" && path === "/v1/models") {
+      response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+        data: models.map((id) => ({ id, object: "model" })), models: models.map((slug) => ({ slug })),
+      }));
+      return;
+    }
+    if (request.method !== "POST" || path !== "/v1/responses") {
+      response.writeHead(404).end();
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const call = JSON.parse(Buffer.concat(chunks));
+    const content = Array.isArray(call.input) ? call.input.findLast(({ role }) => role === "user")?.content : call.input;
+    const prompt = (Array.isArray(content) ? content.map(({ text }) => text).join("") : content)?.trim();
+    modelCalls.push({ prompt, model: call.model, effort: call.reasoning?.effort });
+    const id = `response-${++responseCount}`;
+    const item = { id: `message-${responseCount}`, type: "message", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: reply, annotations: [] }],
+    };
+    const frame = (event) => `data: ${JSON.stringify(event)}\n\n`;
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    response.write(frame({ type: "response.created", response: { id } }));
+    response.write(frame({ type: "response.output_item.added", item: { ...item, content: [], status: "in_progress" } }));
+    response.write(frame({ type: "response.output_text.delta", delta: reply, item_id: item.id, output_index: 0, content_index: 0 }));
+    response.write(frame({ type: "response.output_item.done", item }));
+    response.end(frame({ type: "response.completed", response: { id, status: "completed", output: [item],
+      usage: { input_tokens: 8, output_tokens: 5, total_tokens: 13 },
+    } }));
+  }).listen(0, "127.0.0.1");
+  let desktop;
+  t.after(async () => {
+    try { await desktop?.close(); }
+    finally {
+      await stopFixtureServices(root);
+      provider.closeAllConnections();
+      await new Promise((resolve) => provider.close(resolve));
+      await rm(directory, { recursive: true, force: true, maxRetries: 4 });
+    }
+  });
+  await once(provider, "listening");
+  await mkdir(sibling, { recursive: true, mode: 0o700 });
+  const seed = new Map([
+    [join(source, "auth.json"), JSON.stringify({ credential_pool: { "openai-codex": [{
+      id: "fixture", label: "Fixture", priority: 0, source: "manual:device_code", auth_type: "oauth",
+      access_token: accessToken, refresh_token: "fixture-refresh", base_url: `http://127.0.0.1:${provider.address().port}/v1`,
+    }] } })],
+    [join(source, "config.yaml"), "model:\n  provider: ollama\n  default: qwen-fixture\n"],
+    [join(source, "active_profile"), "ivy-fixture\n"],
+    [join(sibling, "config.yaml"), "model:\n  provider: ollama\n  default: qwen-fixture\n"],
+    [join(sibling, "fixture-session"), "Existing profile session belongs to its original owner.\n"],
+  ]);
+  for (const [file, contents] of seed) await writeFile(file, contents, { mode: 0o600 });
+  const binary = join(desktopPackageRoot(deb, directory), "usr/bin/praxis-desktop");
+  const environment = {
+    HOME: directory, HERMES_HOME: source, XDG_DATA_HOME: data, XDG_CONFIG_HOME: join(directory, "config"),
+    XDG_CACHE_HOME: join(directory, "cache"), PRAXIS_CONFIG_FILE: join(directory, "settings.json"),
+    PRAXIS_HERMES_BIN: hermes,
+  };
+  desktop = await startDesktop(binary, { environment });
+  await desktop.waitForText("#setup-provider option[value=hermesCodex]", "Codex (existing Hermes sign-in)");
+  await desktop.execute(`
+    const select = document.querySelector('#setup-provider');
+    select.value = 'hermesCodex';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  `);
+  await desktop.waitForText(".requirements", /Ready for both profiles/);
+  await assert.rejects(access(root), { code: "ENOENT" });
+  await assert.rejects(access(manager), { code: "ENOENT" });
+  await assert.rejects(access(worker), { code: "ENOENT" });
+  assert.equal(responseCount, 0);
+
+  // An existing role directory must survive approval for a different set of profiles.
+  await mkdir(worker);
+  const occupied = join(worker, "owned-by-existing-user");
+  await writeFile(occupied, "Existing Worker\n");
+  const approval = "praxis-setup footer .primary";
+  await (await desktop.element(approval)).click();
+  await desktop.waitForText(".setup-status", /Hermes already has a profile named praxis-worker/);
+  assert.equal(await readFile(occupied, "utf8"), "Existing Worker\n");
+  await assert.rejects(access(join(root, "connection.json")), { code: "ENOENT" });
+  await assert.rejects(access(manager), { code: "ENOENT" });
+  await rm(worker, { recursive: true });
+
+  await (await desktop.element(approval)).click();
+  try {
+    await eventually(() => desktop.execute("return document.querySelector(arguments[0])?.textContent.trim() === 'Open workspace'", approval),
+      "The shared Codex sign-in setup was not verified.", 60_000);
+  } catch (error) {
+    t.diagnostic(await desktop.execute("return document.querySelector('.setup-status')?.textContent.trim()"));
+    throw error;
+  }
+  const state = JSON.parse(await readFile(join(root, "connection.json"), "utf8"));
+  assert.equal(state.sharedCodexHome, source);
+  assert.equal(state.prepared && state.managerModelReady && state.workerModelReady, true);
+  assert.equal((await stat(join(root, "connection.json"))).mode & 0o077, 0);
+  assert.equal(new Set([state.operatorToken, state.manager.gateway, state.manager.mcp, state.worker.gateway, state.worker.mcp]).size, 5);
+  for (const [profile, model, effort] of [[manager, models[0], "high"], [worker, models[1], "medium"]]) {
+    const config = parse(await readFile(join(profile, "config.yaml"), "utf8"));
+    assert.equal(config.model.provider, "openai-codex");
+    assert.equal(config.model.default, model);
+    assert.equal(config.agent.reasoning_effort, effort);
+    assert.equal(config.gateway.standalone, true);
+    const profileEnv = await readFile(join(profile, ".env"), "utf8");
+    assert.ok(!profileEnv.includes(accessToken) && !profileEnv.includes("fixture-refresh"));
+    await assert.rejects(access(join(profile, "auth.json")), { code: "ENOENT" });
+  }
+  const workerOrigin = `http://127.0.0.1:${state.worker.port}`;
+  const runtime = new HermesRuntime({ origin: `${workerOrigin}/p/praxis-worker`, apiKey: state.worker.gateway });
+  await eventually(async () => (await runtime.capabilities().catch(() => null))?.submission.available,
+    "The shared-sign-in Worker gateway did not start.", 30_000);
+  const otherProfile = await fetch(`${workerOrigin}/p/ivy-fixture/v1/capabilities`, {
+    headers: { authorization: `Bearer ${state.worker.gateway}` },
+  });
+  assert.equal(otherProfile.status, 404);
+  const managerKey = new HermesRuntime({ origin: `${workerOrigin}/p/praxis-worker`, apiKey: state.manager.gateway });
+  await assert.rejects(managerKey.capabilities(), { code: "unauthorized" });
+
+  await (await desktop.element(approval)).click();
+  await desktop.waitForText("#manager-lock", "Lock manager");
+  await (await desktop.element('[aria-label="Command"]')).type(managerPrompt + enter);
+  await eventually(() => desktop.execute("return document.querySelector('[role=log]')?.textContent.includes(arguments[0])", reply),
+    "Manager did not answer through the shared Codex sign-in.", 35_000);
+  const run = await runtime.createAssignment({ schemaVersion: 1, taskId: "task_shared_codex", id: "session_shared_codex" }, workerPrompt);
+  await eventually(async () => {
+    const current = await runtime.inspectAssignment(run);
+    return current.status === "completed" && current.output.availability === "available" && current.output.text.includes(reply);
+  }, "Worker did not answer through the shared Codex sign-in.", 35_000);
+  // Hermes also makes auxiliary requests using the same prompt with its own reasoning settings.
+  for (const [prompt, model, effort] of [[managerPrompt, models[0], "high"], [workerPrompt, models[1], "medium"]]) {
+    assert.ok(modelCalls.some((call) => call.prompt === prompt && call.model === model && call.effort === effort));
+  }
+
+  await desktop.close();
+  desktop = await startDesktop(binary, { environment });
+  await desktop.waitForText("#manager-lock", "Lock manager");
+  await eventually(() => desktop.execute("return document.querySelector('[role=log]')?.textContent.includes(arguments[0])", reply),
+    "The Manager transcript did not reopen through the same shared-sign-in profile.");
+  for (const [file, contents] of seed) assert.equal((await readFile(file, "utf8")) === contents, true, `Preserved ${file}`);
+  t.diagnostic("Both profiles answered through the one disposable Hermes Codex grant, and Praxis reopened without an operator token prompt.");
 });

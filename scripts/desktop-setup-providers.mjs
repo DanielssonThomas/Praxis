@@ -7,10 +7,11 @@ import { cleanModel, localModel, modelKey, readLocalFile, validApiKey, validMode
 import { isPhysicalPath } from "./hermes-profile-setup.mjs";
 
 const windows = process.platform === "win32";
+const openaiModels = { managerModel: "gpt-6.2-sol", workerModel: "gpt-6.1-terra" };
 const hosted = {
   openai: {
     provider: "openai-api", origin: "https://api.openai.com", variable: "OPENAI_API_KEY",
-    endpointVariable: "OPENAI_BASE_URL", managerModel: "gpt-6.2-sol", workerModel: "gpt-6.1-terra",
+    endpointVariable: "OPENAI_BASE_URL", ...openaiModels,
   },
   anthropic: {
     provider: "anthropic", origin: "https://api.anthropic.com", variable: "ANTHROPIC_API_KEY",
@@ -53,22 +54,29 @@ async function codexSignInSaved(home) {
   } catch { return false; }
 }
 
-export async function savedHermesCodexSignIn() {
-  // Report presence only. Hermes rotates these credentials in the home that owns them.
+export async function detectHermesCodexSignIn() {
+  let found = false;
   for (const home of existingHermesHomes()) {
-    if (await codexSignInSaved(home)) return true;
     const parent = dirname(home);
-    if (basename(parent) === "profiles") {
-      if (await codexSignInSaved(dirname(parent))) return true;
+    const namedHome = basename(parent) === "profiles";
+    const root = namedHome ? dirname(parent) : home;
+    if (await codexSignInSaved(root)) {
+      found = true;
+      if (root !== dirname(root) && await isPhysicalPath(root).catch(() => false)) {
+        return { found, sharedHome: root };
+      }
+    }
+    if (namedHome) {
+      found ||= await codexSignInSaved(home);
       continue;
     }
     const active = (await readLocalFile(join(home, "active_profile")).catch(() => undefined))?.trim();
     if (active && active !== "default" && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(active)) {
       const named = join(home, "profiles", active);
-      if (await isPhysicalPath(named).catch(() => false) && await codexSignInSaved(named)) return true;
+      if (await isPhysicalPath(named).catch(() => false)) found ||= await codexSignInSaved(named);
     }
   }
-  return false;
+  return { found, sharedHome: undefined };
 }
 
 function existingModel(config) {
@@ -153,11 +161,14 @@ function providerOption(kind, managerModel, workerModel, { managerEffort = null,
   return { kind, managerModel, workerModel, managerEffort, workerEffort, models, credentialDetected };
 }
 
-export async function setupProviderOptions(request = fetch) {
+export async function setupProviderOptions(request = fetch, sharedCodexHome) {
   const existing = await existingHermesModel();
   const options = [];
   if (existing) options.push(providerOption("existingHermes", existing.model.default, existing.model.default, {
     managerEffort: existing.effort, workerEffort: existing.effort, credentialDetected: Boolean(existing.key),
+  }));
+  if (sharedCodexHome) options.push(providerOption("hermesCodex", openaiModels.managerModel, openaiModels.workerModel, {
+    managerEffort: "high", workerEffort: "medium", credentialDetected: true,
   }));
   for (const [kind, { managerModel, workerModel }] of Object.entries(hosted)) {
     options.push(providerOption(kind, managerModel, workerModel, {
@@ -208,6 +219,15 @@ export async function selectedSetupProfiles(selection, request = fetch) {
 
   const { kind, managerModel, workerModel, apiKey, workerEffort } = selection;
   if (![managerModel, workerModel].every(validModelName)) throw new SetupProviderError("Enter a valid model ID for each profile.");
+  if (kind === "hermesCodex") {
+    const { sharedHome } = await detectHermesCodexSignIn();
+    if (!sharedHome) throw new SetupProviderError("The shared Hermes Codex sign-in is unavailable. Scan again and check the provider.");
+    if (apiKey != null || !["medium", "high"].includes(workerEffort)) {
+      throw new SetupProviderError("Choose a supported Worker effort for the saved Codex sign-in.");
+    }
+    const profile = (model, effort) => ({ model: { provider: "openai-codex", default: model }, effort });
+    return { sharedCodexHome: sharedHome, manager: profile(managerModel, "high"), worker: profile(workerModel, workerEffort) };
+  }
   if (Object.hasOwn(local, kind)) {
     const models = await localCatalog(kind, request);
     if (![managerModel, workerModel].every((model) => models.includes(model))) {

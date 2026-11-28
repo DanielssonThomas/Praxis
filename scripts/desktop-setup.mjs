@@ -9,11 +9,13 @@ import {
   workerProfile, writeLocalFile,
 } from "./desktop-setup-profiles.mjs";
 import {
-  installedAgentTools, savedHermesCodexSignIn, selectedSetupProfiles, setupProviderOptions, SetupProviderError,
+  detectHermesCodexSignIn, installedAgentTools, selectedSetupProfiles, setupProviderOptions, SetupProviderError,
 } from "./desktop-setup-providers.mjs";
 import {
-  connectionFile, externalWorkspace, managerHome, mcpEndpoint, newConnection, profileLocation, readConnection, workerHome, writeAuthority,
+  connectionFile, externalWorkspace, managerHome, mcpEndpoint, newConnection, readConnection, workerHome, writeAuthority,
 } from "./desktop-setup-runtime.mjs";
+import { checkSharedCodexTargets, provisionSharedCodexProfile, sharedCodexProfileReady } from "./desktop-setup-shared-codex.mjs";
+import { prepareManagerRoot } from "./install-hermes-manager.mjs";
 
 const windows = process.platform === "win32";
 const portablePaths = [join(homedir(), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"];
@@ -85,15 +87,18 @@ async function inspect(problem = null) {
   const settings = await readSettings(settingsPath());
   const manual = externalWorkspace();
   const state = manual ? undefined : await readConnection(root);
-  const [hermes, systemNodeVersion, axiomReady, installedTools, providers, hermesCodexSignIn] = await Promise.all([
+  const codex = manual ? Promise.resolve({ found: false }) : detectHermesCodexSignIn();
+  const [hermes, systemNodeVersion, axiomReady, installedTools, providers, hermesCodex] = await Promise.all([
     inspectHermes(state), systemNode(), policyInstalled(bundledPolicy),
-    installedAgentTools(), manual ? [] : setupProviderOptions(), !manual && savedHermesCodexSignIn(),
+    installedAgentTools(), manual ? [] : codex.then(({ sharedHome }) =>
+      setupProviderOptions(fetch, !state?.prepared || state.sharedCodexHome === sharedHome ? sharedHome : undefined)), codex,
   ]);
   const installed = Boolean(state?.prepared);
   const managerProfile = state?.managerProfile ?? settings.manager.profile;
   const provider = state?.managerModelReady && state.workerModelReady ? "ready" : "choose";
   return {
-    nodeVersion: process.versions.node, systemNodeVersion, hermesVersion: hermes.version, hermesReady: hermes.ready, hermesCodexSignIn,
+    nodeVersion: process.versions.node, systemNodeVersion, hermesVersion: hermes.version, hermesReady: hermes.ready,
+    hermesCodexSignIn: hermesCodex.found,
     axiomRequired: settings.policy.axiomEnabled, axiomReady, managerProfile, managerReady: installed,
     workerProfile, workerReady: installed && state.installWorker, localAccessReady: installed,
     provider, installedTools, providers, manual, problem,
@@ -160,6 +165,13 @@ async function apply(selection) {
         throw new SetupProviderError("Choose a model provider for the Manager and Worker.");
       }
       const models = selection ? await selectedSetupProfiles(selection) : undefined;
+      const selectedCodexHome = models?.sharedCodexHome;
+      if (selection && state?.sharedCodexHome && state.sharedCodexHome !== selectedCodexHome) {
+        throw new SetupProviderError("This setup already uses profiles in the linked Hermes home. Restore its saved Codex sign-in to continue.");
+      }
+      if (selectedCodexHome && state?.prepared && !state.sharedCodexHome) {
+        throw new SetupProviderError("Using the existing Hermes sign-in requires preparing new Praxis profiles.");
+      }
       const hermes = await inspectHermes(state);
       let binary = hermes.binary;
       let portableHermes = hermes.portable ?? false;
@@ -182,23 +194,41 @@ async function apply(selection) {
       if (!state) state = await newConnection(binary, profile, portableHermes);
       state.binary = binary;
       state.portableHermes = portableHermes;
+      if (selectedCodexHome) state.sharedCodexHome = selectedCodexHome;
+      if (state.sharedCodexHome) {
+        const occupied = await checkSharedCodexTargets(state);
+        if (occupied) throw new SetupProviderError(`Hermes already has a profile named ${occupied}. Choose an unused profile name or use another provider.`);
+      }
       const stateFile = connectionFile(root);
       await writeLocalFile(stateFile, JSON.stringify(state));
-      for (const role of ["manager", "worker"]) {
-        const worker = role === "worker";
-        const home = worker ? workerHome(root) : managerHome(root);
-        await provisionProfile(binary, home, worker ? workerProfile : profile, role, mcpEndpoint(state), state[role],
-          settings.policy.axiomEnabled, models?.[role], state.prepared);
+      if (state.sharedCodexHome) {
+        // The task board remains in the app's data even though Hermes owns the sign-in and profile directory.
+        await prepareManagerRoot(managerHome(root));
+        for (const [role, name] of [["manager", profile], ["worker", workerProfile]]) {
+          await provisionSharedCodexProfile(root, state, name, role, mcpEndpoint(state), settings.policy.axiomEnabled, models?.[role]);
+        }
+        [state.managerModelReady, state.workerModelReady] = await Promise.all([
+          sharedCodexProfileReady(state, profile), sharedCodexProfileReady(state, workerProfile),
+        ]);
+        if (!state.managerModelReady || !state.workerModelReady) {
+          throw new SetupProviderError("Hermes could not verify the shared Codex sign-in. Check Codex authentication in the existing Hermes home and retry.");
+        }
+      } else {
+        for (const [role, name, home] of [["manager", profile, managerHome(root)], ["worker", workerProfile, workerHome(root)]]) {
+          await provisionProfile(binary, home, name, role, mcpEndpoint(state), state[role],
+            settings.policy.axiomEnabled, models?.[role], state.prepared);
+        }
+        [state.managerModelReady, state.workerModelReady] = await Promise.all([
+          providerReady(binary, managerHome(root), profile), providerReady(binary, workerHome(root), workerProfile),
+        ]);
       }
+      if (!state.managerModelReady || !state.workerModelReady) throw new Error("The selected profile models are incomplete.");
       const addWorker = !state.installWorker;
       state.installWorker = true;
       await writeAuthority(root, state, addWorker);
       if (settings.worker.runtime !== "hermes") {
         await saveSettings(settingsPath(), { ...settings, worker: { ...settings.worker, runtime: "hermes" } });
       }
-      state.managerModelReady = await providerReady(binary, managerHome(root), profile);
-      state.workerModelReady = await providerReady(binary, workerHome(root), workerProfile);
-      if (!state.managerModelReady || !state.workerModelReady) throw new Error("The selected profile models are incomplete.");
       state.prepared = true;
       await writeLocalFile(stateFile, JSON.stringify(state));
       return inspect();

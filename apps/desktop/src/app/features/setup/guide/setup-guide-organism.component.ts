@@ -35,6 +35,7 @@ export class SetupGuideOrganism {
   protected readonly providerKind = signal<SetupProviderKind | null>(null);
   protected readonly providerLabels: Record<SetupProviderKind, string> = {
     existingHermes: "Detected Hermes model",
+    hermesCodex: "Codex (existing Hermes sign-in)",
     openai: "OpenAI API",
     anthropic: "Claude API",
     ollama: "Ollama",
@@ -51,6 +52,7 @@ export class SetupGuideOrganism {
       default: return null;
     }
   });
+  protected readonly codexProvider = computed(() => this.providerKind() === "hermesCodex");
   protected readonly managerModel = signal("");
   protected readonly workerModel = signal("");
   protected readonly workerEffort = signal<SetupEffort>("medium");
@@ -127,7 +129,7 @@ export class SetupGuideOrganism {
           kind: providerKind,
           managerModel: this.managerModel().trim(),
           workerModel: this.workerModel().trim(),
-          workerEffort: this.hostedProvider() ? this.workerEffort() : null,
+          workerEffort: this.hostedProvider() || this.codexProvider() ? this.workerEffort() : null,
           apiKey: this.hostedProvider() ? this.apiKey().trim() || null : null,
         } : null,
       });

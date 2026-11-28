@@ -193,7 +193,11 @@ test("Setup renders with the bundled Montserrat font", async (t) => {
 });
 
 test("Setup shows a saved Codex sign-in alongside the separately selected model", async (t) => {
-  const inventory = { ...onboardingInventory, hermesVersion: "0.23.1", hermesCodexSignIn: true };
+  const inventory = { ...onboardingInventory, hermesVersion: "0.23.1", hermesCodexSignIn: true, providers: [
+    ...onboardingInventory.providers,
+    { kind: "hermesCodex", managerModel: "gpt-6.2-sol", workerModel: "gpt-6.1-terra",
+      managerEffort: "high", workerEffort: "medium", models: [], credentialDetected: true },
+  ] };
   const page = await open(t, { width: 1120, height: 760 }, "setup-codex-signin", "", {
     initialize: `(${installFixture.toString()})(${JSON.stringify({ host: "ready", inventory })})`,
     workspaceConnected: false,
@@ -211,6 +215,22 @@ test("Setup shows a saved Codex sign-in alongside the separately selected model"
   assert.equal(await page.getByText(/Key detected. Leave this field blank/).count(), 0);
   assert.equal(await page.getByRole("button", { name: "Approve and set up" }).isDisabled(), true);
   assert.equal(await page.evaluate(() => window.setupFixture.setupRequest()), null);
+
+  await select.selectOption({ label: "Codex (existing Hermes sign-in)" });
+  await page.getByText(/share the saved Codex sign-in/).waitFor();
+  assert.equal(await page.getByLabel(/Manager model/).inputValue(), "gpt-6.2-sol");
+  assert.equal(await page.getByLabel("Worker model", { exact: true }).inputValue(), "gpt-6.1-terra");
+  assert.equal(await page.getByLabel("Worker effort").inputValue(), "medium");
+  assert.equal(await key.count(), 0);
+  assert.equal(await page.evaluate(() => window.setupFixture.setupRequest()), null);
+  await page.getByRole("button", { name: "Approve and set up" }).click();
+  await page.getByRole("button", { name: "Open workspace" }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.setupFixture.setupRequest()), {
+    approved: true, provider: {
+      kind: "hermesCodex", managerModel: "gpt-6.2-sol", workerModel: "gpt-6.1-terra",
+      workerEffort: "medium", apiKey: null,
+    },
+  });
 });
 
 test("Setup supports approved API keys, profile defaults and detected local models", async (t) => {

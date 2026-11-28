@@ -519,7 +519,7 @@ export type SetupInventory_Serialize = {
 	problem: string | null,
 };
 
-export type SetupProviderKind = "existingHermes" | "openai" | "anthropic" | "ollama" | "lmstudio";
+export type SetupProviderKind = "existingHermes" | "hermesCodex" | "openai" | "anthropic" | "ollama" | "lmstudio";
 
 export type SetupProviderOption = SetupProviderOption_Serialize | SetupProviderOption_Deserialize;
 

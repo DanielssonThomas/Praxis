@@ -151,10 +151,12 @@ async function configureCredentials(native, directory, profile, credential, prov
       .filter((line) => !names.has(/^\s*(?:export\s+)?([A-Z_]+)\s*=/.exec(line)?.[1]));
     await writeLocalFile(file, [preserved.join("\n").trimEnd(), ...added, ""].join("\n"));
   }
-  if (provider) {
-    await native(["-p", profile, "config", "set", "model", JSON.stringify(provider.model)]);
-    if (provider.effort) await native(["-p", profile, "config", "set", "agent.reasoning_effort", provider.effort]);
-  }
+  if (provider) await configureProfileModel(native, profile, provider);
+}
+
+export async function configureProfileModel(native, profile, provider) {
+  await native(["-p", profile, "config", "set", "model", JSON.stringify(provider.model)]);
+  if (provider.effort) await native(["-p", profile, "config", "set", "agent.reasoning_effort", provider.effort]);
 }
 
 export async function provisionProfile(binary, home, profile, role, mcpOrigin, credential, useAxiom, provider, preserveModel) {

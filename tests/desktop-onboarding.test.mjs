@@ -55,7 +55,7 @@ test("setup finds installed CLIs and real Hermes configuration without exposing 
   await assert.rejects(access(managed), { code: "ENOENT" });
 });
 
-test("setup reports saved Hermes Codex sign-ins without reusing or exposing their OAuth tokens", async (t) => {
+test("setup offers the shared Hermes Codex sign-in separately from API keys and local models", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "praxis-codex-signin-"));
   t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
   const managed = join(home, "managed");
@@ -85,6 +85,10 @@ test("setup reports saved Hermes Codex sign-ins without reusing or exposing thei
   await writeFile(join(home, "config.yaml"), "model:\n  default: gpt-6.2-sol\n  provider: openai-codex\n");
   const result = await inspect();
   assert.equal(result.hermesCodexSignIn, true);
+  assert.deepEqual(result.providers.find(({ kind }) => kind === "hermesCodex"), {
+    kind: "hermesCodex", managerModel: "gpt-6.2-sol", workerModel: "gpt-6.1-terra",
+    managerEffort: "high", workerEffort: "medium", models: [], credentialDetected: true,
+  });
   assert.equal(result.providers.find(({ kind }) => kind === "openai").credentialDetected, false);
   assert.ok(!result.providers.some(({ kind }) => kind === "existingHermes"));
   assert.equal(result.provider, "choose");
@@ -97,7 +101,10 @@ test("setup reports saved Hermes Codex sign-ins without reusing or exposing thei
   await writeFile(auth, apiOnly);
   await writeFile(join(home, "active_profile"), "active-work\n");
   await writeFile(join(named, "auth.json"), JSON.stringify({ providers: { "openai-codex": { tokens: credentials } } }));
-  assert.equal((await inspect()).hermesCodexSignIn, true, "the active named profile can own a sign-in");
+  const privateSignIn = await inspect();
+  assert.equal(privateSignIn.hermesCodexSignIn, true, "the active named profile can own a sign-in");
+  assert.ok(!privateSignIn.providers.some(({ kind }) => kind === "hermesCodex"),
+    "a private named-profile credential is not shared by sibling profiles");
 });
 
 test("hosted setup checks both role models against the selected provider and plans separate profiles", async () => {

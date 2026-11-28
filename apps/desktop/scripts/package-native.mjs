@@ -70,6 +70,7 @@ try {
     "install-hermes-manager.mjs", "install-hermes-worker.mjs", "hermes-profile-setup.mjs",
     "hermes-manager-soul.md", "hermes-worker-soul.md", "desktop-setup.mjs",
     "desktop-setup-downloads.mjs", "desktop-setup-profiles.mjs", "desktop-setup-providers.mjs", "desktop-setup-runtime.mjs",
+    "desktop-setup-shared-codex.mjs",
   ]) {
     await cp(join(repository, "scripts", file), join(setup, file));
   }

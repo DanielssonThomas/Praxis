@@ -22,6 +22,7 @@ pub(crate) struct SetupProviderSelection {
 #[serde(rename_all = "camelCase")]
 pub(crate) enum SetupProviderKind {
     ExistingHermes,
+    HermesCodex,
     #[serde(rename = "openai")]
     OpenAi,
     Anthropic,
