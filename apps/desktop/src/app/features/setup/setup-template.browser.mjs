@@ -7,6 +7,7 @@ const wide = { width: 1280, height: 800 };
 const narrow = { width: 360, height: 620 };
 const onboardingInventory = {
   nodeVersion: "24.22.3", systemNodeVersion: "22.18.0", hermesVersion: null, hermesReady: false,
+  hermesCodexSignIn: false,
   axiomRequired: true, axiomReady: true, managerProfile: "praxis-manager", managerReady: false,
   workerProfile: "praxis-worker", workerReady: false, localAccessReady: false, provider: "choose",
   installedTools: ["codex", "claudeCode"],
@@ -189,6 +190,27 @@ test("Setup renders with the bundled Montserrat font", async (t) => {
   });
   assert.match(font.family, /^Montserrat\b/i);
   assert.equal(font.loaded, true);
+});
+
+test("Setup shows a saved Codex sign-in alongside the separately selected model", async (t) => {
+  const inventory = { ...onboardingInventory, hermesVersion: "0.23.1", hermesCodexSignIn: true };
+  const page = await open(t, { width: 1120, height: 760 }, "setup-codex-signin", "", {
+    initialize: `(${installFixture.toString()})(${JSON.stringify({ host: "ready", inventory })})`,
+    workspaceConnected: false,
+  });
+  await page.getByText(/Codex sign-in found in your existing Hermes home/).waitFor();
+  const select = page.getByLabel("Provider for both profiles");
+  assert.equal(await select.inputValue(), "existingHermes");
+  const approval = await page.getByRole("button", { name: "Approve and set up" }).boundingBox();
+  assert.ok(approval && approval.y + approval.height <= 760, "the approval stays in view when a sign-in is detected");
+  await select.selectOption("openai");
+  const key = page.getByLabel("OpenAI API key");
+  await key.waitFor();
+  await page.getByText(/This option uses an OpenAI API key/).waitFor();
+  assert.equal(await key.inputValue(), "");
+  assert.equal(await page.getByText(/Key detected. Leave this field blank/).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Approve and set up" }).isDisabled(), true);
+  assert.equal(await page.evaluate(() => window.setupFixture.setupRequest()), null);
 });
 
 test("Setup supports approved API keys, profile defaults and detected local models", async (t) => {

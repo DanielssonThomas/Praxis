@@ -1,9 +1,10 @@
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { parseEnv } from "node:util";
 import { parse } from "yaml";
 import { findExecutables } from "./desktop-setup-downloads.mjs";
 import { cleanModel, localModel, modelKey, readLocalFile, validApiKey, validModelName } from "./desktop-setup-profiles.mjs";
+import { isPhysicalPath } from "./hermes-profile-setup.mjs";
 
 const windows = process.platform === "win32";
 const hosted = {
@@ -39,6 +40,37 @@ function existingHermesHomes() {
   return windows && process.env.LOCALAPPDATA ? [join(process.env.LOCALAPPDATA, "hermes"), fallback] : [fallback];
 }
 
+async function codexSignInSaved(home) {
+  try {
+    const content = await readLocalFile(join(home, "auth.json"));
+    if (!content) return false;
+    const auth = JSON.parse(content.replace(/^\uFEFF/, ""));
+    const hasTokenPair = (entry) => [entry?.access_token, entry?.refresh_token]
+      .every((token) => typeof token === "string" && token.trim().length > 0);
+    const pool = auth?.credential_pool?.["openai-codex"];
+    return hasTokenPair(auth?.providers?.["openai-codex"]?.tokens) ||
+      (Array.isArray(pool) && pool.some((entry) => entry?.auth_type === "oauth" && hasTokenPair(entry)));
+  } catch { return false; }
+}
+
+export async function savedHermesCodexSignIn() {
+  // Report presence only. Hermes rotates these credentials in the home that owns them.
+  for (const home of existingHermesHomes()) {
+    if (await codexSignInSaved(home)) return true;
+    const parent = dirname(home);
+    if (basename(parent) === "profiles") {
+      if (await codexSignInSaved(dirname(parent))) return true;
+      continue;
+    }
+    const active = (await readLocalFile(join(home, "active_profile")).catch(() => undefined))?.trim();
+    if (active && active !== "default" && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(active)) {
+      const named = join(home, "profiles", active);
+      if (await isPhysicalPath(named).catch(() => false) && await codexSignInSaved(named)) return true;
+    }
+  }
+  return false;
+}
+
 function existingModel(config) {
   const model = config?.model;
   if (!model?.provider?.startsWith?.("custom:")) return model;
@@ -59,7 +91,7 @@ async function existingHermesModel() {
       const config = parse(configText, { maxAliasCount: 0, logLevel: "silent" });
       const original = existingModel(config);
       const model = cleanModel(original);
-      if (!model) continue;
+      if (!model || model.provider === "openai-codex") continue;
       const environment = parseEnv(await readLocalFile(join(source, ".env")) ?? "");
       // A custom endpoint can reuse its own configured key. Environment keys for a hosted API stay bound to that API.
       const key = modelKey(original, environment) ?? (localModel(model) ? undefined : directKeyForModel(model, process.env));

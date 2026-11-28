@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { access, chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -53,6 +53,51 @@ test("setup finds installed CLIs and real Hermes configuration without exposing 
   });
   assert.equal(configured.providers.find(({ kind }) => kind === "anthropic").credentialDetected, true);
   await assert.rejects(access(managed), { code: "ENOENT" });
+});
+
+test("setup reports saved Hermes Codex sign-ins without reusing or exposing their OAuth tokens", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "praxis-codex-signin-"));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
+  const managed = join(home, "managed");
+  const env = {
+    ...process.env, HOME: home, USERPROFILE: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home,
+    HERMES_HOME: home, PRAXIS_MANAGED_HOME: managed, PRAXIS_HERMES_BIN: join(home, "missing-hermes"),
+    OPENAI_API_KEY: "", ANTHROPIC_API_KEY: "", PATH: "",
+  };
+  const accessToken = "fixture-codex-access";
+  const refreshToken = "fixture-codex-refresh";
+  const credentials = { access_token: accessToken, refresh_token: refreshToken };
+  const inspect = async (hermesHome = home) => {
+    const result = await execute(process.execPath, ["scripts/desktop-setup.mjs", "inspect"],
+      { env: { ...env, HERMES_HOME: hermesHome } });
+    for (const token of [accessToken, refreshToken]) assert.ok(!result.stdout.includes(token) && !result.stderr.includes(token));
+    return JSON.parse(result.stdout);
+  };
+  assert.equal((await inspect()).hermesCodexSignIn, false);
+
+  const auth = join(home, "auth.json");
+  const apiOnly = JSON.stringify({ credential_pool: { "openai-codex": [{ auth_type: "api_key", ...credentials }] } });
+  await writeFile(auth, apiOnly);
+  assert.equal((await inspect()).hermesCodexSignIn, false);
+
+  const oauth = JSON.stringify({ credential_pool: { "openai-codex": [{ auth_type: "oauth", ...credentials }] } });
+  await writeFile(auth, oauth);
+  await writeFile(join(home, "config.yaml"), "model:\n  default: gpt-6.2-sol\n  provider: openai-codex\n");
+  const result = await inspect();
+  assert.equal(result.hermesCodexSignIn, true);
+  assert.equal(result.providers.find(({ kind }) => kind === "openai").credentialDetected, false);
+  assert.ok(!result.providers.some(({ kind }) => kind === "existingHermes"));
+  assert.equal(result.provider, "choose");
+  assert.equal(await readFile(auth, "utf8"), oauth);
+  await assert.rejects(access(managed), { code: "ENOENT" });
+
+  const named = join(home, "profiles", "active-work");
+  await mkdir(named, { recursive: true });
+  assert.equal((await inspect(named)).hermesCodexSignIn, true, "named Hermes homes inherit the root sign-in");
+  await writeFile(auth, apiOnly);
+  await writeFile(join(home, "active_profile"), "active-work\n");
+  await writeFile(join(named, "auth.json"), JSON.stringify({ providers: { "openai-codex": { tokens: credentials } } }));
+  assert.equal((await inspect()).hermesCodexSignIn, true, "the active named profile can own a sign-in");
 });
 
 test("hosted setup checks both role models against the selected provider and plans separate profiles", async () => {

@@ -23,6 +23,7 @@
         @else if (current.hermesVersion === '0.23.3') { Detected 0.23.3. Praxis couldn’t verify the launcher. }
         @else if (current.hermesVersion) { Detected {{ current.hermesVersion }}. Praxis requires 0.23.3. }
         @else { Missing. Install Hermes Agent 0.23.3. }
+        @if (current.hermesCodexSignIn) { Codex sign-in found in your existing Hermes home. }
       </p></div>
     </li>
     @if (current.axiomRequired) {
@@ -90,6 +91,8 @@
                     </div>
                     @if (selected.credentialDetected) {
                       <p id="setup-key-detected">Key detected. Leave this field blank to use it.</p>
+                    } @else if (selected.kind === 'openai' && current.hermesCodexSignIn) {
+                      <p>The saved Codex sign-in belongs to your existing Hermes home. This option uses an OpenAI API key.</p>
                     }
                   </div>
                   <div class="provider-links">

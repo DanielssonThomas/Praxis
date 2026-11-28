@@ -46,6 +46,10 @@ test("packaged first run provisions a Manager and Worker with a reused model", {
     provider: "custom", default: "fake-model", base_url: provider.origin, api_key: "fixture-only", context_length: 128000,
   } });
   await writeFile(join(source, "config.yaml"), original, { mode: 0o600 });
+  const originalAuth = JSON.stringify({ credential_pool: { "openai-codex": [
+    { auth_type: "oauth", access_token: "fixture-codex-access", refresh_token: "fixture-codex-refresh" },
+  ] } });
+  await writeFile(join(source, "auth.json"), originalAuth, { mode: 0o600 });
   const installed = desktopPackageRoot(deb, directory);
   const binary = join(installed, "usr/bin/praxis-desktop");
   const environment = {
@@ -56,6 +60,7 @@ test("packaged first run provisions a Manager and Worker with a reused model", {
   desktop = await startDesktop(binary, { environment });
   await desktop.waitForText("h1", "Setup");
   await desktop.waitForText(".requirements", /Hermes Agent 0\.23\.3 is ready/);
+  await desktop.waitForText(".requirements", /Codex sign-in found in your existing Hermes home/);
   await eventually(() => desktop.execute(`
     return [...document.fonts].some(face => face.family.includes('Montserrat') && face.status === 'loaded');
   `), "The packaged Setup headings did not load the bundled font.");
@@ -108,6 +113,7 @@ test("packaged first run provisions a Manager and Worker with a reused model", {
   await eventually(async () => (await worker.capabilities().catch(() => null))?.submission.available,
     "The approved Worker gateway did not start.", 30_000);
   assert.equal(await readFile(join(source, "config.yaml"), "utf8"), original);
+  assert.equal(await readFile(join(source, "auth.json"), "utf8"), originalAuth);
   assert.equal(await desktop.execute("return document.querySelectorAll('input[type=password]').length"), 0);
   await (await desktop.element(approval)).click();
   await desktop.waitForText("#manager-lock", "Lock manager");

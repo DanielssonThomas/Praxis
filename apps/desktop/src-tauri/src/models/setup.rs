@@ -79,6 +79,7 @@ pub(crate) struct SetupInventory {
     system_node_version: Option<String>,
     hermes_version: Option<String>,
     hermes_ready: bool,
+    hermes_codex_sign_in: bool,
     axiom_required: bool,
     axiom_ready: bool,
     manager_profile: String,

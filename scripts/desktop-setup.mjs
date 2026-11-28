@@ -8,7 +8,9 @@ import {
   bundledPolicy, policyInstalled, providerReady, provisionProfile, readLocalFile,
   workerProfile, writeLocalFile,
 } from "./desktop-setup-profiles.mjs";
-import { installedAgentTools, selectedSetupProfiles, setupProviderOptions, SetupProviderError } from "./desktop-setup-providers.mjs";
+import {
+  installedAgentTools, savedHermesCodexSignIn, selectedSetupProfiles, setupProviderOptions, SetupProviderError,
+} from "./desktop-setup-providers.mjs";
 import {
   connectionFile, externalWorkspace, managerHome, mcpEndpoint, newConnection, profileLocation, readConnection, workerHome, writeAuthority,
 } from "./desktop-setup-runtime.mjs";
@@ -83,15 +85,15 @@ async function inspect(problem = null) {
   const settings = await readSettings(settingsPath());
   const manual = externalWorkspace();
   const state = manual ? undefined : await readConnection(root);
-  const [hermes, systemNodeVersion, axiomReady, installedTools, providers] = await Promise.all([
+  const [hermes, systemNodeVersion, axiomReady, installedTools, providers, hermesCodexSignIn] = await Promise.all([
     inspectHermes(state), systemNode(), policyInstalled(bundledPolicy),
-    installedAgentTools(), manual ? [] : setupProviderOptions(),
+    installedAgentTools(), manual ? [] : setupProviderOptions(), !manual && savedHermesCodexSignIn(),
   ]);
   const installed = Boolean(state?.prepared);
   const managerProfile = state?.managerProfile ?? settings.manager.profile;
   const provider = state?.managerModelReady && state.workerModelReady ? "ready" : "choose";
   return {
-    nodeVersion: process.versions.node, systemNodeVersion, hermesVersion: hermes.version, hermesReady: hermes.ready,
+    nodeVersion: process.versions.node, systemNodeVersion, hermesVersion: hermes.version, hermesReady: hermes.ready, hermesCodexSignIn,
     axiomRequired: settings.policy.axiomEnabled, axiomReady, managerProfile, managerReady: installed,
     workerProfile, workerReady: installed && state.installWorker, localAccessReady: installed,
     provider, installedTools, providers, manual, problem,
