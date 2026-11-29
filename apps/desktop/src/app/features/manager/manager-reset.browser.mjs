@@ -6,7 +6,7 @@ const { open } = desktopBrowserSuite();
 
 test("Manager keeps the displayed conversation when native reset fails", async (t) => {
   const page = await open(t, { width: 1280, height: 800 }, "manager-reset", "", {
-    initialize() {
+    initialize: () => {
       let resetAttempts = 0;
       window.isTauri = true;
       window.__TAURI_INTERNALS__ = {
