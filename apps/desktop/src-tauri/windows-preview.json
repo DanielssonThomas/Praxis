@@ -1,0 +1,10 @@
+{
+  "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEUyQkU1NDM1QjZCNjg0QzAKUldUQWhMYTJOVlMrNGhkeEQxeTJuOWd2a1MrQ0poY1RiUE5uUzJmcjhteEFBM3JwKzhwNWUvWDcK",
+  "endpoints": [
+    "https://github.com/DanielssonThomas/Praxis/releases/download/windows-preview/latest.json"
+  ],
+  "requireSignedVersion": true,
+  "windows": {
+    "installMode": "passive"
+  }
+}

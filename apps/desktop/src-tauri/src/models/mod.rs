@@ -9,4 +9,5 @@ pub(crate) mod reports;
 pub(crate) mod session_control;
 pub(crate) mod settings;
 pub(crate) mod setup;
+pub(crate) mod update;
 pub(crate) mod workflow_error;

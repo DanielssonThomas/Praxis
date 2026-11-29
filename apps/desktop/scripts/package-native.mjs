@@ -4,7 +4,9 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 import { bundleDesktopAxiom } from "../../../scripts/desktop-setup-downloads.mjs";
+import { windowsPreviewVersion } from "./windows-preview.mjs";
 
 const repository = fileURLToPath(new URL("../../../", import.meta.url));
 const desktop = join(repository, "apps", "desktop");
@@ -16,11 +18,13 @@ if (!target || !["x64", "arm64"].includes(process.arch) || process.version !== `
   throw new Error(`Package Praxis on Windows, Linux, or macOS with the pinned native Node.js ${nodeVersion} distribution.`);
 }
 
-const args = process.argv.slice(2);
-if (args.length > 1 || (args.length === 1 && args[0] !== "--release")) {
-  throw new Error("Usage: npm run package:native --workspace @praxis/desktop -- [--release]");
+const { values } = parseArgs({ options: { release: { type: "boolean" }, "preview-version": { type: "string" } } });
+const release = values.release === true;
+const previewVersion = values["preview-version"];
+if (previewVersion !== undefined && (!release || !windows || process.arch !== "x64" || !windowsPreviewVersion.test(previewVersion))) {
+  throw new Error("Use --preview-version 0.1.1-preview.RUN.ATTEMPT with a Windows x64 release build.");
 }
-const release = args[0] === "--release";
+const updater = previewVersion ? JSON.parse(await readFile(join(desktop, "src-tauri/windows-preview.json"), "utf8")) : undefined;
 
 const nodeBin = dirname(process.execPath);
 const nodeRoot = windows ? nodeBin : dirname(nodeBin);
@@ -79,6 +83,7 @@ try {
 
   const bundle = JSON.stringify({
     ...(release && target === "deb" ? { version: "1.0.0" } : {}),
+    ...(previewVersion ? { version: previewVersion, plugins: { updater } } : {}),
     bundle: { resources: { [host]: "host" } },
   });
   const profile = release ? [] : ["--debug"];

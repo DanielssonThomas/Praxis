@@ -2,7 +2,7 @@ import { Injectable } from "@angular/core";
 import { Channel, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commands } from "../../generated/desktop-ipc";
-import type { ManagerFrame, ManagerTurnRequest } from "../../generated/desktop-ipc";
+import type { DesktopUpdateProgress, ManagerFrame, ManagerTurnRequest } from "../../generated/desktop-ipc";
 
 export type {
   ActivityCard, DecideActivityRequest, ManagerAction, ManagerConnection, ManagerContext, ManagerFrame, ManagerMessage, ManagerResource,
@@ -59,5 +59,11 @@ export class DesktopBridge {
     const output = new Channel<ManagerFrame>();
     output.onmessage = onFrame;
     return commands.managerTurn(request, output);
+  }
+
+  updateDesktop(onProgress: (progress: DesktopUpdateProgress) => void) {
+    const progress = new Channel<DesktopUpdateProgress>();
+    progress.onmessage = onProgress;
+    return commands.updateDesktop(progress);
   }
 }

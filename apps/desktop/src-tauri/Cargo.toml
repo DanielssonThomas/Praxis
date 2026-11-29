@@ -28,5 +28,12 @@ tauri = "=2.12.7"
 tauri-specta = { version = "=2.0.0-rc.29", features = ["typescript"] }
 tokio = { version = "=1.54.1", features = ["macros", "sync"] }
 
+[target.'cfg(windows)'.dependencies]
+sha2 = "=0.10.9"
+tempfile = "3"
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["rustls-tls", "system-proxy"] }
+
 [build-dependencies]
 tauri-build = "=2.7.6"

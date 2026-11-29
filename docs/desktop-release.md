@@ -60,3 +60,9 @@ npm run package:native --workspace @praxis/desktop -- --release
 ```
 
 The package is under the Tauri Cargo target's `release/bundle/deb` directory. [Desktop build and validation](desktop.md)
+
+## Windows x64 preview updates
+
+Install the current Windows x64 setup file from the Windows preview release. From the installed preview, type `/update` in the desktop command bar. Praxis checks the preview feed, verifies the installer signature and version, then installs and reopens the app when a newer build is available. The installer uses the existing Praxis application identity and data directories. Finish the current Manager turn before updating. [Windows preview release](https://github.com/DanielssonThomas/Praxis/releases/tag/windows-preview)
+
+The Windows preview workflow builds the `codex/native-first-run-setup` branch and publishes the signed NSIS installer before updating the feed. Each preview version contains the workflow run number and attempt number. Signing uses `PRAXIS_WINDOWS_PREVIEW_SIGNING_KEY` in the branch-scoped `windows-preview` deployment environment. Keep that key backed up securely to sign future updates for existing installs. The release notes and feed record the source commit and installer checksum. [Windows preview workflow](../.github/workflows/windows-preview.yml)

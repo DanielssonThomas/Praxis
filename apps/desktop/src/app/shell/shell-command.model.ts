@@ -18,5 +18,6 @@ export type ShellCommand =
   | { kind: "navigate"; view: ShellView }
   | { kind: "help" }
   | { kind: "manager-reset" }
+  | { kind: "update" }
   | { kind: "unknown" }
   | { kind: "manager-prompt"; text: string };

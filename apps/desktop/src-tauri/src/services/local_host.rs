@@ -94,6 +94,10 @@ impl OwnedHost {
         if !node.is_file() || !entrypoint.is_file() {
             return Err("The local Praxis host resources are missing.");
         }
+        // Detached Node processes can outlive the window. Keep their executable outside the installer.
+        #[cfg(windows)]
+        let node = super::windows_runtime::stage_node(&node, &setup_data.with_file_name("runtime"))
+            .map_err(|_| "The local Praxis runtime could not be prepared.")?;
         let mut command = Command::new(node);
         #[cfg(windows)]
         {
