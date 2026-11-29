@@ -29,6 +29,13 @@
           <div><dt>Runtime</dt><dd>Codex</dd></div>
           <div><dt>Native run</dt><dd class="identity">{{ worker.runId }}</dd></div>
         }
+        @if (pane().worktree; as worktree) {
+          <div><dt>Runtime</dt><dd>Hermes Kanban</dd></div>
+          <div><dt>Worktree</dt><dd>{{ preparation[worktree.preparation] }}</dd></div>
+          <div><dt>Retention</dt><dd>{{ retention[worktree.retention] }}</dd></div>
+          <div><dt>Base revision</dt><dd class="identity">{{ worktree.revision }}</dd></div>
+          <div><dt>Worker branch</dt><dd class="identity">{{ worktree.branch }}</dd></div>
+        }
       </dl>
       <praxis-session-control [sessionId]="pane().session.id" [control]="pane().control" />
     </section>

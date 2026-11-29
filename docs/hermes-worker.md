@@ -57,3 +57,33 @@ node --test tests/runtime/hermes-worker-install.live.mjs tests/runtime/skill-cur
 ```
 
 The fixtures exercise concurrent native assignments, profile and conversation isolation, loaded Axiom policy, and authority denials while the manager is offline. The installed worker also exercises scoped proposals and reads the selected published skill version through the curation service.
+
+
+## Prepared Hermes worktrees
+
+Set `PRAXIS_HERMES_WORKTREES_FILE` to an absolute, operator-owned JSON file to enroll exact tasks with a Hermes Kanban worker. Use a local Git checkout registered in the selected Praxis workspace. Configure the same native board and file-capable worker profile that the Hermes dispatcher and owner gateway use. The prepared-worktree adapter requires Hermes 0.23.5. Existing named worker profiles installed by the reporting setup keep their scoped tools.
+
+```json
+{
+  "schemaVersion": 1,
+  "assignments": [
+    {
+      "taskId": "task_example",
+      "sessionId": "session_example",
+      "workspaceId": "workspace_example",
+      "repositoryId": "repository_00000000-0000-4000-8000-000000000001",
+      "checkoutId": "checkout_00000000-0000-4000-8000-000000000001",
+      "base": "refs/heads/trunk",
+      "assignee": "worktree-worker",
+      "brief": "Implement the approved task and report the result.",
+      "ownedPaths": ["src/example.ts"]
+    }
+  ]
+}
+```
+
+Use an exact local branch or tag ref, remote-tracking ref already available locally, or a full commit ID. Praxis resolves the base before approval and confirms it again before handing off the native task. Approve the request in **Activity**. The runtime enrollment selects the execution backend. The existing actor grant and Activity decision authorize the task. Hermes receives the owned path list in the task brief, and the worker profile and operating-system account govern file access.
+
+**Overview** reports preparation, the resolved revision and the retained or removed checkout. Native Kanban continues processing independently if Praxis closes. Praxis conservatively retains clean work until the native card is archived and its exact owner has settled. Modified, untracked or ignored files, unpublished commits, and uncertain ownership retain the checkout. The workspace cache persists independently.
+
+On Windows x64, the opt-in native regression uses a disposable prequalified Hermes 0.23.5 profile and a scripted loopback provider. Set `PRAXIS_HERMES_BIN` to the installed Hermes launcher and `PRAXIS_HERMES_WORKTREE_LIVE=1`, then run `node --test --test-name-pattern "pinned Windows Hermes owner" tests/hermes-worktrees.test.mjs` from the built workspace.

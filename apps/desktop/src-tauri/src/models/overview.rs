@@ -32,8 +32,38 @@ pub(crate) struct OverviewPane {
     runtime: OverviewRuntime,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     worker: Option<OverviewWorker>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worktree: Option<OverviewWorktree>,
     control: SessionControl,
     usage_notice: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+pub(crate) struct OverviewWorktree {
+    preparation: WorktreePreparation,
+    retention: WorktreeRetention,
+    revision: String,
+    branch: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WorktreePreparation {
+    Preparing,
+    Ready,
+    Interrupted,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WorktreeRetention {
+    Active,
+    Review,
+    Unpublished,
+    Modified,
+    Unverified,
+    Removing,
+    Removed,
 }
 
 #[derive(Deserialize, Serialize, Type)]
@@ -68,6 +98,17 @@ pub(crate) struct OverviewAssociation {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn prepared_worktree_preserves_the_base_revision_and_retention() {
+        let worktree = json!({
+            "preparation": "ready", "retention": "modified",
+            "revision": "0123456789012345678901234567890123456789",
+            "branch": "praxis/worker/fixture"
+        });
+        let decoded = serde_json::from_value::<OverviewWorktree>(worktree.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), worktree);
+    }
 
     #[test]
     fn the_overview_bridge_preserves_the_codex_identity_and_control_reason() {

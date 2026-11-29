@@ -2,11 +2,13 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { ApprovalError } from "@praxis/approvals";
+import type { TaskDelegation } from "@praxis/approvals";
 import { approvalRoutesFromEnv } from "@praxis/approvals/http";
 import { kanbanRoutesFromEnv } from "@praxis/kanban/http";
 import { readSettings, settingsPath } from "@praxis/settings";
 import { serveSettings } from "@praxis/settings/http";
 import { CodexDelegationError, codexDelegationFromEnv } from "./codex-delegation.js";
+import { hermesWorktreesFromEnv } from "./hermes-worktrees.js";
 import { managerForegroundFromEnv } from "./manager-foreground.js";
 import type { ManagerInitDependencies } from "./manager-onboarding.js";
 import type { RenderManagerSkill } from "./manager-skill-command.js";
@@ -35,11 +37,23 @@ if (!Number.isInteger(port) || port < 0 || port > 65535) {
 
 const config = settingsPath();
 const codex = await codexDelegationFromEnv();
-const activity = await approvalRoutesFromEnv(codex && {
-  preview: (request) => codex.preview(request),
+const hermesWorktrees = await hermesWorktreesFromEnv();
+async function enrolledRuntime(request: Parameters<TaskDelegation["preview"]>[0]) {
+  if (!hermesWorktrees || !await hermesWorktrees.applies(request)) return codex;
+  if (await codex?.applies(request)) throw new ApprovalError("invalidated", "The task is enrolled in two worker runtimes.");
+  return hermesWorktrees;
+}
+const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
+  async preview(request) {
+    try {
+      return (await enrolledRuntime(request))?.preview(request);
+    } catch { return undefined; }
+  },
   async execute(request, scopeDigest) {
     try {
-      return await codex.execute(request, scopeDigest);
+      const runtime = await enrolledRuntime(request);
+      if (!runtime) throw new ApprovalError("invalidated", "The configured task runtime changed.");
+      return await runtime.execute(request, scopeDigest);
     } catch (error) {
       if (error instanceof CodexDelegationError && error.code === "invalidated") {
         throw new ApprovalError("invalidated", error.message);
@@ -49,7 +63,7 @@ const activity = await approvalRoutesFromEnv(codex && {
   },
 });
 const kanban = await kanbanRoutesFromEnv();
-const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => codex.list()));
+const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => codex.list()), hermesWorktrees && (() => hermesWorktrees.list()));
 const workspaces = workspaceRoutesFromEnv();
 const managerInit: ManagerInitDependencies | undefined = desktopConnection && workspaces && {
   async load() {
@@ -172,12 +186,14 @@ server.once("close", () => {
   kanban?.close();
   overview?.close();
   codex?.close();
+  hermesWorktrees?.close();
   reports?.close();
   workspaces?.close();
   providerInvestigation?.close();
   projectKnowledge?.close();
 });
 server.listen(port, "127.0.0.1", () => {
+  void hermesWorktrees?.list().catch(() => {});
   const address = server.address();
   if (address !== null && typeof address !== "string") {
     console.log(`Praxis at http://127.0.0.1:${address.port}/`);

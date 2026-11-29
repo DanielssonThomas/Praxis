@@ -14,10 +14,13 @@ import { OperationalStore, OperationalStoreError } from "@praxis/state";
 import { resolveManagerResource, unavailableManagerResources } from "./manager-resources.js";
 import type { ReadManagerResources } from "./manager-resources.js";
 import { SessionControlError, SessionControlService } from "./session-control.js";
+import type { HermesWorktreeService } from "./hermes-worktrees.js";
 import type { ControlBinding, SessionControlView } from "./session-control.js";
 
 type PaneRuntime = { availability: "available"; snapshot: RuntimeSessionSnapshot; usage: Usage }
   | { availability: "unavailable"; reason: string };
+type WorktreeRegistration = Awaited<ReturnType<HermesWorktreeService["list"]>>[number];
+type LoadWorktrees = () => Promise<readonly WorktreeRegistration[]>;
 export interface OverviewPane {
   task: Task;
   session: Session;
@@ -26,6 +29,7 @@ export interface OverviewPane {
   runtime: PaneRuntime;
   control: SessionControlView & { unavailableReason?: string };
   worker?: { runtime: "codex"; runId: string };
+  worktree?: WorktreeRegistration["worktree"];
   usageNotice?: string;
 }
 export interface OverviewProjection {
@@ -45,6 +49,7 @@ interface OverviewOptions {
   loadGrants: () => Promise<McpGrant[]>;
   loadActivity?: () => Promise<ApprovalActivity[]>;
   loadCodex?: LoadCodex;
+  loadWorktrees?: LoadWorktrees;
   managerPrincipal?: string;
   controls: SessionControlService;
 }
@@ -102,7 +107,7 @@ export class OverviewService {
   }
 
   async #project(requestedPage: number): Promise<OverviewProjection> {
-    const { store, loadGrants, loadActivity, loadCodex, managerPrincipal, controls } = this.#options;
+    const { store, loadGrants, loadActivity, loadCodex, loadWorktrees, managerPrincipal, controls } = this.#options;
     const grants = await loadGrants();
     const hermes = assignmentsFor(grants).flatMap((binding) => {
       const { assignment } = binding;
@@ -126,7 +131,14 @@ export class OverviewService {
       seen.add(sessionId);
       return [{ kind: "codex" as const, task, session, runId, snapshot: snapshot.data, usage: usage.data }];
     });
-    const eligible = [...hermes, ...codex];
+    const worktrees = (await loadWorktrees?.().catch(() => []) ?? []).flatMap((entry) => {
+      const task = store.getTask(entry.taskId);
+      const session = store.getSession(entry.sessionId);
+      if (!task || session?.taskId !== task.id || seen.has(session.id)) return [];
+      seen.add(session.id);
+      return [{ kind: "worktree" as const, task, session, ...entry }];
+    });
+    const eligible = [...hermes, ...codex, ...worktrees];
     const count = Math.max(1, Math.ceil(eligible.length / paneLimit));
     const number = Math.min(requestedPage, count);
     const offset = (number - 1) * paneLimit;
@@ -171,6 +183,15 @@ export class OverviewService {
           unavailableReason: "Takeover, guidance, and handback are unavailable for this Codex worker.",
         };
         worker = { runtime: "codex", runId: pane.runId };
+      } else if (pane.kind === "worktree") {
+        observed = { availability: "available", snapshot: pane.snapshot, usage: usageSchema.parse({
+          schemaVersion: 1, id: "usage_" + session.id, sessionId: session.id,
+          metering: "unknown", reason: "This Hermes Kanban worker does not publish metering here.",
+        }) };
+        control = {
+          mode: "read_only", canTakeover: false, canGuide: false, canReturn: false, guidance: "none",
+          unavailableReason: "Hermes Kanban owns this worker’s lifecycle.",
+        };
       } else {
         const observation = this.#observations.get(pane.key) ?? {};
         this.#observations.set(pane.key, observation);
@@ -190,7 +211,7 @@ export class OverviewService {
       }
       return {
         task, session, ticket, runtime: observed, usageNotice, highlighted: session.id === highlighted,
-        control, worker,
+        control, worker, ...(pane.kind === "worktree" ? { worktree: pane.worktree } : {}),
       };
     }));
     return { panes, association, page };
@@ -222,7 +243,7 @@ function send(response: ServerResponse, status: number, value: unknown): void {
   response.end(JSON.stringify(value));
 }
 
-export async function overviewRoutesFromEnv(loadActivity?: () => Promise<ApprovalActivity[]>, loadCodex?: LoadCodex) {
+export async function overviewRoutesFromEnv(loadActivity?: () => Promise<ApprovalActivity[]>, loadCodex?: LoadCodex, loadWorktrees?: LoadWorktrees) {
   const file = process.env.PRAXIS_MCP_CONFIG_FILE;
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
   const key = process.env.PRAXIS_HERMES_API_KEY;
@@ -249,7 +270,7 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
       if (binding !== undefined && store.getSession(id)?.taskId === binding.assignment.taskId) return binding;
     },
   });
-  const view = new OverviewService({ store, runtime, loadGrants, loadActivity, loadCodex, managerPrincipal, controls });
+  const view = new OverviewService({ store, runtime, loadGrants, loadActivity, loadCodex, loadWorktrees, managerPrincipal, controls });
 
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
     const target = request.url ?? "";

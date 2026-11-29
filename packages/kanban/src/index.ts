@@ -10,6 +10,7 @@ import { hermesEnvironment } from "@praxis/hermes-runtime";
 import { OperationalStoreError } from "@praxis/state";
 import type { OperationalStore } from "@praxis/state";
 import { z } from "zod";
+import { inspectNativeWorktree, type NativeWorktreeScope } from "./worktree-observer.js";
 
 const execute = promisify(execFile);
 const nativeIdSchema = z.string().regex(/^t_[0-9a-f]{8,64}$/);
@@ -45,9 +46,10 @@ export class HermesKanban {
   readonly #home: string;
   readonly #runtimeHome: string | undefined;
   readonly #board: string;
+  readonly #releaseRoot: string | undefined;
 
-  constructor({ executable, home, runtimeHome, board = "default" }: {
-    executable: string; home: string; runtimeHome?: string; board?: string;
+  constructor({ executable, home, runtimeHome, board = "default", releaseRoot }: {
+    executable: string; home: string; runtimeHome?: string; board?: string; releaseRoot?: string;
   }) {
     const parsed = boardSchema.safeParse(board);
     if (!executable || !home || !parsed.success) {
@@ -57,6 +59,7 @@ export class HermesKanban {
     this.#home = resolve(home);
     this.#runtimeHome = runtimeHome === undefined ? undefined : resolve(runtimeHome);
     this.#board = parsed.data;
+    this.#releaseRoot = releaseRoot === undefined ? undefined : resolve(releaseRoot);
   }
 
   async list(): Promise<NativeTask[]> {
@@ -77,6 +80,35 @@ export class HermesKanban {
     return this.#task(parsed.data.task);
   }
 
+  get worktreeBoard(): string {
+    return hash([this.#home, this.#board, this.#runtimeHome ?? null, this.#executable, this.#releaseRoot ?? null]);
+  }
+
+  async supportsPreparedWorktrees(): Promise<boolean> {
+    try {
+      const options = this.#options();
+      if (this.#releaseRoot) options.env.HERMES_INSTALL_ROOT = this.#releaseRoot;
+      const { stdout } = await execute(this.#executable, ["--version"], options);
+      return /\bHermes Agent\s+v?0\.23\.5\b/i.test(stdout);
+    } catch { return false; }
+  }
+
+  async submitPreparedWorktree(scope: NativeWorktreeScope, title: string, brief: string) {
+    const receipt = nativeRowSchema.extend({ workspace_kind: z.literal("dir"), workspace_path: z.string() }).parse(
+      await this.#read(["create", "--assignee", scope.assignee, "--workspace", "dir:" + scope.path,
+        "--idempotency-key", scope.key, "--max-retries", "1", "--project", "", "--body-file", "-", "--json", "--", title],
+      undefined, brief),
+    );
+    if (receipt.assignee !== scope.assignee || receipt.workspace_path !== scope.path) {
+      throw new KanbanError("unavailable", "Hermes did not confirm the prepared worktree.");
+    }
+    return { taskId: receipt.id, status: receipt.status };
+  }
+
+  observePreparedWorktree(scope: NativeWorktreeScope) {
+    return inspectNativeWorktree(this.#home, this.#board, scope);
+  }
+
   #task(row: NativeRow): NativeTask {
     return {
       nativeId: row.id,
@@ -90,17 +122,21 @@ export class HermesKanban {
     };
   }
 
-  async #read(args: string[], taskId?: string): Promise<unknown> {
+  #options() {
+    const env = hermesEnvironment(this.#runtimeHome ?? this.#home);
+    if (this.#runtimeHome !== undefined) env.HERMES_KANBAN_HOME = this.#home;
+    return { env, windowsHide: true, timeout: 8_000, maxBuffer: 4 * 1024 * 1024 };
+  }
+
+  async #read(args: string[], taskId?: string, input?: string): Promise<unknown> {
     try {
-      const env = hermesEnvironment(this.#runtimeHome ?? this.#home);
       const profile = this.#runtimeHome === undefined ? [] : ["-p", "default"];
-      if (this.#runtimeHome !== undefined) env.HERMES_KANBAN_HOME = this.#home;
-      const { stdout } = await execute(this.#executable, [...profile, "kanban", "--board", this.#board, ...args], {
-        env,
-        windowsHide: true,
-        timeout: 8_000,
-        maxBuffer: 4 * 1024 * 1024,
-      });
+      const invocation = execute(this.#executable, [...profile, "kanban", "--board", this.#board, ...args], this.#options());
+      if (input !== undefined && invocation.child.stdin) {
+        invocation.child.stdin.on("error", () => {});
+        invocation.child.stdin.end(input);
+      }
+      const { stdout } = await invocation;
       return JSON.parse(stdout);
     } catch (error) {
       if (taskId && error instanceof Error && "stderr" in error && typeof error.stderr === "string"
