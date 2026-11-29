@@ -4,10 +4,11 @@ import { DesktopBridge } from "../../../native/desktop-bridge.service";
 import { WorkspaceOperatorService } from "../../../native/workspace-operator.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
 import { OperatorUnlockMolecule } from "../../../ui/operator-unlock/operator-unlock-molecule.component";
+import { RepositoryDiscoveryMolecule } from "../../../ui/repository-discovery/repository-discovery-molecule.component";
 
 @Component({
   selector: "praxis-workspace-preferences",
-  imports: [ButtonAtom, OperatorUnlockMolecule],
+  imports: [ButtonAtom, OperatorUnlockMolecule, RepositoryDiscoveryMolecule],
   templateUrl: "./workspace-preferences-organism.component.html",
   styleUrl: "./workspace-preferences-organism.component.css",
 })
@@ -18,6 +19,7 @@ export class WorkspacePreferencesOrganism {
   readonly selectedWorkspaceChange = output<string | null>();
   protected readonly native = this.bridge.available;
   protected readonly expanded = signal(false);
+  protected readonly discoveryWorkspace = signal<string | null>(null);
   protected readonly busy = signal(false);
   protected readonly feedback = signal("");
   protected readonly registry = signal<WorkspaceRegistry | null>(null);
@@ -38,6 +40,7 @@ export class WorkspacePreferencesOrganism {
           this.attempt += 1;
           this.busy.set(false);
           this.registry.set(null);
+          this.discoveryWorkspace.set(null);
           this.name.set("");
           this.root.set("");
           this.kind.set("personal");
@@ -97,6 +100,14 @@ export class WorkspacePreferencesOrganism {
   protected choose(decision: WorkspaceDiscoveryDecision): void {
     const id = this.registry()?.selected?.id;
     if (id) void this.request(() => this.bridge.chooseWorkspaceOnboarding({ id, decision }));
+  }
+
+  protected toggleDiscovery(id: string): void {
+    if (!this.busy()) this.discoveryWorkspace.update((open) => open === id ? null : id);
+  }
+
+  protected refreshWorkspace(): void {
+    void this.request(() => this.bridge.readWorkspaceRegistry());
   }
 
   private async request(

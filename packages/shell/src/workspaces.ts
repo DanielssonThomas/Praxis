@@ -9,11 +9,19 @@ import { contractVersion, createWorkspaceSchema, workspaceIdSchema } from "@prax
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { OperationalStore, WorkspaceRegistryError } from "@praxis/state";
 import { z } from "zod";
+import { DiscoveryRequestError, WorkspaceDiscovery } from "./workspace-discovery.js";
 
 const route = "/api/workspaces";
-const paths = new Set([route, `${route}/create`, `${route}/select`, `${route}/onboarding`]);
+const discoveryRoute = `${route}/discovery`;
+const paths = new Set([route, `${route}/create`, `${route}/select`, `${route}/onboarding`,
+  discoveryRoute, `${discoveryRoute}/scan`, `${discoveryRoute}/cancel`, `${discoveryRoute}/register`]);
 const selectSchema = z.strictObject({ id: workspaceIdSchema });
 const choiceSchema = selectSchema.extend({ decision: z.enum(["defer", "resume"]) });
+const draftSchema = selectSchema.extend({ scanId: z.uuid() });
+const scanSchema = draftSchema.extend({ roots: z.array(z.string().min(1).max(800).refine((path) => !/[\u0000-\u001f]/.test(path))).min(1).max(4) });
+const registrationSchema = draftSchema.extend({ entries: z.array(z.strictObject({
+  candidate: z.uuid(), alias: z.string().trim().min(1).max(64).regex(/^[\p{L}\p{N}][\p{L}\p{N} ._-]*$/u),
+})).min(1).max(24) });
 
 class WorkspaceRequestError extends Error {
   constructor(readonly status: number, message: string, readonly emptyFoldersKept = false) { super(message); }
@@ -98,6 +106,40 @@ export function workspaceRoutesFromEnv() {
   const operator = localOperatorGuard(digest);
   const loadAuthority = async () => mcpAuthoritySchema.parse(JSON.parse(await readFile(authorityFile, "utf8")));
   let active: { database: string; store: OperationalStore } | undefined;
+  const discovery = new WorkspaceDiscovery();
+
+  async function loadRegistry() {
+    const current = await loadAuthority();
+    const database = resolve(current.database);
+    if ((active && active.database !== database) || current.grants.some(({ tokenDigest }) => tokenDigest === digest)) {
+      throw new WorkspaceRequestError(503, "The workspace authority is unavailable.");
+    }
+    active ??= { database, store: new OperationalStore(database) };
+    return active.store.workspaces;
+  }
+
+  async function discover(path: string, body: unknown, registry: OperationalStore["workspaces"], response: ServerResponse) {
+    if (path === discoveryRoute) {
+      const { id } = input(selectSchema, body, "Choose a registered workspace.");
+      return { repositories: registry.repositoriesFor(id) };
+    }
+    if (path === `${discoveryRoute}/scan`) {
+      const { id, scanId, roots } = input(scanSchema, body, "Choose one to four absolute repository folders.");
+      const connection = new AbortController();
+      const close = () => connection.abort();
+      response.once("close", close);
+      try { return await discovery.scan(registry, id, scanId, roots, connection.signal); }
+      finally { response.off("close", close); }
+    }
+    if (path === `${discoveryRoute}/cancel`) {
+      const { id, scanId } = input(draftSchema, body, "Choose the repository scan to cancel.");
+      discovery.cancel(id, scanId);
+      return { cancelled: true };
+    }
+    const { id, scanId, entries } = input(registrationSchema, body,
+      "Choose up to 24 checkouts and give each repository a short alias using letters, numbers, spaces, dots, underscores or hyphens.");
+    return discovery.register(registry, id, scanId, entries);
+  }
 
   async function view(registry: OperationalStore["workspaces"]) {
     const { records, selected } = registry.snapshot();
@@ -118,20 +160,20 @@ export function workspaceRoutesFromEnv() {
       return true;
     }
     try {
-      const current = await loadAuthority();
-      const database = resolve(current.database);
-      if ((active && active.database !== database) || current.grants.some(({ tokenDigest }) => tokenDigest === digest)) {
-        throw new WorkspaceRequestError(503, "The workspace authority is unavailable.");
-      }
       const method = path === route ? "GET" : "POST";
       if (request.method !== method) {
         response.setHeader("Allow", method);
         throw new WorkspaceRequestError(405, "This workspace route does not support that method.");
       }
-      active ??= { database, store: new OperationalStore(database) };
-      const registry = active.store.workspaces;
+      const registry = await loadRegistry();
       if (method === "POST") {
-        const body = await readOperatorJson(request);
+        const expandedBody = path === `${discoveryRoute}/scan` || path === `${discoveryRoute}/register`;
+        const body = await readOperatorJson(request, expandedBody ? 16 * 1024 : undefined);
+        if (path.startsWith(discoveryRoute)) {
+          const result = await discover(path, body, registry, response);
+          if (!response.destroyed) send(response, 200, result);
+          return true;
+        }
         if (path === `${route}/create`) {
           const requested = input(createWorkspaceSchema, body, "Enter a workspace name and a valid folder.");
           const root = await workspaceRoot(requested.root);
@@ -167,7 +209,8 @@ export function workspaceRoutesFromEnv() {
       }
       send(response, 200, await view(registry));
     } catch (error) {
-      if (error instanceof WorkspaceRequestError) send(response, error.status, {
+      if (error instanceof DiscoveryRequestError) send(response, error.status, { error: error.message });
+      else if (error instanceof WorkspaceRequestError) send(response, error.status, {
         error: error.message, ...(error.emptyFoldersKept ? { emptyFoldersKept: true } : {}),
       });
       else if (error instanceof WorkspaceRegistryError) send(response, error.code === "not_found" ? 404 : 409, {
@@ -179,5 +222,8 @@ export function workspaceRoutesFromEnv() {
     return true;
   }
 
-  return { close: () => active?.store.close(), serve };
+  return {
+    close: () => active?.store.close(), serve,
+    enrollmentPending: async () => (await loadRegistry()).enrollmentPending(),
+  };
 }

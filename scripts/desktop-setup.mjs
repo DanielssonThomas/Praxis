@@ -296,6 +296,7 @@ async function apply(selection, progress) {
       if (settings.worker.runtime !== "hermes") {
         await saveSettings(settingsPath(), { ...settings, worker: { ...settings.worker, runtime: "hermes" } });
       }
+      if (!state.prepared) state.enrollWorkspace = true;
       state.prepared = true;
       await writeLocalFile(stateFile, JSON.stringify(state));
       return inspect(null, true);

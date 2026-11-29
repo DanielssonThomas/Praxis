@@ -8,9 +8,10 @@ import { HostLaunchService } from "../native/host-launch.service";
 export class WorkspaceAccessService {
   private readonly host = inject(HostLaunchService);
   private readonly setup = inject(SetupActivity);
-  private readonly phase = signal<"starting" | "setup" | "workspace">("starting");
+  private readonly phase = signal<"starting" | "setup" | "enrollment" | "workspace">("starting");
   private readonly phases = toObservable(this.phase);
   readonly open = computed(() => this.phase() === "workspace" && this.host.managerConnection() === "connected");
+  readonly enrolling = computed(() => this.phase() === "enrollment");
 
   constructor() {
     effect(() => {
@@ -18,7 +19,7 @@ export class WorkspaceAccessService {
       const status = this.host.managerConnection();
       if (phase === "starting") {
         if (this.setup.preparing()) this.phase.set("setup");
-        else if (status === "connected") this.phase.set("workspace");
+        else if (status === "connected") this.phase.set(this.host.workspaceEnrollmentPending() ? "enrollment" : "workspace");
         // An existing managed gateway may become ready after the local host starts.
         else if (status !== null && !this.host.deviceOperator()) this.phase.set("setup");
       } else if (phase === "workspace" && status !== "connected") {
@@ -35,8 +36,12 @@ export class WorkspaceAccessService {
     );
   }
 
-  enter(): boolean {
-    if (this.setup.busy() || this.host.managerConnection() !== "connected") return false;
+  async enter(): Promise<boolean> {
+    if (this.setup.busy() || !await this.host.refreshEnrollmentDecision()) return false;
+    if (this.host.workspaceEnrollmentPending()) {
+      this.phase.set("enrollment");
+      return false;
+    }
     this.phase.set("workspace");
     return true;
   }

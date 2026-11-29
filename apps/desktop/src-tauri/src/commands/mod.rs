@@ -49,6 +49,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             reports::clear_report_history,
             settings::read_settings,
             settings::save_settings,
+            workspaces::workspace_repository_discovery,
             workspaces::read_workspace_registry,
             workspaces::unlock_workspace_registry,
             workspaces::create_workspace,

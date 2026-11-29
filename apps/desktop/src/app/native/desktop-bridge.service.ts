@@ -43,6 +43,7 @@ export class DesktopBridge {
   readonly kanbanOpenIssue = commands.kanbanOpenIssue;
   readonly readSettings = commands.readSettings;
   readonly saveSettings = commands.saveSettings;
+  readonly workspaceRepositoryDiscovery = commands.workspaceRepositoryDiscovery;
   readonly readWorkspaceRegistry = commands.readWorkspaceRegistry;
   readonly unlockWorkspaceRegistry = commands.unlockWorkspaceRegistry;
   readonly createWorkspace = commands.createWorkspace;

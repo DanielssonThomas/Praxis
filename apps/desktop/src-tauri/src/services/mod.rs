@@ -14,4 +14,5 @@ mod setup_codex;
 pub(crate) mod update;
 #[cfg(windows)]
 mod windows_runtime;
+pub(crate) mod workspace_discovery;
 pub(crate) mod workspaces;

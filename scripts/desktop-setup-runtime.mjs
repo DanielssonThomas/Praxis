@@ -259,6 +259,7 @@ export async function restoreDesktopConnection(root) {
   }
 
   return {
+    enrollWorkspace: state.enrollWorkspace === true,
     ready: () => mcpAvailable(state),
     async readManagerContext(sessionId) {
       const python = await hermesPython(runtimeHome, [binary]);

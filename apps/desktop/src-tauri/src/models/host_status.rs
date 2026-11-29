@@ -64,6 +64,8 @@ pub(crate) struct HostStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     device_operator: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    workspace_enrollment_pending: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     retry_after_ms: Option<u16>,
 }
 
@@ -78,6 +80,7 @@ impl HostStatus {
             node_version: None,
             manager_connection: None,
             device_operator: None,
+            workspace_enrollment_pending: None,
             retry_after_ms: Some(250),
         }
     }
@@ -86,12 +89,14 @@ impl HostStatus {
         node_version: String,
         manager_connection: ManagerConnection,
         device_operator: Option<bool>,
+        workspace_enrollment_pending: Option<bool>,
     ) -> Self {
         Self {
             stage: HostStage::Ready,
             node_version: Some(node_version),
             manager_connection: Some(manager_connection),
             device_operator,
+            workspace_enrollment_pending,
             retry_after_ms: None,
         }
     }
@@ -113,6 +118,7 @@ mod tests {
             to_value(HostStatus::ready(
                 "24.22.3".into(),
                 ManagerConnection::Connected,
+                None,
                 None,
             ))
             .unwrap(),

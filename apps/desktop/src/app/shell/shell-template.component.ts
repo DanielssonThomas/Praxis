@@ -2,7 +2,7 @@ import { afterNextRender, Component, computed, effect, inject, Injector, signal,
 import { Title } from "@angular/platform-browser";
 import { RouterOutlet } from "@angular/router";
 import { ActivityPanelOrganism, ActivityService } from "../features/activity";
-import { SetupActivity, SetupGuideOrganism } from "../features/setup";
+import { SetupActivity, SetupGuideOrganism, WorkspaceEnrollmentOrganism } from "../features/setup";
 import { DesktopBridge } from "../native/desktop-bridge.service";
 import { CommandBarMolecule } from "./command-bar/command-bar-molecule.component";
 import { MANAGER_COMMANDS } from "./manager-commands";
@@ -14,7 +14,7 @@ import { WorkspaceAccessService } from "./workspace-access.service";
 
 @Component({
   selector: "praxis-shell",
-  imports: [RouterOutlet, ActivityPanelOrganism, CommandBarMolecule, HostLaunchMolecule, SetupGuideOrganism, ShellMenuOrganism],
+  imports: [RouterOutlet, ActivityPanelOrganism, CommandBarMolecule, HostLaunchMolecule, SetupGuideOrganism, ShellMenuOrganism, WorkspaceEnrollmentOrganism],
   templateUrl: "./shell-template.component.html",
   styleUrl: "./shell-template.component.css",
 })
@@ -47,7 +47,7 @@ export class ShellTemplate {
     if (this.setupBusy()) return;
     this.handingOff.set(true);
     try {
-      if (!this.access.enter()) return;
+      if (!await this.access.enter()) return;
       await this.navigation.navigate("manager", { onSameUrlNavigation: "reload" });
       afterNextRender({ write: () => this.composer()?.focus() }, { injector: this.injector });
     } finally {

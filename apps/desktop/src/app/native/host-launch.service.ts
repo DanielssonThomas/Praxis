@@ -13,6 +13,7 @@ export class HostLaunchService {
   readonly runtimeVersion = signal<string | null>(null);
   readonly managerConnection = signal<ManagerConnection | null>(this.native ? null : "unconfigured");
   readonly deviceOperator = signal(false);
+  readonly workspaceEnrollmentPending = signal(false);
   readonly canRetry = signal(false);
   readonly retrying = signal(false);
   private pendingCheck?: Promise<void>;
@@ -62,6 +63,12 @@ export class HostLaunchService {
     this.managerConnection.set("connected");
   }
 
+  async refreshEnrollmentDecision(): Promise<boolean> {
+    await this.pendingCheck;
+    await this.refresh();
+    return this.status() === null && this.managerConnection() === "connected";
+  }
+
   private async checkStatus(): Promise<void> {
     const revision = this.statusRevision;
     let nextPoll = HEALTH_CHECK_INTERVAL_MS;
@@ -79,7 +86,10 @@ export class HostLaunchService {
       this.status.set(starting ? "Starting the local Praxis host." : null);
       this.runtimeVersion.set(result.data.nodeVersion);
       this.deviceOperator.set(result.data.deviceOperator === true);
-      if (!starting) this.managerConnection.set(result.data.managerConnection ?? "unavailable");
+      if (!starting) {
+        this.workspaceEnrollmentPending.set(result.data.workspaceEnrollmentPending === true);
+        this.managerConnection.set(result.data.managerConnection ?? "unavailable");
+      }
       else if (this.managerConnection() !== null) this.managerConnection.set("unavailable");
       this.canRetry.set(false);
       nextPoll = result.data.retryAfterMs ?? nextPoll;

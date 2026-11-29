@@ -15,21 +15,26 @@ import { OperationalStore } from "@praxis/state";
 const token = "workspace-registry-fixture-operator";
 const digest = createHash("sha256").update(token).digest("hex");
 
-async function startHost(root, hosts, preload) {
+async function startHost(root, hosts, preload, desktop = true) {
   const host = spawn(process.execPath, [
     ...(preload ? ["--import", pathToFileURL(preload).href] : []), "packages/shell/dist/cli.js",
   ], {
     env: {
       HOME: root, USERPROFILE: root, PRAXIS_CONFIG_FILE: join(root, "settings.json"),
       PRAXIS_MCP_CONFIG_FILE: join(root, "authority.json"), PRAXIS_OPERATOR_TOKEN_DIGEST: digest,
-      PRAXIS_DESKTOP_HOST: "1", PRAXIS_PORT: "0",
+      PRAXIS_DESKTOP_HOST: desktop ? "1" : "0", PRAXIS_PORT: "0",
     },
     stdio: ["pipe", "pipe", "inherit"],
   });
   const exited = once(host, "exit");
   async function close() {
-    if (!host.stdin.writableEnded) host.stdin.end();
-    assert.deepEqual(await exited, [0, null]);
+    if (desktop) {
+      if (!host.stdin.writableEnded) host.stdin.end();
+      assert.deepEqual(await exited, [0, null]);
+    } else {
+      host.kill();
+      assert.deepEqual(await exited, [null, "SIGTERM"]);
+    }
   }
   hosts.push(close);
   const ready = await Promise.race([
@@ -71,7 +76,7 @@ async function workspaceFixture(t) {
     writeFile(join(root, "settings.json"), settings),
     writeFile(join(root, "authority.json"), authority),
   ]);
-  return { root, database, settings, authority, start: (preload) => startHost(root, hosts, preload) };
+  return { root, database, settings, authority, start: (preload, desktop) => startHost(root, hosts, preload, desktop) };
 }
 
 test("the native host keeps workspace roots, initial mode, deferred discovery and selection across restart", { timeout: 15_000 }, async (t) => {
@@ -237,3 +242,311 @@ test("an exited host's preparation reservation can be recovered on retry", { tim
   assert.equal(result.status, 200);
   assert.equal((await result.json()).selected.name, workspace.name);
 });
+
+test("repository discovery confines Git metadata, resolves aliases and keeps checkout identity after rename and restart", { timeout: 30_000 }, async (t) => {
+  const { root, start } = await workspaceFixture(t);
+  const scanRoot = join(root, "Selected Git folders");
+  const primary = join(scanRoot, "Local Repository");
+  const linked = join(scanRoot, "Linked Checkout");
+  const external = join(root, "Outside selected roots");
+  const dependencies = join(scanRoot, "node_modules", "Generated Repo");
+  const ambiguous = join(scanRoot, "other", "Local Repository");
+  for (const directory of [primary, external, dependencies, ambiguous]) await mkdir(directory, { recursive: true });
+  const git = async (path, ...args) => {
+    const command = spawn("git", ["-C", path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], {
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(root, "empty-git-config") },
+      stdio: "ignore",
+    });
+    assert.deepEqual(await once(command, "exit"), [0, null]);
+  };
+  for (const directory of [primary, external, dependencies, ambiguous]) {
+    await git(directory, "init", "--quiet");
+    await git(directory, "commit", "--quiet", "--allow-empty", "-m", "Fixture");
+  }
+  await git(primary, "worktree", "add", "--quiet", "--detach", linked);
+  await git(ambiguous, "remote", "add", "origin", "https://username:disposable-remote-secret@example.invalid/company/project.git?credential=disposable-second-secret");
+  await mkdir(join(scanRoot, "Escaped Git metadata"));
+  await writeFile(join(scanRoot, "Escaped Git metadata", ".git"), "gitdir: " + join(external, ".git") + "\n");
+  await symlink(scanRoot, join(scanRoot, "Loop"), process.platform === "win32" ? "junction" : "dir");
+
+  const host = await start();
+  const { selected } = await (await host.request("/create", { name: "Discovery", kind: "personal", mode: "new", root: join(root, "Workspace") })).json();
+  const scan = (current, scanId, roots = [scanRoot]) => current.request("/discovery/scan", { id: selected.id, scanId, roots });
+  const scanId = "c44b4f93-e685-4862-aedc-e0de386bc6de";
+  assert.equal((await host.request("/discovery/scan", { id: selected.id, scanId, roots: [scanRoot] }, { authorized: false })).status, 401,
+    "a scan must go through the authenticated local operator boundary");
+  const response = await scan(host, scanId);
+  assert.equal(response.status, 200);
+  const body = await response.text();
+  assert.doesNotMatch(body, /disposable-(?:remote|second)-secret|Outside selected roots/);
+  const report = JSON.parse(body);
+  assert.deepEqual(report.scannedRoots, [await realpath(scanRoot)]);
+  assert.equal(report.partial, true);
+  assert.ok(report.excluded.some(({ reason }) => reason === "redirected"));
+  assert.ok(report.excluded.some(({ reason }) => reason === "generated"));
+  assert.ok(report.failures.some(({ reason }) => reason === "outside_scope"));
+  assert.equal(report.candidates.length, 3);
+  const normal = report.candidates.find(({ path }) => path === primary);
+  const worktree = report.candidates.find(({ path }) => path === linked);
+  const collision = report.candidates.find(({ path }) => path === ambiguous);
+  assert.equal(normal.group, worktree.group);
+  assert.notEqual(normal.group, collision.group);
+  const save = (current, scanId, entries) => current.request("/discovery/register", { id: selected.id, scanId, entries });
+  assert.equal((await save(host, scanId, [{ candidate: normal.key, alias: "Local" }, { candidate: collision.key, alias: "local" }])).status, 409);
+  const saved = await (await save(host, scanId, [{ candidate: normal.key, alias: "Local" }, { candidate: worktree.key, alias: "Local" },
+    { candidate: collision.key, alias: "External alias" }])).json();
+  assert.equal(saved.repositories.length, 2);
+  const known = saved.repositories.find(({ alias }) => alias === "Local");
+  assert.equal(known.name, "Local Repository", "the alias must be independent of the stable repository name");
+  const checkout = known.checkouts.find(({ path }) => path === primary);
+  await host.close();
+  const reopened = await start();
+  const read = await (await reopened.request("/discovery", { id: selected.id })).json();
+  assert.deepEqual(read.repositories, saved.repositories);
+  assert.equal((await (await reopened.request()).json()).selected.onboarding.discovery, "ready");
+  // A different no-remote checkout preserves its physical directory anchor under a same-volume rename.
+  const { rename } = await import("node:fs/promises");
+  const renamed = join(scanRoot, "Renamed Local Repository");
+  await git(primary, "worktree", "remove", "--force", linked);
+  await rename(primary, renamed);
+  const nextId = "c44b4f93-e685-4862-aedc-e0de386bc6df";
+  const next = await (await scan(reopened, nextId)).json();
+  const moved = next.candidates.find(({ path }) => path === renamed);
+  assert.equal(moved.alias, "Local");
+  const updated = await (await save(reopened, nextId, [{ candidate: moved.key, alias: "Revised alias" }])).json();
+  const same = updated.repositories.find(({ alias }) => alias === "Revised alias");
+  assert.equal(same.name, known.name);
+  assert.equal(same.id, known.id);
+  assert.equal(same.checkouts.find(({ path }) => path === renamed).id, checkout.id);
+});
+
+test("selected scan roots never enter a registered workspace's physical Praxis-managed folder", { timeout: 15_000 }, async (t) => {
+  const { root, start } = await workspaceFixture(t);
+  const workspace = join(root, "Managed workspace");
+  const managed = join(workspace, process.platform === "win32" ? "Praxis" : "praxis");
+  await mkdir(join(managed, "Generated code", ".git", "objects"), { recursive: true });
+  await writeFile(join(managed, "Generated code", ".git", "HEAD"), "ref: refs/heads/main\n");
+  const desktop = await start();
+  const { selected } = await (await desktop.request("/create", { root: workspace, name: "Managed", mode: "existing", kind: "work" })).json();
+  const result = await desktop.request("/discovery/scan", { id: selected.id,
+    scanId: "a44b4f93-e685-4862-aedc-e0de386bc6df", roots: [managed] });
+  const report = await result.json();
+  assert.deepEqual(report.scannedRoots, []);
+  assert.deepEqual(report.candidates, []);
+  assert.deepEqual(report.excluded, [{ path: managed, reason: "managed" }]);
+});
+
+
+test("scans preserve independent checkout and submodule relationships on the host shell", { timeout: 30_000 }, async (t) => {
+  const { root, start } = await workspaceFixture(t);
+  const chosen = join(root, "Chosen roots");
+  const primary = join(chosen, "First repo");
+  const clone = join(chosen, "Second repo");
+  const moduleSource = join(root, "Module source");
+  const module = join(primary, "modules", "dependency");
+  for (const folder of [primary, moduleSource]) await mkdir(folder, { recursive: true });
+  const git = async (folder, ...args) => {
+    const command = spawn("git", ["-C", folder, "-c", "protocol.file.allow=always", "-c", "user.name=Fixture",
+      "-c", "user.email=fixture@example.invalid", ...args], {
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(root, "empty-git-config") },
+      stdio: "ignore",
+    });
+    assert.deepEqual(await once(command, "exit"), [0, null]);
+  };
+  for (const folder of [primary, moduleSource]) {
+    await git(folder, "init", "--quiet");
+    await git(folder, "commit", "--quiet", "--allow-empty", "-m", "Fixture");
+  }
+  await git(primary, "clone", "--quiet", "--no-hardlinks", primary, clone);
+  await git(primary, "submodule", "add", "--quiet", moduleSource, "modules/dependency");
+  await git(primary, "remote", "add", "origin", "git@github.com:Fixture/Project.git");
+  await git(clone, "remote", "set-url", "origin", "https://GitHub.com/fixture/project.git");
+  const includeConfig = join(root, "excluded-config");
+  await writeFile(includeConfig, "[remote \"origin\"]\n url = https://include.example.invalid/disposable/secret\n");
+  await git(primary, "config", "--add", "include.path", includeConfig);
+  const host = await start(undefined, false);
+  assert.equal((await host.status()).status, 404, "the generic host is using its ordinary startup entry point");
+  const { selected } = await (await host.request("/create", { name: "Existing", kind: "work", mode: "existing", root: join(root, "Workspace") })).json();
+  const scanId = "c44b4f93-e685-4862-aedc-e0de386bc6d1";
+  const result = await host.request("/discovery/scan", { id: selected.id, scanId, roots: [chosen] });
+  assert.equal(result.status, 200);
+  const wire = await result.text();
+  assert.doesNotMatch(wire, /include\.example\.invalid|Module source|excluded-config/);
+  const report = JSON.parse(wire);
+  const normal = report.candidates.find(({ path }) => path === primary);
+  const independent = report.candidates.find(({ path }) => path === clone);
+  const embedded = report.candidates.find(({ path }) => path === module);
+  assert.ok(normal && independent && embedded);
+  assert.equal(normal.group, independent.group);
+  assert.notEqual(embedded.group, normal.group);
+  assert.equal(independent.linked, false);
+  assert.equal(embedded.parent, normal.key);
+  assert.deepEqual(report.scannedRoots, [chosen]);
+  const saved = await (await host.request("/discovery/register", { id: selected.id, scanId, entries: [
+    { candidate: normal.key, alias: "Forge" }, { candidate: independent.key, alias: "Forge" },
+  ] })).json();
+  assert.equal(saved.repositories.length, 1);
+  assert.equal(saved.repositories[0].checkouts.length, 2);
+  assert.ok(saved.repositories[0].checkouts.every(({ path }) => path === clone || path === primary));
+});
+
+test("cancelling a blocked walk settles immediately and cannot replace a retry's report", { timeout: 15_000 }, async (t) => {
+  const { root, start } = await workspaceFixture(t);
+  const blocked = join(root, "Blocked Git scope");
+  const available = join(root, "Available Git scope");
+  const reached = join(root, "blocked-reached");
+  const release = join(root, "blocked-release");
+  for (const folder of [blocked, available]) {
+    await mkdir(join(folder, ".git", "objects"), { recursive: true });
+    await writeFile(join(folder, ".git", "HEAD"), "ref: refs/heads/main\n");
+  }
+  const preload = join(root, "pause-scan.mjs");
+  await writeFile(preload, `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { setTimeout as delay } from 'node:timers/promises';
+    const original = fs.opendir;
+    fs.opendir = async (path, ...args) => {
+      if (path === ${JSON.stringify(blocked)}) {
+        await fs.writeFile(${JSON.stringify(reached)}, "");
+        while (!await fs.access(${JSON.stringify(release)}).then(() => true, () => false)) await delay(10);
+      }
+      return original(path, ...args);
+    };
+    syncBuiltinESMExports();
+  `);
+  const host = await start(preload);
+  const { selected } = await (await host.request("/create", { name: "Cancellation", kind: "work", mode: "new", root: join(root, "Workspace") })).json();
+  const id = selected.id;
+  const scanId = "c44b4f93-e685-4862-aedc-e0de386bc6d2";
+  const blockedScan = host.request("/discovery/scan", { id, scanId, roots: [blocked] });
+  try {
+    const deadline = Date.now() + 2_000;
+    while (!await access(reached).then(() => true, () => false)) {
+      assert.ok(Date.now() < deadline, "the controlled scan should reach the paused filesystem call");
+      await delay(10);
+    }
+    const cancelled = await host.request("/discovery/cancel", { id, scanId });
+    assert.equal(cancelled.status, 200);
+    const discarded = await (await blockedScan).json();
+    assert.deepEqual(discarded.candidates, []);
+    assert.equal(discarded.cancelled, true);
+    assert.equal((await (await host.request()).json()).selected.onboarding.discovery, "waiting");
+    const retryId = "c44b4f93-e685-4862-aedc-e0de386bc6d3";
+    const retried = await (await host.request("/discovery/scan", { id, scanId: retryId, roots: [available] })).json();
+    assert.equal(retried.candidates.length, 1);
+    assert.equal(retried.candidates[0].path, available);
+    await writeFile(release, "");
+    await delay(50);
+    assert.equal((await host.request("/discovery/register", {
+      id, scanId: retryId, entries: [{ candidate: retried.candidates[0].key, alias: "Recovered" }],
+    })).status, 200);
+    assert.deepEqual((await (await host.request("/discovery", { id })).json()).repositories.map(({ alias }) => alias), ["Recovered"]);
+  } finally { await writeFile(release, ""); }
+});
+
+test("discovery accepts valid multibyte folder selections beyond the generic operator payload limit", { timeout: 15_000 }, async (t) => {
+  const { root, start } = await workspaceFixture(t);
+  const roots = [];
+  for (let index = 1; index <= 4; index += 1) {
+    const chosen = join(root, "Selection " + index, ...Array(6).fill("資".repeat(75)));
+    await mkdir(chosen, { recursive: true });
+    roots.push(chosen);
+  }
+  const host = await start();
+  const { selected } = await (await host.request("/create", { name: "Unicode", kind: "work", mode: "existing", root: join(root, "Workspace") })).json();
+  const payload = { id: selected.id, scanId: "c44b4f93-e685-4862-aedc-e0de386bc6d4", roots };
+  assert.ok(Buffer.byteLength(JSON.stringify(payload)) > 4_096);
+  const result = await host.request("/discovery/scan", payload);
+  assert.equal(result.status, 200);
+  assert.deepEqual((await result.json()).scannedRoots, roots);
+});
+
+
+test("choosing a junction or its descendant cannot authorize its physical target", { timeout: 15_000 }, async (t) => {
+  const { root, start } = await workspaceFixture(t);
+  const approved = join(root, "Chosen root");
+  const outside = join(root, "Unapproved target");
+  const redirected = join(approved, "Typed redirect");
+  await mkdir(approved);
+  const repo = join(outside, "Hidden Checkout");
+  await mkdir(join(repo, ".git", "objects"), { recursive: true });
+  await writeFile(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+  await symlink(outside, redirected, process.platform === "win32" ? "junction" : "dir");
+  const host = await start();
+  const { selected } = await (await host.request("/create", { name: "Root guard", kind: "work", mode: "existing", root: join(root, "Workspace") })).json();
+  const roots = [redirected, join(redirected, "Hidden Checkout")];
+  if (process.platform === "win32") roots.push(join(root, "CHOSEN ROOT"));
+  const res = await host.request("/discovery/scan", { id: selected.id,
+    scanId: "c44b4f93-e685-4862-aedc-e0de386bc6d5", roots });
+  assert.equal(res.status, 200);
+  const report = await res.json();
+  assert.deepEqual(report.candidates, []);
+  assert.deepEqual(report.scannedRoots, process.platform === "win32" ? [approved] : []);
+  assert.deepEqual(report.failures.map(({ reason }) => reason), ["redirected", "redirected"]);
+});
+
+test("registration rejects a replacement checkout even when the original Git directory was retained", { timeout: 15_000 }, async (t) => {
+  const { root, start } = await workspaceFixture(t);
+  const chosen = join(root, "Chosen root");
+  const repo = join(chosen, "Checked out");
+  const previous = join(root, "Original directory");
+  await mkdir(join(repo, ".git", "objects"), { recursive: true });
+  await writeFile(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+  const host = await start();
+  const { selected } = await (await host.request("/create", { name: "Checkout guard", kind: "work", mode: "existing", root: join(root, "Workspace") })).json();
+  const scanId = "c44b4f93-e685-4862-aedc-e0de386bc6d6";
+  const { candidates } = await (await host.request("/discovery/scan", { id: selected.id, scanId, roots: [chosen] })).json();
+  assert.equal(candidates.length, 1);
+  const { rename } = await import("node:fs/promises");
+  await rename(repo, previous);
+  await mkdir(repo);
+  await rename(join(previous, ".git"), join(repo, ".git"));
+  const result = await host.request("/discovery/register", { id: selected.id, scanId,
+    entries: [{ candidate: candidates[0].key, alias: "Replaced" }] });
+  assert.equal(result.status, 409);
+  assert.deepEqual((await (await host.request("/discovery", { id: selected.id })).json()).repositories, []);
+});
+
+
+for (const batch of [true, false]) {
+  test("discovery rejects conflicting gitfiles " + (batch ? "in one selection" : "across registrations"), { timeout: 15_000 }, async (t) => {
+    const { root, start } = await workspaceFixture(t);
+    const chosen = join(root, "Chosen root");
+    const metadata = join(chosen, "Shared Git data");
+    const first = join(chosen, "First checkout");
+    const second = join(chosen, "Second checkout");
+    await mkdir(join(metadata, "objects"), { recursive: true });
+    await writeFile(join(metadata, "HEAD"), "ref: refs/heads/main\n");
+    for (const folder of [first, second]) {
+      await mkdir(folder);
+      await writeFile(join(folder, ".git"), "gitdir: ../Shared Git data\n");
+    }
+    const host = await start();
+    const { selected } = await (await host.request("/create", { name: "Gitfile conflict", kind: "work", mode: "existing", root: join(root, "Workspace") })).json();
+    const scan = async (scanId) => {
+      const result = await host.request("/discovery/scan", { id: selected.id, scanId, roots: [chosen] });
+      assert.equal(result.status, 200);
+      return (await result.json()).candidates;
+    };
+    const save = (scanId, candidates) => host.request("/discovery/register", { id: selected.id, scanId,
+      entries: candidates.map(({ key }) => ({ candidate: key, alias: "Shared metadata" })) });
+    const persisted = async () => (await (await host.request("/discovery", { id: selected.id })).json()).repositories;
+    const firstId = "c44b4f93-e685-4862-aedc-e0de386bc6d7";
+    const report = await scan(firstId);
+    assert.equal(report.length, 2);
+    if (batch) {
+      const conflict = await save(firstId, report);
+      assert.equal(conflict.status, 409, "registering both paths must not silently keep just one");
+      assert.deepEqual(await persisted(), []);
+      return;
+    }
+    const normal = report.find(({ path }) => path === first);
+    assert.equal((await save(firstId, [normal])).status, 200, "the operator can explicitly choose one checkout");
+    const previous = await persisted();
+    const retryId = "c44b4f93-e685-4862-aedc-e0de386bc6d8";
+    const other = (await scan(retryId)).find(({ path }) => path === second);
+    assert.equal((await save(retryId, [other])).status, 409, "another checkout directory cannot claim its registered identity");
+    assert.deepEqual(await persisted(), previous);
+  });
+}

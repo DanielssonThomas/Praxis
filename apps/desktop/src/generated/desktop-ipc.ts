@@ -39,6 +39,7 @@ export const commands = {
 	clearReportHistory: (days: number, confirmation: ReportHistoryConfirmation, options?: InvokeOptions) => typedError<ReportResult_Serialize, WorkflowError>(__TAURI_INVOKE("clear_report_history", { days, confirmation }, options)),
 	readSettings: (options?: InvokeOptions) => typedError<PortableSettings_Serialize, WorkflowError>(__TAURI_INVOKE("read_settings", undefined, options)),
 	saveSettings: (settings: PortableSettings_Deserialize, options?: InvokeOptions) => typedError<PortableSettings_Serialize, WorkflowError>(__TAURI_INVOKE("save_settings", { settings }, options)),
+	workspaceRepositoryDiscovery: (request: DiscoveryRequest, options?: InvokeOptions) => typedError<DiscoveryResult_Serialize, WorkflowError>(__TAURI_INVOKE("workspace_repository_discovery", { request }, options)),
 	readWorkspaceRegistry: (options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("read_workspace_registry", undefined, options)),
 	unlockWorkspaceRegistry: (credential: string, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_workspace_registry", { credential }, options)),
 	createWorkspace: (workspace: CreateWorkspace, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("create_workspace", { workspace }, options)),
@@ -119,6 +120,62 @@ export type DesktopUpdateResult = {
 	version: string,
 };
 
+export type DiscoveryCancellation = {
+	cancelled: boolean,
+};
+
+export type DiscoveryIssue = {
+	path: string,
+	reason: DiscoveryIssueReason,
+};
+
+export type DiscoveryIssueReason = "outside_scope" | "unavailable" | "invalid_metadata" | "redirected" | "limit" | "generated" | "managed" | "unsupported_path";
+
+export type DiscoveryReport = DiscoveryReport_Serialize | DiscoveryReport_Deserialize;
+
+export type DiscoveryReport_Deserialize = {
+	scannedRoots: string[],
+	scannedDirectories: number,
+	excluded: DiscoveryIssue[],
+	excludedCount: number,
+	failures: DiscoveryIssue[],
+	failureCount: number,
+	limited: boolean,
+	partial: boolean,
+	cancelled: boolean,
+	candidates: RepositoryCandidate_Deserialize[],
+};
+
+export type DiscoveryReport_Serialize = {
+	scannedRoots: string[],
+	scannedDirectories: number,
+	excluded: DiscoveryIssue[],
+	excludedCount: number,
+	failures: DiscoveryIssue[],
+	failureCount: number,
+	limited: boolean,
+	partial: boolean,
+	cancelled: boolean,
+	candidates: RepositoryCandidate_Serialize[],
+};
+
+export type DiscoveryRequest = { action: "read"; data: DiscoveryWorkspace } | { action: "scan"; data: ScanRepositories } | { action: "cancel"; data: DiscoveryScanRef } | { action: "register"; data: RegisterRepositories };
+
+export type DiscoveryResult = DiscoveryResult_Serialize | DiscoveryResult_Deserialize;
+
+export type DiscoveryResult_Deserialize = { stage: "report"; data: DiscoveryReport_Deserialize } | { stage: "registry"; data: RepositoryRegistry } | { stage: "cancellation"; data: DiscoveryCancellation };
+
+export type DiscoveryResult_Serialize = { stage: "report"; data: DiscoveryReport_Serialize } | { stage: "registry"; data: RepositoryRegistry } | { stage: "cancellation"; data: DiscoveryCancellation };
+
+export type DiscoveryScanRef = {
+	id: string,
+	scanId: string,
+};
+
+export type DiscoveryWorkspace = {
+	id: string,
+};
+
 export type DisplayPreferences = {
 	autoPresent: boolean,
 };
@@ -134,6 +191,7 @@ export type HostStatus_Deserialize = {
 	nodeVersion?: string | null,
 	managerConnection?: ManagerConnection | null,
 	deviceOperator?: boolean | null,
+	workspaceEnrollmentPending?: boolean | null,
 	retryAfterMs?: number | null,
 };
 
@@ -142,6 +200,7 @@ export type HostStatus_Serialize = {
 	nodeVersion: string | null,
 	managerConnection?: ManagerConnection,
 	deviceOperator?: boolean,
+	workspaceEnrollmentPending?: boolean,
 	retryAfterMs?: number,
 };
 
@@ -556,6 +615,24 @@ export type ProviderInvestigation_Serialize = {
 
 export type ProviderSetup = "ready" | "choose";
 
+export type RegisterRepositories = {
+	id: string,
+	scanId: string,
+	entries: RepositorySelection[],
+};
+
+export type RegisteredCheckout = {
+	id: string,
+	path: string,
+};
+
+export type RegisteredRepository = {
+	id: string,
+	name: string,
+	alias: string,
+	checkouts: RegisteredCheckout[],
+};
+
 export type ReportBucket = ReportBucket_Serialize | ReportBucket_Deserialize;
 
 export type ReportBucket_Deserialize = {
@@ -647,7 +724,46 @@ export type ReportUnlock = {
 	days: number,
 };
 
+export type RepositoryCandidate = RepositoryCandidate_Serialize | RepositoryCandidate_Deserialize;
+
+export type RepositoryCandidate_Deserialize = {
+	key: string,
+	group: string,
+	label: string,
+	path: string,
+	linked: boolean,
+	parent?: string | null,
+	remoteLabel?: string | null,
+	alias?: string | null,
+};
+
+export type RepositoryCandidate_Serialize = {
+	key: string,
+	group: string,
+	label: string,
+	path: string,
+	linked: boolean,
+	parent: string | null,
+	remoteLabel: string | null,
+	alias: string | null,
+};
+
+export type RepositoryRegistry = {
+	repositories: RegisteredRepository[],
+};
+
+export type RepositorySelection = {
+	candidate: string,
+	alias: string,
+};
+
 export type ResourceKind = "task" | "session";
+
+export type ScanRepositories = {
+	id: string,
+	scanId: string,
+	roots: string[],
+};
 
 export type SelectWorkspace = {
 	id: string,

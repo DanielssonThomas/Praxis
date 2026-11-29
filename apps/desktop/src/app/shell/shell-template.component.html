@@ -10,6 +10,8 @@
       @if (access.open()) {
         @if (navigation.view().id !== 'setup') { <praxis-host-launch /> }
         <router-outlet />
+      } @else if (access.enrolling()) {
+        <praxis-workspace-enrollment [attr.inert]="handingOff() ? '' : null" (finished)="openWorkspace()" />
       } @else {
         <praxis-setup [attr.inert]="handingOff() ? '' : null"
           [workspaceEntry]="true" (workspaceRequested)="openWorkspace()" />
