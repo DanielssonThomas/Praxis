@@ -43,13 +43,13 @@ export class DesktopBridge {
   readonly kanbanOpenIssue = commands.kanbanOpenIssue;
   readonly readSettings = commands.readSettings;
   readonly saveSettings = commands.saveSettings;
+  readonly workspaceRepositoryDiscovery = commands.workspaceRepositoryDiscovery;
   readonly readWorkspaceRegistry = commands.readWorkspaceRegistry;
   readonly unlockWorkspaceRegistry = commands.unlockWorkspaceRegistry;
   readonly createWorkspace = commands.createWorkspace;
   readonly selectWorkspace = commands.selectWorkspace;
   readonly chooseWorkspaceOnboarding = commands.chooseWorkspaceOnboarding;
   readonly pickWorkspaceRoot = commands.pickWorkspaceRoot;
-  readonly workspaceRepositoryDiscovery = commands.workspaceRepositoryDiscovery;
 
   windowAction(action: "minimize" | "toggleMaximize" | "close"): Promise<void> {
     return getCurrentWindow()[action]();

@@ -39,13 +39,13 @@ export const commands = {
 	clearReportHistory: (days: number, confirmation: ReportHistoryConfirmation, options?: InvokeOptions) => typedError<ReportResult_Serialize, WorkflowError>(__TAURI_INVOKE("clear_report_history", { days, confirmation }, options)),
 	readSettings: (options?: InvokeOptions) => typedError<PortableSettings_Serialize, WorkflowError>(__TAURI_INVOKE("read_settings", undefined, options)),
 	saveSettings: (settings: PortableSettings_Deserialize, options?: InvokeOptions) => typedError<PortableSettings_Serialize, WorkflowError>(__TAURI_INVOKE("save_settings", { settings }, options)),
+	workspaceRepositoryDiscovery: (request: DiscoveryRequest, options?: InvokeOptions) => typedError<DiscoveryResult_Serialize, WorkflowError>(__TAURI_INVOKE("workspace_repository_discovery", { request }, options)),
 	readWorkspaceRegistry: (options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("read_workspace_registry", undefined, options)),
 	unlockWorkspaceRegistry: (credential: string, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_workspace_registry", { credential }, options)),
 	createWorkspace: (workspace: CreateWorkspace, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("create_workspace", { workspace }, options)),
 	selectWorkspace: (selection: SelectWorkspace, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("select_workspace", { selection }, options)),
 	chooseWorkspaceOnboarding: (choice: ChooseWorkspaceOnboarding, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("choose_workspace_onboarding", { choice }, options)),
 	pickWorkspaceRoot: (directory: string | null, options?: InvokeOptions) => typedError<string | null, WorkflowError>(__TAURI_INVOKE("pick_workspace_root", { directory }, options)),
-	workspaceRepositoryDiscovery: (request: DiscoveryRequest, options?: InvokeOptions) => typedError<DiscoveryResult_Serialize, WorkflowError>(__TAURI_INVOKE("workspace_repository_discovery", { request }, options)),
 	updateDesktop: (progress: Channel<DesktopUpdateProgress>, options?: InvokeOptions) => typedError<DesktopUpdateResult, WorkflowError>(__TAURI_INVOKE("update_desktop", { progress }, options)),
 };
 
