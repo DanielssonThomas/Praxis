@@ -9,19 +9,25 @@ ol {
   list-style: none;
 }
 
-li { min-inline-size: 0; }
-li strong { color: var(--muted); font-size: 0.78rem; }
-li p { margin: 0.25rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-
-.user {
-  justify-self: end;
+ol > li {
   box-sizing: border-box;
-  max-inline-size: min(88%, 36rem);
+  min-inline-size: 0;
   padding: 0.55rem 0.8rem 0.65rem;
   border: 1px solid var(--border);
   border-radius: 0.9rem;
-  background: var(--panel);
+  background: var(--panel-raised);
 }
+
+li > strong { color: var(--muted); font-size: 0.78rem; }
+li > p { margin: 0.25rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+ol > li.user {
+  justify-self: end;
+  max-inline-size: min(88%, 36rem);
+  background: var(--accent-soft);
+}
+
+.user > strong { color: var(--accent); }
 
 aside { margin-block-start: 0.8rem; }
 
