@@ -1,6 +1,7 @@
 use crate::models::workflow_error::{WorkflowError, WorkflowErrorCode};
 use crate::models::workspaces::{
-    ChooseWorkspaceOnboarding, CreateWorkspace, SelectWorkspace, WorkspaceRegistry,
+    ChooseWorkspaceOnboarding, CreateWorkspace, SelectWorkspace, WorkspaceFailure,
+    WorkspaceRegistry,
 };
 use crate::services::host_http::{HostClient, read_json, transport_error};
 use crate::state::host::ManagedHost;
@@ -46,17 +47,20 @@ pub(crate) async fn execute(
     sessions: &OperatorSessions,
     operation: WorkspaceOperation,
 ) -> Result<WorkspaceRegistry, WorkflowError> {
-    let authorization = sessions.get(SCOPE).ok_or_else(|| {
-        WorkflowError::new(
-            WorkflowErrorCode::Locked,
-            "Enter the operator credential to manage workspaces.",
-        )
-    })?;
-    let result = request(client, host, authorization, operation).await;
+    let result = request(client, host, require_session(sessions)?, operation).await;
     if result.as_ref().is_err_and(|error| error.is_denied()) {
         sessions.clear(SCOPE);
     }
     result
+}
+
+pub(crate) fn require_session(sessions: &OperatorSessions) -> Result<HeaderValue, WorkflowError> {
+    sessions.get(SCOPE).ok_or_else(|| {
+        WorkflowError::new(
+            WorkflowErrorCode::Locked,
+            "Enter the operator credential to manage workspaces.",
+        )
+    })
 }
 
 async fn request(
@@ -82,16 +86,38 @@ async fn request(
         WorkspaceOperation::Choose(choice) => builder.json(&choice),
     };
     let response = builder.send().await.map_err(transport_error)?;
-    match response.status() {
-        StatusCode::OK => Ok(read_json(response, RESPONSE_LIMIT).await?),
+    let status = response.status();
+    if status == StatusCode::OK {
+        return Ok(read_json(response, RESPONSE_LIMIT).await?);
+    }
+    let failure = read_json::<WorkspaceFailure>(response, 1024)
+        .await
+        .unwrap_or_default();
+    match status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(rejected_credential()),
+        StatusCode::CONFLICT if failure.busy => Err(WorkflowError::new(
+            WorkflowErrorCode::Busy,
+            "Another workspace is being prepared. Retry when it finishes.",
+        )),
+        StatusCode::SERVICE_UNAVAILABLE if failure.empty_folders_kept => Err(WorkflowError::new(
+            WorkflowErrorCode::Unavailable,
+            "The workspace selection could not be saved. Empty folders created for this attempt were kept. Restart Praxis and retry.",
+        )),
         StatusCode::SERVICE_UNAVAILABLE => Err(WorkflowError::new(
             WorkflowErrorCode::SetupRequired,
             "The workspace registry is unavailable. Check the local operator setup.",
         )),
+        StatusCode::BAD_REQUEST if failure.empty_folders_kept => Err(WorkflowError::new(
+            WorkflowErrorCode::InvalidInput,
+            "Praxis could not prepare the entire workspace. Empty folders created for this attempt were kept. Check the folder and retry.",
+        )),
         StatusCode::BAD_REQUEST => Err(WorkflowError::new(
             WorkflowErrorCode::InvalidInput,
             "Enter a workspace name and choose a writable folder.",
+        )),
+        StatusCode::CONFLICT if failure.empty_folders_kept => Err(WorkflowError::new(
+            WorkflowErrorCode::Conflict,
+            "Workspace registration changed during preparation. Empty folders created for this attempt were kept. Reload and retry.",
         )),
         StatusCode::NOT_FOUND | StatusCode::CONFLICT => Err(WorkflowError::new(
             WorkflowErrorCode::Conflict,

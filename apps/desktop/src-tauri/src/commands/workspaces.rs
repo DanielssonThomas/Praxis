@@ -87,8 +87,10 @@ pub(crate) async fn choose_workspace_onboarding(
 #[specta::specta]
 pub(crate) async fn pick_workspace_root(
     window: WebviewWindow,
+    sessions: State<'_, OperatorSessions>,
     directory: Option<String>,
 ) -> Result<Option<String>, WorkflowError> {
+    workspaces::require_session(&sessions)?;
     let mut picker = window
         .dialog()
         .file()

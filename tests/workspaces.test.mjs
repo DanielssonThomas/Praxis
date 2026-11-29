@@ -6,15 +6,19 @@ import { access, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } fr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { defaultSettings } from "@praxis/settings";
 import { OperationalStore } from "@praxis/state";
 
 const token = "workspace-registry-fixture-operator";
 const digest = createHash("sha256").update(token).digest("hex");
 
-async function startHost(root, hosts) {
-  const host = spawn(process.execPath, ["packages/shell/dist/cli.js"], {
+async function startHost(root, hosts, preload) {
+  const host = spawn(process.execPath, [
+    ...(preload ? ["--import", pathToFileURL(preload).href] : []), "packages/shell/dist/cli.js",
+  ], {
     env: {
       HOME: root, USERPROFILE: root, PRAXIS_CONFIG_FILE: join(root, "settings.json"),
       PRAXIS_MCP_CONFIG_FILE: join(root, "authority.json"), PRAXIS_OPERATOR_TOKEN_DIGEST: digest,
@@ -67,7 +71,7 @@ async function workspaceFixture(t) {
     writeFile(join(root, "settings.json"), settings),
     writeFile(join(root, "authority.json"), authority),
   ]);
-  return { root, database, settings, authority, start: () => startHost(root, hosts) };
+  return { root, database, settings, authority, start: (preload) => startHost(root, hosts, preload) };
 }
 
 test("the native host keeps workspace roots, initial mode, deferred discovery and selection across restart", { timeout: 15_000 }, async (t) => {
@@ -121,7 +125,9 @@ test("the native host keeps workspace roots, initial mode, deferred discovery an
   await writeFile(conflictingPath, "existing fixture file");
   const blocked = await first.request("/create", personalRequest);
   assert.equal(blocked.status, 400);
-  assert.match((await blocked.json()).error, /Empty folders created for this attempt were kept\./);
+  const partial = await blocked.json();
+  assert.match(partial.error, /Empty folders created for this attempt were kept\./);
+  assert.equal(partial.emptyFoldersKept, true);
   assert.equal(await readFile(conflictingPath, "utf8"), "existing fixture file");
   assert.equal((await (await first.request()).json()).selected.id, work.id);
   await rm(conflictingPath);
@@ -168,4 +174,66 @@ test("registry migrations are deferred until use and a registry read failure lea
     assert.equal((await host.request()).status, 503);
     assert.equal((await host.status()).status, 200, "A registry-specific failure must leave the native host available.");
   } finally { sqlite.close(); }
+});
+
+test("overlapping creates from different hosts leave only the admitted workspace's folders", { timeout: 10_000 }, async (t) => {
+  const { root, start } = await workspaceFixture(t);
+  // Both roots exist at admission time. Only the winning request may create its first managed child.
+  const outer = join(root, "outer");
+  const inner = join(outer, "praxis", "knowledge", "inner");
+  await mkdir(inner, { recursive: true });
+  const reachedPreparation = join(root, "reached-preparation");
+  const resumePreparation = join(root, "resume-preparation");
+  const preload = join(root, "pause-outer-preparation.mjs");
+  await writeFile(preload, `
+    import fs from "node:fs/promises";
+    import { syncBuiltinESMExports } from "node:module";
+    import { setTimeout as delay } from "node:timers/promises";
+    const mkdir = fs.mkdir;
+    fs.mkdir = async (path, options) => {
+      if (path === ${JSON.stringify(outer)}) {
+        await fs.writeFile(${JSON.stringify(reachedPreparation)}, "");
+        while (!await fs.access(${JSON.stringify(resumePreparation)}).then(() => true, () => false)) await delay(10);
+      }
+      return mkdir(path, options);
+    };
+    syncBuiltinESMExports();
+  `);
+  const [first, second] = await Promise.all([start(preload), start()]);
+  const create = (host, name, root) => host.request("/create", { name, root, kind: "work", mode: "existing" });
+  const outerPending = create(first, "Outer", outer);
+  let innerResult;
+  try {
+    const deadline = Date.now() + 2_000;
+    while (!await access(reachedPreparation).then(() => true, () => false)) {
+      assert.ok(Date.now() < deadline, "the first request must reach preparation before the competing request");
+      await delay(10);
+    }
+    innerResult = await create(second, "Inner", inner);
+  } finally {
+    await writeFile(resumePreparation, "");
+  }
+  const outerResult = await outerPending;
+  assert.deepEqual([outerResult.status, innerResult.status].sort(), [200, 409]);
+  if (!innerResult.ok) assert.equal((await innerResult.json()).busy, true);
+  const losingFolder = outerResult.ok ? join(inner, "praxis") : join(outer, "praxis", "worktrees");
+  await assert.rejects(access(losingFolder), { code: "ENOENT" });
+  const { workspaces } = await (await first.request()).json();
+  assert.deepEqual(workspaces.map(({ name }) => name), [outerResult.ok ? "Outer" : "Inner"]);
+});
+
+test("an exited host's preparation reservation can be recovered on retry", { timeout: 10_000 }, async (t) => {
+  const { root, database, start } = await workspaceFixture(t);
+  const workspace = { root: join(root, "Interrupted workspace"), name: "Recovered", kind: "work", mode: "existing" };
+  const interrupted = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { OperationalStore } from "@praxis/state";
+    const store = new OperationalStore(${JSON.stringify(database)});
+    store.workspaces.beginPreparation(${JSON.stringify(workspace)});
+    store.close();
+  `], { stdio: "inherit" });
+  assert.deepEqual(await once(interrupted, "exit"), [0, null]);
+  const host = await start();
+  const result = await host.request("/create", workspace);
+  assert.equal(result.status, 200);
+  assert.equal((await result.json()).selected.name, workspace.name);
 });

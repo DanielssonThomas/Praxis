@@ -99,3 +99,10 @@ pub(crate) struct ChooseWorkspaceOnboarding {
     id: String,
     decision: WorkspaceDiscoveryDecision,
 }
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct WorkspaceFailure {
+    pub(crate) empty_folders_kept: bool,
+    pub(crate) busy: bool,
+}

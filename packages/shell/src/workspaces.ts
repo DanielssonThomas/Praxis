@@ -16,7 +16,7 @@ const selectSchema = z.strictObject({ id: workspaceIdSchema });
 const choiceSchema = selectSchema.extend({ decision: z.enum(["defer", "resume"]) });
 
 class WorkspaceRequestError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly emptyFoldersKept = false) { super(message); }
 }
 
 function send(response: ServerResponse, status: number, value: unknown): void {
@@ -73,7 +73,7 @@ async function prepareRoot(root: string): Promise<boolean> {
     return created;
   } catch {
     throw new WorkspaceRequestError(400, "Choose a writable workspace folder with physical Praxis-managed locations."
-      + (created ? " Empty folders created for this attempt were kept." : ""));
+      + (created ? " Empty folders created for this attempt were kept." : ""), created);
   }
 }
 
@@ -135,19 +135,28 @@ export function workspaceRoutesFromEnv() {
         if (path === `${route}/create`) {
           const requested = input(createWorkspaceSchema, body, "Enter a workspace name and a valid folder.");
           const root = await workspaceRoot(requested.root);
-          registry.checkPlacement({ ...requested, root });
-          const created = await prepareRoot(root);
+          const registration = { ...requested, root };
+          const token = registry.beginPreparation(registration);
+          let created = false;
           try {
-            registry.register({
-              ...requested, root, schemaVersion: contractVersion, id: `workspace_${randomUUID()}`,
+            created = await prepareRoot(root);
+            registry.register(token, {
+              ...registration, schemaVersion: contractVersion, id: `workspace_${randomUUID()}`,
               onboarding: { discovery: "waiting", managerInit: "waiting" },
             });
           } catch (error) {
+            try {
+              registry.releasePreparation(token);
+            } catch {
+              const kept = created || (error instanceof WorkspaceRequestError && error.emptyFoldersKept);
+              throw new WorkspaceRequestError(503, "Praxis could not finish the workspace preparation. Restart and retry."
+                + (kept ? " Empty folders created for this attempt were kept." : ""), kept);
+            }
             if (!created) throw error;
             const conflict = error instanceof WorkspaceRegistryError;
             throw new WorkspaceRequestError(conflict ? 409 : 503,
               (conflict ? error.message : "The workspace selection could not be saved.")
-              + " Empty folders created for this attempt were kept.");
+              + " Empty folders created for this attempt were kept.", true);
           }
         } else if (path === `${route}/select`) {
           registry.select(input(selectSchema, body, "Choose a registered workspace.").id);
@@ -158,8 +167,12 @@ export function workspaceRoutesFromEnv() {
       }
       send(response, 200, await view(registry));
     } catch (error) {
-      if (error instanceof WorkspaceRequestError) send(response, error.status, { error: error.message });
-      else if (error instanceof WorkspaceRegistryError) send(response, error.code === "not_found" ? 404 : 409, { error: error.message });
+      if (error instanceof WorkspaceRequestError) send(response, error.status, {
+        error: error.message, ...(error.emptyFoldersKept ? { emptyFoldersKept: true } : {}),
+      });
+      else if (error instanceof WorkspaceRegistryError) send(response, error.code === "not_found" ? 404 : 409, {
+        error: error.message, ...(error.code === "busy" ? { busy: true } : {}),
+      });
       else if (error instanceof ApprovalError) send(response, 400, { error: error.message });
       else send(response, 503, { error: "The workspace registry is unavailable. Check the local operational store." });
     }

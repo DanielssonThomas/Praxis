@@ -20,4 +20,6 @@ In the desktop **Settings**, open **Manage workspaces**. Name a work or personal
 
 The local operational database restores the selected workspace and its onboarding choices after restart. **Defer repository selection** saves that choice for the active workspace. **Resume repository selection** clears the deferral. The same Settings view shows the saved milestones and folder availability. Directory organization keeps the locations distinct. Provider permissions and runtime isolation are enforced separately by their owning services.
 
+Praxis prepares one registration at a time and saves the selection after checking the managed folders. If preparation fails, the message identifies when empty folders from the attempt were kept. An interrupted preparation can be retried after the process that held it exits.
+
 Workspace records stay with the local operational database, while portable preferences stay in the settings file and credentials stay in the host’s authority stores. To verify the registry from a clean build, run `node --test tests/workspaces.test.mjs` and `npm run test:desktop`.

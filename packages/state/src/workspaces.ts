@@ -2,13 +2,14 @@ import type {
   WorkspaceId, WorkspaceMilestone, WorkspaceRecord, WorkspaceStatus,
 } from "@praxis/contracts";
 import {
-  workspaceIdSchema, workspaceMilestoneSchema, workspaceRecordSchema, workspaceStatusSchema,
+  createWorkspaceSchema, workspaceIdSchema, workspaceMilestoneSchema, workspaceRecordSchema, workspaceStatusSchema,
 } from "@praxis/contracts";
+import { randomUUID } from "node:crypto";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 export class WorkspaceRegistryError extends Error {
-  constructor(readonly code: "not_found" | "conflict", message: string) {
+  constructor(readonly code: "not_found" | "conflict" | "busy", message: string) {
     super(message);
     this.name = "WorkspaceRegistryError";
   }
@@ -26,6 +27,12 @@ export function initializeWorkspaces(database: DatabaseSync): void {
       singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
       workspace_id TEXT NOT NULL REFERENCES workspace_registry(id)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS workspace_preparation (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      token TEXT NOT NULL,
+      owner_pid INTEGER NOT NULL CHECK (owner_pid > 0),
+      root_key TEXT NOT NULL
+    ) STRICT;
   `);
 }
 
@@ -40,6 +47,15 @@ function contains(parent: string, path: string): boolean {
 
 function decode(row: { payload: string }): WorkspaceRecord {
   return workspaceRecordSchema.parse(JSON.parse(row.payload));
+}
+
+function ownerExited(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
+  }
 }
 
 export class WorkspaceRegistry {
@@ -59,22 +75,54 @@ export class WorkspaceRegistry {
     return { records, selected: records[rows.findIndex(({ selected }) => selected === 1)] ?? null };
   }
 
-  register(value: unknown): WorkspaceId {
-    const record = workspaceRecordSchema.parse(value);
+  beginPreparation(value: unknown): string {
+    const requested = createWorkspaceSchema.parse(value);
     return this.transaction(() => {
-      const sameRoot = this.checkPlacement(record);
-      if (sameRoot) {
-        this.writeSelection(sameRoot.id);
-        return sameRoot.id;
+      this.checkPlacement(requested);
+      const prior = this.preparation();
+      // Hold a durable reservation across filesystem awaits, without holding a SQLite write lock.
+      if (prior && !ownerExited(prior.owner_pid)) {
+        throw new WorkspaceRegistryError("busy", "Another workspace is being prepared. Retry when it finishes.");
       }
-      this.database.prepare("INSERT INTO workspace_registry (id, root_key, payload) VALUES (?, ?, ?)")
-        .run(record.id, rootKey(record.root), JSON.stringify(record));
-      this.writeSelection(record.id);
-      return record.id;
+      const token = randomUUID();
+      this.database.prepare(`
+        INSERT INTO workspace_preparation (singleton, token, owner_pid, root_key) VALUES (1, ?, ?, ?)
+        ON CONFLICT (singleton) DO UPDATE SET
+          token = excluded.token, owner_pid = excluded.owner_pid, root_key = excluded.root_key
+      `).run(token, process.pid, rootKey(requested.root));
+      return token;
     });
   }
 
-  checkPlacement(requested: Pick<WorkspaceRecord, "root" | "name" | "kind">): WorkspaceRecord | undefined {
+  register(token: string, value: unknown): WorkspaceId {
+    const record = workspaceRecordSchema.parse(value);
+    return this.transaction(() => {
+      const claim = this.preparation();
+      if (claim?.token !== token || claim.owner_pid !== process.pid || claim.root_key !== rootKey(record.root)) {
+        throw new WorkspaceRegistryError("conflict", "The workspace preparation changed. Start this registration again.");
+      }
+      const sameRoot = this.checkPlacement(record);
+      if (!sameRoot) {
+        this.database.prepare("INSERT INTO workspace_registry (id, root_key, payload) VALUES (?, ?, ?)")
+          .run(record.id, rootKey(record.root), JSON.stringify(record));
+      }
+      const id = sameRoot?.id ?? record.id;
+      this.writeSelection(id);
+      this.releasePreparation(token);
+      return id;
+    });
+  }
+
+  releasePreparation(token: string): void {
+    this.database.prepare("DELETE FROM workspace_preparation WHERE token = ? AND owner_pid = ?").run(token, process.pid);
+  }
+
+  private preparation() {
+    return this.database.prepare("SELECT token, owner_pid, root_key FROM workspace_preparation WHERE singleton = 1").get() as
+      { token: string; owner_pid: number; root_key: string } | undefined;
+  }
+
+  private checkPlacement(requested: Pick<WorkspaceRecord, "root" | "name" | "kind">): WorkspaceRecord | undefined {
     const existing = this.snapshot().records;
     const sameRoot = existing.find(({ root }) => rootKey(root) === rootKey(requested.root));
     if (sameRoot && (sameRoot.name !== requested.name || sameRoot.kind !== requested.kind)) {
