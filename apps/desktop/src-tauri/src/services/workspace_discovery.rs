@@ -84,7 +84,7 @@ async fn request<T: DeserializeOwned>(
         )),
         StatusCode::NOT_FOUND | StatusCode::CONFLICT => Err(WorkflowError::new(
             WorkflowErrorCode::Conflict,
-            "Check that repository aliases are distinct and the workspace is current. Scan again if a checkout changed.",
+            "Choose distinct aliases and select one folder for each Git checkout. Scan again if the workspace or a checkout changed.",
         )),
         _ => Err(WorkflowError::new(
             WorkflowErrorCode::Unavailable,

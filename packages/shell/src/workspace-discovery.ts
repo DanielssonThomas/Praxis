@@ -99,7 +99,7 @@ export class WorkspaceDiscovery {
     await Promise.all(choices.map(async (choice) => {
       try {
         const current = await readGitLayout(choice.path, ".git", draft.report.approvedRoots);
-        if (!choice.checkoutRootAnchor || current.checkoutRootAnchor !== choice.checkoutRootAnchor ||
+        if (current.checkoutRootAnchor !== choice.checkoutRootAnchor ||
             current.checkoutAnchor !== choice.checkoutAnchor || current.repositoryAnchor !== choice.repositoryAnchor ||
             current.remoteKey !== choice.remoteKey) throw Error();
       } catch { throw new DiscoveryRequestError(409, "A checkout changed after the scan. Scan those folders again."); }

@@ -507,3 +507,46 @@ test("registration rejects a replacement checkout even when the original Git dir
   assert.equal(result.status, 409);
   assert.deepEqual((await (await host.request("/discovery", { id: selected.id })).json()).repositories, []);
 });
+
+
+for (const batch of [true, false]) {
+  test("discovery rejects conflicting gitfiles " + (batch ? "in one selection" : "across registrations"), { timeout: 15_000 }, async (t) => {
+    const { root, start } = await workspaceFixture(t);
+    const chosen = join(root, "Chosen root");
+    const metadata = join(chosen, "Shared Git data");
+    const first = join(chosen, "First checkout");
+    const second = join(chosen, "Second checkout");
+    await mkdir(join(metadata, "objects"), { recursive: true });
+    await writeFile(join(metadata, "HEAD"), "ref: refs/heads/main\n");
+    for (const folder of [first, second]) {
+      await mkdir(folder);
+      await writeFile(join(folder, ".git"), "gitdir: ../Shared Git data\n");
+    }
+    const host = await start();
+    const { selected } = await (await host.request("/create", { name: "Gitfile conflict", kind: "work", mode: "existing", root: join(root, "Workspace") })).json();
+    const scan = async (scanId) => {
+      const result = await host.request("/discovery/scan", { id: selected.id, scanId, roots: [chosen] });
+      assert.equal(result.status, 200);
+      return (await result.json()).candidates;
+    };
+    const save = (scanId, candidates) => host.request("/discovery/register", { id: selected.id, scanId,
+      entries: candidates.map(({ key }) => ({ candidate: key, alias: "Shared metadata" })) });
+    const persisted = async () => (await (await host.request("/discovery", { id: selected.id })).json()).repositories;
+    const firstId = "c44b4f93-e685-4862-aedc-e0de386bc6d7";
+    const report = await scan(firstId);
+    assert.equal(report.length, 2);
+    if (batch) {
+      const conflict = await save(firstId, report);
+      assert.equal(conflict.status, 409, "registering both paths must not silently keep just one");
+      assert.deepEqual(await persisted(), []);
+      return;
+    }
+    const normal = report.find(({ path }) => path === first);
+    assert.equal((await save(firstId, [normal])).status, 200, "the operator can explicitly choose one checkout");
+    const previous = await persisted();
+    const retryId = "c44b4f93-e685-4862-aedc-e0de386bc6d8";
+    const other = (await scan(retryId)).find(({ path }) => path === second);
+    assert.equal((await save(retryId, [other])).status, 409, "another checkout directory cannot claim its registered identity");
+    assert.deepEqual(await persisted(), previous);
+  });
+}

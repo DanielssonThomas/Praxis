@@ -8,6 +8,7 @@ export type RepositoryChoice = {
   alias: string;
   repositoryAnchor: string | null;
   checkoutAnchor: string | null;
+  checkoutRootAnchor: string;
   remoteKey: string | null;
 };
 
@@ -20,7 +21,7 @@ export function initializeWorkspaceRepositories(database: DatabaseSync): void {
     + "PRIMARY KEY (workspace_id, id), UNIQUE (workspace_id, alias_key)) STRICT;"
     + "CREATE TABLE IF NOT EXISTS workspace_checkout ("
     + "workspace_id TEXT NOT NULL, repository_id TEXT NOT NULL, id TEXT NOT NULL,"
-    + "path TEXT NOT NULL, repository_anchor TEXT, checkout_anchor TEXT,"
+    + "path TEXT NOT NULL, repository_anchor TEXT, checkout_anchor TEXT, checkout_root_anchor TEXT NOT NULL,"
     + "PRIMARY KEY (workspace_id, id), UNIQUE (workspace_id, path), UNIQUE (workspace_id, checkout_anchor),"
     + "FOREIGN KEY (workspace_id, repository_id) REFERENCES workspace_repository(workspace_id, id)) STRICT;"
     + "CREATE INDEX IF NOT EXISTS workspace_checkout_repository_anchor ON workspace_checkout (workspace_id, repository_anchor);"
@@ -32,6 +33,7 @@ const aliasKey = (alias: string) => alias.normalize("NFC").toLowerCase();
 
 type RepositoryRow = { id: string; name: string; alias: string; remote_key: string | null };
 type CheckoutRow = { id: string; path: string; repository_id: string };
+type CheckoutIdentity = CheckoutRow & { checkout_root_anchor: string };
 
 export class WorkspaceRepositoryConflict extends Error {}
 
@@ -60,8 +62,8 @@ export class WorkspaceRepositories {
 
   lookup(id: WorkspaceId, choice: Omit<RepositoryChoice, "alias">) {
     const checkout = choice.checkoutAnchor ? this.database.prepare(
-      "SELECT id, path, repository_id FROM workspace_checkout WHERE workspace_id = ? AND checkout_anchor = ?",
-    ).get(id, choice.checkoutAnchor) as CheckoutRow | undefined : undefined;
+      "SELECT id, path, repository_id, checkout_root_anchor FROM workspace_checkout WHERE workspace_id = ? AND checkout_anchor = ?",
+    ).get(id, choice.checkoutAnchor) as CheckoutIdentity | undefined : undefined;
     const atPath = this.database.prepare(
       "SELECT id, path, repository_id FROM workspace_checkout WHERE workspace_id = ? AND path = ?",
     ).get(id, choice.path) as CheckoutRow | undefined;
@@ -80,9 +82,16 @@ export class WorkspaceRepositories {
   }
 
   register(id: WorkspaceId, entries: readonly RepositoryChoice[]): void {
+    const checkoutAnchors = entries.flatMap(({ checkoutAnchor }) => checkoutAnchor === null ? [] : [checkoutAnchor]);
+    if (new Set(checkoutAnchors).size !== checkoutAnchors.length) {
+      throw new WorkspaceRepositoryConflict("Select one folder for each set of Git checkout metadata.");
+    }
     const aliases = new Map<string, string>();
     for (const choice of entries) {
       const { checkout, atPath, repository } = this.lookup(id, choice);
+      if (checkout && checkout.checkout_root_anchor !== choice.checkoutRootAnchor) {
+        throw new WorkspaceRepositoryConflict("This Git metadata belongs to a different registered checkout folder.");
+      }
       if (atPath && (!checkout || atPath.id !== checkout.id)) {
         throw new WorkspaceRepositoryConflict("A registered checkout at this folder has a different identity.");
       }
@@ -110,8 +119,8 @@ export class WorkspaceRepositories {
           .run(choice.path, id, checkout.id);
       } else {
         this.database.prepare(
-          "INSERT INTO workspace_checkout (workspace_id, repository_id, id, path, repository_anchor, checkout_anchor) VALUES (?, ?, ?, ?, ?, ?)",
-        ).run(id, repositoryId, "checkout_" + randomUUID(), choice.path, choice.repositoryAnchor, choice.checkoutAnchor);
+          "INSERT INTO workspace_checkout (workspace_id, repository_id, id, path, repository_anchor, checkout_anchor, checkout_root_anchor) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ).run(id, repositoryId, "checkout_" + randomUUID(), choice.path, choice.repositoryAnchor, choice.checkoutAnchor, choice.checkoutRootAnchor);
       }
     }
   }
