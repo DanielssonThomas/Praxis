@@ -1,17 +1,19 @@
 use crate::models::ipc_error::{IpcError, IpcErrorCode};
 use crate::models::setup::{
     SetupCatalogRequest, SetupCodexRequest, SetupCodexStage, SetupCodexStatus, SetupInventory,
-    SetupModelCatalog, SetupProviderPage, SetupRequest,
+    SetupModelCatalog, SetupProgress, SetupProviderPage, SetupRequest,
 };
 use crate::services::browser;
 use crate::services::setup_codex::{CodexLoginPlan, CodexSignIn};
-use serde::{Serialize, de::DeserializeOwned};
-use std::io::Write;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+
+const SETUP_OUTPUT_LIMIT: u64 = 256 * 1024;
 
 #[derive(Clone)]
 pub(crate) struct DesktopSetup {
@@ -30,10 +32,14 @@ impl DesktopSetup {
     }
 
     pub(crate) fn inspect(&self) -> Result<SetupInventory, IpcError> {
-        self.run(&["inspect"], None)
+        self.run(&["inspect"], None, |_| {})
     }
 
-    pub(crate) fn apply(&self, request: SetupRequest) -> Result<SetupInventory, IpcError> {
+    pub(crate) fn apply(
+        &self,
+        request: SetupRequest,
+        progress: impl FnMut(SetupProgress),
+    ) -> Result<SetupInventory, IpcError> {
         if !request.approved {
             return Err(IpcError::new(
                 IpcErrorCode::SetupFailed,
@@ -41,8 +47,9 @@ impl DesktopSetup {
             ));
         }
         self.run(
-            &["apply", "--approved"],
+            &["apply", "--approved", "--progress"],
             Some(&setup_input(&request.provider)?),
+            progress,
         )
     }
 
@@ -50,10 +57,14 @@ impl DesktopSetup {
         &self,
         request: SetupCatalogRequest,
     ) -> Result<SetupModelCatalog, IpcError> {
-        self.run(&["models"], Some(&setup_input(&request)?))
+        self.run(&["models"], Some(&setup_input(&request)?), |_| {})
     }
 
-    pub(crate) fn codex(&self, request: SetupCodexRequest) -> Result<SetupCodexStatus, IpcError> {
+    pub(crate) fn codex(
+        &self,
+        request: SetupCodexRequest,
+        progress: impl FnMut(SetupProgress),
+    ) -> Result<SetupCodexStatus, IpcError> {
         match request {
             SetupCodexRequest::Status => self.codex.status(),
             SetupCodexRequest::Cancel => self.codex.stop(false),
@@ -69,7 +80,8 @@ impl DesktopSetup {
                 if install_hermes {
                     args.push("--install");
                 }
-                let plan: CodexLoginPlan = self.run(&args, None)?;
+                args.push("--progress");
+                let plan: CodexLoginPlan = self.run(&args, None, progress)?;
                 self.codex.start(plan)
             }
             SetupCodexRequest::Start {
@@ -89,6 +101,7 @@ impl DesktopSetup {
         &self,
         arguments: &[&str],
         selection: Option<&[u8]>,
+        progress: impl FnMut(SetupProgress),
     ) -> Result<T, IpcError> {
         let executable = self
             .resources
@@ -133,12 +146,50 @@ impl DesktopSetup {
                 return Err(setup_failed(()));
             }
         }
-        let output = child.wait_with_output().map_err(setup_failed)?;
-        if !output.status.success() || output.stdout.len() > 256 * 1024 {
+        let result = child
+            .stdout
+            .take()
+            .ok_or_else(|| setup_failed(()))
+            .and_then(|stdout| read_setup_output(stdout, progress));
+        if result.is_err() {
+            let _ = child.kill();
+        }
+        if !child.wait().map_err(setup_failed)?.success() {
             return Err(setup_failed(()));
         }
-        serde_json::from_slice(&output.stdout).map_err(setup_failed)
+        result
     }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SetupOutput<T> {
+    Progress {
+        #[serde(rename = "setupProgress")]
+        stage: SetupProgress,
+    },
+    Finished(T),
+}
+
+fn read_setup_output<T: DeserializeOwned>(
+    stdout: impl Read,
+    mut progress: impl FnMut(SetupProgress),
+) -> Result<T, IpcError> {
+    let mut output = BufReader::new(stdout).take(SETUP_OUTPUT_LIMIT + 1);
+    let mut result = None;
+    for line in (&mut output).lines() {
+        if result.is_some() {
+            return Err(setup_failed(()));
+        }
+        match serde_json::from_str(&line.map_err(setup_failed)?).map_err(setup_failed)? {
+            SetupOutput::Progress { stage } => progress(stage),
+            SetupOutput::Finished(data) => result = Some(data),
+        }
+    }
+    if output.limit() == 0 {
+        return Err(setup_failed(()));
+    }
+    result.ok_or_else(|| setup_failed(()))
 }
 
 fn setup_input(value: &impl Serialize) -> Result<Vec<u8>, IpcError> {
@@ -176,4 +227,37 @@ pub(crate) fn setup_failed(_: impl Sized) -> IpcError {
         IpcErrorCode::SetupFailed,
         "Praxis could not read the local setup. Check the installation and try again.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_progress_precedes_the_result() {
+        let output = b"{\"setupProgress\":\"downloadingHermes\"}\n{\"setupProgress\":\"preparingWorker\"}\n7\n";
+        let mut stages = Vec::new();
+        let result = read_setup_output::<u8>(&output[..], |stage| stages.push(stage)).unwrap();
+        assert_eq!(
+            stages,
+            [
+                SetupProgress::DownloadingHermes,
+                SetupProgress::PreparingWorker
+            ]
+        );
+        assert_eq!(result, 7);
+    }
+
+    #[test]
+    fn setup_output_requires_one_final_result_within_the_limit() {
+        let oversized = format!("{}7\n", " ".repeat(SETUP_OUTPUT_LIMIT as usize));
+        for invalid in [
+            "{\"setupProgress\":\"checkingHermes\"}\n",
+            "7\n{\"setupProgress\":\"checkingHermes\"}\n",
+            "{\"setupProgress\":\"unrecognized\"}\n7\n",
+            &oversized,
+        ] {
+            assert!(read_setup_output::<u8>(invalid.as_bytes(), |_| {}).is_err());
+        }
+    }
 }

@@ -1,5 +1,9 @@
+@if (operation(); as currentOperation) {
+  <praxis-setup-operation [operation]="currentOperation"
+    (dismissed)="dismissSetupResult()" (workspaceRequested)="openWorkspace()" />
+} @else {
 <header>
-  <h1>Setup</h1>
+  <h1 #setupTitle tabindex="-1">Setup</h1>
   <p>Prepare this device and connect a Hermes Manager to open the workspace.</p>
 </header>
 @if (checklist(); as current) {
@@ -15,14 +19,14 @@
         @if (current.systemNodeVersion) { System Node.js {{ current.systemNodeVersion }} was also detected. }
       </p></div>
     </li>
-    <li [class.ready]="current.hermesReady" [class.detected]="!current.hermesReady && current.hermesVersion !== null">
-      <span aria-hidden="true">{{ current.hermesReady ? '✓' : current.hermesVersion ? '!' : '○' }}</span>
+    <li [class.ready]="current.hermesReady" [class.outdated]="current.hermesUpdateRequired">
+      <span aria-hidden="true">{{ current.hermesReady ? '✓' : current.hermesUpdateRequired ? '!' : '○' }}</span>
       <div><strong>Hermes</strong><p>
         @if (current.hermesReady) { Hermes Agent {{ current.hermesVersion }} is ready. }
-        @else if (current.hermesVersion === 'unknown') { Detected. Version unverified. Praxis requires 0.23.3. }
-        @else if (current.hermesVersion === '0.23.3') { Detected 0.23.3. Praxis couldn’t verify the launcher. }
-        @else if (current.hermesVersion) { Detected {{ current.hermesVersion }}. Praxis requires 0.23.3. }
-        @else { Missing. Install Hermes Agent 0.23.3. }
+        @else if (current.hermesUpdateRequired) { Detected {{ current.hermesVersion }}. Update to Hermes Agent {{ current.hermesMinimumVersion }} or newer. }
+        @else if (current.hermesVersion === 'unknown') { Detected. Praxis couldn’t verify the Hermes version. }
+        @else if (current.hermesVersion) { Detected {{ current.hermesVersion }}. Praxis couldn’t verify the launcher. }
+        @else { Missing. Install Hermes Agent {{ current.hermesMinimumVersion }} or newer. }
         @if (current.hermesCodexSignIn) { Codex sign-in found in your existing Hermes home. }
       </p></div>
     </li>
@@ -51,7 +55,7 @@
         </p>
         @if (current.provider !== 'ready') {
           <div class="setup-options">
-            <select id="setup-provider" aria-label="Provider for both profiles" [disabled]="scanning() || applying() || codexBusy()"
+            <select id="setup-provider" aria-label="Provider for both profiles" [disabled]="scanning() || codexBusy()"
               (change)="selectProvider($any($event.target).value)">
               <option value="" [selected]="!providerKind()">Choose a provider</option>
               @for (option of current.providers; track option.kind) {
@@ -70,10 +74,10 @@
                       <label for="setup-provider-key">{{ hosted.name }} API key</label>
                       <div>
                         <input id="setup-provider-key" [type]="revealKey() ? 'text' : 'password'" autocomplete="off"
-                          autocapitalize="off" spellcheck="false" maxlength="2048" [disabled]="applying()"
+                          autocapitalize="off" spellcheck="false" maxlength="2048"
                           [attr.aria-describedby]="selected.credentialDetected ? 'setup-key-detected' : null"
                           [value]="apiKey()" (input)="setApiKey($any($event.target).value)">
-                        <button praxisButton type="button" [disabled]="!apiKey() || applying()" (click)="revealKey.set(!revealKey())">
+                        <button praxisButton type="button" [disabled]="!apiKey()" (click)="revealKey.set(!revealKey())">
                           {{ revealKey() ? 'Hide key' : 'Show key' }}
                         </button>
                       </div>
@@ -82,10 +86,10 @@
                       }
                     </div>
                     <div class="provider-links">
-                      <button type="button" [disabled]="applying()" (click)="openProviderPage(hosted.keys)">Create API key</button>
-                      <button type="button" [disabled]="applying()" (click)="openProviderPage(hosted.credits)">Subscription API credits</button>
+                      <button type="button" (click)="openProviderPage(hosted.keys)">Create API key</button>
+                      <button type="button" (click)="openProviderPage(hosted.credits)">Subscription API credits</button>
                       @if (selected.kind === 'openai') {
-                        <button type="button" [disabled]="applying()" (click)="selectProvider('hermesCodex')">Use ChatGPT subscription</button>
+                        <button type="button" (click)="selectProvider('hermesCodex')">Use ChatGPT subscription</button>
                       }
                     </div>
                     <p>API requests use your provider account. Eligible {{ hosted.plan }} plans can claim API credits.</p>
@@ -131,7 +135,7 @@
                     <div class="profile-models">
                       @for (role of roles; track role) {
                         <label [for]="'setup-model-' + role">{{ role }} model</label>
-                        <select [id]="'setup-model-' + role" [value]="roleModels[role]()" [disabled]="applying() || catalogLoading()"
+                        <select [id]="'setup-model-' + role" [value]="roleModels[role]()" [disabled]="catalogLoading()"
                           (change)="selectRoleModel(role, $any($event.target).value)">
                           @for (model of models(); track model.id) {
                             <option [value]="model.id" [selected]="model.id === roleModels[role]()">{{ model.id }}</option>
@@ -139,7 +143,7 @@
                         </select>
                         <label [for]="'setup-effort-' + role">{{ role }} effort</label>
                         <select [id]="'setup-effort-' + role" [value]="roleEfforts[role]() ?? ''"
-                          [disabled]="applying() || catalogLoading() || !effortsFor(role).length"
+                          [disabled]="catalogLoading() || !effortsFor(role).length"
                           (change)="roleEfforts[role].set($any($event.target).value)">
                           @for (effort of effortsFor(role); track effort) {
                             <option [value]="effort" [selected]="effort === roleEfforts[role]()">{{ effortLabels[effort] }}</option>
@@ -151,7 +155,7 @@
                     </div>
                     @if (codexProvider() || hostedProvider()) {
                       <div class="provider-links">
-                        <button type="button" [disabled]="applying() || catalogLoading() || (!selected.credentialDetected && !apiKey().trim())"
+                        <button type="button" [disabled]="catalogLoading() || (!selected.credentialDetected && !apiKey().trim())"
                           (click)="loadModels()">Refresh models</button>
                       </div>
                       <p class="feedback" role="status">{{ catalogLoading() ? 'Loading available models…' : catalogProblem() }}</p>
@@ -200,15 +204,14 @@
     </p>
   }
   <p class="feedback setup-status" role="status">
-    @if (applying()) { Preparing this device. Downloads can take a few minutes. }
-    @else if (scanning()) { Checking installed requirements… }
+    @if (scanning()) { Checking installed requirements… }
     @else if (current.problem || setupStatus()) { {{ current.problem || setupStatus() }} }
     @else if (host.managerConnection() === 'connected') { The Hermes Manager connection is verified. }
     @else if (current.provider === 'ready') { Waiting for the local Hermes and Praxis services. }
   </p>
   <footer>
-    <button praxisButton type="button" [disabled]="scanning() || applying() || codexBusy()" (click)="scanSetup()">Scan again</button>
-    <button praxisButton type="button" [disabled]="applying() || codexBusy()" (click)="showingAdvanced.set(true)">Advanced setup</button>
+    <button praxisButton type="button" [disabled]="scanning() || codexBusy()" (click)="scanSetup()">Scan again</button>
+    <button praxisButton type="button" [disabled]="codexBusy()" (click)="showingAdvanced.set(true)">Advanced setup</button>
     @if (host.managerConnection() === 'connected' && workspaceEntry()) {
       <button praxisButton type="button" class="primary" (click)="workspaceRequested.emit()">Open workspace</button>
     } @else if (host.managerConnection() !== 'connected') {
@@ -275,9 +278,9 @@
       @if (platform(); as current) {
         <details>
           <summary>Prepare the Manager profile</summary>
-          <p>Install <a [href]="current.installation" target="_blank" rel="noreferrer">Hermes Agent for {{ current.name }}</a>
-            and use <a href="https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.3"
-              target="_blank" rel="noreferrer">version 0.23.3</a> with this installer.</p>
+          <p>Install <a [href]="current.installation" target="_blank" rel="noreferrer">Hermes Agent for {{ current.name }}</a>.
+            The manual profile installer uses <a href="https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.3"
+              target="_blank" rel="noreferrer">version 0.23.3</a>.</p>
           <p>When Axiom is enabled, set <code>PRAXIS_AXIOM_ROOT</code> to the built Axiom runtime first.</p>
           @if (current.prebuiltAxiom) {
             <p>Download and verify <a href="https://github.com/DanielssonThomas/Axiom/releases/tag/v1.0.0"
@@ -347,4 +350,5 @@
     }
   </footer>
 </section>
+}
 }

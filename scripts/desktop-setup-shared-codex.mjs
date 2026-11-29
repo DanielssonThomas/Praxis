@@ -41,12 +41,12 @@ async function removeStage(path, parent) {
   }
 }
 
-export async function provisionSharedCodexProfile(root, state, profile, role, mcpOrigin, useAxiom, provider) {
+export async function provisionSharedCodexProfile(root, state, binary, profile, role, mcpOrigin, useAxiom, provider) {
   const profiles = profileRoot(state);
   const directory = sharedCodexProfileDirectory(state, profile);
   if (await present(directory)) {
     if (!await ownsSharedCodexProfile(state, profile)) throw new Error("The named Hermes profile already exists.");
-    const native = hermesCommand(state.binary, directory);
+    const native = hermesCommand(binary, directory);
     if (useAxiom) await activatePolicy(native, directory, profile);
     if (provider && !state.prepared) await configureProfileModel(native, profile, provider);
     return;
@@ -56,8 +56,8 @@ export async function provisionSharedCodexProfile(root, state, profile, role, mc
   // Stage the profile with an empty Hermes home. The shared root's default settings and credentials never seed it.
   const staging = await mkdtemp(join(root, ".codex-profile-"));
   try {
-    await provisionProfile(state.binary, staging, profile, role, mcpOrigin, state[role], useAxiom, provider, false);
-    const native = hermesCommand(state.binary, staging);
+    await provisionProfile(binary, staging, profile, role, mcpOrigin, state[role], useAxiom, provider, false);
+    const native = hermesCommand(binary, staging);
     await native(["-p", profile, "config", "set", "gateway.standalone", "true"]);
     await native(["-p", profile, "config", "set", "auth.adopt_external_logins", "false"]);
     const stagedProfile = join(staging, "profiles", profile);
@@ -80,10 +80,10 @@ export async function provisionSharedCodexProfile(root, state, profile, role, mc
   }
 }
 
-export async function sharedCodexProfileReady(state, profile) {
+export async function sharedCodexProfileReady(state, binary, profile) {
   if (!await ownsSharedCodexProfile(state, profile)) return false;
   try {
-    const native = hermesCommand(state.binary, sharedCodexProfileDirectory(state, profile));
+    const native = hermesCommand(binary, sharedCodexProfileDirectory(state, profile));
     const { stdout } = await native(["-p", profile, "auth", "status", "openai-codex"]);
     return /^openai-codex: logged in\s*$/m.test(stdout);
   } catch { return false; }

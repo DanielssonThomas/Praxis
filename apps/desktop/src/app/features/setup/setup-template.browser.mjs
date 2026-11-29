@@ -11,6 +11,7 @@ const codexOption = { kind: "hermesCodex", managerModel: sol.id, workerModel: te
   managerEffort: "high", workerEffort: "medium", models: [sol, terra], credentialDetected: false };
 const onboardingInventory = {
   nodeVersion: "24.22.3", systemNodeVersion: "22.18.0", hermesVersion: null, hermesReady: false,
+  hermesMinimumVersion: "0.23.5", hermesUpdateRequired: false,
   hermesCodexSignIn: false,
   axiomRequired: true, axiomReady: true, managerProfile: "praxis-manager", managerReady: false,
   workerProfile: "praxis-worker", workerReady: false, localAccessReady: false, provider: "choose",
@@ -40,6 +41,10 @@ function installFixture(options = {}) {
   let settings = { manager: { profile: "praxis-manager", runtime: "hermes", model: null }, display: { autoPresent: true } };
   let inventory = options.inventory;
   let setupRequest = null;
+  let setupProgress;
+  let finishSetup;
+  let signInProgress;
+  let finishSignIn;
   let completeLogin = false;
   const openedPages = [];
   const signInRequests = [];
@@ -51,11 +56,17 @@ function installFixture(options = {}) {
     settings() { return settings; },
     requests() { return { retries, unlocks }; },
     setupRequest() { return setupRequest; },
+    setupStage(stage) { setupProgress?.onmessage(stage); },
+    finishSetup() { finishSetup(); },
+    signInStage(stage) { signInProgress?.onmessage(stage); },
+    finishSignIn() { finishSignIn(); },
     openedPages() { return openedPages; },
     signInRequests() { return signInRequests; },
     completeLogin() { completeLogin = true; },
   };
   window.__TAURI_INTERNALS__ = {
+    transformCallback: () => 1,
+    unregisterCallback: () => {},
     async invoke(command, args) {
       switch (command) {
         case "setup_environment":
@@ -65,9 +76,14 @@ function installFixture(options = {}) {
           throw new Error("Fixture uses manual setup");
         case "apply_setup":
           setupRequest = args.request;
-          inventory = { ...inventory, hermesVersion: "0.23.3", hermesReady: true, managerReady: true,
-            workerReady: true, localAccessReady: true, provider: "ready" };
-          managerConnection = "connected";
+          setupProgress = args.progress;
+          if (!inventory.hermesReady) setupProgress?.onmessage("downloadingHermes");
+          if (options.deferSetup) await new Promise((resolve) => { finishSetup = resolve; });
+          if (options.applyProblem) return { ...inventory, problem: options.applyProblem };
+          if (!inventory.hermesReady) setupProgress?.onmessage("verifyingHermes");
+          inventory = { ...inventory, hermesVersion: inventory.hermesMinimumVersion, hermesReady: true, hermesUpdateRequired: false,
+            managerReady: true, workerReady: true, localAccessReady: true, provider: "ready" };
+          if (!options.deferConnection) managerConnection = "connected";
           return inventory;
         case "setup_model_catalog": {
           const models = options.catalogs?.[args.request.kind] ?? inventory.providers.find(({ kind }) => kind === args.request.kind)?.models ?? [];
@@ -75,9 +91,15 @@ function installFixture(options = {}) {
         }
         case "setup_codex_sign_in":
           signInRequests.push(args.request);
+          if (args.request.action === "start" && options.deferSignIn) {
+            signInProgress = args.progress;
+            await new Promise((resolve) => { finishSignIn = resolve; });
+            signInProgress?.onmessage("verifyingHermes");
+          }
           if (args.request.action === "cancel") return { stage: "idle", deviceCode: null, problem: null };
           if (args.request.action === "status" && completeLogin) {
-            inventory = { ...inventory, hermesVersion: "0.23.3", hermesReady: true, hermesCodexSignIn: true,
+            inventory = { ...inventory, hermesVersion: inventory.hermesMinimumVersion, hermesReady: true, hermesUpdateRequired: false,
+              hermesCodexSignIn: true,
               providers: inventory.providers.map((option) => option.kind === "hermesCodex" ? { ...option, credentialDetected: true } : option) };
             return { stage: "complete", deviceCode: null, problem: null };
           }
@@ -113,13 +135,15 @@ function installFixture(options = {}) {
 
 test("first run explains detected requirements and provisions only after approval", async (t) => {
   const page = await open(t, narrow, "setup-install-approval", "", {
-    initialize: `(${installFixture.toString()})(${JSON.stringify({ host: "ready", inventory: onboardingInventory })})`,
+    initialize: `(${installFixture.toString()})(${JSON.stringify({
+      host: "ready", inventory: onboardingInventory, deferSetup: true, deferConnection: true,
+    })})`,
     workspaceConnected: false,
   });
   const requirements = page.getByRole("list", { name: "Praxis requirements" });
   await requirements.getByText("Node.js", { exact: true }).waitFor();
   await requirements.getByText(/Bundled 24\.22\.3/).waitFor();
-  await requirements.getByText(/Install Hermes Agent/).waitFor();
+  await requirements.getByText("Missing. Install Hermes Agent 0.23.5 or newer.").waitFor();
   const provider = requirements.getByRole("listitem").filter({ has: page.getByText("Model provider", { exact: true }) });
   const choose = page.getByLabel("Provider for both profiles");
   await choose.waitFor();
@@ -152,15 +176,96 @@ test("first run explains detected requirements and provisions only after approva
   await capture(page, "setup-install-approval");
   assert.ok(approval && approval.y + approval.height <= 760, "approval is in view at the default desktop size");
   await approve.click();
-  await requirements.getByText(/Hermes Agent 0\.23\.3 is ready/).waitFor();
+  await page.getByRole("heading", { name: "Setting up Praxis" }).waitFor();
+  await page.getByRole("status").getByText("Downloading Hermes Agent…").waitFor();
+  assert.equal(await requirements.count(), 0);
+  assert.equal(await actions.count(), 0);
+  assert.equal(await choose.count(), 0);
+  await page.setViewportSize(narrow);
+  await assertLayout(page);
+  await page.evaluate(() => window.setupFixture.setupStage("installingDependencies"));
+  await page.getByRole("status").getByText("Installing Python dependencies…").waitFor();
+  await capture(page, "setup-install-progress");
   assert.deepEqual(await page.evaluate(() => window.setupFixture.setupRequest()), {
     approved: true, provider: {
       kind: "existingHermes", managerModel: "saved-model", workerModel: "saved-model", managerEffort: null, workerEffort: null, apiKey: null,
     },
   });
-  await page.getByRole("button", { name: "Open workspace" }).waitFor();
+  await page.evaluate(() => window.setupFixture.finishSetup());
+  await page.getByRole("status").getByText("Connecting to the Hermes Manager…").waitFor();
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  await page.evaluate(() => {
+    window.setupFixture.setManagerConnection("connected");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  const complete = page.getByRole("dialog", { name: "Download and setup complete" });
+  const enter = complete.getByRole("button", { name: "Go to workspace" });
+  await enter.waitFor();
+  assert.ok(await enter.evaluate((button) => button === document.activeElement));
   assert.equal(await page.getByRole("textbox", { name: "Operator token" }).count(), 0);
   await assertLayout(page);
+  await capture(page, "setup-install-complete");
+  await page.keyboard.press("Enter");
+  await page.locator('[data-view="manager"]').waitFor();
+});
+
+test("setup explains an invalid packaged policy before approval and clears the problem after repair", async (t) => {
+  const problem = "The bundled Axiom policy is missing or invalid. Reinstall Praxis.";
+  const page = await open(t, wide, "setup-invalid-packaged-policy", "", {
+    initialize: `(${installFixture.toString()})(${JSON.stringify({
+      host: "ready", inventory: { ...onboardingInventory, axiomReady: false, problem },
+    })})`,
+    workspaceConnected: false,
+  });
+  const approve = page.getByRole("button", { name: "Approve and set up", exact: true });
+  await approve.waitFor();
+  assert.equal(await approve.isDisabled(), true);
+  const repair = page.getByRole("status").getByText(problem, { exact: true });
+  await repair.waitFor({ timeout: 3000 });
+  await page.evaluate((inventory) => window.setupFixture.setInventory(inventory), onboardingInventory);
+  await page.getByRole("button", { name: "Scan again", exact: true }).click();
+  await repair.waitFor({ state: "hidden" });
+  assert.equal(await approve.isEnabled(), true);
+});
+
+test("setup errors open a dialog and return to the same provider on dismissal", async (t) => {
+  const problem = "Praxis could not download or prepare Hermes Agent. Check the network connection and try again.";
+  const page = await open(t, narrow, "setup-install-error", "", {
+    initialize: `(${installFixture.toString()})(${JSON.stringify({
+      host: "ready", inventory: onboardingInventory, applyProblem: problem,
+    })})`,
+    workspaceConnected: false,
+  });
+  const choose = page.getByLabel("Provider for both profiles");
+  await choose.selectOption("ollama");
+  await page.getByRole("button", { name: "Approve and set up" }).click();
+  const error = page.getByRole("dialog", { name: "Setup failed" });
+  await error.getByText(problem).waitFor();
+  assert.equal(await choose.count(), 0);
+  const back = error.getByRole("button", { name: "Back to Setup" });
+  assert.ok(await back.evaluate((button) => button === document.activeElement));
+  await capture(page, "setup-install-error");
+  await page.keyboard.press("Escape");
+  await choose.waitFor();
+  assert.equal(await choose.inputValue(), "ollama");
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Approve and set up" }).isEnabled(), true);
+});
+
+test("Setup displays a connection error when the prepared Manager does not start", async (t) => {
+  const page = await open(t, wide, "setup-connection-timeout", "", {
+    initialize: `(${installFixture.toString()})(${JSON.stringify({
+      host: "ready", inventory: onboardingInventory, deferConnection: true,
+    })})`,
+    workspaceConnected: false,
+  });
+  await page.clock.install();
+  await page.getByRole("button", { name: "Approve and set up" }).click();
+  await page.getByRole("status").getByText("Connecting to the Hermes Manager…").waitFor();
+  await page.clock.fastForward(46_000);
+  const error = page.getByRole("dialog", { name: "Setup failed" });
+  await error.getByText(/Praxis could not connect to the Hermes Manager/).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Go to workspace" }).count(), 0);
 });
 
 test("Setup selects usable detections from a scan and retains explicit provider choices", async (t) => {
@@ -248,7 +353,7 @@ test("Setup shows a saved Codex sign-in alongside the separately selected model"
   assert.equal(await key.count(), 0);
   assert.equal(await page.evaluate(() => window.setupFixture.setupRequest()), null);
   await page.getByRole("button", { name: "Approve and set up" }).click();
-  await page.getByRole("button", { name: "Open workspace" }).waitFor();
+  await page.getByRole("button", { name: "Go to workspace" }).waitFor();
   assert.deepEqual(await page.evaluate(() => window.setupFixture.setupRequest()), {
     approved: true, provider: {
       kind: "hermesCodex", managerModel: "gpt-6.2-sol", workerModel: "gpt-6.1-terra",
@@ -259,12 +364,14 @@ test("Setup shows a saved Codex sign-in alongside the separately selected model"
 
 test("first-run Codex install and existing Hermes sign-in both wait for consent and load account models", async (t) => {
   for (const install of [false, true]) {
-    const inventory = { ...onboardingInventory, hermesVersion: install ? null : "0.23.3", hermesReady: !install,
+    const inventory = { ...onboardingInventory, hermesVersion: install ? null : "0.23.5", hermesReady: !install,
       providers: [codexOption] };
     const alternate = { id: "gpt-6-luna", efforts: ["low", "medium", "high", "xhigh", "max"] };
     const accountCatalog = [alternate, { id: "gpt-6-sol", efforts: ["low", "medium", "high", "max"] }];
     const page = await open(t, wide, `setup-codex-${install ? "fresh" : "installed"}`, "", {
-      initialize: `(${installFixture.toString()})(${JSON.stringify({ host: "ready", inventory, catalogs: { hermesCodex: accountCatalog } })})`,
+      initialize: `(${installFixture.toString()})(${JSON.stringify({
+        host: "ready", inventory, catalogs: { hermesCodex: accountCatalog }, deferSignIn: install,
+      })})`,
       workspaceConnected: false,
     });
     await page.getByLabel("Provider for both profiles").selectOption("hermesCodex");
@@ -275,6 +382,12 @@ test("first-run Codex install and existing Hermes sign-in both wait for consent 
     } else assert.equal(await checkbox.count(), 0);
     assert.deepEqual(await page.evaluate(() => window.setupFixture.signInRequests()), []);
     await page.getByRole("button", { name: install ? "Approve installation and sign in" : "Sign in with ChatGPT" }).click();
+    if (install) {
+      await page.getByRole("heading", { name: "Setting up Praxis" }).waitFor();
+      await page.evaluate(() => window.setupFixture.signInStage("downloadingHermes"));
+      await page.getByRole("status").getByText("Downloading Hermes Agent…").waitFor();
+      await page.evaluate(() => window.setupFixture.finishSignIn());
+    }
     await page.getByText("Finish signing in with ChatGPT in your browser.").waitFor();
     assert.deepEqual((await page.evaluate(() => window.setupFixture.signInRequests()))[0],
       { action: "start", approved: true, installHermes: install });
@@ -290,7 +403,8 @@ test("first-run Codex install and existing Hermes sign-in both wait for consent 
     await page.getByRole("combobox", { name: "Worker effort" }).selectOption("low");
     assert.equal(await page.getByLabel(/API key/).count(), 0);
     await page.getByRole("button", { name: "Approve and set up" }).click();
-    await page.getByRole("button", { name: "Open workspace" }).waitFor();
+    await page.getByRole("dialog", { name: install ? "Download and setup complete" : "Setup complete" })
+      .getByRole("button", { name: "Go to workspace" }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.setupFixture.setupRequest()), { approved: true, provider: {
       kind: "hermesCodex", managerModel: "gpt-6-luna", workerModel: "gpt-6-luna", managerEffort: "xhigh", workerEffort: "low", apiKey: null,
     } });
@@ -341,7 +455,7 @@ test("Setup supports approved API keys, profile defaults and detected local mode
   await page.setViewportSize(narrow);
   await assertLayout(page);
   await approve.click();
-  await page.getByRole("button", { name: "Open workspace" }).waitFor();
+  await page.getByRole("button", { name: "Go to workspace" }).waitFor();
   assert.equal(await key.count(), 0);
   assert.deepEqual(await page.evaluate(() => window.setupFixture.setupRequest()), {
     approved: true, provider: {
@@ -351,18 +465,38 @@ test("Setup supports approved API keys, profile defaults and detected local mode
   });
 });
 
-test("Setup shows an installed Hermes launcher distinctly from a missing requirement", async (t) => {
-  const inventory = { ...onboardingInventory, hermesVersion: "0.23.1+1.g6ebd6d7" };
+test("Setup tells the operator to update an older Hermes release", async (t) => {
+  const inventory = { ...onboardingInventory, hermesVersion: "0.23.4+1.g6ebd6d7", hermesUpdateRequired: true };
   const page = await open(t, wide, "setup-hermes-detected", "", {
     initialize: `(${installFixture.toString()})(${JSON.stringify({ host: "ready", inventory })})`,
     workspaceConnected: false,
   });
   const row = page.getByRole("list", { name: "Praxis requirements" }).getByRole("listitem")
     .filter({ has: page.getByText("Hermes", { exact: true }) });
-  await row.getByText(/Detected 0\.23\.1\+1\.g6ebd6d7/).waitFor();
+  await row.getByText("Detected 0.23.4+1.g6ebd6d7. Update to Hermes Agent 0.23.5 or newer.").waitFor();
   await row.getByText("!", { exact: true }).waitFor();
   assert.equal(await row.getByText("○", { exact: true }).count(), 0);
   assert.equal(await page.evaluate(() => window.setupFixture.setupRequest()), null);
+});
+
+test("Setup shows newer or unknown Hermes versions without a version warning", async (t) => {
+  const states = [
+    ["0.23.10", true, wide, "ready", "Hermes Agent 0.23.10 is ready."],
+    ["0.23.10", false, narrow, "unverified", "Detected 0.23.10. Praxis couldn’t verify the launcher."],
+    ["unknown", false, wide, "unknown", "Detected. Praxis couldn’t verify the Hermes version."],
+  ];
+  for (const [version, ready, viewport, state, message] of states) {
+    const inventory = { ...onboardingInventory, hermesVersion: version, hermesReady: ready };
+    const page = await open(t, viewport, `setup-hermes-${state}`, "", {
+      initialize: `(${installFixture.toString()})(${JSON.stringify({ host: "ready", inventory })})`,
+      workspaceConnected: false,
+    });
+    const row = page.getByRole("list", { name: "Praxis requirements" }).getByRole("listitem")
+      .filter({ has: page.getByText("Hermes", { exact: true }) });
+    await row.getByText(message).waitFor();
+    await row.getByText(ready ? "✓" : "○", { exact: true }).waitFor();
+    assert.equal(await row.getByText("!", { exact: true }).count(), 0);
+  }
 });
 
 test("the operator access explanation expands and collapses with motion and supports reduced motion", async (t) => {

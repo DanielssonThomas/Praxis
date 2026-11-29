@@ -10,7 +10,7 @@ import { HermesRuntime } from "@praxis/hermes-runtime";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { readSettings, settingsPath } from "@praxis/settings";
 import { parse } from "yaml";
-import { hermesPython } from "./desktop-setup-hermes.mjs";
+import { hermesPython, resolveHermesExecutable } from "./desktop-setup-hermes.mjs";
 import { run } from "./desktop-setup-downloads.mjs";
 import { prepareManagerProfile } from "./desktop-setup-manager-profile.mjs";
 import { installedPolicyDirectory, policyInstalled } from "./desktop-setup-policy.mjs";
@@ -31,12 +31,12 @@ export const mcpEndpoint = (state) => `${localhost(state.mcpPort)}/mcp`;
 const managerProfileHome = (root, state) => state.sharedCodexHome
   ? sharedCodexProfileDirectory(state, state.managerProfile) : join(managerHome(root), "profiles", state.managerProfile);
 
-export function prepareManagerAccess(root, state) {
+export function prepareManagerAccess(root, state, binary = state.binary) {
   const profile = managerProfileHome(root, state);
   return prepareManagerProfile(profile, state, async () => {
-    if (!state.binary) return [];
+    if (!binary) return [];
     try {
-      const python = await hermesPython(state.sharedCodexHome ?? managerHome(root), [state.binary]);
+      const python = await hermesPython(state.sharedCodexHome ?? managerHome(root), [binary]);
       if (!python) return [];
       const metadata = [
         "import json",
@@ -186,9 +186,9 @@ async function waitForGateway(profile, credential) {
   return false;
 }
 
-async function startGateway(state, home, profile, credential, multiplex, kanbanHome) {
+async function startGateway(binary, home, profile, credential, multiplex, kanbanHome) {
   if (await gatewayAvailable(profile, credential)) return;
-  launch(state.binary, ["-p", multiplex ? "default" : profile, "gateway", "run"], {
+  launch(binary, ["-p", multiplex ? "default" : profile, "gateway", "run"], {
     ...hermesEnvironment(home),
     PRAXIS_MANAGED_HOME: process.env.PRAXIS_MANAGED_HOME,
     API_SERVER_ENABLED: "true", API_SERVER_HOST: "127.0.0.1", API_SERVER_PORT: String(credential.port),
@@ -207,8 +207,10 @@ export async function restoreDesktopConnection(root) {
   const sharedCodex = state.sharedCodexHome !== undefined;
   if (sharedCodex && (!await ownsSharedCodexProfile(state, state.managerProfile) ||
       !await ownsSharedCodexProfile(state, workerProfile))) return;
+  // Hermes PM can publish a new environment between Praxis launches. Keep the persisted launcher stable.
+  const binary = await resolveHermesExecutable(state.binary);
   // Apply defaults to the managed profile without interrupting its running gateway.
-  await prepareManagerAccess(root, state).catch(() => {});
+  await prepareManagerAccess(root, state, binary).catch(() => {});
   const authority = join(root, "authority.json");
   const access = {
     PRAXIS_MCP_CONFIG_FILE: authority,
@@ -226,23 +228,23 @@ export async function restoreDesktopConnection(root) {
     }
     const home = (profile, dedicated) => sharedCodex ? sharedCodexProfileDirectory(state, profile) : dedicated;
     const kanbanHome = managerHome(root);
-    await startGateway(state, home(state.managerProfile, managerHome(root)), state.managerProfile, state.manager, !sharedCodex, kanbanHome);
+    await startGateway(binary, home(state.managerProfile, managerHome(root)), state.managerProfile, state.manager, !sharedCodex, kanbanHome);
     if (state.installWorker && state.workerModelReady) {
       // Hermes checks sibling gateways during startup. Let the Manager publish its profile before starting the Worker.
       if (sharedCodex && !await waitForGateway(state.managerProfile, state.manager)) return;
-      await startGateway(state, home(workerProfile, workerHome(root)), workerProfile, state.worker, false, kanbanHome);
+      await startGateway(binary, home(workerProfile, workerHome(root)), workerProfile, state.worker, false, kanbanHome);
     }
   })().catch(() => {});
   Object.assign(process.env, access, {
     PRAXIS_OPERATOR_TOKEN_DIGEST: digest(state.operatorToken),
-    PRAXIS_KANBAN_HERMES_BIN: state.binary,
+    PRAXIS_KANBAN_HERMES_BIN: binary,
     PRAXIS_KANBAN_HERMES_HOME: managerHome(root),
     PRAXIS_KANBAN_HERMES_RUNTIME_HOME: state.sharedCodexHome ?? managerHome(root),
   });
   const profileHome = managerProfileHome(root, state);
   const runtimeHome = state.sharedCodexHome ?? managerHome(root);
   async function managedSkills(request) {
-    const python = await hermesPython(runtimeHome, [state.binary]);
+    const python = await hermesPython(runtimeHome, [binary]);
     if (!python) throw new Error("The Hermes skills runtime is unavailable.");
     const script = fileURLToPath(new URL("./hermes-manager-skills.py", import.meta.url));
     const operation = run(python, ["-X", "utf8", "-I", script], {
@@ -259,7 +261,7 @@ export async function restoreDesktopConnection(root) {
   return {
     ready: () => mcpAvailable(state),
     async readManagerContext(sessionId) {
-      const python = await hermesPython(runtimeHome, [state.binary]);
+      const python = await hermesPython(runtimeHome, [binary]);
       if (!python) return;
       const script = fileURLToPath(new URL("./hermes-manager-context.py", import.meta.url));
       const { stdout } = await run(python, ["-I", script, sessionId], {

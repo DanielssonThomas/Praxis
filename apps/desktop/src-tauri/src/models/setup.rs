@@ -8,6 +8,24 @@ pub(crate) struct SetupRequest {
     pub(crate) provider: Option<SetupProviderSelection>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SetupProgress {
+    CheckingRequirements,
+    CheckingProvider,
+    CheckingHermes,
+    DownloadingHermes,
+    DownloadingPython,
+    InstallingDependencies,
+    VerifyingHermes,
+    PreparingManager,
+    PreparingWorker,
+    VerifyingProfiles,
+    SavingLocalAccess,
+    PreparingSignIn,
+    Connecting,
+}
+
 #[derive(Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SetupProviderSelection {
@@ -138,7 +156,9 @@ pub(crate) struct SetupInventory {
     node_version: String,
     system_node_version: Option<String>,
     hermes_version: Option<String>,
+    hermes_minimum_version: String,
     hermes_ready: bool,
+    hermes_update_required: bool,
     hermes_codex_sign_in: bool,
     axiom_required: bool,
     axiom_ready: bool,

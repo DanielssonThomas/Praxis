@@ -1,16 +1,22 @@
-import { Component, DestroyRef, Injector, afterNextRender, computed, effect, inject, input, output, signal, untracked } from "@angular/core";
+import { Component, DestroyRef, ElementRef, Injector, afterNextRender, computed, effect, inject, input, output, signal, untracked, viewChild } from "@angular/core";
+import { takeUntilDestroyed, toObservable } from "@angular/core/rxjs-interop";
+import { filter, firstValueFrom, timeout } from "rxjs";
 import {
   DesktopBridge, type SetupCodexStatus, type SetupEffort, type SetupEnvironment, type SetupInventory, type SetupModelChoice,
-  type SetupProviderKind, type SetupProviderPage,
+  type SetupProgress, type SetupProviderKind, type SetupProviderPage,
 } from "../../../native/desktop-bridge.service";
 import { HostLaunchService } from "../../../native/host-launch.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
 import { managerSetupFor } from "./setup-platform.model";
 import { effortLabels, preferredEffort, preferredModel, setupRoles, type SetupRole } from "./setup-model-selection.model";
+import { SetupOperationMolecule } from "./setup-operation-molecule.component";
+import type { SetupOperation } from "./setup-operation.model";
+
+const CONNECTION_TIMEOUT_MS = 45_000;
 
 @Component({
   selector: "praxis-setup",
-  imports: [ButtonAtom],
+  imports: [ButtonAtom, SetupOperationMolecule],
   templateUrl: "./setup-guide-organism.component.html",
   styleUrl: "./setup-guide-organism.component.css",
 })
@@ -18,7 +24,9 @@ export class SetupGuideOrganism {
   readonly workspaceEntry = input(false);
   readonly workspaceRequested = output<void>();
   private readonly injector = inject(Injector);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly bridge = inject(DesktopBridge);
+  private readonly setupTitle = viewChild<ElementRef<HTMLHeadingElement>>("setupTitle");
   private providerSelectedByUser = false;
   private readonly environment = signal<SetupEnvironment | null>(null);
   protected readonly platform = computed(() => {
@@ -26,6 +34,7 @@ export class SetupGuideOrganism {
     return environment ? managerSetupFor(environment) : null;
   });
   protected readonly host = inject(HostLaunchService);
+  private readonly managerConnection = toObservable(this.host.managerConnection);
   protected readonly inventory = signal<SetupInventory | null>(null);
   protected readonly showingAdvanced = signal(false);
   protected readonly checklist = computed(() => {
@@ -33,7 +42,8 @@ export class SetupGuideOrganism {
     return inventory && !inventory.manual && !this.showingAdvanced() ? inventory : null;
   });
   protected readonly scanning = signal(false);
-  protected readonly applying = signal(false);
+  protected readonly operation = signal<SetupOperation | null>(null);
+  private downloadedHermes = false;
   protected readonly providerKind = signal<SetupProviderKind | null>(null);
   protected readonly providerLabels: Record<SetupProviderKind, string> = {
     existingHermes: "Detected Hermes model",
@@ -85,7 +95,7 @@ export class SetupGuideOrganism {
   });
   protected readonly canApprove = computed(() => {
     const inventory = this.checklist();
-    if (!inventory || this.applying() || this.scanning() || this.codexBusy() || this.catalogLoading() ||
+    if (!inventory || this.operation() || this.scanning() || this.codexBusy() || this.catalogLoading() ||
       (inventory.axiomRequired && !inventory.axiomReady)) return false;
     return this.providerReady();
   });
@@ -103,7 +113,7 @@ export class SetupGuideOrganism {
   ];
 
   constructor() {
-    inject(DestroyRef).onDestroy(() => {
+    this.destroyRef.onDestroy(() => {
       this.catalogSequence += 1;
       this.signInSequence += 1;
       window.clearTimeout(this.signInTimer);
@@ -122,7 +132,7 @@ export class SetupGuideOrganism {
   }
 
   protected async scanSetup(): Promise<void> {
-    if (this.scanning() || this.applying()) return;
+    if (this.scanning() || this.operation()) return;
     this.scanning.set(true);
     this.setupStatus.set("");
     try {
@@ -141,7 +151,7 @@ export class SetupGuideOrganism {
 
   protected async applySetup(): Promise<void> {
     if (!this.canApprove()) return;
-    this.applying.set(true);
+    this.operation.set({ kind: "working", stage: "checkingRequirements" });
     this.setupStatus.set("");
     this.revealKey.set(false);
     try {
@@ -156,17 +166,53 @@ export class SetupGuideOrganism {
           workerEffort: this.roleEfforts.Worker(),
           apiKey: this.hostedProvider() ? this.apiKey().trim() || null : null,
         } : null,
-      });
-      if (result.status === "ok") {
-        this.inventory.set(result.data);
-        if (result.data.provider === "ready") this.apiKey.set("");
-      } else this.setupStatus.set(result.error.message);
-      await this.host.refresh();
+      }, (stage) => this.updateProgress(stage));
+      if (this.destroyRef.destroyed) return;
+      if (result.status === "error") {
+        this.operation.set({ kind: "error", problem: result.error.message });
+        return;
+      }
+      this.inventory.set(result.data);
+      if (result.data.provider === "ready") this.apiKey.set("");
+      if (result.data.problem || !result.data.localAccessReady || !result.data.workerReady || result.data.provider !== "ready") {
+        this.operation.set({ kind: "error", problem: result.data.problem ?? "Praxis could not finish setting up this device." });
+        return;
+      }
+      await this.waitForSetupConnection();
     } catch {
-      this.setupStatus.set("Praxis could not finish setting up this device.");
-    } finally {
-      this.applying.set(false);
+      if (!this.destroyRef.destroyed) {
+        this.operation.set({ kind: "error", problem: "Praxis could not finish setting up this device." });
+      }
     }
+  }
+
+  private updateProgress(stage: SetupProgress): void {
+    if (this.destroyRef.destroyed || this.operation()?.kind !== "working") return;
+    if (stage === "verifyingHermes") this.downloadedHermes = true;
+    this.operation.set({ kind: "working", stage });
+  }
+
+  private async waitForSetupConnection(): Promise<void> {
+    this.updateProgress("connecting");
+    void this.host.refresh();
+    const connected = await firstValueFrom(this.managerConnection.pipe(
+      filter((stage) => stage === "connected"),
+      timeout({ first: CONNECTION_TIMEOUT_MS }),
+      takeUntilDestroyed(this.destroyRef),
+    ), { defaultValue: null }).catch(() => null);
+    if (this.destroyRef.destroyed) return;
+    this.operation.set(connected ? { kind: "complete", downloaded: this.downloadedHermes }
+      : { kind: "error", problem: "Praxis could not connect to the Hermes Manager. Return to Setup and try again." });
+  }
+
+  protected dismissSetupResult(): void {
+    this.operation.set(null);
+    afterNextRender({ write: () => this.setupTitle()?.nativeElement.focus() }, { injector: this.injector });
+  }
+
+  protected openWorkspace(): void {
+    if (this.host.managerConnection() === "connected") this.workspaceRequested.emit();
+    else this.operation.set({ kind: "error", problem: "The Hermes Manager connection was lost. Return to Setup to retry." });
   }
 
   protected selectProvider(value: string): void {
@@ -260,18 +306,27 @@ export class SetupGuideOrganism {
   protected async startCodexSignIn(): Promise<void> {
     if (this.codexBusy() || (this.codexNeedsInstall() && !this.allowHermesInstall())) return;
     const sequence = ++this.signInSequence;
+    const installing = this.allowHermesInstall() && !this.inventory()?.hermesReady;
     this.codexStarting.set(true);
     this.codexStatus.set(null);
+    if (installing) this.operation.set({ kind: "working", stage: "checkingHermes" });
     try {
       const result = await this.bridge.setupCodexSignIn({ action: "start", approved: true,
-        installHermes: this.allowHermesInstall() });
+        installHermes: this.allowHermesInstall() }, (stage) => this.updateProgress(stage));
       if (sequence !== this.signInSequence) return;
+      if (installing) this.operation.set(null);
       if (result.status === "ok") await this.updateSignIn(result.data, sequence);
       else this.signInFailed(result.error.message);
     } catch {
       if (sequence === this.signInSequence) this.signInFailed();
     } finally {
-      if (sequence === this.signInSequence) this.codexStarting.set(false);
+      if (sequence === this.signInSequence) {
+        this.codexStarting.set(false);
+        const status = this.codexStatus();
+        if (installing && status?.stage === "failed" && status.problem) {
+          this.operation.set({ kind: "error", problem: status.problem });
+        }
+      }
     }
   }
 

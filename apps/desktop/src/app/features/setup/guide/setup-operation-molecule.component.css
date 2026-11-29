@@ -1,0 +1,41 @@
+:host { display: block; }
+
+.setup-progress {
+  display: grid;
+  justify-items: center;
+  gap: 0.55rem;
+  padding-block: 1rem;
+  text-align: center;
+}
+
+.spinner {
+  inline-size: 2rem;
+  block-size: 2rem;
+  margin-block-end: 0.35rem;
+  border: 2px solid var(--border);
+  border-block-start-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 800ms linear infinite;
+}
+
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+
+h1 { margin: 0; font-size: clamp(1.2rem, 3vw, 1.55rem); line-height: 1.25; }
+p { margin: 0; color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; }
+
+dialog {
+  box-sizing: border-box;
+  inline-size: min(27rem, calc(100% - 2rem));
+  max-block-size: calc(100% - 2rem);
+  padding: clamp(1rem, 4vw, 1.5rem);
+  border: 1px solid var(--border);
+  border-radius: 0.8rem;
+  background: var(--panel);
+  color: var(--text);
+  overflow: auto;
+}
+
+dialog::backdrop { background: rgb(0 0 0 / 57%); }
+dialog p { margin-block-start: 0.65rem; }
+dialog button { margin-block-start: 1rem; }

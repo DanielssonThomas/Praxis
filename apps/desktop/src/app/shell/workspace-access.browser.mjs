@@ -35,10 +35,13 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
   window.isTauri = true;
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" } },
+    transformCallback: () => 1,
+    unregisterCallback: () => {},
     async invoke(command, args) {
       const connected = connection === "connected";
       const inventory = {
-        nodeVersion: "24.22.3", systemNodeVersion: "24.22.3", hermesVersion: "0.23.3", hermesReady: true,
+        nodeVersion: "24.22.3", systemNodeVersion: "24.22.3", hermesVersion: "0.23.5", hermesReady: true,
+        hermesMinimumVersion: "0.23.5", hermesUpdateRequired: false, workerProfile: "praxis-worker",
         hermesCodexSignIn: false, axiomRequired: true, axiomReady: true, managerProfile: "praxis-manager",
         managerReady: connected, workerReady: connected, localAccessReady: connected, provider: connected ? "ready" : "choose",
         installedTools: [], manual: false, problem: null,
@@ -123,7 +126,8 @@ test("approved setup opens the workspace and lets the operator visit each protec
   await approve.waitFor();
   assert.equal(await page.evaluate(() => window.workspaceFixture.approved), false);
   await approve.click();
-  await page.getByRole("button", { name: "Open workspace", exact: true }).click();
+  const complete = page.getByRole("dialog", { name: "Setup complete", exact: true });
+  await complete.getByRole("button", { name: "Go to workspace", exact: true }).click();
   await page.getByRole("button", { name: "Lock manager", exact: true }).waitFor();
   for (const [view, menu] of [["Overview", true], ["Reports", false], ["Kanban", true], ["Activity", false]]) {
     await navigate(page, view, menu);

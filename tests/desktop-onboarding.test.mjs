@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { access, chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { parse } from "yaml";
+import { hermesPython } from "../scripts/desktop-setup-hermes.mjs";
 import { detectHermesCodexSignIn, hostedModelCatalog, selectedSetupProfiles, setupProviderOptions } from "../scripts/desktop-setup-providers.mjs";
 import { prepareManagerAccess } from "../scripts/desktop-setup-runtime.mjs";
 
@@ -248,6 +250,8 @@ test("first-run inspection reports bundled Node and leaves setup untouched until
   const inventory = JSON.parse((await setup("inspect")).stdout);
   assert.equal(inventory.nodeVersion, process.versions.node);
   assert.equal(inventory.hermesVersion, null);
+  assert.equal(inventory.hermesMinimumVersion, "0.23.5");
+  assert.equal(inventory.hermesUpdateRequired, false);
   assert.equal(inventory.managerProfile, "praxis-manager");
   assert.equal(inventory.workerReady, false);
   assert.equal(inventory.localAccessReady, false);
@@ -256,6 +260,54 @@ test("first-run inspection reports bundled Node and leaves setup untouched until
   await assert.rejects(setup("apply"), /approval/i);
   await assert.rejects(setup("prepare-codex"), /approval/i);
   await assert.rejects(access(managed), { code: "ENOENT" });
+});
+
+test("inspection accepts verified Hermes releases at or above 0.23.5", { skip: process.platform === "win32" }, async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "praxis-hermes-minimum-"));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
+  const managed = join(home, "managed");
+  const launcher = join(home, "hermes");
+  const env = {
+    HOME: home, USERPROFILE: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home,
+    PRAXIS_MANAGED_HOME: managed, PRAXIS_HERMES_BIN: launcher, PATH: "",
+  };
+  for (const [version, ready] of [
+    ["0.23.5", true], ["0.23.10", true], ["0.24.0", true], ["0.23.5+1.g6ebd6d7", true],
+    ["0.23.4", false], ["0.23.5-rc.1+build.1", false],
+  ]) {
+    await writeFile(launcher, `#!/bin/sh\nprintf '%s\\n' 'Hermes Agent v${version}'\n`, { mode: 0o700 });
+    const { stdout } = await execute(process.execPath, ["scripts/desktop-setup.mjs", "inspect"], { env });
+    const inventory = JSON.parse(stdout);
+    assert.equal(inventory.hermesVersion, version);
+    assert.equal(inventory.hermesReady, ready, `Hermes ${version} readiness`);
+    assert.equal(inventory.hermesUpdateRequired, !ready, `Hermes ${version} version warning`);
+  }
+  await assert.rejects(access(managed), { code: "ENOENT" });
+});
+
+test("inspection identifies unstamped portable Hermes releases by their pinned archive", { skip: process.platform === "win32" }, async (t) => {
+  const home = await mkdtemp(join(await realpath(tmpdir()), "praxis-hermes-archive-"));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
+  const managed = join(home, "managed");
+  const env = {
+    HOME: home, USERPROFILE: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home,
+    PRAXIS_MANAGED_HOME: managed, PATH: "",
+  };
+  for (const [revision, version, ready] of [
+    ["caafe5389ae585ef77387a962aee05b1bcf17029", "0.23.3", false],
+    ["a428f5344f777ccafe389c79d5b09384abef1437", "0.23.5", true],
+  ]) {
+    const bin = join(managed, "hermes-runtime-fixture", "source", `hermes-agent-${revision}`, ".venv", "bin");
+    const binary = join(bin, "hermes");
+    await mkdir(bin, { recursive: true });
+    await writeFile(binary, "#!/bin/sh\nprintf '%s\\n' 'Hermes Agent vunknown'\n", { mode: 0o700 });
+    await writeFile(join(managed, "hermes-runtime.json"), JSON.stringify({ binary }));
+    const { stdout } = await execute(process.execPath, ["scripts/desktop-setup.mjs", "inspect"], { env });
+    const inventory = JSON.parse(stdout);
+    assert.equal(inventory.hermesVersion, version);
+    assert.equal(inventory.hermesReady, ready);
+    assert.equal(inventory.hermesUpdateRequired, !ready);
+  }
 });
 
 test("inspection reports Hermes install metadata when an isolated version probe cannot verify the launcher", async (t) => {
@@ -274,12 +326,37 @@ test("inspection reports Hermes install metadata when an isolated version probe 
     HOME: home, USERPROFILE: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home,
     PRAXIS_MANAGED_HOME: managed, PRAXIS_HERMES_BIN: launcher, PATH: "",
   };
-  for (const displayVersion of ["0.23.1+1.g6ebd6d7", "0.23.3"]) {
+  for (const [displayVersion, updateRequired] of [["0.23.4+1.g6ebd6d7", true], ["0.23.5", false], ["0.23.10", false]]) {
     await writeFile(join(checkout, "install-stamp.json"), JSON.stringify({ schemaVersion: 2, displayVersion }));
     const { stdout } = await execute(process.execPath, ["scripts/desktop-setup.mjs", "inspect"], { env });
     const inventory = JSON.parse(stdout);
     assert.equal(inventory.hermesVersion, displayVersion);
     assert.equal(inventory.hermesReady, false, "install metadata alone does not qualify a launcher for reuse");
+    assert.equal(inventory.hermesUpdateRequired, updateRequired);
   }
   await assert.rejects(access(managed), { code: "ENOENT" });
+});
+
+test("Hermes helpers use the current PM interpreter behind a saved launcher with a separate profile", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-hermes-pm-")));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
+  const windows = process.platform === "win32";
+  const profile = join(root, "praxis", "hermes-manager");
+  const home = join(root, "hermes");
+  const checkout = join(home, "hermes-agent");
+  const bin = join(home, "bin");
+  const launcher = join(bin, windows ? "hermes.exe" : "hermes");
+  await Promise.all([profile, checkout, bin].map((path) => mkdir(path, { recursive: true })));
+  await writeFile(launcher, "fixture");
+  const key = createHash("sha256").update(await realpath(checkout)).digest("hex").slice(0, 16);
+  const install = join(home, "installs", key);
+  for (const name of ["first", "updated"]) {
+    const environment = join(install, "environments", name);
+    const commands = join(environment, windows ? "Scripts" : "bin");
+    const python = join(commands, windows ? "python.exe" : "python");
+    await mkdir(commands, { recursive: true });
+    await writeFile(python, "fixture");
+    await writeFile(join(install, "facts.json"), JSON.stringify({ packages: { venv: { environment } } }));
+    assert.equal(await hermesPython(profile, [launcher]), python);
+  }
 });

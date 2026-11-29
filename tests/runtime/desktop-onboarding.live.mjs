@@ -87,7 +87,7 @@ test("Linux packaged approval provisions the verified Axiom policy for a native 
   }
   const inspected = await setup("inspect");
   assert.equal(inspected.axiomReady, true);
-  assert.equal(inspected.hermesVersion, "0.23.3");
+  assert.equal(inspected.hermesVersion, "0.23.5");
   assert.equal(inspected.nodeVersion, "24.22.3");
   assert.equal(inspected.localAccessReady, false);
   await assert.rejects(access(root), { code: "ENOENT" });
@@ -119,7 +119,7 @@ test("Linux packaged approval provisions the verified Axiom policy for a native 
     return result.status === "completed" && result.output.availability === "available" && result.output.text === reply;
   }, "The native Linux named Manager did not return the scoped task.", 25_000);
   assert.ok(observedTool);
-  t.diagnostic("Actual packaged Linux Node 24.22.3 approved setup to Hermes 0.23.3 and a scoped MCP read completed through the installed policy.");
+  t.diagnostic("Packaged Linux Node 24.22.3 provisioned Hermes 0.23.5 and completed a scoped MCP read through the installed policy.");
 });
 
 test("packaged first run provisions a Manager and Worker with a reused model", { timeout: 150_000 }, async (t) => {
@@ -162,7 +162,7 @@ test("packaged first run provisions a Manager and Worker with a reused model", {
   };
   desktop = await startDesktop(binary, { environment });
   await desktop.waitForText("h1", "Setup");
-  await desktop.waitForText(".requirements", /Hermes Agent 0\.23\.3 is ready/);
+  await desktop.waitForText(".requirements", /Hermes Agent 0\.23\.5 is ready/);
   await desktop.waitForText(".requirements", /Codex sign-in found in your existing Hermes home/);
   await eventually(() => desktop.execute(`
     return [...document.fonts].some(face => face.family.includes('Montserrat') && face.status === 'loaded');
@@ -201,7 +201,10 @@ test("packaged first run provisions a Manager and Worker with a reused model", {
   await desktop.waitForText(approval, "Approve and set up");
   assert.equal(await desktop.execute("return document.querySelector(arguments[0]).disabled", approval), false);
   await (await desktop.element(approval)).click();
-  await eventually(() => desktop.execute("return document.querySelector('praxis-setup footer .primary')?.textContent.trim() === 'Open workspace'"),
+  await desktop.waitForText(".setup-progress h1", "Setting up Praxis");
+  assert.equal(await desktop.execute("return document.querySelector('.requirements') === null"), true);
+  const complete = "praxis-setup dialog[open] button.primary";
+  await eventually(() => desktop.execute("return document.querySelector(arguments[0])?.textContent.trim() === 'Go to workspace'", complete),
     "The approved Manager connection was not verified.", 60_000);
   const state = JSON.parse(await readFile(join(root, "connection.json"), "utf8"));
   assert.equal(state.prepared && state.managerModelReady && state.workerModelReady, true);
@@ -218,7 +221,7 @@ test("packaged first run provisions a Manager and Worker with a reused model", {
   assert.equal(await readFile(join(source, "config.yaml"), "utf8"), original);
   assert.equal(await readFile(join(source, "auth.json"), "utf8"), originalAuth);
   assert.equal(await desktop.execute("return document.querySelectorAll('input[type=password]').length"), 0);
-  await (await desktop.element(approval)).click();
+  await (await desktop.element(complete)).click();
   await desktop.waitForText("#manager-lock", "Lock manager");
   const command = await desktop.element('[aria-label="Command"]');
   await command.type("Confirm the approved connection." + enter);
@@ -346,18 +349,22 @@ test("packaged first run reuses the shared Hermes Codex sign-in for both roles",
   assert.equal(await desktop.execute("return document.getElementById('setup-model-Manager').value"), models[0]);
   assert.equal(await desktop.execute("return document.getElementById('setup-model-Worker').value"), models[1]);
   await (await desktop.element(approval)).click();
-  await desktop.waitForText(".setup-status", /Hermes already has a profile named praxis-worker/);
+  const dialog = "praxis-setup dialog[open]";
+  await desktop.waitForText(`${dialog} p`, /Hermes already has a profile named praxis-worker/);
   assert.equal(await readFile(occupied, "utf8"), "Existing Worker\n");
   await assert.rejects(access(join(root, "connection.json")), { code: "ENOENT" });
   await assert.rejects(access(manager), { code: "ENOENT" });
   await rm(worker, { recursive: true });
+  await desktop.waitForText(`${dialog} button`, "Back to Setup");
+  await (await desktop.element(`${dialog} button`)).click();
 
   await (await desktop.element(approval)).click();
+  const complete = `${dialog} button.primary`;
   try {
-    await eventually(() => desktop.execute("return document.querySelector(arguments[0])?.textContent.trim() === 'Open workspace'", approval),
+    await eventually(() => desktop.execute("return document.querySelector(arguments[0])?.textContent.trim() === 'Go to workspace'", complete),
       "The shared Codex sign-in setup was not verified.", 60_000);
   } catch (error) {
-    t.diagnostic(await desktop.execute("return document.querySelector('.setup-status')?.textContent.trim()"));
+    t.diagnostic(await desktop.execute("return document.querySelector('praxis-setup dialog[open], .setup-progress, .setup-status')?.textContent.trim()"));
     throw error;
   }
   const state = JSON.parse(await readFile(join(root, "connection.json"), "utf8"));
@@ -386,7 +393,7 @@ test("packaged first run reuses the shared Hermes Codex sign-in for both roles",
   const managerKey = new HermesRuntime({ origin: `${workerOrigin}/p/praxis-worker`, apiKey: state.manager.gateway });
   await assert.rejects(managerKey.capabilities(), { code: "unauthorized" });
 
-  await (await desktop.element(approval)).click();
+  await (await desktop.element(complete)).click();
   await desktop.waitForText("#manager-lock", "Lock manager");
   await (await desktop.element('[aria-label="Command"]')).type(managerPrompt + enter);
   await eventually(() => desktop.execute("return document.querySelector('[role=log]')?.textContent.includes(arguments[0])", reply),

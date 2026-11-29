@@ -2,15 +2,30 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, createWriteStream } from "node:fs";
 import { access, mkdir, readFile, readdir, realpath, stat } from "node:fs/promises";
-import { delimiter, isAbsolute, join } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { policyInstalled } from "./desktop-setup-policy.mjs";
 
 export const run = promisify(execFile);
-const hermesRevision = "caafe5389ae585ef77387a962aee05b1bcf17029";
-export const hermesVersion = "0.23.3";
+const hermesRelease = {
+  version: "0.23.5",
+  revision: "a428f5344f777ccafe389c79d5b09384abef1437",
+  sha256: "8feafc6ad484d69363c34e6f9f071ab08af8dc6933b5892951b9221a99d8dc78",
+};
+export const minimumHermesVersion = hermesRelease.version;
+const hermesSourceDirectory = (revision) => `hermes-agent-${revision}`;
+const portableHermesVersions = new Map([
+  [hermesSourceDirectory(hermesRelease.revision), hermesRelease.version],
+  [hermesSourceDirectory("caafe5389ae585ef77387a962aee05b1bcf17029"), "0.23.3"],
+]);
+
+export function portableHermesVersion(binary) {
+  const venv = dirname(dirname(binary));
+  if (basename(venv) !== ".venv") return null;
+  return portableHermesVersions.get(basename(dirname(venv))) ?? null;
+}
 
 export async function findExecutables(name, extraDirectories = [], includePath = true,
   extensions = process.platform === "win32" ? [".exe"] : [""]) {
@@ -89,14 +104,15 @@ export async function bundleDesktopAxiom(workspace, destination) {
   }
 }
 
-export async function downloadHermes(directory) {
+export async function downloadHermes(directory, progress = () => {}) {
   const tar = await tarExecutable();
   const sourceRoot = join(directory, "source");
+  progress("downloadingHermes");
   await unpack({
-    url: `https://codeload.github.com/NousResearch/hermes-agent/tar.gz/${hermesRevision}`,
-    sha256: "3dffc702249874db2e6f60d93370a8d3c11e57e3ab5ee321447969e170a51aef",
+    url: `https://codeload.github.com/NousResearch/hermes-agent/tar.gz/${hermesRelease.revision}`,
+    sha256: hermesRelease.sha256,
   }, join(directory, "hermes.tar.gz"), sourceRoot, tar, 128 * 1024 * 1024);
-  const source = join(sourceRoot, `hermes-agent-${hermesRevision}`);
+  const source = join(sourceRoot, hermesSourceDirectory(hermesRelease.revision));
   const { packages } = JSON.parse(await readFile(join(source, "pm", "lock.json"), "utf8"));
   const platform = `${process.platform}-${process.arch}`;
   const uvArtifact = packages.uv.artifacts[platform];
@@ -105,6 +121,7 @@ export async function downloadHermes(directory) {
 
   const uvRoot = join(directory, "uv");
   const windows = process.platform === "win32";
+  progress("downloadingPython");
   await unpack(uvArtifact, join(directory, windows ? "uv.zip" : "uv.tar.gz"), uvRoot, tar, 64 * 1024 * 1024);
   await unpack(pythonArtifact, join(directory, "python.tar.gz"), directory, tar, 128 * 1024 * 1024);
   const uv = await findExecutable("uv", [uvRoot, ...(await readdir(uvRoot, { withFileTypes: true }))
@@ -113,6 +130,7 @@ export async function downloadHermes(directory) {
   const python = join(directory, "python", ...(windows ? ["python.exe"] : ["bin", "python3.14"]));
   const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(UV_|PYTHON|VIRTUAL_ENV)/i.test(name))),
     UV_NO_CONFIG: "1", UV_CACHE_DIR: join(directory, "cache") };
+  progress("installingDependencies");
   await run(uv, ["sync", "--frozen", "--no-dev", "--python", python, "--no-python-downloads",
     "--extra", "messaging", "--extra", "mcp"], { cwd: source, env, timeout: 600_000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 });
   return join(source, ".venv", windows ? "Scripts" : "bin", windows ? "hermes.exe" : "hermes");

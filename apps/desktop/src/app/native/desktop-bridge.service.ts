@@ -2,14 +2,16 @@ import { Injectable } from "@angular/core";
 import { Channel, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commands } from "../../generated/desktop-ipc";
-import type { DesktopUpdateProgress, ManagerFrame, ManagerTurnRequest } from "../../generated/desktop-ipc";
+import type {
+  DesktopUpdateProgress, ManagerFrame, ManagerTurnRequest, SetupCodexRequest, SetupProgress, SetupRequest,
+} from "../../generated/desktop-ipc";
 
 export type {
   ActivityCard, DecideActivityRequest, ManagerAction, ManagerCatalogEntry, ManagerCatalogKind, ManagerConnection, ManagerContext,
   ManagerFrame, ManagerMessage, ManagerResource,
   OperatorDecision, OverviewPane, OverviewProjection, SessionControl, SessionControlRequest,
   SetupCodexStatus, SetupEffort, SetupEnvironment, SetupInventory, SetupModelChoice, SetupProviderKind,
-  SetupProviderPage, UsageMeasurement, WorkflowError,
+  SetupProgress, SetupProviderPage, UsageMeasurement, WorkflowError,
 } from "../../generated/desktop-ipc";
 
 @Injectable({ providedIn: "root" })
@@ -19,9 +21,7 @@ export class DesktopBridge {
   readonly retryHost = commands.retryHost;
   readonly setupEnvironment = commands.setupEnvironment;
   readonly inspectSetup = commands.inspectSetup;
-  readonly applySetup = commands.applySetup;
   readonly setupModelCatalog = commands.setupModelCatalog;
-  readonly setupCodexSignIn = commands.setupCodexSignIn;
   readonly openSetupProviderPage = commands.openSetupProviderPage;
   readonly unlockManager = commands.unlockManager;
   readonly managerCatalog = commands.managerCatalog;
@@ -56,6 +56,14 @@ export class DesktopBridge {
   readonly readReports = commands.readReports;
   readonly saveReportPreferences = commands.saveReportPreferences;
   readonly clearReportHistory = commands.clearReportHistory;
+
+  applySetup(request: SetupRequest, onProgress: (stage: SetupProgress) => void) {
+    return commands.applySetup(request, new Channel(onProgress));
+  }
+
+  setupCodexSignIn(request: SetupCodexRequest, onProgress?: (stage: SetupProgress) => void) {
+    return commands.setupCodexSignIn(request, new Channel(onProgress));
+  }
 
   managerTurn(request: ManagerTurnRequest, onFrame: (frame: ManagerFrame) => void) {
     const output = new Channel<ManagerFrame>();

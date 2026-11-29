@@ -2,12 +2,12 @@ use crate::models::host_status::{HostStatus, SetupEnvironment};
 use crate::models::ipc_error::{IpcError, IpcErrorCode};
 use crate::models::setup::{
     SetupCatalogRequest, SetupCodexRequest, SetupCodexStatus, SetupInventory, SetupModelCatalog,
-    SetupProviderPage, SetupRequest,
+    SetupProgress, SetupProviderPage, SetupRequest,
 };
 use crate::services::host_http::HostClient;
 use crate::services::setup::{DesktopSetup, open_provider_page, setup_failed};
 use crate::state::host::ManagedHost;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager, State, ipc::Channel};
 
 #[tauri::command]
 #[specta::specta]
@@ -54,14 +54,21 @@ pub(crate) async fn inspect_setup(
 #[specta::specta]
 pub(crate) async fn apply_setup(
     request: SetupRequest,
+    progress: Channel<SetupProgress>,
     setup: State<'_, DesktopSetup>,
     host: State<'_, ManagedHost>,
 ) -> Result<SetupInventory, IpcError> {
     let setup = setup.inner().clone();
-    let result = tauri::async_runtime::spawn_blocking(move || setup.apply(request))
-        .await
-        .map_err(setup_failed)??;
+    let setup_progress = progress.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        setup.apply(request, |stage| {
+            let _ = setup_progress.send(stage);
+        })
+    })
+    .await
+    .map_err(setup_failed)??;
     if result.can_connect() {
+        let _ = progress.send(SetupProgress::Connecting);
         host.reload()
             .map_err(|message| IpcError::new(IpcErrorCode::HostRetryFailed, message))?;
     }
@@ -84,12 +91,17 @@ pub(crate) async fn setup_model_catalog(
 #[specta::specta]
 pub(crate) async fn setup_codex_sign_in(
     request: SetupCodexRequest,
+    progress: Channel<SetupProgress>,
     setup: State<'_, DesktopSetup>,
 ) -> Result<SetupCodexStatus, IpcError> {
     let setup = setup.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || setup.codex(request))
-        .await
-        .map_err(setup_failed)?
+    tauri::async_runtime::spawn_blocking(move || {
+        setup.codex(request, |stage| {
+            let _ = progress.send(stage);
+        })
+    })
+    .await
+    .map_err(setup_failed)?
 }
 
 #[tauri::command]

@@ -9,9 +9,9 @@ export const commands = {
 	retryHost: (options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("retry_host", undefined, options)),
 	setupEnvironment: (options?: InvokeOptions) => typedError<SetupEnvironment, IpcError>(__TAURI_INVOKE("setup_environment", undefined, options)),
 	inspectSetup: (options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("inspect_setup", undefined, options)),
-	applySetup: (request: SetupRequest_Deserialize, options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("apply_setup", { request }, options)),
+	applySetup: (request: SetupRequest_Deserialize, progress: Channel<SetupProgress>, options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("apply_setup", { request, progress }, options)),
 	setupModelCatalog: (request: SetupCatalogRequest_Deserialize, options?: InvokeOptions) => typedError<SetupModelCatalog_Serialize, IpcError>(__TAURI_INVOKE("setup_model_catalog", { request }, options)),
-	setupCodexSignIn: (request: SetupCodexRequest, options?: InvokeOptions) => typedError<SetupCodexStatus_Serialize, IpcError>(__TAURI_INVOKE("setup_codex_sign_in", { request }, options)),
+	setupCodexSignIn: (request: SetupCodexRequest, progress: Channel<SetupProgress>, options?: InvokeOptions) => typedError<SetupCodexStatus_Serialize, IpcError>(__TAURI_INVOKE("setup_codex_sign_in", { request, progress }, options)),
 	openSetupProviderPage: (page: SetupProviderPage, options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("open_setup_provider_page", { page }, options)),
 	kanbanList: (options?: InvokeOptions) => typedError<KanbanBoard_Serialize, KanbanError>(__TAURI_INVOKE("kanban_list", undefined, options)),
 	kanbanUnlock: (credential: string, options?: InvokeOptions) => typedError<KanbanBoard_Serialize, KanbanError>(__TAURI_INVOKE("kanban_unlock", { credential }, options)),
@@ -564,7 +564,9 @@ export type SetupInventory_Deserialize = {
 	nodeVersion: string,
 	systemNodeVersion?: string | null,
 	hermesVersion?: string | null,
+	hermesMinimumVersion: string,
 	hermesReady: boolean,
+	hermesUpdateRequired: boolean,
 	hermesCodexSignIn: boolean,
 	axiomRequired: boolean,
 	axiomReady: boolean,
@@ -584,7 +586,9 @@ export type SetupInventory_Serialize = {
 	nodeVersion: string,
 	systemNodeVersion: string | null,
 	hermesVersion: string | null,
+	hermesMinimumVersion: string,
 	hermesReady: boolean,
+	hermesUpdateRequired: boolean,
 	hermesCodexSignIn: boolean,
 	axiomRequired: boolean,
 	axiomReady: boolean,
@@ -618,6 +622,8 @@ export type SetupModelChoice = {
 	id: string,
 	efforts: SetupEffort[],
 };
+
+export type SetupProgress = "checkingRequirements" | "checkingProvider" | "checkingHermes" | "downloadingHermes" | "downloadingPython" | "installingDependencies" | "verifyingHermes" | "preparingManager" | "preparingWorker" | "verifyingProfiles" | "savingLocalAccess" | "preparingSignIn" | "connecting";
 
 export type SetupProviderKind = "existingHermes" | "hermesCodex" | "openai" | "anthropic" | "ollama" | "lmstudio";
 

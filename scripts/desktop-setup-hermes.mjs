@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
-import { downloadHermes, findExecutable, findExecutables, hermesVersion, run } from "./desktop-setup-downloads.mjs";
+import {
+  downloadHermes, findExecutable, findExecutables, minimumHermesVersion, portableHermesVersion, run,
+} from "./desktop-setup-downloads.mjs";
 import { readLocalFile, writeLocalFile } from "./desktop-setup-profiles.mjs";
 import { hermesEnvironment, isPhysicalPath } from "./hermes-profile-setup.mjs";
 
@@ -10,6 +12,7 @@ const windows = process.platform === "win32";
 const portablePaths = [join(homedir(), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"];
 const windowsHermes = windows && process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "hermes", "bin");
 const runtimeRecord = (root) => join(root, "hermes-runtime.json");
+const minimumVersionParts = minimumHermesVersion.split(".").map(Number);
 
 export async function systemNode() {
   const executable = await findExecutable("node", portablePaths);
@@ -22,25 +25,42 @@ export async function systemNode() {
   } catch { return null; }
 }
 
-async function probeHermes(binary, home, portable = false) {
+async function probeHermes(binary, home, { portable = false, installRoot } = {}) {
+  const env = hermesEnvironment(home);
+  if (installRoot) env.HERMES_INSTALL_ROOT = installRoot;
   const { stdout } = await run(binary, ["--version"], {
-    env: hermesEnvironment(home), timeout: 15_000, windowsHide: true, maxBuffer: 16 * 1024,
+    env, timeout: 15_000, windowsHide: true, maxBuffer: 16 * 1024,
   });
   const version = /^Hermes Agent v(\S+)/m.exec(stdout)?.[1];
-  // The verified source archive omits Git metadata, which upstream uses for the display version.
-  if (portable && version === "unknown") return hermesVersion;
+  // Portable installs keep the pinned source revision in their path and have no upstream version stamp.
+  if (portable && version === "unknown") return portableHermesVersion(binary);
   return reportedHermesVersion(version);
 }
 
 function reportedHermesVersion(value) {
-  return typeof value === "string" && /^\d+\.\d+\.\d+(?:[+-][a-z0-9.-]{1,64})?$/i.test(value) ? value : null;
+  return typeof value === "string" && /^\d+\.\d+\.\d+(?:-[a-z0-9.-]{1,64})?(?:\+[a-z0-9.-]{1,64})?$/i.test(value) ? value : null;
+}
+
+function belowMinimum(version) {
+  const [release] = version.split("+", 1);
+  const [core, prerelease] = release.split("-", 2);
+  const parts = core.split(".").map(Number);
+  for (const [index, minimum] of minimumVersionParts.entries()) {
+    if (parts[index] !== minimum) return parts[index] < minimum;
+  }
+  return prerelease !== undefined;
+}
+
+function launcherHome(binary) {
+  const bin = dirname(binary);
+  if (basename(bin).toLowerCase() === "bin") return dirname(bin);
 }
 
 async function installedHermesVersion(binary) {
-  const bin = dirname(binary);
-  if (basename(bin).toLowerCase() !== "bin") return null;
+  const home = launcherHome(binary);
+  if (!home) return null;
   try {
-    const { displayVersion, baseVersion } = JSON.parse(await readLocalFile(join(dirname(bin), "hermes-agent", "install-stamp.json")));
+    const { displayVersion, baseVersion } = JSON.parse(await readLocalFile(join(home, "hermes-agent", "install-stamp.json")));
     return reportedHermesVersion(displayVersion) ?? reportedHermesVersion(baseVersion);
   } catch { return null; }
 }
@@ -70,30 +90,60 @@ export async function hermesLaunchers(root, state, home) {
   return { bundled, candidates };
 }
 
-export async function inspectHermes(root, state, home) {
-  const { bundled, candidates } = await hermesLaunchers(root, state, home);
-  if (!candidates.length) return { version: null, ready: false, candidates };
-
+async function withProbeHome(verify) {
   const temp = await mkdtemp(join(await realpath(tmpdir()), "praxis-hermes-discovery-"));
-  let detected;
   try {
-    for (const binary of candidates) {
-      const portable = binary === bundled || (state?.portableHermes && binary === state.binary);
-      const version = await probeHermes(binary, temp, portable).catch(() => null);
-      if (version === hermesVersion) return { binary, version, ready: true, portable: Boolean(portable), candidates };
-      detected ??= version ?? await installedHermesVersion(binary);
-    }
-    return { version: detected ?? "unknown", ready: false, candidates };
+    return await verify(temp);
   } finally {
     await rm(temp, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
-export async function prepareHermesRuntime(root) {
+async function probeWindowsPackageManager(launcher, probeHome) {
+  if (!windows) return;
+  const installation = await launcherInstallation(launcher);
+  if (!installation) return;
+  const { project, venv } = installation;
+  const binary = join(venv, "Scripts", "hermes.exe");
+  if (!await installed(binary) || !await isPhysicalPath(binary).catch(() => false)) return;
+
+  // The PATH shim looks for PM dependencies under HERMES_HOME. Run the committed environment
+  // directly and read its release stamp from the owning checkout while keeping the profile isolated.
+  const verify = (home) => probeHermes(binary, home, { installRoot: project }).catch(() => null);
+  const version = probeHome ? await verify(probeHome) : await withProbeHome(verify);
+  if (version) return { binary, version };
+}
+
+export async function resolveHermesExecutable(launcher) {
+  return (await probeWindowsPackageManager(launcher))?.binary ?? launcher;
+}
+
+export async function inspectHermes(root, state, home) {
+  const { bundled, candidates } = await hermesLaunchers(root, state, home);
+  if (!candidates.length) return { version: null, ready: false, updateRequired: false, candidates };
+
+  return withProbeHome(async (temp) => {
+    let detected;
+    for (const launcher of candidates) {
+      const portable = launcher === bundled || (state?.portableHermes && launcher === state.binary);
+      const selected = portable ? undefined : await probeWindowsPackageManager(launcher, temp);
+      const binary = selected?.binary ?? launcher;
+      const version = selected?.version ?? await probeHermes(launcher, temp, { portable }).catch(() => null);
+      if (version && !belowMinimum(version)) {
+        return { launcher, binary, version, ready: true, updateRequired: false, portable: Boolean(portable), candidates };
+      }
+      detected ??= version ?? await installedHermesVersion(launcher);
+    }
+    return { version: detected ?? "unknown", ready: false, updateRequired: Boolean(detected && belowMinimum(detected)), candidates };
+  });
+}
+
+export async function prepareHermesRuntime(root, progress = () => {}) {
   const directory = await mkdtemp(join(root, "hermes-runtime-"));
   try {
-    const binary = await downloadHermes(directory);
-    if (await probeHermes(binary, join(directory, "probe-home"), true) !== hermesVersion) {
+    const binary = await downloadHermes(directory, progress);
+    progress("verifyingHermes");
+    if (await probeHermes(binary, join(directory, "probe-home"), { portable: true }) !== minimumHermesVersion) {
       throw new Error("The downloaded Hermes launcher could not be verified.");
     }
     await writeLocalFile(runtimeRecord(root), JSON.stringify({ binary }) + "\n");
@@ -109,25 +159,43 @@ export async function prepareHermesRuntime(root) {
 const pythonName = windows ? "python.exe" : "python";
 const venvPython = (venv) => join(venv, windows ? "Scripts" : "bin", pythonName);
 
-async function packageManagerPython(home) {
+async function launcherInstallation(launcher) {
+  if (basename(launcher).toLowerCase() !== (windows ? "hermes.exe" : "hermes")) return;
+  const owner = launcherHome(launcher);
+  if (owner) return packageManagerEnvironment(owner);
+}
+
+async function packageManagerEnvironment(home) {
   try {
     const project = await realpath(join(home, "hermes-agent"));
     // Hermes PM keys each committed environment by the canonical path of its checkout.
     const key = createHash("sha256").update(project).digest("hex").slice(0, 16);
     const install = join(home, "installs", key);
-    const { packages } = JSON.parse(await readLocalFile(join(install, "facts.json")));
-    const venv = packages?.venv?.environment;
-    if (typeof venv === "string" && isAbsolute(venv) && inside(join(install, "environments"), await realpath(venv))) {
-      return venvPython(venv);
+    const facts = await readLocalFile(join(install, "facts.json"));
+    const { packages } = JSON.parse(facts?.replace(/^\uFEFF/, ""));
+    const environment = packages?.venv?.environment;
+    if (typeof environment === "string" && isAbsolute(environment)) {
+      const venv = await realpath(environment);
+      if (inside(join(install, "environments"), venv)) return { project, venv };
     }
   } catch { /* Non-PM layouts use the interpreter next to their native launcher. */ }
 }
 
 export async function hermesPython(home, launchers) {
-  const commands = await Promise.all(launchers.map((binary) => realpath(binary).catch(() => binary)));
-  const candidates = [...commands.map((binary) => join(dirname(binary), pythonName)), await packageManagerPython(home),
+  for (const launcher of new Set(launchers)) {
+    const installation = await launcherInstallation(launcher);
+    if (installation) {
+      const python = venvPython(installation.venv);
+      if (await installed(python)) return python;
+    }
+    const binary = await realpath(launcher).catch(() => launcher);
+    const python = join(dirname(binary), pythonName);
+    if (await installed(python)) return python;
+  }
+  const installation = await packageManagerEnvironment(home);
+  const candidates = [installation && venvPython(installation.venv),
     ...[".venv", "venv"].map((name) => venvPython(join(home, "hermes-agent", name)))];
-  for (const python of new Set(candidates.filter(Boolean))) {
+  for (const python of candidates.filter(Boolean)) {
     if (await installed(python)) return python;
   }
 }
