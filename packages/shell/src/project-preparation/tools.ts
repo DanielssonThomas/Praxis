@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
 import { lstat, realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { isWithin, readGitMetadata } from "../git-layout.js";
+import { isWithin, readGitMetadata, rejectRedirects } from "../git-layout.js";
 
 export type Manager = "npm" | "pnpm";
 export const qualified = { npm: "11.19.1", pnpm: "11.25.0" } as const;
@@ -12,6 +13,9 @@ const execute = promisify(execFile);
 const system = /^(systemroot|windir|systemdrive|comspec|pathext|processor_architecture|number_of_processors)$/i;
 const nodeDirectory = dirname(process.execPath);
 const searchPath = (process.env.PATH ?? "").split(delimiter).filter(isAbsolute);
+const applicationDirectory = fileURLToPath(new URL("../../", import.meta.url)).replace(/[\\/]$/, "");
+const installedHost = basename(applicationDirectory) === "app" && basename(dirname(applicationDirectory)) === "host";
+const resourceNpm = join(dirname(applicationDirectory), "bin", "node_modules", "npm", "bin", "npm-cli.js");
 
 export function preparationEnvironment(workdir: string, workspace: string, personalData: string) {
   const path = [nodeDirectory, ...searchPath.filter((directory) => !isWithin(workspace, directory) && !isWithin(workdir, directory))];
@@ -28,6 +32,7 @@ export function preparationEnvironment(workdir: string, workspace: string, perso
 }
 
 function executableCandidates(manager: Manager): string[] {
+  if (manager === "npm" && installedHost) return [resourceNpm];
   const script = manager === "npm" ? "npm-cli.js" : "pnpm.mjs";
   const explicit = manager === "pnpm" ? process.env.PRAXIS_PROJECT_PNPM_CLI : undefined;
   return [...(explicit && isAbsolute(explicit) ? [explicit] : []), ...[nodeDirectory, ...searchPath].flatMap((bin) => [
@@ -41,6 +46,10 @@ export async function findManager(manager: Manager, checkout: string, workspace:
   for (const candidate of executableCandidates(manager)) {
     try {
       const cli = await realpath(candidate);
+      if (candidate === resourceNpm && installedHost) {
+        if (cli !== candidate) continue;
+        await rejectRedirects(dirname(cli));
+      }
       if (isWithin(checkout, cli) || isWithin(workspace, cli) || !(await lstat(cli)).isFile()) continue;
       const data = JSON.parse((await readGitMetadata(join(dirname(dirname(cli)), "package.json"), 64 * 1024)) ?? "{}");
       if (data.name === manager && data.version === qualified[manager]) return cli;

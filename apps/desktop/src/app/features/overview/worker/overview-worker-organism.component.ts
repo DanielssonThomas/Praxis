@@ -52,7 +52,8 @@ export class OverviewWorkerOrganism {
     browser: "Browser prerequisites", verification: "Application verification",
   } as const;
   protected readonly phaseStatus = {
-    running: "Running", completed: "Completed", unavailable: "Measurement unavailable", failed: "Failed", skipped: "Skipped",
+    running: "Running", completed: "Completed", unavailable: "Measurement unavailable", failed: "Failed",
+    skipped: "Skipped", waiting: "Waiting for worker application",
   } as const;
   protected readonly retention = {
     active: "Reserved for this worker",

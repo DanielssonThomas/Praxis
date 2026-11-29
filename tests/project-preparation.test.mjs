@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -102,9 +102,14 @@ for (const tool of ["npm", "pnpm"]) {
       assert.deepEqual(results.map(({ status }) => status), ["prepared", "prepared"], JSON.stringify(results));
       assert.deepEqual(results.map(({ cache }) => cache).sort(), ["cold", "warm"]);
       assert.equal(count(), 1, "The second install reused the archive from the complete store");
+      for (const result of results) {
+        const verification = result.phases.find(({ id }) => id === "verification");
+        assert.equal(verification.status, "waiting");
+        assert.match(verification.detail, /verify:project.*application endpoint/);
+      }
       const installed = [];
       for (const path of [first, second]) {
-        assert.equal(await readFile(join(path, "verified.txt"), "utf8"), "app verified");
+        await assert.rejects(readFile(join(path, "verified.txt")), { code: "ENOENT" });
         assert.deepEqual(await readFile(join(path, lockName)), lock);
         const own = await realpath(join(path, "node_modules", dependency));
         assert.ok(own.startsWith(join(path, "node_modules")), "Package derives from an independently writable worker tree");
@@ -170,4 +175,17 @@ test("an interrupted or replaced cache entry never seeds a later install", { tim
     assert.equal(mode, "warm");
     assert.equal(await readFile(join(downloads, "verified-data"), "utf8"), "complete");
   });
+});
+
+test("a redirected package manager registration is preserved and refused", async (t) => {
+  const { base, cache } = await disposable(t);
+  const external = join(base, "outside the cache");
+  await mkdir(external);
+  await writeFile(join(external, "ownership"), "Keep this directory");
+  const registration = join(cache, "projects");
+  await symlink(external, registration, process.platform === "win32" ? "junction" : "dir");
+  const { removeManagedRegistration } = await import("../packages/shell/dist/project-preparation/cache.js");
+  await assert.rejects(removeManagedRegistration(cache, "projects"));
+  assert.equal((await lstat(registration)).isSymbolicLink(), true);
+  assert.equal(await readFile(join(external, "ownership"), "utf8"), "Keep this directory");
 });

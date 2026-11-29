@@ -12,7 +12,7 @@ type Retention = "active" | "review" | "unpublished" | "modified" | "unverified"
 
 export type ProjectPreparationPhase = {
   id: "downloads" | "install" | "lifecycle" | "browser" | "verification";
-  status: "running" | "completed" | "unavailable" | "failed" | "skipped";
+  status: "running" | "completed" | "unavailable" | "failed" | "skipped" | "waiting";
   detail: string;
   durationMs?: number;
 };

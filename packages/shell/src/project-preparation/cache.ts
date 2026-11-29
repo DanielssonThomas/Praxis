@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { cp, lstat, mkdir, mkdtemp, opendir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { gitDirectoryAnchor, rejectRedirects } from "../git-layout.js";
@@ -24,6 +24,18 @@ async function ordinary(path: string) {
 async function inspectDirectory(path: string) {
   await rejectRedirects(path);
   if (await realpath(path) !== path) throw new Error("The managed cache directory changed.");
+}
+
+export async function removeManagedRegistration(parent: string, name: string) {
+  const path = join(parent, name);
+  if (dirname(path) !== parent) throw new Error("The preparation registration is outside its cache.");
+  try { await lstat(path); }
+  catch (error) {
+    if (absent(error)) return;
+    throw error;
+  }
+  await inspectDirectory(path);
+  await rm(path, { recursive: true, force: true });
 }
 
 async function managedDirectory(path: string) {

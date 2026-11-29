@@ -118,6 +118,7 @@ pub(crate) enum ProjectPreparationPhaseStatus {
     Unavailable,
     Failed,
     Skipped,
+    Waiting,
 }
 
 #[derive(Deserialize, Serialize, Type)]

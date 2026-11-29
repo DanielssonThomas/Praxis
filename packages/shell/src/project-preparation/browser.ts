@@ -1,8 +1,8 @@
-import { cp, lstat, readFile, realpath, rm } from "node:fs/promises";
+import { cp, lstat, readFile, realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { isWithin, rejectRedirects } from "../git-layout.js";
-import { cacheKey, withDownloadStore } from "./cache.js";
+import { isWithin } from "../git-layout.js";
+import { cacheKey, removeManagedRegistration, withDownloadStore } from "./cache.js";
 import { runTool } from "./tools.js";
 
 export const workerBrowserDirectory = ".praxis-playwright";
@@ -50,8 +50,7 @@ export async function prepareBrowsers(checkout: string, workspaceCache: string, 
     await authorize();
     if (!(await runTool("-e", [launch, join(dirname(cli), "index.js"), ...included], checkout, env, budget(18_000))).ok) return false;
     // Playwright's link receipts contain the location of the local client package.
-    await rejectRedirects(downloads);
-    await rm(join(downloads, ".links"), { recursive: true, force: true });
+    await removeManagedRegistration(downloads, ".links");
     await cp(downloads, join(checkout, workerBrowserDirectory), { recursive: true, force: false, errorOnExist: true });
     return true;
   }, { publish: (completed) => completed, waitMs: budget(45_000) });

@@ -3,8 +3,8 @@ import { join } from "node:path";
 import type { OperationalStore } from "@praxis/state";
 import type { ProjectPreparationMode } from "@praxis/settings";
 import { rejectRedirects } from "../git-layout.js";
-import { prepareBrowsers, workerBrowserDirectory } from "./browser.js";
-import { cacheKey, withDownloadStore } from "./cache.js";
+import { prepareBrowsers } from "./browser.js";
+import { cacheKey, removeManagedRegistration, withDownloadStore } from "./cache.js";
 import { inspectProject, PreparationUnavailable, projectInputsUnchanged, qualifyProject } from "./project.js";
 import { preparationEnvironment, runTool } from "./tools.js";
 
@@ -120,10 +120,8 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
         : "The installation changed a declared dependency input. The checkout was preserved.", elapsed(start));
       if (!intact) return false;
       if (manager === "pnpm") {
-        const versionStore = join(downloads, "v11");
-        await rejectRedirects(versionStore);
         // pnpm records links back to each installing checkout. Only download content and its index are shared.
-        await rm(join(versionStore, "projects"), { recursive: true, force: true });
+        await removeManagedRegistration(join(downloads, "v11"), "projects");
       }
       const observed = manager === "pnpm" ? pnpmEvidence(result.stdout) : undefined;
       const hooks = observed?.hooks ?? await npmLifecycle(npmLogs);
@@ -149,17 +147,10 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
         ? "The declared Playwright browsers launched successfully."
         : "The project's Playwright version or browser prerequisites could not be verified.", elapsed(start));
     } else phase("browser", "skipped", "The project has no explicit Playwright preparation declaration.");
-    let verified = true;
-    if (project.verify && (!project.browsers.length || readyBrowser)) {
-      await check();
-      const start = performance.now();
-      phase("verification", "running", "Running the project's declared verification script.");
-      const verificationEnv = readyBrowser ? { ...env, PLAYWRIGHT_BROWSERS_PATH: join(checkout, workerBrowserDirectory) } : env;
-      verified = (await runTool(tool, ["run", project.verify], checkout, verificationEnv, budget(45_000))).ok;
-      phase("verification", verified ? "completed" : "failed", verified
-        ? "The declared application verification passed." : "The declared application verification failed.", elapsed(start));
-    } else phase("verification", "skipped", "No verification script ran for this project.");
-    const completed = verified && (!project.browsers.length || readyBrowser);
+    if (project.verify) phase("verification", "waiting",
+      "The declared " + project.verify + " script is waiting for the worker's application endpoint.");
+    else phase("verification", "skipped", "The project has no declared application verification script.");
+    const completed = !project.browsers.length || readyBrowser;
     update({ status: completed ? "prepared" : "failed", detail: completed
       ? "Project preparation completed in this worker checkout." : "Project prerequisites or verification failed." });
     return state;
