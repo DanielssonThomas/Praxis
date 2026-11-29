@@ -3,10 +3,11 @@ import type { PortableSettings } from "../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
 import { HostLaunchService } from "../../native/host-launch.service";
 import { SettingsFormOrganism } from "./form/settings-form-organism.component";
+import { WorkspacePreferencesOrganism } from "./workspaces/workspace-preferences-organism.component";
 
 @Component({
   selector: "praxis-settings",
-  imports: [SettingsFormOrganism],
+  imports: [SettingsFormOrganism, WorkspacePreferencesOrganism],
   templateUrl: "./settings-template.component.html",
   styleUrl: "./settings-template.component.css",
 })

@@ -39,6 +39,12 @@ export const commands = {
 	clearReportHistory: (days: number, confirmation: ReportHistoryConfirmation, options?: InvokeOptions) => typedError<ReportResult_Serialize, WorkflowError>(__TAURI_INVOKE("clear_report_history", { days, confirmation }, options)),
 	readSettings: (options?: InvokeOptions) => typedError<PortableSettings_Serialize, WorkflowError>(__TAURI_INVOKE("read_settings", undefined, options)),
 	saveSettings: (settings: PortableSettings_Deserialize, options?: InvokeOptions) => typedError<PortableSettings_Serialize, WorkflowError>(__TAURI_INVOKE("save_settings", { settings }, options)),
+	readWorkspaceRegistry: (options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("read_workspace_registry", undefined, options)),
+	unlockWorkspaceRegistry: (credential: string, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_workspace_registry", { credential }, options)),
+	createWorkspace: (workspace: CreateWorkspace, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("create_workspace", { workspace }, options)),
+	selectWorkspace: (selection: SelectWorkspace, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("select_workspace", { selection }, options)),
+	chooseWorkspaceOnboarding: (choice: ChooseWorkspaceOnboarding, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("choose_workspace_onboarding", { choice }, options)),
+	pickWorkspaceRoot: (directory: string | null, options?: InvokeOptions) => typedError<string | null, WorkflowError>(__TAURI_INVOKE("pick_workspace_root", { directory }, options)),
 	updateDesktop: (progress: Channel<DesktopUpdateProgress>, options?: InvokeOptions) => typedError<DesktopUpdateResult, WorkflowError>(__TAURI_INVOKE("update_desktop", { progress }, options)),
 };
 
@@ -80,7 +86,19 @@ export type BudgetPreferences_Serialize = {
 	maxTaskUsd: number | null,
 };
 
+export type ChooseWorkspaceOnboarding = {
+	id: string,
+	decision: WorkspaceDiscoveryDecision,
+};
+
 export type ContextCapacitySource = "configured" | "estimated";
+
+export type CreateWorkspace = {
+	name: string,
+	kind: WorkspaceKind,
+	mode: WorkspaceMode,
+	root: string,
+};
 
 export type DecideActivityRequest = {
 	requestId: string,
@@ -482,6 +500,10 @@ export type ReportUnlock = {
 
 export type ResourceKind = "task" | "session";
 
+export type SelectWorkspace = {
+	id: string,
+};
+
 export type SessionControl = SessionControl_Serialize | SessionControl_Deserialize;
 
 export type SessionControlMode = "read_only" | "manual" | "automated_write";
@@ -719,6 +741,59 @@ export type WorkflowError = {
 };
 
 export type WorkflowErrorCode = "locked" | "denied" | "setup_required" | "invalid_input" | "busy" | "conflict" | "unavailable" | "interrupted";
+
+export type WorkspaceDetail = {
+	schemaVersion: number,
+	id: string,
+	name: string,
+	kind: WorkspaceKind,
+	mode: WorkspaceMode,
+	root: string,
+	onboarding: WorkspaceOnboarding,
+	locations: WorkspaceLocations,
+	rootStatus: WorkspaceStatus,
+};
+
+export type WorkspaceDiscoveryDecision = "defer" | "resume";
+
+export type WorkspaceKind = "personal" | "work";
+
+export type WorkspaceLocations = {
+	checkouts: string,
+	cache: string,
+	knowledge: string,
+	state: string,
+	artifacts: string,
+};
+
+export type WorkspaceMode = "new" | "existing";
+
+export type WorkspaceOnboarding = {
+	discovery: WorkspaceStatus,
+	managerInit: WorkspaceStatus,
+};
+
+export type WorkspaceRegistry = WorkspaceRegistry_Serialize | WorkspaceRegistry_Deserialize;
+
+export type WorkspaceRegistry_Deserialize = {
+	defaultRoot: string,
+	workspaces: WorkspaceSummary[],
+	selected?: WorkspaceDetail | null,
+};
+
+export type WorkspaceRegistry_Serialize = {
+	defaultRoot: string,
+	workspaces: WorkspaceSummary[],
+	selected: WorkspaceDetail | null,
+};
+
+export type WorkspaceStatus = "ready" | "preparing" | "waiting" | "failed" | "skipped" | "unavailable";
+
+export type WorkspaceSummary = {
+	id: string,
+	name: string,
+	kind: WorkspaceKind,
+};
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {

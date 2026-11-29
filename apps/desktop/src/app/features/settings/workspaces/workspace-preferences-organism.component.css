@@ -1,0 +1,46 @@
+:host { display: block; margin-block-start: 1rem; }
+.workspace-panel {
+  min-inline-size: 0;
+  padding: 0.85rem 1rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--panel);
+}
+
+header, .actions { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; }
+h2 { margin: 0; font-size: 1rem; font-weight: 650; }
+.actions { justify-content: end; }
+.feedback { margin: 0.55rem 0; color: var(--muted); font-size: 0.86rem; overflow-wrap: anywhere; }
+.feedback:empty { margin: 0; }
+.workspace-controls, fieldset, .workspace-details { display: grid; gap: 0.8rem; min-inline-size: 0; }
+.workspace-controls, .workspace-details { margin-block-start: 0.8rem; }
+fieldset { margin: 0; padding: 0; border: 0; }
+legend { margin-block-end: 0.45rem; padding: 0; font-size: 0.9rem; font-weight: 650; }
+.identity-fields, .root-field { display: grid; align-items: end; gap: 0.7rem; }
+.identity-fields { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+.root-field { grid-template-columns: minmax(0, 1fr) auto; }
+.field { display: grid; gap: 0.3rem; min-inline-size: 0; font-size: 0.88rem; }
+.active { max-inline-size: 26rem; }
+.field input, .field select {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  inline-size: 100%;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+dl { display: grid; gap: 0.4rem 0.7rem; grid-template-columns: max-content minmax(0, 1fr); margin: 0; font-size: 0.85rem; }
+dd { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.workspace-details > button { justify-self: start; }
+[hidden] { display: none; }
+
+@media (max-width: 36rem) {
+  .root-field { grid-template-columns: minmax(0, 1fr); }
+  .root-field button { justify-self: start; }
+  .paths { grid-template-columns: minmax(0, 1fr); gap: 0.2rem; }
+  .paths dd:not(:last-child) { margin-block-end: 0.3rem; }
+}

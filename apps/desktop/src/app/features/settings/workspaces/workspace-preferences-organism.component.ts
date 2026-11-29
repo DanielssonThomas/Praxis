@@ -1,0 +1,120 @@
+import { Component, inject, signal } from "@angular/core";
+import type { WorkspaceDiscoveryDecision, WorkspaceKind, WorkspaceRegistry, WorkspaceStatus } from "../../../../generated/desktop-ipc";
+import { DesktopBridge } from "../../../native/desktop-bridge.service";
+import { WorkspaceOperatorService } from "../../../native/workspace-operator.service";
+import { ButtonAtom } from "../../../ui/button/button-atom.component";
+import { OperatorUnlockMolecule } from "../../../ui/operator-unlock/operator-unlock-molecule.component";
+
+@Component({
+  selector: "praxis-workspace-preferences",
+  imports: [ButtonAtom, OperatorUnlockMolecule],
+  templateUrl: "./workspace-preferences-organism.component.html",
+  styleUrl: "./workspace-preferences-organism.component.css",
+})
+export class WorkspacePreferencesOrganism {
+  private readonly bridge = inject(DesktopBridge);
+  private readonly operator = inject(WorkspaceOperatorService);
+  protected readonly native = this.bridge.available;
+  protected readonly expanded = signal(false);
+  protected readonly busy = signal(false);
+  protected readonly feedback = signal("");
+  protected readonly registry = signal<WorkspaceRegistry | null>(null);
+  protected readonly name = signal("");
+  protected readonly root = signal("");
+  protected readonly kind = signal<WorkspaceKind>("personal");
+  protected readonly statusLabels: Record<WorkspaceStatus, string> = {
+    ready: "Ready", preparing: "Preparing", waiting: "Waiting for input",
+    failed: "Failed", skipped: "Skipped", unavailable: "Unavailable",
+  };
+
+  constructor() {
+    if (this.native) {
+      this.operator.connect("workspaces", {
+        read: () => { void this.request(() => this.bridge.readWorkspaceRegistry()); },
+        unlock: () => this.unlock(""),
+        disconnect: () => {
+          this.registry.set(null);
+          this.feedback.set("The local workspace registry is unavailable.");
+        },
+      }, () => this.expanded());
+    }
+  }
+
+  protected toggle(): void {
+    if (!this.busy()) this.expanded.update((open) => !open);
+  }
+
+  protected unlock(credential: string): void {
+    void this.request(() => this.bridge.unlockWorkspaceRegistry(credential), "", credential);
+  }
+
+  protected changeKind(value: string): void {
+    if (!this.busy() && (value === "personal" || value === "work")) this.kind.set(value);
+  }
+
+  protected async pickRoot(): Promise<void> {
+    if (this.busy()) return;
+    this.busy.set(true);
+    this.feedback.set("");
+    try {
+      const selected = await this.bridge.pickWorkspaceRoot(this.root() || null);
+      if (selected.status === "error") this.feedback.set(selected.error.message);
+      else if (selected.data !== null) this.root.set(selected.data);
+    } catch {
+      this.feedback.set("The folder picker is unavailable.");
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  protected async create(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    if (this.busy() || !this.name().trim() || !this.root()) return;
+    const workspace = { name: this.name(), kind: this.kind(), root: this.root(), mode: "existing" as const };
+    const saved = await this.request(() => this.bridge.createWorkspace(workspace), "Workspace created.");
+    if (saved) {
+      this.name.set("");
+      this.root.set(saved.defaultRoot);
+    }
+  }
+
+  protected async select(selection: HTMLSelectElement): Promise<void> {
+    const id = selection.value;
+    if (!id || id === this.registry()?.selected?.id) return;
+    await this.request(() => this.bridge.selectWorkspace({ id }), "Active workspace saved.");
+    selection.value = this.registry()?.selected?.id ?? "";
+  }
+
+  protected choose(decision: WorkspaceDiscoveryDecision): void {
+    const id = this.registry()?.selected?.id;
+    if (id) void this.request(() => this.bridge.chooseWorkspaceOnboarding({ id, decision }));
+  }
+
+  private async request(
+    operation: () => ReturnType<DesktopBridge["readWorkspaceRegistry"]>, success = "", credential?: string,
+  ): Promise<WorkspaceRegistry | null> {
+    if (this.busy() || (credential === undefined && !this.operator.canRead("workspaces"))) return null;
+    if (credential !== undefined) this.operator.beginUnlock("workspaces", credential);
+    this.busy.set(true);
+    this.feedback.set("Loading workspace preferences…");
+    try {
+      const result = await operation();
+      if (result.status === "error") {
+        const { code, message } = result.error;
+        if (code === "locked" || code === "denied") this.registry.set(null);
+        this.feedback.set(code === "locked" ? "" : message);
+        return null;
+      }
+      if (credential !== undefined && !this.operator.acceptUnlock("workspaces", credential)) return null;
+      if (!this.root()) this.root.set(result.data.defaultRoot);
+      this.registry.set(result.data);
+      this.feedback.set(success);
+      return result.data;
+    } catch {
+      this.feedback.set("Workspace preferences are unavailable.");
+      return null;
+    } finally {
+      this.busy.set(false);
+    }
+  }
+}

@@ -18,6 +18,9 @@
     "allow-kanban-link-issue", "allow-kanban-open-issue",
     "allow-unlock-reports", "allow-lock-reports", "allow-read-reports",
     "allow-save-report-preferences", "allow-clear-report-history",
-    "allow-read-settings", "allow-save-settings", "allow-update-desktop"
+    "allow-read-settings", "allow-save-settings", "allow-update-desktop",
+    "allow-read-workspace-registry", "allow-unlock-workspace-registry",
+    "allow-create-workspace", "allow-select-workspace", "allow-choose-workspace-onboarding",
+    "allow-pick-workspace-root"
   ]
 }

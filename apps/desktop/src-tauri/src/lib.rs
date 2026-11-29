@@ -26,6 +26,7 @@ pub fn run() -> tauri::Result<()> {
         builder
     };
     builder
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let root = app.path().resource_dir()?.join("host");
             let setup_data = app.path().app_local_data_dir()?.join("setup");

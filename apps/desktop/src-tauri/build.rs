@@ -34,6 +34,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "clear_report_history",
         "read_settings",
         "save_settings",
+        "read_workspace_registry",
+        "unlock_workspace_registry",
+        "create_workspace",
+        "select_workspace",
+        "choose_workspace_onboarding",
+        "pick_workspace_root",
         "update_desktop",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))?;
