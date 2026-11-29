@@ -3,11 +3,12 @@ import type { PortableSettings } from "../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
 import { HostLaunchService } from "../../native/host-launch.service";
 import { SettingsFormOrganism } from "./form/settings-form-organism.component";
+import { ProviderInvestigationOrganism } from "./integrations/provider-investigation-organism.component";
 import { WorkspacePreferencesOrganism } from "./workspaces/workspace-preferences-organism.component";
 
 @Component({
   selector: "praxis-settings",
-  imports: [SettingsFormOrganism, WorkspacePreferencesOrganism],
+  imports: [SettingsFormOrganism, WorkspacePreferencesOrganism, ProviderInvestigationOrganism],
   templateUrl: "./settings-template.component.html",
   styleUrl: "./settings-template.component.css",
 })
@@ -16,6 +17,7 @@ export class SettingsTemplate {
   private readonly host = inject(HostLaunchService);
   protected readonly settings = signal<PortableSettings | null>(null);
   protected readonly busy = signal(false);
+  protected readonly selectedWorkspace = signal<string | null | undefined>(undefined);
   protected readonly status = signal(this.bridge.available
     ? "Waiting for the local settings."
     : "Open the Praxis desktop app to edit portable settings.");

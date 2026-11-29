@@ -3,6 +3,7 @@ pub(crate) mod host;
 pub(crate) mod kanban;
 pub(crate) mod manager;
 pub(crate) mod overview;
+mod provider_investigation;
 mod reports;
 mod settings;
 mod update;
@@ -54,6 +55,11 @@ pub(crate) fn registry() -> Builder<Wry> {
             workspaces::select_workspace,
             workspaces::choose_workspace_onboarding,
             workspaces::pick_workspace_root,
+            provider_investigation::read_provider_investigation,
+            provider_investigation::unlock_provider_investigation,
+            provider_investigation::decide_provider_investigation,
+            provider_investigation::revoke_provider_investigation,
+            provider_investigation::run_provider_investigation,
             update::update_desktop,
         ])
         .error_handling(ErrorHandlingMode::Result)

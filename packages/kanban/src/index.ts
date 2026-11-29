@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import {
-  contractVersion, eventSchema, githubIssueReferenceSchema, taskSchema,
+  contractVersion, eventSchema, githubIssueReferenceSchema, githubRepositorySchema, taskSchema,
 } from "@praxis/contracts";
 import type { GitHubIssueReference, Task, TaskId } from "@praxis/contracts";
 import { hermesEnvironment } from "@praxis/hermes-runtime";
@@ -110,16 +110,65 @@ export class HermesKanban {
   }
 }
 
-const githubResponse = z.object({
+const githubReceipt = z.object({
   number: z.int().positive(),
   html_url: z.string(),
   pull_request: z.unknown().optional(),
 });
 const githubOrigin = "https://api.github.com";
+const maxProviderBytes = 2 * 1024 * 1024;
+const sampleLimit = 5;
+
+export type GitHubIssueExample = {
+  reference: GitHubIssueReference;
+  body?: string;
+  labels: string[];
+  state: "open" | "closed" | null;
+};
+
+function issueExample(repository: string, value: unknown): GitHubIssueExample | undefined {
+  const receipt = githubReceipt.safeParse(value);
+  if (!receipt.success || receipt.data.pull_request !== undefined
+    || receipt.data.html_url.toLowerCase() !== `https://github.com/${repository}/issues/${receipt.data.number}`) return;
+  const details = value as { body?: unknown; labels?: unknown; state?: unknown };
+  const labels: string[] = [];
+  for (const label of (Array.isArray(details.labels) ? details.labels : []).slice(0, 12)) {
+    const name = nameFromProvider(typeof label === "string" ? label : (label as { name?: unknown } | null)?.name);
+    if (name) labels.push(name);
+  }
+  return {
+    reference: { provider: "github", repository, number: receipt.data.number },
+    body: typeof details.body === "string" ? details.body : undefined,
+    labels: [...new Set(labels)],
+    state: details.state === "open" || details.state === "closed" ? details.state : null,
+  };
+}
+
+function nameFromProvider(value: unknown): string | undefined {
+  return typeof value === "string" && value.length <= 50 && /^[^\p{Cc}\p{Cf}]+$/u.test(value) && value.trim()
+    ? value.trim() : undefined;
+}
+
+async function readGitHubJson(response: Response): Promise<unknown> {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("Missing provider response body.");
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (let part = await reader.read(); !part.done; part = await reader.read()) {
+    size += part.value.byteLength;
+    if (size > maxProviderBytes) {
+      await reader.cancel();
+      throw new Error("Provider response exceeded the size limit.");
+    }
+    chunks.push(part.value);
+  }
+  return JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
+}
 
 export class GitHubIssueProvider {
   readonly #token: string;
   readonly #origin: string;
+  readonly connectionIdentity: string;
 
   constructor({ token, origin = githubOrigin }: { token: string; origin?: string }) {
     const address = URL.parse(origin);
@@ -130,16 +179,60 @@ export class GitHubIssueProvider {
     }
     this.#token = token;
     this.#origin = address.origin;
+    // A change of credentials or origin requires new consent, without preserving the token.
+    this.connectionIdentity = "v1:" + createHmac("sha256", token)
+      .update("praxis-github-connection-v1\0").update(address.origin).digest("hex");
   }
 
   async verify(value: unknown): Promise<GitHubIssueReference> {
+    return (await this.readIssue(value)).reference;
+  }
+
+  async readIssue(value: unknown): Promise<GitHubIssueExample> {
     const parsed = githubIssueReferenceSchema.safeParse(value);
     if (!parsed.success) throw new KanbanError("invalid_input", "Supply a GitHub repository and positive issue number.");
     const issue = parsed.data;
+    const valueFromProvider = await this.#get(`/repos/${issue.repository}/issues/${issue.number}`);
+    const example = issueExample(issue.repository, valueFromProvider);
+    if (!example || example.reference.number !== issue.number) {
+      throw new KanbanError("unavailable", "The GitHub receipt did not identify this issue.");
+    }
+    return example;
+  }
 
+  async sampleIssues(value: unknown): Promise<GitHubIssueExample[]> {
+    const parsed = githubRepositorySchema.safeParse(value);
+    if (!parsed.success) throw new KanbanError("invalid_input", "Supply a GitHub owner and repository.");
+    const repository = parsed.data;
+    const query = new URLSearchParams({ state: "all", sort: "updated", direction: "desc", per_page: String(sampleLimit), page: "1" });
+    const payload = await this.#get(`/repos/${repository}/issues?${query}`);
+    if (!Array.isArray(payload)) throw new KanbanError("unavailable", "GitHub did not return an issue sample.");
+    return payload.slice(0, sampleLimit).flatMap((item) => {
+      const example = issueExample(repository, item);
+      return example ? [example] : [];
+    });
+  }
+
+  async listIssueTypes(value: unknown): Promise<string[] | undefined> {
+    const parsed = githubRepositorySchema.safeParse(value);
+    if (!parsed.success) throw new KanbanError("invalid_input", "Supply a GitHub owner and repository.");
+    const payload = await this.#get(`/repos/${parsed.data}/issue-types`);
+    if (!Array.isArray(payload)) return;
+    const names = new Set<string>();
+    for (const item of payload.slice(0, 20)) {
+      const type = item as { name?: unknown; is_enabled?: unknown } | null;
+      const name = nameFromProvider(type?.name);
+      if (!name || (type?.is_enabled !== undefined && typeof type.is_enabled !== "boolean")) return;
+      if (type?.is_enabled !== false) names.add(name);
+    }
+    return [...names];
+  }
+
+  async #get(path: string): Promise<unknown> {
     let response: Response;
     try {
-      response = await fetch(new URL(`/repos/${issue.repository}/issues/${issue.number}`, this.#origin), {
+      response = await fetch(new URL(path, this.#origin), {
+        method: "GET",
         headers: {
           Authorization: `Bearer ${this.#token}`,
           Accept: "application/vnd.github+json",
@@ -160,18 +253,21 @@ export class GitHubIssueProvider {
       throw new KanbanError("unavailable", `GitHub could not verify this issue (HTTP ${response.status}).`);
     }
 
-    let valueFromProvider: unknown;
     try {
-      valueFromProvider = await response.json();
+      return await readGitHubJson(response);
     } catch (error) {
-      throw new KanbanError("unavailable", "GitHub did not return a JSON issue receipt.", { cause: error });
+      throw new KanbanError("unavailable", "GitHub did not return a readable issue receipt.", { cause: error });
     }
-    const receipt = githubResponse.safeParse(valueFromProvider);
-    if (!receipt.success || receipt.data.number !== issue.number || receipt.data.pull_request !== undefined
-      || receipt.data.html_url.toLowerCase() !== `https://github.com/${issue.repository}/issues/${issue.number}`) {
-      throw new KanbanError("unavailable", "The GitHub receipt did not identify this issue.");
-    }
-    return issue;
+  }
+}
+
+export function githubIssueProviderFromEnv(): GitHubIssueProvider | undefined {
+  const token = process.env.PRAXIS_GITHUB_TOKEN;
+  if (!token) return;
+  try {
+    return new GitHubIssueProvider({ token, origin: process.env.PRAXIS_GITHUB_API_ORIGIN });
+  } catch (error) {
+    if (!(error instanceof KanbanError) || error.code !== "invalid_input") throw error;
   }
 }
 

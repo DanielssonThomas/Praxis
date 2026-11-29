@@ -1,0 +1,157 @@
+@if (native) {
+  <section class="panel" aria-labelledby="provider-investigation-title">
+    <header>
+      <h2 id="provider-investigation-title">Provider investigation</h2>
+      <button praxisButton type="button" aria-controls="provider-investigation"
+        [attr.aria-expanded]="expanded()" (click)="toggle()">
+        {{ expanded() ? "Hide GitHub investigation" : "Manage GitHub investigation" }}
+      </button>
+    </header>
+    @if (expanded()) {
+      <div id="provider-investigation" class="content">
+        <p class="feedback" role="status">{{ feedback() }}</p>
+        @if (current(); as view) {
+          @if (view.workspace; as workspace) {
+            <dl class="source">
+              <dt>Workspace</dt><dd>{{ workspace.name }}</dd>
+              <dt>Provider</dt><dd>GitHub</dd>
+              <dt>Site</dt><dd>{{ view.site }}</dd>
+              <dt>Connection</dt><dd>{{ view.connected ? "Configured" : "Unavailable" }}</dd>
+            </dl>
+            @if (view.consent; as consent) {
+              <section class="details" aria-label="Saved GitHub decision">
+                <h3>Saved decision</h3>
+                <p class="status">{{ consent.status === "approved" ? "Approved" : consent.status === "declined" ? "Declined" : "Revoked" }}</p>
+                <p>Processing on this device</p>
+                @if (consent.resources.length) {
+                  <ul class="scope">
+                    @for (resource of consent.resources; track resourceKey(resource)) {
+                      <li>
+                        <span>{{ operationLabel(resource) }} <strong>{{ resourceName(resource) }}</strong></span>
+                        @if (view.canInvestigate) {
+                          <button praxisButton type="button" [disabled]="!!busy()"
+                            [attr.aria-label]="operationLabel(resource) + ' ' + resourceName(resource)"
+                            (click)="investigate(resource)">{{ operationLabel(resource) }}</button>
+                        }
+                      </li>
+                    }
+                  </ul>
+                }
+                @if (consent.status === "approved") {
+                  @if (!view.canInvestigate) { <p>Review a new approval for the current GitHub connection.</p> }
+                  <button praxisButton type="button" [disabled]="!!busy() && busy() !== 'investigate'" (click)="revoke()">Revoke approval</button>
+                }
+              </section>
+            }
+            <section class="details" aria-label="Proposed GitHub scope">
+              <h3>Review GitHub scope</h3>
+              <form class="resource-form" (submit)="addResource($event, repository, number)">
+                <fieldset [disabled]="!!busy() || draft().length >= 8">
+                  <legend>Add an approved read</legend>
+                  <label>
+                    <span>GitHub repository</span>
+                    <input #repository required maxlength="140" placeholder="owner/repository" autocomplete="off" spellcheck="false">
+                  </label>
+                  <label>
+                    <span>Read scope</span>
+                    <select #readScope (change)="chooseKind(readScope.value)">
+                      <option value="issue">Exact issue</option>
+                      <option value="repository">Repository sample</option>
+                      <option value="issue_types">Repository issue types</option>
+                    </select>
+                  </label>
+                  <label [hidden]="kind() !== 'issue'">
+                    <span>Issue number</span>
+                    <input #number type="number" min="1" step="1" [required]="kind() === 'issue'" [disabled]="kind() !== 'issue'">
+                  </label>
+                  <button praxisButton type="submit">Add resource</button>
+                </fieldset>
+              </form>
+              @if (kind() === "repository") { <p>A sample reads one page of up to five recent entries from the selected repository.</p> }
+              @if (draft().length) {
+                <ul class="scope" aria-label="Reads proposed for approval">
+                  @for (resource of draft(); track resourceKey(resource); let index = $index) {
+                    <li>
+                      <span>{{ operationLabel(resource) }} <strong>{{ resourceName(resource) }}</strong></span>
+                      <button praxisButton type="button" [disabled]="!!busy()"
+                        [attr.aria-label]="'Remove ' + operationLabel(resource) + ' ' + resourceName(resource)"
+                        (click)="removeResource(index)">Remove</button>
+                    </li>
+                  }
+                </ul>
+              }
+              <fieldset class="processing" [disabled]="!!busy()">
+                <legend>Processing context</legend>
+                <label>
+                  <input type="radio" name="investigation-processing" [checked]="onDevice()" (change)="onDevice.set(true)">
+                  <span>On this device</span>
+                </label>
+                <p>Praxis extracts workflow observations locally without a model.</p>
+                <label>
+                  <input type="radio" name="investigation-processing" [disabled]="view.modelAssisted === 'unavailable'" aria-describedby="manager-context-reason">
+                  <span>Manager model</span>
+                </label>
+                <p id="manager-context-reason">Unavailable because Hermes cannot guarantee the approved provider and model before sending work data.</p>
+              </fieldset>
+              <div class="actions">
+                <button praxisButton type="button" [disabled]="!!busy() || !view.connected || !draft().length || !onDevice()"
+                  (click)="decide('approve')">Approve scoped reads</button>
+                <button praxisButton type="button" [disabled]="!!busy()" (click)="decide('decline')">Decline investigation</button>
+              </div>
+            </section>
+            @if (view.evidence.length || view.metadata.length || view.emptySamples.length) {
+              <section class="details" aria-labelledby="workflow-observations">
+                <h3 id="workflow-observations">Workflow observations</h3>
+                @if (view.evidence.length) {
+                  <ul class="findings">
+                    @for (issue of view.evidence; track issue.url) {
+                      <li>
+                        <p><strong>{{ issue.repository }}#{{ issue.issueNumber }}</strong>
+                          @if (issue.state) { <span> · {{ issue.state }}</span> }
+                        </p>
+                        <code>{{ issue.url }}</code>
+                        <ul>
+                          @for (section of issue.sections; track section) { <li>{{ sectionLabels[section] }}</li> }
+                          @if (issue.hasChecklist) { <li>Issue body contains a checklist</li> }
+                          @if (!issue.bodyAvailable) { <li>Issue body unavailable</li> }
+                          @if (issue.labels.length) { <li>Labels {{ issue.labels.join(", ") }}</li> }
+                        </ul>
+                      </li>
+                    }
+                  </ul>
+                }
+                @if (view.metadata.length) {
+                  <ul class="findings">
+                    @for (details of view.metadata; track details.repository) {
+                      <li>
+                        <p><strong>{{ details.repository }}</strong> · Repository issue types</p>
+                        <code>{{ details.url }}</code>
+                        <p>{{ details.availability === "unavailable" ? "Metadata unavailable"
+                          : details.issueTypes.length ? details.issueTypes.join(", ") : "No issue types returned" }}</p>
+                      </li>
+                    }
+                  </ul>
+                }
+                @if (view.emptySamples.length) {
+                  <ul class="findings">
+                    @for (repository of view.emptySamples; track repository) {
+                      <li><strong>{{ repository }}</strong> · No verifiable issues in the latest sample.</li>
+                    }
+                  </ul>
+                }
+                <h4>Unknowns</h4>
+                <ul>@for (unknown of view.unknowns; track unknown) { <li>{{ unknownLabels[unknown] }}</li> }</ul>
+              </section>
+            }
+          } @else {
+            <p>Create or select a workspace before approving GitHub reads.</p>
+          }
+          <button praxisButton type="button" [disabled]="!!busy()" (click)="reload()">Reload investigation</button>
+        } @else {
+          <praxis-operator-unlock formName="Open GitHub investigation" action="Open GitHub investigation" [busy]="!!busy()"
+            (credentialSubmitted)="unlock($event)" />
+        }
+      </div>
+    }
+  </section>
+}

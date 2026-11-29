@@ -40,6 +40,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "select_workspace",
         "choose_workspace_onboarding",
         "pick_workspace_root",
+        "read_provider_investigation",
+        "unlock_provider_investigation",
+        "decide_provider_investigation",
+        "revoke_provider_investigation",
+        "run_provider_investigation",
         "update_desktop",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))?;
