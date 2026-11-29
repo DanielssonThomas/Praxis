@@ -5,6 +5,7 @@ pub(crate) mod manager;
 pub(crate) mod overview;
 mod reports;
 mod settings;
+mod update;
 
 use tauri::Wry;
 use tauri_specta::{Builder, ErrorHandlingMode, collect_commands};
@@ -45,6 +46,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             reports::clear_report_history,
             settings::read_settings,
             settings::save_settings,
+            update::update_desktop,
         ])
         .error_handling(ErrorHandlingMode::Result)
 }

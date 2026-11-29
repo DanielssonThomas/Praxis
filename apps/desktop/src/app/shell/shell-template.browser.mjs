@@ -243,6 +243,59 @@ function installSyntheticDesktop() {
   };
 }
 
+test("/update checks and installs a preview through the native bridge", async (t) => {
+  const page = await open(t, { width: 1280, height: 800 }, "windows-preview-update", "", {
+    initialize: () => {
+      const callbacks = new Map();
+      let id = 0;
+      let attempts = 0;
+      let current;
+      window.isTauri = true;
+      window.__TAURI_INTERNALS__ = {
+        transformCallback(callback) { callbacks.set(++id, callback); return id; },
+        unregisterCallback(key) { callbacks.delete(key); },
+        async invoke(name, args) {
+          if (name === "host_status") return { stage: "ready", nodeVersion: "24.22.3", managerConnection: "connected" };
+          if (name !== "update_desktop") throw new Error("Unexpected fixture command " + name);
+          attempts++;
+          return new Promise((resolve, reject) => {
+            current = { resolve, reject, key: args.progress.id, index: 0 };
+          });
+        },
+      };
+      window.updateFixture = {
+        attempts: () => attempts,
+        emit(message) { callbacks.get(current.key)({ index: current.index++, message }); },
+        fail() {
+          current.reject({ code: "unavailable", message: "Could not check the Windows preview. Try /update again." });
+        },
+        finish() { current.resolve({ version: "0.1.1-preview.2.1" }); },
+      };
+    },
+  });
+  const command = page.getByRole("textbox", { name: "Command", exact: true });
+  const feedback = page.getByRole("form", { name: "Command bar" }).getByRole("status");
+  await command.fill("/upd");
+  await page.getByRole("option", { name: /Update Praxis/ }).waitFor();
+  await command.press("ArrowDown");
+  await command.press("Enter");
+  await feedback.getByText("Checking for Praxis updates…").waitFor();
+  await command.fill("/update");
+  await command.press("Enter");
+  assert.equal(await page.evaluate(() => window.updateFixture.attempts()), 1);
+  await page.evaluate(() => window.updateFixture.emit({ kind: "downloading", version: "0.1.1-preview.2.1" }));
+  await feedback.getByText("Downloading Praxis 0.1.1-preview.2.1…").waitFor();
+  await page.evaluate(() => window.updateFixture.emit({ kind: "installing", version: "0.1.1-preview.2.1" }));
+  await feedback.getByText("Installing Praxis 0.1.1-preview.2.1. Praxis will reopen after the update.").waitFor();
+  await page.evaluate(() => window.updateFixture.fail());
+  await feedback.getByText("Could not check the Windows preview. Try /update again.").waitFor();
+  await command.fill("/update");
+  await command.press("Enter");
+  assert.equal(await page.evaluate(() => window.updateFixture.attempts()), 2);
+  await page.evaluate(() => window.updateFixture.finish());
+  await feedback.getByText("Praxis 0.1.1-preview.2.1 is up to date.").waitFor();
+});
+
 test("the permanent composer sends multiline text and retains native status and Activity access", async (t) => {
   const page = await open(t, { width: 360, height: 620 }, "native-shell-controls", "", {
     initialize: installSyntheticDesktop,

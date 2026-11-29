@@ -20,6 +20,7 @@ const slashCommands = [
     command: { kind: "navigate", view } as const,
   })),
   { id: "reset", label: "Start a fresh Manager conversation", short: undefined, command: { kind: "manager-reset" } as const },
+  { id: "update", label: "Update Praxis", short: undefined, command: { kind: "update" } as const },
   { id: "help", label: "Command help", short: "h", command: { kind: "help" } as const },
 ];
 

@@ -38,6 +38,7 @@ export const commands = {
 	clearReportHistory: (days: number, confirmation: ReportHistoryConfirmation, options?: InvokeOptions) => typedError<ReportResult_Serialize, WorkflowError>(__TAURI_INVOKE("clear_report_history", { days, confirmation }, options)),
 	readSettings: (options?: InvokeOptions) => typedError<PortableSettings_Serialize, WorkflowError>(__TAURI_INVOKE("read_settings", undefined, options)),
 	saveSettings: (settings: PortableSettings_Deserialize, options?: InvokeOptions) => typedError<PortableSettings_Serialize, WorkflowError>(__TAURI_INVOKE("save_settings", { settings }, options)),
+	updateDesktop: (progress: Channel<DesktopUpdateProgress>, options?: InvokeOptions) => typedError<DesktopUpdateResult, WorkflowError>(__TAURI_INVOKE("update_desktop", { progress }, options)),
 };
 
 /* Types */
@@ -87,6 +88,12 @@ export type DecideActivityRequest = {
 };
 
 export type DesktopOs = "windows" | "linux" | "macos" | "other";
+
+export type DesktopUpdateProgress = { kind: "downloading"; version: string } | { kind: "installing"; version: string };
+
+export type DesktopUpdateResult = {
+	version: string,
+};
 
 export type DisplayPreferences = {
 	autoPresent: boolean,
