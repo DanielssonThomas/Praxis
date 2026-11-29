@@ -144,6 +144,8 @@ test("Workspace Settings choose a root, keep a decline, and restore the selected
   const create = panel.getByRole("button", { name: "Create workspace" });
   assert.equal(await root.inputValue(), "/fixture/workspace");
   await panel.getByRole("button", { name: "Choose folder" }).press("Enter");
+  await page.waitForFunction(() => [...document.querySelectorAll("#workspace-preferences input")]
+    .some(({ value }) => value === "/fixture/selected"));
   assert.equal(await root.inputValue(), "/fixture/selected");
   await name.fill("Work");
   await scope.selectOption("work");
