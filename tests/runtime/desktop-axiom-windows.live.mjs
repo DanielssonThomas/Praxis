@@ -37,12 +37,9 @@ async function openDesktop(binary, environment) {
   async function close() {
     if (app.pid && app.exitCode === null) {
       const exited = once(app, "exit", { signal: AbortSignal.timeout(15_000) });
+      // Helpers can exit during taskkill's enumeration. Require the app's own exit event separately.
       const stopped = execute(join(environment.SystemRoot, "System32", "taskkill.exe"),
-        ["/PID", String(app.pid), "/T", "/F"], { windowsHide: true, timeout: 10_000 })
-        .catch((error) => {
-          if (error.code !== 128) throw error;
-          // A helper may exit while taskkill enumerates descendants.
-        });
+        ["/PID", String(app.pid), "/T", "/F"], { windowsHide: true, timeout: 10_000 }).catch(() => {});
       await Promise.all([stopped, exited]);
     }
     await browser?.close().catch(() => {});
