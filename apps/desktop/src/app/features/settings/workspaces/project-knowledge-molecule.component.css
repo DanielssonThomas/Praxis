@@ -1,0 +1,15 @@
+:host { display: block; min-width: 0; }
+.knowledge { display: grid; gap: .75rem; justify-items: start; min-width: 0; }
+#workspace-project-knowledge { width: 100%; min-width: 0; }
+fieldset, label, .revision, dl { display: grid; gap: .4rem; min-width: 0; }
+fieldset { padding: .75rem; border: 1px solid currentColor; border-radius: .5rem; }
+fieldset button { justify-self: start; }
+select { min-width: 0; width: 100%; }
+p { margin: .35rem 0; }
+.revision { margin: .85rem 0; }
+code { overflow-wrap: anywhere; }
+.facts { padding-left: 1.25rem; }
+.facts > li { margin: .7rem 0; }
+.facts button { margin-top: .4rem; }
+dt { font-weight: 600; }
+dd { margin: 0; }

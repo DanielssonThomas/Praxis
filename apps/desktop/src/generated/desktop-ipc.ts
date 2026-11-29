@@ -40,6 +40,7 @@ export const commands = {
 	readSettings: (options?: InvokeOptions) => typedError<PortableSettings_Serialize, WorkflowError>(__TAURI_INVOKE("read_settings", undefined, options)),
 	saveSettings: (settings: PortableSettings_Deserialize, options?: InvokeOptions) => typedError<PortableSettings_Serialize, WorkflowError>(__TAURI_INVOKE("save_settings", { settings }, options)),
 	workspaceRepositoryDiscovery: (request: DiscoveryRequest, options?: InvokeOptions) => typedError<DiscoveryResult_Serialize, WorkflowError>(__TAURI_INVOKE("workspace_repository_discovery", { request }, options)),
+	workspaceProjectKnowledge: (request: ProjectKnowledgeRequest_Deserialize, options?: InvokeOptions) => typedError<ProjectKnowledgeView_Serialize, WorkflowError>(__TAURI_INVOKE("workspace_project_knowledge", { request }, options)),
 	readWorkspaceRegistry: (options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("read_workspace_registry", undefined, options)),
 	unlockWorkspaceRegistry: (credential: string, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_workspace_registry", { credential }, options)),
 	createWorkspace: (workspace: CreateWorkspace, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("create_workspace", { workspace }, options)),
@@ -100,6 +101,14 @@ export type BudgetPreferences_Serialize = {
 export type ChooseWorkspaceOnboarding = {
 	id: string,
 	decision: WorkspaceDiscoveryDecision,
+};
+
+export type ConfirmProjectKnowledge = {
+	workspaceId: string,
+	repositoryId: string,
+	checkoutId: string,
+	fingerprint: string,
+	factId: string,
 };
 
 export type ContextCapacitySource = "configured" | "estimated";
@@ -736,6 +745,84 @@ export type KanbanTask_Serialize = {
 	links: KanbanIssue[],
 };
 
+export type KnowledgeConfirmation = {
+	priorStatus: KnowledgeFactStatus,
+	confirmedAt: string,
+};
+
+export type KnowledgeFact = KnowledgeFact_Serialize | KnowledgeFact_Deserialize;
+
+export type KnowledgeFactCategory = "purpose" | "alias" | "technology" | "readme" | "policy" | "skill" | "hook" | "verification" | "convention" | "relationship";
+
+export type KnowledgeFactStatus = "declared" | "observed" | "inferred" | "confirmed" | "unknown";
+
+export type KnowledgeFact_Deserialize = {
+	id: string,
+	category: KnowledgeFactCategory,
+	status: KnowledgeFactStatus,
+	summary: string,
+	source: KnowledgeSource_Deserialize,
+	targetRepositoryId?: string | null,
+	targetSource?: KnowledgeTargetSource_Deserialize | null,
+	confirmation?: KnowledgeConfirmation | null,
+};
+
+export type KnowledgeFact_Serialize = {
+	id: string,
+	category: KnowledgeFactCategory,
+	status: KnowledgeFactStatus,
+	summary: string,
+	source: KnowledgeSource_Serialize,
+	targetRepositoryId: string | null,
+	targetSource: KnowledgeTargetSource_Serialize | null,
+	confirmation: KnowledgeConfirmation | null,
+};
+
+export type KnowledgeInspection = {
+	repositoryId: string,
+	checkoutId: string,
+	commit: string,
+	fingerprint: string,
+	inspectedAt: string,
+	fresh: boolean,
+	needsRefresh: boolean,
+};
+
+export type KnowledgeSource = KnowledgeSource_Serialize | KnowledgeSource_Deserialize;
+
+export type KnowledgeSource_Deserialize = {
+	commit: string,
+	path?: string | null,
+	blob?: string | null,
+	history: string[],
+};
+
+export type KnowledgeSource_Serialize = {
+	commit: string,
+	path: string | null,
+	blob: string | null,
+	history: string[],
+};
+
+export type KnowledgeTargetSource = KnowledgeTargetSource_Serialize | KnowledgeTargetSource_Deserialize;
+
+export type KnowledgeTargetSource_Deserialize = {
+	repositoryId: string,
+	checkoutId: string,
+	source: KnowledgeSource_Deserialize,
+};
+
+export type KnowledgeTargetSource_Serialize = {
+	repositoryId: string,
+	checkoutId: string,
+	source: KnowledgeSource_Serialize,
+};
+
+export type KnowledgeWorkspace = {
+	id: string,
+	name: string,
+};
+
 export type ManagerAction = "inspect_task" | "inspect_worker" | "report_worker" | "request_action" | "search_web" | "read_web" | "read_file" | "search_files" | "edit_file" | "run_command" | "delegate" | "run_tool";
 
 export type ManagerCatalogEntry = {
@@ -918,6 +1005,30 @@ export type PortableSettings_Serialize = {
 	reports?: ReportPreferences_Serialize,
 };
 
+export type ProjectKnowledgeRequest = ProjectKnowledgeRequest_Serialize | ProjectKnowledgeRequest_Deserialize;
+
+export type ProjectKnowledgeRequest_Deserialize = { action: "read"; data: ReadProjectKnowledge_Deserialize } | { action: "refresh"; data: RefreshProjectKnowledge } | { action: "confirm"; data: ConfirmProjectKnowledge };
+
+export type ProjectKnowledgeRequest_Serialize = { action: "read"; data: ReadProjectKnowledge_Serialize } | { action: "refresh"; data: RefreshProjectKnowledge } | { action: "confirm"; data: ConfirmProjectKnowledge };
+
+export type ProjectKnowledgeView = ProjectKnowledgeView_Serialize | ProjectKnowledgeView_Deserialize;
+
+export type ProjectKnowledgeView_Deserialize = {
+	workspace: KnowledgeWorkspace,
+	repositories: RegisteredRepository[],
+	inspection?: KnowledgeInspection | null,
+	facts: KnowledgeFact_Deserialize[],
+	superseded: SupersededKnowledge[],
+};
+
+export type ProjectKnowledgeView_Serialize = {
+	workspace: KnowledgeWorkspace,
+	repositories: RegisteredRepository[],
+	inspection: KnowledgeInspection | null,
+	facts: KnowledgeFact_Serialize[],
+	superseded: SupersededKnowledge[],
+};
+
 export type ProviderInvestigation = ProviderInvestigation_Serialize | ProviderInvestigation_Deserialize;
 
 export type ProviderInvestigation_Deserialize = {
@@ -951,6 +1062,24 @@ export type ProviderInvestigation_Serialize = {
 };
 
 export type ProviderSetup = "ready" | "choose";
+
+export type ReadProjectKnowledge = ReadProjectKnowledge_Serialize | ReadProjectKnowledge_Deserialize;
+
+export type ReadProjectKnowledge_Deserialize = {
+	workspaceId: string,
+	repositoryId?: string | null,
+};
+
+export type ReadProjectKnowledge_Serialize = {
+	workspaceId: string,
+	repositoryId: string | null,
+};
+
+export type RefreshProjectKnowledge = {
+	workspaceId: string,
+	repositoryId: string,
+	checkoutId: string,
+};
 
 export type RegisterRepositories = {
 	id: string,
@@ -1309,6 +1438,11 @@ export type SetupRequest_Deserialize = {
 export type SetupRequest_Serialize = {
 	approved: boolean,
 	provider: SetupProviderSelection_Serialize | null,
+};
+
+export type SupersededKnowledge = {
+	commit: string,
+	inspectedAt: string,
 };
 
 export type TaskSummary = {

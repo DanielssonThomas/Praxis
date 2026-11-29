@@ -44,6 +44,7 @@ export class DesktopBridge {
   readonly readSettings = commands.readSettings;
   readonly saveSettings = commands.saveSettings;
   readonly workspaceRepositoryDiscovery = commands.workspaceRepositoryDiscovery;
+  readonly workspaceProjectKnowledge = commands.workspaceProjectKnowledge;
   readonly readWorkspaceRegistry = commands.readWorkspaceRegistry;
   readonly unlockWorkspaceRegistry = commands.unlockWorkspaceRegistry;
   readonly createWorkspace = commands.createWorkspace;
