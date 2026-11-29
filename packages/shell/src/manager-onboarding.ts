@@ -16,14 +16,14 @@ export type ManagerInitScope = {
   refreshAllowed: boolean;
   skipped: boolean;
   verify(): void;
-  briefing(signal: AbortSignal): Promise<{ data: unknown; verify(): void }>;
+  briefing(signal: AbortSignal, batch: number): Promise<{ data: unknown; verify(): void }>;
   complete(outcome: NonNullable<WorkspaceInitReceipt["outcome"]>): void;
 };
 
 export type ManagerInitDependencies = { load(): Promise<ManagerInitScope | undefined> };
 
 export class ManagerInitError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: "uncertain" | "scope_changed" | "not_ready") {
+  constructor(readonly status: number, message: string, readonly code?: "uncertain" | "scope_changed" | "not_ready" | "retryable") {
     super(message);
   }
 }
@@ -47,12 +47,13 @@ export class ManagerOnboarding {
       : receipt.outcome ? "failed"
       : receipt.gateway !== this.gateway ? "uncertain"
       : receipt.assignment ? "running"
+      : receipt.preparation_failed ? "retryable"
       : receipt.sent_at === null ? "preparing" : "uncertain";
     return {
       view: {
         workspaceId: scope.workspaceId, state,
         canRefresh: scope.refreshAllowed && (!receipt || (Boolean(receipt.outcome) && state !== "uncertain")),
-        ...(state === "running" || state === "preparing" ? { turnId: receipt?.turn_id, intent: receipt?.intent } : {}),
+        ...(["running", "preparing", "retryable"].includes(state) ? { turnId: receipt?.turn_id, intent: receipt?.intent } : {}),
       },
       session: scope.available && conversation.hasCompletedWorkspaceInit(this.gateway) ? conversation.current() : undefined,
       verify: scope.verify,
@@ -101,10 +102,10 @@ export class ManagerOnboarding {
       if (turn.kind !== "ready") throw new ManagerInitError(423, "Wait for the current workspace /init to settle.");
       assignment = turn.assignment;
       if (!assignment) {
-        const briefing = await scope.briefing(signal);
-        const prompt = await render(session, JSON.stringify(briefing.data));
         let claimed = false;
         try {
+          const briefing = await scope.briefing(signal, receipt.batch);
+          const prompt = await render(session, JSON.stringify(briefing.data));
           assignment = await runtime.submitTurn(session, prompt, turnId, () => {
             signal.throwIfAborted();
             scope.verify();
@@ -122,6 +123,9 @@ export class ManagerOnboarding {
             throw new ManagerInitError(409, "Hermes refused workspace /init. Use /init to refresh after checking the connection.");
           }
           if (claimed) throw uncertain();
+          if (!signal.aborted && !(error instanceof ManagerInitError) && conversation.failWorkspaceInitPreparation(turnId)) {
+            throw new ManagerInitError(409, "Workspace /init could not start. Use /init to retry preparation or continue with Manager chat.", "retryable");
+          }
           throw error;
         }
         conversation.recordRun(turnId, assignment);

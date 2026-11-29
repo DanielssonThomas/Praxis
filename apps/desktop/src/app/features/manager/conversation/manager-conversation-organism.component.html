@@ -1,52 +1,57 @@
 <ol role="log" aria-label="Manager conversation" tabindex="0">
-  @for (message of manager.displayHistory(); track $index) {
-    <li [class.user]="message.role === 'user'">
-      <strong>{{ message.role === "user" ? "You" : "Manager" }}</strong>
-      <p>{{ message.text }}</p>
-    </li>
-  }
-  @for (turn of manager.turns(); track turn.id) {
-    <li class="user"><strong>You</strong><p>{{ turn.prompt }}</p></li>
-    @let progress = progressFor(turn);
-    @if (turn.response || progress || turn.cards.length) {
-      <li #response tabindex="-1">
-        <strong>Manager</strong>
-        @if (progress) {
-          <div class="progress" role="status">
-            <span class="spinner" aria-hidden="true"></span>
-            @if (progress.actions.length) {
-              <ul>
-                @if (progress.showWithReply) { <li>{{ progress.label }}</li> }
-                @for (action of progress.actions; track action) { <li>{{ actionLabels[action] }}</li> }
-              </ul>
-            } @else {
-              <span>{{ progress.label }}</span>
-            }
-          </div>
-        }
-        @if (turn.response) { <p>{{ turn.response }}</p> }
-        @if (turn.cards.length) {
-          @let selected = selectedCard(turn);
-          <aside aria-label="Related work" (keydown.escape)="selected && closeCard(turn, selected, $event)">
-            <div class="selectors">
-              @for (card of turn.cards; track card.key) {
-                @let item = card.value;
-                <button praxisButton type="button" class="selector" [id]="triggerId(turn, card)"
-                  [attr.aria-expanded]="selected?.key === card.key"
-                  [attr.aria-controls]="selected?.key === card.key ? detailId(turn) : null"
-                  (click)="toggleCard(turn, card)">
-                  <span>{{ card.title }}</span>
-                  @if (item.kind === "session") { <span class="reference">{{ item.session.id }}</span> }
-                </button>
+  @for (group of manager.conversationGroups(); track group.kind) {
+    @if (group.kind === "workspace" && (group.history.length || group.turns.length)) {
+      <li class="conversation-heading"><h2>Workspace /init</h2></li>
+    }
+    @for (message of group.history; track $index) {
+      <li [class.user]="message.role === 'user'">
+        <strong>{{ message.role === "user" ? "You" : "Manager" }}</strong>
+        <p>{{ message.text }}</p>
+      </li>
+    }
+    @for (turn of group.turns; track turn.id) {
+      <li class="user" [id]="'manager-turn-' + turn.id"><strong>You</strong><p>{{ turn.prompt }}</p></li>
+      @let progress = progressFor(turn);
+      @if (turn.response || progress || turn.cards.length) {
+        <li #response tabindex="-1">
+          <strong>Manager</strong>
+          @if (progress) {
+            <div class="progress" role="status">
+              <span class="spinner" aria-hidden="true"></span>
+              @if (progress.actions.length) {
+                <ul>
+                  @if (progress.showWithReply) { <li>{{ progress.label }}</li> }
+                  @for (action of progress.actions; track action) { <li>{{ actionLabels[action] }}</li> }
+                </ul>
+              } @else {
+                <span>{{ progress.label }}</span>
               }
             </div>
-            @if (selected) {
-              <praxis-manager-card [id]="detailId(turn)" [card]="selected" [titleId]="detailId(turn) + '-title'"
-                (closed)="closeCard(turn, selected)" (dismissed)="dismissCard(turn, selected, response)" />
-            }
-          </aside>
-        }
-      </li>
+          }
+          @if (turn.response) { <p>{{ turn.response }}</p> }
+          @if (turn.cards.length) {
+            @let selected = selectedCard(turn);
+            <aside aria-label="Related work" (keydown.escape)="selected && closeCard(turn, selected, $event)">
+              <div class="selectors">
+                @for (card of turn.cards; track card.key) {
+                  @let item = card.value;
+                  <button praxisButton type="button" class="selector" [id]="triggerId(turn, card)"
+                    [attr.aria-expanded]="selected?.key === card.key"
+                    [attr.aria-controls]="selected?.key === card.key ? detailId(turn) : null"
+                    (click)="toggleCard(turn, card)">
+                    <span>{{ card.title }}</span>
+                    @if (item.kind === "session") { <span class="reference">{{ item.session.id }}</span> }
+                  </button>
+                }
+              </div>
+              @if (selected) {
+                <praxis-manager-card [id]="detailId(turn)" [card]="selected" [titleId]="detailId(turn) + '-title'"
+                  (closed)="closeCard(turn, selected)" (dismissed)="dismissCard(turn, selected, response)" />
+              }
+            </aside>
+          }
+        </li>
+      }
     }
   }
 </ol>

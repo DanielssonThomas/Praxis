@@ -1540,7 +1540,7 @@ export type WorkspaceDiscoveryDecision = "defer" | "resume";
 
 export type WorkspaceInitIntent = "initial" | "refresh";
 
-export type WorkspaceInitState = "eligible" | "preparing" | "running" | "ready" | "skipped" | "waiting" | "failed" | "uncertain" | "unavailable";
+export type WorkspaceInitState = "eligible" | "preparing" | "retryable" | "running" | "ready" | "skipped" | "waiting" | "failed" | "uncertain" | "unavailable";
 
 export type WorkspaceKind = "personal" | "work";
 

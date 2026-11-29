@@ -32,6 +32,8 @@ export type WorkspaceInitReceipt = {
   intent: WorkspaceInitIntent;
   gateway: string;
   sent_at: number | null;
+  preparation_failed: number;
+  batch: number;
   outcome: "completed" | "failed" | "stopped" | "interrupted" | null;
   assignment?: HermesAssignment;
 };
@@ -160,9 +162,16 @@ export class ManagerConversation {
 
   claimWorkspaceInitSend(turnId: string, gateway: string): boolean {
     return this.write((db) => db.prepare(`
-      UPDATE workspace_init_turns SET sent_at = ?
+      UPDATE workspace_init_turns SET sent_at = ?, preparation_failed = 0
       WHERE profile = ? AND turn_id = ? AND gateway = ? AND sent_at IS NULL AND outcome IS NULL
     `).run(Date.now(), this.profile, turnId, gateway).changes === 1);
+  }
+
+  failWorkspaceInitPreparation(turnId: string): boolean {
+    return this.write((db) => db.prepare(`
+      UPDATE workspace_init_turns SET preparation_failed = 1
+      WHERE profile = ? AND turn_id = ? AND sent_at IS NULL AND outcome IS NULL
+    `).run(this.profile, turnId).changes === 1);
   }
 
   finishWorkspaceInit(turnId: string, outcome: NonNullable<WorkspaceInitReceipt["outcome"]>): void {
@@ -177,7 +186,8 @@ export class ManagerConversation {
 
   private readWorkspaceInit(db: DatabaseSync, turnId?: string): WorkspaceInitReceipt | undefined {
     const row = db.prepare(`
-      SELECT a.turn_id, a.intent, a.gateway, a.sent_at, a.outcome, t.run_id, t.session_id
+      SELECT a.turn_id, a.intent, a.gateway, a.sent_at, a.preparation_failed, a.outcome, t.run_id, t.session_id,
+        (SELECT count(*) FROM workspace_init_turns prior WHERE prior.profile = a.profile AND prior.sequence < a.sequence) AS batch
       FROM workspace_init_turns a LEFT JOIN foreground_turns t
         ON t.profile = a.profile AND t.turn_id = a.turn_id
       WHERE a.profile = ? ${turnId === undefined ? "" : "AND a.turn_id = ?"}
@@ -245,6 +255,7 @@ export class ManagerConversation {
           intent TEXT NOT NULL CHECK (intent IN ('initial', 'refresh')),
           gateway TEXT NOT NULL,
           sent_at INTEGER,
+          preparation_failed INTEGER NOT NULL DEFAULT 0 CHECK (preparation_failed IN (0, 1)),
           outcome TEXT CHECK (outcome IN ('completed', 'failed', 'stopped', 'interrupted')),
           UNIQUE (profile, turn_id)
         ) STRICT;

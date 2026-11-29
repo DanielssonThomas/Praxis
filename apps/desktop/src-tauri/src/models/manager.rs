@@ -100,6 +100,7 @@ pub(crate) enum WorkspaceInitIntent {
 pub(crate) enum WorkspaceInitState {
     Eligible,
     Preparing,
+    Retryable,
     Running,
     Ready,
     Skipped,

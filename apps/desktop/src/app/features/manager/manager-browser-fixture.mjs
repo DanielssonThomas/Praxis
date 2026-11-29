@@ -1,9 +1,10 @@
 export function installManagerFixture({
   history = [], context = null, setupRequired = false, skills = [], tools = [], refusedPrompts = [],
-  deviceOperator = false, workspaceInit = null, workspaceHistory = [],
+  deviceOperator = false, workspaceInit = null, workspaceHistory = [], failFirstWorkspaceInit = false,
 } = {}) {
   const callbacks = new Map();
   const streams = [];
+  const initRequests = [];
   let callbackId = 0;
   window.isTauri = true;
   window.__TAURI_INTERNALS__ = {
@@ -25,6 +26,11 @@ export function installManagerFixture({
           context = null;
           return;
         case "manager_turn": {
+          if (args.request.intent) initRequests.push(args.request);
+          if (args.request.intent && failFirstWorkspaceInit) {
+            failFirstWorkspaceInit = false;
+            throw { code: "unavailable", message: "The workspace skill could not start." };
+          }
           if (refusedPrompts.includes(args.request.prompt)) {
             throw { code: "invalid_input", message: "The manager could not accept this turn." };
           }
@@ -39,6 +45,7 @@ export function installManagerFixture({
   // Fixtures supply the same IPC frames as Tauri, without a native host or an operator credential.
   window.managerFixture = {
     requests: () => streams.map(({ request }) => request),
+    initRequests: () => initRequests,
     addSkill: (skill) => skills.push(skill),
     emit(message, stream = streams.length - 1) {
       const current = streams[stream];

@@ -93,30 +93,55 @@ async function refreshKnowledge(registry: Registry, current: ReturnType<typeof s
 }
 
 export async function managerKnowledgeBriefing(
-  registry: Registry, workspaceId: WorkspaceId, enabled: boolean, verifyScope: () => void, signal: AbortSignal,
+  registry: Registry, workspaceId: WorkspaceId, readMemoryChoice: () => boolean, verifyScope: () => void, signal: AbortSignal,
+  batch = 0,
 ) {
   verifyScope();
+  const enabled = readMemoryChoice();
   const current = scope(registry, workspaceId);
-  const window = current.repositories.slice(0, 8);
   const registryView = JSON.stringify(current.repositories);
+  const width = 8;
+  const total = current.repositories.length;
+  const offset = total ? (batch * width) % total : 0;
+  const candidates = current.repositories.slice(offset).concat(current.repositories.slice(0, offset)).slice(0, 3 * width);
+  const known = enabled
+    ? current.evidence(current.read(candidates.map(({ id }) => id)).map(({ current }) => current)).sources
+    : new Map();
+  const window = candidates.sort((left, right) => Number(known.has(left.id)) - Number(known.has(right.id))).slice(0, width);
   const verify = () => {
     verifyScope();
+    if (readMemoryChoice() !== enabled) {
+      throw new KnowledgeError(409, "choice_changed", "The engineering memory choice changed. Retry /init using the saved setting.");
+    }
     if (JSON.stringify(registry.repositoriesFor(workspaceId)) !== registryView) throw unavailable();
   };
-  const observed = enabled ? await Promise.all(window.map(async ({ id, alias, checkouts }) => {
+  const observed: ({ alias: string; status: "examined"; snapshot: KnowledgeSnapshot }
+    | { alias: string; status: "unavailable" | "not inspected" })[] = [];
+  const inspectionSignal = AbortSignal.any([signal, AbortSignal.timeout(18_000)]);
+  for (const { id, alias, checkouts } of window) {
+    verify();
+    inspectionSignal.throwIfAborted();
+    if (!enabled) {
+      observed.push({ alias, status: "not inspected" });
+      continue;
+    }
     // Use the first registered checkout in the registry's stable path order.
     const checkout = checkouts[0];
     try {
-      if (!checkout) return { alias, status: "unavailable" as const };
+      if (!checkout) {
+        observed.push({ alias, status: "unavailable" });
+        continue;
+      }
       const { current: snapshot } = await refreshKnowledge(registry, current, knowledgeRepositoryId.parse(id),
-        knowledgeRefreshSchema.shape.checkoutId.parse(checkout.id), signal, () => { signal.throwIfAborted(); verify(); });
-      return { alias, status: "examined" as const, snapshot };
+        knowledgeRefreshSchema.shape.checkoutId.parse(checkout.id), inspectionSignal,
+        () => { inspectionSignal.throwIfAborted(); verify(); });
+      observed.push({ alias, status: "examined", snapshot });
     } catch {
       verify();
-      signal.throwIfAborted();
-      return { alias, status: "unavailable" as const };
+      inspectionSignal.throwIfAborted();
+      observed.push({ alias, status: "unavailable" });
     }
-  })) : window.map(({ alias }) => ({ alias, status: "not inspected" as const }));
+  }
   const examined = observed.flatMap((observation) => observation.status === "examined" ? [observation.snapshot] : []);
   const verifyEvidence = () => {
     verify();
@@ -137,7 +162,7 @@ export async function managerKnowledgeBriefing(
     return { alias, status, commit: snapshot.commit, facts };
   });
   return { data: { workspace: current.workspace.name, engineeringMemory: enabled ? "enabled" : "declined",
-    registeredRepositories: current.repositories.length, sources }, verify: verifyEvidence };
+    registeredRepositories: total, includedRepositories: sources.length, examinedRepositories: examined.length, sources }, verify: verifyEvidence };
 }
 
 export function projectKnowledgeRoutesFromEnv() {

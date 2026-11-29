@@ -120,6 +120,25 @@ test("device entry resumes the observed workspace turn and leaves skipped or unc
   }
 });
 
+test("a failed optional workspace skill leaves ordinary chat available and /init retries its original intent", async (t) => {
+  const page = await open(t, wide, "manager-workspace-init-retry", {
+    deviceOperator: true, workspaceInit: { workspaceId: "workspace_retry", state: "eligible", canRefresh: true },
+    failFirstWorkspaceInit: true,
+  });
+  await page.getByText("The workspace skill could not start.", { exact: true }).waitFor();
+  await command(page, "Continue with ordinary Manager chat.");
+  await page.waitForFunction(() => window.managerFixture.requests().some(({ prompt }) => prompt === "Continue with ordinary Manager chat."));
+  await emit(page, "Ordinary chat remains available.", { status: "completed" });
+  await page.evaluate(() => window.managerFixture.finish());
+  await command(page, "/init");
+  await page.waitForFunction(() => window.managerFixture.initRequests().length === 2);
+  const [initial, retried] = await page.evaluate(() => window.managerFixture.initRequests());
+  assert.equal(retried.intent, "initial");
+  assert.equal(retried.turnId, initial.turnId);
+  await emit(page, "Workspace learning completed after retry.", { status: "completed" });
+  await page.evaluate(() => window.managerFixture.finish());
+});
+
 test("a dismissed resource stays dismissed when a later snapshot repeats it", async (t) => {
   const page = await open(t, wide, "manager-dismissal");
   await unlock(page);

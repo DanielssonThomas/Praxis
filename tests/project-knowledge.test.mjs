@@ -2,14 +2,16 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { readFileSync, writeFileSync } from "node:fs";
 import { cp, mkdtemp, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { defaultSettings } from "@praxis/settings";
+import { defaultSettings, parseSettings } from "@praxis/settings";
+import { ProjectMemory, workspaceKnowledgeDirectory } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
 import { managerKnowledgeBriefing } from "../packages/shell/dist/project-knowledge.js";
 
@@ -108,7 +110,7 @@ async function knowledgeFixture(t) {
   return { root, git, repository, start, startMcp };
 }
 
-async function enrolledKnowledge(t, { linked = false } = {}) {
+async function enrolledKnowledge(t, { linked = false, additional = 0 } = {}) {
   const fixture = await knowledgeFixture(t);
   const { root, git, repository, start, startMcp } = fixture;
   const chosen = join(root, "sources");
@@ -122,6 +124,8 @@ async function enrolledKnowledge(t, { linked = false } = {}) {
   }, "feat: add library fixture");
   const libraryPath = join(chosen, "library-worktree");
   if (linked) await git(second.directory, "worktree", "add", "--detach", libraryPath);
+  await Promise.all(Array.from({ length: additional }, (_, index) =>
+    repository(join(chosen, `Repository ${index + 1}`), { "README.md": "# Temporary repository\n" }, "docs: fixture repository")));
   const request = await start();
   const workspacePath = join(root, "Workspace");
   const workspace = await request("/api/workspaces/create", { name: "Catalog workspace", kind: "work", mode: "existing", root: workspacePath });
@@ -132,7 +136,8 @@ async function enrolledKnowledge(t, { linked = false } = {}) {
     const scan = await request("/api/workspaces/discovery/scan", { id: workspaceId, scanId, roots: [chosen] });
     assert.equal(scan.status, 200);
     const saved = await request("/api/workspaces/discovery/register", { id: workspaceId, scanId, entries: scan.data.candidates.map(({ key, path }) =>
-      ({ candidate: key, alias: path === first.directory ? alias : "Library" })) });
+      ({ candidate: key, alias: path === first.directory ? alias
+        : [second.directory, libraryPath].includes(path) ? "Library" : basename(path) })) });
     assert.equal(saved.status, 200);
     return saved.data.repositories;
   };
@@ -150,17 +155,17 @@ async function enrolledKnowledge(t, { linked = false } = {}) {
   const retrieve = (query) => mcp("retrieve_memory", { projectId: "catalog", query, knowledge: { workspaceId, repositoryIds: [source.id, target.id] } });
   const read = () => knowledge("read", { workspaceId, repositoryId: source.id });
   const confirm = (fact, snapshot = sourceView.data) => knowledge("confirm", { ...sourceScope, fingerprint: snapshot.inspection.fingerprint, factId: fact.id });
-  return { root, git, first, second, workspacePath, sourceScope, targetScope, target, sourceView: sourceView.data,
+  return { root, git, repository, chosen, first, second, workspacePath, sourceScope, targetScope, target, sourceView: sourceView.data,
     register, read, confirm, retrieve, knowledge };
 }
 
 test("Manager /init reuses scoped committed evidence and preserves declined memory and repository instructions", { timeout: 40_000 }, async (t) => {
-  const { root, git, first, second, sourceScope } = await enrolledKnowledge(t);
+  const { root, git, first, second, workspacePath, sourceScope } = await enrolledKnowledge(t);
   const store = new OperationalStore(join(root, "operations.sqlite"));
   try {
     const { workspaceId } = sourceScope;
     const verify = () => store.workspaces.requireSelected(workspaceId);
-    const briefing = (enabled) => managerKnowledgeBriefing(store.workspaces, workspaceId, enabled, verify, AbortSignal.timeout(15_000));
+    const briefing = (enabled) => managerKnowledgeBriefing(store.workspaces, workspaceId, () => enabled, verify, AbortSignal.timeout(15_000));
     const firstBrief = await briefing(true);
     assert.equal(firstBrief.data.registeredRepositories, 2);
     const catalog = firstBrief.data.sources.find(({ alias }) => alias === "Catalog");
@@ -178,16 +183,55 @@ test("Manager /init reuses scoped committed evidence and preserves declined memo
     await git(first.directory, "add", "--all");
     await git(first.directory, "commit", "--quiet", "-m", "feat: update scoped evidence");
     assert.throws(firstBrief.verify, /could not be inspected/);
+    const settingsPath = join(root, "settings.json");
+    const settings = defaultSettings();
+    const readMemoryChoice = () => parseSettings(JSON.parse(readFileSync(settingsPath, "utf8"))).memory.enabled;
+    const captured = managerKnowledgeBriefing(store.workspaces, workspaceId, readMemoryChoice, verify, AbortSignal.timeout(15_000));
+    settings.memory.enabled = false;
+    writeFileSync(settingsPath, JSON.stringify(settings));
+    await assert.rejects(captured, /engineering memory choice changed/i);
+    const memory = new ProjectMemory(workspaceKnowledgeDirectory(workspacePath));
+    assert.equal(memory.knowledge({ workspaceId, repositoryIds: [sourceScope.repositoryId] })[0].current.commit, first.commit);
+    settings.memory.enabled = true;
+    writeFileSync(settingsPath, JSON.stringify(settings));
     const refreshed = await briefing(true);
     const newCommit = await git(first.directory, "rev-parse", "HEAD");
     const changed = refreshed.data.sources.find(({ alias }) => alias === "Catalog");
     assert.equal(changed.commit, newCommit);
     assert.ok(changed.facts.some(({ summary, commit }) => summary === "Package identity: @fixture/refreshed." && commit === newCommit));
     assert.doesNotMatch(JSON.stringify(refreshed.data), /DO NOT send this|@fixture\/catalog/);
+    const staged = await managerKnowledgeBriefing(store.workspaces, workspaceId, readMemoryChoice, verify, AbortSignal.timeout(15_000));
+    settings.memory.enabled = false;
+    writeFileSync(settingsPath, JSON.stringify(settings));
+    assert.throws(staged.verify, /engineering memory choice changed/i, "Disablement must invalidate a staged native briefing.");
     const decline = await briefing(false);
     assert.equal(decline.data.engineeringMemory, "declined");
     assert.ok(decline.data.sources.every(({ status, commit }) => status === "not inspected" && !commit));
     assert.equal(await readFile(join(first.directory, "AGENTS.md"), "utf8"), instruction);
+  } finally {
+    store.close();
+  }
+});
+
+test("a bounded Manager refresh prioritizes a repository registered beyond the first eight", { timeout: 45_000 }, async (t) => {
+  const { root, chosen, repository, sourceScope, register } = await enrolledKnowledge(t, { additional: 6 });
+  const store = new OperationalStore(join(root, "operations.sqlite"));
+  try {
+    const { workspaceId } = sourceScope;
+    const verify = () => store.workspaces.requireSelected(workspaceId);
+    const briefing = (batch) => managerKnowledgeBriefing(store.workspaces, workspaceId, () => true, verify, AbortSignal.timeout(20_000), batch);
+    const initial = (await briefing(0)).data;
+    assert.equal(initial.registeredRepositories, 8);
+    assert.equal(initial.examinedRepositories, 8);
+    const added = await repository(join(chosen, "Zed addition"), {
+      "package.json": JSON.stringify({ name: "@fixture/added" }),
+    }, "feat: add a ninth registered source");
+    await register("Catalog");
+    const refreshed = (await briefing(1)).data;
+    assert.equal(refreshed.registeredRepositories, 9);
+    assert.equal(refreshed.includedRepositories, 8);
+    assert.equal(refreshed.sources[0].alias, "Zed addition");
+    assert.equal(refreshed.sources[0].commit, added.commit);
   } finally {
     store.close();
   }

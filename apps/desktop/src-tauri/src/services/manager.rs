@@ -166,6 +166,12 @@ async fn workspace_init_conflict(response: Response) -> WorkflowError {
             "Hermes may already have accepted workspace /init. Praxis kept the attempt and will not send it again.",
         );
     }
+    if reason.as_deref() == Some("retryable") {
+        return WorkflowError::new(
+            WorkflowErrorCode::Unavailable,
+            "Workspace /init could not start. Run /init to retry preparation or continue with Manager chat.",
+        );
+    }
     let message = match reason.as_deref() {
         Some("scope_changed") => {
             "The selected workspace changed. Reopen Manager to view its current state."

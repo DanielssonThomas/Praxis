@@ -22,7 +22,7 @@ export class ManagerConversationOrganism {
     afterRenderEffect({ write: () => {
       const turnId = this.manager.turns().at(-1)?.id;
       if (turnId && turnId !== priorTurnId) {
-        this.host.nativeElement.querySelector("ol > li:last-child")?.scrollIntoView({ block: "nearest" });
+        this.host.nativeElement.querySelector("#" + CSS.escape("manager-turn-" + turnId))?.scrollIntoView({ block: "nearest" });
       }
       priorTurnId = turnId;
     } });

@@ -36,7 +36,7 @@
         </ul>
       </section>
     }
-    @if (manager.displayHistory().length || manager.turns().length) {
+    @if (manager.hasConversation()) {
       <praxis-manager-conversation />
     } @else if (!manager.toolsets()) {
       <section class="start" aria-labelledby="manager-start">

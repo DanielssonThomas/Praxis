@@ -28,12 +28,17 @@ export class ManagerService {
   readonly reconnectable = computed(() => this.pending() !== null && !this.active());
   readonly history = signal<readonly ManagerMessage[]>([]);
   private readonly workspaceHistory = signal<readonly ManagerMessage[]>([]);
-  readonly displayHistory = computed(() => [...this.history(), ...this.workspaceHistory()]);
+  readonly hasConversation = computed(() => this.history().length > 0 || this.workspaceHistory().length > 0 || this.turns().length > 0);
+  readonly conversationGroups = computed(() => [
+    { kind: "manager", history: this.history(), turns: this.turns().filter(({ workspaceId }) => !workspaceId) },
+    { kind: "workspace", history: this.workspaceHistory(), turns: this.turns().filter(({ workspaceId }) => workspaceId) },
+  ]);
   readonly workspaceInit = signal<ManagerWorkspaceInit | null>(null);
   readonly workspaceInitStatus = computed(() => {
     switch (this.workspaceInit()?.state) {
       case "eligible": return "Workspace /init is ready to start.";
       case "preparing": return "Preparing workspace /init…";
+      case "retryable": return "Run /init to resume workspace preparation. Manager chat is available.";
       case "running": return "Hermes is learning the selected workspace…";
       case "ready": return "Workspace /init complete. Run /init to refresh registered repository knowledge.";
       case "skipped": return "Repository discovery was skipped. You can use Manager now.";
@@ -94,7 +99,7 @@ export class ManagerService {
       if (fromDevice && initialization && !this.pending()) {
         if (initialization.state === "eligible") {
           this.queue({ turnId: crypto.randomUUID(), prompt: "/init", intent: "initial", workspaceId: initialization.workspaceId });
-        } else if (initialization.turnId && initialization.intent) {
+        } else if (["running", "preparing"].includes(initialization.state) && initialization.turnId && initialization.intent) {
           this.queue({ turnId: initialization.turnId, prompt: "/init", intent: initialization.intent, workspaceId: initialization.workspaceId });
         }
       }
@@ -209,6 +214,10 @@ export class ManagerService {
     if (prompt.trim().toLowerCase() === "/init") {
       const workspace = this.workspaceInit();
       if (workspace?.state === "uncertain") return "Workspace /init is unresolved. Reopen Manager to check whether Hermes reported the run.";
+      if (workspace?.state === "retryable" && workspace.turnId && workspace.intent) {
+        this.queue({ turnId: workspace.turnId, prompt: "/init", intent: workspace.intent, workspaceId: workspace.workspaceId });
+        return;
+      }
       if (!workspace?.canRefresh) return "Register a repository in the selected workspace before using /init.";
       request.prompt = "/init";
       request.workspaceId = workspace.workspaceId;
@@ -255,6 +264,10 @@ export class ManagerService {
           this.status.set("");
           return;
         }
+        if (request.intent && ["setup_required", "unavailable", "interrupted", "busy"].includes(result.error?.code ?? "")) {
+          this.releaseWorkspaceTurn(request, this.message(result.error, "Workspace /init could not continue."));
+          return;
+        }
         if (result.error?.code === "invalid_input") {
           this.pending.set(null);
           if (request.intent) {
@@ -271,16 +284,29 @@ export class ManagerService {
         }
         this.status.set(this.message(result.error, "The manager stream was interrupted. Reconnect to continue."));
       } else if (this.pending()?.turnId === request.turnId && !this.status()) {
-        this.status.set("The manager stream was interrupted. Reconnect to continue.");
+        if (request.intent) this.releaseWorkspaceTurn(request, "Workspace /init could not continue.");
+        else this.status.set("The manager stream was interrupted. Reconnect to continue.");
       }
     } catch {
-      if (generation === this.generation) this.status.set("The manager stream was interrupted. Reconnect to continue.");
+      if (generation === this.generation) {
+        if (request.intent) this.releaseWorkspaceTurn(request, "Workspace /init could not continue.");
+        else this.status.set("The manager stream was interrupted. Reconnect to continue.");
+      }
     } finally {
       if (generation === this.generation) {
         this.active.set(false);
         this.progress.set(null);
       }
     }
+  }
+
+  private releaseWorkspaceTurn(request: ManagerTurnRequest, message: string): void {
+    const { turnId, workspaceId, intent } = request;
+    this.pending.set(null);
+    this.turns.update((turns) => turns.filter(({ id }) => id !== turnId));
+    this.workspaceInit.update((workspace) => workspace?.workspaceId === workspaceId && workspace
+      ? { ...workspace, state: "retryable", canRefresh: false, turnId, intent } : workspace);
+    this.status.set(message);
   }
 
   selectCard(turnId: string, key: string): void {

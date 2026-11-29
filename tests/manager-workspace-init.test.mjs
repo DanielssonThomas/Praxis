@@ -28,6 +28,7 @@ test("eligible Manager entry durably resumes one native init after interruption"
   const submissions = [];
   let runStatus = "running";
   let loseReceipt = false;
+  let failPreparation = false;
   let afterBriefing;
   let source = "README.md at revision a";
   const gateway = await loopback(t, async (request, response) => {
@@ -73,7 +74,8 @@ test("eligible Manager entry durably resumes one native init after interruption"
   }
   const settingsFile = join(directory, "settings.json");
   await writeFile(settingsFile, JSON.stringify(defaultSettings()));
-  const render = async (name, instruction) => "[IMPORTANT: The user has invoked the " + name + " skill.]\n" + instruction;
+  const render = async (name, instruction) => failPreparation ? null
+    : "[IMPORTANT: The user has invoked the " + name + " skill.]\n" + instruction;
   const makeManager = () => managerForegroundFromEnv(settingsFile, undefined, undefined, undefined, render, {
     load: async () => {
       const workspaceId = state.workspaceId;
@@ -172,6 +174,29 @@ test("eligible Manager entry durably resumes one native init after interruption"
 
   Object.assign(state, { workspaceId: "workspace_before_prepare", initialAllowed: true });
   afterBriefing = () => { state.workspaceId = "workspace_after_prepare"; };
-  assert.equal((await enter()).status, 503);
+  assert.equal((await enter()).status, 409);
   assert.equal(submissions.length, 4, "A changed workspace after preparation must not reach Hermes.");
+
+  Object.assign(state, { workspaceId: "workspace_retry_preparation", initialAllowed: true });
+  afterBriefing = undefined;
+  failPreparation = true;
+  const failedPreparation = await enter("preparation-failed");
+  assert.equal(failedPreparation.status, 409);
+  assert.equal((await failedPreparation.json()).code, "retryable");
+  assert.equal(submissions.length, 4);
+  manager = makeManager();
+  const recoverable = (await (await request()).json()).workspaceInit;
+  assert.equal(recoverable.state, "retryable");
+  assert.equal(recoverable.intent, "initial");
+  assert.equal(recoverable.canRefresh, false);
+  assert.equal((await refresh("refresh-must-not-replace-preparation")).status, 423);
+  const whileFailed = await request({ turnId: "ordinary-after-failure", prompt: "Keep using Manager after preparation fails." });
+  assert.equal(whileFailed.status, 200);
+  await whileFailed.text();
+  failPreparation = false;
+  const retried = await enter(recoverable.turnId);
+  assert.equal(retried.status, 200);
+  await retried.text();
+  assert.equal(submissions.length, 6);
+  assert.equal(state.initialAllowed, false);
 });
