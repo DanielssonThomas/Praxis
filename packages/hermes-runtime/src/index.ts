@@ -202,12 +202,16 @@ export class HermesRuntime {
     return this.#submitAssignment(sessionValue, promptValue);
   }
 
-  async submitTurn(sessionValue: unknown, promptValue: unknown, turnIdValue: unknown): Promise<HermesAssignment> {
+  async submitTurn(
+    sessionValue: unknown, promptValue: unknown, turnIdValue: unknown, beforeSend?: () => void,
+  ): Promise<HermesAssignment> {
     const turnId = parse(turnIdSchema, turnIdValue, "invalid_input", "Supply a valid Praxis turn identity.");
-    return this.#submitAssignment(sessionValue, promptValue, turnId);
+    return this.#submitAssignment(sessionValue, promptValue, turnId, beforeSend);
   }
 
-  async #submitAssignment(sessionValue: unknown, promptValue: unknown, turnId?: string): Promise<HermesAssignment> {
+  async #submitAssignment(
+    sessionValue: unknown, promptValue: unknown, turnId?: string, beforeSend?: () => void,
+  ): Promise<HermesAssignment> {
     const session = parse(sessionSchema, sessionValue, "invalid_input", "Supply a valid Praxis session.");
     const prompt = parse(promptSchema, promptValue, "invalid_input", "Supply a nonblank assignment prompt.");
     requireCapability((await this.capabilities()).submission);
@@ -215,6 +219,8 @@ export class HermesRuntime {
     const nativeSession = nativeSessionFor(session.taskId, session.id, turnId === undefined ? undefined : this.#profile);
     const idempotencyKey = turnId === undefined ? nativeSession
       : `praxis-turn-${createHash("sha256").update(nativeSession).update("\0").update(turnId).digest("hex")}`;
+    // Callers can distinguish preparation failures from an unresolved submission receipt.
+    beforeSend?.();
     const receipt = await this.#request("/v1/runs", {
       method: "POST",
       headers: { "Idempotency-Key": idempotencyKey },

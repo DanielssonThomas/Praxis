@@ -30,6 +30,47 @@ pub(crate) async fn unlock(
     Ok(messages)
 }
 
+pub(crate) async fn reset(
+    client: &HostClient,
+    host: &ManagedHost,
+    sessions: &OperatorSessions,
+    streams: &ManagerStreams,
+) -> Result<(), WorkflowError> {
+    let authorization = sessions.get(SCOPE).ok_or_else(|| {
+        WorkflowError::new(
+            WorkflowErrorCode::Locked,
+            "Open Manager with the operator token before resetting.",
+        )
+    })?;
+    let _active = streams.claim().ok_or_else(reset_busy)?;
+    let response = client
+        .request(host, Method::POST, "/api/manager/reset")?
+        .header(AUTHORIZATION, authorization)
+        .timeout(Duration::from_secs(25))
+        .send()
+        .await
+        .map_err(transport_error)?;
+    match response.status() {
+        StatusCode::NO_CONTENT => Ok(()),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            sessions.clear(SCOPE);
+            Err(denied())
+        }
+        StatusCode::CONFLICT => Err(reset_busy()),
+        _ => Err(WorkflowError::new(
+            WorkflowErrorCode::Unavailable,
+            "The Manager conversation could not be reset. Try again.",
+        )),
+    }
+}
+
+fn reset_busy() -> WorkflowError {
+    WorkflowError::new(
+        WorkflowErrorCode::Busy,
+        "Wait for the current Manager turn to settle before resetting.",
+    )
+}
+
 pub(crate) async fn stream(
     client: &HostClient,
     host: &ManagedHost,
@@ -98,6 +139,10 @@ fn accepted(response: Response) -> Result<Response, WorkflowError> {
     match response.status() {
         StatusCode::OK => Ok(response),
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(denied()),
+        StatusCode::LOCKED => Err(WorkflowError::new(
+            WorkflowErrorCode::Busy,
+            "Wait for the current Manager turn to settle, then reconnect.",
+        )),
         StatusCode::SERVICE_UNAVAILABLE => Err(WorkflowError::new(
             WorkflowErrorCode::SetupRequired,
             "Configure the local operator and named Hermes manager.",

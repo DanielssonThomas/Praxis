@@ -4,13 +4,14 @@ import type { ManagerFrame, ManagerMessage, UsageMeasurement, WorkflowError } fr
 import { managerCards } from "./manager-view.model";
 import type { ManagerCardSelection, ManagerTurn } from "./manager-view.model";
 
-const settled = new Set(["completed", "failed", "interrupted", "stopped", "unknown"]);
+const settled = new Set(["completed", "failed", "interrupted", "stopped"]);
 
 @Injectable({ providedIn: "root" })
 export class ManagerService {
   private readonly native = inject(DesktopBridge);
   private generation = 0;
   private deviceAttempted = false;
+  private resetting = false;
   private readonly pending = signal<{ turnId: string; prompt: string } | null>(null);
   private readonly selection = signal<ManagerCardSelection | null>(null);
   readonly supported = this.native.available;
@@ -31,7 +32,7 @@ export class ManagerService {
   }
 
   async unlock(token: string): Promise<void> {
-    if (this.unlocking()) return;
+    if (this.unlocking() || this.resetting) return;
     this.unlocking.set(true);
     try {
       const result = await this.native.unlockManager(token);
@@ -64,7 +65,32 @@ export class ManagerService {
     }
   }
 
+  async reset(): Promise<string | undefined> {
+    if (!this.supported) return "The desktop Manager connection is unavailable.";
+    if (!this.unlocked()) return "Open Manager with the operator token before resetting.";
+    if (this.active() || this.pending()) return "Wait for the current Manager turn to settle before resetting.";
+    if (this.resetting) return "Manager reset is already in progress.";
+    this.resetting = true;
+    try {
+      const result = await this.native.resetManager();
+      if (result.status === "error") {
+        if (result.error?.code === "denied" || result.error?.code === "locked") this.unlocked.set(false);
+        return this.message(result.error, "The Manager conversation could not be reset. Try again.");
+      }
+      this.history.set([]);
+      this.turns.set([]);
+      this.usage.set(null);
+      this.closeCard();
+      if (this.unlocked()) this.status.set("");
+    } catch {
+      return "The Manager conversation could not be reset. Try again.";
+    } finally {
+      this.resetting = false;
+    }
+  }
+
   submit(prompt: string): string | undefined {
+    if (this.resetting) return "Wait for the Manager reset to finish.";
     if (!this.supported) return "The desktop Manager connection is unavailable.";
     if (!this.unlocked()) return "Open Manager before sending.";
     if (this.pending()) return this.active() ? "Wait for the current turn." : "Reconnect to continue the current turn.";
@@ -127,6 +153,10 @@ export class ManagerService {
   private onFrame(turnId: string, frame: ManagerFrame): void {
     if (frame.kind !== "snapshot") return;
     const { snapshot, usage, resources } = frame;
+    if (snapshot.status === "unknown") {
+      this.status.set("The current Manager turn is unresolved. Reconnect to continue.");
+      return;
+    }
     const terminal = settled.has(snapshot.status);
     this.usage.set(usage);
     this.turns.update((turns) => turns.map((turn) => {

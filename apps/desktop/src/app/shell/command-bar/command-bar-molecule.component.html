@@ -15,7 +15,9 @@
               (click)="send('/' + match.id)">
               <span class="spelling">/{{ match.id }}</span>
               <span class="option-label">{{ match.label }}</span>
-              <span class="alias">/{{ match.short }}</span>
+              @if (match.short; as short) {
+                <span class="alias">/{{ short }}</span>
+              }
             </li>
           }
         </ul>

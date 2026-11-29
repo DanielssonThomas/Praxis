@@ -28,6 +28,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             manager::unlock_manager,
             manager::lock_manager,
             manager::manager_turn,
+            manager::reset_manager,
             overview::unlock_overview,
             overview::lock_overview,
             overview::read_overview,

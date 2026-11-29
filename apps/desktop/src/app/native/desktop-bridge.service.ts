@@ -24,6 +24,7 @@ export class DesktopBridge {
   readonly openSetupProviderPage = commands.openSetupProviderPage;
   readonly unlockManager = commands.unlockManager;
   readonly lockManager = commands.lockManager;
+  readonly resetManager = commands.resetManager;
   readonly unlockOverview = commands.unlockOverview;
   readonly lockOverview = commands.lockOverview;
   readonly readOverview = (page?: number) => commands.readOverview(page === undefined ? null : { page });

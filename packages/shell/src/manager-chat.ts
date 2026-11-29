@@ -23,7 +23,7 @@ const conversation = document.querySelector<HTMLElement>("#manager-conversation"
 const transcript = document.querySelector<HTMLOListElement>("#manager-transcript")!;
 const usage = document.querySelector<HTMLParagraphElement>("#manager-usage")!;
 const reconnect = document.querySelector<HTMLButtonElement>("#manager-reconnect")!;
-const settled = new Set(["completed", "failed", "stopped", "interrupted", "unknown"]);
+const settled = new Set(["completed", "failed", "stopped", "interrupted"]);
 let token: string | undefined;
 let active: AbortController | undefined;
 let pending: Turn | undefined;

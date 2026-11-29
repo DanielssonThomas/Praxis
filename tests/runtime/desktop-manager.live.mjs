@@ -16,6 +16,13 @@ const pagedWorkerText = "The eleventh worker completed on the second Overview pa
 const reply = "The named manager identified the scoped task.";
 const firstPrompt = "Show the scoped work.";
 const secondPrompt = "Respect the saved presentation preference.";
+const freshPrompt = "Start this separate conversation.";
+const followUp = "Continue the separate conversation.";
+const reopenedPrompt = "Continue after reopening Praxis.";
+const freshReply = "Fresh Manager reply.";
+const followUpReply = "Follow-up on the fresh conversation.";
+const reopenedReply = "Continued the reopened conversation.";
+const feedback = 'praxis-command-bar [role="status"]';
 const digest = (text) => createHash("sha256").update(text).digest("hex");
 const profile = "praxis-desktop-fixture-manager";
 
@@ -63,6 +70,7 @@ test("packaged Manager reconnects real named Hermes output and Overview restores
     `[[praxis:task:${foreign.id}]]`, "[[praxis:task:task_missing_fixture]]",
   ].join("\n");
   let managerCalls = 0;
+  const context = new Map();
   const { runtime, origin, apiKey } = await startNamedHermesFixture(t, profile, (call) => {
     if (!call.tools?.length) return { message: { role: "assistant", content: "Fixture title" } };
     const prompt = call.messages.findLast(({ role }) => role === "user")?.content;
@@ -80,7 +88,13 @@ test("packaged Manager reconnects real named Hermes output and Overview restores
       managerCalls++;
       return { message: { role: "assistant", content: `${reply}\n\n${footer}` }, holdAfterMessage: managerHold };
     }
-    return { message: { role: "assistant", content: `Presentation preference observed.\n\n${footer}` } };
+    context.set(prompt, call.messages.filter(({ role }) => role === "user").map(({ content }) => content));
+    const responses = {
+      [freshPrompt]: freshReply,
+      [followUp]: followUpReply,
+      [reopenedPrompt]: reopenedReply,
+    };
+    return { message: { role: "assistant", content: responses[prompt] ?? `Presentation preference observed.\n\n${footer}` } };
   });
   const completed = await runtime.createAssignment(workers[1].session, workers[1].task.title);
   await until(async () => {
@@ -150,13 +164,28 @@ test("packaged Manager reconnects real named Hermes output and Overview restores
     selector, value,
   );
 
+  const waitForManagerIdle = () => eventually(() => desktop.execute(
+    'return document.querySelector(".connection [role=status]")?.textContent === ""',
+  ), "The Manager turn did not settle.");
+
   await open();
   assert.equal(await visible('form[aria-label="Open Manager"]'), true, "The packaged named Manager exposes operator access.");
+  await command("/help");
+  await desktop.waitForText(feedback, /\/reset/);
+  const field = await desktop.element('[aria-label="Command"]');
+  await field.click();
+  await field.type("/res");
+  await desktop.waitForText('[role="option"]#command-reset', /Start a fresh Manager conversation/);
+  await (await desktop.element('[role="option"]#command-reset')).click();
+  await desktop.waitForText(feedback, "Open Manager with the operator token before resetting.");
+
   await unlock("Manager");
   await eventually(() => visible("#manager-lock"), "Manager did not authorize.");
   await command(firstPrompt);
   await eventually(() => containing('[role="log"] li', reply), "Manager did not stream native output.");
   assert.equal(managerCalls, 1);
+  await command("/reset");
+  await desktop.waitForText(feedback, "Wait for the current Manager turn to settle before resetting.");
 
   await command("/o");
   await desktop.waitForText("h1", "Overview");
@@ -256,16 +285,51 @@ test("packaged Manager reconnects real named Hermes output and Overview restores
     'return Array.from(document.querySelectorAll("[role=log] li")).at(-1).querySelectorAll(arguments[0]).length', related,
   ), 0);
 
+  const previousSession = { schemaVersion: 1, id: "session_foreground_manager", taskId: "task_foreground_manager" };
+  await eventually(async () => (await runtime.readTurnHistory(previousSession))
+    .some(({ text }) => text === secondPrompt), "The second Manager turn did not reach native history.");
+  await waitForManagerIdle();
+  assert.ok(context.get(secondPrompt)?.includes(firstPrompt), "The earlier native turn was in context before reset.");
+  assert.equal(await visible("[role=log]"), true);
+  assert.equal(await visible(related), true);
+  assert.equal(await visible("praxis-manager-conversation .usage"), true);
+  await command("/reset");
+  await desktop.waitForText(feedback, "Started a fresh Manager conversation.");
+  assert.equal(await visible("[role=log]"), false);
+  assert.equal(await visible(related), false);
+  assert.equal(await visible("praxis-manager-conversation .usage"), false);
+  assert.ok((await runtime.readTurnHistory(previousSession)).some(({ text }) => text === firstPrompt),
+    "Reset preserved the previous Hermes transcript.");
+  assert.equal((await runtime.inspectAssignment(assignments[0])).status, "running");
+
+  await command(freshPrompt);
+  await eventually(() => containing('[role="log"] li', freshReply), "Fresh reply did not render.");
+  await waitForManagerIdle();
+  await command(followUp);
+  await eventually(() => containing('[role="log"] li', followUpReply), "The fresh conversation did not continue.");
+  await waitForManagerIdle();
+  assert.ok(context.get(freshPrompt)?.includes(freshPrompt));
+  assert.ok(!context.get(freshPrompt).includes(firstPrompt));
+  assert.ok(!context.get(freshPrompt).includes(secondPrompt));
+  assert.ok(context.get(followUp)?.includes(freshPrompt));
+
   await desktop.close();
   desktop = undefined;
   assert.equal((await runtime.inspectAssignment(assignments[0])).status, "running");
   await open();
   await unlock("Manager");
-  await eventually(() => containing('[role="log"] li', reply), "Reopening did not recover the named manager transcript.");
+  await eventually(() => containing('[role="log"] li', followUpReply), "Reopening did not recover the new Manager transcript.");
+  assert.equal(await containing('[role="log"] li', reply), false);
+  assert.equal(await containing('[role="log"] li', freshReply), true);
+  await command(reopenedPrompt);
+  await eventually(() => containing('[role="log"] li', reopenedReply), "Reopened conversation did not continue.");
+  assert.ok(context.get(reopenedPrompt)?.includes(freshPrompt));
+  assert.ok(context.get(reopenedPrompt)?.includes(followUp));
+  assert.ok(!context.get(reopenedPrompt).includes(firstPrompt));
   await command("/o");
   await desktop.waitForText("h1", "Overview");
   await unlock("Overview");
   await eventually(() => containing(".session-pane", workerText), "Reopening did not reconnect the worker output.");
   assert.equal(managerCalls, 1);
-  t.diagnostic("Native named Manager streamed and reconnected one turn, scoped cards and preference, retained native transcript, and recovered a running worker after desktop reopen.");
+  t.diagnostic("Native named Manager streamed and reconnected one turn, verified reset through the WebView, preserved its old transcript and worker, and continued a fresh named Hermes conversation across desktop and host reopen.");
 });

@@ -16,6 +16,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "unlock_manager",
         "lock_manager",
         "manager_turn",
+        "reset_manager",
         "unlock_overview",
         "lock_overview",
         "read_overview",
