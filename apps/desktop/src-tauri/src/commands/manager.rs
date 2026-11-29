@@ -27,6 +27,17 @@ pub(crate) fn lock_manager(
 
 #[tauri::command]
 #[specta::specta]
+pub(crate) async fn reset_manager(
+    client: State<'_, HostClient>,
+    host: State<'_, ManagedHost>,
+    sessions: State<'_, OperatorSessions>,
+    streams: State<'_, ManagerStreams>,
+) -> Result<(), WorkflowError> {
+    manager::reset(&client, &host, &sessions, &streams).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub(crate) async fn manager_turn(
     client: State<'_, HostClient>,
     host: State<'_, ManagedHost>,

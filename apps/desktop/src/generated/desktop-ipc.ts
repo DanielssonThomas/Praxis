@@ -15,6 +15,7 @@ export const commands = {
 	unlockManager: (token: string, options?: InvokeOptions) => typedError<ManagerMessage[], WorkflowError>(__TAURI_INVOKE("unlock_manager", { token }, options)),
 	lockManager: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_manager", undefined, options),
 	managerTurn: (request: ManagerTurnRequest, output: Channel<ManagerFrame_Deserialize>, options?: InvokeOptions) => typedError<null, WorkflowError>(__TAURI_INVOKE("manager_turn", { request, output }, options)),
+	resetManager: (options?: InvokeOptions) => typedError<null, WorkflowError>(__TAURI_INVOKE("reset_manager", undefined, options)),
 	unlockOverview: (token: string, options?: InvokeOptions) => typedError<OverviewProjection_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_overview", { token }, options)),
 	lockOverview: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_overview", undefined, options),
 	readOverview: (request: OverviewPageRequest | null, options?: InvokeOptions) => typedError<OverviewProjection_Serialize, WorkflowError>(__TAURI_INVOKE("read_overview", { request }, options)),

@@ -19,10 +19,11 @@ const slashCommands = [
     short: view.short,
     command: { kind: "navigate", view } as const,
   })),
+  { id: "reset", label: "Start a fresh Manager conversation", short: undefined, command: { kind: "manager-reset" } as const },
   { id: "help", label: "Command help", short: "h", command: { kind: "help" } as const },
 ];
 
-export const commandHelp = slashCommands.map(({ id, short }) => `/${id} (/${short})`).join(" · ");
+export const commandHelp = slashCommands.map(({ id, short }) => short ? `/${id} (/${short})` : `/${id}`).join(" · ");
 
 export function matchSlashCommands(value: string) {
   const query = value.trim().toLowerCase();
@@ -37,6 +38,6 @@ export function resolveCommand(value: string, viewId: string): ShellCommand {
   if (!command.startsWith("/") && viewId === managerView.id) {
     return { kind: "manager-prompt", text: value };
   }
-  return slashCommands.find(({ id, short }) => command === `/${id}` || command === `/${short}`)?.command
+  return slashCommands.find(({ id, short }) => command === `/${id}` || short && command === `/${short}`)?.command
     ?? { kind: "unknown" };
 }
