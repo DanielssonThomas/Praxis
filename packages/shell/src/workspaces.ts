@@ -5,16 +5,19 @@ import { homedir } from "node:os";
 import { isAbsolute, join, parse, resolve } from "node:path";
 import { ApprovalError } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
-import { contractVersion, createWorkspaceSchema, workspaceIdSchema } from "@praxis/contracts";
+import { contractVersion, createWorkspaceSchema, relocationDigestSchema, relocationIdSchema, workspaceIdSchema } from "@praxis/contracts";
 import { mcpAuthoritySchema } from "@praxis/mcp";
-import { OperationalStore, WorkspaceRegistryError } from "@praxis/state";
+import { OperationalStore, WorkspaceRegistryError, WorkspaceRelocationConflict } from "@praxis/state";
 import { z } from "zod";
 import { DiscoveryRequestError, WorkspaceDiscovery } from "./workspace-discovery.js";
+import { decideRelocation, proposeRelocation, recoverRelocation, RelocationError } from "./workspace-relocation.js";
 
 const route = "/api/workspaces";
 const discoveryRoute = `${route}/discovery`;
+const relocationRoute = `${route}/relocation`;
 const paths = new Set([route, `${route}/create`, `${route}/select`, `${route}/onboarding`,
-  discoveryRoute, `${discoveryRoute}/scan`, `${discoveryRoute}/cancel`, `${discoveryRoute}/register`]);
+  discoveryRoute, `${discoveryRoute}/scan`, `${discoveryRoute}/cancel`, `${discoveryRoute}/register`,
+  relocationRoute, `${relocationRoute}/plan`, `${relocationRoute}/decision`, `${relocationRoute}/recover`]);
 const selectSchema = z.strictObject({ id: workspaceIdSchema });
 const choiceSchema = selectSchema.extend({ decision: z.enum(["defer", "resume"]) });
 const draftSchema = selectSchema.extend({ scanId: z.uuid() });
@@ -22,6 +25,13 @@ const scanSchema = draftSchema.extend({ roots: z.array(z.string().min(1).max(800
 const registrationSchema = draftSchema.extend({ entries: z.array(z.strictObject({
   candidate: z.uuid(), alias: z.string().trim().min(1).max(64).regex(/^[\p{L}\p{N}][\p{L}\p{N} ._-]*$/u),
 })).min(1).max(24) });
+const relocationRequest = selectSchema.extend({
+  repositoryId: z.templateLiteral(["repository_", z.uuid()]),
+  checkoutId: z.templateLiteral(["checkout_", z.uuid()]),
+});
+const exactPlan = selectSchema.extend({ planId: relocationIdSchema, digest: relocationDigestSchema });
+const relocationDecision = exactPlan.extend({ choice: z.enum(["leave_in_place", "move"]) });
+const relocationRecovery = exactPlan.extend({ choice: z.enum(["verify", "restore"]) });
 
 class WorkspaceRequestError extends Error {
   constructor(readonly status: number, message: string, readonly emptyFoldersKept = false) { super(message); }
@@ -151,6 +161,23 @@ export function workspaceRoutesFromEnv() {
     };
   }
 
+  async function relocate(path: string, body: unknown, registry: OperationalStore["workspaces"]) {
+    if (path === relocationRoute) {
+      const { id } = input(selectSchema, body, "Choose a registered workspace.");
+      return { plans: registry.relocations.list(id), repositories: registry.repositoriesFor(id) };
+    }
+    if (path === `${relocationRoute}/plan`) {
+      const { id, repositoryId, checkoutId } = input(relocationRequest, body, "Choose a registered checkout.");
+      return proposeRelocation(registry, id, repositoryId, checkoutId);
+    }
+    if (path === `${relocationRoute}/decision`) {
+      const { id, planId, digest, choice } = input(relocationDecision, body, "Review and choose the exact relocation plan.");
+      return decideRelocation(registry, id, planId, digest, choice);
+    }
+    const { id, planId, digest, choice } = input(relocationRecovery, body, "Choose how to recover this exact relocation.");
+    return recoverRelocation(registry, id, planId, digest, choice);
+  }
+
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
     const path = request.url ?? "";
     if (!paths.has(path)) return false;
@@ -171,6 +198,11 @@ export function workspaceRoutesFromEnv() {
         const body = await readOperatorJson(request, expandedBody ? 16 * 1024 : undefined);
         if (path.startsWith(discoveryRoute)) {
           const result = await discover(path, body, registry, response);
+          if (!response.destroyed) send(response, 200, result);
+          return true;
+        }
+        if (path.startsWith(relocationRoute)) {
+          const result = await relocate(path, body, registry);
           if (!response.destroyed) send(response, 200, result);
           return true;
         }
@@ -210,6 +242,8 @@ export function workspaceRoutesFromEnv() {
       send(response, 200, await view(registry));
     } catch (error) {
       if (error instanceof DiscoveryRequestError) send(response, error.status, { error: error.message });
+      else if (error instanceof RelocationError) send(response, error.status, { error: error.message });
+      else if (error instanceof WorkspaceRelocationConflict) send(response, 409, { error: error.message });
       else if (error instanceof WorkspaceRequestError) send(response, error.status, {
         error: error.message, ...(error.emptyFoldersKept ? { emptyFoldersKept: true } : {}),
       });

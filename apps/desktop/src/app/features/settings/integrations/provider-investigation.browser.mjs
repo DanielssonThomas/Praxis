@@ -86,7 +86,9 @@ test("GitHub investigation reviews the exact workspace, scope and processing cho
   await panel.getByText("fixture/project#5", { exact: true }).waitFor();
   await panel.getByRole("radio", { name: "On this device" }).check();
   assert.equal(await page.evaluate(() => window.providerFixture.reads), 0);
-  await panel.getByRole("button", { name: "Approve scoped reads" }).press("Enter");
+  const approve = panel.getByRole("button", { name: "Approve scoped reads" });
+  await approve.and(page.locator("button:enabled")).waitFor();
+  await approve.press("Enter");
   await panel.getByText("Approved", { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.providerFixture.reads), 0);
   await panel.getByRole("button", { name: "Read issue fixture/project#5" }).press("Enter");

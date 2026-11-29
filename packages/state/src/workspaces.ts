@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { initializeWorkspaceRepositories, WorkspaceRepositories, WorkspaceRepositoryConflict, type RepositoryChoice } from "./workspace-repositories.js";
+import { initializeWorkspaceRelocations, WorkspaceRelocations } from "./workspace-relocations.js";
 
 export class WorkspaceRegistryError extends Error {
   constructor(readonly code: "not_found" | "conflict" | "busy", message: string) {
@@ -36,6 +37,7 @@ export function initializeWorkspaces(database: DatabaseSync): void {
     ) STRICT;
   `);
   initializeWorkspaceRepositories(database);
+  initializeWorkspaceRelocations(database);
 }
 
 function rootKey(root: string): string {
@@ -62,11 +64,15 @@ function ownerExited(pid: number): boolean {
 
 export class WorkspaceRegistry {
   private readonly repositories: WorkspaceRepositories;
+  readonly relocations: WorkspaceRelocations;
 
   constructor(
     private readonly database: DatabaseSync,
     private readonly transaction: <T>(write: () => T) => T,
-  ) { this.repositories = new WorkspaceRepositories(database); }
+  ) {
+    this.repositories = new WorkspaceRepositories(database);
+    this.relocations = new WorkspaceRelocations(database, transaction, (id) => this.requireSelected(id));
+  }
 
   enrollmentPending(): boolean { return this.repositories.enrollmentPending(); }
 
