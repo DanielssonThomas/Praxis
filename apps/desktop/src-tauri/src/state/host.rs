@@ -2,7 +2,7 @@ use crate::services::local_host::{self, HostCommand, LaunchStatus};
 use std::io;
 use std::net::SocketAddrV4;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::{self, JoinHandle};
 
@@ -45,10 +45,12 @@ impl ManagedHost {
         }
     }
 
-    pub(crate) fn reload(&self) -> Result<(), &'static str> {
+    pub(crate) fn reload(&self) -> Result<Receiver<()>, &'static str> {
+        let (started, receive) = mpsc::channel();
         self.commands
-            .try_send(HostCommand::Reload)
-            .map_err(|_| "Praxis prepared the connection. Retry the local host to connect.")
+            .try_send(HostCommand::Reload(started))
+            .map_err(|_| "Praxis prepared the connection. Retry the local host to connect.")?;
+        Ok(receive)
     }
 
     pub(crate) fn shutdown(&self) {

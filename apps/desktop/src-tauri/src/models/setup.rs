@@ -94,16 +94,27 @@ pub(crate) enum SetupCodexRequest {
         #[serde(rename = "installHermes")]
         install_hermes: bool,
     },
-    Status,
-    Cancel,
+    Status {
+        attempt: u32,
+    },
+    Recover,
+    Cancel {
+        attempt: u32,
+    },
+    OpenBrowser {
+        attempt: u32,
+    },
 }
 
-#[derive(Clone, Serialize, Type, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum SetupCodexStage {
     Idle,
+    Preparing,
     Pending,
     Complete,
+    Cancelled,
+    Expired,
     Failed,
 }
 
@@ -111,6 +122,8 @@ pub(crate) enum SetupCodexStage {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SetupCodexStatus {
     pub(crate) stage: SetupCodexStage,
+    pub(crate) attempt: Option<u32>,
+    pub(crate) can_open_browser: bool,
     pub(crate) device_code: Option<String>,
     pub(crate) problem: Option<String>,
 }

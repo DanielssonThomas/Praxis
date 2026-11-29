@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, realpath, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 import { test } from "node:test";
@@ -33,7 +33,7 @@ test("Windows Setup verifies Hermes 0.23.5 and reuses it for both profiles", {
   const setup = (args, selection) => new Promise((resolve, reject) => {
     const child = execFile(process.execPath, [setupScript, ...args], { env, windowsHide: true, timeout: 90_000 },
       (error, stdout) => error ? reject(error) : resolve(stdout));
-    child.stdin.end(selection && JSON.stringify(selection));
+    child.stdin.end(selection === undefined ? undefined : JSON.stringify(selection));
   });
 
   const detected = JSON.parse(await setup(["inspect"]));
@@ -42,9 +42,21 @@ test("Windows Setup verifies Hermes 0.23.5 and reuses it for both profiles", {
   assert.equal(detected.hermesUpdateRequired, false);
   await assert.rejects(access(managed), { code: "ENOENT" });
 
-  const output = await setup(["apply", "--approved", "--progress"], {
+  // Simulate interruption after the profiles verify but before local access can be committed.
+  await mkdir(managed);
+  const authority = join(managed, "authority.json");
+  await mkdir(authority);
+  const first = JSON.parse(await setup(["apply", "--approved"], {
     kind: "existingHermes", managerModel: model, workerModel: model,
-  });
+  }));
+  assert.ok(first.problem, "the first attempt cannot overwrite the blocked local authority");
+  const saved = JSON.parse(await readFile(join(managed, "connection.json"), "utf8"));
+  assert.equal(saved.prepared, false);
+  assert.equal(saved.managerModelReady && saved.workerModelReady, true);
+  assert.equal(JSON.parse(await setup(["inspect"])).provider, "ready", "Setup validates both saved profiles on reopen");
+  await rmdir(authority);
+
+  const output = await setup(["apply", "--approved", "--progress"], null);
   const frames = output.trim().split(/\r?\n/).map((line) => JSON.parse(line));
   const applied = frames.pop();
   assert.deepEqual(frames.map(({ setupProgress }) => setupProgress), [
@@ -62,5 +74,5 @@ test("Windows Setup verifies Hermes 0.23.5 and reuses it for both profiles", {
   for (const [role, profile] of [["manager", "praxis-manager"], ["worker", "praxis-worker"]]) {
     await access(join(managed, `hermes-${role}`, "profiles", profile, "config.yaml"));
   }
-  t.diagnostic("The approved setup reused the verified launcher and emitted progress for both isolated profiles.");
+  t.diagnostic("The approved setup reused the verified launcher and resumed verified profiles after the interrupted local-access step.");
 });

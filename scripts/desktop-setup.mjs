@@ -1,5 +1,7 @@
-import { chmod, lstat, mkdir, open, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { chmod, link, lstat, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { readSettings, saveSettings, settingsPath } from "@praxis/settings";
 import { minimumHermesVersion } from "./desktop-setup-downloads.mjs";
 import { hermesLaunchers, hermesPython, inspectHermes, prepareHermesRuntime, systemNode } from "./desktop-setup-hermes.mjs";
@@ -44,7 +46,14 @@ function detectCodex(state) {
   return detectHermesCodexSignIn(async (home, owner) => hermesCodexSignInStatus(await pythonFor(owner, state), home));
 }
 
-async function inspect(problem = null) {
+async function verifyProviders(state, binary) {
+  const profiles = [[state.managerProfile, managerHome(root)], [workerProfile, workerHome(root)]];
+  return Promise.all(profiles.map(([profile, home]) => state.sharedCodexHome
+    ? sharedCodexProfileReady(state, binary, profile)
+    : providerReady(binary, home, profile)));
+}
+
+async function inspect(problem = null, verifiedProviders = false) {
   const settings = await readSettings(settingsPath());
   const manual = externalWorkspace();
   const state = manual ? undefined : await readConnection(root);
@@ -59,7 +68,9 @@ async function inspect(problem = null) {
   const policyProblem = settings.policy.axiomEnabled && !axiomReady ? packagedPolicyProblem
     : repairPolicy ? managedPolicyProblem : null;
   const managerProfile = state?.managerProfile ?? settings.manager.profile;
-  const provider = state?.managerModelReady && state.workerModelReady ? "ready" : "choose";
+  const profilesReady = verifiedProviders || Boolean(state?.managerModelReady && state.workerModelReady &&
+    hermes.ready && (await verifyProviders(state, hermes.binary)).every(Boolean));
+  const provider = profilesReady ? "ready" : "choose";
   return {
     nodeVersion: process.versions.node, systemNodeVersion, hermesVersion: hermes.version, hermesMinimumVersion: minimumHermesVersion,
     hermesReady: hermes.ready, hermesUpdateRequired: hermes.updateRequired,
@@ -71,32 +82,40 @@ async function inspect(problem = null) {
 }
 
 async function claimSetup(path) {
+  const candidate = path + "." + randomUUID();
   async function create() {
-    const handle = await open(path, "wx", 0o600);
-    try {
-      await handle.writeFile(String(process.pid));
-      return handle;
-    } catch (error) {
-      await handle.close();
-      await rm(path, { force: true });
-      throw error;
-    }
+    await link(candidate, path);
   }
-  try { return await create(); }
-  catch (error) {
-    if (error.code !== "EEXIST") throw error;
-    const previous = await lstat(path);
-    const owner = Number(await readLocalFile(path));
-    if (!Number.isSafeInteger(owner) || owner <= 0) throw error;
-    try { process.kill(owner, 0); }
-    catch (probe) {
-      if (probe.code !== "ESRCH") throw error;
-      const current = await lstat(path);
-      if (previous.ino !== current.ino || previous.mtimeMs !== current.mtimeMs) throw error;
-      await rm(path, { force: true });
-      return await create();
+  try {
+    // Publish the PID and the exclusive claim together. A crash before publication leaves no busy marker.
+    await writeFile(candidate, String(process.pid), { flag: "wx", mode: 0o600 });
+    try { return await create(); }
+    catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      const previous = await lstat(path);
+      if (!previous.isFile()) throw error;
+      const owner = Number(await readLocalFile(path));
+      const incomplete = previous.size === 0 && Date.now() - previous.mtimeMs >= 30_000;
+      if (!incomplete) {
+        if (!Number.isSafeInteger(owner) || owner <= 0) throw error;
+        try { process.kill(owner, 0); }
+        catch (probe) {
+          if (probe.code !== "ESRCH") throw error;
+          return await reclaimSetup(error, previous);
+        }
+        throw error;
+      }
+      return await reclaimSetup(error, previous);
     }
-    throw error;
+  } finally {
+    await rm(candidate, { force: true });
+  }
+
+  async function reclaimSetup(error, previous) {
+    const current = await lstat(path);
+    if (previous.ino !== current.ino || previous.mtimeMs !== current.mtimeMs || previous.size !== current.size) throw error;
+    await rm(path, { force: true });
+    await create();
   }
 }
 
@@ -105,14 +124,27 @@ async function withSetupLock(work) {
   if (!await isPhysicalPath(root)) throw new Error("The setup directory is redirected.");
   if (!windows) await chmod(root, 0o700);
   const lockPath = join(root, ".setup.lock");
-  const lock = await claimSetup(lockPath).catch((error) => {
-    if (error.code === "EEXIST") throw new SetupProviderError("Setup is already running. Close any other Praxis window and try again.");
-    throw error;
-  });
-  try { return await work(); }
-  finally {
-    await lock.close();
-    await rm(lockPath, { force: true });
+  const guardPath = join(root, "setup-lock.sqlite");
+  if (await present(guardPath) && !(await lstat(guardPath)).isFile()) {
+    throw new Error("The local setup lock is redirected.");
+  }
+  // SQLite releases the file lock if the helper exits. Serialize legacy marker checks and claims
+  // in this transaction so another helper cannot remove a live claim while reclaiming an old one.
+  const guard = new DatabaseSync(guardPath, { timeout: 0 });
+  try {
+    try {
+      guard.exec("BEGIN IMMEDIATE");
+      await claimSetup(lockPath);
+    } catch (error) {
+      if (error.errcode === 5 || error.code === "EEXIST") {
+        throw new SetupProviderError("Setup is already running. Close any other Praxis window and try again.");
+      }
+      throw error;
+    }
+    try { return await work(); }
+    finally { await rm(lockPath, { force: true }); }
+  } finally {
+    guard.close();
   }
 }
 
@@ -213,6 +245,9 @@ async function apply(selection, progress) {
         launcher = binary;
         portableHermes = true;
       }
+      if (!selection && !(await verifyProviders(state, binary)).every(Boolean)) {
+        throw new SetupProviderError("Choose a model provider again. Hermes could not verify both saved profiles.");
+      }
 
       problem = "Praxis could not prepare the selected Hermes profiles and their local credentials.";
       if (!state) state = await newConnection(launcher, profile, portableHermes);
@@ -232,13 +267,6 @@ async function apply(selection, progress) {
         await provisionSharedCodexProfile(root, state, binary, profile, "manager", mcpEndpoint(state), settings.policy.axiomEnabled, models?.manager);
         progress("preparingWorker");
         await provisionSharedCodexProfile(root, state, binary, workerProfile, "worker", mcpEndpoint(state), settings.policy.axiomEnabled, models?.worker);
-        progress("verifyingProfiles");
-        [state.managerModelReady, state.workerModelReady] = await Promise.all([
-          sharedCodexProfileReady(state, binary, profile), sharedCodexProfileReady(state, binary, workerProfile),
-        ]);
-        if (!state.managerModelReady || !state.workerModelReady) {
-          throw new SetupProviderError("Hermes could not verify the shared Codex sign-in. Check Codex authentication in the existing Hermes home and retry.");
-        }
       } else {
         for (const [role, name, home, stage] of [["manager", profile, managerHome(root), "preparingManager"],
           ["worker", workerProfile, workerHome(root), "preparingWorker"]]) {
@@ -246,12 +274,17 @@ async function apply(selection, progress) {
           await provisionProfile(binary, home, name, role, mcpEndpoint(state), state[role],
             settings.policy.axiomEnabled, models?.[role], state.prepared);
         }
-        progress("verifyingProfiles");
-        [state.managerModelReady, state.workerModelReady] = await Promise.all([
-          providerReady(binary, managerHome(root), profile), providerReady(binary, workerHome(root), workerProfile),
-        ]);
       }
-      if (!state.managerModelReady || !state.workerModelReady) throw new Error("The selected profile models are incomplete.");
+      progress("verifyingProfiles");
+      [state.managerModelReady, state.workerModelReady] = await verifyProviders(state, binary);
+      // Keep verified profile work even if the subsequent policy, local access, or settings step is interrupted.
+      await writeLocalFile(stateFile, JSON.stringify(state));
+      if (!state.managerModelReady || !state.workerModelReady) {
+        if (state.sharedCodexHome) {
+          throw new SetupProviderError("Hermes could not verify the shared Codex sign-in. Check Codex authentication in the existing Hermes home and retry.");
+        }
+        throw new Error("The selected profile models are incomplete.");
+      }
       const addWorker = !state.installWorker;
       state.installWorker = true;
       await prepareManagerAccess(root, state, binary);
@@ -265,7 +298,7 @@ async function apply(selection, progress) {
       }
       state.prepared = true;
       await writeLocalFile(stateFile, JSON.stringify(state));
-      return inspect();
+      return inspect(null, true);
     });
   } catch (error) {
     return inspect(error instanceof SetupProviderError || error instanceof DesktopPolicyError ? error.message : problem);

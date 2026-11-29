@@ -18,6 +18,10 @@ import { matchSlashCommands } from "../shell-navigation";
   },
 })
 export class CommandBarMolecule {
+  focus(): void {
+    this.field().nativeElement.focus({ preventScroll: true });
+  }
+
   readonly command = input.required<FormControl<string>>();
   readonly feedback = input.required<string>();
   readonly placeholder = input.required<string>();

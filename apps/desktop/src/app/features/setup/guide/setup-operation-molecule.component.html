@@ -3,7 +3,7 @@
     <section class="setup-progress" aria-labelledby="setup-progress-title">
       <span class="spinner" aria-hidden="true"></span>
       <h1 #heading id="setup-progress-title" tabindex="-1">Setting up Praxis</h1>
-      <p role="status"><span>{{ progressLabels[current.stage] }}</span></p>
+      <p role="status" aria-atomic="true"><span>{{ progressLabels[current.stage] }}</span></p>
     </section>
   } @else {
     <dialog #dialog aria-labelledby="setup-result-title"

@@ -1,25 +1,69 @@
 use crate::models::ipc_error::{IpcError, IpcErrorCode};
 use crate::models::setup::{
-    SetupCatalogRequest, SetupCodexRequest, SetupCodexStage, SetupCodexStatus, SetupInventory,
-    SetupModelCatalog, SetupProgress, SetupProviderPage, SetupRequest,
+    SetupCatalogRequest, SetupCodexRequest, SetupCodexStatus, SetupInventory, SetupModelCatalog,
+    SetupProgress, SetupProviderPage, SetupRequest,
 };
 use crate::services::browser;
 use crate::services::setup_codex::{CodexLoginPlan, CodexSignIn};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::future::Future;
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 const SETUP_OUTPUT_LIMIT: u64 = 256 * 1024;
+const MANAGER_CONNECTION_TIMEOUT: Duration = Duration::from_secs(45);
+
+pub(crate) async fn settle_manager<F>(
+    _lease: SetupLease,
+    mut connected: impl FnMut() -> F,
+) -> Result<(), IpcError>
+where
+    F: Future<Output = bool> + Send,
+{
+    tokio::time::timeout(MANAGER_CONNECTION_TIMEOUT, async {
+        while !connected().await {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .map_err(|_| {
+        IpcError::new(
+            IpcErrorCode::HostTimedOut,
+            "Praxis could not connect to the Hermes Manager. Return to Setup and try again.",
+        )
+    })
+}
 
 #[derive(Clone)]
 pub(crate) struct DesktopSetup {
     resources: PathBuf,
     data: PathBuf,
     codex: Arc<CodexSignIn>,
+    operation: Arc<Mutex<SetupOperation>>,
+}
+
+#[derive(Default)]
+struct SetupOperation {
+    active: bool,
+    id: u32,
+}
+
+pub(crate) struct SetupLease {
+    operation: Arc<Mutex<SetupOperation>>,
+    pub(crate) id: u32,
+}
+
+impl Drop for SetupLease {
+    fn drop(&mut self) {
+        if let Ok(mut operation) = self.operation.lock() {
+            operation.active = false;
+        }
+    }
 }
 
 impl DesktopSetup {
@@ -28,35 +72,59 @@ impl DesktopSetup {
             resources,
             data,
             codex: Arc::default(),
+            operation: Arc::default(),
         }
     }
 
     pub(crate) fn inspect(&self) -> Result<SetupInventory, IpcError> {
+        let _lease = self.reserve()?;
         self.run(&["inspect"], None, |_| {})
+    }
+
+    pub(crate) fn reserve(&self) -> Result<SetupLease, IpcError> {
+        let mut operation = self.operation.lock().map_err(setup_failed)?;
+        if operation.active {
+            return Err(IpcError::new(
+                IpcErrorCode::SetupBusy,
+                "Praxis is already running a Setup operation. Wait for it to finish.",
+            ));
+        }
+        operation.id = operation
+            .id
+            .checked_add(1)
+            .ok_or_else(|| setup_failed(()))?;
+        operation.active = true;
+        Ok(SetupLease {
+            operation: Arc::clone(&self.operation),
+            id: operation.id,
+        })
     }
 
     pub(crate) fn apply(
         &self,
         request: SetupRequest,
         progress: impl FnMut(SetupProgress),
-    ) -> Result<SetupInventory, IpcError> {
+    ) -> Result<(SetupInventory, SetupLease), IpcError> {
         if !request.approved {
             return Err(IpcError::new(
                 IpcErrorCode::SetupFailed,
                 "Approve the setup plan before Praxis makes changes.",
             ));
         }
-        self.run(
+        let lease = self.reserve()?;
+        let result = self.run(
             &["apply", "--approved", "--progress"],
             Some(&setup_input(&request.provider)?),
             progress,
-        )
+        )?;
+        Ok((result, lease))
     }
 
     pub(crate) fn models(
         &self,
         request: SetupCatalogRequest,
     ) -> Result<SetupModelCatalog, IpcError> {
+        let _lease = self.reserve()?;
         self.run(&["models"], Some(&setup_input(&request)?), |_| {})
     }
 
@@ -66,23 +134,29 @@ impl DesktopSetup {
         progress: impl FnMut(SetupProgress),
     ) -> Result<SetupCodexStatus, IpcError> {
         match request {
-            SetupCodexRequest::Status => self.codex.status(),
-            SetupCodexRequest::Cancel => self.codex.stop(false),
+            SetupCodexRequest::Status { attempt } => self.codex.status(attempt),
+            SetupCodexRequest::Recover => self.codex.recover(),
+            SetupCodexRequest::Cancel { attempt } => self.codex.cancel(attempt),
+            SetupCodexRequest::OpenBrowser { attempt } => self.codex.open_browser(attempt),
             SetupCodexRequest::Start {
                 approved: true,
                 install_hermes,
             } => {
-                let status = self.codex.status()?;
-                if status.stage == SetupCodexStage::Pending {
-                    return Ok(status);
-                }
+                let lease = self.reserve()?;
+                let attempt = lease.id;
+                self.codex.preparing(attempt)?;
                 let mut args = vec!["prepare-codex", "--approved"];
                 if install_hermes {
                     args.push("--install");
                 }
                 args.push("--progress");
-                let plan: CodexLoginPlan = self.run(&args, None, progress)?;
-                self.codex.start(plan)
+                let result = self
+                    .run::<CodexLoginPlan>(&args, None, progress)
+                    .and_then(|plan| self.codex.start(plan, lease));
+                if let Err(error) = &result {
+                    self.codex.preparation_failed(attempt, error.message);
+                }
+                result
             }
             SetupCodexRequest::Start {
                 approved: false, ..
@@ -94,7 +168,7 @@ impl DesktopSetup {
     }
 
     pub(crate) fn stop_sign_in(&self) {
-        let _ = self.codex.stop(true);
+        self.codex.close();
     }
 
     fn run<T: DeserializeOwned>(
@@ -259,5 +333,53 @@ mod tests {
         ] {
             assert!(read_setup_output::<u8>(invalid.as_bytes(), |_| {}).is_err());
         }
+    }
+
+    #[test]
+    fn setup_service_rejects_overlapping_native_operations_before_launching_helpers() {
+        let setup = DesktopSetup::new(PathBuf::new(), PathBuf::new());
+        let lease = setup.reserve().unwrap();
+        let approve = || SetupRequest {
+            approved: true,
+            provider: None,
+        };
+        assert!(
+            matches!(setup.apply(approve(), |_| {}), Err(error) if error.code == IpcErrorCode::SetupBusy)
+        );
+        assert!(matches!(setup.inspect(), Err(error) if error.code == IpcErrorCode::SetupBusy));
+        assert!(matches!(
+            setup.codex(SetupCodexRequest::Start { approved: true, install_hermes: false }, |_| {}),
+            Err(error) if error.code == IpcErrorCode::SetupBusy
+        ));
+        drop(lease);
+        assert!(
+            matches!(setup.apply(approve(), |_| {}), Err(error) if error.code == IpcErrorCode::HostUnavailable)
+        );
+        assert!(
+            setup.reserve().is_ok(),
+            "failed preparation releases the lease"
+        );
+    }
+
+    #[tokio::test]
+    async fn another_native_apply_is_rejected_until_the_manager_connection_settles() {
+        let setup = DesktopSetup::new(PathBuf::new(), PathBuf::new());
+        let lease = setup.reserve().unwrap();
+        let mut observations = 0;
+        settle_manager(lease, || {
+            observations += 1;
+            let result = setup.apply(
+                SetupRequest {
+                    approved: true,
+                    provider: None,
+                },
+                |_| {},
+            );
+            assert!(matches!(result, Err(error) if error.code == IpcErrorCode::SetupBusy));
+            std::future::ready(observations == 2)
+        })
+        .await
+        .unwrap();
+        assert!(setup.reserve().is_ok());
     }
 }
