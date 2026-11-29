@@ -1,0 +1,594 @@
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { access, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { createServer } from "node:net";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+import { OperationalStore } from "@praxis/state";
+import { HermesRuntime } from "@praxis/hermes-runtime";
+import { hermesPackageReleaseRoot, hermesPython, resolveHermesExecutable } from "../scripts/desktop-setup-hermes.mjs";
+import { providerFixture, stopProcess, until } from "./runtime/hermes-fixture.mjs";
+
+const exec = promisify(execFile);
+const task = { schemaVersion: 1, id: "task_worktree", title: "Open a native worktree" };
+const session = { schemaVersion: 1, id: "session_worktree", taskId: task.id };
+const actorId = "principal_worktree";
+const operator = "disposable-worktree-fixture-operator";
+const operatorDigest = createHash("sha256").update(operator).digest("hex");
+const request = {
+  schemaVersion: 1, id: "event_worktree_request", kind: "action.requested",
+  subject: { kind: "task", id: task.id }, occurredAt: "2026-11-28T00:00:00Z",
+  details: { type: "action_request", actorId,
+    action: { schemaVersion: 1, id: "action_worktree_request", kind: "task.delegate", target: { kind: "task", id: task.id } } },
+};
+
+async function prepare(t, { loseReceipt = false, holdVerification = false, launchNative } = {}) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-approved-worktree-")));
+  const hosts = [];
+  let runtime;
+  t.after(async () => {
+    try { await Promise.all(hosts.map((host) => host.close())); }
+    finally {
+      await runtime?.close();
+      await rm(root, { recursive: true, force: true, maxRetries: 3 });
+    }
+  });
+  const repository = join(root, "Fixture source");
+  await mkdir(repository);
+  const git = async (path, ...args) => (await exec("git", ["-C", path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], {
+    env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(root, "empty-git-config") },
+  })).stdout.trim();
+  await git(repository, "init", "--initial-branch=trunk", "--quiet");
+  await writeFile(join(repository, ".gitignore"), "ignored-cache.txt\n");
+  await writeFile(join(repository, "base.txt"), "trunk contents\n");
+  await git(repository, "add", "base.txt", ".gitignore");
+  await git(repository, "commit", "-m", "Trunk base", "--quiet");
+  const revision = await git(repository, "rev-parse", "HEAD");
+  await git(repository, "switch", "-c", "other", "--quiet");
+  await writeFile(join(repository, "base.txt"), "another branch\n");
+  await git(repository, "commit", "-am", "Different current branch", "--quiet");
+  await writeFile(join(repository, "untracked-local.txt"), "owner work\n");
+
+  const database = join(root, "operations.sqlite");
+  const authority = join(root, "authority.json");
+  const enrollment = join(root, "workers.json");
+  const native = join(root, "native.json");
+  const verificationStarted = join(root, "verification-started");
+  const verificationReleased = join(root, "verification-released");
+  const board = join(root, "Hermes fixture");
+  await mkdir(board);
+  const boardDatabase = join(board, "kanban.db");
+  if (launchNative) runtime = await launchNative(root, board);
+  else {
+    const ledger = new DatabaseSync(boardDatabase);
+    ledger.exec(`
+      CREATE TABLE tasks (id TEXT, status TEXT, assignee TEXT, workspace_kind TEXT, workspace_path TEXT,
+        idempotency_key TEXT, current_run_id INTEGER, claim_lock TEXT, claim_expires INTEGER, worker_pid INTEGER);
+      CREATE TABLE task_runs (id INTEGER, task_id TEXT, status TEXT, outcome TEXT, ended_at INTEGER, worker_pid INTEGER, claim_lock TEXT);
+      CREATE TABLE task_events (kind TEXT, task_id TEXT, run_id INTEGER, payload TEXT);
+    `);
+    ledger.close();
+  }
+  await writeFile(authority, JSON.stringify({ schemaVersion: 1, database,
+    grants: [{ principalId: actorId, tokenDigest: "b".repeat(64), taskIds: [task.id], sessions: [], actionKinds: ["task.delegate"] }] }));
+  const store = new OperationalStore(database);
+  store.recordTask(task);
+  store.recordSession(session);
+  store.appendEvent(request);
+  store.close();
+
+  const preload = join(root, "native-adapter.mjs");
+  await writeFile(preload, `
+    import child from "node:child_process";
+    import { syncBuiltinESMExports } from "node:module";
+    import { existsSync, readFileSync, writeFileSync } from "node:fs";
+    import { EventEmitter } from "node:events";
+    import { basename } from "node:path";
+    import { DatabaseSync } from "node:sqlite";
+    import { promisify } from "node:util";
+    const execFile = child.execFile;
+    let verifications = 0;
+    child.execFile = function (executable, args, options, callback) {
+      if (${holdVerification} && args.at(-1) === "HEAD" && args.at(-2) === "--verify" &&
+          basename(args[args.indexOf("-C") + 1] ?? "").startsWith("worker_") && ++verifications === 2) {
+        return execFile(executable, args, options, (...result) => {
+          writeFileSync(${JSON.stringify(verificationStarted)}, "ready");
+          const release = setInterval(() => {
+            if (!existsSync(${JSON.stringify(verificationReleased)})) return;
+            clearInterval(release);
+            callback(...result);
+          }, 20);
+          release.unref();
+        });
+      }
+      if (executable !== process.execPath) return execFile(executable, args, options, callback);
+      const file = ${JSON.stringify(native)};
+      const processHandle = new EventEmitter();
+      processHandle.stdin = { on() {}, end() {} };
+      let receipt = null;
+      try { receipt = JSON.parse(readFileSync(file, "utf8")); } catch {}
+      const workspace = args.find((arg) => arg.startsWith("dir:"))?.slice(4);
+      let value;
+      if (args.includes("--version")) {
+        queueMicrotask(() => callback(null, "Hermes Agent 0.23.5", ""));
+        return processHandle;
+      }
+      if (args.includes("create") && workspace) {
+        if (receipt) throw new Error("duplicate native create");
+        receipt = { id: "t_abcd1234", status: "ready", assignee: "fixture-worker", workspace_kind: "dir",
+          workspace_path: workspace, title: "Open a native worktree" };
+        writeFileSync(file, JSON.stringify(receipt));
+        const board = new DatabaseSync(${JSON.stringify(boardDatabase)});
+        board.prepare("INSERT INTO tasks VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL)")
+          .run(receipt.id, receipt.status, receipt.assignee, receipt.workspace_kind, workspace, args[args.indexOf("--idempotency-key") + 1]);
+        board.close();
+        if (${loseReceipt}) {
+          queueMicrotask(() => callback(new Error("Synthetic receipt lost after native commit")));
+          return processHandle;
+        }
+        value = receipt;
+      } else if (args.includes("show")) value = { task: receipt, runs: [] };
+      else value = [];
+      queueMicrotask(() => callback(null, JSON.stringify(value), ""));
+      return processHandle;
+    };
+    child.execFile[promisify.custom] = (...args) => {
+      let processHandle;
+      const result = new Promise((resolve, reject) => {
+        processHandle = child.execFile(...args, (error, stdout, stderr) => error ? reject(error) : resolve({ stdout, stderr }));
+      });
+      result.child = processHandle;
+      return result;
+    };
+    syncBuiltinESMExports();
+  `);
+  async function open() {
+    const child = spawn(process.execPath, [...(runtime ? [] : ["--import", pathToFileURL(preload).href]), "packages/shell/dist/cli.js"], {
+      env: {
+        PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root,
+        LOCALAPPDATA: root, APPDATA: root, TEMP: root, TMP: root, HERMES_RUNTIME_DIR: runtime?.directory,
+        GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(root, "empty-git-config"),
+        PRAXIS_CONFIG_FILE: join(root, "settings.json"), PRAXIS_MCP_CONFIG_FILE: authority, PRAXIS_OPERATOR_TOKEN_DIGEST: operatorDigest,
+        PRAXIS_HERMES_ORIGIN: runtime?.origin ?? "http://127.0.0.1:9", PRAXIS_HERMES_API_KEY: runtime?.apiKey ?? "fixture-local-gateway",
+        PRAXIS_KANBAN_HERMES_HOME: board, PRAXIS_KANBAN_HERMES_BIN: runtime?.executable ?? process.execPath,
+        PRAXIS_KANBAN_HERMES_RELEASE_ROOT: runtime?.releaseRoot,
+        PRAXIS_HERMES_WORKTREES_FILE: enrollment, PRAXIS_DESKTOP_HOST: "1", PRAXIS_PORT: "0",
+      },
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    const exited = once(child, "exit");
+    const output = await Promise.race([once(child.stdout, "data").then(([buffer]) => buffer.toString()), exited.then(() => "")]);
+    assert.match(output, /^Praxis at http:\/\/127\.0\.0\.1:\d+\//);
+    const base = new URL(output.slice("Praxis at ".length).trim());
+    const host = {
+      async close() {
+        if (!child.stdin.writableEnded) child.stdin.end();
+        assert.deepEqual(await exited, [0, null]);
+      },
+      async request(path, body) {
+        const response = await fetch(new URL(path, base), {
+          method: body === undefined ? "GET" : "POST",
+          headers: { authorization: "Bearer " + operator, origin: base.origin, "content-type": "application/json" },
+          body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10_000),
+        });
+        return { status: response.status, body: await response.json() };
+      },
+    };
+    hosts.push(host);
+    return host;
+  }
+
+  const host = await open();
+  const make = await host.request("/api/workspaces/create", { name: "Worker tests", root: join(root, "Workspace"), kind: "personal", mode: "existing" });
+  assert.equal(make.status, 200);
+  const { selected } = make.body;
+  const scanId = "9a0193b8-007f-4608-a806-0b77b107f100";
+  const scan = await host.request("/api/workspaces/discovery/scan", { id: selected.id, scanId, roots: [repository] });
+  assert.equal(scan.status, 200);
+  assert.equal(scan.body.candidates.length, 1);
+  const save = await host.request("/api/workspaces/discovery/register", { id: selected.id, scanId,
+    entries: [{ candidate: scan.body.candidates[0].key, alias: "Fixture" }] });
+  assert.equal(save.status, 200);
+  const entry = save.body.repositories[0];
+  await writeFile(enrollment, JSON.stringify({ schemaVersion: 1, assignments: [
+    { taskId: task.id, sessionId: session.id, workspaceId: selected.id, repositoryId: entry.id, checkoutId: entry.checkouts[0].id,
+      base: "refs/heads/trunk", assignee: runtime ? "default" : "fixture-worker",
+      brief: runtime ? "Write the supplied canary relative to the approved checkout, then complete the card." : "Read the approved base.",
+      ownedPaths: runtime ? ["native-canary.txt"] : ["base.txt"] },
+  ] }));
+  return { root, host, open, git, revision, repository, native, selected, boardDatabase, database, board,
+    authority, verificationStarted, verificationReleased };
+}
+
+async function approval(host, requestId = request.id) {
+  const inspected = await host.request("/api/activity/inspect", { requestId });
+  assert.equal(inspected.status, 200);
+  assert.equal(inspected.body.state, "attention");
+  return { requestId, approvalId: inspected.body.approval.id, decision: "approve" };
+}
+
+async function pane(host) {
+  const overview = await host.request("/api/overview");
+  assert.equal(overview.status, 200);
+  const worker = overview.body.panes.find(({ session: value }) => value.id === session.id);
+  assert.ok(worker?.worktree);
+  return worker;
+}
+
+function publishNativeAttempt(file, ownerPid, status = "archived") {
+  const database = new DatabaseSync(file);
+  try {
+    const task = database.prepare("SELECT id FROM tasks").get().id;
+    database.exec("DELETE FROM task_runs; DELETE FROM task_events;");
+    database.prepare("UPDATE tasks SET status=?").run(status);
+    database.prepare("INSERT INTO task_runs VALUES (1, ?, 'done', 'completed', 1, NULL, 'fixture-claim')").run(task);
+    const event = database.prepare("INSERT INTO task_events VALUES (?, ?, 1, ?)");
+    const fingerprint = process.platform === "win32" ? "|179598754149" : "fixture-boot|1";
+    event.run("worker_bound", task, JSON.stringify({ pid: ownerPid, started_at: fingerprint, claim_lock: "fixture-claim" }));
+    event.run("worker_result", task, JSON.stringify({ pid: ownerPid, exit_code: 0, claim_lock: "fixture-claim" }));
+  } finally { database.close(); }
+}
+
+test("Activity approval stages the exact registered non-default base and Overview recovers the queued Hermes worker", { timeout: 30_000 }, async (t) => {
+  const { host, open, git, revision, repository, native, selected } = await prepare(t);
+  const inspected = await host.request("/api/activity/inspect", { requestId: request.id });
+  assert.equal(inspected.status, 200);
+  assert.equal(inspected.body.state, "attention", "the configured Hermes worktree enrollment must use existing Activity approval");
+  await assert.rejects(readFile(native), { code: "ENOENT" }, "preview cannot dispatch native work");
+  const decision = await host.request("/api/activity/decision", {
+    requestId: request.id, approvalId: inspected.body.approval.id, decision: "approve",
+  });
+  assert.equal(decision.status, 200);
+  assert.equal(decision.body.state, "resolved");
+  assert.equal(decision.body.native.status, "queued");
+  const receipt = JSON.parse(await readFile(native, "utf8"));
+  const checkout = receipt.workspace_path;
+  assert.ok(checkout.startsWith(selected.locations.checkouts));
+  assert.equal(await git(checkout, "rev-parse", "HEAD"), revision);
+  assert.equal(await git(repository, "branch", "--show-current"), "other");
+  assert.equal(await readFile(join(checkout, "base.txt"), "utf8"), "trunk contents\n");
+  assert.equal(await readFile(join(repository, "untracked-local.txt"), "utf8"), "owner work\n");
+  await host.close();
+  const reopened = await open();
+  const overview = await reopened.request("/api/overview");
+  assert.equal(overview.status, 200);
+  const pane = overview.body.panes.find(({ session: value }) => value.id === session.id);
+  assert.equal(pane.worktree.preparation, "ready");
+  assert.equal(pane.worktree.revision, revision);
+});
+
+
+test("separate host processes cannot allocate the same worker session twice", { timeout: 30_000 }, async (t) => {
+  const { host, open, database, repository, git } = await prepare(t);
+  const alternate = { ...request, id: "event_worktree_alternate",
+    details: { ...request.details, action: { ...request.details.action, id: "action_worktree_alternate" } } };
+  const store = new OperationalStore(database);
+  store.appendEvent(alternate);
+  store.close();
+  const competing = await open();
+  const [first, second] = await Promise.all([approval(host), approval(competing, alternate.id)]);
+  const receipts = await Promise.all([
+    host.request("/api/activity/decision", first),
+    competing.request("/api/activity/decision", second),
+  ]);
+  assert.deepEqual(receipts.map(({ body }) => body.state).sort(), ["invalidated", "resolved"]);
+  assert.equal((await git(repository, "worktree", "list", "--porcelain")).match(/^worktree /gm).length, 2);
+});
+
+test("reopen reconciles an accepted native task after the create receipt is lost without another submission", { timeout: 30_000 }, async (t) => {
+  const { host, open, native, boardDatabase } = await prepare(t, { loseReceipt: true });
+  const decision = await approval(host);
+  const result = await host.request("/api/activity/decision", decision);
+  assert.equal(result.body.state, "uncertain");
+  const accepted = await readFile(native, "utf8");
+  await host.close();
+  const restarted = await open();
+  assert.equal((await pane(restarted)).runtime.snapshot.status, "queued");
+  assert.equal((await restarted.request("/api/activity/decision", decision)).status, 409);
+  assert.equal(await readFile(native, "utf8"), accepted);
+  const db = new DatabaseSync(boardDatabase);
+  try { assert.equal(db.prepare("SELECT COUNT(*) AS total FROM tasks").get().total, 1); }
+  finally { db.close(); }
+});
+
+for (const kind of ["ignored", "unpublished", "clean"]) {
+  test("cleanup handles " + kind + " work only after the native owner and review settle", { timeout: 30_000 }, async (t) => {
+    const { host, open, native, repository, git, selected, boardDatabase } = await prepare(t);
+    const decision = await approval(host);
+    assert.equal((await host.request("/api/activity/decision", decision)).body.state, "resolved");
+    const checkout = JSON.parse(await readFile(native, "utf8")).workspace_path;
+    const cache = join(selected.locations.cache, "owned-cache.txt");
+    await writeFile(cache, "Keep across worktree cleanup");
+    if (kind === "ignored") await writeFile(join(checkout, "ignored-cache.txt"), "Operator data");
+    if (kind === "unpublished") {
+      await writeFile(join(checkout, "work.txt"), "Unpublished worker result");
+      await git(checkout, "add", "work.txt");
+      await git(checkout, "commit", "--quiet", "-m", "Unpublished result");
+      await git(checkout, "reset", "--hard", "HEAD~1");
+    }
+    // A settled-looking board receipt can coexist with a bound worker still alive.
+    const worker = spawn(process.execPath, ["-e", "setInterval(() => {}, 200)"], { stdio: "ignore" });
+    const exited = once(worker, "exit");
+    try {
+      publishNativeAttempt(boardDatabase, worker.pid);
+      assert.equal((await pane(host)).worktree.retention, "review");
+      await access(checkout);
+    } finally { worker.kill(); await exited; }
+
+    publishNativeAttempt(boardDatabase, worker.pid, "review");
+    assert.equal((await pane(host)).worktree.retention, "review");
+    await access(checkout);
+    publishNativeAttempt(boardDatabase, worker.pid);
+    await host.close();
+    const restarted = await open();
+    const expected = kind === "clean" ? "removed" : kind === "ignored" ? "modified" : "unpublished";
+    assert.equal((await pane(restarted)).worktree.retention, expected);
+    if (kind === "clean") await assert.rejects(access(checkout), { code: "ENOENT" });
+    else await access(checkout);
+    if (kind === "ignored") assert.equal(await readFile(join(checkout, "ignored-cache.txt"), "utf8"), "Operator data");
+    assert.equal(await readFile(cache, "utf8"), "Keep across worktree cleanup");
+    assert.equal(await git(repository, "branch", "--show-current"), "other");
+    assert.equal((await git(repository, "worktree", "list", "--porcelain")).match(/^worktree /gm).length, kind === "clean" ? 1 : 2);
+  });
+}
+
+for (const lost of ["grant", "selected workspace"]) {
+  test("the native handoff refuses a changed " + lost + " during final checkout verification", { timeout: 30_000 }, async (t) => {
+    const { root, host, authority, verificationStarted, verificationReleased, native, database } =
+      await prepare(t, { holdVerification: true });
+    const decision = await approval(host);
+    const executing = host.request("/api/activity/decision", decision);
+    try {
+      await until(async () => {
+        try { await access(verificationStarted); return true; } catch { return false; }
+      }, "The staging verification did not reach the controlled delay.", 5_000);
+      if (lost === "grant") {
+        const config = JSON.parse(await readFile(authority, "utf8"));
+        await writeFile(authority, JSON.stringify({ ...config, grants: config.grants.map((grant) => ({ ...grant, taskIds: [] })) }));
+      } else {
+        const alternate = await host.request("/api/workspaces/create", {
+          name: "Another workspace", root: join(root, "Other workspace"), kind: "work", mode: "existing",
+        });
+        assert.equal(alternate.status, 200);
+      }
+    } finally {
+      await writeFile(verificationReleased, "release");
+    }
+    const result = await executing;
+    await assert.rejects(access(native), { code: "ENOENT" });
+    assert.equal(result.body.state, "invalidated", "the approval must fail before the native handoff");
+    const store = new OperationalStore(database);
+    try {
+      const { record } = store.workerWorktrees.list()[0];
+      assert.equal(record.dispatch, "unsubmitted");
+      assert.equal(record.retention, "unverified");
+      assert.equal(await readFile(join(record.path, "base.txt"), "utf8"), "trunk contents\n");
+    } finally { store.close(); }
+  });
+}
+
+for (const metadata of ["object alternates", "redirected refs"]) {
+  test("prepared Git worktree planning refuses " + metadata, { timeout: 20_000 }, async (t) => {
+    const { root, host, repository } = await prepare(t);
+    if (metadata === "object alternates") {
+      const external = join(root, "alternate objects");
+      await mkdir(external);
+      await writeFile(join(repository, ".git", "objects", "info", "alternates"), external + "\n");
+    } else {
+      const refs = join(repository, ".git", "refs", "heads");
+      const external = join(root, "external refs");
+      await rename(refs, external);
+      await symlink(external, refs, process.platform === "win32" ? "junction" : "dir");
+    }
+    const preview = await host.request("/api/activity/inspect", { requestId: request.id });
+    assert.notEqual(preview.body.state, "attention", "approval must not admit an unqualified Git source");
+  });
+}
+
+test("an existing Hermes Runs assignment excludes prepared ownership of its task and session", { timeout: 20_000 }, async (t) => {
+  const { authority, host, native } = await prepare(t);
+  const config = JSON.parse(await readFile(authority, "utf8"));
+  config.grants[0].sessions = [{
+    sessionId: session.id, canReport: true,
+    assignment: { schemaVersion: 1, taskId: task.id, sessionId: session.id, runId: "run_already_bound" },
+  }];
+  await writeFile(authority, JSON.stringify(config));
+  const preview = await host.request("/api/activity/inspect", { requestId: request.id });
+  assert.equal(preview.body.state, "refused", "ordinary Hermes ownership must rule out a second native assignment");
+  await assert.rejects(access(native), { code: "ENOENT" });
+});
+
+test("the approved commit materializes its own tree despite a local Git replacement object", { timeout: 20_000 }, async (t) => {
+  const { host, native, repository, revision, git } = await prepare(t);
+  const unrelated = await git(repository, "rev-parse", "HEAD");
+  await git(repository, "replace", revision, unrelated);
+  const approved = await host.request("/api/activity/decision", await approval(host));
+  assert.equal(approved.body.state, "resolved");
+  const { workspace_path: worktree } = JSON.parse(await readFile(native, "utf8"));
+  assert.equal(await readFile(join(worktree, "base.txt"), "utf8"), "trunk contents\n");
+});
+
+
+const canary = "Native Hermes owner wrote inside the approved worktree.";
+const stopFixtureGateway = `
+$ErrorActionPreference = 'Stop'
+$fixtureRoot = $env:PRAXIS_FIXTURE_HERMES_HOME
+$file = Join-Path $fixtureRoot 'gateway.lock'
+if (!(Test-Path -LiteralPath $file)) { exit 0 }
+$receipt = Get-Content -Raw -LiteralPath $file | ConvertFrom-Json
+$owner = [int]$receipt.pid
+if ($receipt.hermes_home -ne $fixtureRoot -or $receipt.argv -notcontains 'gateway' -or $owner -le 0) { throw 'Unexpected gateway receipt' }
+$observed = Get-CimInstance Win32_Process -Filter "ProcessId = $owner"
+if (!$observed) { exit 0 }
+$start = [Math]::Round(([DateTimeOffset]$observed.CreationDate).ToUnixTimeMilliseconds() / 10)
+if ($receipt.start_time -ne $start -or $observed.Name -ne 'python.exe' -or $observed.CommandLine -notmatch 'gateway') {
+  throw 'The recorded fixture process identity changed'
+}
+Stop-Process -Id $owner
+`;
+async function launchNativeFixture(root, home) {
+  const launcher = process.env.PRAXIS_HERMES_BIN;
+  assert.ok(launcher, "Set PRAXIS_HERMES_BIN to the pinned native Hermes executable.");
+  const executable = await resolveHermesExecutable(launcher);
+  const releaseRoot = await hermesPackageReleaseRoot(launcher, executable);
+  const python = await hermesPython(home, [launcher, executable]);
+  assert.ok(python, "The qualified gateway interpreter is required for process-owned fixture teardown.");
+  const directory = join(root, "runtime");
+  await mkdir(directory);
+  let writes = 0;
+  let completions = 0;
+  const provider = await providerFixture(({ tools = [], messages = [] }) => {
+    const offered = new Set(tools.map((tool) => tool.function?.name));
+    const prior = messages.flatMap((message) => message.tool_calls ?? []).map((call) => call.function?.name);
+    const name = !prior.includes("write_file") && offered.has("write_file") ? "write_file"
+      : !prior.includes("kanban_complete") && offered.has("kanban_complete") ? "kanban_complete" : undefined;
+    if (!name) return { message: { role: "assistant", content: "Fixture canary check finished." } };
+    if (name === "write_file") writes += 1;
+    else completions += 1;
+    const args = name === "write_file" ? { path: "native-canary.txt", content: canary } : { summary: "Relative canary verified." };
+    return { finishReason: "tool_calls", message: { role: "assistant", content: null,
+      tool_calls: [{ id: "call_" + name, type: "function", function: { name, arguments: JSON.stringify(args) } }] } };
+  });
+  let gateway;
+  let runtime;
+  let env;
+  let loopbackOrigin;
+  const close = async () => {
+    try {
+      if (gateway && env) {
+        const powershell = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+        await exec(powershell, ["-NoProfile", "-NonInteractive", "-Command", stopFixtureGateway], {
+          env: { ...env, PRAXIS_FIXTURE_HERMES_HOME: home }, timeout: 10_000, windowsHide: true,
+        });
+        await until(async () => {
+          try { await fetch(loopbackOrigin, { signal: AbortSignal.timeout(300) }); return false; }
+          catch (error) { return error.cause?.code === "ECONNREFUSED"; }
+        }, "The isolated Hermes gateway is still serving the fixture.", 8_000);
+      }
+    } finally {
+      await stopProcess(gateway);
+      await provider.close();
+    }
+  };
+  try {
+    const reservation = createServer().listen(0, "127.0.0.1");
+    await once(reservation, "listening");
+    const port = reservation.address().port;
+    await new Promise((resolve) => reservation.close(resolve));
+    const apiKey = randomUUID();
+    const origin = "http://127.0.0.1:" + port;
+    loopbackOrigin = origin;
+    env = {
+      PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root, LOCALAPPDATA: root,
+      APPDATA: root, TEMP: root, TMP: root, HERMES_HOME: home, HERMES_RUNTIME_DIR: directory,
+      HERMES_INSTALL_ROOT: releaseRoot,
+      HERMES_NO_SYSTEMD: "1", HERMES_DISABLE_LAZY_INSTALLS: "1", TERM: "dumb", PYTHONUTF8: "1",
+      API_SERVER_ENABLED: "true", API_SERVER_HOST: "127.0.0.1", API_SERVER_PORT: String(port), API_SERVER_KEY: apiKey,
+    };
+    await writeFile(join(home, "config.yaml"), [
+      "model:", "  provider: custom", "  base_url: " + provider.origin, "  default: fake-model",
+      "  api_key: fixture-only", "  context_length: 128000",
+      "platform_toolsets:", "  cli: [file]", "  api_server: [file]",
+      "updates:", "  check: false", "tools:", "  connectors:", "    enabled: false",
+      "kanban:", "  dispatch_in_gateway: true", "",
+    ].join("\n"));
+    const { stdout: version } = await exec(executable, ["--version"], { env, windowsHide: true, timeout: 15_000 });
+    assert.match(version, /Hermes Agent v?0\.23\.5\b/);
+    const source = process.env.PRAXIS_HERMES_WORKTREE_SOURCE ?? releaseRoot;
+    assert.ok(source, "Set PRAXIS_HERMES_WORKTREE_SOURCE to the pinned checkout when the launcher has no release root.");
+    const { stdout: revision } = await exec("git", ["-C", source, "rev-parse", "HEAD"], {
+      env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "NUL" }, windowsHide: true, timeout: 10_000,
+    });
+    assert.equal(revision.trim(), "a428f5344f777ccafe389c79d5b09384abef1437");
+    gateway = spawn(python, ["-I", "-c", "from hermes_cli.main import main; main()", "gateway", "run"], {
+      env, cwd: root, stdio: "ignore", windowsHide: true,
+    });
+    runtime = new HermesRuntime({ origin, apiKey });
+    await until(async () => {
+      assert.equal(gateway.exitCode, null, "The isolated Hermes gateway exited while starting.");
+      try { return (await runtime.capabilities()).submission.available; } catch { return false; }
+    }, "The isolated Hermes gateway did not open its loopback route.", 45_000);
+    const gatewayReceipt = JSON.parse(await readFile(join(home, "gateway.lock"), "utf8"));
+    assert.equal(await realpath(gatewayReceipt.hermes_home), home);
+    return { origin, apiKey, executable, releaseRoot, directory, gatewayPid: gatewayReceipt.pid, close,
+      async archive(taskId) {
+        assert.match(taskId, /^t_[a-f0-9]{8,64}$/);
+        await exec(executable, ["kanban", "--board", "default", "archive", taskId], { env, timeout: 15_000, windowsHide: true });
+      },
+      metrics: () => ({ writes, completions }) };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+function readNativeBoard(path, observe) {
+  const db = new DatabaseSync(path, { readOnly: true, timeout: 1_000 });
+  try { return observe(db); }
+  catch (error) {
+    if (error.errcode !== 5 && error.errcode !== 6) throw error;
+  } finally { db.close(); }
+}
+
+test("pinned Windows Hermes owner writes a relative canary in the actual approved worktree", {
+  timeout: 300_000, skip: process.platform !== "win32" || process.env.PRAXIS_HERMES_WORKTREE_LIVE !== "1",
+}, async (t) => {
+  let runtime;
+  const fixture = await prepare(t, { launchNative: async (root, home) => runtime = await launchNativeFixture(root, home) });
+  const { host, open, boardDatabase, repository, git, selected, revision } = fixture;
+  const approved = await host.request("/api/activity/decision", await approval(host));
+  assert.equal(approved.body.state, "resolved", "The scoped Activity approval reached real Hermes native creation.");
+  let card;
+  await until(() => readNativeBoard(boardDatabase, (database) => {
+    card = database.prepare("SELECT id, workspace_kind, workspace_path, assignee, status FROM tasks").get();
+    return card?.status === "done";
+  }), "Hermes did not settle the actual owner turn.", 70_000);
+  assert.equal(card.assignee, "default");
+  assert.equal(card.workspace_kind, "dir");
+  assert.ok(card.workspace_path.startsWith(selected.locations.checkouts));
+  assert.equal(await git(card.workspace_path, "rev-parse", "HEAD"), revision);
+  assert.equal(await readFile(join(card.workspace_path, "native-canary.txt"), "utf8"), canary);
+  await assert.rejects(access(join(repository, "native-canary.txt")), { code: "ENOENT" });
+  assert.deepEqual(runtime.metrics(), { writes: 1, completions: 1 });
+  const proof = await until(() => readNativeBoard(boardDatabase, (database) => {
+    const rows = database.prepare("SELECT kind, run_id, payload FROM task_events WHERE task_id=? AND kind IN ('worker_bound','worker_result')").all(card.id);
+    return rows.length === 2 ? rows : undefined;
+  }), "Hermes did not publish its exact bound worker and result.", 15_000);
+  const bound = JSON.parse(proof.find(({ kind }) => kind === "worker_bound").payload);
+  assert.notEqual(bound.pid, runtime.gatewayPid);
+  assert.match(bound.started_at, /^[^|]{0,256}\|[0-9]+(?:\.[0-9]+)?$/);
+  assert.equal(new Set(proof.map(({ run_id }) => run_id)).size, 1);
+  await host.close();
+  const reopened = await open();
+  const observed = await pane(reopened);
+  assert.equal(observed.runtime.snapshot.status, "completed");
+  assert.equal(observed.worktree.retention, "review");
+  assert.equal(await readFile(join(card.workspace_path, "native-canary.txt"), "utf8"), canary);
+  await runtime.archive(card.id);
+  // Hermes holds terminal worker PIDs for two minutes and reaps on the next native tick.
+  await until(async () => (await pane(reopened)).worktree.retention === "modified",
+    "The archived native attempt did not yield an exact settled retention observation.", 200_000);
+  assert.equal(await readFile(join(card.workspace_path, "native-canary.txt"), "utf8"), canary);
+  t.diagnostic("Hermes 0.23.5 executed a real relative file-tool write in the approved trunk worktree and retained the result on host reopen.");
+});
+
+
+test("a moved Git base invalidates the prior approval before any allocation", { timeout: 30_000 }, async (t) => {
+  const { host, native, repository, git, database } = await prepare(t);
+  const decision = await approval(host);
+  const other = await git(repository, "rev-parse", "HEAD");
+  await git(repository, "update-ref", "refs/heads/trunk", other);
+  const attempted = await host.request("/api/activity/decision", decision);
+  assert.equal(attempted.status, 409);
+  await assert.rejects(readFile(native), { code: "ENOENT" });
+  const store = new OperationalStore(database);
+  try { assert.equal(store.workerWorktrees.list().length, 0); }
+  finally { store.close(); }
+  assert.equal((await git(repository, "worktree", "list", "--porcelain")).match(/^worktree /gm).length, 1);
+});

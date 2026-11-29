@@ -10,7 +10,7 @@ import { HermesRuntime } from "@praxis/hermes-runtime";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { readSettings, settingsPath } from "@praxis/settings";
 import { parse } from "yaml";
-import { hermesPython, resolveHermesExecutable } from "./desktop-setup-hermes.mjs";
+import { hermesPackageReleaseRoot, hermesPython, resolveHermesExecutable } from "./desktop-setup-hermes.mjs";
 import { run } from "./desktop-setup-downloads.mjs";
 import { prepareManagerProfile } from "./desktop-setup-manager-profile.mjs";
 import { installedPolicyDirectory, policyInstalled } from "./desktop-setup-policy.mjs";
@@ -209,6 +209,7 @@ export async function restoreDesktopConnection(root) {
       !await ownsSharedCodexProfile(state, workerProfile))) return;
   // Hermes PM can publish a new environment between Praxis launches. Keep the persisted launcher stable.
   const binary = await resolveHermesExecutable(state.binary);
+  const releaseRoot = process.env.PRAXIS_HERMES_WORKTREES_FILE ? await hermesPackageReleaseRoot(state.binary, binary) : undefined;
   // Apply defaults to the managed profile without interrupting its running gateway.
   await prepareManagerAccess(root, state, binary).catch(() => {});
   const authority = join(root, "authority.json");
@@ -240,6 +241,7 @@ export async function restoreDesktopConnection(root) {
     PRAXIS_KANBAN_HERMES_BIN: binary,
     PRAXIS_KANBAN_HERMES_HOME: managerHome(root),
     PRAXIS_KANBAN_HERMES_RUNTIME_HOME: state.sharedCodexHome ?? managerHome(root),
+    ...(releaseRoot ? { PRAXIS_KANBAN_HERMES_RELEASE_ROOT: releaseRoot } : {}),
   });
   const profileHome = managerProfileHome(root, state);
   const runtimeHome = state.sharedCodexHome ?? managerHome(root);

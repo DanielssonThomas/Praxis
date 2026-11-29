@@ -46,6 +46,16 @@ export class OverviewWorkerOrganism {
       ? runtime.usage
       : { metering: "unknown", reason: "Usage unavailable." } as const;
   });
+  protected readonly preparation = { preparing: "Preparing checkout", ready: "Checkout prepared", interrupted: "Preparation interrupted" } as const;
+  protected readonly retention = {
+    active: "Reserved for this worker",
+    review: "Retained for review or native closure",
+    unpublished: "Retained with unpublished commits",
+    modified: "Retained with modified, untracked, or ignored files",
+    unverified: "Retained while ownership or cleanup is unverified",
+    removing: "Removing verified checkout",
+    removed: "Checkout removed",
+  } as const;
 
   protected toggle(event: MouseEvent): void {
     const disclosure = event.currentTarget as HTMLButtonElement;

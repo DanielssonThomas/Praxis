@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { CodexExecutor } from "@praxis/codex-runtime";
 import { runtimeSessionSnapshotSchema } from "@praxis/contracts";
-import type { Action, EventId, RuntimeSessionSnapshot, WorkerAssignment, WorkerObservation } from "@praxis/contracts";
+import type { EventId, RuntimeSessionSnapshot, WorkerAssignment, WorkerObservation } from "@praxis/contracts";
 import { EffectivePolicyService } from "@praxis/management";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import type { McpGrant } from "@praxis/mcp";
@@ -16,9 +16,9 @@ import {
 } from "./codex-delegation-config.js";
 import { CodexObservationJournal, terminalObservation, visibleCodexObservation } from "./codex-delegation-journal.js";
 import type { CodexObservationRecord } from "./codex-delegation-journal.js";
+import { confirmedTaskApproval, delegationRequest, type DelegationRequest as ApprovedRequest } from "./task-approval.js";
 
 type ResolvedEnrollment = Awaited<ReturnType<typeof resolveCodexEnrollment>>;
-type ApprovedRequest = { requestId: EventId; action: Action; actorId: string };
 export interface CodexRegistration {
   assignment: WorkerAssignment;
   observation: WorkerObservation;
@@ -36,28 +36,9 @@ const uncertain = () => new CodexDelegationError("uncertain", "The Codex start c
 const startTimeoutMs = 18_000;
 const observationIntervalMs = 500;
 
-function delegationRequest(store: OperationalStore, requestId: string): ApprovedRequest | undefined {
-  const record = store.getEvent(requestId);
-  if (record?.kind !== "action.requested" || record.details?.type !== "action_request") return;
-  const { action, actorId } = record.details;
-  if (action.kind === "task.delegate" && action.target.kind === "task") return { requestId: record.id, action, actorId };
-}
-
 export function approvedCodexRequest(store: OperationalStore, requestId: string, scopeDigest: string, now = Date.now()): ApprovedRequest {
-  const request = delegationRequest(store, requestId);
+  const request = confirmedTaskApproval(store, requestId, scopeDigest, now);
   if (!request) throw invalidated();
-  const stages = store.eventsFor(request.action.id).flatMap(({ details }) => details?.type === "action_lifecycle"
-    && details.requestId === requestId && details.actionId === request.action.id ? [details.transition] : []);
-  const evaluations = stages.filter((transition) => transition.stage === "evaluation");
-  const decisions = stages.filter((transition) => transition.stage === "decision");
-  const evaluation = evaluations[0]?.value;
-  const decision = decisions[0]?.value;
-  if (evaluations.length !== 1 || decisions.length !== 1 || stages.some(({ stage }) => stage === "settlement")
-    || evaluation?.mode !== "approval" || decision?.kind !== "approve"
-    || evaluation.approval.actionId !== request.action.id || evaluation.approval.id !== decision.approvalId
-    || evaluation.scopeDigest !== scopeDigest || decision.scopeDigest !== scopeDigest || Date.parse(evaluation.expiresAt) <= now) {
-    throw invalidated();
-  }
   return request;
 }
 
@@ -112,6 +93,11 @@ export class CodexDelegationService {
 
   close(): void {
     this.#store.close();
+  }
+
+  async applies(request: ApprovedRequest): Promise<boolean> {
+    const taskId = taskTarget(request);
+    return (await readCodexDelegation(this.configFile)).assignments.some((assignment) => assignment.taskId === taskId);
   }
 
   async preview(request: ApprovedRequest): Promise<string | undefined> {

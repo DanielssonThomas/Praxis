@@ -72,11 +72,29 @@ function pointer(value: string) {
   return path;
 }
 
+export async function requireLocalGitConfig(gitDirectory: string, commonDirectory: string): Promise<void> {
+  for (const file of [join(commonDirectory, "config"), join(gitDirectory, "config.worktree")]) {
+    const config = await readGitMetadata(file, 64 * 1024);
+    if (config && /^\s*\[\s*(?:include(?:if)?|filter)(?:[\s.\]"])/im.test(config)) {
+      throw new GitLayoutError("invalid_metadata");
+    }
+  }
+}
+
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
-async function anchor(path: string): Promise<string | null> {
+export async function gitDirectoryAnchor(path: string): Promise<string | null> {
   const info = await lstat(path, { bigint: true });
   return info.isDirectory() && info.ino !== 0n ? digest([info.dev, info.ino, info.birthtimeNs].join("/")) : null;
+}
+
+async function registeredDirectory(path: string, roots: readonly string[], expected?: string): Promise<string> {
+  if (expected === undefined) return physicalDirectory(path, roots);
+  if (process.platform === "win32" && !/^[a-z]:[\\/]/i.test(path)) throw new GitLayoutError("outside_scope");
+  await rejectRedirects(path);
+  const actual = await realpath(path);
+  if (await gitDirectoryAnchor(actual) !== expected) throw new GitLayoutError("outside_scope");
+  return actual;
 }
 
 function remoteIdentity(url: string): { key: string; label: string } | null {
@@ -117,11 +135,15 @@ function origin(config: string) {
   return urls.length === 1 ? remoteIdentity(urls[0]) : null;
 }
 
-export async function readGitLayout(root: string, markerName: string, roots: readonly string[], signal?: AbortSignal) {
+export async function readGitLayout(
+  root: string, markerName: string, roots: readonly string[], signal?: AbortSignal,
+  registered?: { checkoutAnchor: string; repositoryAnchor: string; checkoutRootAnchor: string },
+) {
   signal?.throwIfAborted();
   await rejectRedirects(root, signal);
   if (await physicalDirectory(root, roots) !== root) throw new GitLayoutError("redirected");
-  const checkoutRootAnchor = await anchor(root);
+  const checkoutRootAnchor = await gitDirectoryAnchor(root);
+  if (registered && registered.checkoutRootAnchor !== checkoutRootAnchor) throw new GitLayoutError("outside_scope");
   signal?.throwIfAborted();
   const marker = join(root, markerName);
   const info = await fileInfo(marker);
@@ -131,10 +153,14 @@ export async function readGitLayout(root: string, markerName: string, roots: rea
   const target = gitfile ? await readGitMetadata(marker, 4_096) : undefined;
   signal?.throwIfAborted();
   if (gitfile && !target?.startsWith("gitdir: ")) throw new GitLayoutError("invalid_metadata");
-  const gitDirectory = await physicalDirectory(target ? resolve(root, pointer(target.slice(8))) : marker, roots);
+  const gitDirectory = await registeredDirectory(target ? resolve(root, pointer(target.slice(8))) : marker, roots, registered?.checkoutAnchor);
   signal?.throwIfAborted();
   const common = await readGitMetadata(join(gitDirectory, "commondir"), 4_096);
-  const commonDirectory = common ? await physicalDirectory(resolve(gitDirectory, pointer(common)), roots) : gitDirectory;
+  const commonDirectory = common
+    ? await registeredDirectory(resolve(gitDirectory, pointer(common)), roots, registered?.repositoryAnchor)
+    : gitDirectory;
+  const repositoryAnchor = await gitDirectoryAnchor(commonDirectory);
+  if (registered && registered.repositoryAnchor !== repositoryAnchor) throw new GitLayoutError("outside_scope");
   signal?.throwIfAborted();
   const objects = await fileInfo(join(commonDirectory, "objects"));
   const head = await readGitMetadata(join(gitDirectory, "HEAD"), 4_096);
@@ -147,10 +173,10 @@ export async function readGitLayout(root: string, markerName: string, roots: rea
   try { remote = origin(await readGitMetadata(join(commonDirectory, "config"), 64 * 1024) ?? ""); }
   catch (error) { configIssue = error instanceof GitLayoutError ? error.reason : "unavailable"; }
   signal?.throwIfAborted();
-  if (!checkoutRootAnchor || checkoutRootAnchor !== await anchor(root)) throw new GitLayoutError("unavailable");
+  if (!checkoutRootAnchor || checkoutRootAnchor !== await gitDirectoryAnchor(root)) throw new GitLayoutError("unavailable");
   return {
     label: basename(root), gitDirectory, commonDirectory, linked: gitDirectory !== commonDirectory, head: head.trimEnd(),
-    repositoryAnchor: await anchor(commonDirectory), checkoutAnchor: await anchor(gitDirectory),
+    repositoryAnchor, checkoutAnchor: await gitDirectoryAnchor(gitDirectory),
     checkoutRootAnchor,
     remoteKey: remote?.key ?? null, remoteLabel: remote?.label ?? null, configIssue,
   };

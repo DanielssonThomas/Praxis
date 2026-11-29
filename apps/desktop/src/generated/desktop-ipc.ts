@@ -939,6 +939,7 @@ export type OverviewPane_Deserialize = {
 	highlighted: boolean,
 	runtime: OverviewRuntime_Deserialize,
 	worker?: OverviewWorker | null,
+	worktree?: OverviewWorktree | null,
 	control: SessionControl_Deserialize,
 	usageNotice?: string | null,
 };
@@ -950,6 +951,7 @@ export type OverviewPane_Serialize = {
 	highlighted: boolean,
 	runtime: OverviewRuntime_Serialize,
 	worker?: OverviewWorker,
+	worktree?: OverviewWorktree,
 	control: SessionControl_Serialize,
 	usageNotice: string | null,
 };
@@ -975,6 +977,13 @@ export type OverviewRuntime_Deserialize = { availability: "available"; snapshot:
 export type OverviewRuntime_Serialize = { availability: "available"; snapshot: SessionSnapshot; usage: UsageMeasurement_Serialize } | { availability: "unavailable"; reason: string };
 
 export type OverviewWorker = { runtime: "codex"; runId: string };
+
+export type OverviewWorktree = {
+	preparation: WorktreePreparation,
+	retention: WorktreeRetention,
+	revision: string,
+	branch: string,
+};
 
 export type PolicyPreferences = {
 	axiomEnabled: boolean,
@@ -1534,6 +1543,10 @@ export type WorkspaceSummary = {
 	name: string,
 	kind: WorkspaceKind,
 };
+
+export type WorktreePreparation = "preparing" | "ready" | "interrupted";
+
+export type WorktreeRetention = "active" | "review" | "unpublished" | "modified" | "unverified" | "removing" | "removed";
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {
