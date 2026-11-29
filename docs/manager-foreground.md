@@ -6,6 +6,8 @@ The local Praxis host streams a dedicated conversation with the selected [named 
 
 Open **Manager**, enter the local operator token, and type a message in the permanent command bar. Slash commands still navigate the shell while a reply streams. If a connection drops or you lock the Manager, open it again and choose **Reconnect** to resume the current turn. The open tab retains its conversation across view changes and stream reconnects. The operator token stays in memory and is cleared on lock or reload.
 
+In the desktop Manager, use `/reset` to start a fresh conversation on the configured named profile. Unlock Manager first. If a turn is still active or unresolved, settle it before retrying. A successful reset clears the displayed conversation, turn usage, and related cards. Hermes retains the previous transcript. New turns continue in the fresh session after reopening Praxis or restarting its local host.
+
 Hermes reports tokens for an individual turn when available. The Manager shows those separately and marks the context window and compaction as unavailable.
 
 ## Submit and receive output
@@ -21,7 +23,7 @@ Use an authenticated `HEAD /api/manager/turn` to check operator access. The vali
 
 A successful response is newline-delimited JSON. A `snapshot` record includes `runId`, the accumulated bounded `snapshot` and the runtime's `usage` report. Replace the displayed output with each snapshot. The stream ends at a terminal native status, or with an `error` record if native output becomes unavailable. A malformed or unauthorized request fails before the native turn starts.
 
-Use a new turn ID for a new message. Resubmit the same ID with the original prompt to recover a turn after a disconnect within [Hermes's retention window](hermes-runtime.md). Closing the stream leaves the native turn running. The browser supplies neither a native session identity nor Hermes credentials. The dedicated manager task and session use the reserved identities `task_foreground_manager` and `session_foreground_manager`.
+Use a new turn ID for a new message. Resubmit the same ID with the original prompt to recover a turn after a disconnect within [Hermes's retention window](hermes-runtime.md). Closing the stream leaves the native turn running. The browser supplies neither a native session identity nor Hermes credentials. The dedicated Manager uses the task identity `task_foreground_manager` and starts in `session_foreground_manager`. The desktop submits reset through the authenticated `POST /api/manager/reset` route. The local host stores the active session and turn receipts per named profile in a Manager database beside portable settings. A turn ID from a prior conversation cannot be replayed into the new one.
 
 ## Live state and actions
 

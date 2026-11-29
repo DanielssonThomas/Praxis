@@ -3,30 +3,27 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { ApprovalError } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
-import { contractVersion, sessionSchema } from "@praxis/contracts";
-import type { RuntimeSessionStatus } from "@praxis/contracts";
 import { HermesRuntime, HermesRuntimeError } from "@praxis/hermes-runtime";
 import type { HermesAssignment, HermesOutputCursor } from "@praxis/hermes-runtime";
 import { readSettings } from "@praxis/settings";
 import { z } from "zod";
+import { ManagerConversation, confirmedManagerTurn } from "./manager-conversation.js";
 import { splitManagerReferences, unavailableManagerResources } from "./manager-resources.js";
 import type { ReadManagerResources } from "./manager-resources.js";
 
 const route = "/api/manager/turn";
-const foregroundSession = sessionSchema.parse({
-  schemaVersion: contractVersion,
-  taskId: "task_foreground_manager",
-  id: "session_foreground_manager",
+const resetRoute = "/api/manager/reset";
+const requestSchema = z.strictObject({
+  turnId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/),
+  prompt: z.string().refine((prompt) => prompt.trim().length > 0),
 });
-const requestSchema = z.strictObject({ turnId: z.string(), prompt: z.string() });
-const settled = new Set<RuntimeSessionStatus>(["completed", "failed", "stopped", "interrupted", "unknown"]);
 
 function sendError(response: ServerResponse, status: number, error: string): void {
   response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
   response.end(JSON.stringify({ error }));
 }
 
-async function streamTurn(response: ServerResponse, runtime: HermesRuntime, assignment: HermesAssignment, readResources: ReadManagerResources): Promise<void> {
+async function streamTurn(response: ServerResponse, runtime: HermesRuntime, assignment: HermesAssignment, readResources: ReadManagerResources, conversation: ManagerConversation): Promise<void> {
   const controller = new AbortController();
   const disconnect = () => controller.abort();
   response.once("close", disconnect);
@@ -38,6 +35,8 @@ async function streamTurn(response: ServerResponse, runtime: HermesRuntime, assi
   try {
     while (!controller.signal.aborted) {
       const current = await runtime.inspectLiveAssignment(assignment, cursor);
+      const confirmed = confirmedManagerTurn(current.snapshot.status);
+      if (confirmed) conversation.settleRun(assignment);
       if (controller.signal.aborted) return;
       cursor = current.cursor;
       let { snapshot } = current;
@@ -58,7 +57,7 @@ async function streamTurn(response: ServerResponse, runtime: HermesRuntime, assi
         if (!response.write(record + "\n")) await once(response, "drain", { signal: controller.signal });
         previous = record;
       }
-      if (settled.has(current.snapshot.status)) break;
+      if (confirmed || current.snapshot.status === "unknown") break;
       await delay(100, undefined, { signal: controller.signal });
     }
   } catch {
@@ -71,18 +70,39 @@ async function streamTurn(response: ServerResponse, runtime: HermesRuntime, assi
   }
 }
 
+async function settlePending(runtime: HermesRuntime, conversation: ManagerConversation): Promise<boolean> {
+  const pending = conversation.pending();
+  if (!pending) return true;
+  if (!pending.assignment) return false;
+  try {
+    const snapshot = await runtime.inspectAssignment(pending.assignment);
+    if (!confirmedManagerTurn(snapshot.status)) return false;
+  } catch {
+    return false;
+  }
+  conversation.settleRun(pending.assignment);
+  return true;
+}
+
+function definiteRefusal(error: unknown): boolean {
+  return error instanceof HermesRuntimeError
+    && (error.code === "native_refused" || error.code === "unauthorized" || error.code === "not_found");
+}
+
 export async function managerForegroundFromEnv(settingsFile: string, readManagerResources?: ReadManagerResources) {
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
   const apiKey = process.env.PRAXIS_HERMES_API_KEY;
   const digest = process.env.PRAXIS_OPERATOR_TOKEN_DIGEST;
   const guard = digest ? localOperatorGuard(digest) : undefined;
   let runtime: HermesRuntime | undefined;
+  let conversation: ManagerConversation | undefined;
   if (origin && apiKey && guard) {
     // Keep the dedicated manager route off when the configured runtime is a worker or the default gateway.
     const settings = await readSettings(settingsFile).catch(() => undefined);
     const pathname = URL.parse(origin)?.pathname.replace(/\/$/, "");
     if (settings && pathname === `/p/${settings.manager.profile}` && settings.manager.profile !== "default") {
       runtime = new HermesRuntime({ origin, apiKey });
+      conversation = new ManagerConversation(settingsFile + ".manager.sqlite", settings.manager.profile);
     }
   }
   const readResources: ReadManagerResources = async (references) => {
@@ -93,8 +113,8 @@ export async function managerForegroundFromEnv(settingsFile: string, readManager
   };
 
   const serve = async (request: IncomingMessage, response: ServerResponse): Promise<boolean> => {
-    if (request.url !== route) return false;
-    if (!runtime || !guard) {
+    if (request.url !== route && request.url !== resetRoute) return false;
+    if (!runtime || !guard || !conversation) {
       sendError(response, 503, "Configure the local operator and named Hermes manager.");
       return true;
     }
@@ -103,13 +123,35 @@ export async function managerForegroundFromEnv(settingsFile: string, readManager
       sendError(response, denied.status, denied.error);
       return true;
     }
+    if (request.url === resetRoute) {
+      if (request.method !== "POST") {
+        response.setHeader("Allow", "POST");
+        sendError(response, 405, "Reset the foreground conversation with POST.");
+        return true;
+      }
+      try {
+        const { id } = conversation.current();
+        if (!await settlePending(runtime, conversation)) {
+          sendError(response, 409, "Wait for the current Manager turn to settle before resetting.");
+        } else if (!(await runtime.capabilities()).submission.available) {
+          sendError(response, 503, "The Manager conversation could not be reset.");
+        } else if (!conversation.reset(id)) {
+          sendError(response, 409, "The Manager conversation changed. Retry reset when the current turn settles.");
+        } else {
+          response.writeHead(204, { "Cache-Control": "no-store" }).end();
+        }
+      } catch {
+        sendError(response, 503, "The Manager conversation could not be reset.");
+      }
+      return true;
+    }
     if (request.method === "HEAD") {
       response.writeHead(204, { "Cache-Control": "no-store" }).end();
       return true;
     }
     if (request.method === "GET" && process.env.PRAXIS_DESKTOP_HOST === "1") {
       try {
-        const history = await runtime.readTurnHistory(foregroundSession);
+        const history = await runtime.readTurnHistory(conversation.current());
         response.writeHead(200, {
           "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
         }).end(JSON.stringify(history.map(({ role, text }) => ({
@@ -128,23 +170,49 @@ export async function managerForegroundFromEnv(settingsFile: string, readManager
 
     let assignment: HermesAssignment;
     try {
+      const session = conversation.current();
       const input = requestSchema.safeParse(await readOperatorJson(request));
       if (!input.success) {
         sendError(response, 400, "Supply a stable turn ID and prompt.");
         return true;
       }
-      assignment = await runtime.submitTurn(foregroundSession, input.data.prompt, input.data.turnId);
+      const { prompt, turnId } = input.data;
+      let turn = conversation.beginTurn(session.id, turnId, prompt);
+      if (turn.kind === "busy" && await settlePending(runtime, conversation)) {
+        turn = conversation.beginTurn(session.id, turnId, prompt);
+      }
+      if (turn.kind === "busy") {
+        sendError(response, 423, "Wait for the current Manager turn to settle.");
+        return true;
+      }
+      if (turn.kind !== "ready") {
+        sendError(response, 409, "This turn does not belong to the current Manager conversation and prompt.");
+        return true;
+      }
+      if (turn.assignment) {
+        assignment = turn.assignment;
+      } else {
+        let submissionAttempted = false;
+        try {
+          assignment = await runtime.submitTurn(session, prompt, turnId, () => { submissionAttempted = true; });
+        } catch (error) {
+          if ((!submissionAttempted || definiteRefusal(error)) && conversation.refuseTurn(session.id, turnId)) {
+            sendError(response, 409, "Hermes refused this turn. Check the Manager connection and send again.");
+            return true;
+          }
+          throw error;
+        }
+        conversation.recordRun(turnId, assignment);
+      }
     } catch (error) {
-      if (error instanceof ApprovalError || (error instanceof HermesRuntimeError && error.code === "invalid_input")) {
+      if (error instanceof ApprovalError) {
         sendError(response, 400, error.message);
-      } else if (error instanceof HermesRuntimeError && error.code === "native_refused" && error.message.includes("HTTP 409")) {
-        sendError(response, 409, "Hermes refused this turn. Reuse the original prompt on retry.");
       } else {
         sendError(response, 503, "The native manager could not start this turn.");
       }
       return true;
     }
-    if (!response.destroyed) await streamTurn(response, runtime, assignment, readResources);
+    if (!response.destroyed) await streamTurn(response, runtime, assignment, readResources, conversation);
     return true;
   };
   return { available: runtime !== undefined, serve };
