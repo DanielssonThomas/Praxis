@@ -10,7 +10,7 @@
     "allow-host-status", "allow-retry-host", "allow-setup-environment",
     "allow-inspect-setup", "allow-apply-setup", "allow-open-setup-provider-page",
     "allow-setup-model-catalog", "allow-setup-codex-sign-in",
-    "allow-unlock-manager", "allow-lock-manager", "allow-manager-turn", "allow-reset-manager",
+    "allow-unlock-manager", "allow-manager-catalog", "allow-lock-manager", "allow-manager-turn", "allow-reset-manager",
     "allow-unlock-overview", "allow-lock-overview", "allow-read-overview", "allow-control-session",
     "allow-unlock-activity", "allow-lock-activity", "allow-read-activity",
     "allow-inspect-activity", "allow-decide-activity",

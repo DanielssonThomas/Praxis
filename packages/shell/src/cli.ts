@@ -15,6 +15,7 @@ const desktopLaunch = process.env.PRAXIS_DESKTOP_HOST === "1";
 const desktopConnection: {
   ready(): Promise<boolean>;
   readManagerContext(sessionId: string): Promise<unknown>;
+  readManagerSkills(): Promise<unknown>;
 } | undefined = desktopLaunch && process.env.PRAXIS_MANAGED_HOME
   ? await import(new URL("../../setup/desktop-setup-runtime.mjs", import.meta.url).href)
     .then(({ restoreDesktopConnection }) => restoreDesktopConnection(process.env.PRAXIS_MANAGED_HOME))
@@ -42,7 +43,9 @@ const activity = await approvalRoutesFromEnv(codex && {
 });
 const kanban = await kanbanRoutesFromEnv();
 const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => codex.list()));
-const managerForeground = managerForegroundFromEnv(config, overview?.readManagerResources, desktopConnection?.readManagerContext);
+const managerForeground = managerForegroundFromEnv(
+  config, overview?.readManagerResources, desktopConnection?.readManagerContext, desktopConnection?.readManagerSkills,
+);
 const reports = await reportsRoutesFromEnv(config);
 const assets = new Map([
   ["/", { url: new URL("../web/index.html", import.meta.url), type: "text/html; charset=utf-8" }],

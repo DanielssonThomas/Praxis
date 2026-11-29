@@ -33,6 +33,7 @@ export async function kanbanRoutesFromEnv() {
   const reader = new HermesKanban({
     executable: process.env.PRAXIS_KANBAN_HERMES_BIN ?? "hermes",
     home,
+    runtimeHome: process.env.PRAXIS_KANBAN_HERMES_RUNTIME_HOME,
     board: process.env.PRAXIS_KANBAN_BOARD,
   });
   const token = process.env.PRAXIS_GITHUB_TOKEN;

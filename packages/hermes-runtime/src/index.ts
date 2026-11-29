@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { homedir } from "node:os";
 import {
   contractVersion,
   runtimeOutputLimit,
@@ -14,6 +15,21 @@ import { z } from "zod";
 import { RunActions } from "./run-actions.js";
 import type { HermesRunAction } from "./run-actions.js";
 
+export function hermesEnvironment(home: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH,
+    HOME: homedir(),
+    HERMES_HOME: home,
+    HERMES_DISABLE_LAZY_INSTALLS: "1",
+    HERMES_NO_SYSTEMD: "1",
+    TERM: "dumb",
+  };
+  for (const name of ["SystemRoot", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "HERMES_RUNTIME_DIR"]) {
+    if (process.env[name]) env[name] = process.env[name];
+  }
+  return env;
+}
+
 const runId = z.string().regex(/^run_[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/);
 export const hermesAssignmentSchema = z.strictObject({
   schemaVersion: z.literal(contractVersion),
@@ -22,6 +38,12 @@ export const hermesAssignmentSchema = z.strictObject({
   runId,
 });
 export type HermesAssignment = z.infer<typeof hermesAssignmentSchema>;
+
+const catalogEntry = z.object({ name: z.string().min(1).max(256), description: z.string().nullish() });
+const skillCatalog = z.array(catalogEntry.extend({ disabled: z.boolean().optional() })).max(4096);
+const toolCatalog = z.object({ data: z.array(catalogEntry.extend({
+  enabled: z.boolean(), configured: z.boolean(),
+})).max(4096) });
 
 const nativeCapabilitiesSchema = z.object({
   platform: z.literal("hermes-agent"),
@@ -201,6 +223,30 @@ export class HermesRuntime {
         ? nativeFeature(features, "session_resources") : nativeFeature(features, "run_steer"),
       kanban: { available: false, reason: "The Runs API has no Kanban board control." },
     };
+  }
+
+  async readCatalog(kind: "skills" | "tools", managedSkills?: () => Promise<unknown>) {
+    const options = () => ({ signal: AbortSignal.timeout(6000) });
+    const toolsets = parse(toolCatalog, await this.#request("/v1/toolsets", options()), "invalid_response",
+      "Hermes did not report its toolsets.").data;
+    if (kind === "tools") {
+      return toolsets.map(({ name, description, enabled, configured }) => ({
+        name, description: description?.slice(0, 500) ?? "", available: enabled && configured,
+      }));
+    }
+    let skills: unknown;
+    try {
+      const receipt = await this.#request("/v1/skills", options());
+      skills = z.object({ data: skillCatalog }).parse(receipt).data;
+    } catch (error) {
+      if (!managedSkills || (error instanceof HermesRuntimeError && error.code === "unauthorized")) throw error;
+      skills = await managedSkills();
+    }
+    const enabled = toolsets.some(({ name, enabled }) => name === "skills" && enabled);
+    return parse(skillCatalog, skills, "invalid_response", "Hermes did not report its skills.")
+      .map(({ name, description, disabled }) => ({
+        name, description: description?.slice(0, 500) ?? "", available: enabled && disabled !== true,
+      }));
   }
 
   createAssignment(sessionValue: unknown, promptValue: unknown): Promise<HermesAssignment> {

@@ -14,6 +14,8 @@ import type { ReadManagerResources } from "./manager-resources.js";
 
 const route = "/api/manager/turn";
 const resetRoute = "/api/manager/reset";
+const skillCatalogRoute = "/api/manager/catalog/skills";
+const toolCatalogRoute = "/api/manager/catalog/tools";
 const requestSchema = z.strictObject({
   turnId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/),
   prompt: z.string().refine((prompt) => prompt.trim().length > 0),
@@ -113,6 +115,7 @@ function definiteRefusal(error: unknown): boolean {
 
 export function managerForegroundFromEnv(
   settingsFile: string, readManagerResources?: ReadManagerResources, contextReader?: ReadManagerContext,
+  readManagedSkills?: () => Promise<unknown>,
 ) {
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
   const apiKey = process.env.PRAXIS_HERMES_API_KEY;
@@ -145,7 +148,8 @@ export function managerForegroundFromEnv(
   };
 
   const serve = async (request: IncomingMessage, response: ServerResponse): Promise<boolean> => {
-    if (request.url !== route && request.url !== resetRoute) return false;
+    const catalogKind = request.url === skillCatalogRoute ? "skills" : request.url === toolCatalogRoute ? "tools" : undefined;
+    if (request.url !== route && request.url !== resetRoute && !catalogKind) return false;
     const selected = await selectedRuntime();
     if (!selected || !guard) {
       sendError(response, 503, "Configure the local operator and named Hermes manager.");
@@ -157,6 +161,22 @@ export function managerForegroundFromEnv(
       return true;
     }
     const { runtime, profile } = selected;
+    if (catalogKind) {
+      if (request.method !== "GET") {
+        response.setHeader("Allow", "GET");
+        sendError(response, 405, "Read the Manager catalog with GET.");
+        return true;
+      }
+      try {
+        const catalog = await runtime.readCatalog(catalogKind, readManagedSkills);
+        response.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
+        }).end(JSON.stringify(catalog));
+      } catch {
+        sendError(response, 503, "Hermes could not report the current Manager catalog.");
+      }
+      return true;
+    }
     const conversation = new ManagerConversation(settingsFile + ".manager.sqlite", profile);
     if (request.url === resetRoute) {
       if (request.method !== "POST") {

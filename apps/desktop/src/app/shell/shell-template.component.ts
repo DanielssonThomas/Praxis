@@ -61,6 +61,17 @@ export class ShellTemplate {
         this.navigation.command.reset();
         await this.updateDesktop();
         return;
+      case "manager-catalog": {
+        if (this.navigation.view().id !== managerView.id) {
+          this.feedback.set("Open Manager to see its Hermes capabilities.");
+          return;
+        }
+        this.navigation.command.reset();
+        this.feedback.set("Reading the Hermes catalog…");
+        const error = await this.managerCommands.showCatalog(command.catalog);
+        if (this.navigation.view().id === managerView.id) this.feedback.set(error ?? "");
+        return;
+      }
       case "manager-reset": {
         if (this.updating) {
           this.feedback.set("Wait for the Praxis update to finish before resetting the Manager.");

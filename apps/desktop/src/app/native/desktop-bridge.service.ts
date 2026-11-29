@@ -5,7 +5,8 @@ import { commands } from "../../generated/desktop-ipc";
 import type { DesktopUpdateProgress, ManagerFrame, ManagerTurnRequest } from "../../generated/desktop-ipc";
 
 export type {
-  ActivityCard, DecideActivityRequest, ManagerAction, ManagerConnection, ManagerContext, ManagerFrame, ManagerMessage, ManagerResource,
+  ActivityCard, DecideActivityRequest, ManagerAction, ManagerCatalogEntry, ManagerCatalogKind, ManagerConnection, ManagerContext,
+  ManagerFrame, ManagerMessage, ManagerResource,
   OperatorDecision, OverviewPane, OverviewProjection, SessionControl, SessionControlRequest,
   SetupCodexStatus, SetupEffort, SetupEnvironment, SetupInventory, SetupModelChoice, SetupProviderKind,
   SetupProviderPage, UsageMeasurement, WorkflowError,
@@ -23,6 +24,7 @@ export class DesktopBridge {
   readonly setupCodexSignIn = commands.setupCodexSignIn;
   readonly openSetupProviderPage = commands.openSetupProviderPage;
   readonly unlockManager = commands.unlockManager;
+  readonly managerCatalog = commands.managerCatalog;
   readonly lockManager = commands.lockManager;
   readonly resetManager = commands.resetManager;
   readonly unlockOverview = commands.unlockOverview;

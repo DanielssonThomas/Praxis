@@ -1,4 +1,6 @@
-use crate::models::manager::{ManagerFrame, ManagerHistory, ManagerTurnRequest};
+use crate::models::manager::{
+    ManagerCatalogEntry, ManagerCatalogKind, ManagerFrame, ManagerHistory, ManagerTurnRequest,
+};
 use crate::models::workflow_error::{WorkflowError, WorkflowErrorCode};
 use crate::services::host_http::{HostClient, read_json, transport_error};
 use crate::state::host::ManagedHost;
@@ -28,6 +30,42 @@ pub(crate) async fn unlock(
     let history = read_json(accepted(response)?, 1024 * 1024).await?;
     sessions.remember(SCOPE, authorization);
     Ok(history)
+}
+
+pub(crate) async fn catalog(
+    client: &HostClient,
+    host: &ManagedHost,
+    sessions: &OperatorSessions,
+    kind: ManagerCatalogKind,
+) -> Result<Vec<ManagerCatalogEntry>, WorkflowError> {
+    let authorization = sessions.get(SCOPE).ok_or_else(|| {
+        WorkflowError::new(
+            WorkflowErrorCode::Locked,
+            "Open Manager before checking its Hermes capabilities.",
+        )
+    })?;
+    let path = match kind {
+        ManagerCatalogKind::Skills => "/api/manager/catalog/skills",
+        ManagerCatalogKind::Tools => "/api/manager/catalog/tools",
+    };
+    let response = client
+        .request(host, Method::GET, path)?
+        .header(AUTHORIZATION, authorization)
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(transport_error)?;
+    match response.status() {
+        StatusCode::OK => Ok(read_json(response, 4 * 1024 * 1024).await?),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            sessions.clear(SCOPE);
+            Err(denied())
+        }
+        _ => Err(WorkflowError::new(
+            WorkflowErrorCode::Unavailable,
+            "Hermes could not report the current Manager catalog.",
+        )),
+    }
 }
 
 pub(crate) async fn reset(

@@ -1,6 +1,8 @@
 import { computed, inject, Injectable, signal } from "@angular/core";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
-import type { ManagerContext, ManagerFrame, ManagerMessage, UsageMeasurement, WorkflowError } from "../../native/desktop-bridge.service";
+import type {
+  ManagerCatalogEntry, ManagerCatalogKind, ManagerContext, ManagerFrame, ManagerMessage, UsageMeasurement, WorkflowError,
+} from "../../native/desktop-bridge.service";
 import { managerCards } from "./manager-view.model";
 import type { ManagerCardSelection, ManagerProgress, ManagerTurn } from "./manager-view.model";
 
@@ -12,6 +14,7 @@ export class ManagerService {
   private generation = 0;
   private deviceAttempted = false;
   private resetting = false;
+  private catalogRequest = 0;
   private readonly pending = signal<{ turnId: string; prompt: string } | null>(null);
   private readonly selection = signal<ManagerCardSelection | null>(null);
   readonly supported = this.native.available;
@@ -21,6 +24,7 @@ export class ManagerService {
   readonly reconnectable = computed(() => this.pending() !== null && !this.active());
   readonly history = signal<readonly ManagerMessage[]>([]);
   readonly turns = signal<readonly ManagerTurn[]>([]);
+  readonly catalog = signal<{ kind: ManagerCatalogKind; entries: ManagerCatalogEntry[] } | null>(null);
   readonly selectedCard = this.selection.asReadonly();
   private readonly usage = signal<UsageMeasurement | null>(null);
   private readonly context = signal<ManagerContext | null>(null);
@@ -57,6 +61,7 @@ export class ManagerService {
   async lock(): Promise<void> {
     this.unlocking.set(true);
     this.unlocked.set(false);
+    this.closeCatalog();
     this.generation++;
     this.active.set(false);
     this.progress.set(null);
@@ -70,6 +75,31 @@ export class ManagerService {
     } finally {
       this.unlocking.set(false);
     }
+  }
+
+  async showCatalog(kind: ManagerCatalogKind): Promise<string | undefined> {
+    if (!this.unlocked()) return "Open Manager before checking its Hermes capabilities.";
+    const request = ++this.catalogRequest;
+    const unavailable = "Hermes could not report the current Manager catalog.";
+    try {
+      const result = await this.native.managerCatalog(kind);
+      if (request !== this.catalogRequest || !this.unlocked()) return;
+      if (result.status === "error") {
+        if (result.error?.code === "denied" || result.error?.code === "locked") {
+          this.unlocked.set(false);
+          this.closeCatalog();
+        }
+        return this.message(result.error, unavailable);
+      }
+      this.catalog.set({ kind, entries: result.data });
+    } catch {
+      if (request === this.catalogRequest) return unavailable;
+    }
+  }
+
+  closeCatalog(): void {
+    this.catalogRequest++;
+    this.catalog.set(null);
   }
 
   async reset(): Promise<string | undefined> {

@@ -27,6 +27,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             kanban::kanban_link_issue,
             kanban::kanban_open_issue,
             manager::unlock_manager,
+            manager::manager_catalog,
             manager::lock_manager,
             manager::manager_turn,
             manager::reset_manager,

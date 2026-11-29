@@ -6,6 +6,7 @@ import {
   contractVersion, eventSchema, githubIssueReferenceSchema, taskSchema,
 } from "@praxis/contracts";
 import type { GitHubIssueReference, Task, TaskId } from "@praxis/contracts";
+import { hermesEnvironment } from "@praxis/hermes-runtime";
 import { OperationalStoreError } from "@praxis/state";
 import type { OperationalStore } from "@praxis/state";
 import { z } from "zod";
@@ -42,15 +43,19 @@ function hash(value: unknown): string {
 export class HermesKanban {
   readonly #executable: string;
   readonly #home: string;
+  readonly #runtimeHome: string | undefined;
   readonly #board: string;
 
-  constructor({ executable, home, board = "default" }: { executable: string; home: string; board?: string }) {
+  constructor({ executable, home, runtimeHome, board = "default" }: {
+    executable: string; home: string; runtimeHome?: string; board?: string;
+  }) {
     const parsed = boardSchema.safeParse(board);
     if (!executable || !home || !parsed.success) {
       throw new KanbanError("invalid_input", "Configure a native Hermes executable, home and board slug.");
     }
     this.#executable = executable;
     this.#home = resolve(home);
+    this.#runtimeHome = runtimeHome === undefined ? undefined : resolve(runtimeHome);
     this.#board = parsed.data;
   }
 
@@ -87,15 +92,12 @@ export class HermesKanban {
 
   async #read(args: string[], taskId?: string): Promise<unknown> {
     try {
-      const { stdout } = await execute(this.#executable, ["kanban", "--board", this.#board, ...args], {
-        env: {
-          PATH: process.env.PATH,
-          HOME: process.env.HOME,
-          HERMES_HOME: this.#home,
-          HERMES_DISABLE_LAZY_INSTALLS: "1",
-          HERMES_NO_SYSTEMD: "1",
-          TERM: "dumb",
-        },
+      const env = hermesEnvironment(this.#runtimeHome ?? this.#home);
+      const profile = this.#runtimeHome === undefined ? [] : ["-p", "default"];
+      if (this.#runtimeHome !== undefined) env.HERMES_KANBAN_HOME = this.#home;
+      const { stdout } = await execute(this.#executable, [...profile, "kanban", "--board", this.#board, ...args], {
+        env,
+        windowsHide: true,
         timeout: 8_000,
         maxBuffer: 4 * 1024 * 1024,
       });

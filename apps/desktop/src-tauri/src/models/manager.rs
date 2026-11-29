@@ -75,6 +75,20 @@ pub(crate) struct ManagerHistory {
     context: Option<ManagerContext>,
 }
 
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ManagerCatalogKind {
+    Skills,
+    Tools,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+pub(crate) struct ManagerCatalogEntry {
+    name: String,
+    description: String,
+    available: bool,
+}
+
 impl ManagerFrame {
     pub(crate) fn settled(&self) -> bool {
         matches!(self, Self::Snapshot { snapshot, .. } if snapshot.status.is_settled())
