@@ -50,8 +50,13 @@ export const installedPolicyDirectory = (profileDirectory) => join(profileDirect
 async function repairableFiles(target, source) {
   const installed = await inventory(target);
   const bundled = await inventory(source);
+  if (digest(bundled.bytes) !== manifestDigest) throw new Error("Invalid packaged Axiom manifest.");
   const expected = new Map([[manifestName, bundled.bytes]]);
-  for (const { path } of installed.files) expected.set(path, await policyFile(source, path));
+  for (const { path, digest: expectedDigest } of installed.files) {
+    const original = await policyFile(source, path);
+    if (digest(original) !== expectedDigest) throw new Error("Invalid packaged Axiom file.");
+    expected.set(path, original);
+  }
 
   // Hermes can add its installation identity and Python's bytecode cache after loading the plugin.
   const directories = new Set(["__pycache__"]);
@@ -90,29 +95,24 @@ export async function installDesktopPolicy(directory) {
   try {
     await mkdir(dirname(target), { recursive: true, mode: 0o700 });
     if (!await isPhysicalPath(dirname(target))) throw new Error("The plugin folder was redirected.");
-    if (!await present(target)) {
-      const stage = join(directory, `.praxis-policy-${randomUUID()}`);
-      try {
+    // Stage beside the plugin so an interrupted repair cannot leave extra files in its inventory.
+    const stage = join(directory, `.praxis-policy-${randomUUID()}`);
+    try {
+      if (!await present(target)) {
         await cp(bundledPolicy, stage, { recursive: true, errorOnExist: true, force: false });
         if (!await policyInstalled(stage)) throw new Error("The staged Axiom policy is invalid.");
         await rename(stage, target);
-      } finally {
-        await rm(stage, { recursive: true, force: true });
-      }
-    } else if (!await policyInstalled(target)) {
-      const repairs = await repairableFiles(target, bundledPolicy);
-      // Each replacement publishes verified bytes atomically. A retry can finish an interrupted repair.
-      for (const { path, original, current } of repairs) {
-        const file = join(target, path);
-        const stage = file + "." + randomUUID();
-        try {
+      } else if (!await policyInstalled(target)) {
+        const repairs = await repairableFiles(target, bundledPolicy);
+        // Each replacement publishes verified bytes atomically. A retry can finish an interrupted repair.
+        for (const { path, original, current } of repairs) {
           if (!(await policyFile(target, path)).equals(current)) throw new Error("The Axiom bundle changed during repair.");
           await writeFile(stage, original, { flag: "wx", mode: 0o600 });
-          await rename(stage, file);
-        } finally {
-          await rm(stage, { force: true });
+          await rename(stage, join(target, path));
         }
       }
+    } finally {
+      await rm(stage, { recursive: true, force: true });
     }
     if (!await policyInstalled(target)) throw new Error("The installed Axiom policy is invalid.");
   } catch {

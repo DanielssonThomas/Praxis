@@ -209,8 +209,11 @@ test("approved Windows setup enforces scoped Axiom tool calls and repairs the re
     assert.ok(observed.has(prompt));
   }
   let page = await reopen();
-  await page.getByRole("button", { name: "Open workspace" }).click();
-  await page.getByRole("button", { name: "Lock manager", exact: true }).waitFor();
+  const entry = page.getByRole("button", { name: "Open workspace", exact: true });
+  const lock = page.getByRole("button", { name: "Lock manager", exact: true });
+  await entry.or(lock).first().waitFor();
+  if (await entry.isVisible()) await entry.click();
+  await lock.waitFor();
   await request(page, "Read the first scoped fixture task.");
   await requestNative("Read the unshared fixture task.", "session_scope_axiom_fixture");
   const soul = join(manager, "SOUL.md");
