@@ -407,6 +407,12 @@ async function launchNativeFixture(root, home) {
     ].join("\n"));
     const { stdout: version } = await exec(executable, ["--version"], { env, windowsHide: true, timeout: 15_000 });
     assert.match(version, /Hermes Agent v?0\.23\.5\b/);
+    const source = process.env.PRAXIS_HERMES_WORKTREE_SOURCE ?? releaseRoot;
+    assert.ok(source, "Set PRAXIS_HERMES_WORKTREE_SOURCE to the pinned checkout when the launcher has no release root.");
+    const { stdout: revision } = await exec("git", ["-C", source, "rev-parse", "HEAD"], {
+      env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "NUL" }, windowsHide: true, timeout: 10_000,
+    });
+    assert.equal(revision.trim(), "a428f5344f777ccafe389c79d5b09384abef1437");
     gateway = spawn(python, ["-I", "-c", "from hermes_cli.main import main; main()", "gateway", "run"], {
       env, cwd: root, stdio: "ignore", windowsHide: true,
     });
@@ -438,7 +444,7 @@ function readNativeBoard(path, observe) {
 }
 
 test("pinned Windows Hermes owner writes a relative canary in the actual approved worktree", {
-  timeout: 140_000, skip: process.platform !== "win32" || process.env.PRAXIS_HERMES_WORKTREE_LIVE !== "1",
+  timeout: 300_000, skip: process.platform !== "win32" || process.env.PRAXIS_HERMES_WORKTREE_LIVE !== "1",
 }, async (t) => {
   let runtime;
   const fixture = await prepare(t, { launchNative: async (root, home) => runtime = await launchNativeFixture(root, home) });
@@ -472,8 +478,9 @@ test("pinned Windows Hermes owner writes a relative canary in the actual approve
   assert.equal(observed.worktree.retention, "review");
   assert.equal(await readFile(join(card.workspace_path, "native-canary.txt"), "utf8"), canary);
   await runtime.archive(card.id);
+  // Hermes holds terminal worker PIDs for two minutes and reaps on the next native tick.
   await until(async () => (await pane(reopened)).worktree.retention === "modified",
-    "The archived native attempt did not yield an exact settled retention observation.", 30_000);
+    "The archived native attempt did not yield an exact settled retention observation.", 200_000);
   assert.equal(await readFile(join(card.workspace_path, "native-canary.txt"), "utf8"), canary);
   t.diagnostic("Hermes 0.23.5 executed a real relative file-tool write in the approved trunk worktree and retained the result on host reopen.");
 });
