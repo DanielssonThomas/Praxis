@@ -1,0 +1,83 @@
+@if (native) {
+  <section class="workspace-panel" aria-labelledby="workspace-preferences-title">
+    <header>
+      <h2 id="workspace-preferences-title">Workspaces</h2>
+      <button praxisButton type="button" aria-controls="workspace-preferences"
+        [attr.aria-expanded]="expanded()" [disabled]="busy()" (click)="toggle()">
+        {{ expanded() ? "Hide workspaces" : "Manage workspaces" }}
+      </button>
+    </header>
+    <div id="workspace-preferences" [hidden]="!expanded()">
+      <p class="feedback" role="status">{{ feedback() }}</p>
+      @if (expanded()) {
+        @if (registry(); as current) {
+          <div class="workspace-controls">
+            @if (current.workspaces.length) {
+              <label class="field active">
+                <span>Active workspace</span>
+                <select #selection [disabled]="busy()" (change)="select(selection)">
+                  @for (workspace of current.workspaces; track workspace.id) {
+                    <option [value]="workspace.id" [selected]="workspace.id === current.selected?.id">{{ workspace.name }}</option>
+                  }
+                </select>
+              </label>
+            }
+            <form aria-label="Create a workspace" (submit)="create($event)">
+              <fieldset [disabled]="busy()">
+                <legend>Create a workspace</legend>
+                <div class="identity-fields">
+                  <label class="field">
+                    <span>Workspace name</span>
+                    <input #workspaceName required maxlength="100" [value]="name()" (input)="name.set(workspaceName.value)">
+                  </label>
+                  <label class="field">
+                    <span>Scope</span>
+                    <select #workspaceKind [value]="kind()" (change)="changeKind(workspaceKind.value)">
+                      <option value="personal">Personal</option>
+                      <option value="work">Work</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="root-field">
+                  <label class="field">
+                    <span>Workspace folder</span>
+                    <input #rootFolder required maxlength="2048" [value]="root()" (input)="root.set(rootFolder.value)">
+                  </label>
+                  <button praxisButton type="button" (click)="pickRoot()">Choose folder</button>
+                </div>
+                <div class="actions">
+                  <button praxisButton type="submit">Create workspace</button>
+                </div>
+              </fieldset>
+            </form>
+          </div>
+          @if (current.selected; as workspace) {
+            <div class="workspace-details" aria-label="Active workspace details">
+              <dl class="paths">
+                <dt>Workspace folder</dt><dd>{{ workspace.root }}</dd>
+                <dt>Checkouts</dt><dd>{{ workspace.locations.checkouts }}</dd>
+                <dt>Cache</dt><dd>{{ workspace.locations.cache }}</dd>
+                <dt>Knowledge</dt><dd>{{ workspace.locations.knowledge }}</dd>
+                <dt>State</dt><dd>{{ workspace.locations.state }}</dd>
+                <dt>Artifacts</dt><dd>{{ workspace.locations.artifacts }}</dd>
+              </dl>
+              <dl class="milestones" aria-label="Onboarding">
+                <dt>Workspace folders</dt><dd>{{ statusLabels[workspace.rootStatus] }}</dd>
+                <dt>Repository selection</dt><dd>{{ statusLabels[workspace.onboarding.discovery] }}</dd>
+                <dt>Manager initialization</dt><dd>{{ statusLabels[workspace.onboarding.managerInit] }}</dd>
+              </dl>
+              @if (workspace.onboarding.discovery === "waiting") {
+                <button praxisButton type="button" [disabled]="busy()" (click)="choose('defer')">Defer repository selection</button>
+              } @else if (workspace.onboarding.discovery === "skipped") {
+                <button praxisButton type="button" [disabled]="busy()" (click)="choose('resume')">Resume repository selection</button>
+              }
+            </div>
+          }
+        } @else {
+          <praxis-operator-unlock formName="Open workspace preferences" action="Open workspace preferences"
+            [busy]="busy()" (credentialSubmitted)="unlock($event)" />
+        }
+      }
+    </div>
+  </section>
+}

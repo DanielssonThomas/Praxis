@@ -38,6 +38,94 @@ function installSettingsFixture() {
   window.isTauri = true;
 }
 
+function installWorkspaceRegistryFixture() {
+  const session = "praxis-workspace-fixture";
+  const empty = { records: [], selected: null };
+  const state = () => JSON.parse(sessionStorage.getItem(session) ?? JSON.stringify(empty));
+  const snapshot = ({ records, selected }) => ({
+    defaultRoot: "/fixture/workspace",
+    workspaces: records.map(({ id, name, kind }) => ({ id, name, kind })),
+    selected: records.find(({ id }) => id === selected) ?? null,
+  });
+  const invoke = window.__TAURI_INTERNALS__.invoke.bind(window.__TAURI_INTERNALS__);
+  window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+    const current = state();
+    switch (command) {
+      case "host_status": return { stage: "ready", nodeVersion: "24.22.3", managerConnection: "connected", deviceOperator: true };
+      case "unlock_workspace_registry":
+      case "read_workspace_registry": return snapshot(current);
+      case "pick_workspace_root": return "/fixture/selected";
+      case "create_workspace": {
+        const record = args.workspace;
+        if (!record.root.startsWith("/")) throw { code: "invalid_input", message: "Choose a writable folder." };
+        const id = "workspace_" + (current.records.length + 1);
+        current.records.push({
+          schemaVersion: 1, ...record, id, rootStatus: "ready",
+          onboarding: { discovery: "waiting", managerInit: "unavailable" },
+          locations: Object.fromEntries(Object.entries({
+            cache: "cache", knowledge: "knowledge", checkouts: "worktrees", state: "state", artifacts: "artifacts",
+          }).map(([key, name]) => [key, record.root + "/praxis/" + name])),
+        });
+        current.selected = id;
+        break;
+      }
+      case "select_workspace": current.selected = args.selection.id; break;
+      case "choose_workspace_onboarding": {
+        const selected = current.records.find(({ id }) => id === args.choice.id);
+        selected.onboarding.discovery = args.choice.decision === "defer" ? "skipped" : "waiting";
+        break;
+      }
+      default: return invoke(command, args);
+    }
+    sessionStorage.setItem(session, JSON.stringify(current));
+    return snapshot(current);
+  };
+}
+
+function installWorkspaceAuthorizationFixture() {
+  let managed = true;
+  const native = window.__TAURI_INTERNALS__;
+  const invoke = native.invoke.bind(native);
+  window.workspaceAuthorizationFixture = {
+    pending: false,
+    manualUnlocks: 0,
+    revoke() {
+      managed = false;
+      document.dispatchEvent(new Event("visibilitychange"));
+    },
+    reconnect() {
+      const storage = "praxis-workspace-fixture";
+      const { records: [previous] } = JSON.parse(sessionStorage.getItem(storage));
+      const selected = "workspace_reconnected";
+      const root = "/fixture/reconnected";
+      const locations = Object.fromEntries(Object.entries(previous.locations).map(([name, path]) =>
+        [name, path.replace(previous.root, root)]));
+      sessionStorage.setItem(storage, JSON.stringify({
+        records: [{ ...previous, id: selected, name: "Reconnected workspace", root, locations }], selected,
+      }));
+      managed = true;
+      document.dispatchEvent(new Event("visibilitychange"));
+    },
+  };
+  native.invoke = async (command, args) => {
+    if (command === "host_status") {
+      return { stage: "ready", nodeVersion: "24.22.3", managerConnection: "connected", deviceOperator: managed };
+    }
+    if (command === "unlock_workspace_registry" && args.credential) {
+      if (args.credential !== "fixture-operator-manual") throw { code: "denied", message: "The operator credential was refused." };
+      window.workspaceAuthorizationFixture.manualUnlocks += 1;
+    }
+    const result = await invoke(command, args);
+    if (command === "choose_workspace_onboarding") {
+      await new Promise((resolve) => {
+        window.workspaceAuthorizationFixture.release = resolve;
+        window.workspaceAuthorizationFixture.pending = true;
+      });
+    }
+    return result;
+  };
+}
+
 for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 }]) {
   test("portable Settings groups and reachable keyboard save at " + viewport.width + " × " + viewport.height, async (t) => {
     const page = await open(t, viewport, "settings-panels-" + viewport.width, "#/settings", {
@@ -84,3 +172,103 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
     await capture(page, "settings-invalid-" + viewport.width);
   });
 }
+
+test("Workspace Settings choose a root, keep a decline, and restore the selected workspace", async (t) => {
+  const page = await open(t, { width: 360, height: 620 }, "settings-workspace-registry", "#/settings", {
+    initialize: `(${installSettingsFixture.toString()})(); (${installWorkspaceRegistryFixture.toString()})();`,
+  });
+  await page.getByRole("form", { name: "Portable settings" }).waitFor();
+  const openWorkspaces = page.getByRole("button", { name: "Manage workspaces" });
+  assert.equal(await openWorkspaces.isVisible(), true, "Settings must offer workspace preferences");
+  await openWorkspaces.press("Enter");
+  const panel = page.getByRole("region", { name: "Workspaces" });
+  const name = panel.getByRole("textbox", { name: "Workspace name" });
+  const root = panel.getByRole("textbox", { name: "Workspace folder" });
+  const scope = panel.getByRole("combobox", { name: "Scope" });
+  const create = panel.getByRole("button", { name: "Create workspace" });
+  assert.equal(await root.inputValue(), "/fixture/workspace");
+  await panel.getByRole("button", { name: "Choose folder" }).press("Enter");
+  await page.waitForFunction(() => [...document.querySelectorAll("#workspace-preferences input")]
+    .some(({ value }) => value === "/fixture/selected"));
+  assert.equal(await root.inputValue(), "/fixture/selected");
+  await name.fill("Work");
+  await scope.selectOption("work");
+  await root.fill("indeterminate");
+  await create.press("Enter");
+  await panel.getByText("Choose a writable folder.", { exact: true }).waitFor();
+  await root.fill("/fixture/selected");
+  await create.press("Enter");
+  await panel.getByText("/fixture/selected/praxis/knowledge", { exact: true }).waitFor();
+  await panel.getByText("Unavailable", { exact: true }).waitFor();
+  await panel.getByRole("button", { name: "Defer repository selection" }).press("Enter");
+  await panel.getByText("Skipped", { exact: true }).waitFor();
+
+  await name.fill("Personal");
+  await scope.selectOption("personal");
+  await root.fill("/fixture/personal");
+  await create.press("Enter");
+  await panel.getByText("/fixture/personal/praxis/knowledge", { exact: true }).waitFor();
+  await page.reload();
+  await openWorkspaces.press("Enter");
+  await panel.getByText("/fixture/personal/praxis/knowledge", { exact: true }).waitFor();
+  await panel.getByRole("combobox", { name: "Active workspace" }).selectOption({ label: "Work" });
+  await panel.getByText("Skipped", { exact: true }).waitFor();
+  assert.equal(await panel.evaluate((node) => node.scrollWidth <= node.clientWidth), true);
+  await capture(page, "settings-workspace-registry");
+});
+
+for (const reconnect of [false, true]) {
+  const caseName = reconnect ? "across managed reconnect" : "after managed access is lost";
+  test("Workspace Settings discards an old onboarding response " + caseName, async (t) => {
+    const page = await open(t, { width: 1280, height: 800 }, "workspace-late-authorization-" + reconnect, "#/settings", {
+      initialize: `(${installSettingsFixture})(); (${installWorkspaceRegistryFixture})(); (${installWorkspaceAuthorizationFixture})();`,
+    });
+    await page.getByRole("button", { name: "Manage workspaces" }).click();
+    const panel = page.getByRole("region", { name: "Workspaces" });
+    await panel.getByRole("textbox", { name: "Workspace name" }).fill("Disposable workspace");
+    await panel.getByRole("button", { name: "Create workspace" }).click();
+    const previousKnowledge = panel.getByText("/fixture/workspace/praxis/knowledge", { exact: true });
+    await previousKnowledge.waitFor();
+    await panel.getByRole("button", { name: "Defer repository selection" }).click();
+    await page.waitForFunction(() => window.workspaceAuthorizationFixture.pending);
+    await page.evaluate(() => window.workspaceAuthorizationFixture.revoke());
+    const unlock = panel.getByRole("form", { name: "Open workspace preferences" });
+    await unlock.waitFor();
+    assert.equal(await previousKnowledge.count(), 0);
+
+    const currentKnowledge = panel.getByText("/fixture/reconnected/praxis/knowledge", { exact: true });
+    if (reconnect) {
+      await page.evaluate(() => window.workspaceAuthorizationFixture.reconnect());
+      await currentKnowledge.waitFor();
+    }
+    await page.evaluate(async () => {
+      window.workspaceAuthorizationFixture.release();
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    assert.equal(await previousKnowledge.count(), 0, "A result from the revoked session must not republish workspace locations.");
+    assert.equal(await currentKnowledge.isVisible(), reconnect);
+    assert.equal(await unlock.isVisible(), !reconnect);
+  });
+}
+
+test("Workspace Settings accepts explicit operator access after managed access is lost", async (t) => {
+  const page = await open(t, { width: 1280, height: 800 }, "workspace-manual-after-device", "#/settings", {
+    initialize: `(${installSettingsFixture})(); (${installWorkspaceRegistryFixture})(); (${installWorkspaceAuthorizationFixture})();`,
+  });
+  await page.getByRole("button", { name: "Manage workspaces" }).click();
+  const panel = page.getByRole("region", { name: "Workspaces" });
+  await panel.getByRole("textbox", { name: "Workspace name" }).fill("Disposable workspace");
+  await panel.getByRole("button", { name: "Create workspace" }).click();
+  const knowledge = panel.getByText("/fixture/workspace/praxis/knowledge", { exact: true });
+  await knowledge.waitFor();
+
+  await page.evaluate(() => window.workspaceAuthorizationFixture.revoke());
+  const unlock = panel.getByRole("form", { name: "Open workspace preferences" });
+  await unlock.waitFor();
+  assert.equal(await knowledge.count(), 0);
+  await unlock.getByLabel("Operator token").fill("fixture-operator-manual");
+  await unlock.getByRole("button", { name: "Open workspace preferences" }).press("Enter");
+  await page.waitForFunction(() => window.workspaceAuthorizationFixture.manualUnlocks === 1);
+  await knowledge.waitFor();
+  assert.equal(await unlock.count(), 0);
+});

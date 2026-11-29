@@ -16,6 +16,7 @@ export const actionIdSchema = recordId("action");
 export const approvalIdSchema = recordId("approval");
 export const usageIdSchema = recordId("usage");
 export const principalIdSchema = recordId("principal");
+export const workspaceIdSchema = recordId("workspace");
 
 export type TaskId = z.infer<typeof taskIdSchema>;
 export type SessionId = z.infer<typeof sessionIdSchema>;
@@ -23,6 +24,26 @@ export type EventId = z.infer<typeof eventIdSchema>;
 export type ActionId = z.infer<typeof actionIdSchema>;
 export type ApprovalId = z.infer<typeof approvalIdSchema>;
 export type UsageId = z.infer<typeof usageIdSchema>;
+export type WorkspaceId = z.infer<typeof workspaceIdSchema>;
+
+export const workspaceKindSchema = z.enum(["personal", "work"]);
+export const workspaceModeSchema = z.enum(["new", "existing"]);
+export const workspaceMilestoneSchema = z.enum(["discovery", "managerInit"]);
+export const workspaceStatusSchema = z.enum(["ready", "preparing", "waiting", "failed", "skipped", "unavailable"]);
+export type WorkspaceMilestone = z.infer<typeof workspaceMilestoneSchema>;
+export type WorkspaceStatus = z.infer<typeof workspaceStatusSchema>;
+
+const workspaceName = z.string().trim().min(1).max(100).regex(/^[^\p{Cc}]+$/u);
+const workspaceRoot = z.string().min(1).max(2048).regex(/^[^\p{Cc}]+$/u);
+export const createWorkspaceSchema = z.strictObject({
+  name: workspaceName, root: workspaceRoot, kind: workspaceKindSchema, mode: workspaceModeSchema,
+});
+export const workspaceRecordSchema = createWorkspaceSchema.extend({
+  ...version,
+  id: workspaceIdSchema,
+  onboarding: z.strictObject({ discovery: workspaceStatusSchema, managerInit: workspaceStatusSchema }),
+});
+export type WorkspaceRecord = z.infer<typeof workspaceRecordSchema>;
 
 export const taskSchema = z.strictObject({
   ...version,

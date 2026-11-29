@@ -6,6 +6,7 @@ pub(crate) mod overview;
 mod reports;
 mod settings;
 mod update;
+mod workspaces;
 
 use tauri::Wry;
 use tauri_specta::{Builder, ErrorHandlingMode, collect_commands};
@@ -47,6 +48,12 @@ pub(crate) fn registry() -> Builder<Wry> {
             reports::clear_report_history,
             settings::read_settings,
             settings::save_settings,
+            workspaces::read_workspace_registry,
+            workspaces::unlock_workspace_registry,
+            workspaces::create_workspace,
+            workspaces::select_workspace,
+            workspaces::choose_workspace_onboarding,
+            workspaces::pick_workspace_root,
             update::update_desktop,
         ])
         .error_handling(ErrorHandlingMode::Result)

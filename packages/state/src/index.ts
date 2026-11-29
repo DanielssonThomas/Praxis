@@ -16,8 +16,10 @@ import type { Event, Session, Task, Usage } from "@praxis/contracts";
 import type { ZodType } from "zod";
 import { z } from "zod";
 import { initializeManagement, ManagementQueue } from "./management.js";
+import { initializeWorkspaces, WorkspaceRegistry, WorkspaceRegistryError } from "./workspaces.js";
 export { managementWorkSchema } from "./management.js";
 export type { ManagementClaim, ManagementEntry, ManagementWork } from "./management.js";
+export { WorkspaceRegistryError } from "./workspaces.js";
 
 type StoredRecord = Task | Session | Event | Usage;
 type WriteResult = "inserted" | "duplicate";
@@ -54,7 +56,7 @@ function storage<T>(operation: string, execute: () => T): T {
   try {
     return execute();
   } catch (error) {
-    if (error instanceof OperationalStoreError) throw error;
+    if (error instanceof OperationalStoreError || error instanceof WorkspaceRegistryError) throw error;
     throw new OperationalStoreError("storage_failure", `Could not ${operation} operational state`, { cause: error });
   }
 }
@@ -106,6 +108,7 @@ function initialize(database: DatabaseSync): void {
 export class OperationalStore {
   readonly #database: DatabaseSync;
   readonly management: ManagementQueue;
+  #workspaces?: WorkspaceRegistry;
 
   constructor(path: string) {
     this.#database = storage("open", () => new DatabaseSync(path, { timeout: 5_000 }));
@@ -123,6 +126,14 @@ export class OperationalStore {
       recordUsage: (usage) => this.recordUsage(usage),
       appendEvent: (event) => this.appendEvent(event),
     });
+  }
+
+  get workspaces(): WorkspaceRegistry {
+    if (!this.#workspaces) {
+      this.#transaction(() => initializeWorkspaces(this.#database));
+      this.#workspaces = new WorkspaceRegistry(this.#database, (write) => this.#transaction(write));
+    }
+    return this.#workspaces;
   }
 
   close(): void {
