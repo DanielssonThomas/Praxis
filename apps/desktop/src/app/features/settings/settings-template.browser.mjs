@@ -88,6 +88,7 @@ function installWorkspaceAuthorizationFixture() {
   const invoke = native.invoke.bind(native);
   window.workspaceAuthorizationFixture = {
     pending: false,
+    manualUnlocks: 0,
     revoke() {
       managed = false;
       document.dispatchEvent(new Event("visibilitychange"));
@@ -109,6 +110,10 @@ function installWorkspaceAuthorizationFixture() {
   native.invoke = async (command, args) => {
     if (command === "host_status") {
       return { stage: "ready", nodeVersion: "24.22.3", managerConnection: "connected", deviceOperator: managed };
+    }
+    if (command === "unlock_workspace_registry" && args.credential) {
+      if (args.credential !== "fixture-operator-manual") throw { code: "denied", message: "The operator credential was refused." };
+      window.workspaceAuthorizationFixture.manualUnlocks += 1;
     }
     const result = await invoke(command, args);
     if (command === "choose_workspace_onboarding") {
@@ -245,3 +250,25 @@ for (const reconnect of [false, true]) {
     assert.equal(await unlock.isVisible(), !reconnect);
   });
 }
+
+test("Workspace Settings accepts explicit operator access after managed access is lost", async (t) => {
+  const page = await open(t, { width: 1280, height: 800 }, "workspace-manual-after-device", "#/settings", {
+    initialize: `(${installSettingsFixture})(); (${installWorkspaceRegistryFixture})(); (${installWorkspaceAuthorizationFixture})();`,
+  });
+  await page.getByRole("button", { name: "Manage workspaces" }).click();
+  const panel = page.getByRole("region", { name: "Workspaces" });
+  await panel.getByRole("textbox", { name: "Workspace name" }).fill("Disposable workspace");
+  await panel.getByRole("button", { name: "Create workspace" }).click();
+  const knowledge = panel.getByText("/fixture/workspace/praxis/knowledge", { exact: true });
+  await knowledge.waitFor();
+
+  await page.evaluate(() => window.workspaceAuthorizationFixture.revoke());
+  const unlock = panel.getByRole("form", { name: "Open workspace preferences" });
+  await unlock.waitFor();
+  assert.equal(await knowledge.count(), 0);
+  await unlock.getByLabel("Operator token").fill("fixture-operator-manual");
+  await unlock.getByRole("button", { name: "Open workspace preferences" }).press("Enter");
+  await page.waitForFunction(() => window.workspaceAuthorizationFixture.manualUnlocks === 1);
+  await knowledge.waitFor();
+  assert.equal(await unlock.count(), 0);
+});

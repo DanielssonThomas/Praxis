@@ -108,27 +108,31 @@ export class WorkspacePreferencesOrganism {
     this.feedback.set("Loading workspace preferences…");
     try {
       const result = await operation();
-      if (!this.isCurrent(attempt)) return null;
+      if (!this.isCurrent(attempt, credential !== undefined)) return null;
       if (result.status === "error") {
         const { code, message } = result.error;
         if (code === "locked" || code === "denied") this.registry.set(null);
         this.feedback.set(code === "locked" ? "" : message);
         return null;
       }
-      if (credential !== undefined && !this.operator.acceptUnlock("workspaces", credential)) return null;
+      if (credential !== undefined && !this.operator.acceptUnlock("workspaces", credential)) {
+        this.feedback.set("The local workspace registry is unavailable.");
+        return null;
+      }
       if (!this.root()) this.root.set(result.data.defaultRoot);
       this.registry.set(result.data);
       this.feedback.set(success);
       return result.data;
     } catch {
-      if (this.isCurrent(attempt)) this.feedback.set("Workspace preferences are unavailable.");
+      if (this.isCurrent(attempt, credential !== undefined)) this.feedback.set("Workspace preferences are unavailable.");
       return null;
     } finally {
       if (attempt === this.attempt) this.busy.set(false);
     }
   }
 
-  private isCurrent(attempt: number): boolean {
-    return attempt === this.attempt && this.operator.canRead("workspaces");
+  private isCurrent(attempt: number, unlocking = false): boolean {
+    // An authenticated unlock can replace a revoked scope. acceptUnlock checks current host access.
+    return attempt === this.attempt && (unlocking || this.operator.canRead("workspaces"));
   }
 }
