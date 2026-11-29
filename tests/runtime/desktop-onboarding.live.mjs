@@ -106,7 +106,7 @@ test("Linux packaged approval provisions the verified Axiom policy for a native 
   await writeFile(authorityFile, JSON.stringify(authority));
   const { manager, managerProfile } = JSON.parse(await readFile(join(root, "connection.json"), "utf8"));
   shell = spawn(node, [join(host, "app/dist/cli.js")], {
-    env: { ...environment, PRAXIS_DESKTOP_HOST: "1", PRAXIS_PORT: "0" }, stdio: "ignore",
+    env: { ...environment, PRAXIS_DESKTOP_HOST: "1", PRAXIS_PORT: "0" }, stdio: ["pipe", "ignore", "ignore"],
   });
   const runtime = new HermesRuntime({
     origin: `http://127.0.0.1:${manager.port}/p/${managerProfile}`, apiKey: manager.gateway,

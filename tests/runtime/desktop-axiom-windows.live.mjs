@@ -128,9 +128,20 @@ test("approved Windows setup enforces scoped Axiom tool calls and repairs the re
   };
   const observed = new Set();
   const tool = "mcp__praxis__inspect_task";
+  const skill = "fixture-windows-skill";
+  const argument = "Check THIS argument.\nKeep this second line.";
+  const skillCommand = `/${skill} ${argument}`;
+  const skillMarker = "PRAXIS_WINDOWS_REUSE_FIXTURE_SKILL";
+  const skillAnswer = "Hermes activated the fixture skill after restart.";
+  let skillInvoked = false;
   const provider = await providerFixture((call) => {
     const lastUser = call.messages.findLastIndex(({ role }) => role === "user");
     const input = call.messages[lastUser]?.content;
+    if (typeof input === "string" && input.startsWith(`[IMPORTANT: The user has invoked the "${skill}" skill,`)
+        && input.includes(skillMarker) && input.includes(argument)) {
+      skillInvoked = true;
+      return reply(skillAnswer);
+    }
     const turn = turns[input];
     const names = call.tools?.map(({ function: item }) => item.name) ?? [];
     if (!turn || !names.length) return reply("Fixture title");
@@ -161,6 +172,10 @@ test("approved Windows setup enforces scoped Axiom tool calls and repairs the re
   await writeFile(join(source, "config.yaml"), JSON.stringify({ model: {
     provider: "custom", default: "fake-model", base_url: provider.origin, api_key: "fixture-only", context_length: 128000,
   } }));
+  const skillDirectory = join(source, "skills", skill);
+  await mkdir(skillDirectory, { recursive: true });
+  await writeFile(join(skillDirectory, "SKILL.md"),
+    `---\nname: ${skill}\ndescription: A disposable Windows fixture skill.\n---\n\n# Fixture\n${skillMarker}\n`);
   const manifest = JSON.parse(await readFile(join(bundled, "axiom-bundle.json"), "utf8"));
   const checker = "checker.mjs";
   const checkerBytes = await readFile(join(bundled, checker));
@@ -241,6 +256,15 @@ test("approved Windows setup enforces scoped Axiom tool calls and repairs the re
   if (await entry.isVisible()) await entry.click();
   await lock.waitFor();
   await request(page, "Read the first scoped fixture task.");
+  const conversation = page.getByRole("log");
+  await eventually(async () => {
+    await command(page, skillCommand);
+    return await page.getByRole("textbox", { name: "Command", exact: true }).inputValue() === "";
+  }, "Manager did not accept the fixture's native skill command.");
+  await conversation.getByText(skillAnswer, { exact: true }).waitFor();
+  await conversation.getByText(skillCommand, { exact: true }).waitFor();
+  assert.ok(skillInvoked);
+  assert.equal(await conversation.getByText(skillMarker).count(), 0);
   await page.screenshot({ path: join(directory, "restarted-manager.png") });
   await requestNative("Read the unshared fixture task.", "session_scope_axiom_fixture");
   const soul = join(manager, "SOUL.md");
@@ -289,7 +313,7 @@ test("approved Windows setup enforces scoped Axiom tool calls and repairs the re
   for (const [name, original] of profileFiles) assert.deepEqual(await readFile(join(manager, name)), original);
   assert.deepEqual(await readFile(instanceFile), identity);
   t.diagnostic(`Windows x64, ${desktop.webview}, Hermes ${hermesVersion}, bundled Node.js ${packageVersion}, bundle ${manifest.digest}`);
-  t.diagnostic("Observed installed runtime reuse, authenticated Manager handoff and restart, allowed and out-of-scope MCP reads, live hook rejection, refused arbitrary repair, and preserved Manager conversation, profile settings and Axiom identity after approved repair.");
+  t.diagnostic("Observed installed runtime reuse, authenticated Manager handoff, native skill execution after restart, allowed and out-of-scope MCP reads, live hook rejection, refused arbitrary repair, and preserved Manager conversation, profile settings and Axiom identity after approved repair.");
 });
 
 test("fresh Windows desktop retries an invalid provider, downloads Hermes, and opens authenticated Manager", {
@@ -351,9 +375,9 @@ test("fresh Windows desktop retries an invalid provider, downloads Hermes, and o
   await page.getByText("Downloading Hermes Agent…", { exact: true }).waitFor({ timeout: 60_000 });
   assert.equal(await approve.count(), 0);
   await page.screenshot({ path: join(directory, "download-progress.png") });
-  const outcome = setupDialog(page, "Download and setup complete").or(failure);
-  await outcome.waitFor({ timeout: 630_000 });
-  assert.equal(await failure.isVisible(), false, await failure.textContent({ timeout: 500 }).catch(() => null));
+  const complete = setupDialog(page, "Download and setup complete");
+  await complete.or(failure).waitFor({ timeout: 630_000 });
+  if (await failure.isVisible()) assert.fail((await failure.textContent()).trim());
   const stages = await page.evaluate(() => [...window.praxisObservedStages]);
   for (const label of ["Downloading Hermes Agent…", "Installing Python dependencies…", "Connecting to the Hermes Manager…"]) {
     assert.ok(stages.includes(label), `[${stages.join(", ")}] did not contain ${label}`);
@@ -366,10 +390,11 @@ test("fresh Windows desktop retries an invalid provider, downloads Hermes, and o
   const installed = relative(await realpath(root), await realpath(download.binary));
   assert.ok(installed && !isAbsolute(installed) && !installed.startsWith(`..${sep}`));
 
-  await button(outcome, "Go to workspace").click();
+  await button(complete, "Go to workspace").click();
   await button(page, "Lock manager").waitFor();
   await command(page, prompt);
-  await page.getByRole("log").getByText(answer, { exact: true }).waitFor();
+  const conversation = page.getByRole("log");
+  await conversation.getByText(answer, { exact: true }).waitFor();
   assert.ok(turns > 0);
   await page.screenshot({ path: join(directory, "download-manager.png") });
   t.diagnostic(`Windows ${process.arch}, ${desktop.webview}, downloaded Hermes ${hermesVersion}.`);
