@@ -1,0 +1,173 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { promisify } from "node:util";
+import { withDownloadStore } from "../packages/shell/dist/project-preparation/cache.js";
+import { prepareProject } from "../packages/shell/dist/project-preparation/index.js";
+import { findManager, preparationEnvironment } from "../packages/shell/dist/project-preparation/tools.js";
+
+const execute = promisify(execFile);
+const dependency = "praxis-cache-fixture";
+const version = "1.0.0";
+const revision = "1".repeat(40);
+const tarballPath = `/${dependency}/-/${dependency}-${version}.tgz`;
+const pnpmConfig = "nodeLinker: isolated\npackageImportMethod: copy\nenableGlobalVirtualStore: false\n"
+  + "sideEffectsCache: false\nallowBuilds:\n  praxis-cache-fixture: true\nmanagePackageManagerVersions: false\nupdateNotifier: false\n";
+
+async function disposable(t) {
+  const base = await realpath(await mkdtemp(join(tmpdir(), "praxis-preparation-test-")));
+  t.after(() => rm(base, { recursive: true, force: true, maxRetries: 3 }));
+  const workspace = join(base, "Workspace");
+  const cache = join(workspace, "praxis", "cache");
+  await mkdir(cache, { recursive: true });
+  return { base, workspace, cache };
+}
+
+async function fixture(t, tool) {
+  const { base, workspace, cache } = await disposable(t);
+  const packageRoot = join(base, "package");
+  const profile = join(base, "profile");
+  await Promise.all([mkdir(packageRoot), mkdir(profile)]);
+  const options = { cwd: packageRoot, env: preparationEnvironment(packageRoot, workspace, profile), windowsHide: true, timeout: 15_000 };
+  const manifest = { name: dependency, version, scripts: { install: "node lifecycle.cjs" } };
+  await writeFile(join(packageRoot, "package.json"), JSON.stringify(manifest));
+  await writeFile(join(packageRoot, "lifecycle.cjs"), 'require("node:fs").writeFileSync("ready.txt", "fixture lifecycle");\n');
+  const npm = await findManager("npm", packageRoot, workspace);
+  assert.ok(npm, "Use the pinned Node distribution with bundled npm");
+  await execute(process.execPath, [npm, "pack", "--ignore-scripts"], options);
+  const artifact = await readFile(join(packageRoot, `${dependency}-${version}.tgz`));
+  let origin;
+  let downloads = 0;
+  const registry = createServer((request, response) => {
+    const pathname = new URL(request.url, origin).pathname;
+    if (request.method === "GET" && pathname === tarballPath) {
+      downloads++;
+      response.setHeader("content-type", "application/octet-stream");
+      response.end(artifact);
+    } else if (request.method === "GET" && pathname === "/" + dependency) {
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({
+        name: dependency, "dist-tags": { latest: version }, time: { [version]: "2020-01-01T00:00:00Z" },
+        versions: { [version]: { ...manifest, dist: { tarball: origin + tarballPath,
+          integrity: "sha512-" + createHash("sha512").update(artifact).digest("base64") } } },
+      }));
+    } else { response.statusCode = 404; response.end(); }
+  });
+  await new Promise((resolve) => registry.listen(0, "127.0.0.1", resolve));
+  origin = `http://127.0.0.1:${registry.address().port}`;
+  t.after(() => new Promise((resolve) => registry.close(resolve)));
+  const lockName = tool === "npm" ? "package-lock.json" : "pnpm-lock.yaml";
+  const projectManifest = {
+    name: "praxis-cache-project", version, private: true, packageManager: tool === "npm" ? "npm@11.19.1" : "pnpm@11.25.0",
+    dependencies: { [dependency]: version }, allowScripts: { [dependency]: true },
+    scripts: { "verify:project": "node verify.cjs" }, praxisPreparation: { verify: "verify:project" },
+  };
+  const contents = JSON.stringify(projectManifest);
+  const npmrc = `registry=${origin}/\naudit=false\nfund=false\n`;
+  let lock;
+  async function checkout(name, localConfig = npmrc, overrideManifest = contents) {
+    const folder = join(workspace, name);
+    await mkdir(folder);
+    await writeFile(join(folder, "package.json"), overrideManifest);
+    await writeFile(join(folder, ".npmrc"), localConfig);
+    await writeFile(join(folder, "verify.cjs"), 'require("node:fs").writeFileSync("verified.txt", "app verified");\n');
+    if (tool === "pnpm") await writeFile(join(folder, "pnpm-workspace.yaml"), pnpmConfig);
+    if (lock) await writeFile(join(folder, lockName), lock);
+    return folder;
+  }
+  const seed = await checkout("seed");
+  const cli = await findManager(tool, seed, workspace);
+  assert.ok(cli, "Use the exact qualified package manager for this fixture");
+  const args = tool === "npm" ? ["install", "--package-lock-only", "--ignore-scripts"]
+    : ["install", "--lockfile-only", "--store-dir", join(base, "seed-store")];
+  await execute(process.execPath, [cli, ...args], { ...options, cwd: seed });
+  lock = await readFile(join(seed, lockName));
+  downloads = 0;
+  return { base, workspace, cache, checkout, count: () => downloads, npmrc, lockName, lock, projectManifest };
+}
+
+for (const tool of ["npm", "pnpm"]) {
+  test(tool + " reuses a verified download across independently writable frozen installs",
+    { timeout: 35_000, skip: tool === "pnpm" && process.env.PRAXIS_PROJECT_PNPM_LIVE !== "1" }, async (t) => {
+      const { workspace, checkout, count, npmrc, lockName, lock } = await fixture(t, tool);
+      const [first, second] = await Promise.all([checkout("worker-a"), checkout("worker-b")]);
+      const prepare = (path) => prepareProject({ checkout: path, workspace, revision, mode: "compatible_downloads" }, async () => {}, () => {});
+      const results = await Promise.all([prepare(first), prepare(second)]);
+      assert.deepEqual(results.map(({ status }) => status), ["prepared", "prepared"], JSON.stringify(results));
+      assert.deepEqual(results.map(({ cache }) => cache).sort(), ["cold", "warm"]);
+      assert.equal(count(), 1, "The second install reused the archive from the complete store");
+      const installed = [];
+      for (const path of [first, second]) {
+        assert.equal(await readFile(join(path, "verified.txt"), "utf8"), "app verified");
+        assert.deepEqual(await readFile(join(path, lockName)), lock);
+        const own = await realpath(join(path, "node_modules", dependency));
+        assert.ok(own.startsWith(join(path, "node_modules")), "Package derives from an independently writable worker tree");
+        assert.equal(await readFile(join(own, "ready.txt"), "utf8"), "fixture lifecycle");
+        installed.push(join(own, "lifecycle.cjs"));
+      }
+      assert.notEqual((await stat(installed[0], { bigint: true })).ino, (await stat(installed[1], { bigint: true })).ino);
+      const untouched = await readFile(installed[1]);
+      await writeFile(installed[0], "// one worker edit");
+      assert.deepEqual(await readFile(installed[1]), untouched);
+      if (tool === "npm") {
+        const changed = await checkout("different-config", npmrc + "ignore-scripts=true\n");
+        const result = await prepare(changed);
+        assert.equal(result.cache, "cold");
+        assert.equal(count(), 2);
+        assert.deepEqual(await readFile(join(changed, lockName)), lock);
+        await assert.rejects(readFile(join(changed, "node_modules", dependency, "ready.txt")), { code: "ENOENT" });
+      }
+    });
+}
+
+test("wrong runtime or operating system prevents all project tools from running", { timeout: 16_000 }, async (t) => {
+  const { workspace, checkout, count, npmrc, projectManifest } = await fixture(t, "npm");
+  const wrongRuntime = await checkout("wrong-runtime");
+  await writeFile(join(wrongRuntime, ".node-version"), "99.0.0\n");
+  const wrongOperatingSystem = await checkout("wrong-platform", npmrc, JSON.stringify({
+    ...projectManifest, os: [process.platform === "win32" ? "linux" : "win32"],
+  }));
+  for (const path of [wrongRuntime, wrongOperatingSystem]) {
+    const receipt = await prepareProject({ checkout: path, workspace, revision, mode: "compatible_downloads" },
+      async () => assert.fail("incompatible prerequisites cannot authorize execution"), () => {});
+    assert.equal(receipt.status, "unavailable");
+    assert.match(receipt.detail, /different Node runtime, operating system or architecture/);
+  }
+  assert.equal(count(), 0);
+});
+
+test("an interrupted or replaced cache entry never seeds a later install", { timeout: 16_000 }, async (t) => {
+  const { cache } = await disposable(t);
+  const key = "c".repeat(64);
+  const modulePath = new URL("../packages/shell/dist/project-preparation/cache.js", import.meta.url).href;
+  const script = `import { withDownloadStore } from ${JSON.stringify(modulePath)};
+    import { writeFile } from "node:fs/promises";
+    import { join } from "node:path";
+    await withDownloadStore(process.argv[1], process.argv[2], async (downloads) => {
+      await writeFile(join(downloads, "partial"), "unpublished");
+      process.exit(42);
+    });`;
+  await assert.rejects(execute(process.execPath, ["--input-type=module", "-e", script, cache, key], { timeout: 7_000 }), { code: 42 });
+  const create = (expected) => withDownloadStore(cache, key, async (downloads, _run, mode) => {
+    assert.equal(mode, expected);
+    await assert.rejects(readFile(join(downloads, "partial")), { code: "ENOENT" });
+    await writeFile(join(downloads, "verified-data"), "complete");
+  });
+  await create("cold");
+  const cachePath = join(cache, "project-preparation-v1");
+  const database = new DatabaseSync(join(cachePath, "entries.sqlite"));
+  const row = database.prepare("SELECT complete FROM download_entry WHERE key=?").get(key);
+  database.close();
+  await writeFile(join(cachePath, "complete-" + row.complete, "receipt.json"), "unsafe or partial");
+  await create("cold");
+  await withDownloadStore(cache, key, async (downloads, _run, mode) => {
+    assert.equal(mode, "warm");
+    assert.equal(await readFile(join(downloads, "verified-data"), "utf8"), "complete");
+  });
+});

@@ -21,8 +21,9 @@ export class SettingsFormOrganism {
     const fields = new FormData(form);
     const read = (name: string) => String(fields.get(name) ?? "").trim();
     const numberOrNull = (name: string) => read(name) === "" ? null : Number(read(name));
+    const { projectPreparation: _projectPreparation, ...settings } = this.settings();
     this.submitted.emit({
-      ...this.settings(),
+      ...settings,
       policy: {
         axiomEnabled: fields.has("axiomEnabled"),
         profiles: read("profiles").split(",").map((profile) => profile.trim()).filter(Boolean),

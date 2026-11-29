@@ -1,5 +1,6 @@
 use crate::models::presentation::{SessionSnapshot, SessionSummary, TaskSummary, UsageMeasurement};
 use crate::models::session_control::SessionControl;
+use crate::models::settings::ProjectPreparationMode;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -39,11 +40,84 @@ pub(crate) struct OverviewPane {
 }
 
 #[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct OverviewWorktree {
     preparation: WorktreePreparation,
     retention: WorktreeRetention,
     revision: String,
     branch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_readiness: Option<ProjectReadiness>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProjectReadiness {
+    mode: ProjectPreparationMode,
+    status: ProjectReadinessStatus,
+    detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    manager: Option<ProjectPackageManager>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    manager_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cache: Option<ProjectCacheUse>,
+    phases: Vec<ProjectPreparationPhase>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProjectReadinessStatus {
+    Deferred,
+    Preparing,
+    Prepared,
+    Unavailable,
+    Failed,
+    Interrupted,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ProjectPackageManager {
+    Npm,
+    Pnpm,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ProjectCacheUse {
+    Cold,
+    Warm,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProjectPreparationPhase {
+    id: ProjectPreparationPhaseKind,
+    status: ProjectPreparationPhaseStatus,
+    detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    duration_ms: Option<u32>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ProjectPreparationPhaseKind {
+    Downloads,
+    Install,
+    Lifecycle,
+    Browser,
+    Verification,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ProjectPreparationPhaseStatus {
+    Running,
+    Completed,
+    Unavailable,
+    Failed,
+    Skipped,
 }
 
 #[derive(Deserialize, Serialize, Type)]

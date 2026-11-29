@@ -7,9 +7,12 @@ import { contractVersion, sessionIdSchema, taskIdSchema, workspaceIdSchema } fro
 import type { RuntimeSessionSnapshot, TaskId } from "@praxis/contracts";
 import { HermesKanban } from "@praxis/kanban";
 import { mcpAuthoritySchema } from "@praxis/mcp";
+import { readSettings, settingsPath, type ProjectPreparationMode } from "@praxis/settings";
 import { OperationalStore } from "@praxis/state";
 import { z } from "zod";
 import { confirmedTaskApproval, delegationRequest } from "./task-approval.js";
+import { prepareProject } from "./project-preparation/index.js";
+import { workerBrowserDirectory } from "./project-preparation/browser.js";
 import {
   alreadyRemoved, inspectWorktreeRetention, prepareWorkerWorktree, removeWorkerWorktree,
   resolveWorkerBase, verifyWorkerPreparation, workerRootFor,
@@ -96,7 +99,9 @@ export class HermesWorktreeService implements TaskDelegation {
   private async admit(request: Request) {
     if (request.action.kind !== "task.delegate" || request.action.target.kind !== "task") throw invalidated();
     const taskId = request.action.target.id;
-    const [enrollment, grants] = await Promise.all([this.enrollment(taskId), this.grants()]);
+    const [enrollment, grants, settings] = await Promise.all([
+      this.enrollment(taskId), this.grants(), readSettings(settingsPath()).catch(() => undefined),
+    ]);
     const granted = grants.some((grant) => grant.principalId === request.actorId &&
       grant.taskIds.includes(taskId) && grant.actionKinds.includes("task.delegate"));
     const recorded = delegationRequest(this.store, request.requestId);
@@ -112,7 +117,8 @@ export class HermesWorktreeService implements TaskDelegation {
     if (!checkout?.repositoryAnchor || !checkout.checkoutAnchor) throw invalidated();
     const identity = { path: checkout.path, repositoryAnchor: checkout.repositoryAnchor,
       checkoutAnchor: checkout.checkoutAnchor, checkoutRootAnchor: checkout.checkoutRootAnchor };
-    return { enrollment, task, session, identity, workspaceRoot: workspace.root };
+    const mode: ProjectPreparationMode = settings?.projectPreparation ?? "on_demand";
+    return { enrollment, task, session, identity, workspaceRoot: workspace.root, mode };
   }
 
   private async plan(request: Request) {
@@ -128,7 +134,7 @@ export class HermesWorktreeService implements TaskDelegation {
       workspaceRoot, worktreeRoot: worktreeRoot.path, worktreeRootAnchor: worktreeRoot.anchor,
     };
     const board = this.board.worktreeBoard;
-    const scopeDigest = fingerprint(["hermes-worktree", request, enrollment, task, session, source, board]);
+    const scopeDigest = fingerprint(["hermes-worktree", request, enrollment, task, session, source, board, admission.mode]);
     const id = "worker_" + fingerprint([request.requestId, session.id]);
     return { admission, enrollment, task, session, source, board, scopeDigest, id };
   }
@@ -156,20 +162,45 @@ export class HermesWorktreeService implements TaskDelegation {
     if (!state) throw uncertain();
     try {
       const staged = await prepareWorkerWorktree(record);
-      const prepared = this.lifecycle.advance(state, { preparation: "ready", staged });
+      const allocated = this.lifecycle.advance(state, { staged });
+      if (!allocated) throw uncertain();
+      state = allocated;
+      const reauthorize = async () => {
+        const admitted = await this.admit(request).catch(() => { throw invalidated(); });
+        if (fingerprint(admitted) !== fingerprint(plan.admission)) throw invalidated();
+        this.approval(request, expected);
+      };
+      let checkedClean = false;
+      const readiness = await prepareProject({
+        checkout: record.path, workspace: record.source.workspaceRoot, revision: record.source.revision, mode: plan.admission.mode,
+      }, async () => {
+        await verifyWorkerPreparation(allocated.record);
+        if (!checkedClean) {
+          if (await inspectWorktreeRetention(allocated.record) !== "clean") throw invalidated();
+          checkedClean = true;
+        }
+        await reauthorize();
+      }, (progress) => {
+        if (!state) throw uncertain();
+        const updated = this.lifecycle.advance(state, { projectReadiness: progress });
+        if (!updated) throw uncertain();
+        state = updated;
+      });
+      if (readiness.status === "failed") throw new Error("The declared project preparation failed.");
+      const prepared = this.lifecycle.advance(state, { preparation: "ready" });
       if (!prepared) throw uncertain();
       state = prepared;
       const current = await this.plan(request).catch(() => { throw invalidated(); });
       if (current.scopeDigest !== expected) throw invalidated();
       await verifyWorkerPreparation(state.record);
-      const admitted = await this.admit(request).catch(() => { throw invalidated(); });
-      if (fingerprint(admitted) !== fingerprint(plan.admission)) throw invalidated();
-      this.approval(request, expected);
+      await reauthorize();
       const submitting = this.lifecycle.advance(state, { dispatch: "submitting" });
       if (!submitting) throw invalidated();
       state = submitting;
       const brief = [
         plan.enrollment.brief, "Approved source revision: " + record.source.revision,
+        ...(readiness.phases.some(({ id, status }) => id === "browser" && status === "completed")
+          ? ["For Playwright commands, set PLAYWRIGHT_BROWSERS_PATH to " + join(record.path, workerBrowserDirectory)] : []),
         "Use the prepared checkout. Edit only the approved paths:",
         ...plan.enrollment.ownedPaths.map((path) => "- " + path),
       ].join("\n");
@@ -182,7 +213,10 @@ export class HermesWorktreeService implements TaskDelegation {
         this.lifecycle.advance(state, { dispatch: "uncertain", retention: "unverified" });
         throw uncertain();
       }
-      this.lifecycle.advance(state, { preparation: "interrupted", retention: "unverified" });
+      const projectReadiness = state.record.projectReadiness;
+      this.lifecycle.advance(state, { preparation: "interrupted", retention: "unverified",
+        ...(projectReadiness?.status === "preparing"
+          ? { projectReadiness: { ...projectReadiness, status: "interrupted", detail: "The project preparation was interrupted." } } : {}) });
       if (error instanceof ApprovalError) throw error;
       throw new Error("Praxis could not prepare the approved worktree. See Overview for the retained allocation.");
     }
@@ -206,6 +240,7 @@ export class HermesWorktreeService implements TaskDelegation {
       const record = observed.record;
       rows.push({ taskId: record.taskId, sessionId: record.sessionId, snapshot: snapshot(record), worktree: {
         preparation: record.preparation, retention: record.retention, revision: record.source.revision, branch: record.branch,
+        projectReadiness: record.projectReadiness,
       } });
     }
     return rows;
@@ -230,7 +265,10 @@ export class HermesWorktreeService implements TaskDelegation {
     if (record.preparation === "preparing") {
       if (mayBeAlive(record.ownerPid)) return state;
       const staged = await verifyWorkerPreparation(record).catch(() => undefined);
-      save({ preparation: staged ? "ready" : "interrupted", retention: "unverified", staged });
+      const projectReadiness = record.projectReadiness;
+      save({ preparation: staged && !projectReadiness ? "ready" : "interrupted", retention: "unverified", staged,
+        ...(projectReadiness?.status === "preparing"
+          ? { projectReadiness: { ...projectReadiness, status: "interrupted", detail: "The project preparation was interrupted." } } : {}) });
       return state;
     }
     if (record.dispatch === "unsubmitted") {

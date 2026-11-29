@@ -47,6 +47,13 @@ export class OverviewWorkerOrganism {
       : { metering: "unknown", reason: "Usage unavailable." } as const;
   });
   protected readonly preparation = { preparing: "Preparing checkout", ready: "Checkout prepared", interrupted: "Preparation interrupted" } as const;
+  protected readonly phaseLabels = {
+    downloads: "Dependency downloads", install: "Worker install", lifecycle: "Lifecycle and generated work",
+    browser: "Browser prerequisites", verification: "Application verification",
+  } as const;
+  protected readonly phaseStatus = {
+    running: "Running", completed: "Completed", unavailable: "Measurement unavailable", failed: "Failed", skipped: "Skipped",
+  } as const;
   protected readonly retention = {
     active: "Reserved for this worker",
     review: "Retained for review or native closure",

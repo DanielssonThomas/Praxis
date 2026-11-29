@@ -939,7 +939,7 @@ export type OverviewPane_Deserialize = {
 	highlighted: boolean,
 	runtime: OverviewRuntime_Deserialize,
 	worker?: OverviewWorker | null,
-	worktree?: OverviewWorktree | null,
+	worktree?: OverviewWorktree_Deserialize | null,
 	control: SessionControl_Deserialize,
 	usageNotice?: string | null,
 };
@@ -951,7 +951,7 @@ export type OverviewPane_Serialize = {
 	highlighted: boolean,
 	runtime: OverviewRuntime_Serialize,
 	worker?: OverviewWorker,
-	worktree?: OverviewWorktree,
+	worktree?: OverviewWorktree_Serialize,
 	control: SessionControl_Serialize,
 	usageNotice: string | null,
 };
@@ -978,11 +978,22 @@ export type OverviewRuntime_Serialize = { availability: "available"; snapshot: S
 
 export type OverviewWorker = { runtime: "codex"; runId: string };
 
-export type OverviewWorktree = {
+export type OverviewWorktree = OverviewWorktree_Serialize | OverviewWorktree_Deserialize;
+
+export type OverviewWorktree_Deserialize = {
 	preparation: WorktreePreparation,
 	retention: WorktreeRetention,
 	revision: string,
 	branch: string,
+	projectReadiness?: ProjectReadiness_Deserialize | null,
+};
+
+export type OverviewWorktree_Serialize = {
+	preparation: WorktreePreparation,
+	retention: WorktreeRetention,
+	revision: string,
+	branch: string,
+	projectReadiness?: ProjectReadiness_Serialize,
 };
 
 export type PolicyPreferences = {
@@ -1000,6 +1011,7 @@ export type PortableSettings_Deserialize = {
 	budgets: BudgetPreferences_Deserialize,
 	memory: MemoryPreferences,
 	display: DisplayPreferences,
+	projectPreparation?: ProjectPreparationMode | null,
 	reports?: ReportPreferences_Deserialize | null,
 };
 
@@ -1011,8 +1023,11 @@ export type PortableSettings_Serialize = {
 	budgets: BudgetPreferences_Serialize,
 	memory: MemoryPreferences,
 	display: DisplayPreferences,
+	projectPreparation?: ProjectPreparationMode,
 	reports?: ReportPreferences_Serialize,
 };
+
+export type ProjectCacheUse = "cold" | "warm";
 
 export type ProjectKnowledgeRequest = ProjectKnowledgeRequest_Serialize | ProjectKnowledgeRequest_Deserialize;
 
@@ -1036,6 +1051,54 @@ export type ProjectKnowledgeView_Serialize = {
 	inspection: KnowledgeInspection | null,
 	facts: KnowledgeFact_Serialize[],
 	superseded: SupersededKnowledge[],
+};
+
+export type ProjectPackageManager = "npm" | "pnpm";
+
+export type ProjectPreparationMode = "on_demand" | "compatible_downloads" | "evaluate_migration";
+
+export type ProjectPreparationPhase = ProjectPreparationPhase_Serialize | ProjectPreparationPhase_Deserialize;
+
+export type ProjectPreparationPhaseKind = "downloads" | "install" | "lifecycle" | "browser" | "verification";
+
+export type ProjectPreparationPhaseStatus = "running" | "completed" | "unavailable" | "failed" | "skipped";
+
+export type ProjectPreparationPhase_Deserialize = {
+	id: ProjectPreparationPhaseKind,
+	status: ProjectPreparationPhaseStatus,
+	detail: string,
+	durationMs?: number | null,
+};
+
+export type ProjectPreparationPhase_Serialize = {
+	id: ProjectPreparationPhaseKind,
+	status: ProjectPreparationPhaseStatus,
+	detail: string,
+	durationMs?: number,
+};
+
+export type ProjectReadiness = ProjectReadiness_Serialize | ProjectReadiness_Deserialize;
+
+export type ProjectReadinessStatus = "deferred" | "preparing" | "prepared" | "unavailable" | "failed" | "interrupted";
+
+export type ProjectReadiness_Deserialize = {
+	mode: ProjectPreparationMode,
+	status: ProjectReadinessStatus,
+	detail: string,
+	manager?: ProjectPackageManager | null,
+	managerVersion?: string | null,
+	cache?: ProjectCacheUse | null,
+	phases: ProjectPreparationPhase_Deserialize[],
+};
+
+export type ProjectReadiness_Serialize = {
+	mode: ProjectPreparationMode,
+	status: ProjectReadinessStatus,
+	detail: string,
+	manager?: ProjectPackageManager,
+	managerVersion?: string,
+	cache?: ProjectCacheUse,
+	phases: ProjectPreparationPhase_Serialize[],
 };
 
 export type ProviderInvestigation = ProviderInvestigation_Serialize | ProviderInvestigation_Deserialize;
