@@ -1,7 +1,7 @@
-import { afterRenderEffect, Component, computed, effect, ElementRef, inject, signal, untracked, viewChild } from "@angular/core";
+import { afterRenderEffect, Component, computed, ElementRef, inject, signal, viewChild } from "@angular/core";
 import type { ReportMetric, ReportPreferences, ReportResult } from "../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
-import { HostLaunchService } from "../../native/host-launch.service";
+import { WorkspaceOperatorService } from "../../native/workspace-operator.service";
 import { ButtonAtom } from "../../ui/button/button-atom.component";
 import { OperatorUnlockMolecule } from "../../ui/operator-unlock/operator-unlock-molecule.component";
 import { ReportChartMolecule } from "./chart/report-chart-molecule.component";
@@ -16,7 +16,7 @@ import { reportMetrics, reportRanges } from "./reports.model";
 })
 export class ReportsTemplate {
   private readonly bridge = inject(DesktopBridge);
-  private readonly host = inject(HostLaunchService);
+  private readonly access = inject(WorkspaceOperatorService);
   private readonly customizeButton = viewChild("customize", { read: ElementRef<HTMLButtonElement> });
   private readonly clearButton = viewChild("clear", { read: ElementRef<HTMLButtonElement> });
   private readonly keepButton = viewChild("keep", { read: ElementRef<HTMLButtonElement> });
@@ -40,10 +40,13 @@ export class ReportsTemplate {
   });
 
   constructor() {
-    effect(() => {
-      if (this.native && this.host.status() === null) {
-        untracked(() => { void this.request(() => this.bridge.readReports(this.report()?.days ?? 30)); });
-      }
+    this.access.connect("reports", {
+      read: () => this.request(() => this.bridge.readReports(this.report()?.days ?? 30)),
+      unlock: () => this.unlock(""),
+      disconnect: () => {
+        this.resetReport();
+        this.status.set("The local reports connection is unavailable.");
+      },
     });
     afterRenderEffect(() => {
       if (this.confirmingClear()) this.keepButton()?.nativeElement.focus();
@@ -51,16 +54,17 @@ export class ReportsTemplate {
   }
 
   protected unlock(credential: string): void {
-    void this.request(() => this.bridge.unlockReports({ days: 30, credential }));
+    void this.request(() => this.bridge.unlockReports({ days: 30, credential }), "", credential);
   }
 
   protected async lock(): Promise<void> {
     if (this.busy()) return;
+    this.access.lock("reports");
     this.busy.set(true);
+    this.resetReport();
+    this.status.set("");
     try {
       await this.bridge.lockReports();
-      this.resetReport();
-      this.status.set("");
     } catch {
       this.status.set("Local reports could not be locked.");
     } finally {
@@ -128,22 +132,30 @@ export class ReportsTemplate {
     this.confirmingClear.set(false);
   }
 
-  private async request(work: () => ReturnType<DesktopBridge["readReports"]>, success = ""): Promise<boolean> {
-    if (this.busy()) return false;
+  private async request(
+    work: () => ReturnType<DesktopBridge["readReports"]>, success = "", credential?: string,
+  ): Promise<boolean> {
+    if (this.busy() || (credential === undefined && !this.access.canRead("reports"))) return false;
+    if (credential !== undefined) this.access.beginUnlock("reports", credential);
     this.busy.set(true);
     this.status.set("Loading reports…");
     try {
       const result = await work();
       if (result.status === "error") {
-        const credentialRequired = result.error.code === "locked";
-        if (credentialRequired || result.error.code === "denied") this.resetReport();
-        this.status.set(credentialRequired ? "" : result.error.message);
+        const { code, message } = result.error;
+        const unavailable = this.access.isManaged("reports") && (code === "unavailable" || code === "setup_required");
+        if (code === "locked" || code === "denied" || unavailable) this.resetReport();
+        this.status.set(code === "locked" ? "" : message);
         return false;
       }
+      const authorized = credential === undefined
+        ? this.access.canRead("reports") : this.access.acceptUnlock("reports", credential);
+      if (!authorized) return false;
       this.report.set(result.data);
       this.status.set(success);
       return true;
     } catch {
+      if (this.access.isManaged("reports")) this.resetReport();
       this.status.set("The local reports request did not complete.");
       return false;
     } finally {

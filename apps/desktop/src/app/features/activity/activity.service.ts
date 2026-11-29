@@ -1,12 +1,14 @@
 import { computed, DestroyRef, Injectable, inject, signal } from "@angular/core";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
 import type { ActivityCard, DecideActivityRequest, OperatorDecision, WorkflowError } from "../../native/desktop-bridge.service";
+import { WorkspaceOperatorService } from "../../native/workspace-operator.service";
 import { approvalIsOpen, isActivityReview, matchesActivityReview } from "./activity-review.model";
 import type { ActivityReview } from "./activity-review.model";
 
 @Injectable({ providedIn: "root" })
 export class ActivityService {
   private readonly bridge = inject(DesktopBridge);
+  private readonly access = inject(WorkspaceOperatorService);
   private readonly feedCurrent = signal(false);
   private revision = 0;
   private refreshing = false;
@@ -26,6 +28,15 @@ export class ActivityService {
 
   constructor() {
     if (!this.supported) return;
+    this.access.connect("activity", {
+      read: () => this.refresh(),
+      unlock: () => this.unlocked() ? this.refresh() : this.unlock(""),
+      disconnect: () => {
+        ++this.revision;
+        this.clearFeed();
+        this.status.set("Activity is unavailable.");
+      },
+    }, this.opened);
     const timer = setInterval(() => {
       this.now.set(Date.now());
       void this.refresh();
@@ -35,7 +46,6 @@ export class ActivityService {
 
   toggle(): void {
     this.opened.update((opened) => !opened);
-    if (this.opened()) void this.refresh();
   }
 
   close(): void {
@@ -44,6 +54,7 @@ export class ActivityService {
 
   async unlock(token: string): Promise<void> {
     if (this.busy()) return;
+    this.access.beginUnlock("activity", token);
     this.busy.set(true);
     ++this.revision;
     try {
@@ -52,6 +63,7 @@ export class ActivityService {
         this.status.set(this.message(result.error));
         return;
       }
+      if (!this.access.acceptUnlock("activity", token)) return;
       this.unlocked.set(true);
       this.acceptFeed(result.data);
       this.status.set(result.data.length ? "" : "No activity.");
@@ -64,6 +76,7 @@ export class ActivityService {
 
   async lock(): Promise<void> {
     if (this.busy()) return;
+    this.access.lock("activity");
     this.busy.set(true);
     ++this.revision;
     this.clearFeed();
@@ -78,12 +91,12 @@ export class ActivityService {
   }
 
   private async refresh(preserveFeedback = false): Promise<void> {
-    if (!this.unlocked() || this.busy() || this.refreshing) return;
+    if (!this.unlocked() || !this.access.canRead("activity") || this.busy() || this.refreshing) return;
     const revision = this.revision;
     this.refreshing = true;
     try {
       const result = await this.bridge.readActivity();
-      if (revision !== this.revision) return;
+      if (revision !== this.revision || !this.access.canRead("activity")) return;
       if (result.status === "ok") {
         const recovering = !this.feedCurrent();
         this.acceptFeed(result.data);
@@ -92,11 +105,13 @@ export class ActivityService {
         }
       } else {
         this.feedCurrent.set(false);
+        if (this.access.isManaged("activity")) this.clearFeed();
         this.report(result.error);
       }
     } catch {
       if (revision === this.revision) {
         this.feedCurrent.set(false);
+        if (this.access.isManaged("activity")) this.clearFeed();
         this.status.set("Activity is unavailable.");
       }
     } finally {
@@ -109,7 +124,7 @@ export class ActivityService {
   }
 
   canDecide(review: ActivityReview, now = this.now()): boolean {
-    return this.unlocked() && this.feedCurrent() && !this.busy()
+    return this.unlocked() && this.access.canRead("activity") && this.feedCurrent() && !this.busy()
       && approvalIsOpen(review, now)
       && matchesActivityReview(this.cards().find(({ requestId }) => requestId === review.requestId), review);
   }
@@ -123,11 +138,12 @@ export class ActivityService {
   }
 
   private async update(request: () => ReturnType<DesktopBridge["inspectActivity"]>): Promise<void> {
-    if (this.busy() || !this.unlocked()) return;
+    if (this.busy() || !this.unlocked() || !this.access.canRead("activity")) return;
     this.busy.set(true);
-    ++this.revision;
+    const revision = ++this.revision;
     try {
       const result = await request();
+      if (revision !== this.revision || !this.access.canRead("activity")) return;
       if (result.status === "error") {
         const code = result.error?.code;
         if (code === "conflict" || code === "invalid_input") {
