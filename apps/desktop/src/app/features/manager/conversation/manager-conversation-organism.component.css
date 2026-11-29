@@ -1,5 +1,4 @@
 :host { display: block; min-inline-size: 0; padding-block: 0.75rem; }
-.usage { margin: 0 0 0.65rem; color: var(--muted); font-size: 0.79rem; }
 
 ol {
   display: grid;
@@ -28,6 +27,33 @@ ol > li.user {
 }
 
 .user > strong { color: var(--accent); }
+
+.progress {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  margin-block-start: 0.4rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.progress ul { margin: 0; padding: 0; list-style: none; }
+.progress li + li { margin-block-start: 0.2rem; }
+
+.spinner {
+  flex: none;
+  inline-size: 0.9rem;
+  block-size: 0.9rem;
+  margin-block-start: 0.17rem;
+  border: 2px solid var(--border);
+  border-block-start-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.85s linear infinite;
+}
+
+@keyframes spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+@media (forced-colors: active) { .spinner { border-block-start-color: Highlight; } }
 
 aside { margin-block-start: 0.8rem; }
 

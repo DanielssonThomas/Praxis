@@ -5,7 +5,7 @@ import { commands } from "../../generated/desktop-ipc";
 import type { ManagerFrame, ManagerTurnRequest } from "../../generated/desktop-ipc";
 
 export type {
-  ActivityCard, DecideActivityRequest, ManagerConnection, ManagerFrame, ManagerMessage, ManagerResource,
+  ActivityCard, DecideActivityRequest, ManagerAction, ManagerConnection, ManagerContext, ManagerFrame, ManagerMessage, ManagerResource,
   OperatorDecision, OverviewPane, OverviewProjection, SessionControl, SessionControlRequest,
   SetupCodexStatus, SetupEffort, SetupEnvironment, SetupInventory, SetupModelChoice, SetupProviderKind,
   SetupProviderPage, UsageMeasurement, WorkflowError,

@@ -59,7 +59,7 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
           managed = true;
           return { ...inventory, managerReady: true, workerReady: true, localAccessReady: true, provider: "ready" };
         case "read_settings": return settings;
-        case "unlock_manager": return [];
+        case "unlock_manager": return { messages: [], context: null };
       }
       const [verb, scope] = command.startsWith("kanban_")
         ? [command.split("_")[1], "kanban"]

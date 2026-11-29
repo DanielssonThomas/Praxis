@@ -224,7 +224,7 @@ function installSyntheticDesktop() {
           recovered = true;
           return null;
         case "unlock_manager":
-          return [];
+          return { messages: [], context: null };
         case "unlock_activity":
         case "read_activity":
           return Array.from({ length: 6 }, (_, index) => ({

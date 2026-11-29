@@ -64,8 +64,10 @@ async function fixture(t, options = {}) {
       send(200, { status: "stopping" });
     } else if (options.features?.run_events_sse && path === `/v1/runs/${runId}/events`) {
       response.writeHead(200, { "Content-Type": "text/event-stream" });
-      const data = JSON.stringify({ seq: 1, event: "message.delta", run_id: runId, delta: "profile output" });
-      response.end(`id: 1\ndata: ${data}\n\n`);
+      const events = options.events?.(request.headers["last-event-id"]) ?? [
+        { seq: 1, event: "message.delta", delta: "profile output" },
+      ];
+      response.end(events.map((event) => `data: ${JSON.stringify({ run_id: runId, ...event })}\n\n`).join(""));
     } else if (options.features?.run_steer && path === `/v1/runs/${runId}/steer` && request.method === "POST") {
       send(200, { run_id: runId, accepted: true });
     } else if (options.transcript && transcriptId !== undefined && (transcriptId === sessionId
@@ -215,6 +217,28 @@ test("the named base URL prefixes Runs, streaming, control and transcript reques
   const eventCalls = calls.filter(({ path }) => path.endsWith("/events"));
   assert.deepEqual(eventCalls.map(({ headers }) => headers["last-event-id"]), [undefined, "1"]);
   assert.deepEqual(calls.find(({ path }) => path.endsWith("/steer")).body, { input: "Native guidance" });
+});
+
+test("Hermes live inspection projects concurrent tool actions and removes completed calls", async (t) => {
+  const { adapter } = await fixture(t, {
+    features: { run_events_sse: true },
+    events: (after) => after === undefined ? [
+      { seq: 1, event: "tool.started", tool: "mcp__praxis__inspect_task", tool_call_id: "call_a", preview: "private argument" },
+      { seq: 2, event: "tool.started", tool: "web_search", tool_call_id: "call_b" },
+      { seq: 3, event: "tool.started", tool: "private profile tool", tool_call_id: "call_c" },
+      { seq: 4, event: "reasoning.available", text: "private reasoning" },
+    ] : [
+      { seq: 2, event: "tool.started", tool: "web_search", tool_call_id: "call_b" },
+      { seq: 5, event: "tool.completed", tool: "web_search", tool_call_id: "call_b", preview: "private result" },
+      { seq: 6, event: "tool.failed", tool: "private profile tool", tool_call_id: "call_c" },
+    ],
+  });
+  const assignment = await adapter.createAssignment(session, "Fixture");
+  const active = await adapter.inspectLiveAssignment(assignment);
+  assert.deepEqual(active.actions, ["inspect_task", "search_web", "run_tool"]);
+  assert.doesNotMatch(JSON.stringify(active), /private|call_[abc]/, "arbitrary runtime text and identifiers stay internal");
+  const next = await adapter.inspectLiveAssignment(assignment, active.cursor);
+  assert.deepEqual(next.actions, ["inspect_task"]);
 });
 
 test("Hermes endpoint validation rejects raw paths and delimiters that URL normalization can hide", () => {

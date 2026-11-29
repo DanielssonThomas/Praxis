@@ -1,7 +1,6 @@
 <header>
   <h1 [class.visually-hidden]="manager.unlocked()">Manager</h1>
   @if (manager.unlocked()) {
-    <p class="connection-limits">Context window and compaction unavailable</p>
     <button praxisButton type="button" id="manager-lock" (click)="manager.lock()">Lock manager</button>
   }
 </header>

@@ -18,7 +18,7 @@ import { WorkspaceAccessService } from "./workspace-access.service";
   styleUrl: "./shell-template.component.css",
 })
 export class ShellTemplate {
-  private readonly managerCommands = inject(MANAGER_COMMANDS);
+  protected readonly managerCommands = inject(MANAGER_COMMANDS);
   private readonly title = inject(Title);
   protected readonly access = inject(WorkspaceAccessService);
   protected readonly navigation = inject(ShellNavigationService);

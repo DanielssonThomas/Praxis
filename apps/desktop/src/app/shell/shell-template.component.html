@@ -23,6 +23,7 @@
   <praxis-command-bar
     [command]="navigation.command"
     [feedback]="feedback()"
+    [managerContext]="navigation.view().id === 'manager' ? managerCommands.composerContext() : null"
     [placeholder]="navigation.view().id === 'manager' ? 'Message the manager or type /…' : 'Type / for commands…'"
     (commandSubmitted)="submit($event)"
   />

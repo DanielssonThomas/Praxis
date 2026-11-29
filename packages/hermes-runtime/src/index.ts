@@ -11,6 +11,8 @@ import {
 import type { RuntimeOutput, RuntimeSessionSnapshot, RuntimeSessionStatus, Usage } from "@praxis/contracts";
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
+import { RunActions } from "./run-actions.js";
+import type { HermesRunAction } from "./run-actions.js";
 
 const runId = z.string().regex(/^run_[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/);
 export const hermesAssignmentSchema = z.strictObject({
@@ -43,6 +45,8 @@ const nativeStreamEvent = z.object({
   seq: z.int().nonnegative().optional(),
   delta: z.unknown().optional(),
   output: z.unknown().optional(),
+  tool: z.unknown().optional(),
+  tool_call_id: z.unknown().optional(),
 });
 const creationSchema = z.object({ run_id: runId });
 const stopSchema = z.object({ run_id: runId.optional(), status: z.string() });
@@ -78,6 +82,7 @@ export interface HermesOutputCursor {
   seq: number;
   output: RuntimeOutput;
   truncated: boolean;
+  tools?: RunActions;
 }
 
 interface RunInspection {
@@ -252,7 +257,14 @@ export class HermesRuntime {
     }
   }
 
-  async inspectLiveAssignment(value: unknown, previous?: HermesOutputCursor): Promise<RunInspection & { cursor?: HermesOutputCursor }> {
+  readTurnContext(sessionValue: unknown, read: (sessionId: string) => Promise<unknown>): Promise<unknown> {
+    const session = parse(sessionSchema, sessionValue, "invalid_input", "Supply a valid Praxis session.");
+    return read(nativeSessionFor(session.taskId, session.id, this.#profile));
+  }
+
+  async inspectLiveAssignment(value: unknown, previous?: HermesOutputCursor): Promise<RunInspection & {
+    cursor?: HermesOutputCursor; actions?: HermesRunAction[];
+  }> {
     const assignment = parse(hermesAssignmentSchema, value, "invalid_input", "Supply a valid Hermes assignment reference.");
     const capabilities = await this.capabilities();
     requireCapability(capabilities.inspection);
@@ -278,6 +290,7 @@ export class HermesRuntime {
       snapshot: { ...snapshot, output: cursor.output.availability === "available" ? cursor.output
         : snapshot.output.availability === "available" ? snapshot.output : cursor.output },
       cursor,
+      actions: cursor.tools?.labels(),
     };
   }
 
@@ -411,6 +424,7 @@ export class HermesRuntime {
     let seq = cursor.seq;
     let output = cursor.output;
     let truncated = cursor.truncated;
+    const tools = new RunActions(cursor.tools);
     const parser = createParser({
       onEvent(frame) {
         let decoded: unknown;
@@ -425,11 +439,13 @@ export class HermesRuntime {
         }
         if (event.event === "replay.truncated") {
           truncated = true;
+          tools.clear();
           if (output.availability === "available") output = { ...output, truncated: true };
           return;
         }
         if (event.seq === undefined || event.seq <= seq) return;
         seq = event.seq;
+        tools.update({ ...event, seq });
         if (event.event === "message.delta" && typeof event.delta === "string") {
           const prefix = output.availability === "available" ? output.text : "";
           output = normalizeOutput(prefix + event.delta);
@@ -441,6 +457,7 @@ export class HermesRuntime {
           output = normalizeOutput(event.output);
           truncated = output.availability === "available" && output.truncated;
         }
+        if (["run.completed", "run.failed", "run.cancelled", "run.interrupted"].includes(event.event)) tools.clear();
       },
     });
     const headers: Record<string, string> = { Accept: "text/event-stream" };
@@ -466,6 +483,7 @@ export class HermesRuntime {
       }
     } catch (error) {
       if (error instanceof HermesRuntimeError && error.code === "not_found") {
+        tools.clear();
         if (output.availability === "unavailable") {
           output = { availability: "unavailable", reason: "The native Hermes stream is unavailable or its replay buffer expired." };
         }
@@ -474,7 +492,7 @@ export class HermesRuntime {
         throw error;
       }
     }
-    return { runId: assignment.runId, seq, output, truncated };
+    return { runId: assignment.runId, seq, output, truncated, tools };
   }
 
   async #response(path: string, options: RequestInit = {}): Promise<Response> {

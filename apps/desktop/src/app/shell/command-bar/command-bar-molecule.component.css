@@ -44,6 +44,86 @@ form {
   font-family: monospace;
 }
 
+.context-widget { position: relative; }
+
+.context-button {
+  display: grid;
+  place-items: center;
+  inline-size: 2.25rem;
+  block-size: 2.25rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+}
+
+.context-ring {
+  --ring-color: var(--accent);
+  display: grid;
+  place-items: center;
+  inline-size: 1.65rem;
+  block-size: 1.65rem;
+  border-radius: 50%;
+  background: conic-gradient(var(--ring-color) var(--context-fill), var(--border) 0);
+}
+
+.context-button[data-level="near"] .context-ring { --ring-color: #edba72; }
+.context-button[data-level="full"] .context-ring { --ring-color: #f09189; }
+
+.context-glyph {
+  display: grid;
+  place-items: center;
+  inline-size: 1.4rem;
+  block-size: 1.4rem;
+  border-radius: 50%;
+  background: var(--panel-raised);
+  color: var(--accent);
+}
+
+.context-glyph::before {
+  content: "";
+  inline-size: 0.55rem;
+  block-size: 0.42rem;
+  border: 1px solid currentColor;
+  border-radius: 0.16rem;
+  box-shadow: 0 2px 0 -1px currentColor;
+}
+
+.context-panel {
+  position: absolute;
+  z-index: 1;
+  inset-inline-start: 0;
+  inset-block-end: calc(100% + 0.8rem);
+  box-sizing: border-box;
+  inline-size: min(19rem, calc(100vw - 3rem));
+  max-block-size: 50dvh;
+  overflow: auto;
+  padding: 0.85rem 0.95rem;
+  border: 1px solid var(--border);
+  border-radius: 0.8rem;
+  background: var(--panel-raised);
+  box-shadow: 0 0.65rem 1.5rem #0006;
+  font-size: 0.8rem;
+}
+
+.context-panel h2 { margin: 0 0 0.65rem; font-size: 0.875rem; }
+.context-panel p { margin: 0.3rem 0 0; color: var(--muted); }
+.context-tokens { display: flex; flex-wrap: wrap; gap: 0.25rem 0.65rem; justify-content: space-between; }
+.context-tokens span { color: var(--accent); }
+.context-tokens [data-level="near"] { color: #edba72; }
+.context-tokens [data-level="full"] { color: #f09189; }
+.context-panel dl { margin: 0.7rem 0 0; padding-block-start: 0.65rem; border-block-start: 1px solid var(--border); }
+.context-panel dt { color: var(--muted); }
+.context-panel dd { margin-inline-start: 0; }
+
+@media (forced-colors: active) {
+  .context-button .context-ring {
+    forced-color-adjust: none;
+    background: conic-gradient(Highlight var(--context-fill), GrayText 0);
+  }
+  .context-glyph { forced-color-adjust: none; background: Canvas; color: CanvasText; }
+}
+
 textarea {
   box-sizing: border-box;
   field-sizing: content;

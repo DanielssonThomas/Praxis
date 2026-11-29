@@ -1,4 +1,4 @@
-use crate::models::manager::{ManagerFrame, ManagerMessage, ManagerTurnRequest};
+use crate::models::manager::{ManagerFrame, ManagerHistory, ManagerTurnRequest};
 use crate::models::workflow_error::{WorkflowError, WorkflowErrorCode};
 use crate::services::host_http::{HostClient, read_json, transport_error};
 use crate::state::host::ManagedHost;
@@ -16,7 +16,7 @@ pub(crate) async fn unlock(
     host: &ManagedHost,
     sessions: &OperatorSessions,
     token: &str,
-) -> Result<Vec<ManagerMessage>, WorkflowError> {
+) -> Result<ManagerHistory, WorkflowError> {
     let authorization = sessions.resolve(token).ok_or_else(denied)?;
     let response = client
         .request(host, Method::GET, PATH)?
@@ -25,9 +25,9 @@ pub(crate) async fn unlock(
         .send()
         .await
         .map_err(transport_error)?;
-    let messages = read_json(accepted(response)?, 1024 * 1024).await?;
+    let history = read_json(accepted(response)?, 1024 * 1024).await?;
     sessions.remember(SCOPE, authorization);
-    Ok(messages)
+    Ok(history)
 }
 
 pub(crate) async fn reset(
