@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, createWriteStream } from "node:fs";
-import { access, mkdir, readFile, readdir, stat } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, realpath, stat } from "node:fs/promises";
 import { delimiter, isAbsolute, join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -83,7 +83,8 @@ export async function bundleDesktopAxiom(workspace, destination) {
     "d13c176a257ec5c9589742f8401e9df8640053c1"], { timeout: 15_000, windowsHide: true });
   await mkdir(destination);
   await run(tar, ["-xf", bundle, "-C", destination], { timeout: 15_000, windowsHide: true });
-  if (!await policyInstalled(destination)) {
+  // The temporary directory itself may use a system alias, such as macOS /var.
+  if (!await policyInstalled(await realpath(destination))) {
     throw new Error("The packaged Axiom policy does not match the qualified Hermes bundle.");
   }
 }

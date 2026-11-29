@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { bundleDesktopAxiom } from "../../scripts/desktop-setup-downloads.mjs";
 
-test("packaging preserves the qualified Hermes policy inventory with Git automatic CRLF", async (t) => {
-  const workspace = await mkdtemp(join(tmpdir(), "praxis-axiom-package-"));
-  t.after(() => rm(workspace, { recursive: true, force: true }));
+test("packaging preserves the qualified Hermes inventory with automatic CRLF and an aliased staging path", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "praxis-axiom-package-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const physical = join(temporary, "physical");
+  await mkdir(physical);
+  const workspace = join(temporary, "staging-alias");
+  await symlink(physical, workspace, process.platform === "win32" ? "junction" : "dir");
   const previous = { ...process.env };
   process.env.GIT_CONFIG_COUNT = "1";
   process.env.GIT_CONFIG_KEY_0 = "core.autocrlf";
