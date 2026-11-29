@@ -6,8 +6,8 @@
     } @else if (current.selected?.mode === "new") {
       @if (current.selected; as workspace) {
         <p>{{ workspace.name }} · {{ workspace.root }}</p>
-        <praxis-repository-discovery [workspaceId]="workspace.id" (settled)="continue()" />
-        <button praxisButton type="button" [disabled]="busy()" (click)="defer(workspace.id)">Defer discovery</button>
+        <praxis-repository-discovery [workspaceId]="workspace.id" [blocked]="busy()" (settled)="continue()" />
+        <button praxisButton type="button" [disabled]="busy() || discoveryBusy()" (click)="defer(workspace.id)">Defer discovery</button>
       }
     } @else {
       <form aria-label="Create a workspace" (submit)="create($event)">

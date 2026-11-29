@@ -1,4 +1,4 @@
-import { Component, inject, output, signal } from "@angular/core";
+import { Component, computed, inject, output, signal, viewChild } from "@angular/core";
 import type { WorkspaceKind, WorkspaceRegistry } from "../../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../../native/desktop-bridge.service";
 import { WorkspaceOperatorService } from "../../../native/workspace-operator.service";
@@ -19,6 +19,8 @@ export class WorkspaceEnrollmentOrganism {
   private attempt = 0;
   protected readonly registry = signal<WorkspaceRegistry | null>(null);
   protected readonly busy = signal(false);
+  private readonly discovery = viewChild(RepositoryDiscoveryMolecule);
+  protected readonly discoveryBusy = computed(() => this.discovery()?.working() === true);
   protected readonly notice = signal("");
   protected readonly name = signal("");
   protected readonly root = signal("");
@@ -96,6 +98,7 @@ export class WorkspaceEnrollmentOrganism {
   }
 
   protected async defer(id: string): Promise<void> {
+    if (this.discoveryBusy()) return;
     if (await this.load(() => this.desktop.chooseWorkspaceOnboarding({ id, decision: "defer" }))) this.continue();
   }
 

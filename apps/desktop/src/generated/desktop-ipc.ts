@@ -479,6 +479,7 @@ export type RegisteredCheckout = {
 
 export type RegisteredRepository = {
 	id: string,
+	name: string,
 	alias: string,
 	checkouts: RegisteredCheckout[],
 };

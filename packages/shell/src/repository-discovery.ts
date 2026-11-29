@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstat, opendir, realpath } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
-import { GitLayoutError, isWithin, readGitLayout, type GitIssue } from "./git-layout.js";
+import { isAbsolute, join, resolve } from "node:path";
+import { GitLayoutError, isWithin, readGitLayout, rejectRedirects, type GitIssue } from "./git-layout.js";
 
 const maxDepth = 16;
 const maxEntries = 20_000;
@@ -13,6 +13,7 @@ const ignored = new Set(["node_modules", "bower_components", ".venv", "__pycache
 export type DiscoveryCandidate = {
   key: string; group: string; label: string; path: string; linked: boolean; parent: string | null;
   repositoryAnchor: string | null; checkoutAnchor: string | null; remoteKey: string | null; remoteLabel: string | null;
+  checkoutRootAnchor: string | null;
 };
 type Issue = { path: string; reason: GitIssue | "limit" | "generated" | "managed" | "unsupported_path" };
 
@@ -68,6 +69,7 @@ export function startRepositoryScan(requested: readonly string[], managed: reado
         const candidate: DiscoveryCandidate = {
           key: randomUUID(), group: "", label: git.label, path, linked: git.linked, parent: relation?.key ?? null,
           repositoryAnchor: git.repositoryAnchor, checkoutAnchor: git.checkoutAnchor,
+          checkoutRootAnchor: git.checkoutRootAnchor,
           remoteKey: git.remoteKey, remoteLabel: git.remoteLabel,
         };
         if (git.configIssue) fail(path, git.configIssue);
@@ -107,13 +109,15 @@ export function startRepositoryScan(requested: readonly string[], managed: reado
         continue;
       }
       try {
-        const actual = await realpath(path);
+        const requestedPath = resolve(path);
+        await rejectRedirects(requestedPath, signal);
+        const actual = await realpath(requestedPath);
         if (signal.aborted) break;
         if (Buffer.byteLength(actual) > maxPathBytes) { fail(path, "limit"); continue; }
         if (!(await lstat(actual)).isDirectory()) throw Error();
         if (managed.some((root) => isWithin(root, actual))) exclude(path, "managed");
         else if (!approvedRoots.includes(actual)) approvedRoots.push(actual);
-      } catch { fail(path, "unavailable"); }
+      } catch (error) { fail(path, error instanceof GitLayoutError ? error.reason : "unavailable"); }
     }
     // Visit an enclosing root first, then any explicitly chosen nested root excluded by that walk.
     for (const root of [...approvedRoots].sort((a, b) => a.length - b.length)) await visit(root, 0, null);

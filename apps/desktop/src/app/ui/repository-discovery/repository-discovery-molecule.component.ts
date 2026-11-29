@@ -1,4 +1,4 @@
-import { Component, DestroyRef, effect, inject, input, output, signal, untracked } from "@angular/core";
+import { Component, computed, DestroyRef, effect, inject, input, output, signal, untracked } from "@angular/core";
 import type { DiscoveryReport, DiscoveryIssueReason, RegisteredRepository, RepositoryCandidate } from "../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
 import { WorkspaceOperatorService } from "../../native/workspace-operator.service";
@@ -12,14 +12,18 @@ import { ButtonAtom } from "../button/button-atom.component";
 })
 export class RepositoryDiscoveryMolecule {
   readonly workspaceId = input.required<string>();
+  readonly blocked = input(false);
   readonly settled = output<void>();
   private readonly desktop = inject(DesktopBridge);
   private readonly operator = inject(WorkspaceOperatorService);
   private attempt = 0;
   private scanId: string | null = null;
   private scanWorkspace: string | null = null;
+  private scanPending = false;
   protected readonly roots = signal([""]);
   protected readonly busy = signal<"loading" | "picking" | "scanning" | "cancelling" | "saving" | null>(null);
+  readonly working = computed(() => this.busy() !== null);
+  protected readonly disabled = computed(() => this.blocked() || this.working());
   protected readonly notice = signal("");
   protected readonly report = signal<DiscoveryReport | null>(null);
   protected readonly selected = signal(new Set<string>());
@@ -57,6 +61,7 @@ export class RepositoryDiscoveryMolecule {
     const id = this.scanWorkspace;
     this.scanId = null;
     this.scanWorkspace = null;
+    this.scanPending = false;
     if (id && scanId) void this.desktop.workspaceRepositoryDiscovery({ action: "cancel", data: { id, scanId } }).catch(() => undefined);
   }
 
@@ -81,22 +86,27 @@ export class RepositoryDiscoveryMolecule {
   }
 
   protected setRoot(index: number, path: string): void {
+    if (this.disabled()) return;
+    this.updateRoot(index, path);
+  }
+
+  private updateRoot(index: number, path: string): void {
     this.roots.update((values) => values.map((value, field) => field === index ? path : value));
   }
 
   protected addRoot(): void {
-    if (!this.busy() && this.roots().length < 4) this.roots.update((values) => [...values, ""]);
+    if (!this.disabled() && this.roots().length < 4) this.roots.update((values) => [...values, ""]);
   }
 
   protected async pickRoot(index: number): Promise<void> {
-    if (this.busy()) return;
+    if (this.disabled()) return;
     const id = this.workspaceId();
     const attempt = ++this.attempt;
     this.busy.set("picking");
     try {
       const picked = await this.desktop.pickWorkspaceRoot(this.roots()[index] || null);
       if (!this.current(attempt, id)) return;
-      if (picked.status === "ok" && picked.data) this.setRoot(index, picked.data);
+      if (picked.status === "ok" && picked.data) this.updateRoot(index, picked.data);
       if (picked.status === "error") this.notice.set(picked.error.message);
     } catch {
       if (this.current(attempt, id)) this.notice.set("The folder picker is unavailable.");
@@ -108,12 +118,13 @@ export class RepositoryDiscoveryMolecule {
   protected async scan(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     const roots = this.roots().filter((path) => path.trim());
-    if (this.busy() || !roots.length) return;
+    if (this.disabled() || !roots.length) return;
     const attempt = ++this.attempt;
     const id = this.workspaceId();
     const scanId = crypto.randomUUID();
     this.scanId = scanId;
     this.scanWorkspace = id;
+    this.scanPending = true;
     this.report.set(null);
     this.selected.set(new Set());
     this.aliases.set(new Map());
@@ -129,7 +140,10 @@ export class RepositoryDiscoveryMolecule {
     } catch {
       if (this.current(attempt, id)) this.notice.set("Repository discovery is unavailable. Try again.");
     } finally {
-      if (attempt === this.attempt) this.busy.set(null);
+      if (attempt === this.attempt) {
+        this.scanPending = false;
+        if (this.busy() !== "cancelling") this.busy.set(null);
+      }
     }
   }
 
@@ -137,24 +151,36 @@ export class RepositoryDiscoveryMolecule {
     const id = this.scanWorkspace;
     const scanId = this.scanId;
     if (!id || !scanId || this.busy() !== "scanning") return;
-    const attempt = ++this.attempt;
+    const attempt = this.attempt;
+    let cancelled = false;
     this.busy.set("cancelling");
     try {
       const result = await this.desktop.workspaceRepositoryDiscovery({ action: "cancel", data: { id, scanId } });
       if (!this.current(attempt, id)) return;
-      this.notice.set(result.status === "ok" ? "The scan was cancelled." : result.error.message);
+      if (result.status === "ok" && result.data.stage === "cancellation" && result.data.data.cancelled) {
+        cancelled = true;
+        this.notice.set("The scan was cancelled.");
+      } else {
+        this.notice.set(result.status === "error" ? result.error.message : "Cancellation could not be confirmed.");
+      }
     } catch {
       if (this.current(attempt, id)) this.notice.set("Cancellation could not be confirmed. Scan again when the current request finishes.");
     } finally {
       if (attempt === this.attempt) {
-        this.scanId = null;
-        this.scanWorkspace = null;
-        this.busy.set(null);
+        if (cancelled) {
+          this.attempt += 1;
+          this.scanId = null;
+          this.scanWorkspace = null;
+          this.scanPending = false;
+          this.report.set(null);
+        }
+        this.busy.set(this.scanPending ? "scanning" : null);
       }
     }
   }
 
   protected toggle(candidate: RepositoryCandidate, checked: boolean): void {
+    if (this.disabled()) return;
     this.selected.update((previous) => {
       const choices = new Set(previous);
       if (checked) choices.add(candidate.key);
@@ -165,6 +191,7 @@ export class RepositoryDiscoveryMolecule {
   }
 
   protected setAlias(group: string, alias: string): void {
+    if (this.disabled()) return;
     this.aliases.update((previous) => new Map(previous).set(group, alias));
   }
 
@@ -172,7 +199,7 @@ export class RepositoryDiscoveryMolecule {
     event.preventDefault();
     const scanId = this.scanId;
     const report = this.report();
-    if (this.busy() || !scanId || !report) return;
+    if (this.disabled() || !scanId || !report) return;
     const entries = report.candidates.filter(({ key }) => this.selected().has(key))
       .map(({ key, group }) => ({ candidate: key, alias: this.aliases().get(group)?.trim() ?? "" }));
     if (!entries.length || entries.length > 24 || entries.some(({ alias }) => !alias)) {

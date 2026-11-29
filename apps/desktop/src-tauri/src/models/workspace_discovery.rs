@@ -101,6 +101,7 @@ pub(crate) struct RepositoryRegistry {
 #[derive(Deserialize, Serialize, Type)]
 pub(crate) struct RegisteredRepository {
     id: String,
+    name: String,
     alias: String,
     checkouts: Vec<RegisteredCheckout>,
 }

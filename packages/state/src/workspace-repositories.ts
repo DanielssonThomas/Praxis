@@ -4,6 +4,7 @@ import type { WorkspaceId } from "@praxis/contracts";
 
 export type RepositoryChoice = {
   path: string;
+  label: string;
   alias: string;
   repositoryAnchor: string | null;
   checkoutAnchor: string | null;
@@ -15,7 +16,7 @@ export function initializeWorkspaceRepositories(database: DatabaseSync): void {
     "CREATE TABLE IF NOT EXISTS workspace_discovery_completed (singleton INTEGER PRIMARY KEY CHECK (singleton = 1)) STRICT;"
     + "CREATE TABLE IF NOT EXISTS workspace_repository ("
     + "workspace_id TEXT NOT NULL REFERENCES workspace_registry(id), id TEXT NOT NULL,"
-    + "alias TEXT NOT NULL, alias_key TEXT NOT NULL, remote_key TEXT,"
+    + "name TEXT NOT NULL, alias TEXT NOT NULL, alias_key TEXT NOT NULL, remote_key TEXT,"
     + "PRIMARY KEY (workspace_id, id), UNIQUE (workspace_id, alias_key)) STRICT;"
     + "CREATE TABLE IF NOT EXISTS workspace_checkout ("
     + "workspace_id TEXT NOT NULL, repository_id TEXT NOT NULL, id TEXT NOT NULL,"
@@ -29,7 +30,7 @@ export function initializeWorkspaceRepositories(database: DatabaseSync): void {
 
 const aliasKey = (alias: string) => alias.normalize("NFC").toLowerCase();
 
-type RepositoryRow = { id: string; alias: string; remote_key: string | null };
+type RepositoryRow = { id: string; name: string; alias: string; remote_key: string | null };
 type CheckoutRow = { id: string; path: string; repository_id: string };
 
 export class WorkspaceRepositoryConflict extends Error {}
@@ -46,7 +47,7 @@ export class WorkspaceRepositories {
   }
 
   snapshot(id: WorkspaceId) {
-    const repositoryRows = this.database.prepare("SELECT id, alias FROM workspace_repository WHERE workspace_id = ? ORDER BY alias_key").all(id) as Pick<RepositoryRow, "id" | "alias">[];
+    const repositoryRows = this.database.prepare("SELECT id, name, alias FROM workspace_repository WHERE workspace_id = ? ORDER BY alias_key").all(id) as Pick<RepositoryRow, "id" | "name" | "alias">[];
     const checkoutRows = this.database.prepare("SELECT id, path, repository_id FROM workspace_checkout WHERE workspace_id = ? ORDER BY path").all(id) as CheckoutRow[];
     const byRepository = new Map<string, { id: string; path: string }[]>();
     for (const checkout of checkoutRows) {
@@ -54,7 +55,7 @@ export class WorkspaceRepositories {
       paths.push({ id: checkout.id, path: checkout.path });
       byRepository.set(checkout.repository_id, paths);
     }
-    return repositoryRows.map(({ id, alias }) => ({ id, alias, checkouts: byRepository.get(id) ?? [] }));
+    return repositoryRows.map(({ id, name, alias }) => ({ id, name, alias, checkouts: byRepository.get(id) ?? [] }));
   }
 
   lookup(id: WorkspaceId, choice: Omit<RepositoryChoice, "alias">) {
@@ -73,7 +74,7 @@ export class WorkspaceRepositories {
     const match = checkout?.repository_id ?? (anchored.length === 1 ? anchored[0].repository_id : undefined)
       ?? (remote.length === 1 ? remote[0].id : undefined);
     const repository = match ? this.database.prepare(
-      "SELECT id, alias, remote_key FROM workspace_repository WHERE workspace_id = ? AND id = ?",
+      "SELECT id, name, alias, remote_key FROM workspace_repository WHERE workspace_id = ? AND id = ?",
     ).get(id, match) as RepositoryRow : undefined;
     return { checkout, atPath, repository };
   }
@@ -101,8 +102,8 @@ export class WorkspaceRepositories {
         this.database.prepare("UPDATE workspace_repository SET alias = ?, alias_key = ? WHERE workspace_id = ? AND id = ?")
           .run(alias, key, id, repositoryId);
       } else {
-        this.database.prepare("INSERT INTO workspace_repository (workspace_id, id, alias, alias_key, remote_key) VALUES (?, ?, ?, ?, ?)")
-          .run(id, repositoryId, alias, key, choice.remoteKey);
+        this.database.prepare("INSERT INTO workspace_repository (workspace_id, id, name, alias, alias_key, remote_key) VALUES (?, ?, ?, ?, ?, ?)")
+          .run(id, repositoryId, choice.label, alias, key, choice.remoteKey);
       }
       if (checkout) {
         this.database.prepare("UPDATE workspace_checkout SET path = ? WHERE workspace_id = ? AND id = ?")

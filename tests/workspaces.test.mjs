@@ -297,6 +297,7 @@ test("repository discovery confines Git metadata, resolves aliases and keeps che
     { candidate: collision.key, alias: "External alias" }])).json();
   assert.equal(saved.repositories.length, 2);
   const known = saved.repositories.find(({ alias }) => alias === "Local");
+  assert.equal(known.name, "Local Repository", "the alias must be independent of the stable repository name");
   const checkout = known.checkouts.find(({ path }) => path === primary);
   await host.close();
   const reopened = await start();
@@ -312,8 +313,9 @@ test("repository discovery confines Git metadata, resolves aliases and keeps che
   const next = await (await scan(reopened, nextId)).json();
   const moved = next.candidates.find(({ path }) => path === renamed);
   assert.equal(moved.alias, "Local");
-  const updated = await (await save(reopened, nextId, [{ candidate: moved.key, alias: "Local" }])).json();
-  const same = updated.repositories.find(({ alias }) => alias === "Local");
+  const updated = await (await save(reopened, nextId, [{ candidate: moved.key, alias: "Revised alias" }])).json();
+  const same = updated.repositories.find(({ alias }) => alias === "Revised alias");
+  assert.equal(same.name, known.name);
   assert.equal(same.id, known.id);
   assert.equal(same.checkouts.find(({ path }) => path === renamed).id, checkout.id);
 });
@@ -458,4 +460,50 @@ test("discovery accepts valid multibyte folder selections beyond the generic ope
   const result = await host.request("/discovery/scan", payload);
   assert.equal(result.status, 200);
   assert.deepEqual((await result.json()).scannedRoots, roots);
+});
+
+
+test("choosing a junction or its descendant cannot authorize its physical target", { timeout: 15_000 }, async (t) => {
+  const { root, start } = await workspaceFixture(t);
+  const approved = join(root, "Chosen root");
+  const outside = join(root, "Unapproved target");
+  const redirected = join(approved, "Typed redirect");
+  await mkdir(approved);
+  const repo = join(outside, "Hidden Checkout");
+  await mkdir(join(repo, ".git", "objects"), { recursive: true });
+  await writeFile(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+  await symlink(outside, redirected, process.platform === "win32" ? "junction" : "dir");
+  const host = await start();
+  const { selected } = await (await host.request("/create", { name: "Root guard", kind: "work", mode: "existing", root: join(root, "Workspace") })).json();
+  const roots = [redirected, join(redirected, "Hidden Checkout")];
+  if (process.platform === "win32") roots.push(join(root, "CHOSEN ROOT"));
+  const res = await host.request("/discovery/scan", { id: selected.id,
+    scanId: "c44b4f93-e685-4862-aedc-e0de386bc6d5", roots });
+  assert.equal(res.status, 200);
+  const report = await res.json();
+  assert.deepEqual(report.candidates, []);
+  assert.deepEqual(report.scannedRoots, process.platform === "win32" ? [approved] : []);
+  assert.deepEqual(report.failures.map(({ reason }) => reason), ["redirected", "redirected"]);
+});
+
+test("registration rejects a replacement checkout even when the original Git directory was retained", { timeout: 15_000 }, async (t) => {
+  const { root, start } = await workspaceFixture(t);
+  const chosen = join(root, "Chosen root");
+  const repo = join(chosen, "Checked out");
+  const previous = join(root, "Original directory");
+  await mkdir(join(repo, ".git", "objects"), { recursive: true });
+  await writeFile(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+  const host = await start();
+  const { selected } = await (await host.request("/create", { name: "Checkout guard", kind: "work", mode: "existing", root: join(root, "Workspace") })).json();
+  const scanId = "c44b4f93-e685-4862-aedc-e0de386bc6d6";
+  const { candidates } = await (await host.request("/discovery/scan", { id: selected.id, scanId, roots: [chosen] })).json();
+  assert.equal(candidates.length, 1);
+  const { rename } = await import("node:fs/promises");
+  await rename(repo, previous);
+  await mkdir(repo);
+  await rename(join(previous, ".git"), join(repo, ".git"));
+  const result = await host.request("/discovery/register", { id: selected.id, scanId,
+    entries: [{ candidate: candidates[0].key, alias: "Replaced" }] });
+  assert.equal(result.status, 409);
+  assert.deepEqual((await (await host.request("/discovery", { id: selected.id })).json()).repositories, []);
 });

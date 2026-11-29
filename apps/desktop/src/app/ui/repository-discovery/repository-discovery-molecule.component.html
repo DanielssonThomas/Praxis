@@ -1,7 +1,7 @@
 <section aria-label="Repository discovery">
   <h2>Discover repositories</h2>
   <form aria-label="Select repository folders" (submit)="scan($event)">
-    <fieldset [disabled]="busy() !== null">
+    <fieldset [disabled]="disabled()">
       <legend>Folders to scan</legend>
       @for (root of roots(); track $index; let index = $index) {
         <div class="root">
@@ -49,7 +49,7 @@
     </div>
     @if (found.candidates.length) {
       <form aria-label="Register discovered repositories" (submit)="register($event)">
-        <fieldset [disabled]="busy() !== null">
+        <fieldset [disabled]="disabled()">
           <legend>Checkouts to register in place</legend>
           <ul class="candidates">
             @for (candidate of found.candidates; track candidate.key) {
@@ -86,6 +86,7 @@
       @for (repository of repositories(); track repository.id) {
         <li>
           <strong>{{ repository.alias }}</strong>
+          @if (repository.name !== repository.alias) { <span> · {{ repository.name }}</span> }
           <ul>@for (checkout of repository.checkouts; track checkout.id) { <li>{{ checkout.path }}</li> }</ul>
         </li>
       }
