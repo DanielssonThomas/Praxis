@@ -5,9 +5,9 @@ import { ApprovalError } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { workspaceIdSchema } from "@praxis/contracts";
 import type { WorkspaceId } from "@praxis/contracts";
-import { knowledgeConfirmSchema, knowledgeRefreshSchema, knowledgeRepositoryId, knowledgeSourceCurrent, MemoryError, mcpAuthoritySchema,
+import { currentKnowledgeEvidence, knowledgeConfirmSchema, knowledgeRefreshSchema, knowledgeRepositoryId, MemoryError, mcpAuthoritySchema,
   ProjectMemory, registeredKnowledgeRoots, workspaceKnowledgeDirectory } from "@praxis/mcp";
-import type { KnowledgeRecord } from "@praxis/mcp";
+import type { KnowledgeRecord, KnowledgeSnapshot } from "@praxis/mcp";
 import { readSettings, settingsPath } from "@praxis/settings";
 import { OperationalStore, WorkspaceRegistryError } from "@praxis/state";
 import { z } from "zod";
@@ -44,17 +44,26 @@ function scope(registry: Registry, workspaceId: WorkspaceId) {
   const directory = workspaceKnowledgeDirectory(workspace.root);
   const memory = new ProjectMemory(directory);
   const read = (ids: string[]) => memory.knowledge({ workspaceId, repositoryIds: ids.map((id) => knowledgeRepositoryId.parse(id)) });
-  return { workspace, repositories, directory, memory, read };
+  const evidence = (snapshots: readonly KnowledgeSnapshot[]) =>
+    currentKnowledgeEvidence(registry, workspaceId, registry.repositoriesFor(workspaceId), snapshots);
+  const snapshotEvidence = (snapshot: KnowledgeSnapshot) => {
+    const targets = [...new Set(snapshot.facts.flatMap(({ targetSource }) => targetSource ? [targetSource.repositoryId] : []))];
+    return evidence([snapshot, ...read(targets).map(({ current }) => current)]);
+  };
+  return { workspace, repositories, directory, memory, read, evidence, snapshotEvidence };
 }
 
-function view(current: ReturnType<typeof scope>, record?: KnowledgeRecord, fresh = true) {
+function view(current: ReturnType<typeof scope>, record?: KnowledgeRecord) {
   const { workspace, repositories } = current;
   const inspection = record?.current;
+  const evidence = inspection && current.snapshotEvidence(inspection);
+  const facts = inspection && evidence ? inspection.facts.filter((fact) => evidence.factCurrent(inspection, fact)) : [];
   return {
     workspace: { id: workspace.id, name: workspace.name }, repositories,
     inspection: inspection ? { repositoryId: inspection.repositoryId, checkoutId: inspection.checkoutId, commit: inspection.commit,
-      fingerprint: inspection.fingerprint, inspectedAt: inspection.inspectedAt, fresh } : null,
-    facts: inspection?.facts ?? [],
+      fingerprint: inspection.fingerprint, inspectedAt: inspection.inspectedAt, fresh: evidence?.sources.has(inspection.repositoryId) ?? false,
+      needsRefresh: facts.length !== inspection.facts.length } : null,
+    facts,
     superseded: record?.superseded.map((entry) => ({ commit: entry.commit, inspectedAt: entry.inspectedAt })) ?? [],
   };
 }
@@ -85,14 +94,7 @@ export function projectKnowledgeRoutesFromEnv() {
       if (repositoryId !== null && !current.repositories.some(({ id }) => id === repositoryId)) {
         throw new KnowledgeError(404, "not_found", "The repository is outside the selected workspace.");
       }
-      const record = repositoryId === null ? undefined : current.read([repositoryId])[0];
-      if (!record) return view(current);
-      const snapshot = record.current;
-      const repository = current.repositories.find(({ id }) => id === snapshot.repositoryId);
-      const checkout = workspaceRegistry.registeredCheckout(request.workspaceId, snapshot.repositoryId, snapshot.checkoutId);
-      const roots = checkout && repository && registeredKnowledgeRoots(checkout.path, repository.checkouts,
-        current.repositories.flatMap(({ checkouts }) => checkouts));
-      return view(current, record, Boolean(checkout && roots && knowledgeSourceCurrent(snapshot, checkout, roots)));
+      return view(current, repositoryId === null ? undefined : current.read([repositoryId])[0]);
     }
 
     const confirmation = path === `${prefix}/confirm` ? input(knowledgeConfirmSchema, body) : undefined;
@@ -114,27 +116,37 @@ export function projectKnowledgeRoutesFromEnv() {
       }
     };
     if (confirmation) {
-      if (!prior || !knowledgeSourceCurrent(prior.current, checkout, roots)) {
-        throw new KnowledgeError(409, "source_changed", "Refresh the Git revision before confirming evidence.");
-      }
+      const assertConfirmable = () => {
+        const saved = prior?.current;
+        if (!saved) throw new KnowledgeError(409, "source_changed", "Refresh the Git revision before confirming evidence.");
+        const evidence = current.snapshotEvidence(saved);
+        const fact = saved.facts.find(({ id }) => id === confirmation.factId);
+        if (!evidence.sources.has(repositoryId) || (fact && !evidence.factCurrent(saved, fact))) {
+          throw new KnowledgeError(409, "source_changed", "Refresh the affected Git sources before confirming evidence.");
+        }
+      };
+      assertConfirmable();
       return view(current, await current.memory.confirmKnowledge({ workspaceId, repositoryIds: [repositoryId] }, repositoryId,
         checkoutId, confirmation.fingerprint, confirmation.factId, () => {
           requireScope();
-          if (!knowledgeSourceCurrent(prior.current, checkout, roots)) {
-            throw new KnowledgeError(409, "source_changed", "Refresh the Git revision before confirming evidence.");
-          }
+          assertConfirmable();
         }));
     }
 
     if (inspecting) throw new KnowledgeError(409, "busy", "Another project knowledge refresh is running.");
     inspecting = true;
     try {
-      const previous = current.read(current.repositories.slice(0, 24).map(({ id }) => id)).map(({ current }) => current);
+      const peerRecords = current.read(current.repositories.filter(({ id }) => id !== repositoryId).slice(0, 24).map(({ id }) => id));
+      const previous = [...current.evidence(peerRecords.map(({ current }) => current)).sources.values()];
       const snapshot = await inspectRegisteredGit(checkout, (git) => indexKnowledge({ ...git, workspaceId, repositoryId, checkoutId,
         alias: registered.alias, previous, repositories: current.repositories }), signal).catch(() => { throw unavailable(); });
       return view(current, await current.memory.publishKnowledge(snapshot, prior?.current.fingerprint, () => {
         requireScope();
-        if (!knowledgeSourceCurrent(snapshot, checkout, roots)) throw unavailable();
+        const evidence = current.snapshotEvidence(snapshot);
+        if (!evidence.sources.has(repositoryId)) throw unavailable();
+        if (snapshot.facts.some((fact) => !evidence.factCurrent(snapshot, fact))) {
+          throw new KnowledgeError(409, "source_changed", "The relationship evidence changed during the refresh. Retry to inspect the current sources.");
+        }
       }));
     } finally { inspecting = false; }
   }

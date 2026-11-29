@@ -217,7 +217,14 @@ export class ProjectMemory {
         throw new MemoryError("identity_conflict", "The repository knowledge was refreshed elsewhere. Reload and retry.");
       }
       if (previous?.current.fingerprint === snapshot.fingerprint) return previous;
-      const record = { version: 1 as const, current: snapshot,
+      // A fact ID includes its exact source and target evidence. Only identical facts retain confirmation.
+      const confirmations = new Map(previous?.current.facts.flatMap(({ id, status, confirmation }) =>
+        status === "confirmed" && confirmation ? [[id, confirmation] as const] : []));
+      const facts = snapshot.facts.map((fact) => {
+        const confirmation = confirmations.get(fact.id);
+        return confirmation ? { ...fact, status: "confirmed" as const, confirmation } : fact;
+      });
+      const record = { version: 1 as const, current: { ...snapshot, facts },
         superseded: previous ? [previous.current, ...previous.superseded].slice(0, 3) : [] };
       saveKnowledgeRecord(root, record);
       return record;

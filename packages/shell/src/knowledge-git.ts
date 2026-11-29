@@ -90,6 +90,7 @@ const sourceDirectories = ["docs", ".github", ".githooks", ".husky", ".agents", 
 
 export async function inspectRegisteredGit<T>(checkout: KnowledgeCheckoutIdentity, use: (view: {
   commit: string; gitProof: KnowledgeGitProof[]; tree: GitSource[]; blob(source: GitSource): Promise<string | undefined>;
+  checkoutDirectory: string; repositoryDirectory: string;
   log: { commit: string; subject: string }[];
 }) => Promise<T>, signal: AbortSignal): Promise<T> {
   const layout = await checkoutLayout(checkout, signal);
@@ -131,7 +132,8 @@ export async function inspectRegisteredGit<T>(checkout: KnowledgeCheckoutIdentit
       const text = await git("cat-file", "blob", blob);
       return text.includes("\0") ? undefined : text;
     };
-    const result = await use({ commit, gitProof, tree, blob, log });
+    const result = await use({ commit, gitProof, tree, blob, log,
+      checkoutDirectory: layout.gitDirectory, repositoryDirectory: layout.commonDirectory });
     const observed = await commitPosition(await checkoutLayout(checkout, signal), checkout.path, signal);
     if (JSON.stringify(observed) !== JSON.stringify(position)) {
       throw new Error("The repository changed while project knowledge was being inspected.");

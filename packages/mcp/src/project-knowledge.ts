@@ -19,6 +19,8 @@ const source = z.strictObject({
 });
 const proof = z.strictObject({ path: z.string().min(1).max(4_096), digest: digest.nullable() });
 export type KnowledgeGitProof = z.infer<typeof proof>;
+const alias = z.string().min(1).max(64);
+const directory = z.string().min(1).max(4_096);
 
 export const projectFactSchema = z.strictObject({
   id: factIdentity,
@@ -27,7 +29,7 @@ export const projectFactSchema = z.strictObject({
   summary: z.string().min(1).max(240),
   source,
   targetRepositoryId: knowledgeRepositoryId.nullable(),
-  targetSource: z.strictObject({ repositoryId: knowledgeRepositoryId, checkoutId: knowledgeCheckoutId, source }).nullable(),
+  targetSource: z.strictObject({ repositoryId: knowledgeRepositoryId, checkoutId: knowledgeCheckoutId, source, alias: alias.optional() }).nullable(),
   confirmation: z.strictObject({ priorStatus: factStatus.exclude(["unknown"]), confirmedAt: z.iso.datetime() }).nullable(),
 });
 
@@ -40,6 +42,7 @@ export const knowledgeSnapshotSchema = z.strictObject({
   packageName: z.string().min(1).max(120).nullable(),
   fingerprint: digest,
   gitProof: z.array(proof).min(1).max(5),
+  registryProof: z.strictObject({ alias, checkoutDirectory: directory, repositoryDirectory: directory }).optional(),
   facts: z.array(projectFactSchema).max(48),
 });
 export type KnowledgeSnapshot = z.infer<typeof knowledgeSnapshotSchema>;
@@ -81,14 +84,11 @@ function terms(value: string) {
   return [...new Set(value.toLowerCase().match(/[\p{L}\p{N}_-]{2,}/gu) ?? [])].slice(0, 12);
 }
 
-export function relevantKnowledge(records: KnowledgeRecord[], scope: KnowledgeScope, query: string, limit: number) {
+export function relevantKnowledge(snapshots: Iterable<KnowledgeSnapshot>, query: string, limit: number,
+  factCurrent: (snapshot: KnowledgeSnapshot, fact: ProjectFact) => boolean) {
   const words = terms(query);
-  // A relation exposes both ends of a source. Both repositories need to be in the requested grant.
-  const permitted = new Set(scope.repositoryIds);
-  const currentCommit = new Map(records.map(({ current }) => [current.repositoryId, current.commit]));
-  const facts = records.flatMap(({ current }) => current.facts.flatMap((fact) => {
-    if (fact.targetRepositoryId && !permitted.has(fact.targetRepositoryId)) return [];
-    if (fact.targetSource && currentCommit.get(fact.targetSource.repositoryId) !== fact.targetSource.source.commit) return [];
+  const facts = [...snapshots].flatMap((current) => current.facts.flatMap((fact) => {
+    if (!factCurrent(current, fact)) return [];
     const relevant = `${fact.category} ${fact.summary} ${fact.source.path ?? ""}`.toLowerCase();
     const score = words.filter((word) => relevant.includes(word)).length;
     return score ? [{ score, workspaceId: current.workspaceId, repositoryId: current.repositoryId, checkoutId: current.checkoutId,

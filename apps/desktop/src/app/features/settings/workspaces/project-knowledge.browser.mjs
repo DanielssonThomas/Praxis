@@ -24,7 +24,7 @@ function installKnowledgeFixture() {
     window.knowledgeRequests.push(request);
     if (request.action === "read") return structuredClone(result);
     if (request.action === "refresh") {
-      result.inspection = { ...request.data, commit, fingerprint: "b".repeat(64), inspectedAt: "2026-11-29T12:00:00Z", fresh: true };
+      result.inspection = { ...request.data, commit, fingerprint: "b".repeat(64), inspectedAt: "2026-11-29T12:00:00Z", fresh: true, needsRefresh: false };
       result.facts = [
         { id: "fact_policy", category: "policy", status: "declared", summary: "Versioned policy location: AGENTS.md.",
           source: { path: "AGENTS.md", commit, blob: "c".repeat(40), history: [] }, targetRepositoryId: null, targetSource: null, confirmation: null },

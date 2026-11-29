@@ -35,6 +35,7 @@
               <span>Last inspected commit</span>
               <code>{{ inspected.commit }}</code>
               @if (!inspected.fresh) { <p>This checkout has changed. Refresh to use the current evidence.</p> }
+              @else if (inspected.needsRefresh) { <p>Some facts have changed sources. Refresh to view current evidence.</p> }
               <p>Use the current scoped instructions when carrying out a task.</p>
             </div>
             <ul class="facts" aria-label="Sourced facts">

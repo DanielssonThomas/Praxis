@@ -25,10 +25,10 @@ import { z } from "zod";
 import { MemoryError, memoryId, recordMemorySchema, retrieveMemorySchema } from "./memory.js";
 import { ProjectMemory } from "./memory.js";
 import { knowledgeScopeSchema, relevantKnowledge, workspaceKnowledgeDirectory } from "./project-knowledge.js";
-import { knowledgeSourceCurrent, registeredKnowledgeRoots } from "./project-knowledge-source.js";
+import { currentKnowledgeEvidence } from "./project-knowledge-source.js";
 export { MemoryError, ProjectMemory } from "./memory.js";
 export * from "./project-knowledge.js";
-export { knowledgeSourceCurrent, registeredKnowledgeRoots } from "./project-knowledge-source.js";
+export { currentKnowledgeEvidence, registeredKnowledgeRoots } from "./project-knowledge-source.js";
 import {
   decideProposalInputSchema, decideProposalSchema, inspectProposalsSchema, loadCuratedSkillSchema,
   proposedSkillSchema, reviewProposalsSchema, SkillCurationError, skillSelectionSchema,
@@ -264,14 +264,9 @@ function makeMcp({ store, runtime, memory, skills }: Options, grant: Grant, cura
         throw new ToolError("forbidden", "The requested repository is unavailable in the registered workspace.");
       }
       const knowledge = new ProjectMemory(workspaceKnowledgeDirectory(workspace.root));
-      const records = knowledge.knowledge(scope).filter(({ current }) => {
-        const repository = registered.find(({ id }) => id === current.repositoryId);
-        const checkout = store.workspaces.registeredCheckout(scope.workspaceId, current.repositoryId, current.checkoutId);
-        if (!repository || !checkout) return false;
-        return knowledgeSourceCurrent(current, checkout,
-          registeredKnowledgeRoots(checkout.path, repository.checkouts, registered.flatMap(({ checkouts }) => checkouts)));
-      });
-      return { facts: relevantKnowledge(records, scope, input.query!, input.limit) };
+      const snapshots = knowledge.knowledge(scope).map(({ current }) => current);
+      const evidence = currentKnowledgeEvidence(store.workspaces, scope.workspaceId, registered, snapshots);
+      return { facts: relevantKnowledge(evidence.sources.values(), input.query!, input.limit, evidence.factCurrent) };
     }));
     const notes = memory.service;
     if (notes) mcp.registerTool("record_memory", {

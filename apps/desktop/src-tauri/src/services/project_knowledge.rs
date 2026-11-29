@@ -54,7 +54,7 @@ pub(crate) async fn execute(
         ),
         (_, "source_changed") => (
             WorkflowErrorCode::Conflict,
-            "Refresh the Git revision before confirming evidence.",
+            "Refresh the affected sources before using this evidence.",
         ),
         (StatusCode::BAD_REQUEST, _) => (
             WorkflowErrorCode::InvalidInput,

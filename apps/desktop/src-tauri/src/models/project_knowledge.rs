@@ -60,6 +60,7 @@ pub(crate) struct KnowledgeInspection {
     fingerprint: String,
     inspected_at: String,
     fresh: bool,
+    needs_refresh: bool,
 }
 
 #[derive(Deserialize, Serialize, Type)]

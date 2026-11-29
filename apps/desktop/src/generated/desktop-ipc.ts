@@ -448,6 +448,7 @@ export type KnowledgeInspection = {
 	fingerprint: string,
 	inspectedAt: string,
 	fresh: boolean,
+	needsRefresh: boolean,
 };
 
 export type KnowledgeSource = KnowledgeSource_Serialize | KnowledgeSource_Deserialize;

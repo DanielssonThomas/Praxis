@@ -50,11 +50,12 @@ function category(path: string): ProjectFact["category"] | undefined {
 
 export async function indexKnowledge(input: {
   workspaceId: WorkspaceId; repositoryId: KnowledgeSnapshot["repositoryId"]; checkoutId: KnowledgeSnapshot["checkoutId"];
-  alias: string; commit: string; gitProof: KnowledgeGitProof[];
+  alias: string; commit: string; gitProof: KnowledgeGitProof[]; checkoutDirectory: string; repositoryDirectory: string;
   tree: GitSource[]; blob: (source: GitSource) => Promise<string | undefined>;
   log: { commit: string; subject: string }[]; previous: KnowledgeSnapshot[]; repositories: Repository[];
 }): Promise<KnowledgeSnapshot> {
-  const { workspaceId, repositoryId, checkoutId, alias, commit, gitProof, tree, blob, log, previous, repositories } = input;
+  const { workspaceId, repositoryId, checkoutId, alias, commit, gitProof, checkoutDirectory, repositoryDirectory, tree, blob,
+    log, previous, repositories } = input;
   const files = [...tree].sort((a, b) => a.path.localeCompare(b.path));
   const facts: ProjectFact[] = [];
   const source = (file?: GitSource, history: string[] = []): Evidence => ({ commit, path: file?.path ?? null, blob: file?.blob ?? null, history });
@@ -113,11 +114,13 @@ export async function indexKnowledge(input: {
   for (const repository of mentioned) {
     const peer = peers.find((item) => item.repositoryId === repository.id);
     const evidence = peer && target(peer);
-    if (evidence) add("relationship", "inferred", `The README mentions ${repository.alias}. The relationship is inferred from that mention.`, source(readme), evidence);
+    if (evidence) add("relationship", "inferred", `The README mentions ${repository.alias}. The relationship is inferred from that mention.`,
+      source(readme), { ...evidence, alias: repository.alias });
   }
   if (!facts.some((fact) => fact.category === "relationship")) {
     add("relationship", "unknown", "No relationship was established from the inspected sources.", source(manifest ?? readme));
   }
+  const registryProof = { alias, checkoutDirectory, repositoryDirectory };
   return { workspaceId, repositoryId, checkoutId, commit, packageName: manifestInfo?.name ?? null,
-    inspectedAt: new Date().toISOString(), fingerprint: hash([commit, facts, gitProof]), gitProof, facts };
+    inspectedAt: new Date().toISOString(), fingerprint: hash([commit, facts, gitProof, registryProof]), gitProof, registryProof, facts };
 }
