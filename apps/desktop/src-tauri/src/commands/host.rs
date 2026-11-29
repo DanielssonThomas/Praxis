@@ -5,7 +5,7 @@ use crate::models::setup::{
     SetupProgress, SetupProviderPage, SetupRequest,
 };
 use crate::services::host_http::HostClient;
-use crate::services::setup::{DesktopSetup, open_provider_page, setup_failed};
+use crate::services::setup::{DesktopSetup, open_provider_page, settle_manager, setup_failed};
 use crate::state::host::ManagedHost;
 use std::time::Duration;
 use tauri::{AppHandle, Manager, State, ipc::Channel};
@@ -62,10 +62,11 @@ pub(crate) async fn apply_setup(
     progress: Channel<SetupProgress>,
     setup: State<'_, DesktopSetup>,
     host: State<'_, ManagedHost>,
+    client: State<'_, HostClient>,
 ) -> Result<SetupInventory, IpcError> {
     let setup = setup.inner().clone();
     let setup_progress = progress.clone();
-    let (result, _lease) = tauri::async_runtime::spawn_blocking(move || {
+    let (result, lease) = tauri::async_runtime::spawn_blocking(move || {
         setup.apply(request, |stage| {
             let _ = setup_progress.send(stage);
         })
@@ -86,6 +87,15 @@ pub(crate) async fn apply_setup(
                     "Praxis prepared the connection. Retry the local host to connect.",
                 )
             })?;
+        let client = client.inner();
+        let host = host.inner();
+        settle_manager(lease, move || async move {
+            client
+                .status(host)
+                .await
+                .is_ok_and(|status| status.manager_connected())
+        })
+        .await?;
     }
     Ok(result)
 }

@@ -43,11 +43,12 @@ function installFixture(options = {}) {
   let setupRequest = null;
   const setupProgress = [];
   let finishSetup;
+  let settleConnection;
   let signInProgress;
   let finishSignIn;
   let completeLogin = false;
   let expiredLogin = false;
-  let signInAttempt = 0;
+  let signInAttempt = options.recoverSignIn ? Number(sessionStorage.getItem("fixtureSignInAttempt")) : 0;
   let finishCancel;
   let finishVerification;
   let holdInspection = false;
@@ -59,7 +60,10 @@ function installFixture(options = {}) {
   window.setupFixture = {
     failHost() { host = "unavailable"; },
     setInventory(next) { inventory = next; },
-    setManagerConnection(next) { managerConnection = next; },
+    setManagerConnection(next) {
+      managerConnection = next;
+      if (next === "connected") settleConnection?.();
+    },
     settings() { return settings; },
     requests() { return { retries, unlocks }; },
     setupRequest() { return setupRequest; },
@@ -103,16 +107,27 @@ function installFixture(options = {}) {
           if (!inventory.hermesReady) args.progress?.onmessage("verifyingHermes");
           inventory = { ...inventory, hermesVersion: inventory.hermesMinimumVersion, hermesReady: true, hermesUpdateRequired: false,
             managerReady: true, workerReady: true, localAccessReady: true, provider: "ready" };
-          if (!options.deferConnection) managerConnection = "connected";
+          if (options.deferConnection && managerConnection !== "connected") {
+            args.progress?.onmessage("connecting");
+            const verified = await new Promise((resolve) => {
+              const deadline = setTimeout(() => resolve(false), 45_000);
+              settleConnection = () => { clearTimeout(deadline); resolve(true); };
+            });
+            if (!verified) throw { code: "host_timed_out", message: "Praxis could not connect to the Hermes Manager." };
+          } else managerConnection = "connected";
           return inventory;
         case "setup_model_catalog": {
           const models = options.catalogs?.[args.request.kind] ?? inventory.providers.find(({ kind }) => kind === args.request.kind)?.models ?? [];
           return { live: true, models, problem: null };
         }
         case "setup_codex_sign_in":
+          if (args.request.action === "recover" && !signInAttempt) {
+            return { stage: "idle", attempt: null, canOpenBrowser: false, deviceCode: null, problem: null };
+          }
           signInRequests.push(args.request);
           if (args.request.action === "start") {
             signInAttempt += 1;
+            if (options.recoverSignIn) sessionStorage.setItem("fixtureSignInAttempt", String(signInAttempt));
             expiredLogin = false;
             if (options.deferSignIn) {
               signInProgress = args.progress;
@@ -120,6 +135,7 @@ function installFixture(options = {}) {
               signInProgress?.onmessage("verifyingHermes");
             }
           } else if (args.request.action === "cancel") {
+            if (options.recoverSignIn) sessionStorage.removeItem("fixtureSignInAttempt");
             if (options.deferCancel) await new Promise((resolve) => { finishCancel = resolve; });
             return { stage: "cancelled", attempt: signInAttempt, canOpenBrowser: false, deviceCode: null,
               problem: "ChatGPT sign-in was canceled. Sign in again when you are ready." };
@@ -291,6 +307,24 @@ test("Setup keeps browser access available, fences cancellation, and retries exp
   await page.getByText("Finish signing in with ChatGPT in your browser.").waitFor();
   assert.equal(await page.evaluate(() => window.setupFixture.signInRequests()
     .filter(({ action }) => action === "start").length), 3);
+});
+
+test("a fresh renderer recovers and can safely cancel an existing native sign-in", async (t) => {
+  const inventory = { ...onboardingInventory, hermesVersion: "0.23.5", hermesReady: true, providers: [codexOption] };
+  const page = await open(t, narrow, "setup-codex-recover", "", {
+    initialize: `(${installFixture})(${JSON.stringify({ host: "ready", inventory, recoverSignIn: true, reopenSignIn: true })})`,
+    workspaceConnected: false,
+  });
+  await page.getByLabel("Provider for both profiles").selectOption("hermesCodex");
+  await page.getByRole("button", { name: "Sign in with ChatGPT", exact: true }).click();
+  const cancel = page.getByRole("button", { name: "Cancel sign-in", exact: true });
+  await cancel.waitFor();
+  await page.reload();
+  await page.getByRole("button", { name: "Open ChatGPT in browser", exact: true }).waitFor();
+  await cancel.click();
+  await page.getByText(/ChatGPT sign-in was canceled/).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.setupFixture.signInRequests()
+    .filter(({ action }) => action === "cancel")), [{ action: "cancel", attempt: 1 }]);
 });
 
 test("first run explains detected requirements and provisions only after approval", async (t) => {

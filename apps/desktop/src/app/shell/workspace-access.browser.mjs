@@ -54,6 +54,11 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
           return { stage: "ready", nodeVersion: "24.22.3", managerConnection: connection, deviceOperator: managed, retryAfterMs: 120 };
         case "plugin:window|is_maximized": return false;
         case "setup_environment": return { os: "windows", architecture: "x64", hostDirectory: "C:/fixture/host" };
+        case "setup_codex_sign_in":
+          if (args.request.action === "recover") {
+            return { stage: "idle", attempt: null, canOpenBrowser: false, deviceCode: null, problem: null };
+          }
+          throw new Error("Unexpected setup sign-in request");
         case "inspect_setup": return inventory;
         case "apply_setup":
           if (args.request.approved !== true) throw new Error("Setup needs approval");

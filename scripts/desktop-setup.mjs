@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { chmod, link, lstat, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { readSettings, saveSettings, settingsPath } from "@praxis/settings";
 import { minimumHermesVersion } from "./desktop-setup-downloads.mjs";
 import { hermesLaunchers, hermesPython, inspectHermes, prepareHermesRuntime, systemNode } from "./desktop-setup-hermes.mjs";
@@ -123,13 +124,27 @@ async function withSetupLock(work) {
   if (!await isPhysicalPath(root)) throw new Error("The setup directory is redirected.");
   if (!windows) await chmod(root, 0o700);
   const lockPath = join(root, ".setup.lock");
-  await claimSetup(lockPath).catch((error) => {
-    if (error.code === "EEXIST") throw new SetupProviderError("Setup is already running. Close any other Praxis window and try again.");
-    throw error;
-  });
-  try { return await work(); }
-  finally {
-    await rm(lockPath, { force: true });
+  const guardPath = join(root, "setup-lock.sqlite");
+  if (await present(guardPath) && !(await lstat(guardPath)).isFile()) {
+    throw new Error("The local setup lock is redirected.");
+  }
+  // SQLite releases the file lock if the helper exits. Serialize legacy marker checks and claims
+  // in this transaction so another helper cannot remove a live claim while reclaiming an old one.
+  const guard = new DatabaseSync(guardPath, { timeout: 0 });
+  try {
+    try {
+      guard.exec("BEGIN IMMEDIATE");
+      await claimSetup(lockPath);
+    } catch (error) {
+      if (error.errcode === 5 || error.code === "EEXIST") {
+        throw new SetupProviderError("Setup is already running. Close any other Praxis window and try again.");
+      }
+      throw error;
+    }
+    try { return await work(); }
+    finally { await rm(lockPath, { force: true }); }
+  } finally {
+    guard.close();
   }
 }
 

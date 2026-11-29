@@ -5,6 +5,8 @@ import { access, chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, utimes
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { parse } from "yaml";
 import { defaultSettings } from "@praxis/settings";
@@ -37,6 +39,96 @@ test("approved Setup recovers an empty marker left before an interrupted owner p
   for await (const chunk of child.stdout) chunks.push(chunk);
   assert.equal(JSON.parse(chunks.join("")).problem, "Choose a model provider for the Manager and Worker.");
   await assert.rejects(access(lock), { code: "ENOENT" });
+});
+
+test("simultaneous stale recovery cannot remove a newly acquired Setup claim", { timeout: 20_000 }, async (t) => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "praxis-setup-lock-race-")));
+  const managed = join(directory, "managed");
+  const config = join(directory, "settings.json");
+  const lock = join(managed, ".setup.lock");
+  const preload = join(directory, "reclaim-fence.mjs");
+  const children = [];
+  t.after(async () => {
+    for (const child of children) child.kill();
+    await rm(directory, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+  });
+  await mkdir(managed);
+  const settings = defaultSettings();
+  await writeFile(config, JSON.stringify({ ...settings, policy: { ...settings.policy, axiomEnabled: false } }));
+  await writeFile(lock, "");
+  const abandoned = new Date(Date.now() - 60_000);
+  await utimes(lock, abandoned, abandoned);
+  await writeFile(preload, `
+    import fs from "node:fs/promises";
+    import { syncBuiltinESMExports } from "node:module";
+    import { join } from "node:path";
+    import { setTimeout as delay } from "node:timers/promises";
+    const { PRAXIS_TEST_DIR: base, PRAXIS_TEST_LOCK: lock, PRAXIS_TEST_CHILD: child } = process.env;
+    const originalRm = fs.rm;
+    const originalLink = fs.link;
+    let reclaimed = false;
+    async function wait(name) {
+      for (let attempt = 0; attempt < 500; attempt++) {
+        if (await fs.access(join(base, name)).then(() => true, () => false)) return;
+        await delay(20);
+      }
+      throw new Error("The stale lock fixture did not release " + name);
+    }
+    fs.rm = async (file, options) => {
+      if (file === lock && !reclaimed) {
+        reclaimed = true;
+        await fs.writeFile(join(base, "ready-" + child), "");
+        await wait("release-" + child);
+      }
+      return originalRm(file, options);
+    };
+    fs.link = async (source, destination) => {
+      await originalLink(source, destination);
+      if (destination === lock && child === "first") {
+        await fs.writeFile(join(base, "published"), "");
+        await wait("finish");
+      }
+    };
+    syncBuiltinESMExports();
+  `);
+  async function marker(name, finished = () => false) {
+    for (let attempt = 0; attempt < 500; attempt++) {
+      if (finished() || await access(join(directory, name)).then(() => true, () => false)) return;
+      await delay(20);
+    }
+    throw new Error("The stale lock fixture did not reach " + name);
+  }
+  function apply(childName) {
+    return new Promise((resolve, reject) => {
+      const child = execFile(process.execPath, [
+        "--import", pathToFileURL(preload).href, "scripts/desktop-setup.mjs", "apply", "--approved",
+      ], {
+        env: {
+          SystemRoot: process.env.SystemRoot, PATH: "", HOME: directory, USERPROFILE: directory, LOCALAPPDATA: directory,
+          HERMES_HOME: directory, PRAXIS_MANAGED_HOME: managed, PRAXIS_CONFIG_FILE: config,
+          PRAXIS_TEST_DIR: directory, PRAXIS_TEST_LOCK: lock, PRAXIS_TEST_CHILD: childName,
+        },
+      }, (error, stdout) => error ? reject(error) : resolve(JSON.parse(stdout).problem));
+      children.push(child);
+      child.stdin.end("null");
+    });
+  }
+
+  const first = apply("first");
+  await marker("ready-first");
+  const second = apply("second");
+  let secondFinished = false;
+  void second.then(() => { secondFinished = true; }, () => { secondFinished = true; });
+  await marker("ready-second", () => secondFinished);
+  await writeFile(join(directory, "release-first"), "");
+  await marker("published");
+  await writeFile(join(directory, "release-second"), "");
+  try {
+    assert.match(await second, /^Setup is already running/);
+  } finally {
+    await writeFile(join(directory, "finish"), "");
+    await first;
+  }
 });
 
 test("the managed Manager inherits native tool choices and live skill roots from the Hermes profile", async (t) => {

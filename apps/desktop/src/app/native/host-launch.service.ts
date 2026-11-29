@@ -56,11 +56,10 @@ export class HostLaunchService {
     return this.pendingCheck ??= this.checkStatus();
   }
 
-  async refreshAfterReload(): Promise<void> {
+  confirmSetupConnection(): void {
     this.statusRevision += 1;
-    this.managerConnection.set("unavailable");
-    await this.pendingCheck;
-    await this.refresh();
+    this.status.set(null);
+    this.managerConnection.set("connected");
   }
 
   private async checkStatus(): Promise<void> {

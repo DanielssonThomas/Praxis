@@ -6,14 +6,38 @@ use crate::models::setup::{
 use crate::services::browser;
 use crate::services::setup_codex::{CodexLoginPlan, CodexSignIn};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::future::Future;
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 const SETUP_OUTPUT_LIMIT: u64 = 256 * 1024;
+const MANAGER_CONNECTION_TIMEOUT: Duration = Duration::from_secs(45);
+
+pub(crate) async fn settle_manager<F>(
+    _lease: SetupLease,
+    mut connected: impl FnMut() -> F,
+) -> Result<(), IpcError>
+where
+    F: Future<Output = bool> + Send,
+{
+    tokio::time::timeout(MANAGER_CONNECTION_TIMEOUT, async {
+        while !connected().await {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .map_err(|_| {
+        IpcError::new(
+            IpcErrorCode::HostTimedOut,
+            "Praxis could not connect to the Hermes Manager. Return to Setup and try again.",
+        )
+    })
+}
 
 #[derive(Clone)]
 pub(crate) struct DesktopSetup {
@@ -111,6 +135,7 @@ impl DesktopSetup {
     ) -> Result<SetupCodexStatus, IpcError> {
         match request {
             SetupCodexRequest::Status { attempt } => self.codex.status(attempt),
+            SetupCodexRequest::Recover => self.codex.recover(),
             SetupCodexRequest::Cancel { attempt } => self.codex.cancel(attempt),
             SetupCodexRequest::OpenBrowser { attempt } => self.codex.open_browser(attempt),
             SetupCodexRequest::Start {
@@ -118,13 +143,20 @@ impl DesktopSetup {
                 install_hermes,
             } => {
                 let lease = self.reserve()?;
+                let attempt = lease.id;
+                self.codex.preparing(attempt)?;
                 let mut args = vec!["prepare-codex", "--approved"];
                 if install_hermes {
                     args.push("--install");
                 }
                 args.push("--progress");
-                let plan: CodexLoginPlan = self.run(&args, None, progress)?;
-                self.codex.start(plan, lease)
+                let result = self
+                    .run::<CodexLoginPlan>(&args, None, progress)
+                    .and_then(|plan| self.codex.start(plan, lease));
+                if let Err(error) = &result {
+                    self.codex.preparation_failed(attempt, error.message);
+                }
+                result
             }
             SetupCodexRequest::Start {
                 approved: false, ..
@@ -327,5 +359,27 @@ mod tests {
             setup.reserve().is_ok(),
             "failed preparation releases the lease"
         );
+    }
+
+    #[tokio::test]
+    async fn another_native_apply_is_rejected_until_the_manager_connection_settles() {
+        let setup = DesktopSetup::new(PathBuf::new(), PathBuf::new());
+        let lease = setup.reserve().unwrap();
+        let mut observations = 0;
+        settle_manager(lease, || {
+            observations += 1;
+            let result = setup.apply(
+                SetupRequest {
+                    approved: true,
+                    provider: None,
+                },
+                |_| {},
+            );
+            assert!(matches!(result, Err(error) if error.code == IpcErrorCode::SetupBusy));
+            std::future::ready(observations == 2)
+        })
+        .await
+        .unwrap();
+        assert!(setup.reserve().is_ok());
     }
 }

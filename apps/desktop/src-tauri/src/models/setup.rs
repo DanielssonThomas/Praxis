@@ -97,6 +97,7 @@ pub(crate) enum SetupCodexRequest {
     Status {
         attempt: u32,
     },
+    Recover,
     Cancel {
         attempt: u32,
     },
@@ -108,6 +109,8 @@ pub(crate) enum SetupCodexRequest {
 #[derive(Clone, Debug, Serialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum SetupCodexStage {
+    Idle,
+    Preparing,
     Pending,
     Complete,
     Cancelled,

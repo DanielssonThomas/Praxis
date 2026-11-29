@@ -532,9 +532,9 @@ export type SetupCatalogRequest_Serialize = {
 	apiKey: string | null,
 };
 
-export type SetupCodexRequest = { action: "start"; approved: boolean; installHermes: boolean } | { action: "status"; attempt: number } | { action: "cancel"; attempt: number } | { action: "openBrowser"; attempt: number };
+export type SetupCodexRequest = { action: "start"; approved: boolean; installHermes: boolean } | { action: "status"; attempt: number } | { action: "recover" } | { action: "cancel"; attempt: number } | { action: "openBrowser"; attempt: number };
 
-export type SetupCodexStage = "pending" | "complete" | "cancelled" | "expired" | "failed";
+export type SetupCodexStage = "idle" | "preparing" | "pending" | "complete" | "cancelled" | "expired" | "failed";
 
 export type SetupCodexStatus = SetupCodexStatus_Serialize | SetupCodexStatus_Deserialize;
 

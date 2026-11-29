@@ -1,6 +1,43 @@
+<ng-template #signInProgress>
+  <p #signInStatus tabindex="-1" role="status" class="setup-sign-in-status">
+    @if (codexStarting()) {
+      {{ allowHermesInstall() ? 'Preparing Hermes before sign-in…' : 'Starting Hermes sign-in…' }}
+    } @else if (codexVerifying()) {
+      Verifying the saved ChatGPT sign-in…
+    } @else if (codexStatus()?.problem; as problem) {
+      {{ problem }}
+    } @else if (codexStatus()?.deviceCode; as code) {
+      Enter <code class="sign-in-code">{{ code }}</code> in the ChatGPT page to finish signing in.
+    } @else if (codexStatus()?.stage === 'preparing') {
+      Preparing Hermes before sign-in…
+    } @else if (codexStatus()?.stage === 'pending') {
+      Finish signing in with ChatGPT in your browser.
+    }
+  </p>
+  <div class="provider-links">
+    @if (codexStatus()?.stage === 'pending') {
+      @if (codexStatus()?.canOpenBrowser) {
+        <button praxisButton type="button" class="primary" [disabled]="codexActing()"
+          (click)="actOnSignIn('openBrowser')">Open ChatGPT in browser</button>
+      }
+      <button praxisButton type="button" [disabled]="codexActing()"
+        (click)="actOnSignIn('cancel')">Cancel sign-in</button>
+    } @else if (!recoveringSignIn()) {
+      <button praxisButton type="button" [disabled]="busy() || (codexNeedsInstall() && !allowHermesInstall())"
+        (click)="startCodexSignIn()">
+        {{ allowHermesInstall() ? 'Approve installation and sign in' : 'Sign in with ChatGPT' }}
+      </button>
+    }
+  </div>
+</ng-template>
 @if (operation(); as currentOperation) {
   <praxis-setup-operation [operation]="currentOperation"
     (dismissed)="dismissSetupResult()" (workspaceRequested)="openWorkspace()" />
+} @else if (recoveringSignIn()) {
+  <section aria-labelledby="resuming-sign-in">
+    <h1 id="resuming-sign-in">ChatGPT sign-in</h1>
+    <ng-container [ngTemplateOutlet]="signInProgress" />
+  </section>
 } @else {
 <header>
   <h1 #setupTitle tabindex="-1">Setup</h1>
@@ -108,34 +145,7 @@
                           Sign in to ChatGPT after installing Hermes
                         </label>
                       }
-                      <div class="provider-links">
-                        @if (codexStatus()?.stage === 'pending') {
-                          @if (codexStatus()?.canOpenBrowser) {
-                            <button praxisButton type="button" class="primary" [disabled]="codexActing()"
-                              (click)="actOnSignIn('openBrowser')">Open ChatGPT in browser</button>
-                          }
-                          <button praxisButton type="button" [disabled]="codexActing()"
-                            (click)="actOnSignIn('cancel')">Cancel sign-in</button>
-                        } @else {
-                          <button praxisButton type="button" [disabled]="busy() || (codexNeedsInstall() && !allowHermesInstall())"
-                            (click)="startCodexSignIn()">
-                            {{ allowHermesInstall() ? 'Approve installation and sign in' : 'Sign in with ChatGPT' }}
-                          </button>
-                        }
-                      </div>
-                      <p #signInStatus tabindex="-1" role="status" class="setup-sign-in-status">
-                        @if (codexStarting()) {
-                          {{ allowHermesInstall() ? 'Preparing Hermes before sign-in…' : 'Starting Hermes sign-in…' }}
-                        } @else if (codexVerifying()) {
-                          Verifying the saved ChatGPT sign-in…
-                        } @else if (codexStatus()?.problem; as problem) {
-                          {{ problem }}
-                        } @else if (codexStatus()?.deviceCode; as code) {
-                          Enter <code class="sign-in-code">{{ code }}</code> in the ChatGPT page to finish signing in.
-                        } @else if (codexStatus()?.stage === 'pending') {
-                          Finish signing in with ChatGPT in your browser.
-                        }
-                      </p>
+                      <ng-container [ngTemplateOutlet]="signInProgress" />
                     }
                   }
                   @if (!codexProvider() || selected.credentialDetected) {

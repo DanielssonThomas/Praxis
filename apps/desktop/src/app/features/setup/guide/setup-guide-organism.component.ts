@@ -1,6 +1,5 @@
 import { Component, DestroyRef, ElementRef, Injector, afterNextRender, computed, effect, inject, input, output, signal, untracked, viewChild } from "@angular/core";
-import { takeUntilDestroyed, toObservable } from "@angular/core/rxjs-interop";
-import { filter, firstValueFrom, timeout } from "rxjs";
+import { NgTemplateOutlet } from "@angular/common";
 import {
   DesktopBridge, type SetupCodexStatus, type SetupEffort, type SetupEnvironment, type SetupInventory, type SetupModelChoice,
   type SetupProgress, type SetupProviderKind, type SetupProviderPage,
@@ -14,11 +13,9 @@ import { effortLabels, preferredEffort, preferredModel, setupRoles, type SetupRo
 import { SetupOperationMolecule } from "./setup-operation-molecule.component";
 import type { SetupOperation } from "./setup-operation.model";
 
-const CONNECTION_TIMEOUT_MS = 45_000;
-
 @Component({
   selector: "praxis-setup",
-  imports: [ButtonAtom, SetupOperationMolecule],
+  imports: [ButtonAtom, NgTemplateOutlet, SetupOperationMolecule],
   templateUrl: "./setup-guide-organism.component.html",
   styleUrl: "./setup-guide-organism.component.css",
 })
@@ -40,7 +37,6 @@ export class SetupGuideOrganism {
     return environment ? managerSetupFor(environment) : null;
   });
   protected readonly host = inject(HostLaunchService);
-  private readonly managerConnection = toObservable(this.host.managerConnection);
   protected readonly inventory = signal<SetupInventory | null>(null);
   protected readonly showingAdvanced = signal(false);
   protected readonly checklist = computed(() => {
@@ -84,6 +80,7 @@ export class SetupGuideOrganism {
   protected readonly codexStarting = signal(false);
   protected readonly codexVerifying = signal(false);
   protected readonly codexActing = signal(false);
+  protected readonly recoveringSignIn = signal(false);
   protected readonly codexStatus = signal<SetupCodexStatus | null>(null);
   protected readonly codexBusy = computed(() => this.codexStarting() || this.codexStatus()?.stage === "pending");
   protected readonly codexNeedsInstall = computed(() => !this.inventory()?.hermesVersion);
@@ -135,7 +132,7 @@ export class SetupGuideOrganism {
           untracked(() => { void this.loadProfile(); });
         }
       });
-      afterNextRender(() => { void this.scanSetup(); });
+      afterNextRender(() => { void this.recoverSetup(); });
     }
   }
 
@@ -158,6 +155,24 @@ export class SetupGuideOrganism {
   protected async scanSetup(): Promise<void> {
     const attempt = this.begin("check");
     if (!attempt) return;
+    try {
+      const detected = await this.scan(attempt);
+      if (detected) await this.loadCatalog(attempt);
+    } finally {
+      this.end(attempt);
+    }
+  }
+
+  private async recoverSetup(): Promise<void> {
+    const attempt = this.begin("check");
+    if (!attempt) return;
+    const result = await this.bridge.setupCodexSignIn({ action: "recover" }).catch(() => null);
+    if (!this.current(attempt)) return;
+    if (result?.status === "ok" && result.data.stage !== "idle") {
+      this.recoveringSignIn.set(true);
+      await this.updateSignIn(result.data, attempt);
+      return;
+    }
     try {
       const detected = await this.scan(attempt);
       if (detected) await this.loadCatalog(attempt);
@@ -223,7 +238,8 @@ export class SetupGuideOrganism {
         this.operation.set({ kind: "error", problem: result.data.problem ?? "Praxis could not finish setting up this device." });
         return;
       }
-      await this.waitForSetupConnection(attempt, downloaded);
+      this.host.confirmSetupConnection();
+      this.operation.set({ kind: "complete", downloaded });
     } catch {
       if (this.current(attempt)) {
         this.operation.set({ kind: "error", problem: "Praxis could not finish setting up this device." });
@@ -236,20 +252,6 @@ export class SetupGuideOrganism {
   private updateProgress(attempt: SetupAttempt, stage: SetupProgress): void {
     if (!this.current(attempt) || this.operation()?.kind !== "working") return;
     this.operation.set({ kind: "working", stage });
-  }
-
-  private async waitForSetupConnection(attempt: SetupAttempt, downloaded: boolean): Promise<void> {
-    this.updateProgress(attempt, "connecting");
-    await this.host.refreshAfterReload();
-    if (!this.current(attempt)) return;
-    const connected = await firstValueFrom(this.managerConnection.pipe(
-      filter((stage) => stage === "connected" && this.host.managerConnection() === "connected"),
-      timeout({ first: CONNECTION_TIMEOUT_MS }),
-      takeUntilDestroyed(this.destroyRef),
-    ), { defaultValue: null }).catch(() => null);
-    if (!this.current(attempt)) return;
-    this.operation.set(connected ? { kind: "complete", downloaded }
-      : { kind: "error", problem: "Praxis could not connect to the Hermes Manager. Return to Setup and try again." });
   }
 
   protected dismissSetupResult(): void {
@@ -416,17 +418,27 @@ export class SetupGuideOrganism {
         if (this.codexStatus()?.stage === status.stage) this.signInStatus()?.nativeElement.focus();
       } }, { injector: this.injector });
     }
-    if (status.stage === "pending") {
+    if (status.stage === "pending" || status.stage === "preparing") {
       this.scheduleSignInPoll(attempt);
       return;
-    } else if (status.stage === "complete") {
-      this.codexVerifying.set(true);
+    }
+    const resuming = this.recoveringSignIn();
+    const verifying = status.stage === "complete";
+    if (resuming || verifying) {
+      this.codexVerifying.set(verifying);
       await this.scan(attempt);
       if (!this.current(attempt)) return;
-      if (this.providerOption()?.credentialDetected) await this.loadCatalog(attempt);
-      else this.signInFailed("Hermes hasn’t reported a saved Codex sign-in. Try again.");
+      if (resuming && this.inventory()?.provider !== "ready") {
+        this.setProvider(this.inventory()?.providers.find(({ kind }) => kind === "hermesCodex"));
+        this.codexStatus.set(status);
+      }
+      if (verifying && this.inventory()?.provider !== "ready") {
+        if (this.providerOption()?.credentialDetected) await this.loadCatalog(attempt);
+        else this.signInFailed("Hermes hasn’t reported a saved Codex sign-in. Try again.");
+      }
       if (!this.current(attempt)) return;
       this.codexVerifying.set(false);
+      this.recoveringSignIn.set(false);
     }
     this.end(attempt);
   }
@@ -438,7 +450,8 @@ export class SetupGuideOrganism {
 
   private async pollSignIn(attempt: SetupAttempt): Promise<void> {
     const status = this.codexStatus();
-    if (!this.current(attempt) || status?.stage !== "pending" || typeof status.attempt !== "number" || this.codexActing()) return;
+    if (!this.current(attempt) || (status?.stage !== "pending" && status?.stage !== "preparing") ||
+      typeof status.attempt !== "number" || this.codexActing()) return;
     const revision = this.signInRevision;
     try {
       const result = await this.bridge.setupCodexSignIn({ action: "status", attempt: status.attempt });
@@ -474,7 +487,7 @@ export class SetupGuideOrganism {
 
   private signInActionFailed(attempt: SetupAttempt, problem = "Praxis could not reach Hermes. Try again."): void {
     const status = this.codexStatus();
-    if (status?.stage !== "pending") return;
+    if (status?.stage !== "pending" && status?.stage !== "preparing") return;
     this.codexStatus.set({ ...status, problem });
     this.scheduleSignInPoll(attempt);
   }

@@ -68,6 +68,10 @@ pub(crate) struct HostStatus {
 }
 
 impl HostStatus {
+    pub(crate) fn manager_connected(&self) -> bool {
+        self.manager_connection == Some(ManagerConnection::Connected)
+    }
+
     pub(crate) fn starting() -> Self {
         Self {
             stage: HostStage::Starting,

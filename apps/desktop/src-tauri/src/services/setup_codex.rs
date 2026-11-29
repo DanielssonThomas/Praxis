@@ -12,7 +12,11 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
+
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(900);
+const OBSERVE_EVERY: Duration = Duration::from_millis(250);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,6 +34,7 @@ pub(crate) struct CodexSignIn(Mutex<SignIn>);
 #[derive(Default)]
 struct SignIn {
     closed: bool,
+    preparing: Option<u32>,
     process: Option<Pending>,
     finished: Option<SetupCodexStatus>,
 }
@@ -86,21 +91,42 @@ impl Drop for Pending {
 }
 
 impl CodexSignIn {
-    pub(crate) fn start(
-        &self,
-        plan: CodexLoginPlan,
-        lease: SetupLease,
-    ) -> Result<SetupCodexStatus, IpcError> {
+    pub(crate) fn preparing(&self, attempt: u32) -> Result<(), IpcError> {
         let mut sign_in = self.0.lock().map_err(setup_failed)?;
         if sign_in.closed {
             return Err(setup_failed(()));
         }
+        sign_in.preparing = Some(attempt);
         sign_in.finished = None;
+        Ok(())
+    }
+
+    pub(crate) fn preparation_failed(&self, attempt: u32, problem: &str) {
+        if let Ok(mut sign_in) = self.0.lock()
+            && sign_in.preparing == Some(attempt)
+        {
+            settle_preparation(&mut sign_in, failed(attempt, problem));
+        }
+    }
+
+    pub(crate) fn start(
+        self: &Arc<Self>,
+        plan: CodexLoginPlan,
+        lease: SetupLease,
+    ) -> Result<SetupCodexStatus, IpcError> {
+        let mut sign_in = self.0.lock().map_err(setup_failed)?;
+        let attempt = lease.id;
+        if sign_in.closed || sign_in.preparing != Some(attempt) {
+            return Err(setup_failed(()));
+        }
         if let Some(problem) = plan.problem {
-            return Ok(failed(lease.id, &problem));
+            return Ok(settle_preparation(&mut sign_in, failed(attempt, &problem)));
         }
         if plan.signed_in {
-            return Ok(status(SetupCodexStage::Complete, lease.id));
+            return Ok(settle_preparation(
+                &mut sign_in,
+                status(SetupCodexStage::Complete, attempt),
+            ));
         }
         let (Some(home), Some(python)) = (plan.home, plan.python) else {
             return Err(setup_failed(()));
@@ -144,7 +170,7 @@ impl CodexSignIn {
             .spawn()
             .map_err(setup_failed)?;
         let output = child.stdout.take().ok_or_else(|| setup_failed(()))?;
-        let starting = status(SetupCodexStage::Pending, lease.id);
+        let starting = status(SetupCodexStage::Pending, attempt);
         let progress = Arc::new(Mutex::new(LoginProgress {
             status: starting.clone(),
             url: None,
@@ -152,12 +178,58 @@ impl CodexSignIn {
         let pending = Pending {
             child,
             progress: Arc::clone(&progress),
-            deadline: Instant::now() + Duration::from_secs(900),
+            deadline: Instant::now() + SIGN_IN_TIMEOUT,
             lease,
         };
-        std::thread::spawn(move || read_progress(output, progress));
+        thread::spawn(move || read_progress(output, progress));
+        sign_in.preparing = None;
         sign_in.process = Some(pending);
+        self.monitor(attempt);
         Ok(starting)
+    }
+
+    fn monitor(self: &Arc<Self>, attempt: u32) {
+        let owner = Arc::downgrade(self);
+        thread::spawn(move || {
+            while let Some(sign_in) = owner.upgrade() {
+                if !sign_in.owns_process(attempt) {
+                    break;
+                }
+                if sign_in
+                    .status(attempt)
+                    .is_ok_and(|status| status.stage != SetupCodexStage::Pending)
+                {
+                    break;
+                }
+                drop(sign_in);
+                thread::sleep(OBSERVE_EVERY);
+            }
+        });
+    }
+
+    fn owns_process(&self, attempt: u32) -> bool {
+        self.0.lock().is_ok_and(|sign_in| {
+            sign_in
+                .process
+                .as_ref()
+                .is_some_and(|pending| pending.lease.id == attempt)
+        })
+    }
+
+    pub(crate) fn recover(&self) -> Result<SetupCodexStatus, IpcError> {
+        let sign_in = self.0.lock().map_err(setup_failed)?;
+        if let Some(attempt) = sign_in.preparing {
+            return Ok(status(SetupCodexStage::Preparing, attempt));
+        }
+        if let Some(pending) = &sign_in.process {
+            let attempt = pending.lease.id;
+            drop(sign_in);
+            return self.status(attempt);
+        }
+        Ok(sign_in
+            .finished
+            .clone()
+            .unwrap_or_else(|| status(SetupCodexStage::Idle, 0)))
     }
 
     pub(crate) fn status(&self, attempt: u32) -> Result<SetupCodexStatus, IpcError> {
@@ -170,6 +242,9 @@ impl CodexSignIn {
 
     fn poll(&self, attempt: u32, cancel: bool) -> Result<SetupCodexStatus, IpcError> {
         let mut sign_in = self.0.lock().map_err(setup_failed)?;
+        if !cancel && sign_in.preparing == Some(attempt) {
+            return Ok(status(SetupCodexStage::Preparing, attempt));
+        }
         let Some(pending) = &mut sign_in.process else {
             return sign_in
                 .finished
@@ -182,6 +257,15 @@ impl CodexSignIn {
             return Err(setup_failed(()));
         }
         let result = match pending.child.try_wait().map_err(setup_failed)? {
+            exit if Instant::now() >= pending.deadline => {
+                if exit.is_none() {
+                    pending.stop()?;
+                }
+                let mut expired = status(SetupCodexStage::Expired, attempt);
+                expired.problem =
+                    Some("The ChatGPT sign-in expired. Sign in again when you are ready.".into());
+                expired
+            }
             Some(exit) if exit.success() => status(SetupCodexStage::Complete, attempt),
             Some(_) => failed(
                 attempt,
@@ -194,20 +278,13 @@ impl CodexSignIn {
                     Some("ChatGPT sign-in was canceled. Sign in again when you are ready.".into());
                 cancelled
             }
-            None if Instant::now() < pending.deadline => {
+            None => {
                 return Ok(pending
                     .progress
                     .lock()
                     .map_err(setup_failed)?
                     .status
                     .clone());
-            }
-            None => {
-                pending.stop()?;
-                let mut expired = status(SetupCodexStage::Expired, attempt);
-                expired.problem =
-                    Some("The ChatGPT sign-in expired. Sign in again when you are ready.".into());
-                expired
             }
         };
         sign_in.process = None;
@@ -234,16 +311,23 @@ impl CodexSignIn {
     pub(crate) fn close(&self) {
         if let Ok(mut sign_in) = self.0.lock() {
             sign_in.closed = true;
+            sign_in.preparing = None;
             sign_in.process = None;
             sign_in.finished = None;
         }
     }
 }
 
+fn settle_preparation(sign_in: &mut SignIn, status: SetupCodexStatus) -> SetupCodexStatus {
+    sign_in.preparing = None;
+    sign_in.finished = Some(status.clone());
+    status
+}
+
 fn status(stage: SetupCodexStage, attempt: u32) -> SetupCodexStatus {
     SetupCodexStatus {
         stage,
-        attempt: Some(attempt),
+        attempt: (attempt != 0).then_some(attempt),
         can_open_browser: false,
         device_code: None,
         problem: None,
@@ -341,78 +425,4 @@ const HERMES_ENV: &[&str] = &[
 ];
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::services::setup::DesktopSetup;
-
-    #[test]
-    fn cancellation_checks_the_attempt_and_reaps_its_owned_process() {
-        let setup = DesktopSetup::new(PathBuf::new(), PathBuf::new());
-        let lease = setup.reserve().unwrap();
-        let attempt = lease.id;
-        #[cfg(windows)]
-        let mut command = {
-            let mut command = Command::new("cmd.exe");
-            command.args(["/d", "/q", "/c", "set /p fixture="]);
-            command.creation_flags(0x0800_0000);
-            command
-        };
-        #[cfg(not(windows))]
-        let mut command = {
-            let mut command = Command::new("sh");
-            command.args(["-c", "read -r fixture"]);
-            command
-        };
-        let child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("start disposable sign-in process");
-        let sign_in = CodexSignIn(Mutex::new(SignIn {
-            process: Some(Pending {
-                child,
-                progress: Arc::new(Mutex::new(LoginProgress {
-                    status: status(SetupCodexStage::Pending, attempt),
-                    url: None,
-                })),
-                deadline: Instant::now() + Duration::from_secs(30),
-                lease,
-            }),
-            ..SignIn::default()
-        }));
-        assert!(sign_in.cancel(attempt + 1).is_err());
-        assert_eq!(
-            sign_in.status(attempt).unwrap().stage,
-            SetupCodexStage::Pending
-        );
-        assert!(setup.reserve().is_err());
-        assert_eq!(
-            sign_in.cancel(attempt).unwrap().stage,
-            SetupCodexStage::Cancelled
-        );
-        assert_eq!(
-            sign_in.status(attempt).unwrap().stage,
-            SetupCodexStage::Cancelled
-        );
-        assert!(
-            setup.reserve().is_ok(),
-            "verified cancellation releases the admission guard"
-        );
-    }
-
-    #[test]
-    fn browser_targets_are_limited_to_the_hermes_codex_flow() {
-        assert!(authorization_url("https://auth.openai.com/codex/device").is_some());
-        let authorize = "https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback";
-        assert!(authorization_url(authorize).is_some());
-        for invalid in [
-            authorize.replace("localhost", "example.org"),
-            "https://auth.openai.com.example.org/codex/device".into(),
-            "https://auth.openai.com/codex/device?other=secret".into(),
-            "https://example.org/codex/device".into(),
-        ] {
-            assert!(authorization_url(&invalid).is_none());
-        }
-    }
-}
+mod tests;
