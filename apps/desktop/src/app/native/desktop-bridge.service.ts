@@ -54,6 +54,11 @@ export class DesktopBridge {
   readonly decideProviderInvestigation = commands.decideProviderInvestigation;
   readonly revokeProviderInvestigation = commands.revokeProviderInvestigation;
   readonly runProviderInvestigation = commands.runProviderInvestigation;
+  readonly readJiraInvestigation = commands.readJiraInvestigation;
+  readonly unlockJiraInvestigation = commands.unlockJiraInvestigation;
+  readonly decideJiraInvestigation = commands.decideJiraInvestigation;
+  readonly revokeJiraInvestigation = commands.revokeJiraInvestigation;
+  readonly runJiraInvestigation = commands.runJiraInvestigation;
 
   windowAction(action: "minimize" | "toggleMaximize" | "close"): Promise<void> {
     return getCurrentWindow()[action]();

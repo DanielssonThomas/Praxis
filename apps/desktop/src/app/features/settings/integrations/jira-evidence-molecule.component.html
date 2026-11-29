@@ -1,0 +1,128 @@
+@let evidence = view();
+@if (evidence.issues.length || evidence.metadata.length || evidence.transitions.length || evidence.links.length) {
+  <section class="outcomes" aria-labelledby="jira-observations">
+    <h3 id="jira-observations">Jira evidence</h3>
+    @for (issue of evidence.issues; track issue.url) {
+      <article aria-label="Jira work item evidence">
+        <h4>{{ issue.key }} · {{ issue.project.name }} · {{ issue.issueType.name }}</h4>
+        <p><code>{{ issue.url }}</code></p>
+        <p>Project {{ issue.project.id }} · Issue type {{ issue.issueType.id }} · {{ issue.status.name }}</p>
+        @if (issue.requirements.length) {
+          <ul>
+            @for (requirement of issue.requirements; track $index) {
+              <li><strong>{{ requirement.kind === "explicit" ? "Explicit" : "Inferred" }}</strong>
+                · {{ requirement.text }} <code>{{ requirement.fieldId }}</code>
+              </li>
+            }
+          </ul>
+        }
+        @if (issue.questions.length) {
+          <h5>Questions to resolve</h5>
+          <ul>
+            @for (question of issue.questions; track $index) {
+              <li><span>{{ question.text }}</span> <code>{{ question.fields.join(", ") }}</code></li>
+            }
+          </ul>
+        }
+        <section aria-label="Issue fields">
+          <h5>Issue fields</h5>
+          @if (issue.fieldsOmitted) { <p>Additional fields exceeded the local evidence limit. See the Jira source.</p> }
+          <ul>
+            @for (field of issue.fields; track field.id) {
+              <li>
+                <strong>{{ field.name ?? "Unnamed field" }}</strong> <code>{{ field.id }}</code>
+                <p>{{ field.schema?.type ?? "Schema unknown" }} @if (field.schema?.custom) { · {{ field.schema?.custom }} }</p>
+                @if (field.truncated) {
+                  <p>Value exceeds the local evidence limit. See the Jira source.</p>
+                } @else if (field.value === null) {
+                  <p>No value observed</p>
+                } @else {
+                  @if (typeof field.value === "object") {
+                    <details><summary>Structured field value</summary><pre>{{ field.value | json }}</pre></details>
+                  } @else {
+                    <p class="value">{{ field.value }}</p>
+                  }
+                }
+              </li>
+            }
+          </ul>
+        </section>
+      </article>
+    }
+    @for (metadata of evidence.metadata; track metadata.url) {
+      <article aria-label="Jira project and issue type metadata">
+        <h4>Project {{ metadata.projectId }} · Issue type {{ metadata.issueTypeId }}</h4>
+        <p><code>{{ metadata.url }}</code></p>
+        <p>{{ availability[metadata.availability] }}</p>
+        <p>Administrative field context IDs are unknown.</p>
+        @if (metadata.availability === "available") {
+          @if (!metadata.pageComplete) { <p>Partial page. More fields may be available.</p> }
+          <ul>
+            @for (field of metadata.fields; track field.id) {
+              <li>{{ field.name ?? "Unnamed field" }} <code>{{ field.id }}</code> · {{ field.schema?.type ?? "Schema unknown" }}
+                @if (field.required === true) { · Required on create }
+              </li>
+            } @empty { <li>No create-screen fields returned</li> }
+          </ul>
+        }
+      </article>
+    }
+    @for (observation of evidence.transitions; track observation.issueKey + observation.status.id + observation.principal) {
+      <article aria-label="Jira transition observation">
+        <h4>{{ observation.issueKey }} · {{ observation.status.name }}</h4>
+        <p><code>{{ observation.url }}</code></p>
+        <p>{{ observation.principal }} · <time>{{ observation.observedAt }}</time> · {{ availability[observation.availability] }}</p>
+        @if (observation.availability === "available") {
+          <ul>
+            @for (transition of observation.transitions; track transition.id) {
+              <li>{{ transition.name }} → {{ transition.to.name }} <code>{{ transition.id }}</code>
+                @if (transition.available === false) { · Unavailable to this principal }
+                @if (transition.fields.length) {
+                  <ul>
+                    @for (field of transition.fields; track field.id) {
+                      <li>{{ field.name ?? "Unnamed field" }} <code>{{ field.id }}</code> · {{ field.schema?.type ?? "Schema unknown" }}
+                        @if (field.required === true) { · Required on transition }
+                      </li>
+                    }
+                  </ul>
+                }
+              </li>
+            } @empty { <li>No transitions returned for this principal and issue state.</li> }
+          </ul>
+        }
+      </article>
+    }
+    @for (entry of evidence.links; track entry.issueKey + entry.projectId) {
+      <article aria-label="Jira repository links">
+        <h4>{{ entry.issueKey }} · Repository links</h4>
+        <p><code>{{ entry.url }}</code></p>
+        <p>{{ availability[entry.availability] }}</p>
+        @if (entry.availability === "available") {
+          <ul>
+            @for (link of entry.links; track link.id) {
+              <li><code>{{ link.url }}</code> @if (link.relationship) { · {{ link.relationship }} }</li>
+            } @empty { <li>No repository links returned.</li> }
+          </ul>
+        }
+      </article>
+    }
+    @if (evidence.schemaChanges.length) {
+      <article aria-label="Jira schema changes">
+        <h4>Schema changes to review</h4>
+        <ul>
+          @for (change of evidence.schemaChanges; track $index) {
+            <li><code>{{ change.fieldId }}</code> · Project {{ change.projectId }} · Issue type {{ change.issueTypeId }}
+              <p>{{ change.before.type ?? "Unknown type" }} → {{ change.after.type ?? "Unknown type" }}
+                · {{ change.source === "issue" ? "Issue schema" : "Create-screen metadata" }}
+              </p>
+              <p><time>{{ change.previouslyObservedAt }}</time> <code>{{ change.previousUrl }}</code></p>
+              <p><time>{{ change.observedAt }}</time> <code>{{ change.url }}</code></p>
+              <p>How should {{ change.fieldId }} be interpreted after this schema change?</p>
+              <details><summary>Schema details</summary><pre>{{ change.before | json }} → {{ change.after | json }}</pre></details>
+            </li>
+          }
+        </ul>
+      </article>
+    }
+  </section>
+}
