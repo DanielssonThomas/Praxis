@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { bundleDesktopAxiom } from "../../../scripts/desktop-setup-downloads.mjs";
 import { windowsPreviewVersion } from "./windows-preview.mjs";
 
 const repository = fileURLToPath(new URL("../../../", import.meta.url));
@@ -35,6 +34,7 @@ const run = (script, args, cwd) => execFileSync(process.execPath, [script, ...ar
 const workspace = await mkdtemp(join(tmpdir(), "praxis-desktop-package-"));
 try {
   run(npm, ["run", "build"], repository);
+  const { bundleDesktopAxiom } = await import("../../../scripts/desktop-setup-downloads.mjs");
   await cp(join(repository, "package.json"), join(workspace, "package.json"));
   await cp(join(repository, "package-lock.json"), join(workspace, "package-lock.json"));
   for (const group of ["apps", "packages"]) {
