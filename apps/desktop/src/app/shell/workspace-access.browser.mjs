@@ -217,3 +217,63 @@ test("losing verified managed access removes already rendered protected content"
   await form(page, "Overview").getByLabel("Operator token").waitFor();
   await form(page, "Activity").getByLabel("Operator token").waitFor();
 });
+
+for (const reopenBeforeGo of [false, true]) test(
+  "fresh Setup enters explicit working folder enrollment " + (reopenBeforeGo ? "after restarting before Go to workspace" : "before Manager"),
+  async (t) => {
+  const installPending = `(${installWorkspaceAccess})(${JSON.stringify({ connection: "unconfigured", managed: false, acceptManaged: true, disposableToken })});
+    const shellInvoke = window.__TAURI_INTERNALS__.invoke.bind(window.__TAURI_INTERNALS__);
+    let pending = sessionStorage.getItem("fixture-enrollment-pending") === "1";
+    let mode = sessionStorage.getItem("fixture-enrollment-mode");
+    if (pending) window.workspaceFixture.restoreManagerConnection();
+    const registry = () => ({ defaultRoot: "C:/fixture/workspace", workspaces: mode ? [{ id: "workspace_fixture", name: "Local workspace", kind: "personal" }] : [],
+      selected: mode ? { schemaVersion: 1, id: "workspace_fixture", name: "Local workspace", mode, kind: "personal", root: "C:/fixture/workspace", rootStatus: "ready",
+        onboarding: { discovery: pending ? "waiting" : "skipped", managerInit: "waiting" }, locations: {} } : null });
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "host_status") return { ...await shellInvoke(command, args), deviceOperator: pending || Boolean(mode) || window.workspaceFixture.approved, workspaceEnrollmentPending: pending };
+      if (command === "apply_setup") {
+        const result = await shellInvoke(command, args);
+        pending = true;
+        sessionStorage.setItem("fixture-enrollment-pending", "1");
+        return result;
+      }
+      if (command === "unlock_workspace_registry" || command === "read_workspace_registry") return registry();
+      if (command === "create_workspace") {
+        mode = args.workspace.mode;
+        sessionStorage.setItem("fixture-enrollment-mode", mode);
+        return registry();
+      }
+      if (command === "choose_workspace_onboarding") {
+        pending = false;
+        sessionStorage.removeItem("fixture-enrollment-pending");
+        return registry();
+      }
+      if (command === "workspace_repository_discovery" && args.request.action === "read") return { stage: "registry", data: { repositories: [] } };
+      if (command === "workspace_repository_discovery") throw new Error("Discovery must be explicitly initiated");
+      return shellInvoke(command, args);
+    };`;
+  const page = await open(t, viewport, "workspace-enrollment-first-run-" + reopenBeforeGo, "", { workspaceConnected: false, initialize: { content: installPending } });
+  await page.getByRole("button", { name: "Approve and set up", exact: true }).click();
+  const complete = page.getByRole("dialog", { name: "Setup complete", exact: true });
+  if (reopenBeforeGo) {
+    await complete.waitFor();
+    await page.reload();
+  } else {
+    await complete.getByRole("button", { name: "Go to workspace", exact: true }).click();
+  }
+  await page.getByRole("region", { name: "Workspace enrollment" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Lock manager", exact: true }).count(), 0);
+  const enrollment = page.getByRole("region", { name: "Workspace enrollment" });
+  await enrollment.waitFor();
+  assert.equal(await page.getByRole("button", { name: "Lock manager", exact: true }).count(), 0);
+  const suggestedRoot = enrollment.getByRole("textbox", { name: "Workspace folder" });
+  assert.equal(await suggestedRoot.inputValue(), "C:/fixture/workspace");
+  await enrollment.getByRole("textbox", { name: "Workspace name" }).fill("Local workspace");
+  await enrollment.getByRole("button", { name: "Create workspace" }).click();
+  await enrollment.getByRole("heading", { name: "Discover repositories" }).waitFor();
+  assert.equal(await page.evaluate(() => sessionStorage.getItem("fixture-enrollment-mode")), "new");
+  await page.reload();
+  await enrollment.getByRole("heading", { name: "Discover repositories" }).waitFor();
+  await enrollment.getByRole("button", { name: "Defer discovery" }).click();
+  await page.getByRole("button", { name: "Lock manager", exact: true }).waitFor();
+});

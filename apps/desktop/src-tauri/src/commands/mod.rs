@@ -54,6 +54,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             workspaces::select_workspace,
             workspaces::choose_workspace_onboarding,
             workspaces::pick_workspace_root,
+            workspaces::workspace_repository_discovery,
             update::update_desktop,
         ])
         .error_handling(ErrorHandlingMode::Result)

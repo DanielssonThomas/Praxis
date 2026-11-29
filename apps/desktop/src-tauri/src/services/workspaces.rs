@@ -130,7 +130,7 @@ async fn request(
     }
 }
 
-fn rejected_credential() -> WorkflowError {
+pub(super) fn rejected_credential() -> WorkflowError {
     WorkflowError::new(
         WorkflowErrorCode::Denied,
         "The operator credential was refused.",

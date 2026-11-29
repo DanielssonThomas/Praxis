@@ -1,0 +1,94 @@
+<section aria-label="Repository discovery">
+  <h2>Discover repositories</h2>
+  <form aria-label="Select repository folders" (submit)="scan($event)">
+    <fieldset [disabled]="busy() !== null">
+      <legend>Folders to scan</legend>
+      @for (root of roots(); track $index; let index = $index) {
+        <div class="root">
+          <label>
+            <span>Search folder {{ index + 1 }}</span>
+            <input #folder maxlength="800" [value]="root" (input)="setRoot(index, folder.value)">
+          </label>
+          <button praxisButton type="button" (click)="pickRoot(index)">Choose folder</button>
+        </div>
+      }
+      <div class="actions">
+        <button praxisButton type="button" (click)="addRoot()" [disabled]="roots().length >= 4">Add folder</button>
+        <button praxisButton type="submit">Scan selected folders</button>
+      </div>
+    </fieldset>
+  </form>
+  @if (busy() === "scanning" || busy() === "cancelling") {
+    <button praxisButton type="button" (click)="cancel()" [disabled]="busy() === 'cancelling'">Cancel scan</button>
+  }
+  <p aria-live="polite" role="status">{{ notice() }}</p>
+  @if (report(); as found) {
+    <div class="coverage" aria-label="Scan coverage">
+      <p>{{ found.scannedDirectories }} folders inspected. {{ found.excludedCount }} exclusions. {{ found.failureCount }} failures.</p>
+      @if (found.scannedRoots.length) {
+        <details>
+          <summary>Selected scan roots</summary>
+          <ul>@for (root of found.scannedRoots; track root) { <li>{{ root }}</li> }</ul>
+        </details>
+      }
+      @if (found.excluded.length) {
+        <details>
+          <summary>Excluded paths</summary>
+          <ul>@for (issue of found.excluded; track $index) { <li>{{ issue.path }} · {{ reasons[issue.reason] }}</li> }</ul>
+          @if (found.excludedCount > found.excluded.length) { <p>Only the first {{ found.excluded.length }} exclusions are listed.</p> }
+        </details>
+      }
+      @if (found.failures.length || found.limited) {
+        <details open>
+          <summary>Incomplete coverage</summary>
+          @if (found.limited) { <p>Part of the selected scope exceeded the scan limits. Scan smaller folders for fuller coverage.</p> }
+          <ul>@for (issue of found.failures; track $index) { <li>{{ issue.path }} · {{ reasons[issue.reason] }}</li> }</ul>
+          @if (found.failureCount > found.failures.length) { <p>Only the first {{ found.failures.length }} failures are listed.</p> }
+        </details>
+      }
+    </div>
+    @if (found.candidates.length) {
+      <form aria-label="Register discovered repositories" (submit)="register($event)">
+        <fieldset [disabled]="busy() !== null">
+          <legend>Checkouts to register in place</legend>
+          <ul class="candidates">
+            @for (candidate of found.candidates; track candidate.key) {
+              <li>
+                <label class="check">
+                  <input #selection type="checkbox" [checked]="selected().has(candidate.key)" (change)="toggle(candidate, selection.checked)">
+                  <span>{{ candidate.label }} <small>{{ candidate.path }}</small></span>
+                </label>
+                <p class="relationship">
+                  @if (candidate.linked) { <span>Linked worktree</span> }
+                  @if (candidate.parent) { <span>Submodule</span> }
+                  @if (candidate.remoteLabel) { <span>{{ candidate.remoteLabel }}</span> }
+                </p>
+                @if (selected().has(candidate.key)) {
+                  <label>
+                    <span>Alias for {{ candidate.label }}</span>
+                    <input #alias required maxlength="64" [attr.aria-label]="'Alias for ' + candidate.path"
+                      [value]="aliases().get(candidate.group) ?? ''" (input)="setAlias(candidate.group, alias.value)">
+                  </label>
+                }
+              </li>
+            }
+          </ul>
+          <button praxisButton type="submit" [disabled]="!selected().size">Register selected checkouts</button>
+        </fieldset>
+      </form>
+    } @else {
+      <p>No supported Git checkouts were found in the inspected folders.</p>
+    }
+  }
+  @if (repositories().length) {
+    <h3>Registered repositories</h3>
+    <ul class="registered">
+      @for (repository of repositories(); track repository.id) {
+        <li>
+          <strong>{{ repository.alias }}</strong>
+          <ul>@for (checkout of repository.checkouts; track checkout.id) { <li>{{ checkout.path }}</li> }</ul>
+        </li>
+      }
+    </ul>
+  }
+</section>

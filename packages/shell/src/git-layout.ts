@@ -1,0 +1,138 @@
+import { createHash } from "node:crypto";
+import { lstat, open, realpath } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+
+export type GitIssue = "outside_scope" | "unavailable" | "invalid_metadata" | "redirected";
+export class GitLayoutError extends Error {
+  constructor(readonly reason: GitIssue) { super(reason); }
+}
+
+export const isWithin = (root: string, target: string): boolean => {
+  // realpath supplies physical spelling, so case-sensitive Windows folders stay distinct.
+  for (let path = target; ; path = dirname(path)) {
+    if (path === root) return true;
+    if (dirname(path) === path) return false;
+  }
+};
+
+export async function physicalDirectory(path: string, roots: readonly string[]): Promise<string> {
+  if (!roots.some((root) => {
+    const offset = relative(root, path);
+    return !isAbsolute(offset) && offset !== ".." && !offset.startsWith(".." + sep);
+  })) throw new GitLayoutError("outside_scope");
+  const actual = await realpath(path);
+  if (!roots.some((root) => isWithin(root, actual))) throw new GitLayoutError("outside_scope");
+  if (!(await lstat(actual)).isDirectory()) throw new GitLayoutError("invalid_metadata");
+  return actual;
+}
+
+async function fileInfo(path: string) {
+  try { return await lstat(path, { bigint: true }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+}
+
+async function metadata(path: string, limit: number): Promise<string | undefined> {
+  const info = await fileInfo(path);
+  if (!info) return;
+  if (info.isSymbolicLink()) throw new GitLayoutError("redirected");
+  if (!info.isFile() || info.size > limit) throw new GitLayoutError("invalid_metadata");
+  const file = await open(path, "r");
+  try {
+    const opened = await file.stat({ bigint: true });
+    if (opened.dev !== info.dev || opened.ino !== info.ino) throw new GitLayoutError("invalid_metadata");
+    const data = Buffer.alloc(limit + 1);
+    const { bytesRead } = await file.read(data);
+    if (bytesRead > limit || data.subarray(0, bytesRead).includes(0)) throw new GitLayoutError("invalid_metadata");
+    return new TextDecoder("utf-8", { fatal: true }).decode(data.subarray(0, bytesRead));
+  } finally { await file.close(); }
+}
+
+function pointer(value: string) {
+  const path = value.replace(/\r?\n$/, "");
+  if (!path || /[\u0000-\u001f\u007f]/.test(path) || (process.platform === "win32" &&
+      (/^[a-z]:[^\\/]/i.test(path) || /^[\\/](?![\\/])/.test(path)))) throw new GitLayoutError("invalid_metadata");
+  return path;
+}
+
+const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+
+async function anchor(path: string): Promise<string | null> {
+  const info = await lstat(path, { bigint: true });
+  return info.ino !== 0n ? digest([info.dev, info.ino, info.birthtimeNs].join("/")) : null;
+}
+
+function remoteIdentity(url: string): { key: string; label: string } | null {
+  // Accept a conservative network endpoint. Credentials, fragments and query syntax are never identity input.
+  const scp = /^git@([a-z0-9.-]+):([a-zA-Z0-9._/-]+)$/i.exec(url);
+  const http = /^(https?:\/\/)([a-z0-9.-]+)(?::(\d{1,5}))?\/([a-zA-Z0-9._/-]+)$/i.exec(url);
+  const ssh = /^ssh:\/\/git@([a-z0-9.-]+)(?::(\d{1,5}))?\/([a-zA-Z0-9._/-]+)$/i.exec(url);
+  const endpoint = scp ? [scp[1], "", scp[2]]
+    : ssh ? [ssh[1], ssh[2] === "22" ? "" : ssh[2], ssh[3]]
+    : http ? [http[2], http[3] === (http[1].toLowerCase() === "https://" ? "443" : "80") ? "" : http[3], http[4]]
+    : null;
+  if (!endpoint) return null;
+  const [host, port, path] = endpoint;
+  if (port && (Number(port) < 1 || Number(port) > 65_535)) return null;
+  const names = path.replace(/\.git$/, "").split("/");
+  if (names.some((name) => !name || name === "." || name === "..")) return null;
+  const authority = host.toLowerCase() + (port ? ":" + Number(port) : "");
+  const service = !port && (authority === "github.com" || authority === "gitlab.com" || authority === "bitbucket.org")
+    ? "forge" : http ? http[1].toLowerCase() : scp ? "scp" : "ssh";
+  // Only hashes cross the storage boundary. Provider paths retain their case.
+  const repositoryPath = names.join("/");
+  return { key: digest(service + "/" + authority + "/" + (authority === "github.com" ? repositoryPath.toLowerCase() : repositoryPath)), label: authority };
+}
+
+function origin(config: string) {
+  const urls: string[] = [];
+  let inOrigin = false;
+  for (const line of config.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || /^[#;]/.test(trimmed)) continue;
+    if (trimmed.startsWith("[")) inOrigin = /^\[\s*remote\s+(?:"origin"|\.origin)\s*\]\s*(?:[#;].*)?$/i.test(trimmed);
+    else if (inOrigin) {
+      const match = /^url\s*=\s*(?:"([^"\\]+)"|([^\s#;]+))\s*(?:[#;].*)?$/i.exec(trimmed);
+      if (match) urls.push(match[1] ?? match[2]);
+      else if (/^url\b/i.test(trimmed)) return null;
+    }
+  }
+  return urls.length === 1 ? remoteIdentity(urls[0]) : null;
+}
+
+export async function readGitLayout(root: string, markerName: string, roots: readonly string[], signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  if (await physicalDirectory(root, roots) !== root) throw new GitLayoutError("redirected");
+  signal?.throwIfAborted();
+  const marker = join(root, markerName);
+  const info = await fileInfo(marker);
+  if (!info) throw new GitLayoutError("unavailable");
+  if (info.isSymbolicLink()) throw new GitLayoutError("redirected");
+  const gitfile = !info.isDirectory();
+  const target = gitfile ? await metadata(marker, 4_096) : undefined;
+  signal?.throwIfAborted();
+  if (gitfile && !target?.startsWith("gitdir: ")) throw new GitLayoutError("invalid_metadata");
+  const gitDirectory = await physicalDirectory(target ? resolve(root, pointer(target.slice(8))) : marker, roots);
+  signal?.throwIfAborted();
+  const common = await metadata(join(gitDirectory, "commondir"), 4_096);
+  const commonDirectory = common ? await physicalDirectory(resolve(gitDirectory, pointer(common)), roots) : gitDirectory;
+  signal?.throwIfAborted();
+  const objects = await fileInfo(join(commonDirectory, "objects"));
+  const head = await metadata(join(gitDirectory, "HEAD"), 4_096);
+  signal?.throwIfAborted();
+  if (!objects?.isDirectory() || !head || !/^(?:ref: refs\/[^\x00-\x20~^:?*\[\\\x7f]+|[a-f0-9]{40}|[a-f0-9]{64})\r?\n?$/i.test(head)) {
+    throw new GitLayoutError("invalid_metadata");
+  }
+  let remote: ReturnType<typeof origin> = null;
+  let configIssue: GitIssue | null = null;
+  try { remote = origin(await metadata(join(commonDirectory, "config"), 64 * 1024) ?? ""); }
+  catch (error) { configIssue = error instanceof GitLayoutError ? error.reason : "unavailable"; }
+  signal?.throwIfAborted();
+  return {
+    label: basename(root), gitDirectory, commonDirectory, linked: gitDirectory !== commonDirectory,
+    repositoryAnchor: await anchor(commonDirectory), checkoutAnchor: await anchor(gitDirectory),
+    remoteKey: remote?.key ?? null, remoteLabel: remote?.label ?? null, configIssue,
+  };
+}

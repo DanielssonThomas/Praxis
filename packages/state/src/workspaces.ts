@@ -7,6 +7,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { initializeWorkspaceRepositories, WorkspaceRepositories, WorkspaceRepositoryConflict, type RepositoryChoice } from "./workspace-repositories.js";
 
 export class WorkspaceRegistryError extends Error {
   constructor(readonly code: "not_found" | "conflict" | "busy", message: string) {
@@ -34,6 +35,7 @@ export function initializeWorkspaces(database: DatabaseSync): void {
       root_key TEXT NOT NULL
     ) STRICT;
   `);
+  initializeWorkspaceRepositories(database);
 }
 
 function rootKey(root: string): string {
@@ -59,10 +61,47 @@ function ownerExited(pid: number): boolean {
 }
 
 export class WorkspaceRegistry {
+  private readonly repositories: WorkspaceRepositories;
+
   constructor(
     private readonly database: DatabaseSync,
     private readonly transaction: <T>(write: () => T) => T,
-  ) {}
+  ) { this.repositories = new WorkspaceRepositories(database); }
+
+  enrollmentPending(): boolean { return this.repositories.enrollmentPending(); }
+
+  requireSelected(id: WorkspaceId): WorkspaceRecord {
+    const record = this.get(id);
+    if (this.snapshot().selected?.id !== id) {
+      throw new WorkspaceRegistryError("conflict", "Select this workspace before managing its repositories.");
+    }
+    return record;
+  }
+
+  repositoriesFor(id: WorkspaceId) {
+    this.requireSelected(id);
+    return this.repositories.snapshot(id);
+  }
+
+  knownRepository(id: WorkspaceId, candidate: Omit<RepositoryChoice, "alias">) {
+    return this.repositories.lookup(id, candidate).repository;
+  }
+
+  registerRepositories(id: WorkspaceId, entries: RepositoryChoice[]): void {
+    this.transaction(() => {
+      const record = this.requireSelected(id);
+      if (!["waiting", "ready"].includes(record.onboarding.discovery)) {
+        throw new WorkspaceRegistryError("conflict", "Resume repository discovery before registering checkouts.");
+      }
+      try { this.repositories.register(id, entries); }
+      catch (error) {
+        if (error instanceof WorkspaceRepositoryConflict) throw new WorkspaceRegistryError("conflict", error.message);
+        throw error;
+      }
+      this.writeMilestone(record, "discovery", "ready");
+      if (record.mode === "new") this.repositories.finishEnrollment();
+    });
+  }
 
   snapshot(): { records: WorkspaceRecord[]; selected: WorkspaceRecord | null } {
     // One statement observes the list and selection from the same SQLite snapshot.
@@ -156,6 +195,7 @@ export class WorkspaceRegistry {
         throw new WorkspaceRegistryError("conflict", "Discovery has already advanced. Reload the workspace to see its current state.");
       }
       this.writeMilestone(record, "discovery", status);
+      if (decision === "defer" && record.mode === "new") this.repositories.finishEnrollment();
     });
   }
 

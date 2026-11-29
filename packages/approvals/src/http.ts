@@ -18,7 +18,7 @@ function send(response: ServerResponse, status: number, value: unknown): void {
   response.end(JSON.stringify(value));
 }
 
-export async function readOperatorJson(request: IncomingMessage): Promise<unknown> {
+export async function readOperatorJson(request: IncomingMessage, byteLimit = 4_096): Promise<unknown> {
   if (request.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
     throw new ApprovalError("invalid_input", "Send the request as JSON.");
   }
@@ -27,7 +27,7 @@ export async function readOperatorJson(request: IncomingMessage): Promise<unknow
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     const bytes = Buffer.from(chunk);
     length += bytes.length;
-    if (length > 4_096) {
+    if (length > byteLimit) {
       request.resume();
       throw new ApprovalError("invalid_input", "The request is too large.");
     }

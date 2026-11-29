@@ -15,6 +15,7 @@ import { workspaceRoutesFromEnv } from "./workspaces.js";
 
 const desktopLaunch = process.env.PRAXIS_DESKTOP_HOST === "1";
 const desktopConnection: {
+  enrollWorkspace?: boolean;
   ready(): Promise<boolean>;
   readManagerContext(sessionId: string): Promise<unknown>;
   readManagerSkills(): Promise<unknown>;
@@ -85,6 +86,9 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
     }).end(JSON.stringify({
       protocolVersion: 1, nodeVersion: process.versions.node, managerConnection,
       ...(desktopConnection ? { deviceOperator: true } : {}),
+      ...(desktopConnection?.enrollWorkspace ? {
+        workspaceEnrollmentPending: await workspaces?.enrollmentPending().catch(() => true) ?? true,
+      } : {}),
     }));
     return;
   }

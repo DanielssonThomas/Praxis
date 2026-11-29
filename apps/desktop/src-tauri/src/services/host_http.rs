@@ -18,6 +18,7 @@ struct HostProbe {
     node_version: String,
     manager_connection: ManagerConnection,
     device_operator: Option<bool>,
+    workspace_enrollment_pending: Option<bool>,
 }
 
 pub(crate) struct HostClient {
@@ -59,6 +60,7 @@ impl HostClient {
             probe.node_version,
             probe.manager_connection,
             probe.device_operator,
+            probe.workspace_enrollment_pending,
         ))
     }
 

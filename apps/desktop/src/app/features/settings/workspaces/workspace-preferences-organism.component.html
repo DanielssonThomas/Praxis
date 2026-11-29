@@ -71,6 +71,13 @@
               } @else if (workspace.onboarding.discovery === "skipped") {
                 <button praxisButton type="button" [disabled]="busy()" (click)="choose('resume')">Resume repository selection</button>
               }
+              @if (workspace.onboarding.discovery === "waiting" || workspace.onboarding.discovery === "ready") {
+                <button praxisButton type="button" [disabled]="busy()" [attr.aria-expanded]="discoveryWorkspace() === workspace.id"
+                  (click)="toggleDiscovery(workspace.id)">Repository discovery</button>
+                @if (discoveryWorkspace() === workspace.id) {
+                  <praxis-repository-discovery [workspaceId]="workspace.id" (settled)="refreshWorkspace()" />
+                }
+              }
             </div>
           }
         } @else {

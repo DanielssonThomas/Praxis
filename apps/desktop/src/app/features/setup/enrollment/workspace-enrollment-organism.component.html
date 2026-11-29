@@ -1,0 +1,43 @@
+<section aria-label="Workspace enrollment">
+  <h1>Set up your workspace</h1>
+  @if (registry(); as current) {
+    @if (finishedDiscovery()) {
+      <button praxisButton type="button" (click)="continue()">Go to Manager</button>
+    } @else if (current.selected?.mode === "new") {
+      @if (current.selected; as workspace) {
+        <p>{{ workspace.name }} · {{ workspace.root }}</p>
+        <praxis-repository-discovery [workspaceId]="workspace.id" (settled)="continue()" />
+        <button praxisButton type="button" [disabled]="busy()" (click)="defer(workspace.id)">Defer discovery</button>
+      }
+    } @else {
+      <form aria-label="Create a workspace" (submit)="create($event)">
+        <fieldset [disabled]="busy()">
+          <legend>Workspace details</legend>
+          <label>
+            <span>Workspace name</span>
+            <input #workspaceName required maxlength="100" [value]="name()" (input)="name.set(workspaceName.value)">
+          </label>
+          <label>
+            <span>Scope</span>
+            <select #workspaceKind [value]="kind()" (change)="kind.set(workspaceKind.value === 'work' ? 'work' : 'personal')">
+              <option value="personal">Personal</option>
+              <option value="work">Work</option>
+            </select>
+          </label>
+          <label>
+            <span>Workspace folder</span>
+            <input #workspaceRoot required maxlength="2048" [value]="root()" (input)="root.set(workspaceRoot.value)">
+          </label>
+          <div class="actions">
+            <button praxisButton type="button" (click)="pickFolder()">Choose folder</button>
+            <button praxisButton type="submit">Create workspace</button>
+          </div>
+        </fieldset>
+      </form>
+    }
+  } @else {
+    <praxis-operator-unlock formName="Open workspace enrollment" action="Open workspace enrollment"
+      [busy]="busy()" (credentialSubmitted)="unlock($event)" />
+  }
+  @if (notice()) { <p role="status" aria-live="polite">{{ notice() }}</p> }
+</section>

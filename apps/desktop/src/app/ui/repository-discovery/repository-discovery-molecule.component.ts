@@ -1,0 +1,203 @@
+import { Component, DestroyRef, effect, inject, input, output, signal, untracked } from "@angular/core";
+import type { DiscoveryReport, DiscoveryIssueReason, RegisteredRepository, RepositoryCandidate } from "../../../generated/desktop-ipc";
+import { DesktopBridge } from "../../native/desktop-bridge.service";
+import { WorkspaceOperatorService } from "../../native/workspace-operator.service";
+import { ButtonAtom } from "../button/button-atom.component";
+
+@Component({
+  selector: "praxis-repository-discovery",
+  imports: [ButtonAtom],
+  templateUrl: "./repository-discovery-molecule.component.html",
+  styleUrl: "./repository-discovery-molecule.component.css",
+})
+export class RepositoryDiscoveryMolecule {
+  readonly workspaceId = input.required<string>();
+  readonly settled = output<void>();
+  private readonly desktop = inject(DesktopBridge);
+  private readonly operator = inject(WorkspaceOperatorService);
+  private attempt = 0;
+  private scanId: string | null = null;
+  private scanWorkspace: string | null = null;
+  protected readonly roots = signal([""]);
+  protected readonly busy = signal<"loading" | "picking" | "scanning" | "cancelling" | "saving" | null>(null);
+  protected readonly notice = signal("");
+  protected readonly report = signal<DiscoveryReport | null>(null);
+  protected readonly selected = signal(new Set<string>());
+  protected readonly aliases = signal(new Map<string, string>());
+  protected readonly repositories = signal<RegisteredRepository[]>([]);
+  protected readonly reasons: Record<DiscoveryIssueReason, string> = {
+    outside_scope: "Git metadata is outside the selected folders", unavailable: "Could not read this location",
+    invalid_metadata: "Git metadata is invalid or unsupported", redirected: "Redirected folder or file",
+    limit: "Scan limit reached", generated: "Generated folder", managed: "Praxis-managed folder",
+    unsupported_path: "Choose a local, absolute folder path",
+  };
+
+  constructor() {
+    inject(DestroyRef).onDestroy(() => {
+      this.attempt += 1;
+      this.discardScan();
+    });
+    effect(() => {
+      const id = this.workspaceId();
+      untracked(() => {
+        this.attempt += 1;
+        this.discardScan();
+        this.report.set(null);
+        this.roots.set([""]);
+        this.repositories.set([]);
+        this.selected.set(new Set());
+        this.aliases.set(new Map());
+        void this.load(id);
+      });
+    });
+  }
+
+  private discardScan(): void {
+    const scanId = this.scanId;
+    const id = this.scanWorkspace;
+    this.scanId = null;
+    this.scanWorkspace = null;
+    if (id && scanId) void this.desktop.workspaceRepositoryDiscovery({ action: "cancel", data: { id, scanId } }).catch(() => undefined);
+  }
+
+  private current(attempt: number, id: string): boolean {
+    return this.attempt === attempt && this.workspaceId() === id && this.operator.canRead("workspaces");
+  }
+
+  private async load(id: string): Promise<void> {
+    const attempt = this.attempt;
+    this.busy.set("loading");
+    this.notice.set("");
+    try {
+      const result = await this.desktop.workspaceRepositoryDiscovery({ action: "read", data: { id } });
+      if (!this.current(attempt, id)) return;
+      if (result.status === "ok" && result.data.stage === "registry") this.repositories.set(result.data.data.repositories);
+      else this.notice.set("Registered repositories could not be loaded.");
+    } catch {
+      if (this.current(attempt, id)) this.notice.set("Registered repositories could not be loaded.");
+    } finally {
+      if (attempt === this.attempt) this.busy.set(null);
+    }
+  }
+
+  protected setRoot(index: number, path: string): void {
+    this.roots.update((values) => values.map((value, field) => field === index ? path : value));
+  }
+
+  protected addRoot(): void {
+    if (!this.busy() && this.roots().length < 4) this.roots.update((values) => [...values, ""]);
+  }
+
+  protected async pickRoot(index: number): Promise<void> {
+    if (this.busy()) return;
+    const id = this.workspaceId();
+    const attempt = ++this.attempt;
+    this.busy.set("picking");
+    try {
+      const picked = await this.desktop.pickWorkspaceRoot(this.roots()[index] || null);
+      if (!this.current(attempt, id)) return;
+      if (picked.status === "ok" && picked.data) this.setRoot(index, picked.data);
+      if (picked.status === "error") this.notice.set(picked.error.message);
+    } catch {
+      if (this.current(attempt, id)) this.notice.set("The folder picker is unavailable.");
+    } finally {
+      if (attempt === this.attempt) this.busy.set(null);
+    }
+  }
+
+  protected async scan(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    const roots = this.roots().filter((path) => path.trim());
+    if (this.busy() || !roots.length) return;
+    const attempt = ++this.attempt;
+    const id = this.workspaceId();
+    const scanId = crypto.randomUUID();
+    this.scanId = scanId;
+    this.scanWorkspace = id;
+    this.report.set(null);
+    this.selected.set(new Set());
+    this.aliases.set(new Map());
+    this.busy.set("scanning");
+    this.notice.set("Scanning the selected folders…");
+    try {
+      const result = await this.desktop.workspaceRepositoryDiscovery({ action: "scan", data: { id, scanId, roots } });
+      if (!this.current(attempt, id)) return;
+      if (result.status === "ok" && result.data.stage === "report" && !result.data.data.cancelled) {
+        this.report.set(result.data.data);
+        this.notice.set(result.data.data.partial ? "Scan finished with partial coverage." : "Scan finished.");
+      } else this.notice.set(result.status === "error" ? result.error.message : "The scan was cancelled.");
+    } catch {
+      if (this.current(attempt, id)) this.notice.set("Repository discovery is unavailable. Try again.");
+    } finally {
+      if (attempt === this.attempt) this.busy.set(null);
+    }
+  }
+
+  protected async cancel(): Promise<void> {
+    const id = this.scanWorkspace;
+    const scanId = this.scanId;
+    if (!id || !scanId || this.busy() !== "scanning") return;
+    const attempt = ++this.attempt;
+    this.busy.set("cancelling");
+    try {
+      const result = await this.desktop.workspaceRepositoryDiscovery({ action: "cancel", data: { id, scanId } });
+      if (!this.current(attempt, id)) return;
+      this.notice.set(result.status === "ok" ? "The scan was cancelled." : result.error.message);
+    } catch {
+      if (this.current(attempt, id)) this.notice.set("Cancellation could not be confirmed. Scan again when the current request finishes.");
+    } finally {
+      if (attempt === this.attempt) {
+        this.scanId = null;
+        this.scanWorkspace = null;
+        this.busy.set(null);
+      }
+    }
+  }
+
+  protected toggle(candidate: RepositoryCandidate, checked: boolean): void {
+    this.selected.update((previous) => {
+      const choices = new Set(previous);
+      if (checked) choices.add(candidate.key);
+      else choices.delete(candidate.key);
+      return choices;
+    });
+    if (checked && !this.aliases().has(candidate.group)) this.setAlias(candidate.group, candidate.alias ?? candidate.label);
+  }
+
+  protected setAlias(group: string, alias: string): void {
+    this.aliases.update((previous) => new Map(previous).set(group, alias));
+  }
+
+  protected async register(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    const scanId = this.scanId;
+    const report = this.report();
+    if (this.busy() || !scanId || !report) return;
+    const entries = report.candidates.filter(({ key }) => this.selected().has(key))
+      .map(({ key, group }) => ({ candidate: key, alias: this.aliases().get(group)?.trim() ?? "" }));
+    if (!entries.length || entries.length > 24 || entries.some(({ alias }) => !alias)) {
+      this.notice.set("Select up to 24 checkouts and enter an alias for each repository.");
+      return;
+    }
+    const id = this.workspaceId();
+    const attempt = ++this.attempt;
+    this.busy.set("saving");
+    this.notice.set("Registering selected checkouts…");
+    try {
+      const result = await this.desktop.workspaceRepositoryDiscovery({ action: "register", data: { id, scanId, entries } });
+      if (!this.current(attempt, id)) return;
+      if (result.status === "ok" && result.data.stage === "registry") {
+        this.repositories.set(result.data.data.repositories);
+        this.report.set(null);
+        this.notice.set("Selected checkouts are registered in place.");
+        this.scanId = null;
+        this.scanWorkspace = null;
+        this.settled.emit();
+      } else this.notice.set(result.status === "error" ? result.error.message : "Unable to register the selected checkouts.");
+    } catch {
+      if (this.current(attempt, id)) this.notice.set("Repository enrollment is unavailable. Try again.");
+    } finally {
+      if (attempt === this.attempt) this.busy.set(null);
+    }
+  }
+}
