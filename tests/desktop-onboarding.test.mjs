@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { parse } from "yaml";
-import { hermesPython } from "../scripts/desktop-setup-hermes.mjs";
+import { hermesPython, resolveHermesExecutable } from "../scripts/desktop-setup-hermes.mjs";
 import { detectHermesCodexSignIn, hostedModelCatalog, selectedSetupProfiles, setupProviderOptions } from "../scripts/desktop-setup-providers.mjs";
 import { prepareManagerAccess } from "../scripts/desktop-setup-runtime.mjs";
 
@@ -354,9 +354,13 @@ test("Hermes helpers use the current PM interpreter behind a saved launcher with
     const environment = join(install, "environments", name);
     const commands = join(environment, windows ? "Scripts" : "bin");
     const python = join(commands, windows ? "python.exe" : "python");
+    const executable = join(commands, windows ? "hermes.exe" : "hermes");
     await mkdir(commands, { recursive: true });
     await writeFile(python, "fixture");
+    // Restoration resolves the committed path without running a second version probe.
+    await writeFile(executable, "fixture");
     await writeFile(join(install, "facts.json"), JSON.stringify({ packages: { venv: { environment } } }));
     assert.equal(await hermesPython(profile, [launcher]), python);
+    assert.equal(await resolveHermesExecutable(launcher), windows ? executable : launcher);
   }
 });

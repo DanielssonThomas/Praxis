@@ -104,7 +104,9 @@ Run `node --test tests/runtime/desktop-onboarding.live.mjs` with the package, He
 
 On Windows, set `PRAXIS_HERMES_BIN` to the installed Hermes Agent 0.23.5 launcher, then run `node --test tests/runtime/desktop-windows-hermes.live.mjs` after building. The test checks that Setup verifies and reuses the installed runtime for both Praxis profiles in disposable homes.
 
-Run `node --test tests/runtime/desktop-axiom-package.live.mjs` to check the qualified bundle under Git automatic line-ending conversion. The Windows fixture in `tests/runtime/desktop-axiom-windows.live.mjs` requires a native package built with a dedicated Tauri `appDirectoriesOverride`, a disposable app data root, and the pinned native Hermes launcher. Set the package executable, data root, and launcher through `PRAXIS_TEST_DESKTOP_EXE`, `PRAXIS_TEST_DESKTOP_DATA`, and `PRAXIS_HERMES_BIN`. The fixture alters its own policy files to check the failure and repair paths.
+Run `node --test tests/runtime/desktop-axiom-package.live.mjs` to check the qualified bundle under Git automatic line-ending conversion. The packaged Windows run uses `node --test tests/runtime/desktop-axiom-windows.live.mjs`. Build a fixture package with a dedicated Tauri `appDirectoriesOverride` named `praxis-106-fixture-<suffix>`. Set the isolated executable, data root and Hermes launcher through `PRAXIS_TEST_DESKTOP_EXE`, `PRAXIS_TEST_DESKTOP_DATA`, and `PRAXIS_HERMES_BIN`. This run observes Manager access and restart, and alters its fixture policy files to check the failure and repair paths.
+
+Set `PRAXIS_TEST_DESKTOP_DOWNLOAD_EXE` and `PRAXIS_TEST_DESKTOP_DOWNLOAD_DATA` to a second isolated copy for the Windows download and retry scenario. This test downloads the pinned Hermes runtime and uses a disposable loopback provider. The fixture saves PNGs beside the disposable app data directories.
 
 ## Manager and Overview
 

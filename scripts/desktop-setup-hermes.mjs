@@ -99,23 +99,27 @@ async function withProbeHome(verify) {
   }
 }
 
-async function probeWindowsPackageManager(launcher, probeHome) {
+async function windowsPackageManagerExecutable(launcher) {
   if (!windows) return;
   const installation = await launcherInstallation(launcher);
   if (!installation) return;
   const { project, venv } = installation;
   const binary = join(venv, "Scripts", "hermes.exe");
-  if (!await installed(binary) || !await isPhysicalPath(binary).catch(() => false)) return;
+  if (await installed(binary) && await isPhysicalPath(binary).catch(() => false)) return { project, binary };
+}
 
+async function probeWindowsPackageManager(launcher, probeHome) {
+  const executable = await windowsPackageManagerExecutable(launcher);
+  if (!executable) return;
+  const { binary, project } = executable;
   // The PATH shim looks for PM dependencies under HERMES_HOME. Run the committed environment
   // directly and read its release stamp from the owning checkout while keeping the profile isolated.
-  const verify = (home) => probeHermes(binary, home, { installRoot: project }).catch(() => null);
-  const version = probeHome ? await verify(probeHome) : await withProbeHome(verify);
+  const version = await probeHermes(binary, probeHome, { installRoot: project }).catch(() => null);
   if (version) return { binary, version };
 }
 
 export async function resolveHermesExecutable(launcher) {
-  return (await probeWindowsPackageManager(launcher))?.binary ?? launcher;
+  return (await windowsPackageManagerExecutable(launcher))?.binary ?? launcher;
 }
 
 export async function inspectHermes(root, state, home) {
