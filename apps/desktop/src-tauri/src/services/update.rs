@@ -1,45 +1,24 @@
-use crate::models::update::{DesktopUpdateProgress, DesktopUpdateResult};
 use crate::models::workflow_error::{WorkflowError, WorkflowErrorCode};
-use crate::state::manager_stream::ManagerStreams;
-use tauri::AppHandle;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) async fn apply(
-    app: &AppHandle,
-    streams: &ManagerStreams,
-    publish: impl Fn(DesktopUpdateProgress),
-) -> Result<DesktopUpdateResult, WorkflowError> {
-    use std::time::Duration;
-    use tauri::utils::{config::BundleType, platform::bundle_type};
-    use tauri_plugin_updater::{Config, UpdaterExt};
+    updater: tauri_plugin_updater::Updater,
+    feed: &reqwest::Url,
+    current_version: String,
+    streams: &crate::state::manager_stream::ManagerStreams,
+    publish: impl Fn(crate::models::update::DesktopUpdateProgress),
+) -> Result<crate::models::update::DesktopUpdateResult, WorkflowError> {
+    use crate::models::update::{DesktopUpdateProgress, DesktopUpdateResult};
 
-    let Some(config) = app.config().plugins.0.get("updater") else {
-        return Err(unsupported());
-    };
-    if bundle_type() != Some(BundleType::Nsis) {
-        return Err(unsupported());
-    }
-    let config: Config = serde_json::from_value(config.clone()).map_err(|_| check_error())?;
-    let [feed] = config.endpoints.as_slice() else {
-        return Err(check_error());
-    };
-    if !config.require_signed_version || config.allow_downgrades {
-        return Err(check_error());
-    }
     let _reservation = streams.claim_update().ok_or_else(|| {
         WorkflowError::new(
             WorkflowErrorCode::Busy,
             "Wait for the current Manager turn or update to finish.",
         )
     })?;
-    let updater = app
-        .updater_builder()
-        .timeout(Duration::from_secs(120))
-        .build()
-        .map_err(|_| check_error())?;
     let Some(update) = updater.check().await.map_err(|_| check_error())? else {
         return Ok(DesktopUpdateResult {
-            version: app.package_info().version.to_string(),
+            version: current_version,
         });
     };
     let expected = feed
@@ -64,20 +43,11 @@ pub(crate) async fn apply(
         )
     })?;
     Ok(DesktopUpdateResult {
-        version: app.package_info().version.to_string(),
+        version: current_version,
     })
 }
 
-#[cfg(not(all(windows, target_arch = "x86_64")))]
-pub(crate) async fn apply(
-    _app: &AppHandle,
-    _streams: &ManagerStreams,
-    _publish: impl Fn(DesktopUpdateProgress),
-) -> Result<DesktopUpdateResult, WorkflowError> {
-    Err(unsupported())
-}
-
-fn unsupported() -> WorkflowError {
+pub(crate) fn unsupported() -> WorkflowError {
     WorkflowError::new(
         WorkflowErrorCode::Unavailable,
         "/update is available in the installed Windows x64 preview.",
@@ -85,7 +55,7 @@ fn unsupported() -> WorkflowError {
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn check_error() -> WorkflowError {
+pub(crate) fn check_error() -> WorkflowError {
     WorkflowError::new(
         WorkflowErrorCode::Unavailable,
         "Could not check the Windows preview. Try /update again.",
