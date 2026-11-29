@@ -1,6 +1,14 @@
+import type { Signal } from "@angular/core";
+import type { ManagerContext, UsageMeasurement } from "../native/desktop-bridge.service";
 import type { ShellView } from "./shell-view.model";
 
+export interface ManagerComposerContext {
+  readonly context: ManagerContext | null;
+  readonly usage: UsageMeasurement | null;
+}
+
 export interface ManagerCommands {
+  readonly composerContext: Signal<ManagerComposerContext | null>;
   submit(text: string): string | undefined;
   reset(): Promise<string | undefined>;
 }

@@ -1,4 +1,26 @@
-import type { ManagerResource } from "../../native/desktop-bridge.service";
+import type { ManagerAction, ManagerResource } from "../../native/desktop-bridge.service";
+
+export const managerActionLabels: Record<ManagerAction, string> = {
+  inspect_task: "Inspecting task",
+  inspect_worker: "Checking worker session",
+  report_worker: "Recording worker progress",
+  request_action: "Submitting an action request",
+  search_web: "Searching the web",
+  read_web: "Reading web content",
+  read_file: "Reading a file",
+  search_files: "Searching files",
+  edit_file: "Editing a file",
+  run_command: "Running a command",
+  delegate: "Delegating work",
+  run_tool: "Running a tool",
+};
+
+export interface ManagerProgress {
+  readonly turnId: string;
+  readonly label: string;
+  readonly actions: readonly ManagerAction[];
+  readonly showWithReply?: boolean;
+}
 
 export interface ManagerCard {
   readonly key: string;

@@ -1,4 +1,4 @@
-use crate::models::manager::{ManagerFrame, ManagerMessage, ManagerTurnRequest};
+use crate::models::manager::{ManagerFrame, ManagerHistory, ManagerTurnRequest};
 use crate::models::workflow_error::WorkflowError;
 use crate::services::{host_http::HostClient, manager};
 use crate::state::{host::ManagedHost, manager_stream::ManagerStreams, operator::OperatorSessions};
@@ -11,7 +11,7 @@ pub(crate) async fn unlock_manager(
     host: State<'_, ManagedHost>,
     sessions: State<'_, OperatorSessions>,
     token: String,
-) -> Result<Vec<ManagerMessage>, WorkflowError> {
+) -> Result<ManagerHistory, WorkflowError> {
     manager::unlock(&client, &host, &sessions, &token).await
 }
 

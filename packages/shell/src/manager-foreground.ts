@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { ApprovalError } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
+import type { Session } from "@praxis/contracts";
 import { HermesRuntime, HermesRuntimeError } from "@praxis/hermes-runtime";
 import type { HermesAssignment, HermesOutputCursor } from "@praxis/hermes-runtime";
 import { readSettings } from "@praxis/settings";
@@ -17,13 +18,32 @@ const requestSchema = z.strictObject({
   turnId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/),
   prompt: z.string().refine((prompt) => prompt.trim().length > 0),
 });
+const tokenCount = z.int().min(1).max(0xFFFF_FFFF);
+const contextSchema = z.object({
+  usedTokens: tokenCount.optional(),
+  capacityTokens: tokenCount.optional(),
+  capacitySource: z.enum(["configured", "estimated"]).optional(),
+  compacted: z.boolean().optional(),
+});
+
+type ReadManagerContext = (sessionId: string) => Promise<unknown>;
+
+async function readContext(runtime: HermesRuntime, session: Session, reader?: ReadManagerContext) {
+  if (!reader) return;
+  try {
+    return contextSchema.safeParse(await runtime.readTurnContext(session, reader)).data;
+  } catch { /* The turn remains available without context metadata. */ }
+}
 
 function sendError(response: ServerResponse, status: number, error: string): void {
   response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
   response.end(JSON.stringify({ error }));
 }
 
-async function streamTurn(response: ServerResponse, runtime: HermesRuntime, assignment: HermesAssignment, readResources: ReadManagerResources, conversation: ManagerConversation): Promise<void> {
+async function streamTurn(
+  response: ServerResponse, runtime: HermesRuntime, assignment: HermesAssignment, session: Session,
+  readResources: ReadManagerResources, conversation: ManagerConversation, contextReader?: ReadManagerContext,
+): Promise<void> {
   const controller = new AbortController();
   const disconnect = () => controller.abort();
   response.once("close", disconnect);
@@ -38,6 +58,7 @@ async function streamTurn(response: ServerResponse, runtime: HermesRuntime, assi
       const confirmed = confirmedManagerTurn(current.snapshot.status);
       if (confirmed) conversation.settleRun(assignment);
       if (controller.signal.aborted) return;
+      const context = confirmed ? await readContext(runtime, session, contextReader) : undefined;
       cursor = current.cursor;
       let { snapshot } = current;
       const { output } = snapshot;
@@ -52,6 +73,7 @@ async function streamTurn(response: ServerResponse, runtime: HermesRuntime, assi
       if (controller.signal.aborted) return;
       const record = JSON.stringify({
         kind: "snapshot", runId: assignment.runId, snapshot, usage: current.usage, resources,
+        actions: current.actions, context,
       });
       if (record !== previous) {
         if (!response.write(record + "\n")) await once(response, "drain", { signal: controller.signal });
@@ -89,7 +111,9 @@ function definiteRefusal(error: unknown): boolean {
     && (error.code === "native_refused" || error.code === "unauthorized" || error.code === "not_found");
 }
 
-export function managerForegroundFromEnv(settingsFile: string, readManagerResources?: ReadManagerResources) {
+export function managerForegroundFromEnv(
+  settingsFile: string, readManagerResources?: ReadManagerResources, contextReader?: ReadManagerContext,
+) {
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
   const apiKey = process.env.PRAXIS_HERMES_API_KEY;
   const digest = process.env.PRAXIS_OPERATOR_TOKEN_DIGEST;
@@ -162,12 +186,16 @@ export function managerForegroundFromEnv(settingsFile: string, readManagerResour
     }
     if (request.method === "GET" && process.env.PRAXIS_DESKTOP_HOST === "1") {
       try {
-        const history = await runtime.readTurnHistory(conversation.current());
+        const session = conversation.current();
+        const [history, context] = await Promise.all([
+          runtime.readTurnHistory(session), readContext(runtime, session, contextReader),
+        ]);
+        const messages = history.map(({ role, text }) => ({
+          role, text: role === "assistant" ? splitManagerReferences(text).text : text,
+        }));
         response.writeHead(200, {
           "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
-        }).end(JSON.stringify(history.map(({ role, text }) => ({
-          role, text: role === "assistant" ? splitManagerReferences(text).text : text,
-        }))));
+        }).end(JSON.stringify({ messages, context }));
       } catch {
         sendError(response, 503, "The named manager history is unavailable.");
       }
@@ -180,8 +208,9 @@ export function managerForegroundFromEnv(settingsFile: string, readManagerResour
     }
 
     let assignment: HermesAssignment;
+    let session: Session;
     try {
-      const session = conversation.current();
+      session = conversation.current();
       const input = requestSchema.safeParse(await readOperatorJson(request));
       if (!input.success) {
         sendError(response, 400, "Supply a stable turn ID and prompt.");
@@ -223,7 +252,9 @@ export function managerForegroundFromEnv(settingsFile: string, readManagerResour
       }
       return true;
     }
-    if (!response.destroyed) await streamTurn(response, runtime, assignment, readResources, conversation);
+    if (!response.destroyed) {
+      await streamTurn(response, runtime, assignment, session, readResources, conversation, contextReader);
+    }
     return true;
   };
   return { available: async () => (await selectedRuntime()) !== undefined, connection, serve };

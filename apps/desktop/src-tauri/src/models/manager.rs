@@ -29,8 +29,50 @@ pub(crate) enum ManagerFrame {
         snapshot: SessionSnapshot,
         usage: UsageMeasurement,
         resources: Option<Vec<ManagerResource>>,
+        #[serde(default)]
+        actions: Vec<ManagerAction>,
+        context: Option<ManagerContext>,
     },
     Error,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ManagerAction {
+    InspectTask,
+    InspectWorker,
+    ReportWorker,
+    RequestAction,
+    SearchWeb,
+    ReadWeb,
+    ReadFile,
+    SearchFiles,
+    EditFile,
+    RunCommand,
+    Delegate,
+    RunTool,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ContextCapacitySource {
+    Configured,
+    Estimated,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ManagerContext {
+    used_tokens: Option<u32>,
+    capacity_tokens: Option<u32>,
+    capacity_source: Option<ContextCapacitySource>,
+    compacted: Option<bool>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+pub(crate) struct ManagerHistory {
+    messages: Vec<ManagerMessage>,
+    context: Option<ManagerContext>,
 }
 
 impl ManagerFrame {

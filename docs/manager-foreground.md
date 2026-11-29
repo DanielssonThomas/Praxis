@@ -8,7 +8,7 @@ Open **Manager**, enter the local operator token, and type a message in the perm
 
 In the desktop Manager, use `/reset` to start a fresh conversation on the configured named profile. Unlock Manager first. If a turn is still active or unresolved, settle it before retrying. A successful reset clears the displayed conversation, turn usage, and related cards. Hermes retains the previous transcript. New turns continue in the fresh session after reopening Praxis or restarting its local host.
 
-Hermes reports tokens for an individual turn when available. The Manager shows those separately and marks the context window and compaction as unavailable.
+In the desktop Manager, the reply card shows a loading ring and active Hermes tool actions while the Manager works. The left composer button opens context details. Its ring shows how much of the window the latest model request used and changes color at 80% and 100%. The popup shows those context tokens separately from tokens reported for the last turn. The managed setup reads the selected Hermes session's saved usage and indicates when it finds recorded compaction. An estimated model capacity is labeled. The ring stays neutral until it has both a measurement and a capacity.
 
 ## Submit and receive output
 
@@ -21,7 +21,7 @@ Use an authenticated `HEAD /api/manager/turn` to check operator access. The vali
 }
 ```
 
-A successful response is newline-delimited JSON. A `snapshot` record includes `runId`, the accumulated bounded `snapshot` and the runtime's `usage` report. Replace the displayed output with each snapshot. The stream ends at a terminal native status, or with an `error` record if native output becomes unavailable. A malformed or unauthorized request fails before the native turn starts.
+A successful response is newline-delimited JSON. A `snapshot` record includes `runId`, the accumulated bounded `snapshot` and the runtime's `usage` report. Desktop snapshots can also carry the current `actions` and a scoped `context` measurement when available. Replace the displayed output with each snapshot. The stream ends at a terminal native status, or with an `error` record if native output becomes unavailable. A malformed or unauthorized request fails before the native turn starts.
 
 Use a new turn ID for a new message. Resubmit the same ID with the original prompt to recover a turn after a disconnect within [Hermes's retention window](hermes-runtime.md). Closing the stream leaves the native turn running. The browser supplies neither a native session identity nor Hermes credentials. The dedicated Manager uses the task identity `task_foreground_manager` and starts in `session_foreground_manager`. The desktop submits reset through the authenticated `POST /api/manager/reset` route. The local host stores the active session and turn receipts per named profile in a Manager database beside portable settings. A turn ID from a prior conversation cannot be replayed into the new one.
 

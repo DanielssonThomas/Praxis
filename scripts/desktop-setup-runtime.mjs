@@ -10,6 +10,8 @@ import { HermesRuntime } from "@praxis/hermes-runtime";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { readSettings, settingsPath } from "@praxis/settings";
 import { parse } from "yaml";
+import { hermesPython } from "./desktop-setup-hermes.mjs";
+import { run } from "./desktop-setup-downloads.mjs";
 import { installedPolicyDirectory, policyInstalled } from "./desktop-setup-policy.mjs";
 import { hermesEnvironment } from "./hermes-profile-setup.mjs";
 import { readLocalFile, workerProfile, writeLocalFile } from "./desktop-setup-profiles.mjs";
@@ -210,5 +212,19 @@ export async function restoreDesktopConnection(root) {
     PRAXIS_KANBAN_HERMES_BIN: state.binary,
     PRAXIS_KANBAN_HERMES_HOME: managerHome(root),
   });
-  return { ready: () => mcpAvailable(state) };
+  const profileHome = sharedCodex ? sharedCodexProfileDirectory(state, state.managerProfile)
+    : join(managerHome(root), "profiles", state.managerProfile);
+  return {
+    ready: () => mcpAvailable(state),
+    async readManagerContext(sessionId) {
+      const runtimeHome = state.sharedCodexHome ?? managerHome(root);
+      const python = await hermesPython(runtimeHome, [state.binary]);
+      if (!python) return;
+      const script = fileURLToPath(new URL("./hermes-manager-context.py", import.meta.url));
+      const { stdout } = await run(python, ["-I", script, sessionId], {
+        env: hermesEnvironment(profileHome), timeout: 3_000, windowsHide: true, maxBuffer: 4_096,
+      });
+      return JSON.parse(stdout);
+    },
+  };
 }

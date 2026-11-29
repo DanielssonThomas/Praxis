@@ -85,6 +85,5 @@ header {
 }
 
 .start p { margin: 0; font-size: 0.875rem; }
-.connection-limits { margin: 0; font-size: 0.75rem; }
 p { color: var(--muted); }
 praxis-operator-unlock { align-self: start; margin-block-start: 0.7rem; }

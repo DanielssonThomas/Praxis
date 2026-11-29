@@ -1,4 +1,4 @@
-export function installManagerFixture({ history = [], setupRequired = false } = {}) {
+export function installManagerFixture({ history = [], context = null, setupRequired = false } = {}) {
   const callbacks = new Map();
   const streams = [];
   let callbackId = 0;
@@ -14,8 +14,12 @@ export function installManagerFixture({ history = [], setupRequired = false } = 
         case "host_status": return { stage: "ready", nodeVersion: "24.22.3", managerConnection: "connected" };
         case "unlock_manager":
           if (setupRequired) throw { code: "setup_required", message: "Configure the local operator and named Hermes manager." };
-          return history;
+          return { messages: history, context };
         case "lock_manager": return;
+        case "reset_manager":
+          history = [];
+          context = null;
+          return;
         case "manager_turn": {
           return new Promise((resolve, reject) => {
             streams.push({ request: args.request, id: args.output.id, index: 0, resolve, reject });

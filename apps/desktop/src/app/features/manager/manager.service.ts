@@ -1,8 +1,8 @@
 import { computed, inject, Injectable, signal } from "@angular/core";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
-import type { ManagerFrame, ManagerMessage, UsageMeasurement, WorkflowError } from "../../native/desktop-bridge.service";
+import type { ManagerContext, ManagerFrame, ManagerMessage, UsageMeasurement, WorkflowError } from "../../native/desktop-bridge.service";
 import { managerCards } from "./manager-view.model";
-import type { ManagerCardSelection, ManagerTurn } from "./manager-view.model";
+import type { ManagerCardSelection, ManagerProgress, ManagerTurn } from "./manager-view.model";
 
 const settled = new Set(["completed", "failed", "interrupted", "stopped"]);
 
@@ -22,7 +22,10 @@ export class ManagerService {
   readonly history = signal<readonly ManagerMessage[]>([]);
   readonly turns = signal<readonly ManagerTurn[]>([]);
   readonly selectedCard = this.selection.asReadonly();
-  readonly usage = signal<UsageMeasurement | null>(null);
+  private readonly usage = signal<UsageMeasurement | null>(null);
+  private readonly context = signal<ManagerContext | null>(null);
+  readonly composerContext = computed(() => this.unlocked() ? { context: this.context(), usage: this.usage() } : null);
+  readonly progress = signal<ManagerProgress | null>(null);
   readonly status = signal(this.supported ? "" : "The desktop Manager connection is unavailable.");
 
   unlockDevice(): void {
@@ -40,7 +43,8 @@ export class ManagerService {
         this.status.set(this.message(result.error, "The manager connection is unavailable."));
         return;
       }
-      if (this.turns().length === 0) this.history.set(result.data);
+      if (this.turns().length === 0) this.history.set(result.data.messages);
+      this.context.set(result.data.context);
       this.unlocked.set(true);
       this.status.set(this.pending() ? "Reconnect to continue the current turn." : "");
     } catch {
@@ -55,6 +59,9 @@ export class ManagerService {
     this.unlocked.set(false);
     this.generation++;
     this.active.set(false);
+    this.progress.set(null);
+    this.context.set(null);
+    this.usage.set(null);
     this.status.set("Manager locked.");
     try {
       await this.native.lockManager();
@@ -79,6 +86,7 @@ export class ManagerService {
       }
       this.history.set([]);
       this.turns.set([]);
+      this.context.set(null);
       this.usage.set(null);
       this.closeCard();
       if (this.unlocked()) this.status.set("");
@@ -104,7 +112,6 @@ export class ManagerService {
       presentedCards: false,
     }].slice(-24));
     this.pending.set({ turnId, prompt });
-    this.usage.set(null);
     void this.reconnect();
   }
 
@@ -113,7 +120,10 @@ export class ManagerService {
     if (!request || !this.unlocked() || this.active()) return;
     const generation = ++this.generation;
     this.active.set(true);
-    this.status.set("Waiting for the manager…");
+    const hasReply = this.turns().some((turn) => turn.id === request.turnId && turn.response.trim());
+    this.progress.set({ turnId: request.turnId, label: hasReply ? "Reconnecting to the manager…" : "Waiting for the manager…",
+      actions: [], showWithReply: hasReply });
+    this.status.set("");
     try {
       const result = await this.native.managerTurn(request, (frame) => {
         if (generation === this.generation) this.onFrame(request.turnId, frame);
@@ -123,13 +133,16 @@ export class ManagerService {
         if (result.error?.code === "denied" || result.error?.code === "locked") this.unlocked.set(false);
         if (result.error?.code === "invalid_input") this.pending.set(null);
         this.status.set(this.message(result.error, "The manager stream was interrupted. Reconnect to continue."));
-      } else if (this.pending()?.turnId === request.turnId) {
+      } else if (this.pending()?.turnId === request.turnId && !this.status()) {
         this.status.set("The manager stream was interrupted. Reconnect to continue.");
       }
     } catch {
       if (generation === this.generation) this.status.set("The manager stream was interrupted. Reconnect to continue.");
     } finally {
-      if (generation === this.generation) this.active.set(false);
+      if (generation === this.generation) {
+        this.active.set(false);
+        this.progress.set(null);
+      }
     }
   }
 
@@ -152,13 +165,24 @@ export class ManagerService {
 
   private onFrame(turnId: string, frame: ManagerFrame): void {
     if (frame.kind !== "snapshot") return;
-    const { snapshot, usage, resources } = frame;
+    const { snapshot, usage, resources, actions, context } = frame;
     if (snapshot.status === "unknown") {
+      this.progress.set(null);
       this.status.set("The current Manager turn is unresolved. Reconnect to continue.");
       return;
     }
     const terminal = settled.has(snapshot.status);
-    this.usage.set(usage);
+    if (terminal) {
+      this.usage.set(usage);
+      if (snapshot.status === "completed" || context) this.context.set(context ?? null);
+      this.progress.set(null);
+    } else {
+      const needsApproval = snapshot.status === "waiting_for_approval";
+      const label = needsApproval ? "Waiting for approval…"
+        : snapshot.status === "queued" ? "Waiting for the manager…"
+        : snapshot.status === "stopping" ? "Stopping…" : "Working on your request…";
+      this.progress.set({ turnId, label, actions: actions ?? [], showWithReply: needsApproval || snapshot.status === "stopping" });
+    }
     this.turns.update((turns) => turns.map((turn) => {
       if (turn.id !== turnId) return turn;
       const output = snapshot.output;
@@ -177,8 +201,7 @@ export class ManagerService {
       return { ...turn, response, cards, presentedCards: turn.presentedCards || cards.length > 0 };
     }));
     if (terminal) this.pending.set(null);
-    this.status.set(!terminal ? "Receiving manager output…" : snapshot.status === "completed"
-      ? "" : `Hermes reported the turn as ${snapshot.status}.`);
+    this.status.set(terminal && snapshot.status !== "completed" ? `Hermes reported the turn as ${snapshot.status}.` : "");
   }
 
   private message(error: WorkflowError | undefined, fallback: string): string {

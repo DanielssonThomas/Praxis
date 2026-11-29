@@ -18,7 +18,7 @@ export const commands = {
 	kanbanLock: (options?: InvokeOptions) => __TAURI_INVOKE<void>("kanban_lock", undefined, options),
 	kanbanLinkIssue: (target: KanbanIssueTarget, options?: InvokeOptions) => typedError<KanbanLinkReceipt, KanbanError>(__TAURI_INVOKE("kanban_link_issue", { target }, options)),
 	kanbanOpenIssue: (target: KanbanIssueTarget, options?: InvokeOptions) => typedError<null, KanbanError>(__TAURI_INVOKE("kanban_open_issue", { target }, options)),
-	unlockManager: (token: string, options?: InvokeOptions) => typedError<ManagerMessage[], WorkflowError>(__TAURI_INVOKE("unlock_manager", { token }, options)),
+	unlockManager: (token: string, options?: InvokeOptions) => typedError<ManagerHistory_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_manager", { token }, options)),
 	lockManager: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_manager", undefined, options),
 	managerTurn: (request: ManagerTurnRequest, output: Channel<ManagerFrame_Deserialize>, options?: InvokeOptions) => typedError<null, WorkflowError>(__TAURI_INVOKE("manager_turn", { request, output }, options)),
 	resetManager: (options?: InvokeOptions) => typedError<null, WorkflowError>(__TAURI_INVOKE("reset_manager", undefined, options)),
@@ -77,6 +77,8 @@ export type BudgetPreferences_Serialize = {
 	maxTaskTokens: number | null,
 	maxTaskUsd: number | null,
 };
+
+export type ContextCapacitySource = "configured" | "estimated";
 
 export type DecideActivityRequest = {
 	requestId: string,
@@ -195,13 +197,43 @@ export type KanbanTask_Serialize = {
 	links: KanbanIssue[],
 };
 
+export type ManagerAction = "inspect_task" | "inspect_worker" | "report_worker" | "request_action" | "search_web" | "read_web" | "read_file" | "search_files" | "edit_file" | "run_command" | "delegate" | "run_tool";
+
 export type ManagerConnection = "unconfigured" | "unavailable" | "connected";
+
+export type ManagerContext = ManagerContext_Serialize | ManagerContext_Deserialize;
+
+export type ManagerContext_Deserialize = {
+	usedTokens?: number | null,
+	capacityTokens?: number | null,
+	capacitySource?: ContextCapacitySource | null,
+	compacted?: boolean | null,
+};
+
+export type ManagerContext_Serialize = {
+	usedTokens: number | null,
+	capacityTokens: number | null,
+	capacitySource: ContextCapacitySource | null,
+	compacted: boolean | null,
+};
 
 export type ManagerFrame = ManagerFrame_Serialize | ManagerFrame_Deserialize;
 
-export type ManagerFrame_Deserialize = { kind: "snapshot"; snapshot: SessionSnapshot; usage: UsageMeasurement_Deserialize; resources?: ManagerResource_Deserialize[] | null } | { kind: "error" };
+export type ManagerFrame_Deserialize = { kind: "snapshot"; snapshot: SessionSnapshot; usage: UsageMeasurement_Deserialize; resources?: ManagerResource_Deserialize[] | null; actions?: ManagerAction[]; context?: ManagerContext_Deserialize | null } | { kind: "error" };
 
-export type ManagerFrame_Serialize = { kind: "snapshot"; snapshot: SessionSnapshot; usage: UsageMeasurement_Serialize; resources: ManagerResource_Serialize[] | null } | { kind: "error" };
+export type ManagerFrame_Serialize = { kind: "snapshot"; snapshot: SessionSnapshot; usage: UsageMeasurement_Serialize; resources: ManagerResource_Serialize[] | null; actions: ManagerAction[]; context: ManagerContext_Serialize | null } | { kind: "error" };
+
+export type ManagerHistory = ManagerHistory_Serialize | ManagerHistory_Deserialize;
+
+export type ManagerHistory_Deserialize = {
+	messages: ManagerMessage[],
+	context?: ManagerContext_Deserialize | null,
+};
+
+export type ManagerHistory_Serialize = {
+	messages: ManagerMessage[],
+	context: ManagerContext_Serialize | null,
+};
 
 export type ManagerMessage = {
 	role: ManagerRole,

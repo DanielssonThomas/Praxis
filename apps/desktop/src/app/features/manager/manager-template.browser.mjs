@@ -117,7 +117,8 @@ for (const viewport of [wide, narrow]) {
     assert.ok(workspace && hero);
     assert.ok(Math.abs(hero.x + hero.width / 2 - viewport.width / 2) < 8, "start state is centered horizontally");
     assert.ok(Math.abs(hero.y + hero.height / 2 - workspace.y - workspace.height / 2) < 60, "start state is centered in the workspace");
-    await page.getByText("Context window and compaction unavailable").waitFor();
+    await page.getByRole("button", { name: "Manager context", exact: true }).waitFor();
+    assert.equal(await page.getByText("Context window and compaction unavailable").count(), 0);
     assert.equal(await log.count(), 0);
     await screenshot(page, `manager-empty-${viewport.width}`);
 
@@ -125,7 +126,6 @@ for (const viewport of [wide, narrow]) {
     await page.getByText("Waiting for the manager…", { exact: true }).waitFor();
     const long = "Long fixture output " + "x".repeat(8_000);
     await emit(page, long);
-    await page.getByText("Receiving manager output…", { exact: true }).waitFor();
     const message = log.getByText(long, { exact: true });
     const bounds = await message.boundingBox();
     assert.ok(bounds && bounds.width <= 784 && bounds.x + bounds.width <= viewport.width);
@@ -224,7 +224,7 @@ test("Manager retains history and the active turn across command navigation and 
   await page.getByText("The manager stream was interrupted. Reconnect to continue.").waitFor();
   const reconnect = page.getByRole("button", { name: "Reconnect", exact: true });
   await reconnect.press("Enter");
-  await page.getByText("Waiting for the manager…", { exact: true }).waitFor();
+  await log.getByText("Reconnecting to the manager…", { exact: true }).waitFor();
   const requests = await page.evaluate(() => window.managerFixture.requests());
   assert.equal(requests.length, 2);
   assert.ok(requests[0].turnId);
@@ -236,7 +236,8 @@ test("Manager retains history and the active turn across command navigation and 
     usage: { metering: "reported", inputTokens: 0, outputTokens: 12 },
   });
   await page.evaluate(() => window.managerFixture.finish());
-  await page.getByText("Turn usage · 0 input tokens · 12 output tokens", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Manager context", exact: true }).click();
+  await page.getByRole("region", { name: "Manager context" }).getByText("0 input · 12 output", { exact: true }).waitFor();
   assert.equal(await reconnect.count(), 0);
   assert.equal(await log.getByText(prompt, { exact: true }).count(), 1);
   assert.equal(await log.getByText("Partial fixture response.", { exact: true }).count(), 0);
