@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import type { RelocationDetails, RelocationPlan, WorkspaceId } from "@praxis/contracts";
 import { WorkspaceRelocationConflict } from "@praxis/state";
 import type { OperationalStore } from "@praxis/state";
-import { gitfilePointer, isWithin, readGitLayout, rejectRedirects } from "./git-layout.js";
+import { isWithin, readGitLayout, readGitMetadata, rejectRedirects } from "./git-layout.js";
 import { moveDirectory, relocationToolAvailable, repairWorktrees } from "./workspace-relocation-tools.js";
 
 type Registry = OperationalStore["workspaces"];
@@ -93,6 +93,16 @@ function registeredPaths(registry: Registry, id: WorkspaceId, repositoryId: stri
   return registry.repositoriesFor(id).find(({ id: entryId }) => entryId === repositoryId)?.checkouts ?? [];
 }
 
+async function absoluteGitfilePointer(marker: string): Promise<string> {
+  const content = await readGitMetadata(marker, 4_096);
+  const path = content?.startsWith("gitdir: ") ? content.slice(8).replace(/\r?\n$/u, "") : "";
+  if (!isAbsolute(path) || /[\u0000-\u001f\u007f]/u.test(path)
+      || (process.platform === "win32" && !/^[a-z]:[\\/]/iu.test(path))) {
+    throw new RelocationError(409, "Relative or unsupported Git file references require a manual relocation plan.");
+  }
+  return path;
+}
+
 async function qualify(path: string, expected: Checkout, allowed: string[]) {
   const layout = await readGitLayout(path, ".git", allowed);
   if (!layout.checkoutAnchor || layout.checkoutAnchor !== expected.checkoutAnchor
@@ -108,8 +118,9 @@ async function qualify(path: string, expected: Checkout, allowed: string[]) {
   }
   const marker = join(path, ".git");
   const info = await entry(marker);
-  if (info?.isFile() && (info.nlink !== 1n || !isAbsolute(await gitfilePointer(marker)))) {
-    throw new RelocationError(409, "Relative or shared Git file references require a manual relocation plan.");
+  if (info?.isFile()) {
+    if (info.nlink !== 1n) throw new RelocationError(409, "Shared Git file references require a manual relocation plan.");
+    await absoluteGitfilePointer(marker);
   }
   return layout;
 }
@@ -237,9 +248,7 @@ async function qualifyRepairPeer(peer: Checkout, plan: RelocationPlan, location:
   const info = await entry(marker);
   let metadata = marker;
   if (info?.isFile() && info.nlink === 1n) {
-    const target = await gitfilePointer(marker);
-    if (!isAbsolute(target)) throw new RelocationError(409, "A related checkout's Git reference changed.");
-    metadata = resolve(target);
+    metadata = resolve(await absoluteGitfilePointer(marker));
     for (const earlier of [plan.source, plan.destination]) {
       if (isWithin(earlier, metadata)) {
         metadata = join(location, relative(earlier, metadata));

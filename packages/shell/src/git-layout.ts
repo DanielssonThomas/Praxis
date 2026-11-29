@@ -72,12 +72,6 @@ function pointer(value: string) {
   return path;
 }
 
-export async function gitfilePointer(marker: string): Promise<string> {
-  const target = await readGitMetadata(marker, 4_096);
-  if (!target?.startsWith("gitdir: ")) throw new GitLayoutError("invalid_metadata");
-  return pointer(target.slice(8));
-}
-
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
 async function anchor(path: string): Promise<string | null> {
