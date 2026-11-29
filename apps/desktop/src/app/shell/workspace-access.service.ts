@@ -14,8 +14,10 @@ export class WorkspaceAccessService {
     effect(() => {
       const phase = this.phase();
       const status = this.host.managerConnection();
-      if (phase === "starting" && status !== null) {
-        this.phase.set(status === "connected" ? "workspace" : "setup");
+      if (phase === "starting") {
+        if (status === "connected") this.phase.set("workspace");
+        // An existing managed gateway may become ready after the local host starts.
+        else if (status !== null && !this.host.deviceOperator()) this.phase.set("setup");
       } else if (phase === "workspace" && status !== "connected") {
         this.phase.set("setup");
       }

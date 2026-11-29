@@ -14,8 +14,11 @@ export class OverviewTemplate {
   protected readonly overview = inject(OverviewService);
 
   constructor() {
-    void this.overview.refresh();
+    this.overview.visit(true);
     const timer = setInterval(() => { void this.overview.refresh(); }, 1_000);
-    inject(DestroyRef).onDestroy(() => clearInterval(timer));
+    inject(DestroyRef).onDestroy(() => {
+      this.overview.visit(false);
+      clearInterval(timer);
+    });
   }
 }
