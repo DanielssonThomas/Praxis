@@ -8,6 +8,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { HermesRuntime } from "@praxis/hermes-runtime";
 import { mcpAuthoritySchema } from "@praxis/mcp";
+import { readSettings, settingsPath } from "@praxis/settings";
+import { parse } from "yaml";
+import { installedPolicyDirectory, policyInstalled } from "./desktop-setup-policy.mjs";
 import { hermesEnvironment } from "./hermes-profile-setup.mjs";
 import { readLocalFile, workerProfile, writeLocalFile } from "./desktop-setup-profiles.mjs";
 import { ownsSharedCodexProfile, sharedCodexProfileDirectory } from "./desktop-setup-shared-codex.mjs";
@@ -118,6 +121,23 @@ async function mcpAvailable(state) {
   } catch { return false; }
 }
 
+export async function managedPolicyReady(root, state) {
+  const profiles = [[state.managerProfile, managerHome(root)]];
+  if (state.installWorker) profiles.push([workerProfile, workerHome(root)]);
+  return (await Promise.all(profiles.map(async ([profile, home]) => {
+    const directory = state.sharedCodexHome ? sharedCodexProfileDirectory(state, profile) : join(home, "profiles", profile);
+    if (!await policyInstalled(installedPolicyDirectory(directory))) return false;
+    try {
+      const config = parse(await readLocalFile(join(directory, "config.yaml")), { maxAliasCount: 0, logLevel: "silent" });
+      const { enabled, disabled } = config?.plugins ?? {};
+      return Array.isArray(enabled) && enabled.includes("axiom") &&
+        !(Array.isArray(disabled) && disabled.includes("axiom"));
+    } catch {
+      return false;
+    }
+  }))).every(Boolean);
+}
+
 function launch(program, args, env) {
   const service = spawn(program, args, { env, detached: true, windowsHide: true, stdio: "ignore" });
   service.once("error", () => {});
@@ -156,6 +176,8 @@ export async function restoreDesktopConnection(root) {
   if (externalWorkspace()) return;
   const state = await readConnection(root);
   if (!state?.prepared || !state.managerModelReady) return;
+  const { policy } = await readSettings(settingsPath());
+  if (policy.axiomEnabled && !await managedPolicyReady(root, state)) return;
   const sharedCodex = state.sharedCodexHome !== undefined;
   if (sharedCodex && (!await ownsSharedCodexProfile(state, state.managerProfile) ||
       !await ownsSharedCodexProfile(state, workerProfile))) return;

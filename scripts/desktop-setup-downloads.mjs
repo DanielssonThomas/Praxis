@@ -1,16 +1,16 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, createWriteStream } from "node:fs";
-import { access, mkdir, readFile, readdir, stat } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, realpath, stat } from "node:fs/promises";
 import { delimiter, isAbsolute, join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
+import { policyInstalled } from "./desktop-setup-policy.mjs";
 
 export const run = promisify(execFile);
 const hermesRevision = "caafe5389ae585ef77387a962aee05b1bcf17029";
 export const hermesVersion = "0.23.3";
-export const axiomDigest = "sha256:59724db639fe977f032157fbaa3ee45b883a18bc152b6d0bc5e3b7ab9a337c9d";
 
 export async function findExecutables(name, extraDirectories = [], includePath = true,
   extensions = process.platform === "win32" ? [".exe"] : [""]) {
@@ -78,11 +78,13 @@ export async function bundleDesktopAxiom(workspace, destination) {
   }, join(workspace, "axiom-native.tar.gz"), extracted, tar, 1024 * 1024);
   const repository = join(extracted, "axiom-native", "hermes");
   const bundle = join(workspace, "axiom-hermes.tar");
-  await run("git", ["--git-dir", repository, "archive", "--format=tar", "-o", bundle,
+  await run("git", ["-c", "core.autocrlf=false", "-c", "core.eol=lf",
+    "--git-dir", repository, "archive", "--format=tar", "-o", bundle,
     "d13c176a257ec5c9589742f8401e9df8640053c1"], { timeout: 15_000, windowsHide: true });
   await mkdir(destination);
   await run(tar, ["-xf", bundle, "-C", destination], { timeout: 15_000, windowsHide: true });
-  if (JSON.parse(await readFile(join(destination, "axiom-bundle.json"), "utf8")).digest !== axiomDigest) {
+  // The temporary directory itself may use a system alias, such as macOS /var.
+  if (!await policyInstalled(await realpath(destination))) {
     throw new Error("The packaged Axiom policy does not match the qualified Hermes bundle.");
   }
 }
