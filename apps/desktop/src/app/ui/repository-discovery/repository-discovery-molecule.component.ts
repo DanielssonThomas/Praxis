@@ -1,4 +1,5 @@
 import { Component, computed, DestroyRef, effect, inject, input, output, signal, untracked } from "@angular/core";
+import type { Signal } from "@angular/core";
 import type { DiscoveryReport, DiscoveryIssueReason, RegisteredRepository, RepositoryCandidate } from "../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
 import { WorkspaceOperatorService } from "../../native/workspace-operator.service";
@@ -12,7 +13,7 @@ import { ButtonAtom } from "../button/button-atom.component";
 })
 export class RepositoryDiscoveryMolecule {
   readonly workspaceId = input.required<string>();
-  readonly blocked = input(false);
+  readonly parentBusy = input<Signal<boolean>>();
   readonly settled = output<void>();
   private readonly desktop = inject(DesktopBridge);
   private readonly operator = inject(WorkspaceOperatorService);
@@ -23,7 +24,7 @@ export class RepositoryDiscoveryMolecule {
   protected readonly roots = signal([""]);
   protected readonly busy = signal<"loading" | "picking" | "scanning" | "cancelling" | "saving" | null>(null);
   readonly working = computed(() => this.busy() !== null);
-  protected readonly disabled = computed(() => this.blocked() || this.working());
+  protected readonly disabled = computed(() => this.parentBusy()?.() === true || this.working());
   protected readonly notice = signal("");
   protected readonly report = signal<DiscoveryReport | null>(null);
   protected readonly selected = signal(new Set<string>());

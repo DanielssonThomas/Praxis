@@ -250,7 +250,10 @@ for (const reopenBeforeGo of [false, true]) test(
       }
       if (command === "choose_workspace_onboarding") {
         window.discoveryFixture.deferred += 1;
-        if (holdDefer) await new Promise((resolve) => { releaseDefer = resolve; });
+        if (holdDefer) {
+          document.querySelector('[aria-label="Select repository folders"]').dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+          await new Promise((resolve) => { releaseDefer = resolve; });
+        }
         pending = false;
         sessionStorage.removeItem("fixture-enrollment-pending");
         return registry();
@@ -313,7 +316,7 @@ for (const reopenBeforeGo of [false, true]) test(
   await page.evaluate(() => window.discoveryFixture.holdDefer());
   await enrollment.getByRole("button", { name: "Defer discovery" }).click();
   await page.waitForFunction(() => window.discoveryFixture.deferred === 1);
-  assert.equal(await enrollment.getByRole("button", { name: "Scan selected folders" }).isDisabled(), true);
+  await enrollment.getByRole("button", { name: "Scan selected folders" }).and(page.locator(":disabled")).waitFor();
   await enrollment.getByRole("form", { name: "Select repository folders" }).dispatchEvent("submit");
   assert.equal(await page.evaluate(() => window.discoveryFixture.scanned), 0);
   await page.evaluate(() => window.discoveryFixture.releaseDefer());
