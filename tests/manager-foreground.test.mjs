@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,11 +16,27 @@ test("the local manager route authenticates the operator and durably resets only
   let shell;
   const submissions = [];
   let nativeAvailable = true;
+  let nativeSubmission = "accepted";
   let nativeStatus = "completed";
+  let holdInspection;
   const calls = [];
   const task = { schemaVersion: 1, id: "task_card", title: "Authoritative local task" };
   const foreign = { schemaVersion: 1, id: "task_foreign", title: "Foreign local task" };
   const worker = { schemaVersion: 1, id: "session_card", taskId: task.id };
+  const approvalEvent = {
+    schemaVersion: 1, id: "event_preserved_approval", kind: "action.evaluation",
+    subject: { kind: "action", id: "action_preserved" }, occurredAt: "2026-01-01T00:00:00Z",
+    details: {
+      type: "action_lifecycle", requestId: "event_preserved_request", actionId: "action_preserved",
+      transition: {
+        stage: "evaluation",
+        value: {
+          mode: "approval", scopeDigest: "0".repeat(64), expiresAt: "2026-01-02T00:00:00Z",
+          approval: { schemaVersion: 1, id: "approval_preserved", actionId: "action_preserved" },
+        },
+      },
+    },
+  };
   const output = ["Fixture task inspected.", "", `[[praxis:task:${task.id}]]`, `[[praxis:session:${worker.id}]]`,
     "[[praxis:task:task_missing]]", `[[praxis:task:${foreign.id}]]`, "[[praxis:task:session_invalid]]"].join("\n");
   const server = createServer(async (request, response) => {
@@ -38,15 +54,21 @@ test("the local manager route authenticates the operator and durably resets only
       for await (const chunk of request) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString());
       assert.equal(body.input, "Read the current task.");
+      if (nativeSubmission === "refused") return json(400, {});
       const runId = "run_manager_fixture" + (submissions.length || "");
       submissions.push({ runId, sessionId: body.session_id });
-      return json(202, { run_id: runId });
+      return json(202, nativeSubmission === "ambiguous" ? {} : { run_id: runId });
     }
     const submitted = submissions.find(({ runId }) => route === "/v1/runs/" + runId);
-    if (submitted) return json(200, {
-      run_id: submitted.runId, session_id: submitted.sessionId, status: nativeStatus,
-      output, usage: { input_tokens: 8, output_tokens: 2 },
-    });
+    if (submitted) {
+      const hold = holdInspection;
+      holdInspection = undefined;
+      await hold?.();
+      return json(200, {
+        run_id: submitted.runId, session_id: submitted.sessionId, status: nativeStatus,
+        output, usage: { input_tokens: 8, output_tokens: 2 },
+      });
+    }
     return json(404, {});
   });
   t.after(async () => {
@@ -65,10 +87,11 @@ test("the local manager route authenticates the operator and durably resets only
     store.recordTask(task);
     store.recordTask(foreign);
     store.recordSession(worker);
+    store.appendEvent(approvalEvent);
   } finally {
     store.close();
   }
-  await writeFile(authority, JSON.stringify({
+  const grantedState = JSON.stringify({
     schemaVersion: 1, database, grants: [{
       principalId: "principal_manager_fixture", tokenDigest: digest("fixture-mcp-only"),
       taskIds: [task.id, "task_missing"], sessions: [{ sessionId: worker.id, canReport: false }], actionKinds: [],
@@ -76,7 +99,8 @@ test("the local manager route authenticates the operator and durably resets only
       principalId: "principal_foreign_fixture", tokenDigest: digest("fixture-foreign"),
       taskIds: [foreign.id], sessions: [], actionKinds: [],
     }],
-  }));
+  });
+  await writeFile(authority, grantedState);
   const environment = {
     PRAXIS_MCP_CONFIG_FILE: authority,
     PRAXIS_OPERATOR_TOKEN_DIGEST: digest(operator),
@@ -128,8 +152,12 @@ test("the local manager route authenticates the operator and durably resets only
   );
   assert.equal((await reset("fixture-mcp-only")).status, 401);
   assert.equal((await reset(operator, "http://example.invalid")).status, 403);
+  nativeSubmission = "refused";
+  assert.equal((await submit({ ...turn, turnId: "native-refusal" })).status, 409);
+  nativeSubmission = "accepted";
   nativeAvailable = false;
   assert.equal((await reset()).status, 503);
+  assert.equal((await submit({ ...turn, turnId: "unavailable-preflight" })).status, 409);
   nativeAvailable = true;
   const blockedTurn = { ...turn, turnId: "active-message" };
   nativeStatus = "running";
@@ -150,7 +178,21 @@ test("the local manager route authenticates the operator and durably resets only
   const secondTurn = { ...turn, turnId: "second-message" };
   assert.equal((await submit(secondTurn)).status, 423);
   nativeStatus = "completed";
-  assert.equal((await reset()).status, 204);
+  let releaseInspection;
+  let observeInspection;
+  const inspected = new Promise((resolve) => { observeInspection = resolve; });
+  holdInspection = () => {
+    observeInspection();
+    return new Promise((resolve) => { releaseInspection = resolve; });
+  };
+  const racedTurn = submit({ ...turn, turnId: "raced-with-reset" });
+  await inspected;
+  try {
+    assert.equal((await reset()).status, 204);
+  } finally {
+    releaseInspection();
+  }
+  assert.equal((await racedTurn).status, 409, "A turn already being admitted cannot cross the reset.");
 
   await restart();
   assert.equal((await submit(turn)).status, 409, "A pre-reset retry cannot reach the new native session.");
@@ -171,9 +213,19 @@ test("the local manager route authenticates the operator and durably resets only
   assert.notEqual(submissions[4].sessionId, submissions[3].sessionId);
   assert.ok(calls.every((path) => path.startsWith("/p/praxis-manager/")));
 
+  const ambiguous = { ...turn, turnId: "uncertain-receipt" };
+  nativeSubmission = "ambiguous";
+  assert.equal((await submit(ambiguous)).status, 503);
+  assert.equal((await reset()).status, 409);
+  nativeSubmission = "refused";
+  assert.equal((await submit(ambiguous)).status, 503, "A failed retry cannot clear a previously uncertain receipt.");
+  assert.equal((await reset()).status, 409);
+
+  assert.equal(await readFile(authority, "utf8"), grantedState);
   const preserved = new OperationalStore(database);
   try {
     assert.deepEqual(preserved.getSession(worker.id), worker);
+    assert.deepEqual(preserved.getEvent(approvalEvent.id), approvalEvent);
   } finally {
     preserved.close();
   }

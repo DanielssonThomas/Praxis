@@ -7,7 +7,7 @@ import { HermesRuntime, HermesRuntimeError } from "@praxis/hermes-runtime";
 import type { HermesAssignment, HermesOutputCursor } from "@praxis/hermes-runtime";
 import { readSettings } from "@praxis/settings";
 import { z } from "zod";
-import { ManagerConversation, confirmedManagerTurn, managerSession } from "./manager-conversation.js";
+import { ManagerConversation, confirmedManagerTurn } from "./manager-conversation.js";
 import { splitManagerReferences, unavailableManagerResources } from "./manager-resources.js";
 import type { ReadManagerResources } from "./manager-resources.js";
 
@@ -82,6 +82,11 @@ async function settlePending(runtime: HermesRuntime, conversation: ManagerConver
   }
   conversation.settleRun(pending.assignment);
   return true;
+}
+
+function definiteRefusal(error: unknown): boolean {
+  return error instanceof HermesRuntimeError
+    && (error.code === "native_refused" || error.code === "unauthorized" || error.code === "not_found");
 }
 
 export async function managerForegroundFromEnv(settingsFile: string, readManagerResources?: ReadManagerResources) {
@@ -165,15 +170,16 @@ export async function managerForegroundFromEnv(settingsFile: string, readManager
 
     let assignment: HermesAssignment;
     try {
+      const session = conversation.current();
       const input = requestSchema.safeParse(await readOperatorJson(request));
       if (!input.success) {
         sendError(response, 400, "Supply a stable turn ID and prompt.");
         return true;
       }
       const { prompt, turnId } = input.data;
-      let turn = conversation.beginTurn(turnId, prompt);
+      let turn = conversation.beginTurn(session.id, turnId, prompt);
       if (turn.kind === "busy" && await settlePending(runtime, conversation)) {
-        turn = conversation.beginTurn(turnId, prompt);
+        turn = conversation.beginTurn(session.id, turnId, prompt);
       }
       if (turn.kind === "busy") {
         sendError(response, 423, "Wait for the current Manager turn to settle.");
@@ -183,13 +189,24 @@ export async function managerForegroundFromEnv(settingsFile: string, readManager
         sendError(response, 409, "This turn does not belong to the current Manager conversation and prompt.");
         return true;
       }
-      assignment = turn.assignment ?? await runtime.submitTurn(managerSession(turn.sessionId), prompt, turnId);
-      if (!turn.assignment) conversation.recordRun(turnId, assignment);
+      if (turn.assignment) {
+        assignment = turn.assignment;
+      } else {
+        let submissionAttempted = false;
+        try {
+          assignment = await runtime.submitTurn(session, prompt, turnId, () => { submissionAttempted = true; });
+        } catch (error) {
+          if ((!submissionAttempted || definiteRefusal(error)) && conversation.refuseTurn(session.id, turnId)) {
+            sendError(response, 409, "Hermes refused this turn. Check the Manager connection and send again.");
+            return true;
+          }
+          throw error;
+        }
+        conversation.recordRun(turnId, assignment);
+      }
     } catch (error) {
-      if (error instanceof ApprovalError || (error instanceof HermesRuntimeError && error.code === "invalid_input")) {
+      if (error instanceof ApprovalError) {
         sendError(response, 400, error.message);
-      } else if (error instanceof HermesRuntimeError && error.code === "native_refused" && error.message.includes("HTTP 409")) {
-        sendError(response, 409, "Hermes refused this turn. Reuse the original prompt on retry.");
       } else {
         sendError(response, 503, "The native manager could not start this turn.");
       }

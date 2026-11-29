@@ -10,7 +10,7 @@ import type { HermesAssignment } from "@praxis/hermes-runtime";
 const initialSessionId = "session_foreground_manager";
 const taskId = "task_foreground_manager";
 
-export function managerSession(id: string) {
+function managerSession(id: string) {
   return sessionSchema.parse({ schemaVersion: contractVersion, taskId, id });
 }
 
@@ -23,11 +23,12 @@ interface TurnRow {
   session_id: string;
   prompt_digest: string;
   run_id: string | null;
+  settled: number;
 }
 
 export type ManagerTurn =
   | { kind: "busy" | "stale" }
-  | { kind: "ready"; sessionId: string; assignment?: HermesAssignment };
+  | { kind: "ready"; assignment?: HermesAssignment };
 
 function assignmentFor(turn: TurnRow): HermesAssignment | undefined {
   if (turn.run_id === null) return;
@@ -44,18 +45,36 @@ export class ManagerConversation {
     return this.use((db) => managerSession(this.sessionId(db)));
   }
 
-  beginTurn(turnId: string, prompt: string): ManagerTurn {
+  beginTurn(sessionId: string, turnId: string, prompt: string): ManagerTurn {
     const digest = createHash("sha256").update(prompt).digest("hex");
     return this.write((db) => {
-      const sessionId = this.sessionId(db);
+      if (this.sessionId(db) !== sessionId) return { kind: "stale" };
       const known = db.prepare("SELECT * FROM foreground_turns WHERE profile = ? AND turn_id = ?")
         .get(this.profile, turnId) as TurnRow | undefined;
       if (known && (known.session_id !== sessionId || known.prompt_digest !== digest)) return { kind: "stale" };
-      if (known) return { kind: "ready", sessionId, assignment: assignmentFor(known) };
+      if (known) {
+        const assignment = assignmentFor(known);
+        if (assignment) return { kind: "ready", assignment };
+        if (known.settled) return { kind: "stale" };
+        // Count each attempt before it can start so a refusal can release only its own reservation.
+        db.prepare("UPDATE foreground_turns SET unanswered_attempts = unanswered_attempts + 1 WHERE profile = ? AND turn_id = ?")
+          .run(this.profile, turnId);
+        return { kind: "ready" };
+      }
       if (this.unresolved(db)) return { kind: "busy" };
-      db.prepare("INSERT INTO foreground_turns VALUES (?, ?, ?, ?, NULL, 0)").run(this.profile, turnId, sessionId, digest);
-      return { kind: "ready", sessionId };
+      db.prepare("INSERT INTO foreground_turns (profile, turn_id, session_id, prompt_digest) VALUES (?, ?, ?, ?)")
+        .run(this.profile, turnId, sessionId, digest);
+      return { kind: "ready" };
     });
+  }
+
+  refuseTurn(sessionId: string, turnId: string): boolean {
+    return this.use((db) => db.prepare(`
+      UPDATE foreground_turns
+      SET unanswered_attempts = unanswered_attempts - 1, settled = (unanswered_attempts = 1)
+      WHERE profile = ? AND session_id = ? AND turn_id = ? AND run_id IS NULL AND settled = 0
+      RETURNING settled
+    `).get(this.profile, sessionId, turnId)?.settled === 1);
   }
 
   recordRun(turnId: string, assignment: HermesAssignment): void {
@@ -108,7 +127,9 @@ export class ManagerConversation {
         ) STRICT;
         CREATE TABLE IF NOT EXISTS foreground_turns (
           profile TEXT NOT NULL, turn_id TEXT NOT NULL, session_id TEXT NOT NULL,
-          prompt_digest TEXT NOT NULL, run_id TEXT, settled INTEGER NOT NULL,
+          prompt_digest TEXT NOT NULL, run_id TEXT,
+          settled INTEGER NOT NULL DEFAULT 0,
+          unanswered_attempts INTEGER NOT NULL DEFAULT 1 CHECK (unanswered_attempts >= 0),
           PRIMARY KEY (profile, turn_id)
         ) STRICT;
         CREATE UNIQUE INDEX IF NOT EXISTS unresolved_foreground_turn
