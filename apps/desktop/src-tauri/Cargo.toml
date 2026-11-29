@@ -33,7 +33,7 @@ sha2 = "=0.10.9"
 tempfile = "3"
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
-tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["rustls-tls", "system-proxy"] }
+tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["native-tls", "system-proxy"] }
 
 [build-dependencies]
 tauri-build = "=2.7.6"
