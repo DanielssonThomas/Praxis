@@ -159,7 +159,7 @@ test("refresh follows the same task across lanes and removal returns focus to th
   await page.keyboard.press("Escape");
   await detail.waitFor({ state: "hidden" });
   assert.equal(await trigger.locator('xpath=ancestor::section[@data-status="blocked"]').count(), 1);
-  assert.equal(await focused(trigger), true);
+  await page.waitForFunction((element) => document.activeElement === element, await trigger.elementHandle());
 
   await trigger.press("Enter");
   await detail.waitFor();

@@ -8,15 +8,33 @@ import { chromium } from "playwright";
 
 const bundle = new URL("../../../dist/browser/", import.meta.url);
 const desktopConfig = new URL("../../../src-tauri/tauri.conf.json", import.meta.url);
-const contentTypes = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
+const contentTypes = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2" };
 const evidence = process.env.PRAXIS_UI_EVIDENCE_DIR;
 const nonce = "cHJheGlzLWJyb3dzZXItdGVzdA==";
+
+function installWorkspaceFixture() {
+  window.isTauri = true;
+  const internals = window.__TAURI_INTERNALS__ ??= {
+    metadata: { currentWindow: { label: "main" } },
+    async invoke(command) {
+      if (command === "host_status") return { stage: "ready", nodeVersion: "24.22.3" };
+      if (command === "plugin:window|is_maximized") return false;
+      throw new Error("Unexpected workspace fixture command " + command);
+    },
+  };
+  const invoke = internals.invoke.bind(internals);
+  internals.invoke = async (command, ...args) => {
+    const response = await invoke(command, ...args);
+    return command === "host_status" && response.stage === "ready" && !response.managerConnection
+      ? { ...response, managerConnection: "connected" } : response;
+  };
+}
 
 export function desktopBrowserSuite() {
   const server = createServer(async (request, response) => {
     const pathname = new URL(request.url, "http://127.0.0.1").pathname;
     const file = pathname === "/" ? "index.html" : pathname.slice(1);
-    if (!/^[\w.-]+$/.test(file)) {
+    if (!/^(?:[\w.-]+|media\/[\w-]+\.woff2)$/.test(file)) {
       response.writeHead(404).end();
       return;
     }
@@ -50,7 +68,7 @@ export function desktopBrowserSuite() {
     server.close();
   });
 
-  async function open(t, viewport, observation, fragment = "", { initialize, initializeArg } = {}) {
+  async function open(t, viewport, observation, fragment = "", { initialize, initializeArg, workspaceConnected = true } = {}) {
     const context = await browser.newContext({ viewport });
     if (evidence) await context.tracing.start({ screenshots: true, snapshots: true });
     const violations = [];
@@ -66,7 +84,13 @@ export function desktopBrowserSuite() {
       }
     });
     page.setDefaultTimeout(2_500);
-    if (initialize) await page.addInitScript(initialize, initializeArg);
+    if (workspaceConnected) {
+      const init = typeof initialize === "function" ? `(${initialize})(${JSON.stringify(initializeArg) ?? ""})`
+        : typeof initialize === "string" ? initialize : initialize?.content ?? "";
+      await page.addInitScript({ content: `${init};\n(${installWorkspaceFixture})()` });
+    } else if (initialize) {
+      await page.addInitScript(initialize, initializeArg);
+    }
     const response = await page.goto("http://127.0.0.1:" + server.address().port + "/" + fragment);
     assert.equal(response?.status(), 200, "the desktop bundle serves its Angular entry point");
     return page;

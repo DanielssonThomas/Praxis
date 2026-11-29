@@ -1,9 +1,7 @@
 :host {
   display: grid;
+  flex: 1 0 auto;
   grid-template-rows: auto 1fr;
-  min-block-size: 100%;
-  max-inline-size: 49rem;
-  margin-inline: auto;
 }
 
 header {
@@ -49,6 +47,36 @@ header {
 .connection p { margin: 0; }
 .connection p:not(:empty) { margin-block: 0.7rem; }
 
+.workspace:has(.catalog) { grid-template-rows: auto auto 1fr; }
+
+.catalog {
+  margin-block: 0.7rem 1rem;
+  padding: 0.8rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.9rem;
+  background: var(--panel-raised);
+}
+
+.catalog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.catalog h2 { margin: 0; font-size: 1rem; }
+.catalog p { margin: 0.35rem 0; font-size: 0.85rem; }
+.catalog ul {
+  max-block-size: min(40vh, 22rem);
+  overflow-y: auto;
+  margin: 0.4rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.catalog li { padding-block: 0.55rem; overflow-wrap: anywhere; }
+.catalog li + li { border-block-start: 1px solid var(--border); }
+.catalog li span { display: block; color: var(--muted); font-size: 0.75rem; }
+
 .start {
   align-self: center;
   display: grid;
@@ -87,6 +115,5 @@ header {
 }
 
 .start p { margin: 0; font-size: 0.875rem; }
-.connection-limits { margin: 0; font-size: 0.75rem; }
 p { color: var(--muted); }
 praxis-operator-unlock { align-self: start; margin-block-start: 0.7rem; }

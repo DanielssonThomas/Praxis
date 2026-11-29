@@ -1,17 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { readSettings, settingsPath } from "@praxis/settings";
 import {
-  absolute, applyAxiom, assembleAxiom, checkHermes, hermesCommand, mcpEndpoint, prepareDedicatedRoot, present,
+  absolute, applyAxiom, assembleAxiom, checkHermes, findHermes, hermesCommand, isPhysicalPath, mcpEndpoint, prepareDedicatedRoot, present,
 } from "./hermes-profile-setup.mjs";
 
 const rootContents = '{"owner":"praxis","schemaVersion":1}\n';
 const mcpSetting = "mcp_servers.praxis";
 
-async function prepareRoot(home) {
+export async function prepareManagerRoot(home) {
   await prepareDedicatedRoot(home, ".praxis-manager-root", rootContents);
   const config = join(home, "config.yaml");
   if (!await present(config)) {
@@ -19,7 +19,7 @@ async function prepareRoot(home) {
   }
 }
 
-async function ensureProfile(native, home, profile, endpoint) {
+export async function ensureProfile(native, home, profile, endpoint) {
   const directory = join(home, "profiles", profile);
   const soul = join(directory, "SOUL.md");
   const marker = join(directory, ".praxis-manager-seeded");
@@ -28,7 +28,7 @@ async function ensureProfile(native, home, profile, endpoint) {
     const temporary = join(directory, `.praxis-soul-${randomUUID()}`);
     try {
       await native(["profile", "create", profile, "--no-credentials", "--no-alias", "--no-skills"]);
-      if (await realpath(directory) !== directory) throw new Error("Unexpected redirected profile directory.");
+      if (!await isPhysicalPath(directory)) throw new Error("Unexpected redirected profile directory.");
       await writeFile(temporary, seed, { flag: "wx", mode: 0o600 });
       await rename(temporary, soul);
     } catch {
@@ -37,7 +37,7 @@ async function ensureProfile(native, home, profile, endpoint) {
       await rm(temporary, { force: true });
     }
   }
-  if (await realpath(directory) !== directory) throw new Error("Use an independent physical Hermes profile directory.");
+  if (!await isPhysicalPath(directory)) throw new Error("Use an independent physical Hermes profile directory.");
   if (!await present(marker)) {
     const seed = await readFile(new URL("./hermes-manager-soul.md", import.meta.url));
     const installedSeed = await readFile(soul).catch((error) => {
@@ -70,13 +70,12 @@ async function ensureProfile(native, home, profile, endpoint) {
 }
 
 async function install(values) {
-  if (process.platform !== "linux" || process.arch !== "x64") {
-    throw new Error("This installer supports Linux x64.");
-  }
   const endpoint = mcpEndpoint(values["mcp-origin"]);
-  const binary = absolute(values["hermes-bin"], "--hermes-bin");
-  const home = absolute(values["hermes-home"], "--hermes-home");
-  const { manager: { profile }, policy } = await readSettings(settingsPath());
+  const config = settingsPath();
+  const binary = values["hermes-bin"] ? absolute(values["hermes-bin"], "--hermes-bin") : await findHermes();
+  const home = values["hermes-home"] ? absolute(values["hermes-home"], "--hermes-home")
+    : resolve(dirname(config), "hermes-manager");
+  const { manager: { profile }, policy } = await readSettings(config);
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(profile) || profile === "default") {
     throw new Error("Select a named manager profile using lowercase letters, digits and single hyphens.");
   }
@@ -85,32 +84,36 @@ async function install(values) {
   }
 
   // Prepare a disposable home for version discovery. Hermes may create native state directories.
-  const staging = await mkdtemp(join(tmpdir(), "praxis-manager-setup-"));
+  const staging = await mkdtemp(join(await realpath(tmpdir()), "praxis-manager-setup-"));
   try {
     await checkHermes(binary, staging);
-    const axiom = policy.axiomEnabled ? await assembleAxiom(absolute(values["axiom-root"], "--axiom-root"), staging) : undefined;
-    await prepareRoot(home);
+    const axiom = policy.axiomEnabled
+      ? await assembleAxiom(absolute(values["axiom-root"] ?? process.env.PRAXIS_AXIOM_ROOT, "--axiom-root"), staging)
+      : undefined;
+    await prepareManagerRoot(home);
     await ensureProfile(hermesCommand(binary, home), home, profile, endpoint);
 
     const localPolicy = applyAxiom(axiom, { home, profile }, values.update);
     console.log(JSON.stringify({ profile, home, policy: localPolicy }));
   } finally {
-    await rm(staging, { recursive: true, force: true });
+    await rm(staging, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }
 }
 
-try {
-  const { values } = parseArgs({
-    options: {
-      "hermes-bin": { type: "string" },
-      "hermes-home": { type: "string" },
-      "axiom-root": { type: "string" },
-      "mcp-origin": { type: "string" },
-      update: { type: "boolean" },
-    },
-  });
-  await install(values);
-} catch (error) {
-  console.error(error.message);
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    const { values } = parseArgs({
+      options: {
+        "hermes-bin": { type: "string" },
+        "hermes-home": { type: "string" },
+        "axiom-root": { type: "string" },
+        "mcp-origin": { type: "string" },
+        update: { type: "boolean" },
+      },
+    });
+    await install(values);
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 }

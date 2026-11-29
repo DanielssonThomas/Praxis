@@ -8,6 +8,7 @@ pub(crate) enum IpcErrorCode {
     HostTimedOut,
     InvalidHostResponse,
     HostRetryFailed,
+    SetupFailed,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Type)]

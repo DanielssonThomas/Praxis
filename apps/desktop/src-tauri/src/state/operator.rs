@@ -1,13 +1,49 @@
 use reqwest::header::HeaderValue;
+use serde::Deserialize;
 use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 #[derive(Default)]
 pub(crate) struct OperatorSessions {
     credentials: Mutex<HashMap<&'static str, HeaderValue>>,
+    device: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceOperator {
+    prepared: bool,
+    manager_model_ready: bool,
+    operator_token: String,
 }
 
 impl OperatorSessions {
+    pub(crate) fn with_device(data: &Path) -> Self {
+        Self {
+            device: Some(data.join("connection.json")),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn resolve(&self, token: &str) -> Option<HeaderValue> {
+        if !token.is_empty() {
+            return Self::authorization(token);
+        }
+        let path = self.device.as_ref()?;
+        let metadata = fs::symlink_metadata(path).ok()?;
+        if !metadata.is_file() || metadata.len() > 16 * 1024 {
+            return None;
+        }
+        let record: DeviceOperator = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        if record.prepared && record.manager_model_ready {
+            Self::authorization(&record.operator_token)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn authorization(raw: &str) -> Option<HeaderValue> {
         let token = raw.trim();
         if !(32..=256).contains(&token.len())

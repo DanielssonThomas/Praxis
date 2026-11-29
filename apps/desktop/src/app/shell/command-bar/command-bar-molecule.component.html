@@ -24,7 +24,41 @@
       </div>
     }
     <div class="command-row">
-      <span class="command-mark" aria-hidden="true">/</span>
+      @if (managerContext(); as details) {
+        <div class="context-widget" #contextWidget (keydown.escape)="closeContext($event)">
+          <button praxisButton class="context-button" type="button"
+            [attr.aria-label]="percentLabel() ? 'Manager context, ' + percentLabel() : 'Manager context'"
+            [attr.aria-controls]="contextOpen() ? 'manager-context-panel' : null"
+            [attr.aria-expanded]="contextOpen()" [attr.data-level]="contextLevel()"
+            [style.--context-fill]="(contextPercent() ?? 0) + '%'"
+            title="Manager context" (click)="contextOpen.set(!contextOpen())">
+            <span class="context-ring" aria-hidden="true"><span class="context-glyph"></span></span>
+          </button>
+          @if (contextOpen()) {
+            <section class="context-panel" id="manager-context-panel" aria-labelledby="manager-context-title">
+              <h2 id="manager-context-title">Manager context</h2>
+              @if (details.context; as measured) {
+                @if (measured.usedTokens != null) {
+                  <div class="context-tokens">
+                    <strong>{{ measured.usedTokens.toLocaleString() }}@if (measured.capacityTokens) { / {{ measured.capacityTokens.toLocaleString() }}} tokens</strong>
+                    @if (percentLabel()) { <span [attr.data-level]="contextLevel()">{{ percentLabel() }}</span> }
+                  </div>
+                  <p>Latest model request@if (measured.capacitySource === 'estimated') { · Estimated capacity }</p>
+                  @if (!measured.capacityTokens) { <p>Window size unavailable</p> }
+                } @else {
+                  <p>Waiting for the first context measurement.</p>
+                }
+                @if (measured.compacted) { <p>Context compacted</p> }
+              } @else {
+                <p>Waiting for the first context measurement.</p>
+              }
+              <dl><dt>Last turn</dt><dd>{{ turnTokenLabel() || 'No token counts reported' }}</dd></dl>
+            </section>
+          }
+        </div>
+      } @else {
+        <span class="command-mark" aria-hidden="true">/</span>
+      }
       <textarea
         #field
         name="command"

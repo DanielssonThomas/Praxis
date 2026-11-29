@@ -1,4 +1,5 @@
 use crate::models::kanban::{KanbanBoard, KanbanError, KanbanIssueTarget, KanbanLinkReceipt};
+use crate::services::browser;
 use crate::services::host_http::{HostClient, read_json, transport_error};
 use crate::state::host::ManagedHost;
 use reqwest::{
@@ -6,9 +7,7 @@ use reqwest::{
     header::{AUTHORIZATION, HeaderValue},
 };
 use serde::Deserialize;
-use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const BOARD_PATH: &str = "/api/kanban";
 const LINK_PATH: &str = "/api/kanban/link";
@@ -147,53 +146,7 @@ fn valid_repository(owner: &str, repository: &str) -> bool {
 }
 
 pub(crate) fn open_issue_in_browser(url: Url) -> Result<(), KanbanError> {
-    // A URI handler needs desktop session details. Runtime and provider credentials belong to Praxis.
-    const DESKTOP_ENV: &[&str] = &[
-        "PATH",
-        "HOME",
-        "LANG",
-        "LC_ALL",
-        "DISPLAY",
-        "XAUTHORITY",
-        "WAYLAND_DISPLAY",
-        "DBUS_SESSION_BUS_ADDRESS",
-        "XDG_RUNTIME_DIR",
-        "XDG_CONFIG_HOME",
-        "XDG_CONFIG_DIRS",
-        "XDG_DATA_HOME",
-        "XDG_DATA_DIRS",
-        "XDG_CURRENT_DESKTOP",
-        "XDG_SESSION_TYPE",
-    ];
-    let mut opener = Command::new("gio");
-    opener
-        .arg("open")
-        .arg(url.as_str())
-        .env_clear()
-        .envs(
-            DESKTOP_ENV
-                .iter()
-                .filter_map(|key| std::env::var_os(key).map(|value| (key, value))),
-        )
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let mut child = opener
-        .spawn()
-        .map_err(|_| KanbanError::BrowserUnavailable)?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(_)) => return Err(KanbanError::BrowserUnavailable),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(KanbanError::BrowserUnavailable);
-            }
-        }
-    }
+    browser::open(url.as_str()).map_err(|_| KanbanError::BrowserUnavailable)
 }
 
 #[cfg(test)]

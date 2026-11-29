@@ -1,0 +1,14 @@
+<div class="controls" role="group" aria-label="Window controls">
+  <button praxisButton type="button" aria-label="Minimize window" title="Minimize window" (click)="perform('minimize')">
+    <span class="icon minimize" aria-hidden="true"></span>
+  </button>
+  <button praxisButton type="button" [attr.aria-label]="sizeLabel()" [title]="sizeLabel()" (click)="perform('toggleMaximize')">
+    <span class="icon" [class.restore]="maximized()" [class.maximize]="!maximized()" aria-hidden="true"></span>
+  </button>
+  <button praxisButton class="close-control" type="button" aria-label="Close window" title="Close window" (click)="perform('close')">
+    <span class="icon close" aria-hidden="true"></span>
+  </button>
+</div>
+@if (error()) {
+  <div class="error" role="status">{{ error() }}</div>
+}

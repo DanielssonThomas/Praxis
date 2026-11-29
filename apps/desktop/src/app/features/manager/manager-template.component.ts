@@ -1,4 +1,5 @@
-import { Component, inject } from "@angular/core";
+import { Component, effect, inject, untracked } from "@angular/core";
+import { HostLaunchService } from "../../native/host-launch.service";
 import { ButtonAtom } from "../../ui/button/button-atom.component";
 import { OperatorUnlockMolecule } from "../../ui/operator-unlock/operator-unlock-molecule.component";
 import { ManagerConversationOrganism } from "./conversation/manager-conversation-organism.component";
@@ -12,4 +13,13 @@ import { ManagerService } from "./manager.service";
 })
 export class ManagerTemplate {
   protected readonly manager = inject(ManagerService);
+
+  constructor() {
+    const host = inject(HostLaunchService);
+    effect(() => {
+      if (host.deviceOperator() && host.managerConnection() === "connected") {
+        untracked(() => this.manager.unlockDevice());
+      }
+    });
+  }
 }

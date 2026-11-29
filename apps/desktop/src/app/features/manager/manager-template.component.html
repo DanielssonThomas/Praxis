@@ -1,7 +1,6 @@
 <header>
   <h1 [class.visually-hidden]="manager.unlocked()">Manager</h1>
   @if (manager.unlocked()) {
-    <p class="connection-limits">Context window and compaction unavailable</p>
     <button praxisButton type="button" id="manager-lock" (click)="manager.lock()">Lock manager</button>
   }
 </header>
@@ -15,9 +14,28 @@
   </div>
 
   @if (manager.unlocked()) {
+    @if (manager.toolsets(); as toolsets) {
+      <section class="catalog" aria-labelledby="manager-catalog-title">
+        <div class="catalog-header">
+          <h2 id="manager-catalog-title">Hermes toolsets</h2>
+          <button praxisButton type="button" (click)="manager.closeToolsets()">Close</button>
+        </div>
+        <ul>
+          @for (entry of toolsets; track $index) {
+            <li>
+              <strong>{{ entry.name }}</strong>
+              @if (!entry.available) { <span>Unavailable in this session</span> }
+              @if (entry.description) { <p>{{ entry.description }}</p> }
+            </li>
+          } @empty {
+            <li>Hermes reported an empty catalog.</li>
+          }
+        </ul>
+      </section>
+    }
     @if (manager.history().length || manager.turns().length) {
       <praxis-manager-conversation />
-    } @else {
+    } @else if (!manager.toolsets()) {
       <section class="start" aria-labelledby="manager-start">
         <span class="mark" aria-hidden="true"></span>
         <h2 id="manager-start">What are we working on?</h2>

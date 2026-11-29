@@ -1,9 +1,13 @@
 import { execFile } from "node:child_process";
-import { lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, lstat, mkdir, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { hermesEnvironment } from "@praxis/hermes-runtime";
+
+export { hermesEnvironment };
 
 const execute = promisify(execFile);
 const axiomRevision = "ef35e6f5fb881db878a9547f124f8c28a08b414e";
@@ -32,14 +36,42 @@ export function mcpEndpoint(value = "http://127.0.0.1:3211/mcp") {
   return value;
 }
 
+function windowsHermesHome() {
+  return join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "hermes");
+}
+
+export async function findHermes() {
+  const windows = process.platform === "win32";
+  const directories = (process.env.PATH ?? "").split(delimiter).filter(isAbsolute);
+  if (windows) directories.push(join(windowsHermesHome(), "bin"));
+  else directories.push(join(homedir(), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin");
+  for (const directory of new Set(directories)) {
+    const executable = join(directory, windows ? "hermes.exe" : "hermes");
+    try {
+      await access(executable, constants.X_OK);
+      if ((await stat(executable)).isFile()) return executable;
+    } catch (error) {
+      if (!["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes(error.code)) throw error;
+    }
+  }
+  throw new Error("Install Hermes Agent 0.23.3 for this operating system or supply its launcher's absolute path with --hermes-bin.");
+}
+
+export async function isPhysicalPath(path) {
+  return relative(path, await realpath(path)) === "";
+}
+
 export async function prepareDedicatedRoot(home, markerName, contents) {
-  const defaultHome = join(homedir(), ".hermes");
-  const fromDefault = relative(defaultHome, home);
-  if ((!fromDefault.startsWith("../") && fromDefault !== "..") || basename(dirname(home)) === "profiles") {
+  const defaultHomes = [join(homedir(), ".hermes")];
+  if (process.platform === "win32") defaultHomes.push(windowsHermesHome());
+  if (defaultHomes.some((root) => {
+    const fromDefault = relative(root, home);
+    return !isAbsolute(fromDefault) && fromDefault !== ".." && !fromDefault.startsWith(`..${sep}`);
+  }) || basename(dirname(home)).toLowerCase() === "profiles") {
     throw new Error("Choose a dedicated Hermes root outside the existing default home and named profiles.");
   }
   await mkdir(home, { recursive: true, mode: 0o700 });
-  if (await realpath(home) !== home) throw new Error("Use the real path of the dedicated Hermes root.");
+  if (!await isPhysicalPath(home)) throw new Error("Use the real path of the dedicated Hermes root.");
 
   const marker = join(home, markerName);
   if (!await present(marker)) {
@@ -51,15 +83,7 @@ export async function prepareDedicatedRoot(home, markerName, contents) {
 }
 
 export function hermesCommand(binary, home) {
-  const env = {
-    PATH: process.env.PATH,
-    HOME: homedir(),
-    HERMES_HOME: home,
-    HERMES_DISABLE_LAZY_INSTALLS: "1",
-    HERMES_NO_SYSTEMD: "1",
-    TERM: "dumb",
-  };
-  return (args) => execute(binary, args, { env, timeout: 30_000 });
+  return (args) => execute(binary, args, { env: hermesEnvironment(home), timeout: 30_000, windowsHide: true });
 }
 
 export async function checkHermes(binary, home) {
@@ -69,7 +93,7 @@ export async function checkHermes(binary, home) {
   } catch {
     throw new Error("The Hermes launcher could not report its version.");
   }
-  throw new Error("This installer supports Hermes Agent 0.23.3 on Linux x64.");
+  throw new Error("This installer requires Hermes Agent 0.23.3.");
 }
 
 export async function assembleAxiom(root, output) {

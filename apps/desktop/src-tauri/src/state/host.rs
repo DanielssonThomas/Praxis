@@ -13,14 +13,14 @@ pub(crate) struct ManagedHost {
 }
 
 impl ManagedHost {
-    pub(crate) fn start(root: PathBuf) -> io::Result<Self> {
+    pub(crate) fn start(root: PathBuf, setup_data: PathBuf) -> io::Result<Self> {
         let (commands, receive) = mpsc::sync_channel(1);
         let status = Arc::new(RwLock::new(LaunchStatus::Starting));
         let observed = Arc::clone(&status);
         let worker = thread::Builder::new()
             .name("praxis-host-supervisor".into())
             .spawn(move || {
-                local_host::supervise(root, receive, |status| {
+                local_host::supervise(root, setup_data, receive, |status| {
                     *observed.write().unwrap_or_else(PoisonError::into_inner) = status;
                 });
             })?;
@@ -43,6 +43,12 @@ impl ManagedHost {
             Ok(()) | Err(TrySendError::Full(_)) => Ok(()),
             Err(TrySendError::Disconnected(_)) => Err("The local Praxis host could not restart."),
         }
+    }
+
+    pub(crate) fn reload(&self) -> Result<(), &'static str> {
+        self.commands
+            .try_send(HostCommand::Reload)
+            .map_err(|_| "Praxis prepared the connection. Retry the local host to connect.")
     }
 
     pub(crate) fn shutdown(&self) {

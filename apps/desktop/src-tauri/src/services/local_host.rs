@@ -1,5 +1,7 @@
 use std::io::{self, BufRead, BufReader, Read};
 use std::net::{Ipv4Addr, SocketAddrV4};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
@@ -20,19 +22,30 @@ pub(crate) enum LaunchStatus {
 
 pub(crate) enum HostCommand {
     Retry,
+    Reload,
     Shutdown,
 }
 
 pub(crate) fn supervise(
     root: PathBuf,
+    setup_data: PathBuf,
     commands: Receiver<HostCommand>,
     publish: impl Fn(LaunchStatus),
 ) {
-    let mut child = launch(&root, &publish);
+    let mut child = launch(&root, &setup_data, &publish);
     loop {
         match commands.recv_timeout(CHECK_INTERVAL) {
             Ok(HostCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
-            Ok(HostCommand::Retry) if child.is_none() => child = launch(&root, &publish),
+            Ok(HostCommand::Retry) if child.is_none() => {
+                child = launch(&root, &setup_data, &publish)
+            }
+            Ok(HostCommand::Reload) => {
+                publish(LaunchStatus::Starting);
+                if let Some(owned) = child.take() {
+                    owned.stop();
+                }
+                child = launch(&root, &setup_data, &publish);
+            }
             Ok(HostCommand::Retry) | Err(RecvTimeoutError::Timeout) => {}
         }
         if let Some(owned) = &mut child {
@@ -53,9 +66,9 @@ pub(crate) fn supervise(
     }
 }
 
-fn launch(root: &Path, publish: &impl Fn(LaunchStatus)) -> Option<OwnedHost> {
+fn launch(root: &Path, setup_data: &Path, publish: &impl Fn(LaunchStatus)) -> Option<OwnedHost> {
     publish(LaunchStatus::Starting);
-    match OwnedHost::spawn(root) {
+    match OwnedHost::spawn(root, setup_data) {
         Ok(child) => Some(child),
         Err(message) => {
             publish(LaunchStatus::Failed(message));
@@ -73,16 +86,29 @@ struct OwnedHost {
 }
 
 impl OwnedHost {
-    fn spawn(root: &Path) -> Result<Self, &'static str> {
-        let node = root.join("bin/node");
+    fn spawn(root: &Path, setup_data: &Path) -> Result<Self, &'static str> {
+        let node = root
+            .join("bin")
+            .join(format!("node{}", std::env::consts::EXE_SUFFIX));
         let entrypoint = root.join("app/dist/cli.js");
         if !node.is_file() || !entrypoint.is_file() {
             return Err("The local Praxis host resources are missing.");
         }
-        let mut child = Command::new(node)
+        // Detached Node processes can outlive the window. Keep their executable outside the installer.
+        #[cfg(windows)]
+        let node = super::windows_runtime::stage_node(&node, &setup_data.with_file_name("runtime"))
+            .map_err(|_| "The local Praxis runtime could not be prepared.")?;
+        let mut command = Command::new(node);
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = command
             .arg(entrypoint)
             .current_dir(root)
             .env("PRAXIS_DESKTOP_HOST", "1")
+            .env("PRAXIS_MANAGED_HOME", setup_data)
             .env("PRAXIS_PORT", "0")
             .env_remove("NODE_OPTIONS")
             .env_remove("NODE_PATH")

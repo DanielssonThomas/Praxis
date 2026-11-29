@@ -54,7 +54,7 @@ export class ActivityPanelOrganism {
     this.reviewButton = trigger;
     this.reviewCard = trigger.closest("article") ?? undefined;
     this.activity.status.set("");
-    this.review.set(card);
+    this.review.set({ ...card });
   }
 
   protected dismissReview(): void {

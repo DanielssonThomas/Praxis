@@ -5,11 +5,40 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { OperationalStore } from "@praxis/state";
+import { ManagerConversation } from "../packages/shell/dist/manager-conversation.js";
 import { startShell, stopProcess } from "./runtime/hermes-fixture.mjs";
 
 const digest = (value) => createHash("sha256").update(value).digest("hex");
+
+test("an unacknowledged skill run retains the same Hermes input after a restart", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "praxis-manager-skill-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, "manager.sqlite");
+  const manager = new ManagerConversation(file, "praxis-manager");
+  const { id: sessionId, taskId } = manager.current();
+  const turnId = "skill-turn";
+  const prompt = "/user-skill Review this file.";
+  const rendered = "Original Hermes skill invocation.";
+  assert.equal(manager.beginTurn(sessionId, turnId, prompt).kind, "ready");
+  assert.equal(manager.stageSkillPrompt(sessionId, turnId, rendered), rendered);
+
+  const reopened = new ManagerConversation(file, "praxis-manager");
+  assert.equal(reopened.beginTurn(sessionId, turnId, prompt).skillPrompt, rendered);
+  assert.equal(reopened.stageSkillPrompt(sessionId, turnId, "Edited skill."), rendered);
+  assert.equal(reopened.beginTurn(sessionId, turnId, "/user-skill With different input.").kind, "stale");
+  const receipt = { schemaVersion: 1, sessionId, taskId, runId: "run_native_skill" };
+  reopened.recordRun(turnId, receipt);
+  assert.deepEqual(reopened.beginTurn(sessionId, turnId, prompt).assignment, receipt);
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    assert.equal(db.prepare("SELECT count(*) AS count FROM foreground_skill_prompts").get().count, 0);
+  } finally {
+    db.close();
+  }
+});
 
 test("the local manager route authenticates the operator and durably resets only a settled foreground conversation", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "praxis-foreground-route-"));
@@ -49,6 +78,13 @@ test("the local manager route authenticates the operator and durably resets only
       auth: { type: "bearer", required: true },
       features: { run_submission: true, run_status: true },
     });
+    if (route === "/v1/toolsets") return json(200, { data: [
+      { name: "skills", description: "Native skills", enabled: true, configured: true },
+      { name: "browser", description: "Browser", enabled: true, configured: false },
+    ] });
+    if (route === "/v1/skills") return json(200, { data: [
+      { name: "user-skill", description: "My skill", path: "fixture-private-path" },
+    ] });
     if (route === "/v1/runs" && request.method === "POST") {
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
@@ -126,7 +162,21 @@ test("the local manager route authenticates the operator and durably resets only
   assert.equal((await submit(turn, operator, "http://example.invalid")).status, 403);
   assert.equal((await submit({ ...turn, sessionId: "session_spoofed" })).status, 400);
   assert.equal((await submit({ ...turn, turnId: "bad/id" })).status, 400);
+  const catalog = (kind, token = operator, method = "GET") => fetch(
+    new URL("/api/manager/catalog/" + kind, shell.origin),
+    { method, headers: { Authorization: `Bearer ${token}`, Origin: new URL(shell.origin).origin } },
+  );
+  assert.equal((await catalog("skills", "fixture-mcp-only")).status, 401);
+  assert.equal((await catalog("tools", operator, "POST")).status, 405);
   assert.deepEqual(calls, []);
+  assert.deepEqual(await (await catalog("skills")).json(), [
+    { name: "user-skill", description: "My skill", available: true },
+  ]);
+  assert.deepEqual(await (await catalog("tools")).json(), [
+    { name: "skills", description: "Native skills", available: true },
+    { name: "browser", description: "Browser", available: false },
+  ]);
+  assert.equal(submissions.length, 0);
 
   const response = await submit(turn);
   assert.equal(response.status, 200);

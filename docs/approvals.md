@@ -4,6 +4,8 @@ The Activity panel reviews requests submitted through [Praxis MCP](mcp.md). One 
 
 ## Configure operator access
 
+In the desktop app, **Approve and set up** creates local operator access when Praxis prepares the Hermes Manager. The workflow below is for a manually configured connection or the Node browser shell.
+
 Run the shell with `PRAXIS_MCP_CONFIG_FILE`, `PRAXIS_HERMES_ORIGIN`, and `PRAXIS_HERMES_API_KEY` set to the same authority file and Hermes gateway used for the MCP integration. The authority file must bind the requested session to its native assignment and include the requested action kind.
 
 Generate a separate high-entropy operator token and pass its lowercase SHA-256 hex digest as `PRAXIS_OPERATOR_TOKEN_DIGEST`. Open **Activity** and enter the operator token. The browser holds it in memory until the panel is locked or the page is closed. The shell keeps the native Hermes credential on the local host. An MCP worker token cannot unlock Activity, and the service rejects authority files that reuse the operator digest for a worker.

@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { isAbsolute, join, relative } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { defaultSettings } from "@praxis/settings";
+
+const setupScript = fileURLToPath(new URL("../../scripts/desktop-setup.mjs", import.meta.url));
+
+test("Windows Setup verifies Hermes 0.23.5 and reuses it for both profiles", {
+  skip: process.platform !== "win32", timeout: 120_000,
+}, async (t) => {
+  const launcher = process.env.PRAXIS_HERMES_BIN;
+  assert.ok(launcher && isAbsolute(launcher), "Set PRAXIS_HERMES_BIN to the installed Windows Hermes 0.23.5 launcher.");
+  const directory = await mkdtemp(join(await realpath(tmpdir()), "praxis-win-hermes-"));
+  t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
+  const home = join(directory, "source");
+  const managed = join(directory, "managed");
+  const config = join(directory, "settings.json");
+  const settings = defaultSettings();
+  const model = "praxis-fixture-model";
+  await mkdir(home);
+  await writeFile(config, JSON.stringify({ ...settings, policy: { ...settings.policy, axiomEnabled: false } }));
+  await writeFile(join(home, "config.yaml"), `model:\n  default: ${model}\n  provider: custom\n  base_url: http://127.0.0.1:65535/v1\n`);
+  const { SystemRoot } = process.env;
+  const env = {
+    SystemRoot, PATH: join(SystemRoot, "System32"), TEMP: directory, TMP: directory,
+    HOME: directory, USERPROFILE: directory, LOCALAPPDATA: directory, APPDATA: directory,
+    HERMES_HOME: home, PRAXIS_MANAGED_HOME: managed, PRAXIS_CONFIG_FILE: config, PRAXIS_HERMES_BIN: launcher,
+  };
+  const setup = (args, selection) => new Promise((resolve, reject) => {
+    const child = execFile(process.execPath, [setupScript, ...args], { env, windowsHide: true, timeout: 90_000 },
+      (error, stdout) => error ? reject(error) : resolve(stdout));
+    child.stdin.end(selection && JSON.stringify(selection));
+  });
+
+  const detected = JSON.parse(await setup(["inspect"]));
+  assert.equal(detected.hermesVersion, "0.23.5");
+  assert.equal(detected.hermesReady, true, "the installed launcher can run with an isolated Hermes home");
+  assert.equal(detected.hermesUpdateRequired, false);
+  await assert.rejects(access(managed), { code: "ENOENT" });
+
+  const output = await setup(["apply", "--approved", "--progress"], {
+    kind: "existingHermes", managerModel: model, workerModel: model,
+  });
+  const frames = output.trim().split(/\r?\n/).map((line) => JSON.parse(line));
+  const applied = frames.pop();
+  assert.deepEqual(frames.map(({ setupProgress }) => setupProgress), [
+    "checkingRequirements", "checkingProvider", "checkingHermes", "preparingManager", "preparingWorker",
+    "verifyingProfiles", "savingLocalAccess",
+  ]);
+  assert.equal(applied.problem, null);
+  assert.equal(applied.hermesReady, true);
+  assert.equal(applied.managerReady, true);
+  assert.equal(applied.workerReady, true);
+  const state = JSON.parse(await readFile(join(managed, "connection.json"), "utf8"));
+  assert.equal(relative(await realpath(launcher), await realpath(state.binary)), "");
+  assert.equal(state.portableHermes, false);
+  await assert.rejects(access(join(managed, "hermes-runtime.json")), { code: "ENOENT" });
+  for (const [role, profile] of [["manager", "praxis-manager"], ["worker", "praxis-worker"]]) {
+    await access(join(managed, `hermes-${role}`, "profiles", profile, "config.yaml"));
+  }
+  t.diagnostic("The approved setup reused the verified launcher and emitted progress for both isolated profiles.");
+});

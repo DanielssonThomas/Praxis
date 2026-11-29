@@ -1,6 +1,6 @@
 # Native Kanban and issue links
 
-Run `/kanban` in the shell and open the board with your operator token. **Refresh board** rereads the selected native Hermes board. The columns reflect the status reported by Hermes. Use Hermes for native board operations and dispatch.
+Run `/kanban` in the desktop after managed setup to open the native Hermes board. The managed Manager has Hermes Kanban tools by default and uses the same board as the desktop. **Refresh board** rereads the current task statuses. A manual workspace uses its operator token to open the board.
 
 ## Configure the local view
 
@@ -19,7 +19,7 @@ The live fixture uses Hermes Agent v0.23.3 at `caafe5389ae585ef77387a962aee05b1b
 
 ## Desktop verification
 
-In the packaged desktop, run `/kanban` or `/k` and enter the operator token when prompted. The native bridge reads the local host's projection and uses the existing scoped provider verification to save a link. Select a verified issue to open it in the Linux desktop's default browser. The opener uses GIO and receives only the information it needs to hand off the HTTPS address.
+In the packaged desktop, run `/kanban` or `/k`. The native bridge reads the local host's projection and uses the existing scoped provider verification to save a link. Select a verified issue to open it in the Linux desktop's default browser. The opener uses GIO and receives only the information it needs to hand off the HTTPS address.
 
 Build and [package for Linux x64](desktop.md). Supply `PRAXIS_HERMES_BIN` and the absolute development package path in `PRAXIS_DESKTOP_DEB`, then run:
 

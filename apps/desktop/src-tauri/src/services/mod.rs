@@ -1,4 +1,5 @@
 pub(crate) mod activity;
+mod browser;
 pub(crate) mod host_http;
 pub(crate) mod kanban;
 pub(crate) mod local_host;
@@ -7,3 +8,8 @@ pub(crate) mod overview;
 pub(crate) mod reports;
 pub(crate) mod session_control;
 pub(crate) mod settings;
+pub(crate) mod setup;
+mod setup_codex;
+pub(crate) mod update;
+#[cfg(windows)]
+mod windows_runtime;

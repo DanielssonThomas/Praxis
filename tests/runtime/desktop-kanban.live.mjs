@@ -9,7 +9,7 @@ import { isAbsolute, join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { OperationalStore } from "@praxis/state";
-import { desktopPackageRoot, enter, eventually, startDesktop, tab } from "./desktop-fixture.mjs";
+import { desktopManagerConnection, desktopPackageRoot, enter, eventually, startDesktop, tab } from "./desktop-fixture.mjs";
 
 const execute = promisify(execFile);
 const title = "Native Hermes board desktop fixture";
@@ -103,18 +103,19 @@ test("the packaged Kanban follows live native states and saves one scoped GitHub
 
   const desktopEnv = {
     ...env,
+    ...await desktopManagerConnection(t, directory, database),
     PATH: bin + ":" + env.PATH,
     XDG_CACHE_HOME: join(directory, ".cache"),
     XDG_CONFIG_HOME: join(directory, ".config"),
     XDG_DATA_HOME: join(directory, ".local", "share"),
     PRAXIS_CONFIG_FILE: join(directory, "settings.json"),
+    PRAXIS_OPERATOR_TOKEN_DIGEST: createHash("sha256").update(operator).digest("hex"),
   };
   const boardEnv = {
     ...desktopEnv,
     PRAXIS_KANBAN_HERMES_BIN: executable,
     PRAXIS_KANBAN_HERMES_HOME: home,
     PRAXIS_KANBAN_DATABASE: database,
-    PRAXIS_OPERATOR_TOKEN_DIGEST: createHash("sha256").update(operator).digest("hex"),
   };
   desktop = await startDesktop(binary, { environment: {
     ...boardEnv,

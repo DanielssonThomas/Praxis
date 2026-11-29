@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -64,7 +64,7 @@ async function readTurn(response) {
   return records.at(-1);
 }
 
-test("the installed Linux manager loads its policy and responds while an independent native worker is active", { timeout: 150_000 }, async (t) => {
+test("the installed manager loads its policy and responds while an independent native worker is active", { timeout: 150_000 }, async (t) => {
   const binary = process.env.PRAXIS_HERMES_BIN;
   const axiom = process.env.PRAXIS_AXIOM_ROOT;
   assert.ok(binary && axiom, "Set PRAXIS_HERMES_BIN and PRAXIS_AXIOM_ROOT to the pinned source builds.");
@@ -72,7 +72,7 @@ test("the installed Linux manager loads its policy and responds while an indepen
   const { assembleBundles, writeBundles } = await load("packages/bundles/dist/index.js");
   const { changeHermesPlugin, hermesBundleAdapter, inspectHermesActivation } = await load("adapters/hermes/dist/index.js");
 
-  const directory = await mkdtemp(join(tmpdir(), "praxis-manager-real-"));
+  const directory = await mkdtemp(join(await realpath(tmpdir()), "praxis-manager-real-"));
   const home = join(directory, "dedicated-hermes");
   const userHome = join(directory, "user");
   const original = join(userHome, ".hermes");
@@ -97,6 +97,14 @@ test("the installed Linux manager loads its policy and responds while an indepen
   const profile = "praxis-fixture-manager";
   const profileHome = join(home, "profiles", profile);
   const nativeEnv = { PATH: process.env.PATH, HOME: userHome, PRAXIS_CONFIG_FILE: settingsFile };
+  if (process.platform === "win32") Object.assign(nativeEnv, {
+    SystemRoot: process.env.SystemRoot,
+    USERPROFILE: userHome,
+    LOCALAPPDATA: join(userHome, "AppData", "Local"),
+    APPDATA: join(userHome, "AppData", "Roaming"),
+    TEMP: directory,
+    TMP: directory,
+  });
   const localToken = randomBytes(32).toString("base64url");
   const managerKey = randomUUID();
 

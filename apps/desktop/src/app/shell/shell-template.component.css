@@ -20,10 +20,35 @@
 }
 
 main {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
   min-inline-size: 0;
   overflow: auto;
   padding: clamp(1rem, 3.75vw, 3rem);
 }
+
+.page-content {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  inline-size: 100%;
+  max-inline-size: 96rem;
+  margin-inline: auto;
+}
+
+main[data-view="setup"] .page-content {
+  max-inline-size: 42rem;
+  margin-block: auto;
+}
+
+main[data-view="manager"] .page-content {
+  flex-grow: 1;
+  max-inline-size: 49rem;
+}
+
+main[data-view="settings"] .page-content { max-inline-size: 70rem; }
+main[data-view="reports"] .page-content { max-inline-size: 78rem; }
 
 praxis-command-bar { grid-area: composer; }
 

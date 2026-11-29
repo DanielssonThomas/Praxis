@@ -183,6 +183,24 @@ for (const [viewport, decision] of [[{ width: 1280, height: 800 }, "approve"], [
   });
 }
 
+test("Activity reopens a review in the same turn as dismissal", async (t) => {
+  const page = await openActivity(t, { width: 1120, height: 760 }, "activity-review-reopen");
+  await setFeed(page, pending());
+  await unlock(page);
+  const review = inbox(page).getByRole("button", { name: "Review", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Review request", exact: true });
+  const close = dialog.getByRole("button", { name: "Close review" });
+  await review.press("Enter");
+  await page.evaluate(([opener, dismiss]) => {
+    dismiss.click();
+    opener.click();
+  }, [await review.elementHandle(), await close.elementHandle()]);
+  await dialog.waitFor();
+  await assertFocus(close);
+  assert.equal(await dialog.getByRole("button", { name: "Approve once" }).isEnabled(), true);
+  assert.deepEqual(await decisions(page), []);
+});
+
 test("a refreshed replacement and durable terminal states disable stale Activity decisions", async (t) => {
   const page = await openActivity(t, { width: 1280, height: 800 }, "activity-updated-review");
   const original = pending();

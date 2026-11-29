@@ -8,10 +8,21 @@ import { settingsPath } from "@praxis/settings";
 import { serveSettings } from "@praxis/settings/http";
 import { CodexDelegationError, codexDelegationFromEnv } from "./codex-delegation.js";
 import { managerForegroundFromEnv } from "./manager-foreground.js";
+import type { RenderManagerSkill } from "./manager-skill-command.js";
 import { overviewRoutesFromEnv } from "./overview-server.js";
 import { reportsRoutesFromEnv } from "./reports-server.js";
 
 const desktopLaunch = process.env.PRAXIS_DESKTOP_HOST === "1";
+const desktopConnection: {
+  ready(): Promise<boolean>;
+  readManagerContext(sessionId: string): Promise<unknown>;
+  readManagerSkills(): Promise<unknown>;
+  renderManagerSkill: RenderManagerSkill;
+} | undefined = desktopLaunch && process.env.PRAXIS_MANAGED_HOME
+  ? await import(new URL("../../setup/desktop-setup-runtime.mjs", import.meta.url).href)
+    .then(({ restoreDesktopConnection }) => restoreDesktopConnection(process.env.PRAXIS_MANAGED_HOME))
+    .catch(() => undefined)
+  : undefined;
 const port = Number(process.env.PRAXIS_PORT ?? 3210);
 if (!Number.isInteger(port) || port < 0 || port > 65535) {
   throw new Error("Set PRAXIS_PORT to an integer from 0 to 65535.");
@@ -34,7 +45,10 @@ const activity = await approvalRoutesFromEnv(codex && {
 });
 const kanban = await kanbanRoutesFromEnv();
 const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => codex.list()));
-const managerForeground = await managerForegroundFromEnv(config, overview?.readManagerResources);
+const managerForeground = managerForegroundFromEnv(
+  config, overview?.readManagerResources, desktopConnection?.readManagerContext, desktopConnection?.readManagerSkills,
+  desktopConnection?.renderManagerSkill,
+);
 const reports = await reportsRoutesFromEnv(config);
 const assets = new Map([
   ["/", { url: new URL("../web/index.html", import.meta.url), type: "text/html; charset=utf-8" }],
@@ -59,10 +73,17 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
       response.writeHead(405, { Allow: "GET" }).end();
       return;
     }
+    let managerConnection = await managerForeground.connection();
+    if (managerConnection === "connected" && desktopConnection && !await desktopConnection.ready()) {
+      managerConnection = "unavailable";
+    }
     response.writeHead(200, {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
-    }).end(JSON.stringify({ protocolVersion: 1, nodeVersion: process.versions.node }));
+    }).end(JSON.stringify({
+      protocolVersion: 1, nodeVersion: process.versions.node, managerConnection,
+      ...(desktopConnection ? { deviceOperator: true } : {}),
+    }));
     return;
   }
   if (await serveSettings(request, response, config)) return;
@@ -84,7 +105,7 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
   const body = await readFile(asset.url);
   const payload = path === "/"
     ? body.toString("utf8")
-      .replace('data-manager="unavailable"', `data-manager="${managerForeground.available ? "available" : "unavailable"}"`)
+      .replace('data-manager="unavailable"', `data-manager="${await managerForeground.available() ? "available" : "unavailable"}"`)
       .replace('data-activity="unavailable"', `data-activity="${activity === undefined ? "unavailable" : "available"}"`)
       .replace('data-kanban="unavailable"', `data-kanban="${kanban === undefined ? "unavailable" : "available"}"`)
       .replace('data-overview="unavailable"', `data-overview="${overview === undefined ? "unavailable" : "available"}"`)

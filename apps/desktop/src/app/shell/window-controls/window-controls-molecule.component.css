@@ -1,0 +1,83 @@
+:host { position: relative; }
+
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 0.125rem;
+}
+
+button {
+  --control-fill: var(--panel);
+  display: grid;
+  inline-size: 2.375rem;
+  block-size: 2.25rem;
+  place-items: center;
+  padding: 0;
+  border-color: transparent;
+  border-radius: 0.4rem;
+  background: var(--control-fill);
+}
+
+button:hover {
+  --control-fill: var(--panel-raised);
+  border-color: var(--border);
+  background: var(--control-fill);
+}
+
+.close-control:hover {
+  --control-fill: #963c45;
+  border-color: var(--control-fill);
+  color: #fff;
+}
+
+.icon {
+  position: relative;
+  inline-size: 0.75rem;
+  block-size: 0.75rem;
+}
+
+.icon::before, .icon::after { position: absolute; }
+
+.minimize::before {
+  content: "";
+  inset: 50% 0 auto;
+  border-block-start: 1px solid currentColor;
+}
+
+.maximize::before, .restore::before, .restore::after {
+  content: "";
+  border: 1px solid currentColor;
+}
+
+.maximize::before { inset: 0; }
+
+.restore::before {
+  z-index: 1;
+  inset: 3px 3px 0 0;
+  background: var(--control-fill);
+}
+
+.restore::after { inset: 0 0 3px 3px; }
+
+.close::before, .close::after {
+  content: "";
+  inset: 50% -1px auto;
+  border-block-start: 1px solid currentColor;
+}
+
+.close::before { transform: rotate(45deg); }
+.close::after { transform: rotate(-45deg); }
+
+.error {
+  position: absolute;
+  z-index: 1;
+  inset: calc(100% + 0.5rem) 0 auto auto;
+  inline-size: max-content;
+  max-inline-size: min(17rem, 85vw);
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  color: var(--text);
+  background: var(--panel-raised);
+  font-size: 0.85rem;
+}

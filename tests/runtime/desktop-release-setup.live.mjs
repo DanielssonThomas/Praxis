@@ -54,8 +54,6 @@ test("fresh installed Setup opens the default manager and its pinned policy runs
   desktop = await startDesktop(executable, { environment });
   assert.equal((await desktop.handles()).length, 1);
   assert.deepEqual(await desktop.execute("return [location.protocol, location.host]"), ["tauri:", "localhost"]);
-  await desktop.waitForText("h1", "Manager");
-  await command(desktop, "/setup");
   await desktop.waitForText("h1", "Setup");
   await desktop.waitForText("#setup-host-status", /Local Praxis host ready/);
   await desktop.waitForText("#setup-host-status span", "Node.js 24.22.3");
@@ -63,9 +61,10 @@ test("fresh installed Setup opens the default manager and its pinned policy runs
   await desktop.waitForText(title, "Connect a named Hermes profile");
   await (await desktop.element("praxis-setup summary")).click();
   await desktop.waitForText("praxis-setup details pre", /\/usr\/lib\/Praxis\/host\/setup\/install-hermes-manager\.mjs/);
-  await desktop.waitForText("praxis-setup details a", "Axiom v1.0.0");
+  await desktop.waitForText('praxis-setup a[href*="Axiom/releases"]', "Axiom v1.0.0");
   await (await desktop.element("praxis-setup footer button.primary")).click();
-  await desktop.waitForText(title, "Open Manager with your operator token");
+  await desktop.waitForText(title, "Verify the Manager connection");
+  await desktop.waitForText(".connection-status", "Configure the named Hermes Manager and local operator access.");
   assert.equal(await desktop.execute("return document.querySelectorAll('praxis-setup input').length"), 0);
   await desktop.close();
   desktop = undefined;

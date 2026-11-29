@@ -1,7 +1,8 @@
-import { Component, ElementRef, Injector, afterNextRender, computed, inject } from "@angular/core";
+import { Component, ElementRef, Injector, afterNextRender, afterRenderEffect, inject } from "@angular/core";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
 import { ManagerService } from "../manager.service";
 import { ManagerCardMolecule } from "../cards/manager-card-molecule.component";
+import { managerActionLabels } from "../manager-view.model";
 import type { ManagerCard, ManagerTurn } from "../manager-view.model";
 
 @Component({
@@ -14,14 +15,24 @@ export class ManagerConversationOrganism {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
   protected readonly manager = inject(ManagerService);
-  protected readonly usage = computed(() => {
-    const usage = this.manager.usage();
-    if (usage?.metering !== "reported") return "";
-    return [
-      usage.inputTokens == null ? "" : `${usage.inputTokens.toLocaleString()} input tokens`,
-      usage.outputTokens == null ? "" : `${usage.outputTokens.toLocaleString()} output tokens`,
-    ].filter(Boolean).join(" · ");
-  });
+  protected readonly actionLabels = managerActionLabels;
+
+  constructor() {
+    let priorTurnId: string | undefined;
+    afterRenderEffect({ write: () => {
+      const turnId = this.manager.turns().at(-1)?.id;
+      if (turnId && turnId !== priorTurnId) {
+        this.host.nativeElement.querySelector("ol > li:last-child")?.scrollIntoView({ block: "nearest" });
+      }
+      priorTurnId = turnId;
+    } });
+  }
+
+  protected progressFor(turn: ManagerTurn) {
+    const progress = this.manager.progress();
+    return progress?.turnId === turn.id && (progress.actions.length || progress.showWithReply || !turn.response.trim())
+      ? progress : undefined;
+  }
 
   protected selectedCard(turn: ManagerTurn): ManagerCard | undefined {
     const selected = this.manager.selectedCard();

@@ -1,0 +1,214 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { desktopBrowserSuite } from "./desktop-browser-fixture.mjs";
+
+const { open, capture } = desktopBrowserSuite();
+const viewport = { width: 1280, height: 800 };
+const views = {
+  Overview: { content: "No native session assignments are registered.", form: "Open Overview", unlock: "Open overview", lock: "Lock overview" },
+  Reports: { content: "No measurements in this range.", form: "Open reports", unlock: "Open reports", lock: "Lock reports" },
+  Kanban: { content: "No tasks on the selected Hermes board.", form: "Open Kanban", unlock: "Open board", lock: "Lock board" },
+  Activity: { content: "No activity.", form: "Unlock activity", unlock: "Unlock activity", lock: "Lock activity" },
+};
+const disposableToken = "disposable-workspace-fixture";
+
+function installWorkspaceAccess({ connection, managed, acceptManaged, disposableToken }) {
+  const model = "fixture-local-model";
+  const authorized = new Set();
+  const calls = [];
+  const settings = {
+    schemaVersion: 1, policy: { axiomEnabled: true, profiles: [] },
+    manager: { runtime: "hermes", profile: "praxis-manager", model },
+    worker: { runtime: "hermes", model },
+    budgets: { maxTaskTokens: null, maxTaskUsd: null }, memory: { enabled: true }, display: { autoPresent: true },
+    reports: { collectionEnabled: true, retentionDays: 90, visibleMetrics: ["tokens"], allowExport: false, allowClearHistory: false },
+  };
+  let approved = false;
+  let statusChecks = 0;
+  window.workspaceFixture = {
+    calls,
+    restoreManagerConnection() { connection = "connected"; },
+    removeManagedAccess() { managed = false; },
+    get approved() { return approved; },
+    get statusChecks() { return statusChecks; },
+  };
+  window.isTauri = true;
+  window.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: "main" } },
+    transformCallback: () => 1,
+    unregisterCallback: () => {},
+    async invoke(command, args) {
+      const connected = connection === "connected";
+      const inventory = {
+        nodeVersion: "24.22.3", systemNodeVersion: "24.22.3", hermesVersion: "0.23.5", hermesReady: true,
+        hermesMinimumVersion: "0.23.5", hermesUpdateRequired: false, workerProfile: "praxis-worker",
+        hermesCodexSignIn: false, axiomRequired: true, axiomReady: true, managerProfile: "praxis-manager",
+        managerReady: connected, workerReady: connected, localAccessReady: connected, provider: connected ? "ready" : "choose",
+        installedTools: [], manual: false, problem: null,
+        providers: [{ kind: "existingHermes", managerModel: model, workerModel: model, managerEffort: null, workerEffort: null,
+          models: [{ id: model, efforts: [] }], credentialDetected: true }],
+      };
+      switch (command) {
+        case "host_status":
+          statusChecks += 1;
+          return { stage: "ready", nodeVersion: "24.22.3", managerConnection: connection, deviceOperator: managed, retryAfterMs: 120 };
+        case "plugin:window|is_maximized": return false;
+        case "setup_environment": return { os: "windows", architecture: "x64", hostDirectory: "C:/fixture/host" };
+        case "inspect_setup": return inventory;
+        case "apply_setup":
+          if (args.request.approved !== true) throw new Error("Setup needs approval");
+          approved = true;
+          connection = "connected";
+          managed = true;
+          return { ...inventory, managerReady: true, workerReady: true, localAccessReady: true, provider: "ready" };
+        case "read_settings": return settings;
+        case "unlock_manager": return { messages: [], context: null };
+      }
+      const [verb, scope] = command.startsWith("kanban_")
+        ? [command.split("_")[1], "kanban"]
+        : command.split("_");
+      const credential = args?.token ?? args?.request?.credential ?? args?.credential;
+      calls.push({ verb, scope, credentialKind: credential === "" ? "device" : credential ? "manual" : null });
+      if (verb === "lock") {
+        authorized.delete(scope);
+        return;
+      }
+      if (verb === "unlock" && connected && (credential === disposableToken || (managed && acceptManaged && credential === ""))) {
+        authorized.add(scope);
+      } else if (!connected || !authorized.has(scope) || verb === "unlock") {
+        if (scope === "kanban") throw { kind: "operator_required" };
+        throw { code: verb === "unlock" ? "denied" : "locked", message: "The fixture did not authorize access." };
+      }
+      switch (scope) {
+        case "overview": return { panes: [], page: { number: 1, count: 1 }, association: { available: true, reason: null } };
+        case "kanban": return { tasks: [], provider: { available: true } };
+        case "reports": return { days: args?.request?.days ?? args.days, preferences: settings.reports, buckets: [] };
+        case "activity": return [];
+        default: throw new Error(`Unexpected workspace fixture command: ${command}`);
+      }
+    },
+  };
+}
+
+function start(t, observation, fragment = "", options = {}) {
+  const fixture = { connection: "connected", managed: true, acceptManaged: true, ...options, disposableToken };
+  return open(t, viewport, observation, fragment, {
+    workspaceConnected: false,
+    initialize: { content: `(${installWorkspaceAccess})(${JSON.stringify(fixture)})` },
+  });
+}
+
+async function navigate(page, view, menu = false) {
+  if (view === "Activity") {
+    await page.getByRole("button", { name: "Activity", exact: true }).click();
+  } else if (menu) {
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    await page.getByRole("link", { name: view, exact: true }).click();
+  } else {
+    const command = page.getByRole("textbox", { name: "Command", exact: true });
+    await command.fill(`/${view.toLowerCase()}`);
+    await command.press("Enter");
+  }
+  if (view !== "Activity") await page.getByRole("heading", { level: 1, name: view, exact: true }).waitFor();
+}
+
+function form(page, view) {
+  return page.getByRole("form", { name: views[view].form, exact: true });
+}
+
+function content(page, view) {
+  return page.getByText(views[view].content, { exact: true });
+}
+
+test("approved setup opens the workspace and lets the operator visit each protected view directly", async (t) => {
+  const page = await start(t, "workspace-after-approval", "", { connection: "unconfigured", managed: false });
+  const approve = page.getByRole("button", { name: "Approve and set up", exact: true });
+  await approve.waitFor();
+  assert.equal(await page.evaluate(() => window.workspaceFixture.approved), false);
+  await approve.click();
+  const complete = page.getByRole("dialog", { name: "Setup complete", exact: true });
+  await complete.getByRole("button", { name: "Go to workspace", exact: true }).click();
+  await page.getByRole("button", { name: "Lock manager", exact: true }).waitFor();
+  for (const [view, menu] of [["Overview", true], ["Reports", false], ["Kanban", true], ["Activity", false]]) {
+    await navigate(page, view, menu);
+    await content(page, view).waitFor();
+    assert.equal(await form(page, view).count(), 0);
+    await capture(page, `workspace-open-${view.toLowerCase()}`);
+  }
+  await navigate(page, "Settings");
+  await page.getByRole("form", { name: "Portable settings" }).waitFor();
+  assert.equal(await page.evaluate(() => window.workspaceFixture.approved), true);
+  await navigate(page, "Manager", true);
+  await page.getByRole("button", { name: "Lock manager", exact: true }).waitFor();
+});
+
+for (const view of Object.keys(views)) {
+  test(`${view} opens from a verified start and stays locked until an explicit unlock`, async (t) => {
+    const route = view === "Activity" ? "#/manager" : `#/${view.toLowerCase()}`;
+    const page = await start(t, `workspace-reopen-${view.toLowerCase()}`, route);
+    if (view === "Activity") await navigate(page, view);
+    await content(page, view).waitFor();
+    if (view !== "Activity") assert.equal(new URL(page.url()).hash, route);
+    await page.getByRole("button", { name: views[view].lock, exact: true }).click();
+    await form(page, view).waitFor();
+    if (view === "Activity") await navigate(page, view);
+    else await navigate(page, "Settings");
+    await navigate(page, view);
+    await form(page, view).waitFor();
+    await content(page, view).waitFor({ state: "hidden" });
+    assert.equal(await page.evaluate((scope) => window.workspaceFixture.calls.filter(
+      (call) => call.scope === scope && call.verb === "unlock",
+    ).length, view.toLowerCase()), 1);
+    await form(page, view).getByRole("button", { name: views[view].unlock, exact: true }).click();
+    await content(page, view).waitFor();
+  });
+}
+
+test("a direct route waits for its existing managed connection during startup", async (t) => {
+  const route = "#/reports";
+  const page = await start(t, "workspace-reopen-while-starting", route, { connection: "unavailable" });
+  await page.getByRole("heading", { level: 1, name: "Setup", exact: true }).waitFor();
+  await page.waitForFunction(() => window.workspaceFixture.statusChecks > 1);
+  assert.equal(await content(page, "Reports").count(), 0);
+  assert.equal(await page.evaluate(() => window.workspaceFixture.calls.length), 0);
+  await page.evaluate(() => window.workspaceFixture.restoreManagerConnection());
+  await content(page, "Reports").waitFor();
+  assert.equal(new URL(page.url()).hash, route);
+  assert.equal(await form(page, "Reports").count(), 0);
+});
+
+test("manual configuration still validates an operator token", async (t) => {
+  const page = await start(t, "workspace-manual-authorization", "#/reports", { managed: false });
+  const unlock = form(page, "Reports");
+  const token = unlock.getByLabel("Operator token");
+  await token.fill("disposable-denied-fixture");
+  await unlock.getByRole("button", { name: "Open reports" }).click();
+  await page.getByText("The fixture did not authorize access.", { exact: true }).waitFor();
+  assert.equal(await content(page, "Reports").count(), 0);
+  assert.equal(await token.inputValue(), "");
+  await token.fill(disposableToken);
+  await unlock.getByRole("button", { name: "Open reports" }).click();
+  await content(page, "Reports").waitFor();
+});
+
+test("a rejected device credential leaves protected content hidden and lets the operator retry", async (t) => {
+  const page = await start(t, "workspace-device-denial", "#/overview", { acceptManaged: false });
+  await page.getByText("The fixture did not authorize access.", { exact: true }).waitFor();
+  await form(page, "Overview").waitFor();
+  assert.equal(await content(page, "Overview").count(), 0);
+  assert.equal(await page.evaluate(() => window.workspaceFixture.calls.filter(
+    (call) => call.verb === "unlock" && call.credentialKind === "device",
+  ).length), 1);
+});
+
+test("losing verified managed access removes already rendered protected content", async (t) => {
+  const page = await start(t, "workspace-device-disconnect", "#/overview");
+  await content(page, "Overview").waitFor();
+  await navigate(page, "Activity");
+  await content(page, "Activity").waitFor();
+  await page.evaluate(() => window.workspaceFixture.removeManagedAccess());
+  await content(page, "Overview").waitFor({ state: "hidden" });
+  await content(page, "Activity").waitFor({ state: "hidden" });
+  await form(page, "Overview").getByLabel("Operator token").waitFor();
+  await form(page, "Activity").getByLabel("Operator token").waitFor();
+});

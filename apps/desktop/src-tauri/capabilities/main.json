@@ -4,8 +4,13 @@
   "description": "Scoped commands for the packaged Praxis features in the primary window.",
   "windows": ["main"],
   "permissions": [
-    "allow-host-status", "allow-retry-host",
-    "allow-unlock-manager", "allow-lock-manager", "allow-manager-turn", "allow-reset-manager",
+    "core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-is-maximized", "core:window:allow-toggle-maximize",
+    "core:window:allow-minimize", "core:window:allow-close",
+    "allow-host-status", "allow-retry-host", "allow-setup-environment",
+    "allow-inspect-setup", "allow-apply-setup", "allow-open-setup-provider-page",
+    "allow-setup-model-catalog", "allow-setup-codex-sign-in",
+    "allow-unlock-manager", "allow-manager-catalog", "allow-lock-manager", "allow-manager-turn", "allow-reset-manager",
     "allow-unlock-overview", "allow-lock-overview", "allow-read-overview", "allow-control-session",
     "allow-unlock-activity", "allow-lock-activity", "allow-read-activity",
     "allow-inspect-activity", "allow-decide-activity",
@@ -13,6 +18,6 @@
     "allow-kanban-link-issue", "allow-kanban-open-issue",
     "allow-unlock-reports", "allow-lock-reports", "allow-read-reports",
     "allow-save-report-preferences", "allow-clear-report-history",
-    "allow-read-settings", "allow-save-settings"
+    "allow-read-settings", "allow-save-settings", "allow-update-desktop"
   ]
 }

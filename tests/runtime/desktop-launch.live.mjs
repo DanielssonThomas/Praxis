@@ -7,16 +7,15 @@ import { test } from "node:test";
 import { startDesktop } from "./desktop-fixture.mjs";
 import { startHermesFixture, until } from "./hermes-fixture.mjs";
 
-const launchStatus = "praxis-host-launch [role=status]";
-const retryButton = "praxis-host-launch button";
+const launchStatus = "#setup-host-status";
+const retryButton = ".host-check button";
 const readyMessage = "Local Praxis host ready.";
 
 async function verifyNativeStatus(desktop) {
-  await desktop.waitForText(launchStatus, readyMessage);
-  const description = await desktop.execute(
-    'return document.querySelector("praxis-host-launch [role=status]").getAttribute("title")',
-  );
-  assert.equal(description, `Node.js ${process.versions.node}`);
+  await desktop.waitForText("h1", "Setup");
+  await desktop.waitForText(launchStatus, new RegExp(readyMessage));
+  await desktop.waitForText(launchStatus + " span", `Node.js ${process.versions.node}`);
+  assert.equal(await desktop.execute("return !document.querySelector('praxis-command-bar, #main-navigation')"), true);
 }
 
 function execute(command, args) {
@@ -39,20 +38,54 @@ async function verifyLoopbackHost(executable) {
   assert.match(address, /^127\.0\.0\.1:\d+$/);
   const response = await fetch(`http://${address}/api/desktop/status`, { signal: AbortSignal.timeout(4_000) });
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { protocolVersion: 1, nodeVersion: process.versions.node });
+  assert.deepEqual(await response.json(), {
+    protocolVersion: 1, nodeVersion: process.versions.node, managerConnection: "unconfigured",
+  });
   const settings = await fetch(`http://${address}/api/settings`, { signal: AbortSignal.timeout(4_000) });
   assert.equal(settings.status, 200);
   assert.equal(typeof (await settings.json()).manager.profile, "string");
   return pid;
 }
 
-async function closeWindow(binary, sidecar) {
+async function visibleWindow(binary) {
   const pid = await until(() => pidFor(binary), "The packaged desktop process did not start.");
   const window = execute("xdotool", ["search", "--onlyvisible", "--pid", String(pid), "--name", "^Praxis$"]);
   assert.match(window, /^\d+$/, "the desktop should have exactly one visible Praxis window");
-  execute("xdotool", ["windowactivate", "--sync", window, "key", "alt+F4"]);
+  return window;
+}
+
+async function verifyWindowControls(desktop, binary) {
+  const window = await visibleWindow(binary);
+  // GTK asks the X11 window manager to omit its own frame.
+  const hints = execute("xprop", ["-id", window, "_MOTIF_WM_HINTS"]).split(" = ").at(1);
+  const [flags, , decorations] = hints?.split(", ").map(Number) ?? [];
+  assert.ok((flags & 2) && decorations === 0, "the packaged window should use the in-app frame");
+  const state = () => execute("xprop", ["-id", window, "_NET_WM_STATE"]);
+  const maximized = () => state().includes("_NET_WM_STATE_MAXIMIZED_VERT") && state().includes("_NET_WM_STATE_MAXIMIZED_HORZ");
+  const viewport = () => desktop.execute("return innerWidth + '×' + innerHeight");
+  const restoredViewport = await viewport();
+  await (await desktop.element('button[aria-label="Maximize window"]')).click();
+  await until(maximized, "The window manager did not maximize Praxis.");
+  await until(async () => await viewport() !== restoredViewport, "The webview did not reach its maximized size.");
+  await (await desktop.element('button[aria-label="Restore window"]')).click();
+  await until(() => !maximized(), "The window manager did not restore Praxis.");
+  await until(async () => await viewport() === restoredViewport, "The webview did not return to its windowed size.");
+
+  await (await desktop.element('button[aria-label="Minimize window"]')).click();
+  await until(() => state().includes("_NET_WM_STATE_HIDDEN"), "The window manager did not minimize Praxis.");
+  execute("xdotool", ["windowactivate", "--sync", window]);
+  await until(() => !state().includes("_NET_WM_STATE_HIDDEN"), "Praxis did not return from the taskbar.");
+}
+
+async function verifyWindowClosed(binary, sidecar) {
   await until(async () => (await pidFor(binary)) === undefined, "The desktop stayed running after closing its window.");
   await until(async () => (await pidFor(sidecar)) === undefined, "The desktop-owned host survived its owner.");
+}
+
+async function closeWindow(binary, sidecar) {
+  const window = await visibleWindow(binary);
+  execute("xdotool", ["windowactivate", "--sync", window, "key", "alt+F4"]);
+  await verifyWindowClosed(binary, sidecar);
 }
 
 test("packaged Linux desktop recovers the local host and leaves independent Hermes work running", {
@@ -108,7 +141,7 @@ test("packaged Linux desktop recovers the local host and leaves independent Herm
     const webkitVersion = execute("pkg-config", ["--modversion", "webkit2gtk-4.1"]);
     assert.equal((await desktop.handles()).length, 1);
     assert.deepEqual(await desktop.execute("return [location.protocol, location.host]"), ["tauri:", "localhost"]);
-    await desktop.waitForText("h1", "Manager");
+    await desktop.waitForText("h1", "Setup");
     await desktop.waitForText(launchStatus, "The local Praxis host resources are missing.");
     if (evidence) await desktop.screenshot(join(evidence, "desktop-host-missing.png"));
 
@@ -117,13 +150,21 @@ test("packaged Linux desktop recovers the local host and leaves independent Herm
     await verifyNativeStatus(desktop);
     const hostPid = await verifyLoopbackHost(sidecar);
     if (evidence) await desktop.screenshot(join(evidence, "desktop-host-ready.png"));
+    await verifyWindowControls(desktop, binary);
 
     process.kill(hostPid, "SIGKILL");
     await desktop.waitForText(launchStatus, "The local Praxis host stopped.");
     await (await desktop.element(retryButton)).click();
     await verifyNativeStatus(desktop);
     assert.notEqual(await verifyLoopbackHost(sidecar), hostPid);
-    await closeWindow(binary, sidecar);
+    assert.equal(await desktop.execute(`
+      const button = document.querySelector('button[aria-label="Close window"]');
+      if (!button) return false;
+      // Acknowledge the script before the button destroys the WebDriver session.
+      setTimeout(() => button.click(), 100);
+      return true;
+    `), true);
+    await verifyWindowClosed(binary, sidecar);
     await desktop.close();
     desktop = undefined;
     assert.equal((await runtime.inspectAssignment(run)).status, "running");
@@ -137,7 +178,7 @@ test("packaged Linux desktop recovers the local host and leaves independent Herm
     await closeWindow(binary, sidecar);
     await desktop.close();
     desktop = undefined;
-    t.diagnostic(`One Linux window (WebKitGTK ${webkitVersion}, Wry ${wryVersion}), redacted failure, retry, loopback binding, host cleanup, reopen and continuing Hermes work passed.`);
+    t.diagnostic(`One Linux window (WebKitGTK ${webkitVersion}, Wry ${wryVersion}), custom frame, minimize, maximize, restore, close, retry and continuing Hermes work passed.`);
   } finally {
     release();
   }

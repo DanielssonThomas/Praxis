@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { installManagerFixture } from "../features/manager/manager-browser-fixture.mjs";
 import { desktopBrowserSuite } from "./desktop-browser-fixture.mjs";
 
 const { open, capture } = desktopBrowserSuite();
@@ -17,6 +18,13 @@ async function heading(page, name) {
   await page.getByRole("heading", { level: 1, name, exact: true }).waitFor();
 }
 
+async function unlockManager(page) {
+  const form = page.getByRole("form", { name: "Open Manager" });
+  await form.getByLabel("Operator token").fill("test-operator");
+  await form.getByRole("button", { name: "Open manager", exact: true }).click();
+  await page.getByRole("button", { name: "Lock manager" }).waitFor();
+}
+
 async function assertLayout(page) {
   const [menu, workspace, form] = await Promise.all([
     page.getByRole("banner").boundingBox(),
@@ -30,6 +38,47 @@ async function assertLayout(page) {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 }
 
+async function assertPageCentered(page, view) {
+  await heading(page, view);
+  const placement = await page.locator(`praxis-${view.toLowerCase()}`).evaluate((element) => {
+    const main = element.closest("main");
+    const view = element.getBoundingClientRect();
+    const status = main.querySelector("praxis-host-launch")?.getBoundingClientRect();
+    return {
+      center: view.left + view.width / 2,
+      midpoint: main.getBoundingClientRect().left + main.clientWidth / 2,
+      width: view.width,
+      statusOffset: status && status.left - view.left,
+    };
+  });
+  assert.ok(Math.abs(placement.center - placement.midpoint) < 2,
+    `${view} stays centered in the available workspace`);
+  assert.ok(placement.width <= 1_536, `${view} has a readable width on a wide window`);
+  if (placement.statusOffset !== undefined) {
+    assert.ok(Math.abs(placement.statusOffset) < 2, `${view} and the host status share a content edge`);
+  }
+}
+
+test("pages share a centered content area on wide windows and between open panels", async (t) => {
+  const page = await open(t, { width: 2560, height: 1080 }, "centered-pages");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await assertPageCentered(page, "Manager");
+  for (const view of ["Overview", "Kanban", "Reports", "Settings", "Setup"]) {
+    await command(page, `/${view.toLowerCase()}`);
+    await assertPageCentered(page, view);
+  }
+
+  await command(page, "/overview");
+  await heading(page, "Overview");
+  await page.getByRole("button", { name: "Menu", exact: true }).click();
+  await page.getByRole("navigation", { name: "Main navigation" }).waitFor();
+  await page.getByRole("button", { name: "Activity", exact: true }).click();
+  await page.getByRole("complementary", { name: "Activity" }).waitFor();
+  await assertPageCentered(page, "Overview");
+  await assertLayout(page);
+  await capture(page, "centered-pages-with-panels");
+});
+
 for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 }]) {
   test(`menu keyboard access and permanent shell layout at ${viewport.width} × ${viewport.height}`, async (t) => {
     const page = await open(t, viewport, `menu-${viewport.width}`);
@@ -37,6 +86,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
     const nav = page.getByRole("navigation", { name: "Main navigation" });
     await heading(page, "Manager");
     await assertLayout(page);
+    assert.equal(await page.getByRole("group", { name: "Window controls" }).count(), 1);
     await capture(page, "shell-default-" + viewport.width);
     await page.keyboard.press("Tab");
     assert.equal(await menu.evaluate((node) => node === document.activeElement), true);
@@ -54,7 +104,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
     const railIsAbove = rail.y + rail.height <= content.y;
     assert.ok(railIsLeft || railIsAbove, "the open rail leaves workspace controls uncovered");
     await capture(page, "shell-menu-open-" + viewport.width);
-    await page.keyboard.press("Tab");
+    await menu.press("ArrowDown");
     assert.equal(await nav.getByRole("link", { name: "Manager" }).evaluate((node) => node === document.activeElement), true);
     assert.equal(await nav.getByRole("link", { name: "Manager" }).getAttribute("aria-current"), "page");
     await page.keyboard.press("Escape");
@@ -99,6 +149,71 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
   });
 }
 
+function installWindowFixture() {
+  window.isTauri = true;
+  let maximized = false;
+  let hidden = false;
+  const actions = [];
+  window.windowFixture = {
+    actions,
+    checks: 0,
+    setHidden(value) {
+      hidden = value;
+      document.dispatchEvent(new Event("visibilitychange"));
+    },
+  };
+  Object.defineProperty(document, "hidden", { get: () => hidden });
+  window.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: "main" } },
+    async invoke(command, args) {
+      if (command === "host_status") {
+        window.windowFixture.checks += 1;
+        return { stage: "ready", nodeVersion: "24.22.3" };
+      }
+      if (command === "plugin:window|is_maximized") return maximized;
+      if (["toggle_maximize", "minimize", "close"].some((action) => command === "plugin:window|" + action)) {
+        if (command.endsWith("toggle_maximize")) maximized = !maximized;
+        actions.push({ command, label: args.label });
+      }
+    },
+  };
+}
+
+test("the native header has dark, keyboard-accessible window controls at minimum width", async (t) => {
+  const page = await open(t, { width: 360, height: 620 }, "native-window-controls", "", { initialize: installWindowFixture });
+  const header = page.getByRole("banner");
+  const controls = header.getByRole("group", { name: "Window controls" });
+  const dragArea = header.locator("[data-tauri-drag-region]");
+  await dragArea.waitFor();
+  await controls.waitFor();
+  assert.equal(await controls.locator("[data-tauri-drag-region]").count(), 0);
+  assert.equal(await header.evaluate((node) => getComputedStyle(node).colorScheme), "dark");
+  await assertLayout(page);
+  await controls.getByRole("button", { name: "Maximize window" }).press("Enter");
+  await controls.getByRole("button", { name: "Restore window" }).press("Enter");
+  await controls.getByRole("button", { name: "Maximize window" }).waitFor();
+  await controls.getByRole("button", { name: "Minimize window" }).click();
+  await controls.getByRole("button", { name: "Close window" }).click();
+  assert.deepEqual(await page.evaluate(() => window.windowFixture.actions), [
+    "toggle_maximize", "toggle_maximize", "minimize", "close",
+  ].map((action) => ({ command: "plugin:window|" + action, label: "main" })));
+  await capture(page, "native-dark-window-controls");
+});
+
+test("the ready host avoids rapid checks and refreshes as soon as the window returns", async (t) => {
+  const page = await open(t, { width: 1120, height: 760 }, "host-check-visibility", "", { initialize: installWindowFixture });
+  await page.getByText("Local Praxis host ready.", { exact: true }).waitFor();
+  const checks = () => page.evaluate(() => window.windowFixture.checks);
+  const first = await checks();
+  await page.waitForTimeout(1_050);
+  assert.equal(await checks(), first, "a ready host should not be checked several times per second");
+  await page.evaluate(() => window.windowFixture.setHidden(true));
+  await page.waitForTimeout(3_250);
+  assert.equal(await checks(), first, "a hidden window should not check the host");
+  await page.evaluate(() => window.windowFixture.setHidden(false));
+  await page.waitForFunction((count) => window.windowFixture.checks > count, first, { timeout: 1_000 });
+});
+
 function installSyntheticDesktop() {
   window.isTauri = true;
   window.shellTestPrompts = [];
@@ -117,7 +232,7 @@ function installSyntheticDesktop() {
           recovered = true;
           return null;
         case "unlock_manager":
-          return [];
+          return { messages: [], context: null };
         case "unlock_activity":
         case "read_activity":
           return Array.from({ length: 6 }, (_, index) => ({
@@ -136,6 +251,107 @@ function installSyntheticDesktop() {
   };
 }
 
+test("/update checks and installs a preview through the native bridge", async (t) => {
+  const page = await open(t, { width: 1280, height: 800 }, "windows-preview-update", "", {
+    initialize: () => {
+      const callbacks = new Map();
+      let id = 0;
+      let attempts = 0;
+      let current;
+      window.isTauri = true;
+      window.__TAURI_INTERNALS__ = {
+        transformCallback(callback) { callbacks.set(++id, callback); return id; },
+        unregisterCallback(key) { callbacks.delete(key); },
+        async invoke(name, args) {
+          if (name === "host_status") return { stage: "ready", nodeVersion: "24.22.3", managerConnection: "connected" };
+          if (name !== "update_desktop") throw new Error("Unexpected fixture command " + name);
+          attempts++;
+          return new Promise((resolve, reject) => {
+            current = { resolve, reject, key: args.progress.id, index: 0 };
+          });
+        },
+      };
+      window.updateFixture = {
+        attempts: () => attempts,
+        emit(message) { callbacks.get(current.key)({ index: current.index++, message }); },
+        fail() {
+          current.reject({ code: "unavailable", message: "Could not check the Windows preview. Try /update again." });
+        },
+        finish() { current.resolve({ version: "0.1.1-preview.2.1" }); },
+      };
+    },
+  });
+  const command = page.getByRole("textbox", { name: "Command", exact: true });
+  const feedback = page.getByRole("form", { name: "Command bar" }).getByRole("status");
+  await command.fill("/upd");
+  await page.getByRole("option", { name: /Update Praxis/ }).waitFor();
+  await command.press("ArrowDown");
+  await command.press("Enter");
+  await feedback.getByText("Checking for Praxis updates…").waitFor();
+  await command.fill("/update");
+  await command.press("Enter");
+  assert.equal(await page.evaluate(() => window.updateFixture.attempts()), 1);
+  await page.evaluate(() => window.updateFixture.emit({ kind: "downloading", version: "0.1.1-preview.2.1" }));
+  await feedback.getByText("Downloading Praxis 0.1.1-preview.2.1…").waitFor();
+  await page.evaluate(() => window.updateFixture.emit({ kind: "installing", version: "0.1.1-preview.2.1" }));
+  await feedback.getByText("Installing Praxis 0.1.1-preview.2.1. Praxis will reopen after the update.").waitFor();
+  await page.evaluate(() => window.updateFixture.fail());
+  await feedback.getByText("Could not check the Windows preview. Try /update again.").waitFor();
+  await command.fill("/update");
+  await command.press("Enter");
+  assert.equal(await page.evaluate(() => window.updateFixture.attempts()), 2);
+  await page.evaluate(() => window.updateFixture.finish());
+  await feedback.getByText("Praxis 0.1.1-preview.2.1 is up to date.").waitFor();
+});
+
+test("a typed Hermes skill with arguments starts a Manager turn directly", async (t) => {
+  const page = await open(t, { width: 800, height: 700 }, "manager-skill-command", "", {
+    initialize: installManagerFixture,
+    initializeArg: { skills: [{ name: "user-skill", description: "A user-created Hermes skill.", available: true }] },
+  });
+  await unlockManager(page);
+  const prompt = "/user-skill Keep THIS case.\nApply it to the current report.";
+  await command(page, prompt);
+  await page.waitForFunction(() => window.managerFixture.requests().length === 1, null, { timeout: 2500 });
+  assert.equal(await page.evaluate(() => window.managerFixture.requests()[0].prompt), prompt);
+  assert.equal(await page.getByRole("region", { name: "Hermes skills" }).count(), 0);
+});
+
+test("the composer suggests available Hermes skills without a skills panel", async (t) => {
+  const page = await open(t, { width: 800, height: 700 }, "manager-skill-suggestions", "", {
+    initialize: installManagerFixture,
+    initializeArg: {
+      refusedPrompts: ["/skills"],
+      skills: [{ name: "user-disabled", description: "Disabled skill", available: false },
+        { name: "tools", description: "Shadowed skill", available: true }],
+      tools: [{ name: "kanban", description: "Native Kanban", available: true },
+        { name: "browser", description: "Browser automation", available: false }],
+    },
+  });
+  await unlockManager(page);
+  await command(page, "/skills");
+  await page.getByText("Hermes skill command unavailable. Check the name and your Hermes profile.").waitFor();
+  assert.equal(await page.getByRole("region", { name: "Hermes skills" }).count(), 0);
+  await page.evaluate(() => window.managerFixture.addSkill({
+    name: "user-late-skill", description: "Newly added skill", available: true,
+  }));
+  await commandField(page).fill("/user-");
+  const skill = page.getByRole("option", { name: /\/user-late-skill.*Newly added skill/ });
+  await skill.waitFor();
+  assert.equal(await page.getByRole("option", { name: /user-disabled/ }).count(), 0);
+  await commandField(page).press("ArrowDown");
+  await commandField(page).press("Enter");
+  assert.equal(await page.evaluate(() => window.managerFixture.requests().at(-1).prompt), "/user-late-skill");
+  await commandField(page).fill("/tool");
+  assert.equal(await page.getByRole("option", { name: /Shadowed skill/ }).count(), 0);
+  await command(page, "/tools");
+  const tools = page.getByRole("region", { name: "Hermes toolsets" });
+  await tools.getByText("kanban", { exact: true }).waitFor();
+  await tools.getByText("Unavailable in this session", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Lock manager" }).click();
+  await tools.waitFor({ state: "hidden" });
+});
+
 test("the permanent composer sends multiline text and retains native status and Activity access", async (t) => {
   const page = await open(t, { width: 360, height: 620 }, "native-shell-controls", "", {
     initialize: installSyntheticDesktop,
@@ -144,6 +360,8 @@ test("the permanent composer sends multiline text and retains native status and 
   await page.getByText("The local Praxis host is offline.").waitFor();
   await page.getByRole("button", { name: "Retry local host" }).click();
   await page.getByText("Local Praxis host ready.").waitFor();
+  await page.getByRole("button", { name: "Operator access" }).click();
+  await page.getByRole("button", { name: "Open workspace", exact: true }).click();
 
   const menu = page.getByRole("button", { name: "Menu" });
   const activity = page.getByRole("button", { name: "Activity", exact: true });
@@ -183,6 +401,9 @@ test("the narrow shell keeps Activity controls and slash options within separate
   const page = await open(t, { width: 360, height: 620 }, "narrow-activity-and-composer", "", {
     initialize: installSyntheticDesktop,
   });
+  await page.getByRole("button", { name: "Retry local host" }).click();
+  await page.getByRole("button", { name: "Operator access" }).click();
+  await page.getByRole("button", { name: "Open workspace", exact: true }).click();
   await page.getByRole("button", { name: "Activity", exact: true }).click();
   const unlock = page.getByRole("form", { name: "Unlock activity" });
   await unlock.getByLabel("Operator token").fill("synthetic-browser-fixture");
@@ -260,4 +481,30 @@ test("the routed Overview respects reduced motion", async (t) => {
   assert.match(await animation(), /overview-enter$/);
   await page.emulateMedia({ reducedMotion: "reduce" });
   assert.equal(await animation(), "none");
+});
+
+test("the workspace zooms out from Manager and back from Overview", async (t) => {
+  const page = await open(t, { width: 960, height: 720 }, "manager-overview-zoom", "#/manager");
+  const field = commandField(page);
+  const composer = await field.boundingBox();
+  const zoom = (name) => page.waitForFunction((animationName) => document.getAnimations().some(
+    (animation) => animation.animationName === animationName &&
+      animation.effect?.pseudoElement === "::view-transition-old(praxis-workspace)"
+  ), name, { timeout: 3_000 });
+  await heading(page, "Manager");
+  await command(page, "/overview");
+  await zoom("manager-zoom-away");
+  await heading(page, "Overview");
+  assert.deepEqual(await field.boundingBox(), composer);
+  await command(page, "/manager");
+  await zoom("overview-zoom-back");
+  await heading(page, "Manager");
+  assert.deepEqual(await field.boundingBox(), composer);
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await command(page, "/overview");
+  await heading(page, "Overview");
+  assert.equal(await page.evaluate(() => document.getAnimations().some(
+    (animation) => animation.animationName === "manager-zoom-away"
+  )), false);
 });

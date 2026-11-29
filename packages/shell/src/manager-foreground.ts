@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { ApprovalError } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
+import type { Session } from "@praxis/contracts";
 import { HermesRuntime, HermesRuntimeError } from "@praxis/hermes-runtime";
 import type { HermesAssignment, HermesOutputCursor } from "@praxis/hermes-runtime";
 import { readSettings } from "@praxis/settings";
@@ -10,20 +11,43 @@ import { z } from "zod";
 import { ManagerConversation, confirmedManagerTurn } from "./manager-conversation.js";
 import { splitManagerReferences, unavailableManagerResources } from "./manager-resources.js";
 import type { ReadManagerResources } from "./manager-resources.js";
+import { parseManagerSkill, presentManagerPrompt, recordManagerSkillCommand } from "./manager-skill-command.js";
+import type { RenderManagerSkill } from "./manager-skill-command.js";
 
 const route = "/api/manager/turn";
 const resetRoute = "/api/manager/reset";
+const skillCatalogRoute = "/api/manager/catalog/skills";
+const toolCatalogRoute = "/api/manager/catalog/tools";
 const requestSchema = z.strictObject({
   turnId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/),
   prompt: z.string().refine((prompt) => prompt.trim().length > 0),
 });
+const tokenCount = z.int().min(1).max(0xFFFF_FFFF);
+const contextSchema = z.object({
+  usedTokens: tokenCount.optional(),
+  capacityTokens: tokenCount.optional(),
+  capacitySource: z.enum(["configured", "estimated"]).optional(),
+  compacted: z.boolean().optional(),
+});
+
+type ReadManagerContext = (sessionId: string) => Promise<unknown>;
+
+async function readContext(runtime: HermesRuntime, session: Session, reader?: ReadManagerContext) {
+  if (!reader) return;
+  try {
+    return contextSchema.safeParse(await runtime.readTurnSession(session, reader)).data;
+  } catch { /* The turn remains available without context metadata. */ }
+}
 
 function sendError(response: ServerResponse, status: number, error: string): void {
   response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
   response.end(JSON.stringify({ error }));
 }
 
-async function streamTurn(response: ServerResponse, runtime: HermesRuntime, assignment: HermesAssignment, readResources: ReadManagerResources, conversation: ManagerConversation): Promise<void> {
+async function streamTurn(
+  response: ServerResponse, runtime: HermesRuntime, assignment: HermesAssignment, session: Session,
+  readResources: ReadManagerResources, conversation: ManagerConversation, contextReader?: ReadManagerContext,
+): Promise<void> {
   const controller = new AbortController();
   const disconnect = () => controller.abort();
   response.once("close", disconnect);
@@ -38,6 +62,7 @@ async function streamTurn(response: ServerResponse, runtime: HermesRuntime, assi
       const confirmed = confirmedManagerTurn(current.snapshot.status);
       if (confirmed) conversation.settleRun(assignment);
       if (controller.signal.aborted) return;
+      const context = confirmed ? await readContext(runtime, session, contextReader) : undefined;
       cursor = current.cursor;
       let { snapshot } = current;
       const { output } = snapshot;
@@ -52,6 +77,7 @@ async function streamTurn(response: ServerResponse, runtime: HermesRuntime, assi
       if (controller.signal.aborted) return;
       const record = JSON.stringify({
         kind: "snapshot", runId: assignment.runId, snapshot, usage: current.usage, resources,
+        actions: current.actions, context,
       });
       if (record !== previous) {
         if (!response.write(record + "\n")) await once(response, "drain", { signal: controller.signal });
@@ -89,20 +115,32 @@ function definiteRefusal(error: unknown): boolean {
     && (error.code === "native_refused" || error.code === "unauthorized" || error.code === "not_found");
 }
 
-export async function managerForegroundFromEnv(settingsFile: string, readManagerResources?: ReadManagerResources) {
+export function managerForegroundFromEnv(
+  settingsFile: string, readManagerResources?: ReadManagerResources, contextReader?: ReadManagerContext,
+  readManagedSkills?: () => Promise<unknown>, renderManagerSkill?: RenderManagerSkill,
+) {
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
   const apiKey = process.env.PRAXIS_HERMES_API_KEY;
   const digest = process.env.PRAXIS_OPERATOR_TOKEN_DIGEST;
   const guard = digest ? localOperatorGuard(digest) : undefined;
-  let runtime: HermesRuntime | undefined;
-  let conversation: ManagerConversation | undefined;
-  if (origin && apiKey && guard) {
-    // Keep the dedicated manager route off when the configured runtime is a worker or the default gateway.
+  const pathname = origin && URL.parse(origin)?.pathname.replace(/\/$/, "");
+  const gateway = origin && apiKey && guard ? new HermesRuntime({ origin, apiKey }) : undefined;
+  const preparingSkills = new Map<string, Promise<string>>();
+  const selectedRuntime = async () => {
+    if (!gateway) return;
     const settings = await readSettings(settingsFile).catch(() => undefined);
-    const pathname = URL.parse(origin)?.pathname.replace(/\/$/, "");
-    if (settings && pathname === `/p/${settings.manager.profile}` && settings.manager.profile !== "default") {
-      runtime = new HermesRuntime({ origin, apiKey });
-      conversation = new ManagerConversation(settingsFile + ".manager.sqlite", settings.manager.profile);
+    const profile = settings?.manager.profile;
+    if (profile && profile !== "default" && pathname === `/p/${profile}`) return { runtime: gateway, profile };
+  };
+
+  async function connection(): Promise<"unconfigured" | "unavailable" | "connected"> {
+    const selected = await selectedRuntime();
+    if (!selected) return "unconfigured";
+    try {
+      const { submission, inspection } = await selected.runtime.capabilities(AbortSignal.timeout(1_000));
+      return submission.available && inspection.available ? "connected" : "unavailable";
+    } catch {
+      return "unavailable";
     }
   }
   const readResources: ReadManagerResources = async (references) => {
@@ -112,9 +150,40 @@ export async function managerForegroundFromEnv(settingsFile: string, readManager
     return readManagerResources === undefined ? unavailable : readManagerResources(references).catch(() => unavailable);
   };
 
+  async function prepareSkill(
+    runtime: HermesRuntime, conversation: ManagerConversation, session: Session, turnId: string, prompt: string,
+  ): Promise<string> {
+    if (!renderManagerSkill && process.env.PRAXIS_DESKTOP_HOST !== "1") return prompt;
+    const skill = parseManagerSkill(prompt);
+    if (!skill) return prompt;
+    if (!renderManagerSkill) throw new Error("Native Manager skill commands are unavailable.");
+    const key = session.id + "\0" + turnId;
+    const current = preparingSkills.get(key);
+    if (current) return current;
+    const preparation = (async () => {
+      const toolsets = await runtime.readCatalog("tools");
+      if (!toolsets.some(({ name, available }) => name === "skills" && available)) {
+        throw new Error("Hermes skills are unavailable in this profile.");
+      }
+      const rendered = await runtime.readTurnSession(session,
+        (nativeSessionId) => renderManagerSkill(skill.name, skill.instruction, nativeSessionId));
+      if (!rendered) throw new Error("Hermes could not resolve this skill command.");
+      // Hermes requires the same payload on a keyed retry, including across a host restart.
+      return conversation.stageSkillPrompt(session.id, turnId, recordManagerSkillCommand(rendered, prompt));
+    })();
+    preparingSkills.set(key, preparation);
+    try {
+      return await preparation;
+    } finally {
+      preparingSkills.delete(key);
+    }
+  }
+
   const serve = async (request: IncomingMessage, response: ServerResponse): Promise<boolean> => {
-    if (request.url !== route && request.url !== resetRoute) return false;
-    if (!runtime || !guard || !conversation) {
+    const catalogKind = request.url === skillCatalogRoute ? "skills" : request.url === toolCatalogRoute ? "tools" : undefined;
+    if (request.url !== route && request.url !== resetRoute && !catalogKind) return false;
+    const selected = await selectedRuntime();
+    if (!selected || !guard) {
       sendError(response, 503, "Configure the local operator and named Hermes manager.");
       return true;
     }
@@ -123,6 +192,24 @@ export async function managerForegroundFromEnv(settingsFile: string, readManager
       sendError(response, denied.status, denied.error);
       return true;
     }
+    const { runtime, profile } = selected;
+    if (catalogKind) {
+      if (request.method !== "GET") {
+        response.setHeader("Allow", "GET");
+        sendError(response, 405, "Read the Manager catalog with GET.");
+        return true;
+      }
+      try {
+        const catalog = await runtime.readCatalog(catalogKind, readManagedSkills);
+        response.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
+        }).end(JSON.stringify(catalog));
+      } catch {
+        sendError(response, 503, "Hermes could not report the current Manager catalog.");
+      }
+      return true;
+    }
+    const conversation = new ManagerConversation(settingsFile + ".manager.sqlite", profile);
     if (request.url === resetRoute) {
       if (request.method !== "POST") {
         response.setHeader("Allow", "POST");
@@ -151,12 +238,16 @@ export async function managerForegroundFromEnv(settingsFile: string, readManager
     }
     if (request.method === "GET" && process.env.PRAXIS_DESKTOP_HOST === "1") {
       try {
-        const history = await runtime.readTurnHistory(conversation.current());
+        const session = conversation.current();
+        const [history, context] = await Promise.all([
+          runtime.readTurnHistory(session, presentManagerPrompt), readContext(runtime, session, contextReader),
+        ]);
+        const messages = history.map(({ role, text }) => ({
+          role, text: role === "assistant" ? splitManagerReferences(text).text : text,
+        }));
         response.writeHead(200, {
           "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
-        }).end(JSON.stringify(history.map(({ role, text }) => ({
-          role, text: role === "assistant" ? splitManagerReferences(text).text : text,
-        }))));
+        }).end(JSON.stringify({ messages, context }));
       } catch {
         sendError(response, 503, "The named manager history is unavailable.");
       }
@@ -169,8 +260,9 @@ export async function managerForegroundFromEnv(settingsFile: string, readManager
     }
 
     let assignment: HermesAssignment;
+    let session: Session;
     try {
-      const session = conversation.current();
+      session = conversation.current();
       const input = requestSchema.safeParse(await readOperatorJson(request));
       if (!input.success) {
         sendError(response, 400, "Supply a stable turn ID and prompt.");
@@ -194,7 +286,8 @@ export async function managerForegroundFromEnv(settingsFile: string, readManager
       } else {
         let submissionAttempted = false;
         try {
-          assignment = await runtime.submitTurn(session, prompt, turnId, () => { submissionAttempted = true; });
+          const nativePrompt = turn.skillPrompt ?? await prepareSkill(runtime, conversation, session, turnId, prompt);
+          assignment = await runtime.submitTurn(session, nativePrompt, turnId, () => { submissionAttempted = true; });
         } catch (error) {
           if ((!submissionAttempted || definiteRefusal(error)) && conversation.refuseTurn(session.id, turnId)) {
             sendError(response, 409, "Hermes refused this turn. Check the Manager connection and send again.");
@@ -212,8 +305,10 @@ export async function managerForegroundFromEnv(settingsFile: string, readManager
       }
       return true;
     }
-    if (!response.destroyed) await streamTurn(response, runtime, assignment, readResources, conversation);
+    if (!response.destroyed) {
+      await streamTurn(response, runtime, assignment, session, readResources, conversation, contextReader);
+    }
     return true;
   };
-  return { available: runtime !== undefined, serve };
+  return { available: async () => (await selectedRuntime()) !== undefined, connection, serve };
 }

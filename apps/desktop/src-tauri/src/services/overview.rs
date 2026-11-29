@@ -18,7 +18,7 @@ pub(crate) async fn unlock(
     sessions: &OperatorSessions,
     token: &str,
 ) -> Result<OverviewProjection, WorkflowError> {
-    let authorization = OperatorSessions::authorization(token).ok_or_else(denied)?;
+    let authorization = sessions.resolve(token).ok_or_else(denied)?;
     let overview = request(client, host, Some(authorization.clone()), None).await?;
     sessions.remember(SCOPE, authorization);
     Ok(overview)

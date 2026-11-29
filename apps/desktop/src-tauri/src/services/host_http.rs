@@ -1,4 +1,4 @@
-use crate::models::host_status::HostStatus;
+use crate::models::host_status::{HostStatus, ManagerConnection};
 use crate::models::ipc_error::{IpcError, IpcErrorCode};
 use crate::services::local_host::LaunchStatus;
 use crate::state::host::ManagedHost;
@@ -16,6 +16,8 @@ const STATUS_LIMIT_BYTES: usize = 256;
 struct HostProbe {
     protocol_version: u8,
     node_version: String,
+    manager_connection: ManagerConnection,
+    device_operator: Option<bool>,
 }
 
 pub(crate) struct HostClient {
@@ -53,7 +55,11 @@ impl HostClient {
         if probe.protocol_version != 1 || !node_version_is_valid(&probe.node_version) {
             return Err(invalid_response());
         }
-        Ok(HostStatus::ready(probe.node_version))
+        Ok(HostStatus::ready(
+            probe.node_version,
+            probe.manager_connection,
+            probe.device_operator,
+        ))
     }
 
     pub(crate) fn request(

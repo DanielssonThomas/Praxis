@@ -1,0 +1,280 @@
+import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { isAbsolute, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { HermesRuntime } from "@praxis/hermes-runtime";
+import { mcpAuthoritySchema } from "@praxis/mcp";
+import { readSettings, settingsPath } from "@praxis/settings";
+import { parse } from "yaml";
+import { hermesPython, resolveHermesExecutable } from "./desktop-setup-hermes.mjs";
+import { run } from "./desktop-setup-downloads.mjs";
+import { prepareManagerProfile } from "./desktop-setup-manager-profile.mjs";
+import { installedPolicyDirectory, policyInstalled } from "./desktop-setup-policy.mjs";
+import { hermesEnvironment } from "./hermes-profile-setup.mjs";
+import { readLocalFile, workerProfile, writeLocalFile } from "./desktop-setup-profiles.mjs";
+import { ownsSharedCodexProfile, sharedCodexProfileDirectory } from "./desktop-setup-shared-codex.mjs";
+
+const managerPrincipal = "principal_praxis_manager";
+const workerPrincipal = "principal_praxis_worker";
+const token = () => randomBytes(32).toString("base64url");
+const digest = (credential) => createHash("sha256").update(credential).digest("hex");
+const localhost = (port) => `http://127.0.0.1:${port}`;
+export const connectionFile = (root) => join(root, "connection.json");
+export const managerHome = (root) => join(root, "hermes-manager");
+export const workerHome = (root) => join(root, "hermes-worker");
+export const managerOrigin = (state) => `${localhost(state.manager.port)}/p/${state.managerProfile}`;
+export const mcpEndpoint = (state) => `${localhost(state.mcpPort)}/mcp`;
+const managerProfileHome = (root, state) => state.sharedCodexHome
+  ? sharedCodexProfileDirectory(state, state.managerProfile) : join(managerHome(root), "profiles", state.managerProfile);
+
+export function prepareManagerAccess(root, state, binary = state.binary) {
+  const profile = managerProfileHome(root, state);
+  return prepareManagerProfile(profile, state, async () => {
+    if (!binary) return [];
+    try {
+      const python = await hermesPython(state.sharedCodexHome ?? managerHome(root), [binary]);
+      if (!python) return [];
+      const metadata = [
+        "import json",
+        "from hermes_cli.config_defaults import OPTIONAL_ENV_VARS",
+        "print(json.dumps([name for name, meta in OPTIONAL_ENV_VARS.items() if meta.get('category') == 'tool']))",
+      ].join("\n");
+      const { stdout } = await run(python, ["-I", "-c", metadata], {
+        env: hermesEnvironment(profile), timeout: 4_000, windowsHide: true, maxBuffer: 32 * 1024,
+      });
+      const values = JSON.parse(stdout);
+      return Array.isArray(values) ? values : [];
+    } catch { return []; }
+  });
+}
+
+export function externalWorkspace() {
+  return ["PRAXIS_HERMES_ORIGIN", "PRAXIS_HERMES_API_KEY", "PRAXIS_MCP_CONFIG_FILE", "PRAXIS_OPERATOR_TOKEN_DIGEST"]
+    .some((name) => Boolean(process.env[name]));
+}
+
+function validCredentials(credential) {
+  return credential && /^[A-Za-z0-9_-]{43}$/.test(credential.gateway) && /^[A-Za-z0-9_-]{43}$/.test(credential.mcp)
+    && /^[A-Za-z0-9_-]{43}$/.test(credential.defaultGateway) && validPort(credential.port);
+}
+
+function validPort(port) { return Number.isInteger(port) && port > 1023 && port < 65536; }
+
+export async function readConnection(root) {
+  const content = await readLocalFile(connectionFile(root));
+  if (content === undefined) return;
+  const state = JSON.parse(content);
+  if (state.schemaVersion !== 1 || typeof state.binary !== "string" || !isAbsolute(state.binary) ||
+      (state.sharedCodexHome !== undefined && (typeof state.sharedCodexHome !== "string" || !isAbsolute(state.sharedCodexHome))) ||
+      !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(state.managerProfile) ||
+      ["default", workerProfile].includes(state.managerProfile) || state.managerProfile.length > 64 ||
+      !/^[A-Za-z0-9_-]{43}$/.test(state.operatorToken) || !validCredentials(state.manager) ||
+      !validCredentials(state.worker) || !validPort(state.mcpPort) ||
+      new Set([state.mcpPort, state.manager.port, state.worker.port]).size !== 3 ||
+      ![state.prepared, state.installWorker, state.managerModelReady, state.workerModelReady, state.portableHermes]
+        .every((value) => typeof value === "boolean")) {
+    throw new Error("The local connection file is invalid.");
+  }
+  return state;
+}
+
+async function reservePorts() {
+  // Keep all three reservations open together so a port cannot appear twice in the plan.
+  const servers = Array.from({ length: 3 }, () => createServer());
+  try {
+    return await Promise.all(servers.map(async (server) => {
+      await once(server.listen(0, "127.0.0.1"), "listening");
+      return server.address().port;
+    }));
+  } finally {
+    await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
+  }
+}
+
+export async function newConnection(binary, managerProfile, portableHermes) {
+  const [mcpPort, managerPort, workerPort] = await reservePorts();
+  const credentials = (port) => ({ port, gateway: token(), defaultGateway: token(), mcp: token() });
+  return {
+    schemaVersion: 1, binary, managerProfile, installWorker: true, portableHermes, prepared: false, mcpPort,
+    managerModelReady: false, workerModelReady: false, operatorToken: token(),
+    manager: credentials(managerPort), worker: credentials(workerPort),
+  };
+}
+
+export async function writeAuthority(root, state, addWorker = false) {
+  const file = join(root, "authority.json");
+  const principals = [[managerPrincipal, state.manager], ...(state.installWorker ? [[workerPrincipal, state.worker]] : [])];
+  const grants = principals.map(([principalId, value]) => ({
+    principalId, tokenDigest: digest(value.mcp), taskIds: [], sessions: [], actionKinds: [],
+  }));
+  const authority = mcpAuthoritySchema.parse({ schemaVersion: 1, database: join(root, "operations.sqlite"), grants });
+  const existing = await readLocalFile(file);
+  if (existing === undefined) {
+    await writeFile(file, JSON.stringify(authority) + "\n", { flag: "wx", mode: 0o600 });
+    return;
+  }
+  const prior = mcpAuthoritySchema.parse(JSON.parse(existing));
+  const missing = grants.filter(({ principalId, tokenDigest }) =>
+    !prior.grants.some((grant) => grant.principalId === principalId && grant.tokenDigest === tokenDigest));
+  if (prior.database !== authority.database) throw new Error("The managed authority file does not match these profiles.");
+  if (missing.length === 0) return;
+  if (!addWorker || missing.length !== 1 || missing[0].principalId !== workerPrincipal ||
+      prior.grants.some((grant) => grant.principalId === workerPrincipal || grant.tokenDigest === missing[0].tokenDigest)) {
+    throw new Error("The managed authority file does not match these profiles.");
+  }
+  // A legacy manager-only server reads its grants at startup. Avoid restarting a service with work in progress.
+  if (await mcpAvailable(state)) throw new Error("The manager-only authority is currently in use.");
+  await writeLocalFile(file, JSON.stringify(mcpAuthoritySchema.parse({ ...prior, grants: [...prior.grants, ...missing] })) + "\n");
+}
+
+async function mcpAvailable(state) {
+  try {
+    const response = await fetch(mcpEndpoint(state), {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(700),
+      headers: { authorization: "Bearer " + state.manager.mcp, "content-type": "application/json",
+        accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {
+        protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "praxis-desktop", version: "1" },
+      } }),
+    });
+    if (!response.ok) { await response.body?.cancel(); return false; }
+    const value = await response.json();
+    return value.result?.serverInfo?.name === "praxis";
+  } catch { return false; }
+}
+
+export async function managedPolicyReady(root, state) {
+  const profiles = [[state.managerProfile, managerHome(root)]];
+  if (state.installWorker) profiles.push([workerProfile, workerHome(root)]);
+  return (await Promise.all(profiles.map(async ([profile, home]) => {
+    const directory = state.sharedCodexHome ? sharedCodexProfileDirectory(state, profile) : join(home, "profiles", profile);
+    if (!await policyInstalled(installedPolicyDirectory(directory))) return false;
+    try {
+      const config = parse(await readLocalFile(join(directory, "config.yaml")), { maxAliasCount: 0, logLevel: "silent" });
+      const { enabled, disabled } = config?.plugins ?? {};
+      return Array.isArray(enabled) && enabled.includes("axiom") &&
+        !(Array.isArray(disabled) && disabled.includes("axiom"));
+    } catch {
+      return false;
+    }
+  }))).every(Boolean);
+}
+
+function launch(program, args, env) {
+  const service = spawn(program, args, { env, detached: true, windowsHide: true, stdio: "ignore" });
+  service.once("error", () => {});
+  service.unref();
+}
+
+async function gatewayAvailable(profile, credential) {
+  try {
+    const runtime = new HermesRuntime({ origin: `${localhost(credential.port)}/p/${profile}`, apiKey: credential.gateway });
+    return (await runtime.capabilities(AbortSignal.timeout(700))).submission.available;
+  } catch { return false; }
+}
+
+async function waitForGateway(profile, credential) {
+  const deadline = Date.now() + 25_000;
+  while (Date.now() < deadline) {
+    if (await gatewayAvailable(profile, credential)) return true;
+    await delay(250);
+  }
+  return false;
+}
+
+async function startGateway(binary, home, profile, credential, multiplex, kanbanHome) {
+  if (await gatewayAvailable(profile, credential)) return;
+  launch(binary, ["-p", multiplex ? "default" : profile, "gateway", "run"], {
+    ...hermesEnvironment(home),
+    PRAXIS_MANAGED_HOME: process.env.PRAXIS_MANAGED_HOME,
+    API_SERVER_ENABLED: "true", API_SERVER_HOST: "127.0.0.1", API_SERVER_PORT: String(credential.port),
+    HERMES_KANBAN_HOME: kanbanHome,
+    ...(multiplex ? { API_SERVER_KEY: credential.defaultGateway } : {}),
+    AXIOM_HERMES_NODE: process.execPath,
+  });
+}
+
+export async function restoreDesktopConnection(root) {
+  if (externalWorkspace()) return;
+  const state = await readConnection(root);
+  if (!state?.prepared || !state.managerModelReady) return;
+  const { policy } = await readSettings(settingsPath());
+  if (policy.axiomEnabled && !await managedPolicyReady(root, state)) return;
+  const sharedCodex = state.sharedCodexHome !== undefined;
+  if (sharedCodex && (!await ownsSharedCodexProfile(state, state.managerProfile) ||
+      !await ownsSharedCodexProfile(state, workerProfile))) return;
+  // Hermes PM can publish a new environment between Praxis launches. Keep the persisted launcher stable.
+  const binary = await resolveHermesExecutable(state.binary);
+  // Apply defaults to the managed profile without interrupting its running gateway.
+  await prepareManagerAccess(root, state, binary).catch(() => {});
+  const authority = join(root, "authority.json");
+  const access = {
+    PRAXIS_MCP_CONFIG_FILE: authority,
+    PRAXIS_HERMES_ORIGIN: managerOrigin(state),
+    PRAXIS_HERMES_API_KEY: state.manager.gateway,
+    PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID: managerPrincipal,
+  };
+  // These detached services can serve ongoing Hermes work after the window closes.
+  void (async () => {
+    if (!await mcpAvailable(state)) {
+      const cli = fileURLToPath(new URL("./cli.js", import.meta.resolve("@praxis/mcp")));
+      launch(process.execPath, [cli], {
+        ...hermesEnvironment(managerHome(root)), ...access, PRAXIS_MANAGED_HOME: root, PRAXIS_MCP_PORT: String(state.mcpPort),
+      });
+    }
+    const home = (profile, dedicated) => sharedCodex ? sharedCodexProfileDirectory(state, profile) : dedicated;
+    const kanbanHome = managerHome(root);
+    await startGateway(binary, home(state.managerProfile, managerHome(root)), state.managerProfile, state.manager, !sharedCodex, kanbanHome);
+    if (state.installWorker && state.workerModelReady) {
+      // Hermes checks sibling gateways during startup. Let the Manager publish its profile before starting the Worker.
+      if (sharedCodex && !await waitForGateway(state.managerProfile, state.manager)) return;
+      await startGateway(binary, home(workerProfile, workerHome(root)), workerProfile, state.worker, false, kanbanHome);
+    }
+  })().catch(() => {});
+  Object.assign(process.env, access, {
+    PRAXIS_OPERATOR_TOKEN_DIGEST: digest(state.operatorToken),
+    PRAXIS_KANBAN_HERMES_BIN: binary,
+    PRAXIS_KANBAN_HERMES_HOME: managerHome(root),
+    PRAXIS_KANBAN_HERMES_RUNTIME_HOME: state.sharedCodexHome ?? managerHome(root),
+  });
+  const profileHome = managerProfileHome(root, state);
+  const runtimeHome = state.sharedCodexHome ?? managerHome(root);
+  async function managedSkills(request) {
+    const python = await hermesPython(runtimeHome, [binary]);
+    if (!python) throw new Error("The Hermes skills runtime is unavailable.");
+    const script = fileURLToPath(new URL("./hermes-manager-skills.py", import.meta.url));
+    const operation = run(python, ["-X", "utf8", "-I", script], {
+      env: { ...hermesEnvironment(profileHome), HERMES_PLATFORM: "api_server" },
+      timeout: request ? 15_000 : 6_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024,
+    });
+    // Send arguments over stdin so chat text never appears in the process command line.
+    operation.child.stdin.on("error", () => {});
+    operation.child.stdin.end(JSON.stringify(request));
+    const { stdout } = await operation;
+    return JSON.parse(stdout);
+  }
+
+  return {
+    ready: () => mcpAvailable(state),
+    async readManagerContext(sessionId) {
+      const python = await hermesPython(runtimeHome, [binary]);
+      if (!python) return;
+      const script = fileURLToPath(new URL("./hermes-manager-context.py", import.meta.url));
+      const { stdout } = await run(python, ["-I", script, sessionId], {
+        env: hermesEnvironment(profileHome), timeout: 3_000, windowsHide: true, maxBuffer: 4_096,
+      });
+      return JSON.parse(stdout);
+    },
+    readManagerSkills: () => managedSkills(null),
+    async renderManagerSkill(name, instruction, sessionId) {
+      const result = await managedSkills({ name, instruction, sessionId });
+      if (typeof result === "string" && result.length) return result;
+      if (result === null) return null;
+      throw new Error("Hermes returned an invalid skill turn.");
+    },
+  };
+}

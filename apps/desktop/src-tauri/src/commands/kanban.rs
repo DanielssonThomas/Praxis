@@ -30,8 +30,9 @@ pub(crate) async fn kanban_unlock(
     client: State<'_, HostClient>,
     sessions: State<'_, OperatorSessions>,
 ) -> Result<KanbanBoard, KanbanError> {
-    let authorization =
-        OperatorSessions::authorization(&credential).ok_or(KanbanError::OperatorRequired)?;
+    let authorization = sessions
+        .resolve(&credential)
+        .ok_or(KanbanError::OperatorRequired)?;
     drop(credential);
     let board = KanbanService::new(&client, &host)
         .list(Some(authorization.clone()))

@@ -23,7 +23,7 @@ async function command(desktop, value) {
   await field.type(value + enter);
 }
 
-test("packaged Setup recovers a missing sidecar and hands off authenticated Manager access", {
+test("packaged Setup gates the workspace through host recovery and Manager disconnect", {
   timeout: 120_000,
 }, async (t) => {
   const packagePath = process.env.PRAXIS_DESKTOP_DEB;
@@ -34,7 +34,7 @@ test("packaged Setup recovers a missing sidecar and hands off authenticated Mana
     try {
       await desktop?.close();
     } finally {
-      await rm(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     }
   });
   const installed = join(directory, "installed");
@@ -45,8 +45,7 @@ test("packaged Setup recovers a missing sidecar and hands off authenticated Mana
   const configPath = join(directory, "settings.json");
   const authorityPath = join(directory, "authority.json");
   const defaults = defaultSettings();
-  const settings = JSON.stringify({ ...defaults, manager: { ...defaults.manager, profile } });
-  await writeFile(configPath, settings, { mode: 0o600 });
+  await writeFile(configPath, JSON.stringify(defaults), { mode: 0o600 });
   const operator = randomBytes(32).toString("base64url");
   await writeFile(authorityPath, JSON.stringify({
     schemaVersion: 1,
@@ -59,7 +58,7 @@ test("packaged Setup recovers a missing sidecar and hands off authenticated Mana
       actionKinds: [],
     }],
   }), { mode: 0o600 });
-  const { origin, apiKey } = await startNamedHermesFixture(t, profile,
+  const { origin, apiKey, stop } = await startNamedHermesFixture(t, profile,
     () => ({ message: { role: "assistant", content: reply } }));
   const environment = {
     HOME: directory, XDG_DATA_HOME: join(directory, "data"),
@@ -74,9 +73,9 @@ test("packaged Setup recovers a missing sidecar and hands off authenticated Mana
   desktop = await startDesktop(binary, { environment });
   assert.equal((await desktop.handles()).length, 1);
   assert.equal(await desktop.execute("return location.protocol"), "tauri:");
-  await desktop.waitForText("h1", "Manager");
-  await command(desktop, "/setup");
   await desktop.waitForText("h1", "Setup");
+  await desktop.waitForText("praxis-setup section > p", "Praxis detected Linux (x64).");
+  assert.equal(await desktop.execute("return !document.querySelector('praxis-command-bar, #main-navigation')"), true);
   await desktop.waitForText(hostStatus, "The local Praxis host resources are missing.");
   await desktop.waitForText(".host-check p:nth-child(2)", "Check the desktop installation, then retry the local host.");
   assert.equal(await desktop.execute("return !document.querySelector('praxis-host-launch')"), true);
@@ -94,16 +93,24 @@ test("packaged Setup recovers a missing sidecar and hands off authenticated Mana
     throw error;
   }
   await desktop.waitForText(hostStatus + " span", "Node.js " + process.versions.node);
+  await desktop.waitForText("h1", "Setup");
   if (evidence) await desktop.screenshot(join(evidence, "setup-native-ready-host.png"));
 
   await (await desktop.element("praxis-setup footer button.primary")).click();
   await desktop.waitForText(guideHeading, "Connect a named Hermes profile");
-  await desktop.waitForText('praxis-setup a[href="#/settings"]', "Open Settings");
+  await eventually(() => desktop.execute("return document.querySelector('#setup-profile-name')?.value === arguments[0]", defaults.manager.profile),
+    "Setup did not show the configured named Manager profile.");
+  const profileField = await desktop.element("#setup-profile-name");
+  await profileField.clear();
+  await profileField.type(profile + enter);
+  await desktop.waitForText("praxis-setup .feedback", "Profile saved. Continue to verify the connection.");
   await (await desktop.element("praxis-setup footer button.primary")).click();
-  await desktop.waitForText(guideHeading, "Open Manager with your operator token");
+  await desktop.waitForText(guideHeading, "Verify the Manager connection");
+  await desktop.waitForText(".connection-status", "The named Hermes Manager is connected.");
   assert.equal(await desktop.execute("return document.querySelectorAll('praxis-setup input').length"), 0);
   if (evidence) await desktop.screenshot(join(evidence, "setup-native-operator-access.png"));
-  await (await desktop.element('praxis-setup a[href="#/manager"]')).click();
+  await desktop.waitForText("praxis-setup footer button.primary", "Open workspace");
+  await (await desktop.element("praxis-setup footer button.primary")).click();
   await desktop.waitForText("h1", "Manager");
   await (await desktop.element(operatorInput)).type("invalid-fixture-operator-token" + enter);
   await desktop.waitForText("praxis-manager [role=status]", /operator token was refused/i);
@@ -117,9 +124,17 @@ test("packaged Setup recovers a missing sidecar and hands off authenticated Mana
     "return Array.from(document.querySelectorAll('[role=log] li')).some(node => node.textContent.includes(arguments[0]))",
     reply,
   ), "The configured named Hermes profile did not answer after the Setup handoff.");
-  assert.equal(await readFile(configPath, "utf8"), settings);
+  assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")), {
+    ...defaults, manager: { ...defaults.manager, profile },
+  });
+  const workspaceHash = await desktop.execute("return location.hash");
+  await stop();
+  await desktop.waitForText("h1", "Setup");
+  assert.equal(await desktop.execute("return location.hash"), workspaceHash);
+  assert.equal(await desktop.execute("return !document.querySelector('praxis-command-bar, #main-navigation, #activity-toggle')"), true);
+  if (evidence) await desktop.screenshot(join(evidence, "setup-native-manager-disconnected.png"));
   const webkit = execFileSync("pkg-config", ["--modversion", "webkit2gtk-4.1"], { encoding: "utf8" }).trim();
   const viewport = await desktop.execute("return [innerWidth, innerHeight]");
   t.diagnostic(`Linux x64 WebKitGTK ${webkit}, Wry ${desktop.capabilities.browserVersion}, ${viewport.join(" × ")}.`);
-  t.diagnostic("Setup showed missing sidecar resources and Retry, recovered the bundled Node host, and handed off to the existing Manager unlock. Operator refusal and one authenticated named Hermes turn passed.");
+  t.diagnostic("Setup recovered the bundled Node host, saved the selected profile, and verified the named gateway before workspace entry. Operator refusal and an authenticated Hermes turn passed. Stopping the gateway restored Setup with the same URL.");
 });

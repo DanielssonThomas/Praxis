@@ -1,5 +1,43 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum DesktopOs {
+    Windows,
+    Linux,
+    MacOS,
+    Other,
+}
+
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SetupEnvironment {
+    os: DesktopOs,
+    architecture: &'static str,
+    host_directory: String,
+}
+
+impl SetupEnvironment {
+    pub(crate) fn native(host_directory: String) -> Self {
+        let os = match std::env::consts::OS {
+            "windows" => DesktopOs::Windows,
+            "linux" => DesktopOs::Linux,
+            "macos" => DesktopOs::MacOS,
+            _ => DesktopOs::Other,
+        };
+        let architecture = match std::env::consts::ARCH {
+            "x86_64" => "x64",
+            "aarch64" => "arm64",
+            other => other,
+        };
+        Self {
+            os,
+            architecture,
+            host_directory,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -8,11 +46,23 @@ pub(crate) enum HostStage {
     Ready,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ManagerConnection {
+    Unconfigured,
+    Unavailable,
+    Connected,
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HostStatus {
     stage: HostStage,
     node_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    manager_connection: Option<ManagerConnection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device_operator: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     retry_after_ms: Option<u16>,
 }
@@ -22,14 +72,22 @@ impl HostStatus {
         Self {
             stage: HostStage::Starting,
             node_version: None,
+            manager_connection: None,
+            device_operator: None,
             retry_after_ms: Some(250),
         }
     }
 
-    pub(crate) fn ready(node_version: String) -> Self {
+    pub(crate) fn ready(
+        node_version: String,
+        manager_connection: ManagerConnection,
+        device_operator: Option<bool>,
+    ) -> Self {
         Self {
             stage: HostStage::Ready,
             node_version: Some(node_version),
+            manager_connection: Some(manager_connection),
+            device_operator,
             retry_after_ms: None,
         }
     }
@@ -48,8 +106,13 @@ mod tests {
             json!({"stage": "starting", "nodeVersion": null, "retryAfterMs": 250})
         );
         assert_eq!(
-            to_value(HostStatus::ready("24.22.3".into())).unwrap(),
-            json!({"stage": "ready", "nodeVersion": "24.22.3"})
+            to_value(HostStatus::ready(
+                "24.22.3".into(),
+                ManagerConnection::Connected,
+                None,
+            ))
+            .unwrap(),
+            json!({"stage": "ready", "nodeVersion": "24.22.3", "managerConnection": "connected"})
         );
     }
 

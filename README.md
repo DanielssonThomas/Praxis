@@ -2,7 +2,7 @@
 
 Praxis is a local-first workstation for managing parallel Hermes agent sessions. The v1 desktop product uses Angular and Tauri with the existing local Node host. Track application and manager integration delivery in [epic #1](https://github.com/DanielssonThomas/Praxis/issues/1) and [epic #2](https://github.com/DanielssonThomas/Praxis/issues/2).
 
-Install the Linux x64 package and connect the default Manager using the [desktop release guide](docs/desktop-release.md).
+Install the published Linux x64 package with the [desktop release guide](docs/desktop-release.md), or build the native application for Windows, Linux, or macOS using the [desktop development guide](docs/desktop.md).
 
 ## Development
 
@@ -25,7 +25,7 @@ Run `npm run start:desktop` to develop the Angular shell. Open **Menu** to switc
 
 Run `npm start` after building to run the Node host and its existing browser shell. See [host navigation and browser checks](docs/shell.md) and [portable settings](docs/settings.md).
 
-See the [Hermes manager setup](docs/hermes-manager.md) to install the named Linux manager profile and connect it to Praxis MCP.
+See the [Hermes manager setup](docs/hermes-manager.md) to prepare a native named manager profile and connect it to Praxis MCP.
 
 See the [Hermes worker setup](docs/hermes-worker.md) to install a separate, scoped worker profile on Linux.
 

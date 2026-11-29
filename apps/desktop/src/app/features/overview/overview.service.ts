@@ -1,10 +1,13 @@
 import { Injectable, inject, signal } from "@angular/core";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
 import type { OverviewProjection, SessionControlRequest, WorkflowError } from "../../native/desktop-bridge.service";
+import { WorkspaceOperatorService } from "../../native/workspace-operator.service";
 
 @Injectable({ providedIn: "root" })
 export class OverviewService {
   private readonly native = inject(DesktopBridge);
+  private readonly access = inject(WorkspaceOperatorService);
+  private readonly visible = signal(false);
   private revision = 0;
   private reading = false;
   private readonly operations = signal(0);
@@ -16,15 +19,32 @@ export class OverviewService {
   readonly canUnlock = signal(this.native.available);
   readonly status = signal(this.native.available ? "Connecting to Overview…" : "The desktop worker connection is unavailable.");
 
+  constructor() {
+    this.access.connect("overview", {
+      read: () => this.refresh(),
+      unlock: () => this.unlocked() ? this.refresh() : this.unlock(""),
+      disconnect: () => {
+        ++this.revision;
+        this.clearProjection();
+        this.status.set("The desktop worker connection is unavailable.");
+      },
+    }, this.visible);
+  }
+
+  visit(visible: boolean): void {
+    this.visible.set(visible);
+  }
+
   async unlock(token: string): Promise<void> {
     if (this.unlocking()) return;
     this.unlocking.set(true);
+    this.access.beginUnlock("overview", token);
     const revision = ++this.revision;
     try {
       const result = await this.native.unlockOverview(token);
       if (revision !== this.revision) return;
       if (result.status === "error") this.failure(result.error);
-      else this.accept(result.data);
+      else if (this.access.acceptUnlock("overview", token)) this.accept(result.data);
     } catch {
       if (revision === this.revision) this.failure(undefined);
     } finally {
@@ -33,12 +53,11 @@ export class OverviewService {
   }
 
   async lock(): Promise<void> {
+    if (this.unlocking()) return;
+    this.access.lock("overview");
     this.unlocking.set(true);
     ++this.revision;
-    this.unlocked.set(false);
-    this.projection.set(null);
-    this.expanded.set(null);
-    this.paging.set(false);
+    this.clearProjection();
     this.status.set("Overview locked.");
     this.canUnlock.set(true);
     try {
@@ -51,7 +70,8 @@ export class OverviewService {
   }
 
   async refresh(): Promise<void> {
-    if (!this.native.available || this.reading || this.unlocking() || this.paging() || this.operations() > 0) return;
+    if (!this.access.canRead("overview") || (this.access.managedReady() && !this.unlocked())
+      || this.reading || this.unlocking() || this.paging() || this.operations() > 0) return;
     this.reading = true;
     try {
       await this.read(this.projection()?.page.number ?? 1, this.revision);
@@ -86,7 +106,8 @@ export class OverviewService {
   }
 
   async operate(request: SessionControlRequest) {
-    if (this.paging() || !this.projection()?.panes.some((pane) => pane.session.id === request.sessionId)) {
+    if (!this.access.canRead("overview") || this.paging()
+      || !this.projection()?.panes.some((pane) => pane.session.id === request.sessionId)) {
       return {
         status: "error" as const,
         error: { code: "conflict", message: "The worker is no longer on this page." } satisfies WorkflowError,
@@ -112,7 +133,7 @@ export class OverviewService {
   private async read(page: number, revision: number): Promise<void> {
     try {
       const result = await this.native.readOverview(page);
-      if (revision !== this.revision) return;
+      if (revision !== this.revision || !this.access.canRead("overview")) return;
       if (result.status === "error") this.failure(result.error);
       else this.accept(result.data);
     } catch {
@@ -129,12 +150,18 @@ export class OverviewService {
   }
 
   private failure(error: WorkflowError | undefined): void {
-    if (error?.code === "locked" || error?.code === "denied" || error?.code === "setup_required") {
-      this.unlocked.set(false);
-      this.projection.set(null);
-      this.expanded.set(null);
-      this.canUnlock.set(error.code !== "setup_required");
+    const managedUnavailable = this.access.isManaged("overview") && (!error?.code || error.code === "unavailable");
+    if (managedUnavailable || error?.code === "locked" || error?.code === "denied" || error?.code === "setup_required") {
+      this.clearProjection();
+      this.canUnlock.set(error?.code !== "setup_required");
     }
     this.status.set(error?.code ? error.message : "The native worker overview is unavailable. Reconnect to retry.");
+  }
+
+  private clearProjection(): void {
+    this.unlocked.set(false);
+    this.projection.set(null);
+    this.expanded.set(null);
+    this.paging.set(false);
   }
 }

@@ -1,12 +1,17 @@
 import { Injectable } from "@angular/core";
 import { Channel, isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commands } from "../../generated/desktop-ipc";
-import type { ManagerFrame, ManagerTurnRequest } from "../../generated/desktop-ipc";
+import type {
+  DesktopUpdateProgress, ManagerFrame, ManagerTurnRequest, SetupCodexRequest, SetupProgress, SetupRequest,
+} from "../../generated/desktop-ipc";
 
 export type {
-  ActivityCard, DecideActivityRequest, ManagerFrame, ManagerMessage, ManagerResource,
+  ActivityCard, DecideActivityRequest, ManagerAction, ManagerCatalogEntry, ManagerCatalogKind, ManagerConnection, ManagerContext,
+  ManagerFrame, ManagerMessage, ManagerResource,
   OperatorDecision, OverviewPane, OverviewProjection, SessionControl, SessionControlRequest,
-  UsageMeasurement, WorkflowError,
+  SetupCodexStatus, SetupEffort, SetupEnvironment, SetupInventory, SetupModelChoice, SetupProviderKind,
+  SetupProgress, SetupProviderPage, UsageMeasurement, WorkflowError,
 } from "../../generated/desktop-ipc";
 
 @Injectable({ providedIn: "root" })
@@ -14,7 +19,12 @@ export class DesktopBridge {
   readonly available = isTauri();
   readonly hostStatus = commands.hostStatus;
   readonly retryHost = commands.retryHost;
+  readonly setupEnvironment = commands.setupEnvironment;
+  readonly inspectSetup = commands.inspectSetup;
+  readonly setupModelCatalog = commands.setupModelCatalog;
+  readonly openSetupProviderPage = commands.openSetupProviderPage;
   readonly unlockManager = commands.unlockManager;
+  readonly managerCatalog = commands.managerCatalog;
   readonly lockManager = commands.lockManager;
   readonly resetManager = commands.resetManager;
   readonly unlockOverview = commands.unlockOverview;
@@ -33,15 +43,37 @@ export class DesktopBridge {
   readonly kanbanOpenIssue = commands.kanbanOpenIssue;
   readonly readSettings = commands.readSettings;
   readonly saveSettings = commands.saveSettings;
+
+  windowAction(action: "minimize" | "toggleMaximize" | "close"): Promise<void> {
+    return getCurrentWindow()[action]();
+  }
+
+  windowIsMaximized(): Promise<boolean> {
+    return getCurrentWindow().isMaximized();
+  }
   readonly unlockReports = commands.unlockReports;
   readonly lockReports = commands.lockReports;
   readonly readReports = commands.readReports;
   readonly saveReportPreferences = commands.saveReportPreferences;
   readonly clearReportHistory = commands.clearReportHistory;
 
+  applySetup(request: SetupRequest, onProgress: (stage: SetupProgress) => void) {
+    return commands.applySetup(request, new Channel(onProgress));
+  }
+
+  setupCodexSignIn(request: SetupCodexRequest, onProgress?: (stage: SetupProgress) => void) {
+    return commands.setupCodexSignIn(request, new Channel(onProgress));
+  }
+
   managerTurn(request: ManagerTurnRequest, onFrame: (frame: ManagerFrame) => void) {
     const output = new Channel<ManagerFrame>();
     output.onmessage = onFrame;
     return commands.managerTurn(request, output);
+  }
+
+  updateDesktop(onProgress: (progress: DesktopUpdateProgress) => void) {
+    const progress = new Channel<DesktopUpdateProgress>();
+    progress.onmessage = onProgress;
+    return commands.updateDesktop(progress);
   }
 }

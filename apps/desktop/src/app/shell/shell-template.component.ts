@@ -1,28 +1,50 @@
-import { Component, inject, signal } from "@angular/core";
+import { Component, effect, inject, signal } from "@angular/core";
+import { Title } from "@angular/platform-browser";
 import { RouterOutlet } from "@angular/router";
 import { ActivityPanelOrganism, ActivityService } from "../features/activity";
+import { SetupGuideOrganism } from "../features/setup";
+import { DesktopBridge } from "../native/desktop-bridge.service";
 import { CommandBarMolecule } from "./command-bar/command-bar-molecule.component";
 import { MANAGER_COMMANDS } from "./manager-commands";
 import { HostLaunchMolecule } from "./host-launch/host-launch-molecule.component";
 import { ShellMenuOrganism } from "./menu/shell-menu-organism.component";
 import { commandHelp, managerView, resolveCommand, views } from "./shell-navigation";
 import { ShellNavigationService } from "./shell-navigation.service";
+import { WorkspaceAccessService } from "./workspace-access.service";
 
 @Component({
   selector: "praxis-shell",
-  imports: [RouterOutlet, ActivityPanelOrganism, CommandBarMolecule, HostLaunchMolecule, ShellMenuOrganism],
+  imports: [RouterOutlet, ActivityPanelOrganism, CommandBarMolecule, HostLaunchMolecule, SetupGuideOrganism, ShellMenuOrganism],
   templateUrl: "./shell-template.component.html",
   styleUrl: "./shell-template.component.css",
 })
 export class ShellTemplate {
-  private readonly managerCommands = inject(MANAGER_COMMANDS);
+  private readonly desktop = inject(DesktopBridge);
+  protected readonly managerCommands = inject(MANAGER_COMMANDS);
+  private readonly title = inject(Title);
+  protected readonly access = inject(WorkspaceAccessService);
   protected readonly navigation = inject(ShellNavigationService);
   protected readonly activity = inject(ActivityService);
   protected readonly views = views;
   protected readonly feedback = signal("");
+  private updating = false;
+
+  constructor() {
+    effect(() => {
+      if (!this.access.open()) {
+        this.activity.close();
+        this.title.setTitle("Setup — Praxis");
+      }
+    });
+  }
+
+  protected async openWorkspace(): Promise<void> {
+    if (this.access.enter()) await this.navigation.navigate("manager", { onSameUrlNavigation: "reload" });
+  }
 
   protected async submit(value: string): Promise<void> {
-    const command = resolveCommand(value, this.navigation.view().id);
+    if (!this.access.open()) return;
+    const command = resolveCommand(value, this.navigation.view().id, this.managerCommands.composerContext() !== null);
     switch (command.kind) {
       case "empty":
         return;
@@ -35,7 +57,26 @@ export class ShellTemplate {
         this.navigation.command.reset();
         this.feedback.set(commandHelp);
         return;
+      case "update":
+        this.navigation.command.reset();
+        await this.updateDesktop();
+        return;
+      case "manager-toolsets": {
+        if (this.navigation.view().id !== managerView.id) {
+          this.feedback.set("Open Manager to see its Hermes capabilities.");
+          return;
+        }
+        this.navigation.command.reset();
+        this.feedback.set("Reading the Hermes catalog…");
+        const error = await this.managerCommands.showToolsets();
+        if (this.navigation.view().id === managerView.id) this.feedback.set(error ?? "");
+        return;
+      }
       case "manager-reset": {
+        if (this.updating) {
+          this.feedback.set("Wait for the Praxis update to finish before resetting the Manager.");
+          return;
+        }
         if (this.navigation.view().id !== managerView.id) {
           this.feedback.set("Open Manager to start a fresh conversation.");
           return;
@@ -49,6 +90,10 @@ export class ShellTemplate {
         return;
       }
       case "manager-prompt": {
+        if (this.updating) {
+          this.feedback.set("Wait for the Praxis update to finish before sending.");
+          return;
+        }
         const error = this.managerCommands.submit(command.text);
         if (error === undefined) this.navigation.command.reset();
         this.feedback.set(error ?? "");
@@ -56,6 +101,26 @@ export class ShellTemplate {
       }
       case "unknown":
         this.feedback.set("Unknown command. Try /help.");
+    }
+  }
+
+  private async updateDesktop(): Promise<void> {
+    if (this.updating) return;
+    this.updating = true;
+    this.feedback.set("Checking for Praxis updates…");
+    const failed = "Could not update Praxis. Try /update again.";
+    try {
+      const result = await this.desktop.updateDesktop((progress) => {
+        const { version } = progress;
+        this.feedback.set(progress.kind === "downloading" ? `Downloading Praxis ${version}…`
+          : `Installing Praxis ${version}. Praxis will reopen after the update.`);
+      });
+      this.feedback.set(result.status === "ok" ? `Praxis ${result.data.version} is up to date.`
+        : result.error?.message ?? failed);
+    } catch {
+      this.feedback.set(failed);
+    } finally {
+      this.updating = false;
     }
   }
 }

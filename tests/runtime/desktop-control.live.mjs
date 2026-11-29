@@ -10,7 +10,8 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { createPraxisMcpServer } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
 import { desktopPackageRoot, enter, eventually, startDesktop } from "./desktop-fixture.mjs";
-import { startHermesFixture, until } from "./hermes-fixture.mjs";
+import { until } from "./hermes-fixture.mjs";
+import { startNamedHermesFixture } from "./named-hermes-fixture.mjs";
 
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const guidance = "Check the fixture notes before summarizing.";
@@ -71,7 +72,7 @@ test("the packaged operator denies, fences and approves exact real Hermes worker
 
   let providerStage = -1;
   let guidanceDelivered = false;
-  const gateway = await startHermesFixture(t, async (call) => {
+  const gateway = await startNamedHermesFixture(t, "praxis-manager", async (call) => {
     const has = (text) => call.messages.some(({ role, content }) => role === "user" && JSON.stringify(content)?.includes(text));
     const main = call.tools?.some(({ function: tool }) => tool.name === "todo_list" || tool.name === "tool_call");
     if (main && has(denyTitle)) await deniedHold.promise;

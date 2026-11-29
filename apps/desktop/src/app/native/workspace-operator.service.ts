@@ -1,0 +1,59 @@
+import { computed, effect, inject, Injectable, untracked } from "@angular/core";
+import { HostLaunchService } from "./host-launch.service";
+import type { ScopeAccess, WorkspaceScope } from "./workspace-operator.model";
+
+@Injectable({ providedIn: "root" })
+export class WorkspaceOperatorService {
+  private readonly host = inject(HostLaunchService);
+  private readonly scopes = new Map<WorkspaceScope, ScopeAccess>();
+  readonly managedReady = computed(() => this.host.deviceOperator() && this.host.managerConnection() === "connected");
+
+  connect(
+    scope: WorkspaceScope,
+    operations: { read(): void; unlock(): void; disconnect(hostFailed: boolean): void },
+    active: () => boolean = () => true,
+  ): void {
+    effect(() => {
+      const ready = this.host.status() === null;
+      const failed = this.host.canRetry();
+      const managed = this.managedReady();
+      const opened = active();
+      untracked(() => {
+        const access = this.scopes.get(scope);
+        if (failed || (access === "managed" && !managed)) operations.disconnect(failed);
+        else if (opened && ready && access !== "locked") {
+          if (managed && access !== "manual") operations.unlock();
+          else operations.read();
+        }
+      });
+    });
+  }
+
+  canRead(scope: WorkspaceScope): boolean {
+    const access = this.scopes.get(scope);
+    return this.host.status() === null && access !== "locked" && (access !== "managed" || this.managedReady());
+  }
+
+  beginUnlock(scope: WorkspaceScope, credential: string): void {
+    // Keep reads from adopting a pending native device session if verification is lost.
+    if (credential === "" && !this.scopes.has(scope)) this.scopes.set(scope, "managed");
+  }
+
+  acceptUnlock(scope: WorkspaceScope, credential: string): boolean {
+    if (this.host.status() !== null || (credential === "" && !this.managedReady())) return false;
+    this.scopes.set(scope, credential === "" ? "managed" : "manual");
+    return true;
+  }
+
+  lock(scope: WorkspaceScope): void {
+    this.scopes.set(scope, "locked");
+  }
+
+  isLocked(scope: WorkspaceScope): boolean {
+    return this.scopes.get(scope) === "locked";
+  }
+
+  isManaged(scope: WorkspaceScope): boolean {
+    return this.scopes.get(scope) === "managed";
+  }
+}

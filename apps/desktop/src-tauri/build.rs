@@ -2,12 +2,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let commands = tauri_build::AppManifest::new().commands(&[
         "host_status",
         "retry_host",
+        "setup_environment",
+        "inspect_setup",
+        "apply_setup",
+        "setup_model_catalog",
+        "setup_codex_sign_in",
+        "open_setup_provider_page",
         "kanban_list",
         "kanban_unlock",
         "kanban_lock",
         "kanban_link_issue",
         "kanban_open_issue",
         "unlock_manager",
+        "manager_catalog",
         "lock_manager",
         "manager_turn",
         "reset_manager",
@@ -27,6 +34,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "clear_report_history",
         "read_settings",
         "save_settings",
+        "update_desktop",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))?;
     Ok(())

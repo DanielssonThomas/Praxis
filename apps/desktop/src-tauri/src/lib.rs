@@ -4,6 +4,7 @@ mod services;
 mod state;
 
 use services::host_http::HostClient;
+use services::setup::DesktopSetup;
 use specta_typescript::Typescript;
 use state::host::ManagedHost;
 use state::manager_stream::ManagerStreams;
@@ -16,19 +17,30 @@ pub fn export_ipc_bindings(destination: impl AsRef<Path>) -> Result<(), specta_t
 }
 
 pub fn run() -> tauri::Result<()> {
-    tauri::Builder::default()
+    let context = tauri::generate_context!();
+    let builder = tauri::Builder::default();
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let builder = if context.config().plugins.0.contains_key("updater") {
+        builder.plugin(tauri_plugin_updater::Builder::new().build())
+    } else {
+        builder
+    };
+    builder
         .setup(|app| {
             let root = app.path().resource_dir()?.join("host");
+            let setup_data = app.path().app_local_data_dir()?.join("setup");
             app.manage(HostClient::new()?);
-            app.manage(ManagedHost::start(root)?);
-            app.manage(OperatorSessions::default());
+            app.manage(DesktopSetup::new(root.clone(), setup_data.clone()));
+            app.manage(OperatorSessions::with_device(&setup_data));
+            app.manage(ManagedHost::start(root, setup_data)?);
             app.manage(ManagerStreams::default());
             Ok(())
         })
         .invoke_handler(commands::registry().invoke_handler())
-        .build(tauri::generate_context!())?
+        .build(context)?
         .run(|app, event| {
             if matches!(event, RunEvent::Exit) {
+                app.state::<DesktopSetup>().stop_sign_in();
                 app.state::<ManagedHost>().shutdown();
             }
         });

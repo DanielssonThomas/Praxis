@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { homedir } from "node:os";
 import {
   contractVersion,
   runtimeOutputLimit,
@@ -11,6 +12,23 @@ import {
 import type { RuntimeOutput, RuntimeSessionSnapshot, RuntimeSessionStatus, Usage } from "@praxis/contracts";
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
+import { RunActions } from "./run-actions.js";
+import type { HermesRunAction } from "./run-actions.js";
+
+export function hermesEnvironment(home: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH,
+    HOME: homedir(),
+    HERMES_HOME: home,
+    HERMES_DISABLE_LAZY_INSTALLS: "1",
+    HERMES_NO_SYSTEMD: "1",
+    TERM: "dumb",
+  };
+  for (const name of ["SystemRoot", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "HERMES_RUNTIME_DIR"]) {
+    if (process.env[name]) env[name] = process.env[name];
+  }
+  return env;
+}
 
 const runId = z.string().regex(/^run_[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/);
 export const hermesAssignmentSchema = z.strictObject({
@@ -20,6 +38,12 @@ export const hermesAssignmentSchema = z.strictObject({
   runId,
 });
 export type HermesAssignment = z.infer<typeof hermesAssignmentSchema>;
+
+const catalogEntry = z.object({ name: z.string().min(1).max(256), description: z.string().nullish() });
+const skillCatalog = z.array(catalogEntry.extend({ disabled: z.boolean().optional() })).max(4096);
+const toolCatalog = z.object({ data: z.array(catalogEntry.extend({
+  enabled: z.boolean(), configured: z.boolean(),
+})).max(4096) });
 
 const nativeCapabilitiesSchema = z.object({
   platform: z.literal("hermes-agent"),
@@ -43,6 +67,8 @@ const nativeStreamEvent = z.object({
   seq: z.int().nonnegative().optional(),
   delta: z.unknown().optional(),
   output: z.unknown().optional(),
+  tool: z.unknown().optional(),
+  tool_call_id: z.unknown().optional(),
 });
 const creationSchema = z.object({ run_id: runId });
 const stopSchema = z.object({ run_id: runId.optional(), status: z.string() });
@@ -78,6 +104,7 @@ export interface HermesOutputCursor {
   seq: number;
   output: RuntimeOutput;
   truncated: boolean;
+  tools?: RunActions;
 }
 
 interface RunInspection {
@@ -183,8 +210,8 @@ export class HermesRuntime {
     this.#apiKey = options.apiKey;
   }
 
-  async capabilities(): Promise<HermesCapabilities> {
-    const response = await this.#request("/v1/capabilities");
+  async capabilities(signal?: AbortSignal): Promise<HermesCapabilities> {
+    const response = await this.#request("/v1/capabilities", { signal });
     const { features } = parse(nativeCapabilitiesSchema, response, "invalid_response",
       "Hermes did not report an authenticated API capabilities document.");
     return {
@@ -196,6 +223,24 @@ export class HermesRuntime {
         ? nativeFeature(features, "session_resources") : nativeFeature(features, "run_steer"),
       kanban: { available: false, reason: "The Runs API has no Kanban board control." },
     };
+  }
+
+  async readCatalog(kind: "skills" | "tools", managedSkills?: () => Promise<unknown>) {
+    const options = () => ({ signal: AbortSignal.timeout(6000) });
+    const toolsets = parse(toolCatalog, await this.#request("/v1/toolsets", options()), "invalid_response",
+      "Hermes did not report its toolsets.").data;
+    if (kind === "tools") {
+      return toolsets.map(({ name, description, enabled, configured }) => ({
+        name, description: description?.slice(0, 500) ?? "", available: enabled && configured,
+      }));
+    }
+    const skills: unknown = managedSkills ? await managedSkills()
+      : z.object({ data: skillCatalog }).parse(await this.#request("/v1/skills", options())).data;
+    const enabled = toolsets.some(({ name, enabled }) => name === "skills" && enabled);
+    return parse(skillCatalog, skills, "invalid_response", "Hermes did not report its skills.")
+      .map(({ name, description, disabled }) => ({
+        name, description: description?.slice(0, 500) ?? "", available: enabled && disabled !== true,
+      }));
   }
 
   createAssignment(sessionValue: unknown, promptValue: unknown): Promise<HermesAssignment> {
@@ -236,14 +281,16 @@ export class HermesRuntime {
     return (await this.#readRun(assignment)).snapshot;
   }
 
-  async readTurnHistory(sessionValue: unknown): Promise<{ role: "user" | "assistant"; text: string }[]> {
+  async readTurnHistory(
+    sessionValue: unknown, presentUserPrompt: (text: string) => string = (text) => text,
+  ): Promise<{ role: "user" | "assistant"; text: string }[]> {
     const session = parse(sessionSchema, sessionValue, "invalid_input", "Supply a valid Praxis session.");
     const nativeSession = nativeSessionFor(session.taskId, session.id, this.#profile);
     try {
       const rows = await this.#readTranscript(nativeSession, 24);
       return rows.flatMap(({ role, content }) => {
         if ((role !== "user" && role !== "assistant") || typeof content !== "string") return [];
-        const output = normalizeOutput(content);
+        const output = normalizeOutput(role === "user" ? presentUserPrompt(content) : content);
         return output.availability === "available" ? [{ role, text: output.text }] : [];
       });
     } catch (error) {
@@ -252,7 +299,14 @@ export class HermesRuntime {
     }
   }
 
-  async inspectLiveAssignment(value: unknown, previous?: HermesOutputCursor): Promise<RunInspection & { cursor?: HermesOutputCursor }> {
+  readTurnSession<T>(sessionValue: unknown, read: (sessionId: string) => Promise<T>): Promise<T> {
+    const session = parse(sessionSchema, sessionValue, "invalid_input", "Supply a valid Praxis session.");
+    return read(nativeSessionFor(session.taskId, session.id, this.#profile));
+  }
+
+  async inspectLiveAssignment(value: unknown, previous?: HermesOutputCursor): Promise<RunInspection & {
+    cursor?: HermesOutputCursor; actions?: HermesRunAction[];
+  }> {
     const assignment = parse(hermesAssignmentSchema, value, "invalid_input", "Supply a valid Hermes assignment reference.");
     const capabilities = await this.capabilities();
     requireCapability(capabilities.inspection);
@@ -278,6 +332,7 @@ export class HermesRuntime {
       snapshot: { ...snapshot, output: cursor.output.availability === "available" ? cursor.output
         : snapshot.output.availability === "available" ? snapshot.output : cursor.output },
       cursor,
+      actions: cursor.tools?.labels(),
     };
   }
 
@@ -411,6 +466,7 @@ export class HermesRuntime {
     let seq = cursor.seq;
     let output = cursor.output;
     let truncated = cursor.truncated;
+    const tools = new RunActions(cursor.tools);
     const parser = createParser({
       onEvent(frame) {
         let decoded: unknown;
@@ -425,11 +481,13 @@ export class HermesRuntime {
         }
         if (event.event === "replay.truncated") {
           truncated = true;
+          tools.clear();
           if (output.availability === "available") output = { ...output, truncated: true };
           return;
         }
         if (event.seq === undefined || event.seq <= seq) return;
         seq = event.seq;
+        tools.update({ ...event, seq });
         if (event.event === "message.delta" && typeof event.delta === "string") {
           const prefix = output.availability === "available" ? output.text : "";
           output = normalizeOutput(prefix + event.delta);
@@ -441,6 +499,7 @@ export class HermesRuntime {
           output = normalizeOutput(event.output);
           truncated = output.availability === "available" && output.truncated;
         }
+        if (["run.completed", "run.failed", "run.cancelled", "run.interrupted"].includes(event.event)) tools.clear();
       },
     });
     const headers: Record<string, string> = { Accept: "text/event-stream" };
@@ -466,6 +525,7 @@ export class HermesRuntime {
       }
     } catch (error) {
       if (error instanceof HermesRuntimeError && error.code === "not_found") {
+        tools.clear();
         if (output.availability === "unavailable") {
           output = { availability: "unavailable", reason: "The native Hermes stream is unavailable or its replay buffer expired." };
         }
@@ -474,7 +534,7 @@ export class HermesRuntime {
         throw error;
       }
     }
-    return { runId: assignment.runId, seq, output, truncated };
+    return { runId: assignment.runId, seq, output, truncated, tools };
   }
 
   async #response(path: string, options: RequestInit = {}): Promise<Response> {

@@ -1,4 +1,6 @@
-export function installManagerFixture({ history = [], setupRequired = false } = {}) {
+export function installManagerFixture({
+  history = [], context = null, setupRequired = false, skills = [], tools = [], refusedPrompts = [],
+} = {}) {
   const callbacks = new Map();
   const streams = [];
   let callbackId = 0;
@@ -11,12 +13,20 @@ export function installManagerFixture({ history = [], setupRequired = false } = 
     unregisterCallback(id) { callbacks.delete(id); },
     async invoke(command, args) {
       switch (command) {
-        case "host_status": return { stage: "ready", nodeVersion: "24.22.3" };
+        case "host_status": return { stage: "ready", nodeVersion: "24.22.3", managerConnection: "connected" };
         case "unlock_manager":
           if (setupRequired) throw { code: "setup_required", message: "Configure the local operator and named Hermes manager." };
-          return history;
+          return { messages: history, context };
         case "lock_manager": return;
+        case "manager_catalog": return args.kind === "skills" ? skills : tools;
+        case "reset_manager":
+          history = [];
+          context = null;
+          return;
         case "manager_turn": {
+          if (refusedPrompts.includes(args.request.prompt)) {
+            throw { code: "invalid_input", message: "The manager could not accept this turn." };
+          }
           return new Promise((resolve, reject) => {
             streams.push({ request: args.request, id: args.output.id, index: 0, resolve, reject });
           });
@@ -28,6 +38,7 @@ export function installManagerFixture({ history = [], setupRequired = false } = 
   // Fixtures supply the same IPC frames as Tauri, without a native host or an operator credential.
   window.managerFixture = {
     requests: () => streams.map(({ request }) => request),
+    addSkill: (skill) => skills.push(skill),
     emit(message, stream = streams.length - 1) {
       const current = streams[stream];
       callbacks.get(current.id)({ index: current.index++, message });

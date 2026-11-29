@@ -7,12 +7,19 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 export const commands = {
 	hostStatus: (options?: InvokeOptions) => typedError<HostStatus_Serialize, IpcError>(__TAURI_INVOKE("host_status", undefined, options)),
 	retryHost: (options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("retry_host", undefined, options)),
+	setupEnvironment: (options?: InvokeOptions) => typedError<SetupEnvironment, IpcError>(__TAURI_INVOKE("setup_environment", undefined, options)),
+	inspectSetup: (options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("inspect_setup", undefined, options)),
+	applySetup: (request: SetupRequest_Deserialize, progress: Channel<SetupProgress>, options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("apply_setup", { request, progress }, options)),
+	setupModelCatalog: (request: SetupCatalogRequest_Deserialize, options?: InvokeOptions) => typedError<SetupModelCatalog_Serialize, IpcError>(__TAURI_INVOKE("setup_model_catalog", { request }, options)),
+	setupCodexSignIn: (request: SetupCodexRequest, progress: Channel<SetupProgress>, options?: InvokeOptions) => typedError<SetupCodexStatus_Serialize, IpcError>(__TAURI_INVOKE("setup_codex_sign_in", { request, progress }, options)),
+	openSetupProviderPage: (page: SetupProviderPage, options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("open_setup_provider_page", { page }, options)),
 	kanbanList: (options?: InvokeOptions) => typedError<KanbanBoard_Serialize, KanbanError>(__TAURI_INVOKE("kanban_list", undefined, options)),
 	kanbanUnlock: (credential: string, options?: InvokeOptions) => typedError<KanbanBoard_Serialize, KanbanError>(__TAURI_INVOKE("kanban_unlock", { credential }, options)),
 	kanbanLock: (options?: InvokeOptions) => __TAURI_INVOKE<void>("kanban_lock", undefined, options),
 	kanbanLinkIssue: (target: KanbanIssueTarget, options?: InvokeOptions) => typedError<KanbanLinkReceipt, KanbanError>(__TAURI_INVOKE("kanban_link_issue", { target }, options)),
 	kanbanOpenIssue: (target: KanbanIssueTarget, options?: InvokeOptions) => typedError<null, KanbanError>(__TAURI_INVOKE("kanban_open_issue", { target }, options)),
-	unlockManager: (token: string, options?: InvokeOptions) => typedError<ManagerMessage[], WorkflowError>(__TAURI_INVOKE("unlock_manager", { token }, options)),
+	unlockManager: (token: string, options?: InvokeOptions) => typedError<ManagerHistory_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_manager", { token }, options)),
+	managerCatalog: (kind: ManagerCatalogKind, options?: InvokeOptions) => typedError<ManagerCatalogEntry[], WorkflowError>(__TAURI_INVOKE("manager_catalog", { kind }, options)),
 	lockManager: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_manager", undefined, options),
 	managerTurn: (request: ManagerTurnRequest, output: Channel<ManagerFrame_Deserialize>, options?: InvokeOptions) => typedError<null, WorkflowError>(__TAURI_INVOKE("manager_turn", { request, output }, options)),
 	resetManager: (options?: InvokeOptions) => typedError<null, WorkflowError>(__TAURI_INVOKE("reset_manager", undefined, options)),
@@ -32,6 +39,7 @@ export const commands = {
 	clearReportHistory: (days: number, confirmation: ReportHistoryConfirmation, options?: InvokeOptions) => typedError<ReportResult_Serialize, WorkflowError>(__TAURI_INVOKE("clear_report_history", { days, confirmation }, options)),
 	readSettings: (options?: InvokeOptions) => typedError<PortableSettings_Serialize, WorkflowError>(__TAURI_INVOKE("read_settings", undefined, options)),
 	saveSettings: (settings: PortableSettings_Deserialize, options?: InvokeOptions) => typedError<PortableSettings_Serialize, WorkflowError>(__TAURI_INVOKE("save_settings", { settings }, options)),
+	updateDesktop: (progress: Channel<DesktopUpdateProgress>, options?: InvokeOptions) => typedError<DesktopUpdateResult, WorkflowError>(__TAURI_INVOKE("update_desktop", { progress }, options)),
 };
 
 /* Types */
@@ -72,10 +80,20 @@ export type BudgetPreferences_Serialize = {
 	maxTaskUsd: number | null,
 };
 
+export type ContextCapacitySource = "configured" | "estimated";
+
 export type DecideActivityRequest = {
 	requestId: string,
 	approvalId: string,
 	decision: OperatorDecision,
+};
+
+export type DesktopOs = "windows" | "linux" | "macos" | "other";
+
+export type DesktopUpdateProgress = { kind: "downloading"; version: string } | { kind: "installing"; version: string };
+
+export type DesktopUpdateResult = {
+	version: string,
 };
 
 export type DisplayPreferences = {
@@ -91,12 +109,16 @@ export type HostStatus = HostStatus_Serialize | HostStatus_Deserialize;
 export type HostStatus_Deserialize = {
 	stage: HostStage,
 	nodeVersion?: string | null,
+	managerConnection?: ManagerConnection | null,
+	deviceOperator?: boolean | null,
 	retryAfterMs?: number | null,
 };
 
 export type HostStatus_Serialize = {
 	stage: HostStage,
 	nodeVersion: string | null,
+	managerConnection?: ManagerConnection,
+	deviceOperator?: boolean,
 	retryAfterMs?: number,
 };
 
@@ -104,12 +126,14 @@ export type InspectActivityRequest = {
 	requestId: string,
 };
 
+export type InstalledAgentTool = "codex" | "claudeCode";
+
 export type IpcError = {
 	code: IpcErrorCode,
 	message: string,
 };
 
-export type IpcErrorCode = "host_unavailable" | "host_timed_out" | "invalid_host_response" | "host_retry_failed";
+export type IpcErrorCode = "host_unavailable" | "host_timed_out" | "invalid_host_response" | "host_retry_failed" | "setup_failed";
 
 export type IssueNumber = number;
 
@@ -181,11 +205,51 @@ export type KanbanTask_Serialize = {
 	links: KanbanIssue[],
 };
 
+export type ManagerAction = "inspect_task" | "inspect_worker" | "report_worker" | "request_action" | "search_web" | "read_web" | "read_file" | "search_files" | "edit_file" | "run_command" | "delegate" | "run_tool";
+
+export type ManagerCatalogEntry = {
+	name: string,
+	description: string,
+	available: boolean,
+};
+
+export type ManagerCatalogKind = "skills" | "tools";
+
+export type ManagerConnection = "unconfigured" | "unavailable" | "connected";
+
+export type ManagerContext = ManagerContext_Serialize | ManagerContext_Deserialize;
+
+export type ManagerContext_Deserialize = {
+	usedTokens?: number | null,
+	capacityTokens?: number | null,
+	capacitySource?: ContextCapacitySource | null,
+	compacted?: boolean | null,
+};
+
+export type ManagerContext_Serialize = {
+	usedTokens: number | null,
+	capacityTokens: number | null,
+	capacitySource: ContextCapacitySource | null,
+	compacted: boolean | null,
+};
+
 export type ManagerFrame = ManagerFrame_Serialize | ManagerFrame_Deserialize;
 
-export type ManagerFrame_Deserialize = { kind: "snapshot"; snapshot: SessionSnapshot; usage: UsageMeasurement_Deserialize; resources?: ManagerResource_Deserialize[] | null } | { kind: "error" };
+export type ManagerFrame_Deserialize = { kind: "snapshot"; snapshot: SessionSnapshot; usage: UsageMeasurement_Deserialize; resources?: ManagerResource_Deserialize[] | null; actions?: ManagerAction[]; context?: ManagerContext_Deserialize | null } | { kind: "error" };
 
-export type ManagerFrame_Serialize = { kind: "snapshot"; snapshot: SessionSnapshot; usage: UsageMeasurement_Serialize; resources: ManagerResource_Serialize[] | null } | { kind: "error" };
+export type ManagerFrame_Serialize = { kind: "snapshot"; snapshot: SessionSnapshot; usage: UsageMeasurement_Serialize; resources: ManagerResource_Serialize[] | null; actions: ManagerAction[]; context: ManagerContext_Serialize | null } | { kind: "error" };
+
+export type ManagerHistory = ManagerHistory_Serialize | ManagerHistory_Deserialize;
+
+export type ManagerHistory_Deserialize = {
+	messages: ManagerMessage[],
+	context?: ManagerContext_Deserialize | null,
+};
+
+export type ManagerHistory_Serialize = {
+	messages: ManagerMessage[],
+	context: ManagerContext_Serialize | null,
+};
 
 export type ManagerMessage = {
 	role: ManagerRole,
@@ -323,6 +387,8 @@ export type PortableSettings_Serialize = {
 	reports?: ReportPreferences_Serialize,
 };
 
+export type ProviderSetup = "ready" | "choose";
+
 export type ReportBucket = ReportBucket_Serialize | ReportBucket_Deserialize;
 
 export type ReportBucket_Deserialize = {
@@ -452,6 +518,169 @@ export type SessionStatus = "queued" | "running" | "waiting_for_approval" | "sto
 export type SessionSummary = {
 	id: string,
 	taskId: string,
+};
+
+export type SetupCatalogRequest = SetupCatalogRequest_Serialize | SetupCatalogRequest_Deserialize;
+
+export type SetupCatalogRequest_Deserialize = {
+	kind: SetupProviderKind,
+	apiKey?: string | null,
+};
+
+export type SetupCatalogRequest_Serialize = {
+	kind: SetupProviderKind,
+	apiKey: string | null,
+};
+
+export type SetupCodexRequest = { action: "start"; approved: boolean; installHermes: boolean } | { action: "status" } | { action: "cancel" };
+
+export type SetupCodexStage = "idle" | "pending" | "complete" | "failed";
+
+export type SetupCodexStatus = SetupCodexStatus_Serialize | SetupCodexStatus_Deserialize;
+
+export type SetupCodexStatus_Deserialize = {
+	stage: SetupCodexStage,
+	deviceCode?: string | null,
+	problem?: string | null,
+};
+
+export type SetupCodexStatus_Serialize = {
+	stage: SetupCodexStage,
+	deviceCode: string | null,
+	problem: string | null,
+};
+
+export type SetupEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+
+export type SetupEnvironment = {
+	os: DesktopOs,
+	architecture: string,
+	hostDirectory: string,
+};
+
+export type SetupInventory = SetupInventory_Serialize | SetupInventory_Deserialize;
+
+export type SetupInventory_Deserialize = {
+	nodeVersion: string,
+	systemNodeVersion?: string | null,
+	hermesVersion?: string | null,
+	hermesMinimumVersion: string,
+	hermesReady: boolean,
+	hermesUpdateRequired: boolean,
+	hermesCodexSignIn: boolean,
+	axiomRequired: boolean,
+	axiomReady: boolean,
+	managerProfile: string,
+	managerReady: boolean,
+	workerProfile: string,
+	workerReady: boolean,
+	localAccessReady: boolean,
+	provider: ProviderSetup,
+	installedTools: InstalledAgentTool[],
+	providers: SetupProviderOption_Deserialize[],
+	manual: boolean,
+	problem?: string | null,
+};
+
+export type SetupInventory_Serialize = {
+	nodeVersion: string,
+	systemNodeVersion: string | null,
+	hermesVersion: string | null,
+	hermesMinimumVersion: string,
+	hermesReady: boolean,
+	hermesUpdateRequired: boolean,
+	hermesCodexSignIn: boolean,
+	axiomRequired: boolean,
+	axiomReady: boolean,
+	managerProfile: string,
+	managerReady: boolean,
+	workerProfile: string,
+	workerReady: boolean,
+	localAccessReady: boolean,
+	provider: ProviderSetup,
+	installedTools: InstalledAgentTool[],
+	providers: SetupProviderOption_Serialize[],
+	manual: boolean,
+	problem: string | null,
+};
+
+export type SetupModelCatalog = SetupModelCatalog_Serialize | SetupModelCatalog_Deserialize;
+
+export type SetupModelCatalog_Deserialize = {
+	models: SetupModelChoice[],
+	live: boolean,
+	problem?: string | null,
+};
+
+export type SetupModelCatalog_Serialize = {
+	models: SetupModelChoice[],
+	live: boolean,
+	problem: string | null,
+};
+
+export type SetupModelChoice = {
+	id: string,
+	efforts: SetupEffort[],
+};
+
+export type SetupProgress = "checkingRequirements" | "checkingProvider" | "checkingHermes" | "downloadingHermes" | "downloadingPython" | "installingDependencies" | "verifyingHermes" | "preparingManager" | "preparingWorker" | "verifyingProfiles" | "savingLocalAccess" | "preparingSignIn" | "connecting";
+
+export type SetupProviderKind = "existingHermes" | "hermesCodex" | "openai" | "anthropic" | "ollama" | "lmstudio";
+
+export type SetupProviderOption = SetupProviderOption_Serialize | SetupProviderOption_Deserialize;
+
+export type SetupProviderOption_Deserialize = {
+	kind: SetupProviderKind,
+	managerModel: string,
+	workerModel: string,
+	managerEffort?: SetupEffort | null,
+	workerEffort?: SetupEffort | null,
+	models: SetupModelChoice[],
+	credentialDetected: boolean,
+};
+
+export type SetupProviderOption_Serialize = {
+	kind: SetupProviderKind,
+	managerModel: string,
+	workerModel: string,
+	managerEffort: SetupEffort | null,
+	workerEffort: SetupEffort | null,
+	models: SetupModelChoice[],
+	credentialDetected: boolean,
+};
+
+export type SetupProviderPage = "openAiKeys" | "openAiCredits" | "anthropicKeys" | "anthropicCredits";
+
+export type SetupProviderSelection = SetupProviderSelection_Serialize | SetupProviderSelection_Deserialize;
+
+export type SetupProviderSelection_Deserialize = {
+	kind: SetupProviderKind,
+	managerModel?: string | null,
+	workerModel?: string | null,
+	managerEffort?: SetupEffort | null,
+	workerEffort?: SetupEffort | null,
+	apiKey?: string | null,
+};
+
+export type SetupProviderSelection_Serialize = {
+	kind: SetupProviderKind,
+	managerModel: string | null,
+	workerModel: string | null,
+	managerEffort: SetupEffort | null,
+	workerEffort: SetupEffort | null,
+	apiKey: string | null,
+};
+
+export type SetupRequest = SetupRequest_Serialize | SetupRequest_Deserialize;
+
+export type SetupRequest_Deserialize = {
+	approved: boolean,
+	provider?: SetupProviderSelection_Deserialize | null,
+};
+
+export type SetupRequest_Serialize = {
+	approved: boolean,
+	provider: SetupProviderSelection_Serialize | null,
 };
 
 export type TaskSummary = {

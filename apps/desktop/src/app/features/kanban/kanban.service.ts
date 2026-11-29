@@ -1,7 +1,7 @@
-import { Injectable, computed, effect, inject, signal, untracked } from "@angular/core";
+import { Injectable, computed, inject, signal } from "@angular/core";
 import type { KanbanBoard, KanbanError, KanbanIssueTarget, KanbanLinkReceipt } from "../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
-import { HostLaunchService } from "../../native/host-launch.service";
+import { WorkspaceOperatorService } from "../../native/workspace-operator.service";
 import { groupByNativeStatus } from "./kanban.model";
 import type { KanbanStage, KanbanTaskFeedback } from "./kanban.model";
 
@@ -11,7 +11,7 @@ const operatorMessage = "An operator credential is required.";
 @Injectable()
 export class KanbanService {
   private readonly bridge = inject(DesktopBridge);
-  private readonly host = inject(HostLaunchService);
+  private readonly access = inject(WorkspaceOperatorService);
   private readonly board = signal<KanbanBoard | null>(null);
   readonly stage = signal<KanbanStage>("loading");
   readonly busy = signal(false);
@@ -32,18 +32,20 @@ export class KanbanService {
       this.status.set(unavailableMessage);
       return;
     }
-    effect(() => {
-      const ready = this.host.runtimeVersion() !== null;
-      const failed = this.host.canRetry();
-      untracked(() => {
-        if (ready) {
-          void this.refresh();
-        } else if (failed) {
-          this.board.set(null);
+    if (this.access.isLocked("kanban")) {
+      this.setLocked();
+      this.status.set("Kanban is locked.");
+    }
+    this.access.connect("kanban", {
+      read: () => this.refresh(),
+      unlock: () => this.unlock(""),
+      disconnect: (hostFailed) => {
+        this.setLocked();
+        if (hostFailed) {
           this.stage.set("unavailable");
           this.status.set(unavailableMessage);
-        }
-      });
+        } else this.status.set(operatorMessage);
+      },
     });
   }
 
@@ -52,16 +54,17 @@ export class KanbanService {
   }
 
   unlock(credential: string): Promise<void> {
-    return this.load(() => this.bridge.kanbanUnlock(credential));
+    return this.load(() => this.bridge.kanbanUnlock(credential), credential);
   }
 
   async lock(): Promise<void> {
     if (this.busy()) return;
+    this.access.lock("kanban");
     this.busy.set(true);
+    this.setLocked();
+    this.status.set("Kanban is locked.");
     try {
       await this.bridge.kanbanLock();
-      this.setLocked();
-      this.status.set("Kanban is locked.");
     } catch {
       this.status.set("The Kanban session could not be locked.");
     } finally {
@@ -70,11 +73,12 @@ export class KanbanService {
   }
 
   async link(target: KanbanIssueTarget): Promise<void> {
-    if (this.busy() || !this.canLink()) return;
+    if (this.busy() || !this.access.canRead("kanban") || !this.canLink()) return;
     this.busy.set(true);
     this.showTaskFeedback(target.nativeId, "Verifying the GitHub issue.");
     try {
       const result = await this.bridge.kanbanLinkIssue(target);
+      if (!this.access.canRead("kanban")) return;
       if (result.status === "error") this.showActionFailure(target.nativeId, result.error);
       else {
         this.addVerifiedIssue(result.data);
@@ -88,7 +92,7 @@ export class KanbanService {
   }
 
   async open(target: KanbanIssueTarget): Promise<void> {
-    if (this.busy()) return;
+    if (this.busy() || !this.access.canRead("kanban")) return;
     this.busy.set(true);
     try {
       const result = await this.bridge.kanbanOpenIssue(target);
@@ -107,14 +111,19 @@ export class KanbanService {
 
   private async load(
     request: DesktopBridge["kanbanList"],
+    credential?: string,
   ): Promise<void> {
-    if (this.busy()) return;
+    if (this.busy() || (credential === undefined && !this.access.canRead("kanban"))) return;
+    if (credential !== undefined) this.access.beginUnlock("kanban", credential);
     this.busy.set(true);
     this.taskFeedback.set(null);
     this.status.set("Loading the native task board.");
     try {
       const result = await request();
       if (result.status === "ok") {
+        const authorized = credential === undefined
+          ? this.access.canRead("kanban") : this.access.acceptUnlock("kanban", credential);
+        if (!authorized) return;
         this.board.set(result.data);
         this.stage.set("ready");
         this.status.set(result.data.tasks.length ? "" : "No tasks on the selected Hermes board.");
@@ -126,12 +135,10 @@ export class KanbanService {
         this.stage.set("setup");
         this.status.set("Configure the local Hermes board to view its tasks.");
       } else {
-        this.stage.set(this.board() ? "ready" : "unavailable");
-        this.status.set(errorMessage(result.error));
+        this.showLoadFailure(errorMessage(result.error), result.error?.kind === "scope_unavailable");
       }
     } catch {
-      this.stage.set(this.board() ? "ready" : "unavailable");
-      this.status.set(unavailableMessage);
+      this.showLoadFailure(unavailableMessage);
     } finally {
       this.busy.set(false);
     }
@@ -143,8 +150,14 @@ export class KanbanService {
     this.stage.set("locked");
   }
 
+  private showLoadFailure(message: string, scopeDenied = false): void {
+    if (scopeDenied || this.access.isManaged("kanban")) this.setLocked();
+    else this.stage.set(this.board() ? "ready" : "unavailable");
+    this.status.set(message);
+  }
+
   private showActionFailure(nativeId: string, error: KanbanError): void {
-    if (error?.kind === "operator_required") {
+    if (error?.kind === "operator_required" || error?.kind === "scope_unavailable") {
       this.setLocked();
       this.status.set(errorMessage(error));
       return;

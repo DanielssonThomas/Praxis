@@ -1,4 +1,6 @@
-use crate::models::manager::{ManagerFrame, ManagerMessage, ManagerTurnRequest};
+use crate::models::manager::{
+    ManagerCatalogEntry, ManagerCatalogKind, ManagerFrame, ManagerHistory, ManagerTurnRequest,
+};
 use crate::models::workflow_error::WorkflowError;
 use crate::services::{host_http::HostClient, manager};
 use crate::state::{host::ManagedHost, manager_stream::ManagerStreams, operator::OperatorSessions};
@@ -11,8 +13,19 @@ pub(crate) async fn unlock_manager(
     host: State<'_, ManagedHost>,
     sessions: State<'_, OperatorSessions>,
     token: String,
-) -> Result<Vec<ManagerMessage>, WorkflowError> {
+) -> Result<ManagerHistory, WorkflowError> {
     manager::unlock(&client, &host, &sessions, &token).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn manager_catalog(
+    client: State<'_, HostClient>,
+    host: State<'_, ManagedHost>,
+    sessions: State<'_, OperatorSessions>,
+    kind: ManagerCatalogKind,
+) -> Result<Vec<ManagerCatalogEntry>, WorkflowError> {
+    manager::catalog(&client, &host, &sessions, kind).await
 }
 
 #[tauri::command]

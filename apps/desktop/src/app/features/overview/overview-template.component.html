@@ -24,7 +24,7 @@
   <section class="workers" aria-label="Session panes" [attr.aria-busy]="overview.paging()">
     @for (pane of projection.panes; track pane.session.id) {
       <praxis-overview-worker [pane]="pane" [expanded]="overview.expanded() === pane.session.id"
-        (toggled)="overview.expand($event)" />
+        [style.--pane-index]="$index" (toggled)="overview.expand($event)" />
     }
   </section>
 }

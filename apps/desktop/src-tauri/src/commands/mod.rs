@@ -5,6 +5,7 @@ pub(crate) mod manager;
 pub(crate) mod overview;
 mod reports;
 mod settings;
+mod update;
 
 use tauri::Wry;
 use tauri_specta::{Builder, ErrorHandlingMode, collect_commands};
@@ -14,12 +15,19 @@ pub(crate) fn registry() -> Builder<Wry> {
         .commands(collect_commands![
             host::host_status,
             host::retry_host,
+            host::setup_environment,
+            host::inspect_setup,
+            host::apply_setup,
+            host::setup_model_catalog,
+            host::setup_codex_sign_in,
+            host::open_setup_provider_page,
             kanban::kanban_list,
             kanban::kanban_unlock,
             kanban::kanban_lock,
             kanban::kanban_link_issue,
             kanban::kanban_open_issue,
             manager::unlock_manager,
+            manager::manager_catalog,
             manager::lock_manager,
             manager::manager_turn,
             manager::reset_manager,
@@ -39,6 +47,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             reports::clear_report_history,
             settings::read_settings,
             settings::save_settings,
+            update::update_desktop,
         ])
         .error_handling(ErrorHandlingMode::Result)
 }

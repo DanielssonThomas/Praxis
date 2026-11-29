@@ -61,6 +61,91 @@ async function assertComposerFocus(field, row, idleBorder) {
 for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 }]) {
   const size = `${viewport.width} × ${viewport.height}`;
 
+  test(`Manager shows live actions in the pending card at ${size}`, async (t) => {
+    const page = await open(t, viewport, `manager-progress-${viewport.width}`, "", { initialize: installManagerFixture });
+    const unlock = page.getByRole("form", { name: "Open Manager" });
+    await unlock.getByLabel("Operator token").fill("fixture-token");
+    await unlock.getByRole("button", { name: "Open manager" }).click();
+    await page.getByRole("button", { name: "Lock manager" }).waitFor();
+    const field = page.getByRole("textbox", { name: "Command", exact: true });
+    await field.fill("Inspect the fixture task.");
+    await field.press("Enter");
+    const log = page.getByRole("log", { name: "Manager conversation" });
+    const progress = log.getByRole("status");
+    await progress.getByText("Waiting for the manager…").waitFor();
+    assert.equal(await progress.locator(".spinner").isVisible(), true);
+    await page.evaluate(() => window.managerFixture.emit({
+      kind: "snapshot", snapshot: { status: "running", output: { availability: "unavailable", reason: "fixture" } },
+      usage: { metering: "unknown", reason: "fixture" }, actions: ["inspect_task", "search_web"],
+    }));
+    await progress.getByText("Inspecting task").waitFor();
+    await progress.getByText("Searching the web").waitFor();
+    await capture(page, `manager-activity-${viewport.width}`);
+    await page.evaluate(() => window.managerFixture.emit({
+      kind: "snapshot", snapshot: { status: "running", output: { availability: "available", text: "I found the task." } },
+      usage: { metering: "unknown", reason: "fixture" }, actions: [],
+    }));
+    await log.getByText("I found the task.").waitFor();
+    await progress.waitFor({ state: "hidden" });
+  });
+
+  test(`composer context opens and reports capacity at ${size}`, async (t) => {
+    const page = await open(t, viewport, `manager-context-${viewport.width}`, "", { initialize: installManagerFixture });
+    const unlock = page.getByRole("form", { name: "Open Manager" });
+    await unlock.getByLabel("Operator token").fill("fixture-token");
+    await unlock.getByRole("button", { name: "Open manager" }).click();
+    const button = page.getByRole("button", { name: /^Manager context/ });
+    const panel = page.getByRole("region", { name: "Manager context" });
+    await button.press("Enter");
+    await panel.getByText("Waiting for the first context measurement.").waitFor();
+    assert.equal(await button.getAttribute("aria-expanded"), "true");
+    await page.keyboard.press("Escape");
+    await panel.waitFor({ state: "hidden" });
+    assert.equal(await isFocused(button), true);
+
+    const field = page.getByRole("textbox", { name: "Command", exact: true });
+    await field.fill("Measure this fixture context.");
+    await field.press("Enter");
+    await page.evaluate(() => window.managerFixture.emit({
+      kind: "snapshot", snapshot: { status: "completed", output: { availability: "available", text: "Fixture measured." } },
+      usage: { metering: "reported", inputTokens: 15000, outputTokens: 2000 },
+      context: { usedTokens: 8000, capacityTokens: 10000, capacitySource: "configured", compacted: true },
+    }));
+    await page.evaluate(() => window.managerFixture.finish());
+    await button.press("Space");
+    await panel.getByText("80% used").waitFor();
+    await panel.getByText("8,000 / 10,000 tokens").waitFor();
+    await panel.getByText("15,000 input · 2,000 output").waitFor();
+    await panel.getByText("Context compacted").waitFor();
+    const bounds = await panel.boundingBox();
+    assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= viewport.width && bounds.y >= 0);
+    assert.equal(await button.getAttribute("data-level"), "near");
+    const ring = button.locator(".context-ring");
+    assert.match(await ring.evaluate((node) => getComputedStyle(node).backgroundImage), /80%/);
+    const nearColor = await ring.evaluate((node) => getComputedStyle(node).getPropertyValue("--ring-color"));
+    await capture(page, `manager-context-${viewport.width}`);
+    await field.click();
+    await panel.waitFor({ state: "hidden" });
+    await field.fill("Fill the fixture context.");
+    await field.press("Enter");
+    await page.evaluate(() => window.managerFixture.emit({
+      kind: "snapshot", snapshot: { status: "completed", output: { availability: "available", text: "Fixture full." } },
+      usage: { metering: "unknown", reason: "fixture" },
+      context: { usedTokens: 10100, capacityTokens: 10000, capacitySource: "estimated" },
+    }));
+    await page.evaluate(() => window.managerFixture.finish());
+    await button.click();
+    await panel.getByText("100% used").waitFor();
+    assert.equal(await button.getAttribute("data-level"), "full");
+    assert.notEqual(await ring.evaluate((node) => getComputedStyle(node).getPropertyValue("--ring-color")), nearColor);
+    await panel.getByText(/Estimated capacity/).waitFor();
+    await capture(page, `manager-context-full-${viewport.width}`);
+    await field.fill("/o");
+    await field.press("Enter");
+    await page.getByRole("heading", { name: "Overview", level: 1 }).waitFor();
+    await panel.waitFor({ state: "hidden" });
+  });
+
   test(`Manager history, streamed cards and related work at ${size}`, async (t) => {
     const earlierPrompt = "Earlier fixture prompt.";
     const earlierReply = "Earlier fixture reply.";
@@ -95,7 +180,6 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
       usage: { metering: "unknown", reason: "unsupported" },
       resources: [resource],
     }), { text: output, resource: task });
-    await page.getByText("Receiving manager output…", { exact: true }).waitFor();
     assert.equal(await messageCard(log, output, "Manager", viewport), managerColor);
 
     const related = page.getByRole("complementary", { name: "Related work" });
