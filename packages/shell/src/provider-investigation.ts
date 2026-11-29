@@ -12,30 +12,15 @@ import { githubIssueProviderFromEnv, KanbanError } from "@praxis/kanban";
 import type { GitHubIssueExample, GitHubIssueProvider } from "@praxis/kanban";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { InvestigationStoreError, OperationalStore } from "@praxis/state";
-import type { ZodType } from "zod";
+import { jiraPaths, jiraRoute, serveJiraInvestigation } from "./jira-investigation.js";
+import { investigationInput, InvestigationRequestError, verifyContext } from "./provider-investigation-requests.js";
 
 const route = "/api/provider-investigation";
 const paths = new Set([route, `${route}/decision`, `${route}/revoke`, `${route}/investigate`]);
 
-class InvestigationRequestError extends Error {
-  constructor(readonly status: number, readonly code: string, message: string) { super(message); }
-}
-
 function send(response: ServerResponse, status: number, data: unknown): void {
   response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
   response.end(JSON.stringify(data));
-}
-
-function input<T>(schema: ZodType<T>, value: unknown): T {
-  const parsed = schema.safeParse(value);
-  if (!parsed.success) throw new InvestigationRequestError(400, "invalid_input", "Review the GitHub resource and allowed operation.");
-  return parsed.data;
-}
-
-function verifyContext(requested: string): void {
-  if (requested !== investigationContext.id) {
-    throw new InvestigationRequestError(409, "context_changed", "The processing context changed. Review the on-device approval.");
-  }
 }
 
 function connection(): { provider?: GitHubIssueProvider; sourceKey: string } {
@@ -70,7 +55,7 @@ function observe({ reference, body, labels, state }: GitHubIssueExample): Invest
 function view(investigations: OperationalStore["providerInvestigations"]) {
   const { workspace, state } = investigations.snapshot();
   const { provider, sourceKey } = connection();
-  const consent = state?.consent ?? null;
+  const consent = state?.consent.provider === "github" ? state.consent : null;
   const canInvestigate = Boolean(provider && consent?.status === "approved"
     && state?.sourceKey === sourceKey && consent.context.id === investigationContext.id);
   const evidence = canInvestigate ? state?.profile.issues ?? [] : [];
@@ -127,22 +112,27 @@ export function providerInvestigationRoutesFromEnv() {
 
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
     const path = request.url ?? "";
-    if (!paths.has(path)) return false;
+    const isJira = jiraPaths.has(path);
+    if (!isJira && !paths.has(path)) return false;
     const denied = operator(request);
     if (denied) {
       send(response, denied.status, { code: "operator_required", error: denied.error });
       return true;
     }
     try {
-      const method = path === route ? "GET" : "POST";
+      const method = path === route || path === jiraRoute ? "GET" : "POST";
       if (request.method !== method) {
         response.setHeader("Allow", method);
         throw new InvestigationRequestError(405, "method_denied", "This investigation route does not support that method.");
       }
       const body = method === "POST" ? await readOperatorJson(request) : undefined;
       const investigations = (await localStore()).providerInvestigations;
+      if (isJira) {
+        send(response, 200, await serveJiraInvestigation(path, body, investigations, localStore));
+        return true;
+      }
       if (path === `${route}/decision`) {
-        const decision = input(investigationDecisionSchema, body);
+        const decision = investigationInput(investigationDecisionSchema, body, "GitHub");
         verifyContext(decision.contextId);
         const { provider, sourceKey } = connection();
         if (decision.decision === "approve" && !provider) {
@@ -150,9 +140,9 @@ export function providerInvestigationRoutesFromEnv() {
         }
         investigations.decide(decision, investigationContext, sourceKey);
       } else if (path === `${route}/revoke`) {
-        investigations.revoke(input(investigationRevokeSchema, body));
+        investigations.revoke(investigationInput(investigationRevokeSchema, body, "GitHub"));
       } else if (path === `${route}/investigate`) {
-        const run = input(investigationRunSchema, body);
+        const run = investigationInput(investigationRunSchema, body, "GitHub");
         verifyContext(run.contextId);
         const { provider, sourceKey } = connection();
         if (!provider) throw new InvestigationRequestError(503, "provider_unavailable", "The local GitHub connection is unavailable.");
@@ -169,7 +159,7 @@ export function providerInvestigationRoutesFromEnv() {
       send(response, 200, view(investigations));
     } catch (error) {
       if (error instanceof InvestigationRequestError) send(response, error.status, { code: error.code, error: error.message });
-      else if (error instanceof InvestigationStoreError) send(response, error.code === "denied" ? 403 : 409, {
+      else if (error instanceof InvestigationStoreError) send(response, error.code === "denied" ? 403 : error.code === "evidence_limit" ? 503 : 409, {
         code: error.code, error: error.message,
       });
       else if (error instanceof ApprovalError) send(response, 400, { code: "invalid_input", error: error.message });

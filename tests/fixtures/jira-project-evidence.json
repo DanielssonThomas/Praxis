@@ -1,0 +1,187 @@
+{
+  "original": {
+    "id": "20004",
+    "key": "FIX-4",
+    "names": {
+      "summary": "Summary",
+      "description": "Description",
+      "customfield_11008": "Implementation notes",
+      "customfield_11009": "Acceptance criteria",
+      "customfield_11010": "Additional approval"
+    },
+    "schema": {
+      "customfield_11008": {
+        "type": "string",
+        "custom": "com.atlassian.jira.plugin.system.customfieldtypes:textarea",
+        "customId": 11008
+      },
+      "customfield_11009": {
+        "type": "number",
+        "custom": "com.atlassian.jira.plugin.system.customfieldtypes:float",
+        "customId": 11009
+      },
+      "customfield_11010": {
+        "type": "boolean",
+        "custom": "fixture:flag",
+        "customId": 11010
+      }
+    },
+    "fields": {
+      "project": {
+        "id": "10120",
+        "key": "FIX",
+        "name": "Fixture project"
+      },
+      "issuetype": {
+        "id": "10131",
+        "name": "Delivery"
+      },
+      "status": {
+        "id": "1",
+        "name": "Open"
+      },
+      "summary": "Preserve the selected checkout",
+      "description": {
+        "type": "doc",
+        "version": 1,
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "The current checkout is outside the suggested workspace."
+              }
+            ]
+          },
+          {
+            "type": "panel",
+            "attrs": {
+              "panelType": "info"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "The integration is optional."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "customfield_11008": {
+        "type": "doc",
+        "version": 1,
+        "content": [
+          {
+            "type": "heading",
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Acceptance criteria"
+              }
+            ]
+          },
+          {
+            "type": "bulletList",
+            "content": [
+              {
+                "type": "listItem",
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Register the repository in place."
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "taskList",
+            "attrs": {
+              "localId": "fixture-list"
+            },
+            "content": [
+              {
+                "type": "taskItem",
+                "attrs": {
+                  "localId": "fixture-task",
+                  "state": "TODO"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Preserve the existing checkout HEAD."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "customfield_11009": 0,
+      "customfield_11010": false
+    }
+  },
+  "metadataDenied": {
+    "status": 403,
+    "body": {
+      "errorMessages": [
+        "Metadata permission is unavailable in this fixture."
+      ]
+    }
+  },
+  "observedTransitions": {
+    "ordinaryAtOpen": {
+      "transitions": [
+        {
+          "id": "21",
+          "name": "Begin",
+          "to": {
+            "id": "3",
+            "name": "In Progress"
+          },
+          "isAvailable": true
+        }
+      ]
+    },
+    "limitedAtSameState": {
+      "transitions": []
+    }
+  },
+  "changedSnapshot": {
+    "sameProjectId": "10120",
+    "sameIssueTypeId": "10131",
+    "sameFieldId": "customfield_11008",
+    "names": {
+      "customfield_11008": "Implementation notes"
+    },
+    "schema": {
+      "customfield_11008": {
+        "type": "number",
+        "custom": "com.atlassian.jira.plugin.system.customfieldtypes:float",
+        "customId": 11008
+      }
+    },
+    "value": 12
+  },
+  "notes": [
+    "Project/type evidence and administrative field context are distinct.",
+    "Implementation notes contains explicit acceptance language despite its generic label.",
+    "The deceptively named numeric field and boolean field both contain real values.",
+    "The two transition sets are observations of different principals at one issue state.",
+    "A changed schema must not silently reuse an earlier requirement mapping."
+  ]
+}

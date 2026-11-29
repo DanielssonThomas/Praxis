@@ -1,0 +1,116 @@
+@if (native) {
+  <section class="panel" aria-labelledby="jira-investigation-title">
+    <header>
+      <h2 id="jira-investigation-title">Jira investigation</h2>
+      <button praxisButton type="button" aria-controls="jira-investigation"
+        [attr.aria-expanded]="expanded()" (click)="toggle()">
+        {{ expanded() ? "Hide Jira investigation" : "Manage Jira investigation" }}
+      </button>
+    </header>
+    @if (expanded()) {
+      <div id="jira-investigation" class="content">
+        <p class="feedback" role="status">{{ feedback() }}</p>
+        @if (current(); as view) {
+          @if (view.workspace; as workspace) {
+            <dl class="source">
+              <dt>Workspace</dt><dd>{{ workspace.name }}</dd>
+              <dt>Site</dt><dd>{{ view.site ?? "Unavailable" }}</dd>
+              <dt>Principal</dt><dd>{{ view.principal }}</dd>
+              <dt>Connection</dt><dd>{{ view.connected ? "Configured" : "Unavailable" }}</dd>
+            </dl>
+            @if (view.consent; as consent) {
+              <section class="details" aria-label="Saved Jira decision">
+                <h3>Saved decision</h3>
+                <p class="status">{{ consent.status === "approved" ? "Approved" : consent.status === "declined" ? "Declined" : "Revoked" }}</p>
+                <p>Processing on this device</p>
+                @if (consent.resources.length) {
+                  <ul class="scope">
+                    @for (resource of consent.resources; track key(resource)) {
+                      <li>
+                        <span>{{ operations[resource.kind].label }} <strong>{{ name(resource) }}</strong></span>
+                        @if (view.canInvestigate) {
+                          <button praxisButton type="button" [disabled]="!!busy()"
+                            [attr.aria-label]="operations[resource.kind].label + ' ' + name(resource)"
+                            (click)="investigate(resource)">{{ operations[resource.kind].label }}</button>
+                        }
+                      </li>
+                    }
+                  </ul>
+                }
+                @if (consent.status === "approved") {
+                  @if (!view.canInvestigate) { <p>Review a new approval for the current Jira connection.</p> }
+                  <button praxisButton type="button" [disabled]="!!busy() && busy() !== 'investigate'" (click)="revoke()">Revoke Jira approval</button>
+                }
+              </section>
+            }
+            @if (view.site) {
+              <section class="details" aria-label="Proposed Jira scope">
+                <h3>Review Jira scope</h3>
+                <form class="resource-form" (submit)="addResource($event, project.value, target.value)">
+                  <fieldset [disabled]="!!busy() || draft().length >= 8">
+                    <legend>Add an approved read</legend>
+                    <label><span>Jira project ID</span>
+                      <input #project required maxlength="19" inputmode="numeric" spellcheck="false">
+                    </label>
+                    <label><span>Read scope</span>
+                      <select #readScope (change)="chooseKind(readScope.value)">
+                        <option value="jira_issue">Exact issue</option>
+                        <option value="jira_fields">Project and issue type fields</option>
+                        <option value="jira_transitions">Issue transitions</option>
+                        <option value="jira_links">Issue repository links</option>
+                      </select>
+                    </label>
+                    <label><span>{{ kind() === "jira_fields" ? "Jira issue type ID" : "Jira issue key" }}</span>
+                      <input #target required maxlength="60" autocomplete="off" spellcheck="false">
+                    </label>
+                    <button praxisButton type="submit">Add Jira resource</button>
+                  </fieldset>
+                </form>
+                @if (draft().length) {
+                  <ul class="scope" aria-label="Jira reads proposed for approval">
+                    @for (resource of draft(); track key(resource); let index = $index) {
+                      <li>
+                        <span>{{ operations[resource.kind].label }} <strong>{{ name(resource) }}</strong></span>
+                        <button praxisButton type="button" [disabled]="!!busy()"
+                          [attr.aria-label]="'Remove ' + operations[resource.kind].label + ' ' + name(resource)"
+                          (click)="removeResource(index)">Remove</button>
+                      </li>
+                    }
+                  </ul>
+                }
+                @if (!scopeComplete(draft())) { <p>Add the exact issue before approving its transitions or repository links.</p> }
+                <fieldset class="processing" [disabled]="!!busy()">
+                  <legend>Processing context</legend>
+                  <label>
+                    <input type="radio" name="jira-processing" [checked]="onDevice()" (change)="onDevice.set(true)">
+                    <span>On this device</span>
+                  </label>
+                  <label>
+                    <input type="radio" name="jira-processing" [disabled]="view.modelAssisted === 'unavailable'"
+                      aria-describedby="jira-manager-context-reason">
+                    <span>Manager model</span>
+                  </label>
+                  <p id="jira-manager-context-reason">Unavailable because Hermes cannot guarantee the approved provider and model before sending Jira data.</p>
+                </fieldset>
+                <div class="actions">
+                  <button praxisButton type="button" [disabled]="!!busy() || !view.connected || !draft().length || !onDevice() || !scopeComplete(draft())"
+                    (click)="decide('approve')">Approve Jira reads</button>
+                  <button praxisButton type="button" [disabled]="!!busy()" (click)="decide('decline')">Decline Jira investigation</button>
+                </div>
+              </section>
+            } @else {
+              <p>Configure a scoped Jira Cloud connection on the local host.</p>
+            }
+            @if (view.canInvestigate) { <praxis-jira-evidence [view]="view" /> }
+          } @else {
+            <p>Create or select a workspace before approving Jira reads.</p>
+          }
+          <button praxisButton type="button" [disabled]="!!busy()" (click)="reload()">Reload Jira investigation</button>
+        } @else {
+          <praxis-operator-unlock formName="Open Jira investigation" action="Open Jira investigation" [busy]="!!busy()"
+            (credentialSubmitted)="unlock($event)" />
+        }
+      </div>
+    }
+  </section>
+}

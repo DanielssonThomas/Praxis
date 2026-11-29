@@ -3,12 +3,13 @@ import type { PortableSettings } from "../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
 import { HostLaunchService } from "../../native/host-launch.service";
 import { SettingsFormOrganism } from "./form/settings-form-organism.component";
+import { JiraInvestigationOrganism } from "./integrations/jira-investigation-organism.component";
 import { ProviderInvestigationOrganism } from "./integrations/provider-investigation-organism.component";
 import { WorkspacePreferencesOrganism } from "./workspaces/workspace-preferences-organism.component";
 
 @Component({
   selector: "praxis-settings",
-  imports: [SettingsFormOrganism, WorkspacePreferencesOrganism, ProviderInvestigationOrganism],
+  imports: [SettingsFormOrganism, WorkspacePreferencesOrganism, ProviderInvestigationOrganism, JiraInvestigationOrganism],
   templateUrl: "./settings-template.component.html",
   styleUrl: "./settings-template.component.css",
 })
