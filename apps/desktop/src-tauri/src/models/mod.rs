@@ -1,10 +1,12 @@
 pub(crate) mod activity;
 pub(crate) mod host_status;
 pub(crate) mod ipc_error;
+pub(crate) mod jira_investigation;
 pub(crate) mod kanban;
 pub(crate) mod manager;
 pub(crate) mod overview;
 pub(crate) mod presentation;
+pub(crate) mod project_knowledge;
 pub(crate) mod provider_investigation;
 pub(crate) mod reports;
 pub(crate) mod session_control;

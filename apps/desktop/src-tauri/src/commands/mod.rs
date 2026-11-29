@@ -1,6 +1,7 @@
 pub(crate) mod activity;
 pub(crate) mod host;
-pub(crate) mod kanban;
+pub(crate) mod jira_investigation;
+mod kanban;
 pub(crate) mod manager;
 pub(crate) mod overview;
 mod provider_investigation;
@@ -50,6 +51,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             settings::read_settings,
             settings::save_settings,
             workspaces::workspace_repository_discovery,
+            workspaces::workspace_project_knowledge,
             workspaces::read_workspace_registry,
             workspaces::unlock_workspace_registry,
             workspaces::create_workspace,
@@ -61,6 +63,11 @@ pub(crate) fn registry() -> Builder<Wry> {
             provider_investigation::decide_provider_investigation,
             provider_investigation::revoke_provider_investigation,
             provider_investigation::run_provider_investigation,
+            jira_investigation::read_jira_investigation,
+            jira_investigation::unlock_jira_investigation,
+            jira_investigation::decide_jira_investigation,
+            jira_investigation::revoke_jira_investigation,
+            jira_investigation::run_jira_investigation,
             update::update_desktop,
         ])
         .error_handling(ErrorHandlingMode::Result)

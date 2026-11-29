@@ -20,10 +20,13 @@
     "allow-save-report-preferences", "allow-clear-report-history",
     "allow-read-settings", "allow-save-settings", "allow-update-desktop",
     "allow-workspace-repository-discovery",
+    "allow-workspace-project-knowledge",
     "allow-read-workspace-registry", "allow-unlock-workspace-registry",
     "allow-create-workspace", "allow-select-workspace", "allow-choose-workspace-onboarding",
     "allow-pick-workspace-root",
     "allow-read-provider-investigation", "allow-unlock-provider-investigation",
-    "allow-decide-provider-investigation", "allow-revoke-provider-investigation", "allow-run-provider-investigation"
+    "allow-decide-provider-investigation", "allow-revoke-provider-investigation", "allow-run-provider-investigation",
+    "allow-read-jira-investigation", "allow-unlock-jira-investigation", "allow-decide-jira-investigation",
+    "allow-revoke-jira-investigation", "allow-run-jira-investigation"
   ]
 }

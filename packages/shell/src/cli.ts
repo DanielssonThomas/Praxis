@@ -15,6 +15,7 @@ import { overviewRoutesFromEnv } from "./overview-server.js";
 import { reportsRoutesFromEnv } from "./reports-server.js";
 import { workspaceRoutesFromEnv } from "./workspaces.js";
 import { providerInvestigationRoutesFromEnv } from "./provider-investigation.js";
+import { projectKnowledgeRoutesFromEnv } from "./project-knowledge.js";
 
 const desktopLaunch = process.env.PRAXIS_DESKTOP_HOST === "1";
 const desktopConnection: {
@@ -69,6 +70,7 @@ const managerForeground = managerForegroundFromEnv(
 const reports = await reportsRoutesFromEnv(config);
 const workspaces = workspaceRoutesFromEnv();
 const providerInvestigation = providerInvestigationRoutesFromEnv();
+const projectKnowledge = projectKnowledgeRoutesFromEnv();
 const assets = new Map([
   ["/", { url: new URL("../web/index.html", import.meta.url), type: "text/html; charset=utf-8" }],
   ["/assets/shell.css", { url: new URL("../web/shell.css", import.meta.url), type: "text/css; charset=utf-8" }],
@@ -116,6 +118,7 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
   if (await reports?.serve(request, response)) return;
   if (await workspaces?.serve(request, response)) return;
   if (await providerInvestigation?.serve(request, response)) return;
+  if (await projectKnowledge?.serve(request, response)) return;
   const path = request.url?.split("?")[0] ?? "";
   const asset = assets.get(path);
   if (asset === undefined) {
@@ -158,6 +161,7 @@ server.once("close", () => {
   reports?.close();
   workspaces?.close();
   providerInvestigation?.close();
+  projectKnowledge?.close();
 });
 server.listen(port, "127.0.0.1", () => {
   void hermesWorktrees?.list().catch(() => {});

@@ -40,6 +40,7 @@ export const commands = {
 	readSettings: (options?: InvokeOptions) => typedError<PortableSettings_Serialize, WorkflowError>(__TAURI_INVOKE("read_settings", undefined, options)),
 	saveSettings: (settings: PortableSettings_Deserialize, options?: InvokeOptions) => typedError<PortableSettings_Serialize, WorkflowError>(__TAURI_INVOKE("save_settings", { settings }, options)),
 	workspaceRepositoryDiscovery: (request: DiscoveryRequest, options?: InvokeOptions) => typedError<DiscoveryResult_Serialize, WorkflowError>(__TAURI_INVOKE("workspace_repository_discovery", { request }, options)),
+	workspaceProjectKnowledge: (request: ProjectKnowledgeRequest_Deserialize, options?: InvokeOptions) => typedError<ProjectKnowledgeView_Serialize, WorkflowError>(__TAURI_INVOKE("workspace_project_knowledge", { request }, options)),
 	readWorkspaceRegistry: (options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("read_workspace_registry", undefined, options)),
 	unlockWorkspaceRegistry: (credential: string, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_workspace_registry", { credential }, options)),
 	createWorkspace: (workspace: CreateWorkspace, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("create_workspace", { workspace }, options)),
@@ -51,6 +52,11 @@ export const commands = {
 	decideProviderInvestigation: (decision: InvestigationDecision, options?: InvokeOptions) => typedError<ProviderInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("decide_provider_investigation", { decision }, options)),
 	revokeProviderInvestigation: (revocation: InvestigationRevoke, options?: InvokeOptions) => typedError<ProviderInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("revoke_provider_investigation", { revocation }, options)),
 	runProviderInvestigation: (run: InvestigationRun, options?: InvokeOptions) => typedError<ProviderInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("run_provider_investigation", { run }, options)),
+	readJiraInvestigation: (options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("read_jira_investigation", undefined, options)),
+	unlockJiraInvestigation: (credential: string, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_jira_investigation", { credential }, options)),
+	decideJiraInvestigation: (decision: JiraDecision, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("decide_jira_investigation", { decision }, options)),
+	revokeJiraInvestigation: (revocation: InvestigationRevoke, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("revoke_jira_investigation", { revocation }, options)),
+	runJiraInvestigation: (run: JiraRun, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("run_jira_investigation", { run }, options)),
 	updateDesktop: (progress: Channel<DesktopUpdateProgress>, options?: InvokeOptions) => typedError<DesktopUpdateResult, WorkflowError>(__TAURI_INVOKE("update_desktop", { progress }, options)),
 };
 
@@ -95,6 +101,14 @@ export type BudgetPreferences_Serialize = {
 export type ChooseWorkspaceOnboarding = {
 	id: string,
 	decision: WorkspaceDiscoveryDecision,
+};
+
+export type ConfirmProjectKnowledge = {
+	workspaceId: string,
+	repositoryId: string,
+	checkoutId: string,
+	fingerprint: string,
+	factId: string,
 };
 
 export type ContextCapacitySource = "configured" | "estimated";
@@ -333,6 +347,338 @@ export type IssueSection = "requirements" | "acceptance_criteria";
 
 export type IssueState = "open" | "closed";
 
+export type JiraAdministrativeContext = "unknown";
+
+export type JiraAvailability = "available" | "permission_denied" | "unavailable";
+
+export type JiraConsent = JiraConsent_Serialize | JiraConsent_Deserialize;
+
+export type JiraConsent_Deserialize = {
+	schemaVersion: number,
+	id: string,
+	workspaceId: string,
+	provider: JiraProvider,
+	site: string,
+	context: InvestigationContext,
+	resources: JiraResource[],
+	operations: JiraOperation[],
+	status: InvestigationStatus,
+	decidedAt: string,
+	revokedAt?: string | null,
+};
+
+export type JiraConsent_Serialize = {
+	schemaVersion: number,
+	id: string,
+	workspaceId: string,
+	provider: JiraProvider,
+	site: string,
+	context: InvestigationContext,
+	resources: JiraResource[],
+	operations: JiraOperation[],
+	status: InvestigationStatus,
+	decidedAt: string,
+	revokedAt: string | null,
+};
+
+export type JiraDecision = {
+	workspaceId: string,
+	provider: JiraProvider,
+	site: string,
+	contextId: string,
+	decision: InvestigationDecisionKind,
+	resources: JiraResource[],
+};
+
+export type JiraFieldEvidence = JiraFieldEvidence_Serialize | JiraFieldEvidence_Deserialize;
+
+export type JiraFieldEvidence_Deserialize = {
+	id: string,
+	name?: string | null,
+	schema?: JiraFieldSchema_Deserialize | null,
+	value: unknown,
+	truncated: boolean,
+};
+
+export type JiraFieldEvidence_Serialize = {
+	id: string,
+	name: string | null,
+	schema: JiraFieldSchema_Serialize | null,
+	value: unknown,
+	truncated: boolean,
+};
+
+export type JiraFieldSchema = JiraFieldSchema_Serialize | JiraFieldSchema_Deserialize;
+
+export type JiraFieldSchema_Deserialize = {
+	type?: string | null,
+	items?: string | null,
+	system?: string | null,
+	custom?: string | null,
+	customId?: string | null,
+};
+
+export type JiraFieldSchema_Serialize = {
+	type?: string,
+	items?: string,
+	system?: string,
+	custom?: string,
+	customId?: string,
+};
+
+export type JiraInvestigation = JiraInvestigation_Serialize | JiraInvestigation_Deserialize;
+
+export type JiraInvestigation_Deserialize = {
+	workspace?: InvestigationWorkspace | null,
+	provider: JiraProvider,
+	site?: string | null,
+	principal: string,
+	connected: boolean,
+	context: InvestigationContext,
+	modelAssisted: InvestigationAvailability,
+	canInvestigate: boolean,
+	consent?: JiraConsent_Deserialize | null,
+	issues: JiraIssueSnapshot_Deserialize[],
+	metadata: JiraMetadata_Deserialize[],
+	transitions: JiraTransitionSnapshot_Deserialize[],
+	links: JiraLinkSnapshot_Deserialize[],
+	schemaChanges: JiraSchemaChange_Deserialize[],
+};
+
+export type JiraInvestigation_Serialize = {
+	workspace: InvestigationWorkspace | null,
+	provider: JiraProvider,
+	site: string | null,
+	principal: string,
+	connected: boolean,
+	context: InvestigationContext,
+	modelAssisted: InvestigationAvailability,
+	canInvestigate: boolean,
+	consent: JiraConsent_Serialize | null,
+	issues: JiraIssueSnapshot_Serialize[],
+	metadata: JiraMetadata_Serialize[],
+	transitions: JiraTransitionSnapshot_Serialize[],
+	links: JiraLinkSnapshot_Serialize[],
+	schemaChanges: JiraSchemaChange_Serialize[],
+};
+
+export type JiraIssueSnapshot = JiraIssueSnapshot_Serialize | JiraIssueSnapshot_Deserialize;
+
+export type JiraIssueSnapshot_Deserialize = {
+	id: string,
+	key: string,
+	url: string,
+	observedAt: string,
+	project: JiraProject,
+	issueType: JiraNamedId,
+	status: JiraNamedId,
+	fields: JiraFieldEvidence_Deserialize[],
+	fieldsOmitted: boolean,
+	requirements: JiraRequirement[],
+	questions: JiraQuestion[],
+};
+
+export type JiraIssueSnapshot_Serialize = {
+	id: string,
+	key: string,
+	url: string,
+	observedAt: string,
+	project: JiraProject,
+	issueType: JiraNamedId,
+	status: JiraNamedId,
+	fields: JiraFieldEvidence_Serialize[],
+	fieldsOmitted: boolean,
+	requirements: JiraRequirement[],
+	questions: JiraQuestion[],
+};
+
+export type JiraLink = JiraLink_Serialize | JiraLink_Deserialize;
+
+export type JiraLinkSnapshot = JiraLinkSnapshot_Serialize | JiraLinkSnapshot_Deserialize;
+
+export type JiraLinkSnapshot_Deserialize = {
+	projectId: string,
+	issueKey: string,
+	url: string,
+	observedAt: string,
+	availability: JiraAvailability,
+	links: JiraLink_Deserialize[],
+};
+
+export type JiraLinkSnapshot_Serialize = {
+	projectId: string,
+	issueKey: string,
+	url: string,
+	observedAt: string,
+	availability: JiraAvailability,
+	links: JiraLink_Serialize[],
+};
+
+export type JiraLink_Deserialize = {
+	id: string,
+	relationship?: string | null,
+	url: string,
+};
+
+export type JiraLink_Serialize = {
+	id: string,
+	relationship: string | null,
+	url: string,
+};
+
+export type JiraMetadata = JiraMetadata_Serialize | JiraMetadata_Deserialize;
+
+export type JiraMetadataField = JiraMetadataField_Serialize | JiraMetadataField_Deserialize;
+
+export type JiraMetadataField_Deserialize = {
+	id: string,
+	name?: string | null,
+	schema?: JiraFieldSchema_Deserialize | null,
+	required?: boolean | null,
+};
+
+export type JiraMetadataField_Serialize = {
+	id: string,
+	name: string | null,
+	schema: JiraFieldSchema_Serialize | null,
+	required: boolean | null,
+};
+
+export type JiraMetadata_Deserialize = {
+	projectId: string,
+	issueTypeId: string,
+	url: string,
+	observedAt: string,
+	availability: JiraAvailability,
+	pageComplete: boolean,
+	administrativeContext: JiraAdministrativeContext,
+	fields: JiraMetadataField_Deserialize[],
+};
+
+export type JiraMetadata_Serialize = {
+	projectId: string,
+	issueTypeId: string,
+	url: string,
+	observedAt: string,
+	availability: JiraAvailability,
+	pageComplete: boolean,
+	administrativeContext: JiraAdministrativeContext,
+	fields: JiraMetadataField_Serialize[],
+};
+
+export type JiraNamedId = {
+	id: string,
+	name: string,
+};
+
+export type JiraOperation = "read_jira_issue" | "read_jira_fields" | "read_jira_transitions" | "read_jira_links";
+
+export type JiraProject = {
+	id: string,
+	key: string,
+	name: string,
+};
+
+export type JiraProvider = "jira";
+
+export type JiraQuestion = {
+	kind: JiraQuestionKind,
+	fields: string[],
+	text: string,
+};
+
+export type JiraQuestionKind = "ambiguous_field" | "conflict";
+
+export type JiraRequirement = {
+	kind: JiraRequirementKind,
+	fieldId: string,
+	text: string,
+};
+
+export type JiraRequirementKind = "explicit" | "inferred";
+
+export type JiraResource = { kind: "jira_issue"; projectId: string; issueKey: string } | { kind: "jira_fields"; projectId: string; issueTypeId: string } | { kind: "jira_transitions"; projectId: string; issueKey: string } | { kind: "jira_links"; projectId: string; issueKey: string };
+
+export type JiraRun = {
+	workspaceId: string,
+	consentId: string,
+	contextId: string,
+	operation: JiraOperation,
+	resource: JiraResource,
+};
+
+export type JiraSchemaChange = JiraSchemaChange_Serialize | JiraSchemaChange_Deserialize;
+
+export type JiraSchemaChange_Deserialize = {
+	projectId: string,
+	issueTypeId: string,
+	fieldId: string,
+	source: JiraSchemaSource,
+	url: string,
+	observedAt: string,
+	before: JiraFieldSchema_Deserialize,
+	after: JiraFieldSchema_Deserialize,
+	previousUrl: string,
+	previouslyObservedAt: string,
+};
+
+export type JiraSchemaChange_Serialize = {
+	projectId: string,
+	issueTypeId: string,
+	fieldId: string,
+	source: JiraSchemaSource,
+	url: string,
+	observedAt: string,
+	before: JiraFieldSchema_Serialize,
+	after: JiraFieldSchema_Serialize,
+	previousUrl: string,
+	previouslyObservedAt: string,
+};
+
+export type JiraSchemaSource = "issue" | "create_metadata";
+
+export type JiraTransition = JiraTransition_Serialize | JiraTransition_Deserialize;
+
+export type JiraTransitionSnapshot = JiraTransitionSnapshot_Serialize | JiraTransitionSnapshot_Deserialize;
+
+export type JiraTransitionSnapshot_Deserialize = {
+	projectId: string,
+	issueKey: string,
+	status: JiraNamedId,
+	url: string,
+	observedAt: string,
+	principal: string,
+	availability: JiraAvailability,
+	transitions: JiraTransition_Deserialize[],
+};
+
+export type JiraTransitionSnapshot_Serialize = {
+	projectId: string,
+	issueKey: string,
+	status: JiraNamedId,
+	url: string,
+	observedAt: string,
+	principal: string,
+	availability: JiraAvailability,
+	transitions: JiraTransition_Serialize[],
+};
+
+export type JiraTransition_Deserialize = {
+	id: string,
+	name: string,
+	to: JiraNamedId,
+	available?: boolean | null,
+	fields: JiraMetadataField_Deserialize[],
+};
+
+export type JiraTransition_Serialize = {
+	id: string,
+	name: string,
+	to: JiraNamedId,
+	available: boolean | null,
+	fields: JiraMetadataField_Serialize[],
+};
+
 export type KanbanBoard = KanbanBoard_Serialize | KanbanBoard_Deserialize;
 
 export type KanbanBoard_Deserialize = {
@@ -397,6 +743,84 @@ export type KanbanTask_Serialize = {
 	status: string,
 	assignee: string | null,
 	links: KanbanIssue[],
+};
+
+export type KnowledgeConfirmation = {
+	priorStatus: KnowledgeFactStatus,
+	confirmedAt: string,
+};
+
+export type KnowledgeFact = KnowledgeFact_Serialize | KnowledgeFact_Deserialize;
+
+export type KnowledgeFactCategory = "purpose" | "alias" | "technology" | "readme" | "policy" | "skill" | "hook" | "verification" | "convention" | "relationship";
+
+export type KnowledgeFactStatus = "declared" | "observed" | "inferred" | "confirmed" | "unknown";
+
+export type KnowledgeFact_Deserialize = {
+	id: string,
+	category: KnowledgeFactCategory,
+	status: KnowledgeFactStatus,
+	summary: string,
+	source: KnowledgeSource_Deserialize,
+	targetRepositoryId?: string | null,
+	targetSource?: KnowledgeTargetSource_Deserialize | null,
+	confirmation?: KnowledgeConfirmation | null,
+};
+
+export type KnowledgeFact_Serialize = {
+	id: string,
+	category: KnowledgeFactCategory,
+	status: KnowledgeFactStatus,
+	summary: string,
+	source: KnowledgeSource_Serialize,
+	targetRepositoryId: string | null,
+	targetSource: KnowledgeTargetSource_Serialize | null,
+	confirmation: KnowledgeConfirmation | null,
+};
+
+export type KnowledgeInspection = {
+	repositoryId: string,
+	checkoutId: string,
+	commit: string,
+	fingerprint: string,
+	inspectedAt: string,
+	fresh: boolean,
+	needsRefresh: boolean,
+};
+
+export type KnowledgeSource = KnowledgeSource_Serialize | KnowledgeSource_Deserialize;
+
+export type KnowledgeSource_Deserialize = {
+	commit: string,
+	path?: string | null,
+	blob?: string | null,
+	history: string[],
+};
+
+export type KnowledgeSource_Serialize = {
+	commit: string,
+	path: string | null,
+	blob: string | null,
+	history: string[],
+};
+
+export type KnowledgeTargetSource = KnowledgeTargetSource_Serialize | KnowledgeTargetSource_Deserialize;
+
+export type KnowledgeTargetSource_Deserialize = {
+	repositoryId: string,
+	checkoutId: string,
+	source: KnowledgeSource_Deserialize,
+};
+
+export type KnowledgeTargetSource_Serialize = {
+	repositoryId: string,
+	checkoutId: string,
+	source: KnowledgeSource_Serialize,
+};
+
+export type KnowledgeWorkspace = {
+	id: string,
+	name: string,
 };
 
 export type ManagerAction = "inspect_task" | "inspect_worker" | "report_worker" | "request_action" | "search_web" | "read_web" | "read_file" | "search_files" | "edit_file" | "run_command" | "delegate" | "run_tool";
@@ -590,6 +1014,30 @@ export type PortableSettings_Serialize = {
 	reports?: ReportPreferences_Serialize,
 };
 
+export type ProjectKnowledgeRequest = ProjectKnowledgeRequest_Serialize | ProjectKnowledgeRequest_Deserialize;
+
+export type ProjectKnowledgeRequest_Deserialize = { action: "read"; data: ReadProjectKnowledge_Deserialize } | { action: "refresh"; data: RefreshProjectKnowledge } | { action: "confirm"; data: ConfirmProjectKnowledge };
+
+export type ProjectKnowledgeRequest_Serialize = { action: "read"; data: ReadProjectKnowledge_Serialize } | { action: "refresh"; data: RefreshProjectKnowledge } | { action: "confirm"; data: ConfirmProjectKnowledge };
+
+export type ProjectKnowledgeView = ProjectKnowledgeView_Serialize | ProjectKnowledgeView_Deserialize;
+
+export type ProjectKnowledgeView_Deserialize = {
+	workspace: KnowledgeWorkspace,
+	repositories: RegisteredRepository[],
+	inspection?: KnowledgeInspection | null,
+	facts: KnowledgeFact_Deserialize[],
+	superseded: SupersededKnowledge[],
+};
+
+export type ProjectKnowledgeView_Serialize = {
+	workspace: KnowledgeWorkspace,
+	repositories: RegisteredRepository[],
+	inspection: KnowledgeInspection | null,
+	facts: KnowledgeFact_Serialize[],
+	superseded: SupersededKnowledge[],
+};
+
 export type ProviderInvestigation = ProviderInvestigation_Serialize | ProviderInvestigation_Deserialize;
 
 export type ProviderInvestigation_Deserialize = {
@@ -623,6 +1071,24 @@ export type ProviderInvestigation_Serialize = {
 };
 
 export type ProviderSetup = "ready" | "choose";
+
+export type ReadProjectKnowledge = ReadProjectKnowledge_Serialize | ReadProjectKnowledge_Deserialize;
+
+export type ReadProjectKnowledge_Deserialize = {
+	workspaceId: string,
+	repositoryId?: string | null,
+};
+
+export type ReadProjectKnowledge_Serialize = {
+	workspaceId: string,
+	repositoryId: string | null,
+};
+
+export type RefreshProjectKnowledge = {
+	workspaceId: string,
+	repositoryId: string,
+	checkoutId: string,
+};
 
 export type RegisterRepositories = {
 	id: string,
@@ -981,6 +1447,11 @@ export type SetupRequest_Deserialize = {
 export type SetupRequest_Serialize = {
 	approved: boolean,
 	provider: SetupProviderSelection_Serialize | null,
+};
+
+export type SupersededKnowledge = {
+	commit: string,
+	inspectedAt: string,
 };
 
 export type TaskSummary = {

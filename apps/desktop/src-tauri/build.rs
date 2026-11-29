@@ -35,6 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "read_settings",
         "save_settings",
         "workspace_repository_discovery",
+        "workspace_project_knowledge",
         "read_workspace_registry",
         "unlock_workspace_registry",
         "create_workspace",
@@ -46,6 +47,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "decide_provider_investigation",
         "revoke_provider_investigation",
         "run_provider_investigation",
+        "read_jira_investigation",
+        "unlock_jira_investigation",
+        "decide_jira_investigation",
+        "revoke_jira_investigation",
+        "run_jira_investigation",
         "update_desktop",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))?;
