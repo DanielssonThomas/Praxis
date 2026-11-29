@@ -83,6 +83,7 @@
               @if (relocationWorkspace() === workspace.id) {
                 <praxis-repository-relocation [workspaceId]="workspace.id" [parentBusy]="busy" (accessLost)="relocationAccessLost()" />
               }
+              <praxis-project-knowledge [workspaceId]="workspace.id" />
             </div>
           }
         } @else {

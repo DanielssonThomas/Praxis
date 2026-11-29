@@ -155,7 +155,7 @@ export async function readGitLayout(root: string, markerName: string, roots: rea
   signal?.throwIfAborted();
   if (!checkoutRootAnchor || checkoutRootAnchor !== await anchor(root)) throw new GitLayoutError("unavailable");
   return {
-    label: basename(root), gitDirectory, commonDirectory, linked: gitDirectory !== commonDirectory,
+    label: basename(root), gitDirectory, commonDirectory, linked: gitDirectory !== commonDirectory, head: head.trimEnd(),
     repositoryAnchor: await anchor(commonDirectory), checkoutAnchor: await anchor(gitDirectory),
     checkoutRootAnchor,
     remoteKey: remote?.key ?? null, remoteLabel: remote?.label ?? null, configIssue,
