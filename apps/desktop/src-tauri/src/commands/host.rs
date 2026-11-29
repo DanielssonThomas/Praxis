@@ -7,6 +7,7 @@ use crate::models::setup::{
 use crate::services::host_http::HostClient;
 use crate::services::setup::{DesktopSetup, open_provider_page, setup_failed};
 use crate::state::host::ManagedHost;
+use std::time::Duration;
 use tauri::{AppHandle, Manager, State, ipc::Channel};
 
 #[tauri::command]
@@ -34,7 +35,11 @@ pub(crate) async fn host_status(
 
 #[tauri::command]
 #[specta::specta]
-pub(crate) fn retry_host(host: State<'_, ManagedHost>) -> Result<(), IpcError> {
+pub(crate) fn retry_host(
+    host: State<'_, ManagedHost>,
+    setup: State<'_, DesktopSetup>,
+) -> Result<(), IpcError> {
+    let _lease = setup.reserve()?;
     host.retry()
         .map_err(|message| IpcError::new(IpcErrorCode::HostRetryFailed, message))
 }
@@ -60,7 +65,7 @@ pub(crate) async fn apply_setup(
 ) -> Result<SetupInventory, IpcError> {
     let setup = setup.inner().clone();
     let setup_progress = progress.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    let (result, _lease) = tauri::async_runtime::spawn_blocking(move || {
         setup.apply(request, |stage| {
             let _ = setup_progress.send(stage);
         })
@@ -69,8 +74,18 @@ pub(crate) async fn apply_setup(
     .map_err(setup_failed)??;
     if result.can_connect() {
         let _ = progress.send(SetupProgress::Connecting);
-        host.reload()
+        let starting = host
+            .reload()
             .map_err(|message| IpcError::new(IpcErrorCode::HostRetryFailed, message))?;
+        tauri::async_runtime::spawn_blocking(move || starting.recv_timeout(Duration::from_secs(3)))
+            .await
+            .map_err(setup_failed)?
+            .map_err(|_| {
+                IpcError::new(
+                    IpcErrorCode::HostRetryFailed,
+                    "Praxis prepared the connection. Retry the local host to connect.",
+                )
+            })?;
     }
     Ok(result)
 }

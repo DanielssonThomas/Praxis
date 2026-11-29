@@ -16,6 +16,7 @@ export class HostLaunchService {
   readonly canRetry = signal(false);
   readonly retrying = signal(false);
   private pendingCheck?: Promise<void>;
+  private statusRevision = 0;
   private destroyed = false;
   private timer?: ReturnType<typeof setTimeout>;
   private readonly visibilityChanged = () => {
@@ -55,10 +56,19 @@ export class HostLaunchService {
     return this.pendingCheck ??= this.checkStatus();
   }
 
+  async refreshAfterReload(): Promise<void> {
+    this.statusRevision += 1;
+    this.managerConnection.set("unavailable");
+    await this.pendingCheck;
+    await this.refresh();
+  }
+
   private async checkStatus(): Promise<void> {
+    const revision = this.statusRevision;
     let nextPoll = HEALTH_CHECK_INTERVAL_MS;
     try {
       const result = await this.bridge.hostStatus();
+      if (revision !== this.statusRevision) return;
       if (result.status === "error") {
         const error = result.error;
         const known = error?.code === "host_unavailable" || error?.code === "host_timed_out"
@@ -75,7 +85,7 @@ export class HostLaunchService {
       this.canRetry.set(false);
       nextPoll = result.data.retryAfterMs ?? nextPoll;
     } catch {
-      this.reportFailure("The local Praxis host status is unavailable.");
+      if (revision === this.statusRevision) this.reportFailure("The local Praxis host status is unavailable.");
     } finally {
       this.pendingCheck = undefined;
       clearTimeout(this.timer);

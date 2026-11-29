@@ -4,6 +4,8 @@
   display: grid;
   justify-items: center;
   gap: 0.55rem;
+  min-block-size: 9rem;
+  align-content: center;
   padding-block: 1rem;
   text-align: center;
 }

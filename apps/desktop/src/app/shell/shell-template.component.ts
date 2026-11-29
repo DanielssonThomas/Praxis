@@ -1,8 +1,8 @@
-import { Component, effect, inject, signal } from "@angular/core";
+import { afterNextRender, Component, computed, effect, inject, Injector, signal, viewChild } from "@angular/core";
 import { Title } from "@angular/platform-browser";
 import { RouterOutlet } from "@angular/router";
 import { ActivityPanelOrganism, ActivityService } from "../features/activity";
-import { SetupGuideOrganism } from "../features/setup";
+import { SetupActivity, SetupGuideOrganism } from "../features/setup";
 import { DesktopBridge } from "../native/desktop-bridge.service";
 import { CommandBarMolecule } from "./command-bar/command-bar-molecule.component";
 import { MANAGER_COMMANDS } from "./manager-commands";
@@ -20,6 +20,11 @@ import { WorkspaceAccessService } from "./workspace-access.service";
 })
 export class ShellTemplate {
   private readonly desktop = inject(DesktopBridge);
+  private readonly setup = inject(SetupActivity);
+  private readonly injector = inject(Injector);
+  private readonly composer = viewChild(CommandBarMolecule);
+  protected readonly handingOff = signal(false);
+  protected readonly setupBusy = computed(() => this.setup.busy() || this.handingOff());
   protected readonly managerCommands = inject(MANAGER_COMMANDS);
   private readonly title = inject(Title);
   protected readonly access = inject(WorkspaceAccessService);
@@ -39,11 +44,23 @@ export class ShellTemplate {
   }
 
   protected async openWorkspace(): Promise<void> {
-    if (this.access.enter()) await this.navigation.navigate("manager", { onSameUrlNavigation: "reload" });
+    if (this.setupBusy()) return;
+    this.handingOff.set(true);
+    try {
+      if (!this.access.enter()) return;
+      await this.navigation.navigate("manager", { onSameUrlNavigation: "reload" });
+      afterNextRender({ write: () => this.composer()?.focus() }, { injector: this.injector });
+    } finally {
+      this.handingOff.set(false);
+    }
+  }
+
+  protected toggleActivity(): void {
+    if (!this.setupBusy()) this.activity.toggle();
   }
 
   protected async submit(value: string): Promise<void> {
-    if (!this.access.open()) return;
+    if (!this.access.open() || this.setupBusy()) return;
     const command = resolveCommand(value, this.navigation.view().id, this.managerCommands.composerContext() !== null);
     switch (command.kind) {
       case "empty":

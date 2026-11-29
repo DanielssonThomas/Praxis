@@ -7,6 +7,8 @@ import {
 } from "../../../native/desktop-bridge.service";
 import { HostLaunchService } from "../../../native/host-launch.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
+import type { SetupAttempt } from "../setup-activity.model";
+import { SetupActivity } from "../setup-activity.service";
 import { managerSetupFor } from "./setup-platform.model";
 import { effortLabels, preferredEffort, preferredModel, setupRoles, type SetupRole } from "./setup-model-selection.model";
 import { SetupOperationMolecule } from "./setup-operation-molecule.component";
@@ -25,8 +27,12 @@ export class SetupGuideOrganism {
   readonly workspaceRequested = output<void>();
   private readonly injector = inject(Injector);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly activity = inject(SetupActivity);
+  private activeAttempt: SetupAttempt | null = null;
+  protected readonly busy = this.activity.busy;
   private readonly bridge = inject(DesktopBridge);
   private readonly setupTitle = viewChild<ElementRef<HTMLHeadingElement>>("setupTitle");
+  private readonly signInStatus = viewChild<ElementRef<HTMLParagraphElement>>("signInStatus");
   private providerSelectedByUser = false;
   private readonly environment = signal<SetupEnvironment | null>(null);
   protected readonly platform = computed(() => {
@@ -43,7 +49,7 @@ export class SetupGuideOrganism {
   });
   protected readonly scanning = signal(false);
   protected readonly operation = signal<SetupOperation | null>(null);
-  private downloadedHermes = false;
+  private downloadedForSignIn = false;
   protected readonly providerKind = signal<SetupProviderKind | null>(null);
   protected readonly providerLabels: Record<SetupProviderKind, string> = {
     existingHermes: "Detected Hermes model",
@@ -76,13 +82,15 @@ export class SetupGuideOrganism {
   protected readonly catalogProblem = signal("");
   protected readonly allowHermesInstall = signal(false);
   protected readonly codexStarting = signal(false);
+  protected readonly codexVerifying = signal(false);
+  protected readonly codexActing = signal(false);
   protected readonly codexStatus = signal<SetupCodexStatus | null>(null);
   protected readonly codexBusy = computed(() => this.codexStarting() || this.codexStatus()?.stage === "pending");
   protected readonly codexNeedsInstall = computed(() => !this.inventory()?.hermesVersion);
   protected readonly codexOffersInstall = computed(() =>
     this.codexNeedsInstall() || (!this.inventory()?.hermesReady && this.codexStatus()?.stage === "failed"));
   private signInTimer: number | undefined;
-  private signInSequence = 0;
+  private signInRevision = 0;
   protected readonly apiKey = signal("");
   protected readonly revealKey = signal(false);
   protected readonly providerReady = computed(() => {
@@ -95,7 +103,7 @@ export class SetupGuideOrganism {
   });
   protected readonly canApprove = computed(() => {
     const inventory = this.checklist();
-    if (!inventory || this.operation() || this.scanning() || this.codexBusy() || this.catalogLoading() ||
+    if (!inventory || this.operation() || this.busy() ||
       (inventory.axiomRequired && !inventory.axiomReady)) return false;
     return this.providerReady();
   });
@@ -115,8 +123,8 @@ export class SetupGuideOrganism {
   constructor() {
     this.destroyRef.onDestroy(() => {
       this.catalogSequence += 1;
-      this.signInSequence += 1;
       window.clearTimeout(this.signInTimer);
+      if (this.activeAttempt) this.end(this.activeAttempt);
     });
     if (this.host.native) {
       void this.bridge.setupEnvironment().then((result) => {
@@ -131,26 +139,59 @@ export class SetupGuideOrganism {
     }
   }
 
+  private begin(kind: SetupAttempt["kind"]): SetupAttempt | null {
+    if (this.operation() || this.destroyRef.destroyed) return null;
+    const attempt = this.activity.begin(kind);
+    if (attempt) this.activeAttempt = attempt;
+    return attempt;
+  }
+
+  private current(attempt: SetupAttempt): boolean {
+    return !this.destroyRef.destroyed && this.activity.current(attempt);
+  }
+
+  private end(attempt: SetupAttempt): void {
+    this.activity.finish(attempt);
+    if (this.activeAttempt === attempt) this.activeAttempt = null;
+  }
+
   protected async scanSetup(): Promise<void> {
-    if (this.scanning() || this.operation()) return;
+    const attempt = this.begin("check");
+    if (!attempt) return;
+    try {
+      const detected = await this.scan(attempt);
+      if (detected) await this.loadCatalog(attempt);
+    } finally {
+      this.end(attempt);
+    }
+  }
+
+  private async scan(attempt: SetupAttempt): Promise<boolean> {
     this.scanning.set(true);
     this.setupStatus.set("");
     try {
       const result = await this.bridge.inspectSetup();
+      if (!this.current(attempt)) return false;
+      let detected = false;
       if (result.status === "ok") {
         this.inventory.set(result.data);
-        this.refreshProviderSelection(result.data);
+        detected = this.refreshProviderSelection(result.data);
       } else this.setupStatus.set(result.error.message);
       await this.host.refresh();
+      return detected;
     } catch {
-      this.setupStatus.set("Praxis could not check the local requirements.");
+      if (this.current(attempt)) this.setupStatus.set("Praxis could not check the local requirements.");
+      return false;
     } finally {
-      this.scanning.set(false);
+      if (this.current(attempt)) this.scanning.set(false);
     }
   }
 
   protected async applySetup(): Promise<void> {
     if (!this.canApprove()) return;
+    const attempt = this.begin("apply");
+    if (!attempt) return;
+    let downloaded = this.downloadedForSignIn;
     this.operation.set({ kind: "working", stage: "checkingRequirements" });
     this.setupStatus.set("");
     this.revealKey.set(false);
@@ -166,8 +207,12 @@ export class SetupGuideOrganism {
           workerEffort: this.roleEfforts.Worker(),
           apiKey: this.hostedProvider() ? this.apiKey().trim() || null : null,
         } : null,
-      }, (stage) => this.updateProgress(stage));
-      if (this.destroyRef.destroyed) return;
+      }, (stage) => {
+        if (!this.current(attempt)) return;
+        if (stage === "verifyingHermes") downloaded = true;
+        this.updateProgress(attempt, stage);
+      });
+      if (!this.current(attempt)) return;
       if (result.status === "error") {
         this.operation.set({ kind: "error", problem: result.error.message });
         return;
@@ -178,50 +223,56 @@ export class SetupGuideOrganism {
         this.operation.set({ kind: "error", problem: result.data.problem ?? "Praxis could not finish setting up this device." });
         return;
       }
-      await this.waitForSetupConnection();
+      await this.waitForSetupConnection(attempt, downloaded);
     } catch {
-      if (!this.destroyRef.destroyed) {
+      if (this.current(attempt)) {
         this.operation.set({ kind: "error", problem: "Praxis could not finish setting up this device." });
       }
+    } finally {
+      this.end(attempt);
     }
   }
 
-  private updateProgress(stage: SetupProgress): void {
-    if (this.destroyRef.destroyed || this.operation()?.kind !== "working") return;
-    if (stage === "verifyingHermes") this.downloadedHermes = true;
+  private updateProgress(attempt: SetupAttempt, stage: SetupProgress): void {
+    if (!this.current(attempt) || this.operation()?.kind !== "working") return;
     this.operation.set({ kind: "working", stage });
   }
 
-  private async waitForSetupConnection(): Promise<void> {
-    this.updateProgress("connecting");
-    void this.host.refresh();
+  private async waitForSetupConnection(attempt: SetupAttempt, downloaded: boolean): Promise<void> {
+    this.updateProgress(attempt, "connecting");
+    await this.host.refreshAfterReload();
+    if (!this.current(attempt)) return;
     const connected = await firstValueFrom(this.managerConnection.pipe(
-      filter((stage) => stage === "connected"),
+      filter((stage) => stage === "connected" && this.host.managerConnection() === "connected"),
       timeout({ first: CONNECTION_TIMEOUT_MS }),
       takeUntilDestroyed(this.destroyRef),
     ), { defaultValue: null }).catch(() => null);
-    if (this.destroyRef.destroyed) return;
-    this.operation.set(connected ? { kind: "complete", downloaded: this.downloadedHermes }
+    if (!this.current(attempt)) return;
+    this.operation.set(connected ? { kind: "complete", downloaded }
       : { kind: "error", problem: "Praxis could not connect to the Hermes Manager. Return to Setup and try again." });
   }
 
   protected dismissSetupResult(): void {
+    if (this.busy() || !this.operation() || this.operation()?.kind === "working") return;
     this.operation.set(null);
     afterNextRender({ write: () => this.setupTitle()?.nativeElement.focus() }, { injector: this.injector });
   }
 
   protected openWorkspace(): void {
+    if (this.busy() || (this.operation() && this.operation()?.kind !== "complete")) return;
     if (this.host.managerConnection() === "connected") this.workspaceRequested.emit();
     else this.operation.set({ kind: "error", problem: "The Hermes Manager connection was lost. Return to Setup to retry." });
   }
 
   protected selectProvider(value: string): void {
+    if (this.busy()) return;
     this.providerSelectedByUser = true;
     this.setProvider(this.inventory()?.providers.find(({ kind }) => kind === value));
+    if (this.providerOption()?.credentialDetected && (this.hostedProvider() || this.codexProvider())) void this.loadModels();
   }
 
-  private refreshProviderSelection(inventory: SetupInventory): void {
-    if (inventory.manual || inventory.provider === "ready") return;
+  private refreshProviderSelection(inventory: SetupInventory): boolean {
+    if (inventory.manual || inventory.provider === "ready") return false;
     const selected = this.providerOption();
     if (selected?.kind === "existingHermes") {
       this.syncRoleSelections();
@@ -230,7 +281,9 @@ export class SetupGuideOrganism {
         ({ kind, credentialDetected }) => kind === "existingHermes" || credentialDetected || kind === "ollama" || kind === "lmstudio",
       );
       this.setProvider(detected);
+      return Boolean(detected?.credentialDetected && (this.hostedProvider() || this.codexProvider()));
     }
+    return false;
   }
 
   private setProvider(option: SetupInventory["providers"][number] | undefined): void {
@@ -242,7 +295,6 @@ export class SetupGuideOrganism {
     this.setupStatus.set("");
     this.codexStatus.set(null);
     this.allowHermesInstall.set(false);
-    if (option?.credentialDetected && (this.hostedProvider() || this.codexProvider())) void this.loadModels();
   }
 
   protected effortsFor(role: SetupRole): SetupEffort[] {
@@ -250,6 +302,10 @@ export class SetupGuideOrganism {
   }
 
   protected selectRoleModel(role: SetupRole, model: string): void {
+    if (!this.busy()) this.setRoleModel(role, model);
+  }
+
+  private setRoleModel(role: SetupRole, model: string): void {
     this.roleModels[role].set(model);
     const option = this.providerOption();
     const preference = role === "Manager" ? option?.managerEffort : option?.workerEffort;
@@ -262,7 +318,7 @@ export class SetupGuideOrganism {
       if (reset) this.roleEfforts[role].set(null);
       const preferred = role === "Manager" ? option?.managerModel : option?.workerModel;
       const model = preferredModel(this.models(), reset ? "" : this.roleModels[role](), preferred ?? "");
-      this.selectRoleModel(role, model);
+      this.setRoleModel(role, model);
     }
   }
 
@@ -274,6 +330,7 @@ export class SetupGuideOrganism {
   }
 
   protected setApiKey(value: string): void {
+    if (this.busy()) return;
     this.apiKey.set(value);
     if (!this.catalogLoading() && !this.catalogModels() && !this.catalogProblem()) return;
     this.clearCatalog();
@@ -281,6 +338,16 @@ export class SetupGuideOrganism {
   }
 
   protected async loadModels(): Promise<void> {
+    const attempt = this.begin("check");
+    if (!attempt) return;
+    try {
+      await this.loadCatalog(attempt);
+    } finally {
+      this.end(attempt);
+    }
+  }
+
+  private async loadCatalog(attempt: SetupAttempt): Promise<void> {
     const provider = this.providerOption();
     if (!provider || this.catalogLoading() || (!provider.credentialDetected && !this.apiKey().trim())) return;
     const sequence = ++this.catalogSequence;
@@ -288,7 +355,7 @@ export class SetupGuideOrganism {
     this.catalogProblem.set("");
     try {
       const result = await this.bridge.setupModelCatalog({ kind: provider.kind, apiKey: this.apiKey().trim() || null });
-      if (sequence !== this.catalogSequence) return;
+      if (sequence !== this.catalogSequence || !this.current(attempt)) return;
       if (result.status === "ok") {
         if (result.data.models.length && (result.data.live || !this.catalogModels())) {
           this.catalogModels.set(result.data.models);
@@ -297,105 +364,193 @@ export class SetupGuideOrganism {
         this.catalogProblem.set(result.data.problem ?? "");
       } else this.catalogProblem.set(result.error.message);
     } catch {
-      if (sequence === this.catalogSequence) this.catalogProblem.set("Praxis could not load the model catalog.");
+      if (sequence === this.catalogSequence && this.current(attempt)) this.catalogProblem.set("Praxis could not load the model catalog.");
     } finally {
-      if (sequence === this.catalogSequence) this.catalogLoading.set(false);
+      if (sequence === this.catalogSequence && this.current(attempt)) this.catalogLoading.set(false);
     }
   }
 
   protected async startCodexSignIn(): Promise<void> {
     if (this.codexBusy() || (this.codexNeedsInstall() && !this.allowHermesInstall())) return;
-    const sequence = ++this.signInSequence;
+    const attempt = this.begin("signIn");
+    if (!attempt) return;
     const installing = this.allowHermesInstall() && !this.inventory()?.hermesReady;
+    let downloaded = false;
     this.codexStarting.set(true);
     this.codexStatus.set(null);
     if (installing) this.operation.set({ kind: "working", stage: "checkingHermes" });
     try {
       const result = await this.bridge.setupCodexSignIn({ action: "start", approved: true,
-        installHermes: this.allowHermesInstall() }, (stage) => this.updateProgress(stage));
-      if (sequence !== this.signInSequence) return;
+        installHermes: this.allowHermesInstall() }, (stage) => {
+          if (!this.current(attempt)) return;
+          if (stage === "verifyingHermes") downloaded = true;
+          this.updateProgress(attempt, stage);
+        });
+      if (!this.current(attempt)) return;
+      this.codexStarting.set(false);
       if (installing) this.operation.set(null);
-      if (result.status === "ok") await this.updateSignIn(result.data, sequence);
-      else this.signInFailed(result.error.message);
+      if (result.status === "error") {
+        this.finishFailedSignIn(attempt, installing, result.error.message);
+        return;
+      }
+      if (installing && result.data.stage === "failed") {
+        this.finishFailedSignIn(attempt, installing, result.data.problem ?? undefined);
+        return;
+      }
+      if (downloaded) this.downloadedForSignIn = true;
+      await this.updateSignIn(result.data, attempt);
     } catch {
-      if (sequence === this.signInSequence) this.signInFailed();
-    } finally {
-      if (sequence === this.signInSequence) {
+      if (this.current(attempt)) {
         this.codexStarting.set(false);
-        const status = this.codexStatus();
-        if (installing && status?.stage === "failed" && status.problem) {
-          this.operation.set({ kind: "error", problem: status.problem });
-        }
+        this.finishFailedSignIn(attempt, installing);
       }
     }
   }
 
-  private async updateSignIn(status: SetupCodexStatus, sequence: number): Promise<void> {
+  private async updateSignIn(status: SetupCodexStatus, attempt: SetupAttempt): Promise<void> {
+    if (!this.current(attempt)) return;
+    const previous = this.codexStatus()?.stage;
     this.codexStatus.set(status);
+    if (previous !== status.stage) {
+      afterNextRender({ write: () => {
+        if (this.codexStatus()?.stage === status.stage) this.signInStatus()?.nativeElement.focus();
+      } }, { injector: this.injector });
+    }
     if (status.stage === "pending") {
-      this.signInTimer = window.setTimeout(() => { void this.pollSignIn(sequence); }, 1000);
+      this.scheduleSignInPoll(attempt);
+      return;
     } else if (status.stage === "complete") {
-      await this.scanSetup();
-      if (sequence !== this.signInSequence) return;
-      if (this.providerOption()?.credentialDetected) await this.loadModels();
+      this.codexVerifying.set(true);
+      await this.scan(attempt);
+      if (!this.current(attempt)) return;
+      if (this.providerOption()?.credentialDetected) await this.loadCatalog(attempt);
       else this.signInFailed("Hermes hasn’t reported a saved Codex sign-in. Try again.");
+      if (!this.current(attempt)) return;
+      this.codexVerifying.set(false);
     }
+    this.end(attempt);
   }
 
-  private async pollSignIn(sequence: number): Promise<void> {
+  private scheduleSignInPoll(attempt: SetupAttempt): void {
+    window.clearTimeout(this.signInTimer);
+    this.signInTimer = window.setTimeout(() => { void this.pollSignIn(attempt); }, 1000);
+  }
+
+  private async pollSignIn(attempt: SetupAttempt): Promise<void> {
+    const status = this.codexStatus();
+    if (!this.current(attempt) || status?.stage !== "pending" || typeof status.attempt !== "number" || this.codexActing()) return;
+    const revision = this.signInRevision;
     try {
-      const result = await this.bridge.setupCodexSignIn({ action: "status" });
-      if (sequence !== this.signInSequence) return;
-      if (result.status === "ok") await this.updateSignIn(result.data, sequence);
-      else this.signInFailed(result.error.message);
+      const result = await this.bridge.setupCodexSignIn({ action: "status", attempt: status.attempt });
+      if (!this.current(attempt) || revision !== this.signInRevision) return;
+      if (result.status === "ok") await this.updateSignIn(result.data, attempt);
+      else this.signInActionFailed(attempt, result.error.message);
     } catch {
-      if (sequence === this.signInSequence) this.signInFailed();
+      if (this.current(attempt) && revision === this.signInRevision) this.signInActionFailed(attempt);
     }
   }
 
-  protected async cancelCodexSignIn(): Promise<void> {
-    const sequence = ++this.signInSequence;
+  protected async actOnSignIn(action: "cancel" | "openBrowser"): Promise<void> {
+    const attempt = this.activeAttempt;
+    const status = this.codexStatus();
+    if (!attempt || !this.current(attempt) || status?.stage !== "pending" || typeof status.attempt !== "number" || this.codexActing() ||
+      (action === "openBrowser" && !status.canOpenBrowser)) return;
+    this.codexActing.set(true);
+    this.signInRevision += 1;
     window.clearTimeout(this.signInTimer);
     try {
-      const result = await this.bridge.setupCodexSignIn({ action: "cancel" });
-      if (sequence !== this.signInSequence) return;
-      if (result.status === "ok") this.codexStatus.set(null);
-      else this.signInFailed(result.error.message);
+      const result = await this.bridge.setupCodexSignIn({ action, attempt: status.attempt });
+      if (!this.current(attempt)) return;
+      this.codexActing.set(false);
+      if (result.status === "ok") await this.updateSignIn(result.data, attempt);
+      else this.signInActionFailed(attempt, result.error.message);
     } catch {
-      if (sequence === this.signInSequence) this.signInFailed();
+      if (this.current(attempt)) {
+        this.codexActing.set(false);
+        this.signInActionFailed(attempt);
+      }
     }
+  }
+
+  private signInActionFailed(attempt: SetupAttempt, problem = "Praxis could not reach Hermes. Try again."): void {
+    const status = this.codexStatus();
+    if (status?.stage !== "pending") return;
+    this.codexStatus.set({ ...status, problem });
+    this.scheduleSignInPoll(attempt);
+  }
+
+  private finishFailedSignIn(attempt: SetupAttempt, installing: boolean, problem?: string): void {
+    this.signInFailed(problem);
+    if (installing) this.operation.set({ kind: "error", problem: this.codexStatus()?.problem ?? "" });
+    this.end(attempt);
   }
 
   private signInFailed(problem = "Praxis could not reach the Hermes sign-in. Try again."): void {
-    this.codexStatus.set({ stage: "failed", deviceCode: null, problem });
+    this.codexStatus.set({ stage: "failed", attempt: null, canOpenBrowser: false, deviceCode: null, problem });
   }
 
   protected async openProviderPage(page: SetupProviderPage): Promise<void> {
+    const attempt = this.begin("check");
+    if (!attempt) return;
     try {
       const result = await this.bridge.openSetupProviderPage(page);
-      if (result.status === "error") this.setupStatus.set(result.error.message);
+      if (this.current(attempt) && result.status === "error") this.setupStatus.set(result.error.message);
     } catch {
-      this.setupStatus.set("Praxis could not open the provider’s website in your browser.");
+      if (this.current(attempt)) this.setupStatus.set("Praxis could not open the provider’s website in your browser.");
+    } finally {
+      this.end(attempt);
     }
   }
 
+  protected setAdvanced(value: boolean): void {
+    if (!this.busy()) this.showingAdvanced.set(value);
+  }
+
+  protected setHermesInstall(value: boolean): void {
+    if (!this.busy()) this.allowHermesInstall.set(value);
+  }
+
+  protected selectEffort(role: SetupRole, effort: SetupEffort): void {
+    if (!this.busy()) this.roleEfforts[role].set(effort);
+  }
+
+  protected toggleKey(): void {
+    if (!this.busy()) this.revealKey.set(!this.revealKey());
+  }
+
+  protected toggleOperatorHelp(): void {
+    if (!this.busy()) this.operatorHelpOpen.set(!this.operatorHelpOpen());
+  }
+
   protected selectStep(index: number, heading: HTMLElement): void {
+    if (this.busy()) return;
     this.step.set(index);
     afterNextRender({ write: () => heading.focus() }, { injector: this.injector });
   }
 
   protected async retryHost(status: HTMLElement): Promise<void> {
     if (this.host.retrying()) return;
-    await this.host.retry();
-    if (!this.host.canRetry()) status.focus();
+    const attempt = this.begin("check");
+    if (!attempt) return;
+    try {
+      await this.host.retry();
+      if (this.current(attempt) && !this.host.canRetry()) status.focus();
+    } finally {
+      this.end(attempt);
+    }
   }
 
   protected async checkConnection(status: HTMLElement): Promise<void> {
-    if (this.checkingConnection()) return;
+    const attempt = this.begin("check");
+    if (!attempt) return;
     this.checkingConnection.set(true);
-    await this.host.refresh();
-    this.checkingConnection.set(false);
-    status.focus();
+    try {
+      await this.host.refresh();
+      if (this.current(attempt)) status.focus();
+    } finally {
+      this.checkingConnection.set(false);
+      this.end(attempt);
+    }
   }
 
   private async loadProfile(): Promise<void> {
@@ -418,20 +573,24 @@ export class SetupGuideOrganism {
 
   protected async saveProfile(event: SubmitEvent, value: string): Promise<void> {
     event.preventDefault();
-    if (this.profileBusy()) return;
+    if (this.profileBusy() || this.busy()) return;
     const profile = value.trim();
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(profile) || profile === "default") {
       this.profileStatus.set("Use a named profile with lowercase letters, digits, and single hyphens.");
       return;
     }
+    const attempt = this.begin("check");
+    if (!attempt) return;
     this.profileBusy.set(true);
     try {
       const current = await this.bridge.readSettings();
+      if (!this.current(attempt)) return;
       if (current.status === "error") {
         this.profileStatus.set(current.error.message);
         return;
       }
       const result = await this.bridge.saveSettings({ ...current.data, manager: { ...current.data.manager, profile } });
+      if (!this.current(attempt)) return;
       if (result.status === "ok") {
         this.profile.set(result.data.manager.profile);
         this.profileStatus.set("Profile saved. Continue to verify the connection.");
@@ -440,9 +599,10 @@ export class SetupGuideOrganism {
         this.profileStatus.set(result.error.message);
       }
     } catch {
-      this.profileStatus.set("The Manager profile could not be saved.");
+      if (this.current(attempt)) this.profileStatus.set("The Manager profile could not be saved.");
     } finally {
       this.profileBusy.set(false);
+      this.end(attempt);
     }
   }
 }

@@ -55,7 +55,7 @@
         </p>
         @if (current.provider !== 'ready') {
           <div class="setup-options">
-            <select id="setup-provider" aria-label="Provider for both profiles" [disabled]="scanning() || codexBusy()"
+            <select id="setup-provider" aria-label="Provider for both profiles" [disabled]="busy()"
               (change)="selectProvider($any($event.target).value)">
               <option value="" [selected]="!providerKind()">Choose a provider</option>
               @for (option of current.providers; track option.kind) {
@@ -74,10 +74,10 @@
                       <label for="setup-provider-key">{{ hosted.name }} API key</label>
                       <div>
                         <input id="setup-provider-key" [type]="revealKey() ? 'text' : 'password'" autocomplete="off"
-                          autocapitalize="off" spellcheck="false" maxlength="2048"
+                          autocapitalize="off" spellcheck="false" maxlength="2048" [disabled]="busy()"
                           [attr.aria-describedby]="selected.credentialDetected ? 'setup-key-detected' : null"
                           [value]="apiKey()" (input)="setApiKey($any($event.target).value)">
-                        <button praxisButton type="button" [disabled]="!apiKey()" (click)="revealKey.set(!revealKey())">
+                        <button praxisButton type="button" [disabled]="busy() || !apiKey()" (click)="toggleKey()">
                           {{ revealKey() ? 'Hide key' : 'Show key' }}
                         </button>
                       </div>
@@ -86,10 +86,10 @@
                       }
                     </div>
                     <div class="provider-links">
-                      <button type="button" (click)="openProviderPage(hosted.keys)">Create API key</button>
-                      <button type="button" (click)="openProviderPage(hosted.credits)">Subscription API credits</button>
+                      <button type="button" [disabled]="busy()" (click)="openProviderPage(hosted.keys)">Create API key</button>
+                      <button type="button" [disabled]="busy()" (click)="openProviderPage(hosted.credits)">Subscription API credits</button>
                       @if (selected.kind === 'openai') {
-                        <button type="button" (click)="selectProvider('hermesCodex')">Use ChatGPT subscription</button>
+                        <button type="button" [disabled]="busy()" (click)="selectProvider('hermesCodex')">Use ChatGPT subscription</button>
                       }
                     </div>
                     <p>API requests use your provider account. Eligible {{ hosted.plan }} plans can claim API credits.</p>
@@ -103,24 +103,31 @@
                       }
                       @if (codexOffersInstall()) {
                         <label class="sign-in-choice">
-                          <input type="checkbox" [checked]="allowHermesInstall()" [disabled]="codexBusy()"
-                            (change)="allowHermesInstall.set($any($event.target).checked)">
+                          <input type="checkbox" [checked]="allowHermesInstall()" [disabled]="busy()"
+                            (change)="setHermesInstall($any($event.target).checked)">
                           Sign in to ChatGPT after installing Hermes
                         </label>
                       }
                       <div class="provider-links">
                         @if (codexStatus()?.stage === 'pending') {
-                          <button type="button" (click)="cancelCodexSignIn()">Cancel sign-in</button>
+                          @if (codexStatus()?.canOpenBrowser) {
+                            <button praxisButton type="button" class="primary" [disabled]="codexActing()"
+                              (click)="actOnSignIn('openBrowser')">Open ChatGPT in browser</button>
+                          }
+                          <button praxisButton type="button" [disabled]="codexActing()"
+                            (click)="actOnSignIn('cancel')">Cancel sign-in</button>
                         } @else {
-                          <button praxisButton type="button" [disabled]="codexBusy() || scanning() || (codexNeedsInstall() && !allowHermesInstall())"
+                          <button praxisButton type="button" [disabled]="busy() || (codexNeedsInstall() && !allowHermesInstall())"
                             (click)="startCodexSignIn()">
                             {{ allowHermesInstall() ? 'Approve installation and sign in' : 'Sign in with ChatGPT' }}
                           </button>
                         }
                       </div>
-                      <p role="status">
+                      <p #signInStatus tabindex="-1" role="status" class="setup-sign-in-status">
                         @if (codexStarting()) {
                           {{ allowHermesInstall() ? 'Preparing Hermes before sign-in…' : 'Starting Hermes sign-in…' }}
+                        } @else if (codexVerifying()) {
+                          Verifying the saved ChatGPT sign-in…
                         } @else if (codexStatus()?.problem; as problem) {
                           {{ problem }}
                         } @else if (codexStatus()?.deviceCode; as code) {
@@ -135,7 +142,7 @@
                     <div class="profile-models">
                       @for (role of roles; track role) {
                         <label [for]="'setup-model-' + role">{{ role }} model</label>
-                        <select [id]="'setup-model-' + role" [value]="roleModels[role]()" [disabled]="catalogLoading()"
+                        <select [id]="'setup-model-' + role" [value]="roleModels[role]()" [disabled]="busy()"
                           (change)="selectRoleModel(role, $any($event.target).value)">
                           @for (model of models(); track model.id) {
                             <option [value]="model.id" [selected]="model.id === roleModels[role]()">{{ model.id }}</option>
@@ -143,8 +150,8 @@
                         </select>
                         <label [for]="'setup-effort-' + role">{{ role }} effort</label>
                         <select [id]="'setup-effort-' + role" [value]="roleEfforts[role]() ?? ''"
-                          [disabled]="catalogLoading() || !effortsFor(role).length"
-                          (change)="roleEfforts[role].set($any($event.target).value)">
+                          [disabled]="busy() || !effortsFor(role).length"
+                          (change)="selectEffort(role, $any($event.target).value)">
                           @for (effort of effortsFor(role); track effort) {
                             <option [value]="effort" [selected]="effort === roleEfforts[role]()">{{ effortLabels[effort] }}</option>
                           } @empty {
@@ -155,7 +162,7 @@
                     </div>
                     @if (codexProvider() || hostedProvider()) {
                       <div class="provider-links">
-                        <button type="button" [disabled]="catalogLoading() || (!selected.credentialDetected && !apiKey().trim())"
+                        <button type="button" [disabled]="busy() || (!selected.credentialDetected && !apiKey().trim())"
                           (click)="loadModels()">Refresh models</button>
                       </div>
                       <p class="feedback" role="status">{{ catalogLoading() ? 'Loading available models…' : catalogProblem() }}</p>
@@ -185,7 +192,7 @@
         <div class="operator-access-details">
           <p>{{ current.localAccessReady ? 'Local credentials are saved on this device.' : 'Praxis will create the local credentials.' }}</p>
           <button type="button" class="operator-help-toggle" aria-controls="setup-operator-help"
-            [attr.aria-expanded]="operatorHelpOpen()" (click)="operatorHelpOpen.set(!operatorHelpOpen())">
+            [attr.aria-expanded]="operatorHelpOpen()" [disabled]="busy()" (click)="toggleOperatorHelp()">
             What is operator access?
           </button>
           <div id="setup-operator-help" class="operator-help-content" [attr.aria-hidden]="!operatorHelpOpen()">
@@ -210,10 +217,10 @@
     @else if (current.provider === 'ready') { Waiting for the local Hermes and Praxis services. }
   </p>
   <footer>
-    <button praxisButton type="button" [disabled]="scanning() || codexBusy()" (click)="scanSetup()">Scan again</button>
-    <button praxisButton type="button" [disabled]="codexBusy()" (click)="showingAdvanced.set(true)">Advanced setup</button>
+    <button praxisButton type="button" [disabled]="busy()" (click)="scanSetup()">Scan again</button>
+    <button praxisButton type="button" [disabled]="busy()" (click)="setAdvanced(true)">Advanced setup</button>
     @if (host.managerConnection() === 'connected' && workspaceEntry()) {
-      <button praxisButton type="button" class="primary" (click)="workspaceRequested.emit()">Open workspace</button>
+      <button praxisButton type="button" class="primary" [disabled]="busy()" (click)="openWorkspace()">Open workspace</button>
     } @else if (host.managerConnection() !== 'connected') {
       <button praxisButton type="button" class="primary"
         [disabled]="!canApprove()" (click)="applySetup()">
@@ -231,7 +238,7 @@
     <ol class="steps">
       @for (item of steps; track item.label) {
         <li>
-          <button praxisButton type="button" [attr.aria-current]="step() === $index ? 'step' : null"
+          <button praxisButton type="button" [disabled]="busy()" [attr.aria-current]="step() === $index ? 'step' : null"
             (click)="selectStep($index, chapter)">
             <span class="step-number" aria-hidden="true">{{ $index + 1 }}</span>
             <span>{{ item.label }}</span>
@@ -258,7 +265,7 @@
         </p>
         @if (host.canRetry()) {
           <p>Check the desktop installation, then retry the local host.</p>
-          <button praxisButton type="button" [attr.aria-disabled]="host.retrying() || null"
+          <button praxisButton type="button" [disabled]="busy() || host.retrying()"
             (click)="retryHost(status)">{{ host.retrying() ? 'Retrying local host…' : 'Retry local host' }}</button>
         }
       </div>
@@ -269,14 +276,14 @@
         <form class="profile-form" aria-label="Manager profile" (submit)="saveProfile($event, profileName.value)">
           <label for="setup-profile-name">Manager profile name</label>
           <div>
-            <input #profileName id="setup-profile-name" [value]="currentProfile" required maxlength="80" />
-            <button praxisButton type="submit" [disabled]="profileBusy()">Save profile</button>
+            <input #profileName id="setup-profile-name" [value]="currentProfile" [disabled]="busy()" required maxlength="80" />
+            <button praxisButton type="submit" [disabled]="busy() || profileBusy()">Save profile</button>
           </div>
         </form>
       }
       <p class="feedback" role="status">{{ profileStatus() }}</p>
       @if (platform(); as current) {
-        <details>
+        <details [attr.inert]="busy() ? '' : null">
           <summary>Prepare the Manager profile</summary>
           <p>Install <a [href]="current.installation" target="_blank" rel="noreferrer">Hermes Agent for {{ current.name }}</a>.
             The manual profile installer uses <a href="https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.3"
@@ -296,7 +303,7 @@
       } @else {
         <p>Open the installed Praxis app for instructions tailored to your operating system.</p>
       }
-      <details>
+      <details [attr.inert]="busy() ? '' : null">
         <summary>Connect the named gateway</summary>
         <p>Configure the model and scoped Praxis MCP access in the named profile.
           Start the Hermes gateway on this computer with named profiles enabled.</p>
@@ -330,23 +337,23 @@
           }
         }
       </p>
-      <button praxisButton type="button" [disabled]="!host.runtimeVersion() || checkingConnection()"
+      <button praxisButton type="button" [disabled]="busy() || !host.runtimeVersion() || checkingConnection()"
         (click)="checkConnection(connectionStatus)">Check connection</button>
     }
   }
 
   <footer>
     @if (inventory() && !inventory()?.manual) {
-      <button praxisButton type="button" (click)="showingAdvanced.set(false)">Requirements</button>
+      <button praxisButton type="button" [disabled]="busy()" (click)="setAdvanced(false)">Requirements</button>
     }
     @if (step() > 0) {
-      <button praxisButton type="button" (click)="selectStep(step() - 1, chapter)">Back</button>
+      <button praxisButton type="button" [disabled]="busy()" (click)="selectStep(step() - 1, chapter)">Back</button>
     }
     @if (step() < steps.length - 1) {
       <button praxisButton type="button" class="primary"
-        (click)="selectStep(step() + 1, chapter)">Continue</button>
+        [disabled]="busy()" (click)="selectStep(step() + 1, chapter)">Continue</button>
     } @else if (workspaceEntry() && host.managerConnection() === "connected") {
-      <button praxisButton type="button" class="primary" (click)="workspaceRequested.emit()">Open workspace</button>
+      <button praxisButton type="button" class="primary" [disabled]="busy()" (click)="openWorkspace()">Open workspace</button>
     }
   </footer>
 </section>

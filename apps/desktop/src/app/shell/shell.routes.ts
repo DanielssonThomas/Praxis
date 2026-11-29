@@ -1,10 +1,10 @@
 import { inject } from "@angular/core";
-import type { CanMatchFn, Routes } from "@angular/router";
+import type { CanDeactivateFn, CanMatchFn, Routes } from "@angular/router";
 import { ManagerTemplate } from "../features/manager";
 import { OverviewTemplate } from "../features/overview";
 import { KanbanTemplate } from "../features/kanban";
 import { ReportsTemplate } from "../features/reports";
-import { SetupGuideOrganism } from "../features/setup";
+import { SetupActivity, SetupGuideOrganism } from "../features/setup";
 import { SettingsTemplate } from "../features/settings";
 import { managerView, views } from "./shell-navigation";
 import { WorkspaceAccessService } from "./workspace-access.service";
@@ -19,16 +19,19 @@ const pages = {
 };
 
 const workspaceAvailable: CanMatchFn = () => inject(WorkspaceAccessService).canOpen();
+const setupIdle: CanDeactivateFn<SetupGuideOrganism> = () => !inject(SetupActivity).busy();
 
 export const routes: Routes = [
   {
     path: "",
     canMatch: [workspaceAvailable],
     children: [
-      ...views.map(({ id, label }) => ({ path: id, component: pages[id], title: `${label} — Praxis` })),
+      ...views.map(({ id, label }) => ({
+        path: id, component: pages[id], title: `${label} — Praxis`, ...(id === "setup" ? { canDeactivate: [setupIdle] } : {}),
+      })),
       { path: "", pathMatch: "full", redirectTo: managerView.id },
       { path: "**", redirectTo: managerView.id },
     ],
   },
-  { path: "**", component: SetupGuideOrganism, title: "Setup — Praxis" },
+  { path: "**", component: SetupGuideOrganism, title: "Setup — Praxis", canDeactivate: [setupIdle] },
 ];

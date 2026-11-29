@@ -133,7 +133,7 @@ export type IpcError = {
 	message: string,
 };
 
-export type IpcErrorCode = "host_unavailable" | "host_timed_out" | "invalid_host_response" | "host_retry_failed" | "setup_failed";
+export type IpcErrorCode = "host_unavailable" | "host_timed_out" | "invalid_host_response" | "host_retry_failed" | "setup_busy" | "setup_failed";
 
 export type IssueNumber = number;
 
@@ -532,20 +532,24 @@ export type SetupCatalogRequest_Serialize = {
 	apiKey: string | null,
 };
 
-export type SetupCodexRequest = { action: "start"; approved: boolean; installHermes: boolean } | { action: "status" } | { action: "cancel" };
+export type SetupCodexRequest = { action: "start"; approved: boolean; installHermes: boolean } | { action: "status"; attempt: number } | { action: "cancel"; attempt: number } | { action: "openBrowser"; attempt: number };
 
-export type SetupCodexStage = "idle" | "pending" | "complete" | "failed";
+export type SetupCodexStage = "pending" | "complete" | "cancelled" | "expired" | "failed";
 
 export type SetupCodexStatus = SetupCodexStatus_Serialize | SetupCodexStatus_Deserialize;
 
 export type SetupCodexStatus_Deserialize = {
 	stage: SetupCodexStage,
+	attempt?: number | null,
+	canOpenBrowser: boolean,
 	deviceCode?: string | null,
 	problem?: string | null,
 };
 
 export type SetupCodexStatus_Serialize = {
 	stage: SetupCodexStage,
+	attempt: number | null,
+	canOpenBrowser: boolean,
 	deviceCode: string | null,
 	problem: string | null,
 };

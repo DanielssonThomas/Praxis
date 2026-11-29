@@ -3,6 +3,7 @@ import { takeUntilDestroyed } from "@angular/core/rxjs-interop";
 import { FormControl } from "@angular/forms";
 import { NavigationEnd, Router, type NavigationExtras } from "@angular/router";
 import { filter } from "rxjs";
+import { SetupActivity } from "../features/setup";
 import { managerView, views } from "./shell-navigation";
 import { workspaceDirection } from "./shell-transition";
 import type { ShellView } from "./shell-view.model";
@@ -10,6 +11,7 @@ import type { ShellView } from "./shell-view.model";
 @Injectable({ providedIn: "root" })
 export class ShellNavigationService {
   private readonly router = inject(Router);
+  private readonly setup = inject(SetupActivity);
   private readonly drafts = new Map<string, string>();
   private readonly current = signal<ShellView>(managerView);
   private readonly arrival = signal<ReturnType<typeof workspaceDirection>>(null);
@@ -44,6 +46,7 @@ export class ShellNavigationService {
   }
 
   async navigate(viewId: string, extras?: NavigationExtras): Promise<void> {
+    if (this.setup.busy()) return;
     await this.router.navigate(["/", viewId], extras);
   }
 }

@@ -41,11 +41,18 @@ function installFixture(options = {}) {
   let settings = { manager: { profile: "praxis-manager", runtime: "hermes", model: null }, display: { autoPresent: true } };
   let inventory = options.inventory;
   let setupRequest = null;
-  let setupProgress;
+  const setupProgress = [];
   let finishSetup;
   let signInProgress;
   let finishSignIn;
   let completeLogin = false;
+  let expiredLogin = false;
+  let signInAttempt = 0;
+  let finishCancel;
+  let finishVerification;
+  let holdInspection = false;
+  let holdPreviousHealth = false;
+  let releasePreviousHealth;
   const openedPages = [];
   const signInRequests = [];
   window.isTauri = true;
@@ -56,13 +63,22 @@ function installFixture(options = {}) {
     settings() { return settings; },
     requests() { return { retries, unlocks }; },
     setupRequest() { return setupRequest; },
-    setupStage(stage) { setupProgress?.onmessage(stage); },
+    setupStage(stage, attempt = setupProgress.length - 1) { setupProgress[attempt]?.onmessage(stage); },
+    get setupCount() { return setupProgress.length; },
     finishSetup() { finishSetup(); },
     signInStage(stage) { signInProgress?.onmessage(stage); },
     finishSignIn() { finishSignIn(); },
     openedPages() { return openedPages; },
     signInRequests() { return signInRequests; },
     completeLogin() { completeLogin = true; },
+    expireLogin() { expiredLogin = true; },
+    finishCancel() { finishCancel(); },
+    get verifyingSignIn() { return Boolean(finishVerification); },
+    holdInspection() { holdInspection = true; },
+    finishVerification() { finishVerification(); },
+    holdPreviousHealth() { holdPreviousHealth = true; },
+    get previousHealthPending() { return Boolean(releasePreviousHealth); },
+    releasePreviousHealth() { releasePreviousHealth(); },
   };
   window.__TAURI_INTERNALS__ = {
     transformCallback: () => 1,
@@ -72,15 +88,19 @@ function installFixture(options = {}) {
         case "setup_environment":
           return options.environment ?? { os: "linux", architecture: "x64", hostDirectory: "/usr/lib/Praxis/host" };
         case "inspect_setup":
+          if (holdInspection || (completeLogin && options.deferVerification)) {
+            holdInspection = false;
+            await new Promise((resolve) => { finishVerification = resolve; });
+          }
           if (inventory) return inventory;
           throw new Error("Fixture uses manual setup");
         case "apply_setup":
           setupRequest = args.request;
-          setupProgress = args.progress;
-          if (!inventory.hermesReady) setupProgress?.onmessage("downloadingHermes");
+          setupProgress.push(args.progress);
+          if (!inventory.hermesReady) args.progress?.onmessage("downloadingHermes");
           if (options.deferSetup) await new Promise((resolve) => { finishSetup = resolve; });
           if (options.applyProblem) return { ...inventory, problem: options.applyProblem };
-          if (!inventory.hermesReady) setupProgress?.onmessage("verifyingHermes");
+          if (!inventory.hermesReady) args.progress?.onmessage("verifyingHermes");
           inventory = { ...inventory, hermesVersion: inventory.hermesMinimumVersion, hermesReady: true, hermesUpdateRequired: false,
             managerReady: true, workerReady: true, localAccessReady: true, provider: "ready" };
           if (!options.deferConnection) managerConnection = "connected";
@@ -91,23 +111,39 @@ function installFixture(options = {}) {
         }
         case "setup_codex_sign_in":
           signInRequests.push(args.request);
-          if (args.request.action === "start" && options.deferSignIn) {
-            signInProgress = args.progress;
-            await new Promise((resolve) => { finishSignIn = resolve; });
-            signInProgress?.onmessage("verifyingHermes");
+          if (args.request.action === "start") {
+            signInAttempt += 1;
+            expiredLogin = false;
+            if (options.deferSignIn) {
+              signInProgress = args.progress;
+              await new Promise((resolve) => { finishSignIn = resolve; });
+              signInProgress?.onmessage("verifyingHermes");
+            }
+          } else if (args.request.action === "cancel") {
+            if (options.deferCancel) await new Promise((resolve) => { finishCancel = resolve; });
+            return { stage: "cancelled", attempt: signInAttempt, canOpenBrowser: false, deviceCode: null,
+              problem: "ChatGPT sign-in was canceled. Sign in again when you are ready." };
+          } else if (args.request.action === "status" && expiredLogin) {
+            return { stage: "expired", attempt: signInAttempt, canOpenBrowser: false, deviceCode: null,
+              problem: "The ChatGPT sign-in expired. Sign in again when you are ready." };
           }
-          if (args.request.action === "cancel") return { stage: "idle", deviceCode: null, problem: null };
           if (args.request.action === "status" && completeLogin) {
             inventory = { ...inventory, hermesVersion: inventory.hermesMinimumVersion, hermesReady: true, hermesUpdateRequired: false,
               hermesCodexSignIn: true,
               providers: inventory.providers.map((option) => option.kind === "hermesCodex" ? { ...option, credentialDetected: true } : option) };
-            return { stage: "complete", deviceCode: null, problem: null };
+            return { stage: "complete", attempt: signInAttempt, canOpenBrowser: false, deviceCode: null, problem: null };
           }
-          return { stage: "pending", deviceCode: null, problem: null };
+          return { stage: "pending", attempt: signInAttempt, canOpenBrowser: Boolean(options.reopenSignIn),
+            deviceCode: null, problem: null };
         case "open_setup_provider_page":
           openedPages.push(args.page);
           return null;
         case "host_status":
+          if (holdPreviousHealth) {
+            holdPreviousHealth = false;
+            await new Promise((resolve) => { releasePreviousHealth = resolve; });
+            return { stage: "ready", nodeVersion: "24.22.3", managerConnection: "connected" };
+          }
           if (host === "unavailable") {
             throw { code: "host_unavailable", message: "The local Praxis host resources are missing." };
           }
@@ -132,6 +168,130 @@ function installFixture(options = {}) {
     },
   };
 }
+
+test("Setup fences conflicting actions until the saved sign-in is verified", async (t) => {
+  const inventory = { ...onboardingInventory, hermesVersion: "0.23.5", hermesReady: true, providers: [codexOption] };
+  const page = await open(t, wide, "setup-codex-verification-fence", "", {
+    initialize: `(${installFixture})(${JSON.stringify({ host: "ready", inventory, deferVerification: true })})`,
+    workspaceConnected: false,
+  });
+  await page.getByLabel("Provider for both profiles").selectOption("hermesCodex");
+  await page.getByRole("button", { name: "Sign in with ChatGPT", exact: true }).click();
+  await page.getByText("Finish signing in with ChatGPT in your browser.").waitFor();
+  await page.evaluate(() => window.setupFixture.completeLogin());
+  await page.waitForFunction(() => window.setupFixture.verifyingSignIn);
+  const advance = page.getByRole("button", { name: "Advanced setup", exact: true });
+  assert.equal(await advance.isDisabled(), true, "Advanced setup must remain disabled during sign-in verification");
+  await advance.evaluate((button) => button.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+  assert.equal(await page.getByRole("heading", { name: "Check the local Praxis host", exact: true }).count(), 0);
+  await page.evaluate(() => window.setupFixture.finishVerification());
+  await page.getByText(/Hermes is signed in to ChatGPT/).waitFor();
+});
+
+test("Setup ignores progress from a previous attempt while protecting the retry", async (t) => {
+  const page = await open(t, wide, "setup-stale-progress", "", {
+    initialize: `(${installFixture})(${JSON.stringify({
+      host: "ready", inventory: onboardingInventory, deferSetup: true, applyProblem: "A disposable first attempt failed.",
+    })})`,
+    workspaceConnected: false,
+  });
+  const approve = page.getByRole("button", { name: "Approve and set up", exact: true });
+  await approve.focus();
+  await approve.press("Enter");
+  await page.getByText("Downloading Hermes Agent…", { exact: true }).waitFor();
+  await page.evaluate(() => window.setupFixture.finishSetup());
+  await page.getByRole("button", { name: "Back to Setup", exact: true }).click();
+  await approve.evaluate((button) => {
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+  const progress = page.getByRole("status").filter({ hasText: "Downloading Hermes Agent…" });
+  await progress.waitFor();
+  assert.equal(await page.evaluate(() => window.setupFixture.setupCount), 2);
+  await page.evaluate(() => window.setupFixture.setupStage("preparingWorker", 0));
+  assert.equal(await progress.isVisible(), true, "An old attempt must not change the retry's progress");
+  await page.evaluate(() => window.setupFixture.finishSetup());
+  await page.getByRole("button", { name: "Back to Setup", exact: true }).waitFor();
+});
+
+test("Setup waits for fresh Manager health after the native reload", async (t) => {
+  const page = await open(t, wide, "setup-stale-host-health", "", {
+    initialize: `(${installFixture})(${JSON.stringify({
+      host: "ready", inventory: onboardingInventory, deferSetup: true, deferConnection: true,
+    })})`,
+    workspaceConnected: false,
+  });
+  await page.getByRole("button", { name: "Approve and set up", exact: true }).click();
+  await page.getByText("Downloading Hermes Agent…", { exact: true }).waitFor();
+  await page.evaluate(() => {
+    window.setupFixture.holdPreviousHealth();
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.waitForFunction(() => window.setupFixture.previousHealthPending);
+  await page.evaluate(() => window.setupFixture.finishSetup());
+  await page.getByText("Connecting to the Hermes Manager…", { exact: true }).waitFor();
+  await page.evaluate(() => window.setupFixture.releasePreviousHealth());
+  const complete = page.getByRole("dialog", { name: "Download and setup complete" });
+  await assert.rejects(complete.waitFor({ timeout: 300 }), /Timeout/,
+    "A health check begun before the reload cannot complete Setup");
+  await page.evaluate(() => {
+    window.setupFixture.setManagerConnection("connected");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await complete.waitFor();
+});
+
+test("a busy routed Setup rejects a competing URL change and keeps the composer inert", async (t) => {
+  const page = await open(t, wide, "setup-navigation-fence", "#/setup", {
+    initialize: `(${installFixture})(${JSON.stringify({
+      host: "ready", managerConnection: "connected", inventory: onboardingInventory,
+    })})`,
+    workspaceConnected: false,
+  });
+  await page.getByRole("button", { name: "Menu", exact: true }).waitFor();
+  const scan = page.getByRole("button", { name: "Scan again", exact: true });
+  await page.evaluate(() => window.setupFixture.holdInspection());
+  await scan.click();
+  await page.waitForFunction(() => window.setupFixture.verifyingSignIn);
+  assert.equal(await page.locator("praxis-command-bar").evaluate((composer) => composer.inert), true);
+  await page.evaluate(() => { window.location.hash = "#/overview"; });
+  await page.waitForFunction(() => window.location.hash === "#/setup");
+  await page.getByRole("heading", { name: "Setup", exact: true }).waitFor();
+  await page.evaluate(() => window.setupFixture.finishVerification());
+  await page.getByRole("button", { name: "Menu", exact: true }).waitFor();
+});
+
+test("Setup keeps browser access available, fences cancellation, and retries expired sign-in", async (t) => {
+  const inventory = { ...onboardingInventory, hermesVersion: "0.23.5", hermesReady: true, providers: [codexOption] };
+  const page = await open(t, narrow, "setup-codex-retry", "", {
+    initialize: `(${installFixture})(${JSON.stringify({ host: "ready", inventory, deferCancel: true, reopenSignIn: true })})`,
+    workspaceConnected: false,
+  });
+  await page.getByLabel("Provider for both profiles").selectOption("hermesCodex");
+  const start = page.getByRole("button", { name: "Sign in with ChatGPT", exact: true });
+  await start.click();
+  const browser = page.getByRole("button", { name: "Open ChatGPT in browser", exact: true });
+  await browser.click();
+  const cancel = page.getByRole("button", { name: "Cancel sign-in", exact: true });
+  await cancel.evaluate((button) => {
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+  assert.equal(await browser.isDisabled(), true);
+  assert.equal(await cancel.isDisabled(), true);
+  assert.deepEqual(await page.evaluate(() => window.setupFixture.signInRequests()
+    .filter(({ action }) => action === "cancel" || action === "openBrowser")),
+    [{ action: "openBrowser", attempt: 1 }, { action: "cancel", attempt: 1 }]);
+  await page.evaluate(() => window.setupFixture.finishCancel());
+  await page.getByText(/ChatGPT sign-in was canceled/).waitFor();
+  await start.click();
+  await page.evaluate(() => window.setupFixture.expireLogin());
+  await page.getByText(/The ChatGPT sign-in expired/).waitFor();
+  await start.click();
+  await page.getByText("Finish signing in with ChatGPT in your browser.").waitFor();
+  assert.equal(await page.evaluate(() => window.setupFixture.signInRequests()
+    .filter(({ action }) => action === "start").length), 3);
+});
 
 test("first run explains detected requirements and provisions only after approval", async (t) => {
   const page = await open(t, narrow, "setup-install-approval", "", {
@@ -175,9 +335,11 @@ test("first run explains detected requirements and provisions only after approva
   const approval = await approve.boundingBox();
   await capture(page, "setup-install-approval");
   assert.ok(approval && approval.y + approval.height <= 760, "approval is in view at the default desktop size");
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await approve.click();
   await page.getByRole("heading", { name: "Setting up Praxis" }).waitFor();
   await page.getByRole("status").getByText("Downloading Hermes Agent…").waitFor();
+  assert.equal(await page.locator(".spinner").evaluate((spinner) => getComputedStyle(spinner).animationName), "none");
   assert.equal(await requirements.count(), 0);
   assert.equal(await actions.count(), 0);
   assert.equal(await choose.count(), 0);
@@ -207,6 +369,7 @@ test("first run explains detected requirements and provisions only after approva
   await capture(page, "setup-install-complete");
   await page.keyboard.press("Enter");
   await page.locator('[data-view="manager"]').waitFor();
+  await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Command");
 });
 
 test("setup explains an invalid packaged policy before approval and clears the problem after repair", async (t) => {

@@ -1,11 +1,13 @@
 import { computed, effect, inject, Injectable, signal } from "@angular/core";
 import { toObservable } from "@angular/core/rxjs-interop";
 import { filter, map, take } from "rxjs";
+import { SetupActivity } from "../features/setup";
 import { HostLaunchService } from "../native/host-launch.service";
 
 @Injectable({ providedIn: "root" })
 export class WorkspaceAccessService {
   private readonly host = inject(HostLaunchService);
+  private readonly setup = inject(SetupActivity);
   private readonly phase = signal<"starting" | "setup" | "workspace">("starting");
   private readonly phases = toObservable(this.phase);
   readonly open = computed(() => this.phase() === "workspace" && this.host.managerConnection() === "connected");
@@ -15,7 +17,8 @@ export class WorkspaceAccessService {
       const phase = this.phase();
       const status = this.host.managerConnection();
       if (phase === "starting") {
-        if (status === "connected") this.phase.set("workspace");
+        if (this.setup.preparing()) this.phase.set("setup");
+        else if (status === "connected") this.phase.set("workspace");
         // An existing managed gateway may become ready after the local host starts.
         else if (status !== null && !this.host.deviceOperator()) this.phase.set("setup");
       } else if (phase === "workspace" && status !== "connected") {
@@ -33,7 +36,7 @@ export class WorkspaceAccessService {
   }
 
   enter(): boolean {
-    if (this.host.managerConnection() !== "connected") return false;
+    if (this.setup.busy() || this.host.managerConnection() !== "connected") return false;
     this.phase.set("workspace");
     return true;
   }

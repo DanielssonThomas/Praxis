@@ -4,7 +4,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,7 +22,7 @@ pub(crate) enum LaunchStatus {
 
 pub(crate) enum HostCommand {
     Retry,
-    Reload,
+    Reload(Sender<()>),
     Shutdown,
 }
 
@@ -39,8 +39,9 @@ pub(crate) fn supervise(
             Ok(HostCommand::Retry) if child.is_none() => {
                 child = launch(&root, &setup_data, &publish)
             }
-            Ok(HostCommand::Reload) => {
+            Ok(HostCommand::Reload(started)) => {
                 publish(LaunchStatus::Starting);
+                let _ = started.send(());
                 if let Some(owned) = child.take() {
                     owned.stop();
                 }

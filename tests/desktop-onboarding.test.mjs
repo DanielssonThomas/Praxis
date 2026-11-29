@@ -1,17 +1,43 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { access, chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { parse } from "yaml";
+import { defaultSettings } from "@praxis/settings";
 import { hermesPython, resolveHermesExecutable } from "../scripts/desktop-setup-hermes.mjs";
 import { detectHermesCodexSignIn, hostedModelCatalog, selectedSetupProfiles, setupProviderOptions } from "../scripts/desktop-setup-providers.mjs";
 import { prepareManagerAccess } from "../scripts/desktop-setup-runtime.mjs";
 
 const execute = promisify(execFile);
+
+test("approved Setup recovers an empty marker left before an interrupted owner publication", async (t) => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "praxis-setup-interrupted-")));
+  t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 3 }));
+  const managed = join(directory, "managed");
+  const config = join(directory, "settings.json");
+  const lock = join(managed, ".setup.lock");
+  await mkdir(managed);
+  const settings = defaultSettings();
+  await writeFile(config, JSON.stringify({ ...settings, policy: { ...settings.policy, axiomEnabled: false } }));
+  await writeFile(lock, "");
+  const abandoned = new Date(Date.now() - 60_000);
+  await utimes(lock, abandoned, abandoned);
+  const child = execFile(process.execPath, ["scripts/desktop-setup.mjs", "apply", "--approved"], {
+    env: {
+      SystemRoot: process.env.SystemRoot, PATH: "", HOME: directory, USERPROFILE: directory, LOCALAPPDATA: directory,
+      HERMES_HOME: directory, PRAXIS_MANAGED_HOME: managed, PRAXIS_CONFIG_FILE: config,
+    },
+  });
+  const chunks = [];
+  child.stdin.end("null");
+  for await (const chunk of child.stdout) chunks.push(chunk);
+  assert.equal(JSON.parse(chunks.join("")).problem, "Choose a model provider for the Manager and Worker.");
+  await assert.rejects(access(lock), { code: "ENOENT" });
+});
 
 test("the managed Manager inherits native tool choices and live skill roots from the Hermes profile", async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-manager-access-")));
