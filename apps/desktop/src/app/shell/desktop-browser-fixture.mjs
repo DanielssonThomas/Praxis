@@ -50,7 +50,7 @@ export function desktopBrowserSuite() {
     server.close();
   });
 
-  async function open(t, viewport, observation, fragment = "", { initialize } = {}) {
+  async function open(t, viewport, observation, fragment = "", { initialize, initializeArg } = {}) {
     const context = await browser.newContext({ viewport });
     if (evidence) await context.tracing.start({ screenshots: true, snapshots: true });
     const violations = [];
@@ -66,7 +66,7 @@ export function desktopBrowserSuite() {
       }
     });
     page.setDefaultTimeout(2_500);
-    if (initialize) await page.addInitScript(initialize);
+    if (initialize) await page.addInitScript(initialize, initializeArg);
     const response = await page.goto("http://127.0.0.1:" + server.address().port + "/" + fragment);
     assert.equal(response?.status(), 200, "the desktop bundle serves its Angular entry point");
     return page;

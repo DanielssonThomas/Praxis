@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 import { chromium } from "playwright";
+import { installManagerFixture } from "./manager-browser-fixture.mjs";
 
 const bundle = new URL("../../../../dist/browser/", import.meta.url);
 const evidence = process.env.PRAXIS_UI_EVIDENCE_DIR;
@@ -33,50 +34,7 @@ async function open(t, viewport, observation, options = {}) {
     }
     await route.fulfill({ path: fileURLToPath(new URL(asset, bundle)) });
   });
-  await context.addInitScript(({ history = [], setupRequired = false }) => {
-    const callbacks = new Map();
-    const streams = [];
-    let callbackId = 0;
-    window.isTauri = true;
-    window.__TAURI_INTERNALS__ = {
-      transformCallback(callback) {
-        callbacks.set(++callbackId, callback);
-        return callbackId;
-      },
-      unregisterCallback(id) { callbacks.delete(id); },
-      async invoke(command, args) {
-        switch (command) {
-          case "host_status": return { stage: "ready", nodeVersion: "24.22.3" };
-          case "unlock_manager":
-            if (setupRequired) throw { code: "setup_required", message: "Configure the local operator and named Hermes manager." };
-            return history;
-          case "lock_manager": return;
-          case "manager_turn": {
-            return new Promise((resolve, reject) => {
-              streams.push({ request: args.request, id: args.output.id, index: 0, resolve, reject });
-            });
-          }
-          default: throw new Error(`Unexpected fixture command: ${command}`);
-        }
-      },
-    };
-    // Fixtures supply the same IPC frames as Tauri, without a native host or an operator credential.
-    window.managerFixture = {
-      requests: () => streams.map(({ request }) => request),
-      emit(message, stream = streams.length - 1) {
-        const current = streams[stream];
-        callbacks.get(current.id)({ index: current.index++, message });
-      },
-      finish() {
-        const current = streams.at(-1);
-        callbacks.get(current.id)({ index: current.index, end: true });
-        current.resolve(null);
-      },
-      disconnect() {
-        streams.at(-1).reject({ code: "interrupted", message: "The manager stream was interrupted. Reconnect to continue." });
-      },
-    };
-  }, options);
+  await context.addInitScript(installManagerFixture, options);
   const page = await context.newPage();
   page.setDefaultTimeout(3_000);
   const response = await page.goto("http://127.0.0.1/");

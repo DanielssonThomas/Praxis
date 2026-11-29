@@ -26,7 +26,11 @@ form {
   background: var(--panel-raised);
 }
 
-.command-row:focus-within { border-color: var(--accent); }
+.command-row:has(textarea:focus) { border-color: var(--accent); }
+
+@media (forced-colors: active) {
+  .command-row:has(textarea:focus) { border-color: Highlight; }
+}
 
 .command-mark {
   display: grid;
@@ -60,6 +64,7 @@ textarea {
   textarea:not(:placeholder-shown) { min-block-size: 3.5rem; }
 }
 
+textarea:focus { outline: none; }
 textarea:placeholder-shown { overflow: hidden; white-space: nowrap; }
 textarea::placeholder { color: var(--muted); text-overflow: ellipsis; }
 
