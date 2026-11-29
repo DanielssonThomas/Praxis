@@ -45,6 +45,11 @@ export const commands = {
 	selectWorkspace: (selection: SelectWorkspace, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("select_workspace", { selection }, options)),
 	chooseWorkspaceOnboarding: (choice: ChooseWorkspaceOnboarding, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("choose_workspace_onboarding", { choice }, options)),
 	pickWorkspaceRoot: (directory: string | null, options?: InvokeOptions) => typedError<string | null, WorkflowError>(__TAURI_INVOKE("pick_workspace_root", { directory }, options)),
+	readProviderInvestigation: (options?: InvokeOptions) => typedError<ProviderInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("read_provider_investigation", undefined, options)),
+	unlockProviderInvestigation: (credential: string, options?: InvokeOptions) => typedError<ProviderInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_provider_investigation", { credential }, options)),
+	decideProviderInvestigation: (decision: InvestigationDecision, options?: InvokeOptions) => typedError<ProviderInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("decide_provider_investigation", { decision }, options)),
+	revokeProviderInvestigation: (revocation: InvestigationRevoke, options?: InvokeOptions) => typedError<ProviderInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("revoke_provider_investigation", { revocation }, options)),
+	runProviderInvestigation: (run: InvestigationRun, options?: InvokeOptions) => typedError<ProviderInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("run_provider_investigation", { run }, options)),
 	updateDesktop: (progress: Channel<DesktopUpdateProgress>, options?: InvokeOptions) => typedError<DesktopUpdateResult, WorkflowError>(__TAURI_INVOKE("update_desktop", { progress }, options)),
 };
 
@@ -146,6 +151,114 @@ export type InspectActivityRequest = {
 
 export type InstalledAgentTool = "codex" | "claudeCode";
 
+export type InvestigationAvailability = "available" | "unavailable";
+
+export type InvestigationConsent = InvestigationConsent_Serialize | InvestigationConsent_Deserialize;
+
+export type InvestigationConsent_Deserialize = {
+	schemaVersion: number,
+	id: string,
+	workspaceId: string,
+	provider: IssueProvider,
+	site: string,
+	context: InvestigationContext,
+	resources: InvestigationResource[],
+	operations: InvestigationOperation[],
+	status: InvestigationStatus,
+	decidedAt: string,
+	revokedAt?: string | null,
+};
+
+export type InvestigationConsent_Serialize = {
+	schemaVersion: number,
+	id: string,
+	workspaceId: string,
+	provider: IssueProvider,
+	site: string,
+	context: InvestigationContext,
+	resources: InvestigationResource[],
+	operations: InvestigationOperation[],
+	status: InvestigationStatus,
+	decidedAt: string,
+	revokedAt: string | null,
+};
+
+export type InvestigationContext = {
+	id: string,
+	provider: InvestigationProcessor,
+	model: null,
+};
+
+export type InvestigationDecision = {
+	workspaceId: string,
+	provider: IssueProvider,
+	site: string,
+	contextId: string,
+	decision: InvestigationDecisionKind,
+	resources: InvestigationResource[],
+};
+
+export type InvestigationDecisionKind = "approve" | "decline";
+
+export type InvestigationEvidence = InvestigationEvidence_Serialize | InvestigationEvidence_Deserialize;
+
+export type InvestigationEvidence_Deserialize = {
+	repository: string,
+	issueNumber: IssueNumber,
+	url: string,
+	bodyAvailable: boolean,
+	sections: IssueSection[],
+	hasChecklist: boolean,
+	labels: string[],
+	state?: IssueState | null,
+};
+
+export type InvestigationEvidence_Serialize = {
+	repository: string,
+	issueNumber: IssueNumber,
+	url: string,
+	bodyAvailable: boolean,
+	sections: IssueSection[],
+	hasChecklist: boolean,
+	labels: string[],
+	state: IssueState | null,
+};
+
+export type InvestigationMetadata = {
+	repository: string,
+	url: string,
+	availability: InvestigationAvailability,
+	issueTypes: string[],
+};
+
+export type InvestigationOperation = "read_issue" | "sample_issues" | "read_issue_types";
+
+export type InvestigationProcessor = "local";
+
+export type InvestigationResource = { kind: "issue"; repository: string; issueNumber: IssueNumber } | { kind: "repository"; repository: string } | { kind: "issue_types"; repository: string };
+
+export type InvestigationRevoke = {
+	workspaceId: string,
+	consentId: string,
+};
+
+export type InvestigationRun = {
+	workspaceId: string,
+	consentId: string,
+	contextId: string,
+	operation: InvestigationOperation,
+	resource: InvestigationResource,
+};
+
+export type InvestigationStatus = "approved" | "declined" | "revoked";
+
+export type InvestigationUnknown = "workflow_rules" | "issue_field_schema" | "requirements_location" | "missing_issue_body" | "missing_issue_types";
+
+export type InvestigationWorkspace = {
+	id: string,
+	name: string,
+};
+
 export type IpcError = {
 	code: IpcErrorCode,
 	message: string,
@@ -156,6 +269,10 @@ export type IpcErrorCode = "host_unavailable" | "host_timed_out" | "invalid_host
 export type IssueNumber = number;
 
 export type IssueProvider = "github";
+
+export type IssueSection = "requirements" | "acceptance_criteria";
+
+export type IssueState = "open" | "closed";
 
 export type KanbanBoard = KanbanBoard_Serialize | KanbanBoard_Deserialize;
 
@@ -403,6 +520,38 @@ export type PortableSettings_Serialize = {
 	memory: MemoryPreferences,
 	display: DisplayPreferences,
 	reports?: ReportPreferences_Serialize,
+};
+
+export type ProviderInvestigation = ProviderInvestigation_Serialize | ProviderInvestigation_Deserialize;
+
+export type ProviderInvestigation_Deserialize = {
+	workspace?: InvestigationWorkspace | null,
+	provider: IssueProvider,
+	site: string,
+	connected: boolean,
+	context: InvestigationContext,
+	modelAssisted: InvestigationAvailability,
+	canInvestigate: boolean,
+	consent?: InvestigationConsent_Deserialize | null,
+	evidence: InvestigationEvidence_Deserialize[],
+	metadata: InvestigationMetadata[],
+	emptySamples: string[],
+	unknowns: InvestigationUnknown[],
+};
+
+export type ProviderInvestigation_Serialize = {
+	workspace: InvestigationWorkspace | null,
+	provider: IssueProvider,
+	site: string,
+	connected: boolean,
+	context: InvestigationContext,
+	modelAssisted: InvestigationAvailability,
+	canInvestigate: boolean,
+	consent: InvestigationConsent_Serialize | null,
+	evidence: InvestigationEvidence_Serialize[],
+	metadata: InvestigationMetadata[],
+	emptySamples: string[],
+	unknowns: InvestigationUnknown[],
 };
 
 export type ProviderSetup = "ready" | "choose";

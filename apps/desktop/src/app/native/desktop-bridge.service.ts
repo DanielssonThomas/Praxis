@@ -49,6 +49,11 @@ export class DesktopBridge {
   readonly selectWorkspace = commands.selectWorkspace;
   readonly chooseWorkspaceOnboarding = commands.chooseWorkspaceOnboarding;
   readonly pickWorkspaceRoot = commands.pickWorkspaceRoot;
+  readonly readProviderInvestigation = commands.readProviderInvestigation;
+  readonly unlockProviderInvestigation = commands.unlockProviderInvestigation;
+  readonly decideProviderInvestigation = commands.decideProviderInvestigation;
+  readonly revokeProviderInvestigation = commands.revokeProviderInvestigation;
+  readonly runProviderInvestigation = commands.runProviderInvestigation;
 
   windowAction(action: "minimize" | "toggleMaximize" | "close"): Promise<void> {
     return getCurrentWindow()[action]();

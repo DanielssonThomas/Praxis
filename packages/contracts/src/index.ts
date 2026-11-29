@@ -1,4 +1,10 @@
 import { z } from "zod";
+import {
+  githubIssueNumberSchema, githubRepositorySchema, investigationConsentFields, investigationContextChoiceSchema, investigationIdSchema,
+  investigationOperationSchema, investigationResourcesSchema, investigationResourceSchema, investigationSourceSchema,
+  investigationStatusSchema,
+} from "./provider-investigation.js";
+export * from "./provider-investigation.js";
 
 export const contractVersion = 1;
 const version = { schemaVersion: z.literal(contractVersion) };
@@ -173,14 +179,40 @@ export const workerReportPhaseSchema = z.enum(["progress", "result", "blocked", 
 export const workerReportMessageSchema = nonblankText.max(8_192);
 const githubWorkReference = z.strictObject({
   provider: z.literal("github"),
-  repository: z.string()
-    .regex(/^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9._-]{1,100}$/i)
-    .toLowerCase()
-    .refine((value) => !value.endsWith("/.") && !value.endsWith("/..")),
-  number: z.int().positive(),
+  repository: githubRepositorySchema,
+  number: githubIssueNumberSchema,
 });
 export const githubIssueReferenceSchema = githubWorkReference;
 export type GitHubIssueReference = z.infer<typeof githubIssueReferenceSchema>;
+
+export const investigationDecisionSchema = z.strictObject({
+  workspaceId: workspaceIdSchema,
+  ...investigationSourceSchema,
+  contextId: investigationContextChoiceSchema,
+  decision: z.enum(["approve", "decline"]),
+  resources: investigationResourcesSchema,
+}).refine(({ decision, resources }) => decision === "decline" || resources.length > 0);
+export type InvestigationDecision = z.infer<typeof investigationDecisionSchema>;
+
+export const investigationRevokeSchema = z.strictObject({ workspaceId: workspaceIdSchema, consentId: investigationIdSchema });
+export type InvestigationRevoke = z.infer<typeof investigationRevokeSchema>;
+export const investigationRunSchema = investigationRevokeSchema.extend({
+  contextId: investigationContextChoiceSchema,
+  operation: investigationOperationSchema,
+  resource: investigationResourceSchema,
+});
+export type InvestigationRun = z.infer<typeof investigationRunSchema>;
+
+export const investigationConsentSchema = z.strictObject({
+  ...version,
+  ...investigationConsentFields,
+  id: investigationIdSchema,
+  workspaceId: workspaceIdSchema,
+  status: investigationStatusSchema,
+  decidedAt: z.iso.datetime(),
+  revokedAt: z.iso.datetime().nullable(),
+});
+export type InvestigationConsent = z.infer<typeof investigationConsentSchema>;
 
 export const providerDeliveryEventKindSchema = z.enum([
   "provider.pr_opened", "provider.pr_merged", "provider.ticket_completed",

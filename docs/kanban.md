@@ -11,6 +11,14 @@ Run `/kanban` in the desktop after managed setup to open the native Hermes board
 
 Enter an issue as `owner/repo#42` on its task card. Praxis confirms the exact issue through the GitHub API and records one local link event for the association. Existing links remain visible across native state changes. The Hermes profile and board identify the task's local projection. GitHub issue contents, PR activity and native status changes remain with their respective providers.
 
+## Optional GitHub workflow investigation
+
+From **Settings → Manage GitHub investigation**, choose a registered workspace and review the `github.com` resources and permitted reads before approving. An exact issue grants a read of just that issue. A repository sample grants one page of up to five recent entries and omits pull requests from observations. Repository issue types are a separate scope. The workflow profile reports up to twenty type entries. Praxis uses the local GitHub connection configured above. Approving or declining saves a workspace decision. GitHub requests begin when you run an approved read.
+
+Select **On this device** to extract observations locally without sending source data to a model. Manager processing is unavailable because Hermes cannot enforce the approved provider and model before dispatch. Praxis shows canonical issue and repository sources, observed headings, checklist presence, labels, issue states and available issue types. These observations leave custom fields, workflow rules and unavailable metadata explicit. Revoking approval removes the current observations and stops further reads under that approval. Changing the configured GitHub credential or origin requires a new approval.
+
+`node --test tests/provider-investigation.test.mjs` exercises the built host against an audited loopback fixture. The desktop browser suite covers the Settings flow with controlled IPC. Live GitHub validation requires an explicitly approved controlled project. [GitHub issue types API](https://docs.github.com/en/rest/repos/issue-types)
+
 ## Verification
 
 After building, run `npm test` for projection, provider denial, input validation and durable replay cases. Set `PRAXIS_HERMES_BIN` and run `npm run test:kanban:live` for the browser, real Hermes CLI and an authenticated loopback GitHub API fixture. It verifies native ready → blocked → ready transitions, operator scope, the exact provider lookup and persisted issue identity.

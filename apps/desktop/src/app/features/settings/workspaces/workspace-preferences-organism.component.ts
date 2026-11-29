@@ -1,4 +1,4 @@
-import { Component, inject, signal } from "@angular/core";
+import { Component, inject, output, signal } from "@angular/core";
 import type { WorkspaceDiscoveryDecision, WorkspaceKind, WorkspaceRegistry, WorkspaceStatus } from "../../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../../native/desktop-bridge.service";
 import { WorkspaceOperatorService } from "../../../native/workspace-operator.service";
@@ -15,6 +15,7 @@ export class WorkspacePreferencesOrganism {
   private readonly bridge = inject(DesktopBridge);
   private readonly operator = inject(WorkspaceOperatorService);
   private attempt = 0;
+  readonly selectedWorkspaceChange = output<string | null>();
   protected readonly native = this.bridge.available;
   protected readonly expanded = signal(false);
   protected readonly busy = signal(false);
@@ -121,6 +122,7 @@ export class WorkspacePreferencesOrganism {
       }
       if (!this.root()) this.root.set(result.data.defaultRoot);
       this.registry.set(result.data);
+      this.selectedWorkspaceChange.emit(result.data.selected?.id ?? null);
       this.feedback.set(success);
       return result.data;
     } catch {

@@ -5,7 +5,7 @@ import { ApprovalError } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
-import { GitHubIssueProvider, HermesKanban, KanbanBoard, KanbanError } from "./index.js";
+import { githubIssueProviderFromEnv, HermesKanban, KanbanBoard, KanbanError } from "./index.js";
 
 const endpoint = "/api/kanban";
 const linkEndpoint = `${endpoint}/link`;
@@ -36,9 +36,7 @@ export async function kanbanRoutesFromEnv() {
     runtimeHome: process.env.PRAXIS_KANBAN_HERMES_RUNTIME_HOME,
     board: process.env.PRAXIS_KANBAN_BOARD,
   });
-  const token = process.env.PRAXIS_GITHUB_TOKEN;
-  const provider = token === undefined
-    ? undefined : new GitHubIssueProvider({ token, origin: process.env.PRAXIS_GITHUB_API_ORIGIN });
+  const provider = githubIssueProviderFromEnv();
   const store = new OperationalStore(database);
   const board = new KanbanBoard({ reader, store, provider });
 

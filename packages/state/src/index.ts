@@ -17,9 +17,11 @@ import type { ZodType } from "zod";
 import { z } from "zod";
 import { initializeManagement, ManagementQueue } from "./management.js";
 import { initializeWorkspaces, WorkspaceRegistry, WorkspaceRegistryError } from "./workspaces.js";
+import { initializeProviderInvestigations, ProviderInvestigations, InvestigationStoreError } from "./provider-investigation.js";
 export { managementWorkSchema } from "./management.js";
 export type { ManagementClaim, ManagementEntry, ManagementWork } from "./management.js";
 export { WorkspaceRegistryError } from "./workspaces.js";
+export { InvestigationStoreError } from "./provider-investigation.js";
 
 type StoredRecord = Task | Session | Event | Usage;
 type WriteResult = "inserted" | "duplicate";
@@ -56,7 +58,8 @@ function storage<T>(operation: string, execute: () => T): T {
   try {
     return execute();
   } catch (error) {
-    if (error instanceof OperationalStoreError || error instanceof WorkspaceRegistryError) throw error;
+    if (error instanceof OperationalStoreError || error instanceof WorkspaceRegistryError
+      || error instanceof InvestigationStoreError) throw error;
     throw new OperationalStoreError("storage_failure", `Could not ${operation} operational state`, { cause: error });
   }
 }
@@ -109,6 +112,7 @@ export class OperationalStore {
   readonly #database: DatabaseSync;
   readonly management: ManagementQueue;
   #workspaces?: WorkspaceRegistry;
+  #providerInvestigations?: ProviderInvestigations;
 
   constructor(path: string) {
     this.#database = storage("open", () => new DatabaseSync(path, { timeout: 5_000 }));
@@ -134,6 +138,17 @@ export class OperationalStore {
       this.#workspaces = new WorkspaceRegistry(this.#database, (write) => this.#transaction(write));
     }
     return this.#workspaces;
+  }
+
+  get providerInvestigations(): ProviderInvestigations {
+    if (!this.#providerInvestigations) {
+      const registry = this.workspaces;
+      this.#transaction(() => initializeProviderInvestigations(this.#database));
+      this.#providerInvestigations = new ProviderInvestigations(
+        this.#database, (write) => this.#transaction(write), () => registry.snapshot().selected,
+      );
+    }
+    return this.#providerInvestigations;
   }
 
   close(): void {
