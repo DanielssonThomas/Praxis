@@ -4,6 +4,9 @@ import {
   investigationOperationSchema, investigationResourcesSchema, investigationResourceSchema, investigationSourceSchema,
   investigationStatusSchema,
 } from "./provider-investigation.js";
+import { jiraOperationSchema, jiraResourceSchema, jiraResourcesSchema, jiraSourceSchema } from "./jira-investigation.js";
+import { investigationContextSchema } from "./provider-investigation.js";
+export * from "./jira-investigation.js";
 export * from "./provider-investigation.js";
 
 export const contractVersion = 1;
@@ -213,6 +216,25 @@ export const investigationConsentSchema = z.strictObject({
   revokedAt: z.iso.datetime().nullable(),
 });
 export type InvestigationConsent = z.infer<typeof investigationConsentSchema>;
+
+export const jiraDecisionSchema = z.strictObject({
+  workspaceId: workspaceIdSchema, ...jiraSourceSchema, contextId: investigationContextChoiceSchema,
+  decision: z.enum(["approve", "decline"]), resources: jiraResourcesSchema,
+}).refine(({ decision, resources }) => decision === "decline" || resources.length > 0);
+export type JiraDecision = z.infer<typeof jiraDecisionSchema>;
+
+export const jiraRunSchema = investigationRevokeSchema.extend({
+  contextId: investigationContextChoiceSchema, operation: jiraOperationSchema, resource: jiraResourceSchema,
+});
+export type JiraRun = z.infer<typeof jiraRunSchema>;
+
+export const jiraConsentSchema = z.strictObject({
+  ...version, ...jiraSourceSchema, context: investigationContextSchema,
+  id: investigationIdSchema, workspaceId: workspaceIdSchema, status: investigationStatusSchema,
+  decidedAt: z.iso.datetime(), revokedAt: z.iso.datetime().nullable(),
+  resources: jiraResourcesSchema, operations: z.array(jiraOperationSchema).max(4),
+});
+export type JiraConsent = z.infer<typeof jiraConsentSchema>;
 
 export const providerDeliveryEventKindSchema = z.enum([
   "provider.pr_opened", "provider.pr_merged", "provider.ticket_completed",
