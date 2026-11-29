@@ -14,6 +14,7 @@ import { OperatorUnlockMolecule } from "../../../ui/operator-unlock/operator-unl
 export class WorkspacePreferencesOrganism {
   private readonly bridge = inject(DesktopBridge);
   private readonly operator = inject(WorkspaceOperatorService);
+  private attempt = 0;
   protected readonly native = this.bridge.available;
   protected readonly expanded = signal(false);
   protected readonly busy = signal(false);
@@ -33,7 +34,12 @@ export class WorkspacePreferencesOrganism {
         read: () => { void this.request(() => this.bridge.readWorkspaceRegistry()); },
         unlock: () => this.unlock(""),
         disconnect: () => {
+          this.attempt += 1;
+          this.busy.set(false);
           this.registry.set(null);
+          this.name.set("");
+          this.root.set("");
+          this.kind.set("personal");
           this.feedback.set("The local workspace registry is unavailable.");
         },
       }, () => this.expanded());
@@ -53,17 +59,19 @@ export class WorkspacePreferencesOrganism {
   }
 
   protected async pickRoot(): Promise<void> {
-    if (this.busy()) return;
+    if (this.busy() || !this.operator.canRead("workspaces")) return;
+    const attempt = ++this.attempt;
     this.busy.set(true);
     this.feedback.set("");
     try {
       const selected = await this.bridge.pickWorkspaceRoot(this.root() || null);
+      if (!this.isCurrent(attempt)) return;
       if (selected.status === "error") this.feedback.set(selected.error.message);
       else if (selected.data !== null) this.root.set(selected.data);
     } catch {
-      this.feedback.set("The folder picker is unavailable.");
+      if (this.isCurrent(attempt)) this.feedback.set("The folder picker is unavailable.");
     } finally {
-      this.busy.set(false);
+      if (attempt === this.attempt) this.busy.set(false);
     }
   }
 
@@ -72,7 +80,7 @@ export class WorkspacePreferencesOrganism {
     if (this.busy() || !this.name().trim() || !this.root()) return;
     const workspace = { name: this.name(), kind: this.kind(), root: this.root(), mode: "existing" as const };
     const saved = await this.request(() => this.bridge.createWorkspace(workspace), "Workspace created.");
-    if (saved) {
+    if (saved && saved === this.registry()) {
       this.name.set("");
       this.root.set(saved.defaultRoot);
     }
@@ -95,10 +103,12 @@ export class WorkspacePreferencesOrganism {
   ): Promise<WorkspaceRegistry | null> {
     if (this.busy() || (credential === undefined && !this.operator.canRead("workspaces"))) return null;
     if (credential !== undefined) this.operator.beginUnlock("workspaces", credential);
+    const attempt = ++this.attempt;
     this.busy.set(true);
     this.feedback.set("Loading workspace preferences…");
     try {
       const result = await operation();
+      if (!this.isCurrent(attempt)) return null;
       if (result.status === "error") {
         const { code, message } = result.error;
         if (code === "locked" || code === "denied") this.registry.set(null);
@@ -111,10 +121,14 @@ export class WorkspacePreferencesOrganism {
       this.feedback.set(success);
       return result.data;
     } catch {
-      this.feedback.set("Workspace preferences are unavailable.");
+      if (this.isCurrent(attempt)) this.feedback.set("Workspace preferences are unavailable.");
       return null;
     } finally {
-      this.busy.set(false);
+      if (attempt === this.attempt) this.busy.set(false);
     }
+  }
+
+  private isCurrent(attempt: number): boolean {
+    return attempt === this.attempt && this.operator.canRead("workspaces");
   }
 }

@@ -82,6 +82,45 @@ function installWorkspaceRegistryFixture() {
   };
 }
 
+function installWorkspaceAuthorizationFixture() {
+  let managed = true;
+  const native = window.__TAURI_INTERNALS__;
+  const invoke = native.invoke.bind(native);
+  window.workspaceAuthorizationFixture = {
+    pending: false,
+    revoke() {
+      managed = false;
+      document.dispatchEvent(new Event("visibilitychange"));
+    },
+    reconnect() {
+      const storage = "praxis-workspace-fixture";
+      const { records: [previous] } = JSON.parse(sessionStorage.getItem(storage));
+      const selected = "workspace_reconnected";
+      const root = "/fixture/reconnected";
+      const locations = Object.fromEntries(Object.entries(previous.locations).map(([name, path]) =>
+        [name, path.replace(previous.root, root)]));
+      sessionStorage.setItem(storage, JSON.stringify({
+        records: [{ ...previous, id: selected, name: "Reconnected workspace", root, locations }], selected,
+      }));
+      managed = true;
+      document.dispatchEvent(new Event("visibilitychange"));
+    },
+  };
+  native.invoke = async (command, args) => {
+    if (command === "host_status") {
+      return { stage: "ready", nodeVersion: "24.22.3", managerConnection: "connected", deviceOperator: managed };
+    }
+    const result = await invoke(command, args);
+    if (command === "choose_workspace_onboarding") {
+      await new Promise((resolve) => {
+        window.workspaceAuthorizationFixture.release = resolve;
+        window.workspaceAuthorizationFixture.pending = true;
+      });
+    }
+    return result;
+  };
+}
+
 for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 }]) {
   test("portable Settings groups and reachable keyboard save at " + viewport.width + " × " + viewport.height, async (t) => {
     const page = await open(t, viewport, "settings-panels-" + viewport.width, "#/settings", {
@@ -172,3 +211,37 @@ test("Workspace Settings choose a root, keep a decline, and restore the selected
   assert.equal(await panel.evaluate((node) => node.scrollWidth <= node.clientWidth), true);
   await capture(page, "settings-workspace-registry");
 });
+
+for (const reconnect of [false, true]) {
+  const caseName = reconnect ? "across managed reconnect" : "after managed access is lost";
+  test("Workspace Settings discards an old onboarding response " + caseName, async (t) => {
+    const page = await open(t, { width: 1280, height: 800 }, "workspace-late-authorization-" + reconnect, "#/settings", {
+      initialize: `(${installSettingsFixture})(); (${installWorkspaceRegistryFixture})(); (${installWorkspaceAuthorizationFixture})();`,
+    });
+    await page.getByRole("button", { name: "Manage workspaces" }).click();
+    const panel = page.getByRole("region", { name: "Workspaces" });
+    await panel.getByRole("textbox", { name: "Workspace name" }).fill("Disposable workspace");
+    await panel.getByRole("button", { name: "Create workspace" }).click();
+    const previousKnowledge = panel.getByText("/fixture/workspace/praxis/knowledge", { exact: true });
+    await previousKnowledge.waitFor();
+    await panel.getByRole("button", { name: "Defer repository selection" }).click();
+    await page.waitForFunction(() => window.workspaceAuthorizationFixture.pending);
+    await page.evaluate(() => window.workspaceAuthorizationFixture.revoke());
+    const unlock = panel.getByRole("form", { name: "Open workspace preferences" });
+    await unlock.waitFor();
+    assert.equal(await previousKnowledge.count(), 0);
+
+    const currentKnowledge = panel.getByText("/fixture/reconnected/praxis/knowledge", { exact: true });
+    if (reconnect) {
+      await page.evaluate(() => window.workspaceAuthorizationFixture.reconnect());
+      await currentKnowledge.waitFor();
+    }
+    await page.evaluate(async () => {
+      window.workspaceAuthorizationFixture.release();
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    assert.equal(await previousKnowledge.count(), 0, "A result from the revoked session must not republish workspace locations.");
+    assert.equal(await currentKnowledge.isVisible(), reconnect);
+    assert.equal(await unlock.isVisible(), !reconnect);
+  });
+}
