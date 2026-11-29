@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -28,7 +28,7 @@ const request = {
     action: { schemaVersion: 1, id: "action_worktree_request", kind: "task.delegate", target: { kind: "task", id: task.id } } },
 };
 
-async function prepare(t, { loseReceipt = false, launchNative } = {}) {
+async function prepare(t, { loseReceipt = false, holdVerification = false, launchNative } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-approved-worktree-")));
   const hosts = [];
   let runtime;
@@ -59,6 +59,8 @@ async function prepare(t, { loseReceipt = false, launchNative } = {}) {
   const authority = join(root, "authority.json");
   const enrollment = join(root, "workers.json");
   const native = join(root, "native.json");
+  const verificationStarted = join(root, "verification-started");
+  const verificationReleased = join(root, "verification-released");
   const board = join(root, "Hermes fixture");
   await mkdir(board);
   const boardDatabase = join(board, "kanban.db");
@@ -85,12 +87,26 @@ async function prepare(t, { loseReceipt = false, launchNative } = {}) {
   await writeFile(preload, `
     import child from "node:child_process";
     import { syncBuiltinESMExports } from "node:module";
-    import { readFileSync, writeFileSync } from "node:fs";
+    import { existsSync, readFileSync, writeFileSync } from "node:fs";
     import { EventEmitter } from "node:events";
+    import { basename } from "node:path";
     import { DatabaseSync } from "node:sqlite";
     import { promisify } from "node:util";
     const execFile = child.execFile;
+    let verifications = 0;
     child.execFile = function (executable, args, options, callback) {
+      if (${holdVerification} && args.at(-1) === "HEAD" && args.at(-2) === "--verify" &&
+          basename(args[args.indexOf("-C") + 1] ?? "").startsWith("worker_") && ++verifications === 2) {
+        return execFile(executable, args, options, (...result) => {
+          writeFileSync(${JSON.stringify(verificationStarted)}, "ready");
+          const release = setInterval(() => {
+            if (!existsSync(${JSON.stringify(verificationReleased)})) return;
+            clearInterval(release);
+            callback(...result);
+          }, 20);
+          release.unref();
+        });
+      }
       if (executable !== process.execPath) return execFile(executable, args, options, callback);
       const file = ${JSON.stringify(native)};
       const processHandle = new EventEmitter();
@@ -186,7 +202,8 @@ async function prepare(t, { loseReceipt = false, launchNative } = {}) {
       brief: runtime ? "Write the supplied canary relative to the approved checkout, then complete the card." : "Read the approved base.",
       ownedPaths: runtime ? ["native-canary.txt"] : ["base.txt"] },
   ] }));
-  return { host, open, git, revision, repository, native, selected, boardDatabase, database, board };
+  return { root, host, open, git, revision, repository, native, selected, boardDatabase, database, board,
+    authority, verificationStarted, verificationReleased };
 }
 
 async function approval(host, requestId = request.id) {
@@ -320,6 +337,82 @@ for (const kind of ["ignored", "unpublished", "clean"]) {
     assert.equal((await git(repository, "worktree", "list", "--porcelain")).match(/^worktree /gm).length, kind === "clean" ? 1 : 2);
   });
 }
+
+for (const lost of ["grant", "selected workspace"]) {
+  test("the native handoff refuses a changed " + lost + " during final checkout verification", { timeout: 30_000 }, async (t) => {
+    const { root, host, authority, verificationStarted, verificationReleased, native, database } =
+      await prepare(t, { holdVerification: true });
+    const decision = await approval(host);
+    const executing = host.request("/api/activity/decision", decision);
+    try {
+      await until(async () => {
+        try { await access(verificationStarted); return true; } catch { return false; }
+      }, "The staging verification did not reach the controlled delay.", 5_000);
+      if (lost === "grant") {
+        const config = JSON.parse(await readFile(authority, "utf8"));
+        await writeFile(authority, JSON.stringify({ ...config, grants: config.grants.map((grant) => ({ ...grant, taskIds: [] })) }));
+      } else {
+        const alternate = await host.request("/api/workspaces/create", {
+          name: "Another workspace", root: join(root, "Other workspace"), kind: "work", mode: "existing",
+        });
+        assert.equal(alternate.status, 200);
+      }
+    } finally {
+      await writeFile(verificationReleased, "release");
+    }
+    const result = await executing;
+    await assert.rejects(access(native), { code: "ENOENT" });
+    assert.equal(result.body.state, "invalidated", "the approval must fail before the native handoff");
+    const store = new OperationalStore(database);
+    try {
+      const { record } = store.workerWorktrees.list()[0];
+      assert.equal(record.dispatch, "unsubmitted");
+      assert.equal(record.retention, "unverified");
+      assert.equal(await readFile(join(record.path, "base.txt"), "utf8"), "trunk contents\n");
+    } finally { store.close(); }
+  });
+}
+
+for (const metadata of ["object alternates", "redirected refs"]) {
+  test("prepared Git worktree planning refuses " + metadata, { timeout: 20_000 }, async (t) => {
+    const { root, host, repository } = await prepare(t);
+    if (metadata === "object alternates") {
+      const external = join(root, "alternate objects");
+      await mkdir(external);
+      await writeFile(join(repository, ".git", "objects", "info", "alternates"), external + "\n");
+    } else {
+      const refs = join(repository, ".git", "refs", "heads");
+      const external = join(root, "external refs");
+      await rename(refs, external);
+      await symlink(external, refs, process.platform === "win32" ? "junction" : "dir");
+    }
+    const preview = await host.request("/api/activity/inspect", { requestId: request.id });
+    assert.notEqual(preview.body.state, "attention", "approval must not admit an unqualified Git source");
+  });
+}
+
+test("an existing Hermes Runs assignment excludes prepared ownership of its task and session", { timeout: 20_000 }, async (t) => {
+  const { authority, host, native } = await prepare(t);
+  const config = JSON.parse(await readFile(authority, "utf8"));
+  config.grants[0].sessions = [{
+    sessionId: session.id, canReport: true,
+    assignment: { schemaVersion: 1, taskId: task.id, sessionId: session.id, runId: "run_already_bound" },
+  }];
+  await writeFile(authority, JSON.stringify(config));
+  const preview = await host.request("/api/activity/inspect", { requestId: request.id });
+  assert.equal(preview.body.state, "refused", "ordinary Hermes ownership must rule out a second native assignment");
+  await assert.rejects(access(native), { code: "ENOENT" });
+});
+
+test("the approved commit materializes its own tree despite a local Git replacement object", { timeout: 20_000 }, async (t) => {
+  const { host, native, repository, revision, git } = await prepare(t);
+  const unrelated = await git(repository, "rev-parse", "HEAD");
+  await git(repository, "replace", revision, unrelated);
+  const approved = await host.request("/api/activity/decision", await approval(host));
+  assert.equal(approved.body.state, "resolved");
+  const { workspace_path: worktree } = JSON.parse(await readFile(native, "utf8"));
+  assert.equal(await readFile(join(worktree, "base.txt"), "utf8"), "trunk contents\n");
+});
 
 
 const canary = "Native Hermes owner wrote inside the approved worktree.";

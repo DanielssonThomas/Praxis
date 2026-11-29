@@ -9,7 +9,7 @@ import { HermesKanban } from "@praxis/kanban";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
 import { z } from "zod";
-import { confirmedTaskApproval } from "./task-approval.js";
+import { confirmedTaskApproval, delegationRequest } from "./task-approval.js";
 import {
   alreadyRemoved, inspectWorktreeRetention, prepareWorkerWorktree, removeWorkerWorktree,
   resolveWorkerBase, verifyWorkerPreparation, workerRootFor,
@@ -88,38 +88,49 @@ export class HermesWorktreeService implements TaskDelegation {
     return authority.grants;
   }
 
-  private async granted(request: Request, taskId: TaskId): Promise<boolean> {
-    return (await this.grants()).some((grant) => grant.principalId === request.actorId &&
-      grant.taskIds.includes(taskId) && grant.actionKinds.includes("task.delegate"));
-  }
-
   async applies(request: Request): Promise<boolean> {
     return request.action.kind === "task.delegate" && request.action.target.kind === "task" &&
       await this.enrollment(request.action.target.id) !== undefined;
   }
 
-  private async plan(request: Request) {
+  private async admit(request: Request) {
     if (request.action.kind !== "task.delegate" || request.action.target.kind !== "task") throw invalidated();
     const taskId = request.action.target.id;
-    const [enrollment, granted] = await Promise.all([this.enrollment(taskId), this.granted(request, taskId)]);
+    const [enrollment, grants] = await Promise.all([this.enrollment(taskId), this.grants()]);
+    const granted = grants.some((grant) => grant.principalId === request.actorId &&
+      grant.taskIds.includes(taskId) && grant.actionKinds.includes("task.delegate"));
+    const recorded = delegationRequest(this.store, request.requestId);
     const task = this.store.getTask(taskId);
     const session = enrollment && this.store.getSession(enrollment.sessionId);
-    if (!granted || !enrollment || !task || session?.taskId !== taskId || !await this.board.supportsPreparedWorktrees()) throw invalidated();
-    const { workspaceId, repositoryId, checkoutId, base } = enrollment;
+    if (!granted || !recorded || fingerprint(recorded) !== fingerprint(request) ||
+        !enrollment || !task || session?.taskId !== taskId) throw invalidated();
+    if (grants.some(({ sessions }) => sessions.some(({ assignment }) => assignment &&
+        (assignment.taskId === taskId || assignment.sessionId === session.id)))) throw invalidated();
+    const { workspaceId, repositoryId, checkoutId } = enrollment;
     const workspace = this.store.workspaces.requireSelected(workspaceId);
     const checkout = this.store.workspaces.registeredCheckout(workspaceId, repositoryId, checkoutId);
     if (!checkout?.repositoryAnchor || !checkout.checkoutAnchor) throw invalidated();
     const identity = { path: checkout.path, repositoryAnchor: checkout.repositoryAnchor,
       checkoutAnchor: checkout.checkoutAnchor, checkoutRootAnchor: checkout.checkoutRootAnchor };
-    const [revision, worktreeRoot] = await Promise.all([resolveWorkerBase(identity, base), workerRootFor(workspace.root)]);
+    return { enrollment, task, session, identity, workspaceRoot: workspace.root };
+  }
+
+  private async plan(request: Request) {
+    const admission = await this.admit(request);
+    const { enrollment, task, session, identity, workspaceRoot } = admission;
+    const { workspaceId, repositoryId, checkoutId, base } = enrollment;
+    const [revision, worktreeRoot, supported] = await Promise.all([
+      resolveWorkerBase(identity, base), workerRootFor(workspaceRoot), this.board.supportsPreparedWorktrees(),
+    ]);
+    if (!supported) throw invalidated();
     const source = {
       workspaceId, repositoryId, checkoutId, ...identity, base, revision,
-      workspaceRoot: workspace.root, worktreeRoot: worktreeRoot.path, worktreeRootAnchor: worktreeRoot.anchor,
+      workspaceRoot, worktreeRoot: worktreeRoot.path, worktreeRootAnchor: worktreeRoot.anchor,
     };
     const board = this.board.worktreeBoard;
     const scopeDigest = fingerprint(["hermes-worktree", request, enrollment, task, session, source, board]);
     const id = "worker_" + fingerprint([request.requestId, session.id]);
-    return { enrollment, task, session, source, board, scopeDigest, id };
+    return { admission, enrollment, task, session, source, board, scopeDigest, id };
   }
 
   async preview(request: Request): Promise<string | undefined> {
@@ -151,6 +162,8 @@ export class HermesWorktreeService implements TaskDelegation {
       const current = await this.plan(request).catch(() => { throw invalidated(); });
       if (current.scopeDigest !== expected) throw invalidated();
       await verifyWorkerPreparation(state.record);
+      const admitted = await this.admit(request).catch(() => { throw invalidated(); });
+      if (fingerprint(admitted) !== fingerprint(plan.admission)) throw invalidated();
       this.approval(request, expected);
       const submitting = this.lifecycle.advance(state, { dispatch: "submitting" });
       if (!submitting) throw invalidated();
@@ -248,12 +261,10 @@ export class HermesWorktreeService implements TaskDelegation {
       const cleanup = this.lifecycle.advance(state, { retention: "removing", ownerPid: process.pid });
       if (!cleanup) return this.lifecycle.find(state.record.id) ?? state;
       state = cleanup;
-      const fresh = await this.board.observePreparedWorktree(scope(state.record));
-      if (!fresh?.release || fresh.taskId !== observed.taskId || fresh.runId !== observed.runId) {
-        save({ retention: "unverified" });
-        return state;
-      }
-      await removeWorkerWorktree(state.record);
+      await removeWorkerWorktree(state.record, async () => {
+        const fresh = await this.board.observePreparedWorktree(scope(state.record));
+        return Boolean(fresh?.release && fresh.taskId === observed.taskId && fresh.runId === observed.runId);
+      });
       save({ retention: "removed" });
     } catch { save({ retention: "unverified" }); }
     return state;

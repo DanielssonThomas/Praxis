@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, opendir, realpath } from "node:fs/promises";
 import { delimiter, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import type { OperationalStore } from "@praxis/state";
@@ -8,6 +8,7 @@ import { gitDirectoryAnchor, isWithin, readGitLayout, rejectRedirects, requireLo
 const run = promisify(execFile);
 const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const configNull = process.platform === "win32" ? "NUL" : "/dev/null";
+const gitStorageTrees = new Set(["refs", "objects", "logs", "worktrees"]);
 
 type Record = Parameters<OperationalStore["workerWorktrees"]["reserve"]>[0];
 type Source = Record["source"];
@@ -33,10 +34,31 @@ async function git(directory: string, ...args: string[]) {
     "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "-c", "protocol.allow=never", ...args], {
     env: {
       PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP,
-      GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: configNull, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C",
+      GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: configNull, GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1", LC_ALL: "C",
     },
     windowsHide: true, timeout: 10_000, maxBuffer: 1024 * 1024,
   }).then(({ stdout }) => stdout);
+}
+
+async function requireGitStorage(gitDirectory: string, commonDirectory: string) {
+  let remaining = 100_000;
+  async function inspect(directory: string, depth: number, objectInfo: string): Promise<void> {
+    if (depth > 32) throw new Error("The local Git metadata exceeds the worker qualification limit.");
+    if (!(await lstat(directory)).isDirectory()) throw new Error("The worker Git metadata directory changed.");
+    for await (const entry of await opendir(directory)) {
+      if (--remaining < 0) throw new Error("The local Git metadata exceeds the worker qualification limit.");
+      if (!entry.isFile() && !entry.isDirectory()) throw new Error("Redirected Git metadata requires manual verification.");
+      if (directory === objectInfo && ["alternates", "http-alternates"].includes(entry.name.toLowerCase())) {
+        throw new Error("Git object alternates require a locally complete checkout.");
+      }
+      if (entry.isDirectory() && (depth > 0 || gitStorageTrees.has(entry.name.toLowerCase()))) {
+        await inspect(join(directory, entry.name), depth + 1, objectInfo);
+      }
+    }
+  }
+  for (const directory of new Set([commonDirectory, gitDirectory])) {
+    await inspect(directory, 0, join(directory, "objects", "info"));
+  }
 }
 
 export async function verifyRegisteredCheckout(checkout: ExactCheckout) {
@@ -45,6 +67,7 @@ export async function verifyRegisteredCheckout(checkout: ExactCheckout) {
     throw new Error("The registered Git identity changed.");
   }
   await requireLocalGitConfig(layout.gitDirectory, layout.commonDirectory);
+  await requireGitStorage(layout.gitDirectory, layout.commonDirectory);
   const prefix = (await git(checkout.path, "rev-parse", "--show-toplevel")).trimEnd();
   if (await realpath(prefix) !== checkout.path) throw new Error("The registered Git checkout root changed.");
   return layout;
@@ -126,6 +149,7 @@ async function inspect(record: Record) {
     throw new Error("This path is not the allocated Git worktree.");
   }
   await requireLocalGitConfig(layout.gitDirectory, layout.commonDirectory);
+  await requireGitStorage(layout.gitDirectory, layout.commonDirectory);
   const prefix = (await git(record.path, "rev-parse", "--show-toplevel")).trimEnd();
   if (await realpath(prefix) !== record.path) throw new Error("The allocated Git checkout root changed.");
   if (record.staged && (record.staged.rootAnchor !== layout.checkoutRootAnchor || record.staged.gitAnchor !== layout.checkoutAnchor)) {
@@ -170,8 +194,9 @@ export async function alreadyRemoved(record: Record) {
   return !await present(record.path) && !(await entries(record)).has(record.path);
 }
 
-export async function removeWorkerWorktree(record: Record) {
+export async function removeWorkerWorktree(record: Record, confirmRelease: () => Promise<boolean>) {
   if (await inspectWorktreeRetention(record) !== "clean") throw new Error("The checkout contains work.");
+  if (!await confirmRelease()) throw new Error("The native worker has not released this worktree.");
   await git(record.source.path, "worktree", "remove", "--", record.path);
   if (!await alreadyRemoved(record)) throw new Error("Git removal could not be verified.");
 }
