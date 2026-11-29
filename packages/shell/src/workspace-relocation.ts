@@ -356,11 +356,14 @@ export async function recoverRelocation(registry: Registry, id: WorkspaceId, pla
     await repair(registry, id, plan, plan.destination, plan.source, track);
     await verify(registry, id, plan, plan.destination);
     if (choice === "verify") return registry.relocations.settle(id, planId, digest, token, "completed", null);
+    const checkout = checkoutFor(registry, id, plan.repositoryId, plan.checkoutId);
     const from = await physical(plan.destination);
     const toParent = await physical(dirname(plan.source));
-    if (from.dev !== toParent.dev || await entry(plan.source)) throw new Error("The original folder is not available.");
+    if (anchor(from) !== checkout.checkoutRootAnchor || from.dev !== toParent.dev || await entry(plan.source)) {
+      throw new Error("The exact original checkout cannot be restored to this folder.");
+    }
     registry.requireSelected(id);
-    await guardedMove(registry, id, plan.destination, plan.source, anchor(from), anchor(toParent), track);
+    await guardedMove(registry, id, plan.destination, plan.source, checkout.checkoutRootAnchor, anchor(toParent), track);
     if (await entry(plan.destination)) throw new Error("The proposed folder is still present.");
     await repair(registry, id, plan, plan.source, plan.destination, track);
     await verify(registry, id, plan, plan.source);
