@@ -6,7 +6,9 @@ The local Praxis host streams a dedicated conversation with the selected [named 
 
 Open **Manager**, enter the local operator token, and type a message in the permanent command bar. Slash commands still navigate the shell while a reply streams. If a connection drops or you lock the Manager, open it again and choose **Reconnect** to resume the current turn. The open tab retains its conversation across view changes and stream reconnects. The operator token stays in memory and is cleared on lock or reload.
 
-In the desktop Manager, use `/skills` to see Hermes skills and `/tools` to see the native toolsets and their availability. Ask the Manager to use a skill by name. Managed setup links the active Hermes profile’s skills, including its external skill directories. Hermes discovers newly added skills from those directories. Praxis refreshes the linked tool defaults and MCP settings when its local host starts. Hermes applies its own profile and API surface restrictions.
+In the managed desktop, type `/<skill-name>` and send to load that Hermes skill in the current Manager conversation. Add optional instructions after the name, such as `/code-review Check the last commit`. Matching skills appear in the command bar as you type. Use `/tools` to see which toolsets are available.
+
+Managed setup links the active Hermes profile’s skills, including its external skill directories. Hermes discovers newly added skills from those directories and applies its profile restrictions. Praxis refreshes the linked tool defaults and MCP settings when its local host starts.
 
 In the desktop Manager, use `/reset` to start a fresh conversation on the configured named profile. Unlock Manager first. If a turn is still active or unresolved, settle it before retrying. A successful reset clears the displayed conversation, turn usage, and related cards. Hermes retains the previous transcript. New turns continue in the fresh session after reopening Praxis or restarting its local host.
 

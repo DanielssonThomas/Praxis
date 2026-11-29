@@ -5,11 +5,40 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { OperationalStore } from "@praxis/state";
+import { ManagerConversation } from "../packages/shell/dist/manager-conversation.js";
 import { startShell, stopProcess } from "./runtime/hermes-fixture.mjs";
 
 const digest = (value) => createHash("sha256").update(value).digest("hex");
+
+test("an unacknowledged skill run retains the same Hermes input after a restart", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "praxis-manager-skill-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, "manager.sqlite");
+  const manager = new ManagerConversation(file, "praxis-manager");
+  const { id: sessionId, taskId } = manager.current();
+  const turnId = "skill-turn";
+  const prompt = "/user-skill Review this file.";
+  const rendered = "Original Hermes skill invocation.";
+  assert.equal(manager.beginTurn(sessionId, turnId, prompt).kind, "ready");
+  assert.equal(manager.stageSkillPrompt(sessionId, turnId, rendered), rendered);
+
+  const reopened = new ManagerConversation(file, "praxis-manager");
+  assert.equal(reopened.beginTurn(sessionId, turnId, prompt).skillPrompt, rendered);
+  assert.equal(reopened.stageSkillPrompt(sessionId, turnId, "Edited skill."), rendered);
+  assert.equal(reopened.beginTurn(sessionId, turnId, "/user-skill With different input.").kind, "stale");
+  const receipt = { schemaVersion: 1, sessionId, taskId, runId: "run_native_skill" };
+  reopened.recordRun(turnId, receipt);
+  assert.deepEqual(reopened.beginTurn(sessionId, turnId, prompt).assignment, receipt);
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    assert.equal(db.prepare("SELECT count(*) AS count FROM foreground_skill_prompts").get().count, 0);
+  } finally {
+    db.close();
+  }
+});
 
 test("the local manager route authenticates the operator and durably resets only a settled foreground conversation", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "praxis-foreground-route-"));

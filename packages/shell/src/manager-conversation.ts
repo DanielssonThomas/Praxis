@@ -28,7 +28,7 @@ interface TurnRow {
 
 export type ManagerTurn =
   | { kind: "busy" | "stale" }
-  | { kind: "ready"; assignment?: HermesAssignment };
+  | { kind: "ready"; assignment?: HermesAssignment; skillPrompt?: string };
 
 function assignmentFor(turn: TurnRow): HermesAssignment | undefined {
   if (turn.run_id === null) return;
@@ -59,7 +59,9 @@ export class ManagerConversation {
         // Count each attempt before it can start so a refusal can release only its own reservation.
         db.prepare("UPDATE foreground_turns SET unanswered_attempts = unanswered_attempts + 1 WHERE profile = ? AND turn_id = ?")
           .run(this.profile, turnId);
-        return { kind: "ready" };
+        const staged = db.prepare("SELECT prompt FROM foreground_skill_prompts WHERE profile = ? AND turn_id = ?")
+          .get(this.profile, turnId) as { prompt: string } | undefined;
+        return { kind: "ready", skillPrompt: staged?.prompt };
       }
       if (this.unresolved(db)) return { kind: "busy" };
       db.prepare("INSERT INTO foreground_turns (profile, turn_id, session_id, prompt_digest) VALUES (?, ?, ?, ?)")
@@ -69,18 +71,40 @@ export class ManagerConversation {
   }
 
   refuseTurn(sessionId: string, turnId: string): boolean {
-    return this.use((db) => db.prepare(`
-      UPDATE foreground_turns
-      SET unanswered_attempts = unanswered_attempts - 1, settled = (unanswered_attempts = 1)
-      WHERE profile = ? AND session_id = ? AND turn_id = ? AND run_id IS NULL AND settled = 0
-      RETURNING settled
-    `).get(this.profile, sessionId, turnId)?.settled === 1);
+    return this.write((db) => {
+      const refused = db.prepare(`
+        UPDATE foreground_turns
+        SET unanswered_attempts = unanswered_attempts - 1, settled = (unanswered_attempts = 1)
+        WHERE profile = ? AND session_id = ? AND turn_id = ? AND run_id IS NULL AND settled = 0
+        RETURNING settled
+      `).get(this.profile, sessionId, turnId)?.settled === 1;
+      if (refused) this.dropSkillPrompt(db, turnId);
+      return refused;
+    });
+  }
+
+  stageSkillPrompt(sessionId: string, turnId: string, prompt: string): string {
+    return this.write((db) => {
+      db.prepare(`
+        INSERT INTO foreground_skill_prompts (profile, turn_id, prompt)
+        SELECT profile, turn_id, ? FROM foreground_turns
+        WHERE profile = ? AND session_id = ? AND turn_id = ? AND run_id IS NULL AND settled = 0
+        ON CONFLICT(profile, turn_id) DO NOTHING
+      `).run(prompt, this.profile, sessionId, turnId);
+      const staged = db.prepare("SELECT prompt FROM foreground_skill_prompts WHERE profile = ? AND turn_id = ?")
+        .get(this.profile, turnId) as { prompt: string } | undefined;
+      if (!staged) throw new Error("The skill turn is no longer awaiting submission.");
+      return staged.prompt;
+    });
   }
 
   recordRun(turnId: string, assignment: HermesAssignment): void {
-    this.use((db) => db.prepare(
-      "UPDATE foreground_turns SET run_id = ? WHERE profile = ? AND turn_id = ? AND session_id = ?",
-    ).run(assignment.runId, this.profile, turnId, assignment.sessionId));
+    this.write((db) => {
+      const updated = db.prepare(
+        "UPDATE foreground_turns SET run_id = ? WHERE profile = ? AND turn_id = ? AND session_id = ?",
+      ).run(assignment.runId, this.profile, turnId, assignment.sessionId);
+      if (updated.changes) this.dropSkillPrompt(db, turnId);
+    });
   }
 
   settleRun(assignment: HermesAssignment): void {
@@ -116,12 +140,17 @@ export class ManagerConversation {
       .get(this.profile) as TurnRow | undefined;
   }
 
+  private dropSkillPrompt(db: DatabaseSync, turnId: string): void {
+    db.prepare("DELETE FROM foreground_skill_prompts WHERE profile = ? AND turn_id = ?").run(this.profile, turnId);
+  }
+
   private use<T>(operation: (db: DatabaseSync) => T): T {
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
     closeSync(openSync(this.path, "a", 0o600));
     const db = new DatabaseSync(this.path, { timeout: 1_000 });
     try {
       db.exec(`
+        PRAGMA secure_delete = ON;
         CREATE TABLE IF NOT EXISTS foreground_sessions (
           profile TEXT PRIMARY KEY, session_id TEXT NOT NULL
         ) STRICT;
@@ -134,6 +163,12 @@ export class ManagerConversation {
         ) STRICT;
         CREATE UNIQUE INDEX IF NOT EXISTS unresolved_foreground_turn
           ON foreground_turns(profile) WHERE settled = 0;
+        CREATE TABLE IF NOT EXISTS foreground_skill_prompts (
+          profile TEXT NOT NULL,
+          turn_id TEXT NOT NULL,
+          prompt TEXT NOT NULL,
+          PRIMARY KEY (profile, turn_id)
+        ) STRICT;
       `);
       return operation(db);
     } finally {

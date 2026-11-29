@@ -3,6 +3,7 @@ import { toObservable, toSignal } from "@angular/core/rxjs-interop";
 import { FormControl, ReactiveFormsModule } from "@angular/forms";
 import { startWith, switchMap } from "rxjs";
 import { ButtonAtom } from "../../ui/button/button-atom.component";
+import type { ManagerCatalogEntry } from "../../native/desktop-bridge.service";
 import type { ManagerComposerContext } from "../shell-command.model";
 import { matchSlashCommands } from "../shell-navigation";
 
@@ -21,6 +22,8 @@ export class CommandBarMolecule {
   readonly feedback = input.required<string>();
   readonly placeholder = input.required<string>();
   readonly managerContext = input<ManagerComposerContext | null>(null);
+  readonly skillCommands = input<readonly ManagerCatalogEntry[]>([]);
+  readonly skillCommandsRequested = output<void>();
   readonly commandSubmitted = output<string>();
 
   private readonly field = viewChild.required<ElementRef<HTMLTextAreaElement>>("field");
@@ -32,7 +35,10 @@ export class CommandBarMolecule {
     switchMap((command) => command.valueChanges.pipe(startWith(command.value))),
   ), { initialValue: "" });
 
-  protected readonly matches = computed(() => this.showSuggestions() ? matchSlashCommands(this.value()) : []);
+  private readonly needsSkillCommands = computed(() => this.showSuggestions() && this.managerContext() !== null
+    && /^\s*\/[\p{L}\p{N}_-]+$/u.test(this.value()));
+  protected readonly matches = computed(() => this.showSuggestions()
+    ? matchSlashCommands(this.value(), this.managerContext() ? this.skillCommands() : []) : []);
   protected readonly active = computed(() => this.matches().find((_, index) => index === this.selected()));
   protected readonly activeId = computed(() => {
     const match = this.active();
@@ -65,6 +71,8 @@ export class CommandBarMolecule {
 
   constructor() {
     effect(() => { if (!this.managerContext()) this.contextOpen.set(false); });
+    effect(() => { if (this.needsSkillCommands()) this.skillCommandsRequested.emit(); });
+    effect(() => { this.skillCommands(); this.selected.set(-1); });
     afterRenderEffect(() => {
       if (this.active()) this.optionNodes()[this.selected()]?.nativeElement.scrollIntoView({ block: "nearest" });
     });

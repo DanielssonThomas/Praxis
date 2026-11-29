@@ -24,7 +24,9 @@
     [command]="navigation.command"
     [feedback]="feedback()"
     [managerContext]="navigation.view().id === 'manager' ? managerCommands.composerContext() : null"
+    [skillCommands]="managerCommands.skillCommands()"
     [placeholder]="navigation.view().id === 'manager' ? 'Message the manager or type /…' : 'Type / for commands…'"
+    (skillCommandsRequested)="managerCommands.refreshSkillCommands()"
     (commandSubmitted)="submit($event)"
   />
 }

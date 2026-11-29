@@ -234,14 +234,8 @@ export class HermesRuntime {
         name, description: description?.slice(0, 500) ?? "", available: enabled && configured,
       }));
     }
-    let skills: unknown;
-    try {
-      const receipt = await this.#request("/v1/skills", options());
-      skills = z.object({ data: skillCatalog }).parse(receipt).data;
-    } catch (error) {
-      if (!managedSkills || (error instanceof HermesRuntimeError && error.code === "unauthorized")) throw error;
-      skills = await managedSkills();
-    }
+    const skills: unknown = managedSkills ? await managedSkills()
+      : z.object({ data: skillCatalog }).parse(await this.#request("/v1/skills", options())).data;
     const enabled = toolsets.some(({ name, enabled }) => name === "skills" && enabled);
     return parse(skillCatalog, skills, "invalid_response", "Hermes did not report its skills.")
       .map(({ name, description, disabled }) => ({
@@ -287,14 +281,16 @@ export class HermesRuntime {
     return (await this.#readRun(assignment)).snapshot;
   }
 
-  async readTurnHistory(sessionValue: unknown): Promise<{ role: "user" | "assistant"; text: string }[]> {
+  async readTurnHistory(
+    sessionValue: unknown, presentUserPrompt: (text: string) => string = (text) => text,
+  ): Promise<{ role: "user" | "assistant"; text: string }[]> {
     const session = parse(sessionSchema, sessionValue, "invalid_input", "Supply a valid Praxis session.");
     const nativeSession = nativeSessionFor(session.taskId, session.id, this.#profile);
     try {
       const rows = await this.#readTranscript(nativeSession, 24);
       return rows.flatMap(({ role, content }) => {
         if ((role !== "user" && role !== "assistant") || typeof content !== "string") return [];
-        const output = normalizeOutput(content);
+        const output = normalizeOutput(role === "user" ? presentUserPrompt(content) : content);
         return output.availability === "available" ? [{ role, text: output.text }] : [];
       });
     } catch (error) {
@@ -303,7 +299,7 @@ export class HermesRuntime {
     }
   }
 
-  readTurnContext(sessionValue: unknown, read: (sessionId: string) => Promise<unknown>): Promise<unknown> {
+  readTurnSession<T>(sessionValue: unknown, read: (sessionId: string) => Promise<T>): Promise<T> {
     const session = parse(sessionSchema, sessionValue, "invalid_input", "Supply a valid Praxis session.");
     return read(nativeSessionFor(session.taskId, session.id, this.#profile));
   }

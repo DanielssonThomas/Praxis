@@ -1,7 +1,7 @@
 import { computed, inject, Injectable, signal } from "@angular/core";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
 import type {
-  ManagerCatalogEntry, ManagerCatalogKind, ManagerContext, ManagerFrame, ManagerMessage, UsageMeasurement, WorkflowError,
+  ManagerCatalogEntry, ManagerContext, ManagerFrame, ManagerMessage, UsageMeasurement, WorkflowError,
 } from "../../native/desktop-bridge.service";
 import { managerCards } from "./manager-view.model";
 import type { ManagerCardSelection, ManagerProgress, ManagerTurn } from "./manager-view.model";
@@ -15,6 +15,8 @@ export class ManagerService {
   private deviceAttempted = false;
   private resetting = false;
   private catalogRequest = 0;
+  private skillRequest = 0;
+  private refreshingSkills = false;
   private readonly pending = signal<{ turnId: string; prompt: string } | null>(null);
   private readonly selection = signal<ManagerCardSelection | null>(null);
   readonly supported = this.native.available;
@@ -24,7 +26,8 @@ export class ManagerService {
   readonly reconnectable = computed(() => this.pending() !== null && !this.active());
   readonly history = signal<readonly ManagerMessage[]>([]);
   readonly turns = signal<readonly ManagerTurn[]>([]);
-  readonly catalog = signal<{ kind: ManagerCatalogKind; entries: ManagerCatalogEntry[] } | null>(null);
+  readonly toolsets = signal<ManagerCatalogEntry[] | null>(null);
+  readonly skillCommands = signal<readonly ManagerCatalogEntry[]>([]);
   readonly selectedCard = this.selection.asReadonly();
   private readonly usage = signal<UsageMeasurement | null>(null);
   private readonly context = signal<ManagerContext | null>(null);
@@ -61,7 +64,10 @@ export class ManagerService {
   async lock(): Promise<void> {
     this.unlocking.set(true);
     this.unlocked.set(false);
-    this.closeCatalog();
+    this.closeToolsets();
+    this.skillRequest++;
+    this.refreshingSkills = false;
+    this.skillCommands.set([]);
     this.generation++;
     this.active.set(false);
     this.progress.set(null);
@@ -77,29 +83,45 @@ export class ManagerService {
     }
   }
 
-  async showCatalog(kind: ManagerCatalogKind): Promise<string | undefined> {
+  async refreshSkillCommands(): Promise<void> {
+    if (!this.unlocked() || this.refreshingSkills) return;
+    this.refreshingSkills = true;
+    const request = ++this.skillRequest;
+    try {
+      const result = await this.native.managerCatalog("skills");
+      if (request === this.skillRequest && this.unlocked()) {
+        this.skillCommands.set(result.status === "ok" ? result.data : []);
+      }
+    } catch {
+      if (request === this.skillRequest) this.skillCommands.set([]);
+    } finally {
+      if (request === this.skillRequest) this.refreshingSkills = false;
+    }
+  }
+
+  async showToolsets(): Promise<string | undefined> {
     if (!this.unlocked()) return "Open Manager before checking its Hermes capabilities.";
     const request = ++this.catalogRequest;
     const unavailable = "Hermes could not report the current Manager catalog.";
     try {
-      const result = await this.native.managerCatalog(kind);
+      const result = await this.native.managerCatalog("tools");
       if (request !== this.catalogRequest || !this.unlocked()) return;
       if (result.status === "error") {
         if (result.error?.code === "denied" || result.error?.code === "locked") {
           this.unlocked.set(false);
-          this.closeCatalog();
+          this.closeToolsets();
         }
         return this.message(result.error, unavailable);
       }
-      this.catalog.set({ kind, entries: result.data });
+      this.toolsets.set(result.data);
     } catch {
       if (request === this.catalogRequest) return unavailable;
     }
   }
 
-  closeCatalog(): void {
+  closeToolsets(): void {
     this.catalogRequest++;
-    this.catalog.set(null);
+    this.toolsets.set(null);
   }
 
   async reset(): Promise<string | undefined> {
@@ -161,7 +183,14 @@ export class ManagerService {
       if (generation !== this.generation) return;
       if (result.status === "error") {
         if (result.error?.code === "denied" || result.error?.code === "locked") this.unlocked.set(false);
-        if (result.error?.code === "invalid_input") this.pending.set(null);
+        if (result.error?.code === "invalid_input") {
+          this.pending.set(null);
+          if (request.prompt.trimStart().startsWith("/")) {
+            this.turns.update((turns) => turns.filter(({ id }) => id !== request.turnId));
+            this.status.set("Hermes skill command unavailable. Check the name and your Hermes profile.");
+            return;
+          }
+        }
         this.status.set(this.message(result.error, "The manager stream was interrupted. Reconnect to continue."));
       } else if (this.pending()?.turnId === request.turnId && !this.status()) {
         this.status.set("The manager stream was interrupted. Reconnect to continue.");
