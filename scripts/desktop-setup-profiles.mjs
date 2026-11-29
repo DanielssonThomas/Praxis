@@ -1,15 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { cp, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { lstat, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { parseEnv } from "node:util";
-import { axiomDigest } from "./desktop-setup-downloads.mjs";
+import { installDesktopPolicy } from "./desktop-setup-policy.mjs";
 import { hermesCommand, isPhysicalPath, prepareDedicatedRoot, present } from "./hermes-profile-setup.mjs";
 import { ensureProfile, prepareManagerRoot } from "./install-hermes-manager.mjs";
 import { installWorkerProfile } from "./install-hermes-worker.mjs";
 
 export const workerProfile = "praxis-worker";
-export const bundledPolicy = fileURLToPath(new URL("./axiom/", import.meta.url));
 const providerEnvironment = Object.freeze({
   anthropic: "ANTHROPIC_API_KEY", custom: "OPENAI_API_KEY", deepseek: "DEEPSEEK_API_KEY",
   gemini: "GEMINI_API_KEY", groq: "GROQ_API_KEY", kimi: "KIMI_API_KEY", mistral: "MISTRAL_API_KEY",
@@ -38,26 +36,8 @@ export async function writeLocalFile(file, text) {
   }
 }
 
-export async function policyInstalled(directory) {
-  const manifest = await readLocalFile(join(directory, "axiom-bundle.json"));
-  return manifest !== undefined && JSON.parse(manifest).digest === axiomDigest;
-}
-
-async function activatePolicy(native, directory, profile) {
-  const target = join(directory, "plugins", "axiom");
-  if (!await policyInstalled(bundledPolicy)) throw new Error("The bundled Axiom policy is missing.");
-  await mkdir(dirname(target), { recursive: true, mode: 0o700 });
-  if (!await isPhysicalPath(dirname(target))) throw new Error("The profile plugin folder was redirected.");
-  if (!await present(target)) {
-    const stage = join(directory, `.praxis-policy-${randomUUID()}`);
-    try {
-      await cp(bundledPolicy, stage, { recursive: true, errorOnExist: true, force: false });
-      await rename(stage, target);
-    } finally {
-      await rm(stage, { recursive: true, force: true });
-    }
-  }
-  if (!await isPhysicalPath(target) || !await policyInstalled(target)) throw new Error("An existing profile has a different Axiom policy.");
+export async function activatePolicy(native, directory, profile) {
+  await installDesktopPolicy(directory);
   let plugins;
   try {
     const { stdout } = await native(["-p", profile, "config", "get", "plugins.enabled", "--json"]);

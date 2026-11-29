@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { parse } from "yaml";
-import { configureProfileModel, provisionProfile, readLocalFile, workerProfile } from "./desktop-setup-profiles.mjs";
+import { activatePolicy, configureProfileModel, provisionProfile, readLocalFile, workerProfile } from "./desktop-setup-profiles.mjs";
 import { hermesCommand, isPhysicalPath, present } from "./hermes-profile-setup.mjs";
 
 const ownerFile = ".praxis-codex-owner";
@@ -46,7 +46,9 @@ export async function provisionSharedCodexProfile(root, state, profile, role, mc
   const directory = sharedCodexProfileDirectory(state, profile);
   if (await present(directory)) {
     if (!await ownsSharedCodexProfile(state, profile)) throw new Error("The named Hermes profile already exists.");
-    if (provider && !state.prepared) await configureProfileModel(hermesCommand(state.binary, directory), profile, provider);
+    const native = hermesCommand(state.binary, directory);
+    if (useAxiom) await activatePolicy(native, directory, profile);
+    if (provider && !state.prepared) await configureProfileModel(native, profile, provider);
     return;
   }
   if (!provider) throw new Error("The shared Hermes profile is missing.");

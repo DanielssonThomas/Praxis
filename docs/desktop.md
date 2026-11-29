@@ -94,11 +94,15 @@ Praxis shows only **Setup** while the named Hermes Manager is disconnected. The 
 
 Operator access identifies the person opening workspace views and deciding agent requests. The gateway key authenticates Praxis to Hermes. Setup stores model API keys in the dedicated local profile environments and keeps operator and gateway credentials in the native host. Hermes manages the shared Codex grant and refreshes it in the home that owns it. The managed gateways and MCP service bind to localhost and can remain active for ongoing work after the window closes. [Hermes profile logins](https://hermes-agent.nousresearch.com/docs/user-guide/profiles#creating-a-profile)
 
+If Setup reports that the managed Axiom policy needs attention, choose **Approve and set up** to replace the bytes from affected Windows installers. Praxis verifies the shipped inventory and repairs known line-ending changes in its managed profiles while preserving settings and conversation history. If the app reports an invalid packaged policy, reinstall Praxis. If a managed profile contains other policy changes, restore the qualified policy shown in the setup error before retrying.
+
 Use **Advanced setup** for an explicitly configured gateway or a different Manager profile. The manual guide includes the native profile command, a local operator token generator, and the environment settings used by a manually launched host. [Named Manager setup](hermes-manager.md), [manual operator access](approvals.md#configure-operator-access)
 
 Node readiness reports the supervised local host. Workspace access requires an authenticated capabilities response from the selected named Manager with run submission and inspection available. The desktop rechecks while visible and shows Setup if the connection is lost. The Manager unlock reads the bounded transcript after operator authentication. [Hermes setup verification](hermes-manager.md#verify-the-setup)
 
 Run `node --test tests/runtime/desktop-setup.live.mjs tests/runtime/desktop-onboarding.live.mjs` with the package, pinned Hermes and display setup from native validation. These tests check missing-host recovery, consent before local writes, native profile setup and credential isolation, authenticated turns, and returning to Setup when a connection drops. The checks use disposable profiles and loopback providers, including a shared Hermes Codex sign-in fixture.
+
+Run `node --test tests/runtime/desktop-axiom-package.live.mjs` to check the qualified bundle under Git automatic line-ending conversion. The Windows fixture in `tests/runtime/desktop-axiom-windows.live.mjs` requires a native package built with a dedicated Tauri `appDirectoriesOverride`, a disposable app data root, and the pinned native Hermes launcher. Set the package executable, data root, and launcher through `PRAXIS_TEST_DESKTOP_EXE`, `PRAXIS_TEST_DESKTOP_DATA`, and `PRAXIS_HERMES_BIN`. The fixture alters its own policy files to check the failure and repair paths.
 
 ## Manager and Overview
 

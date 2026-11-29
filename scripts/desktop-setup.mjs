@@ -2,10 +2,13 @@ import { chmod, lstat, mkdir, open, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { readSettings, saveSettings, settingsPath } from "@praxis/settings";
 import { hermesLaunchers, hermesPython, inspectHermes, prepareHermesRuntime, systemNode } from "./desktop-setup-hermes.mjs";
+import {
+  bundledPolicy, DesktopPolicyError, managedPolicyProblem, packagedPolicyProblem, policyInstalled,
+} from "./desktop-setup-policy.mjs";
 import { isPhysicalPath, present } from "./hermes-profile-setup.mjs";
 import { hermesCodexModelCatalog, hermesCodexSignInStatus } from "./desktop-setup-models.mjs";
 import {
-  bundledPolicy, policyInstalled, providerReady, provisionProfile, readLocalFile,
+  providerReady, provisionProfile, readLocalFile,
   workerProfile, writeLocalFile,
 } from "./desktop-setup-profiles.mjs";
 import {
@@ -13,7 +16,7 @@ import {
   setupProviderOptions, SetupProviderError,
 } from "./desktop-setup-providers.mjs";
 import {
-  connectionFile, externalWorkspace, managerHome, mcpEndpoint, newConnection, readConnection, workerHome, writeAuthority,
+  connectionFile, externalWorkspace, managedPolicyReady, managerHome, mcpEndpoint, newConnection, readConnection, workerHome, writeAuthority,
 } from "./desktop-setup-runtime.mjs";
 import { checkSharedCodexTargets, provisionSharedCodexProfile, sharedCodexProfileReady } from "./desktop-setup-shared-codex.mjs";
 import { prepareManagerRoot } from "./install-hermes-manager.mjs";
@@ -50,14 +53,17 @@ async function inspect(problem = null) {
       setupProviderOptions(fetch, !state?.prepared || state.sharedCodexHome === sharedHome ? sharedHome : undefined)), codex,
   ]);
   const installed = Boolean(state?.prepared);
+  const repairPolicy = installed && settings.policy.axiomEnabled && !await managedPolicyReady(root, state);
+  const policyProblem = settings.policy.axiomEnabled && !axiomReady ? packagedPolicyProblem
+    : repairPolicy ? managedPolicyProblem : null;
   const managerProfile = state?.managerProfile ?? settings.manager.profile;
   const provider = state?.managerModelReady && state.workerModelReady ? "ready" : "choose";
   return {
     nodeVersion: process.versions.node, systemNodeVersion, hermesVersion: hermes.version, hermesReady: hermes.ready,
     hermesCodexSignIn: hermesCodex.found,
     axiomRequired: settings.policy.axiomEnabled, axiomReady, managerProfile, managerReady: installed,
-    workerProfile, workerReady: installed && state.installWorker, localAccessReady: installed,
-    provider, installedTools, providers, manual, problem,
+    workerProfile, workerReady: installed && state.installWorker, localAccessReady: installed && !repairPolicy,
+    provider, installedTools, providers, manual, problem: problem ?? policyProblem,
   };
 }
 
@@ -167,8 +173,9 @@ async function apply(selection) {
       if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(profile) || ["default", workerProfile].includes(profile) || profile.length > 64 ||
           (settings.policy.axiomEnabled && settings.policy.profiles.length > 0)) throw new Error("Unsupported setup selection.");
 
-      problem = "The packaged Axiom policy is missing. Reinstall the Praxis app and try again.";
-      if (settings.policy.axiomEnabled && !await policyInstalled(bundledPolicy)) throw new Error("Missing Axiom policy.");
+      if (settings.policy.axiomEnabled && !await policyInstalled(bundledPolicy)) {
+        throw new DesktopPolicyError(packagedPolicyProblem);
+      }
       let state = await readConnection(root);
       if (state && state.managerProfile !== profile) {
         problem = "Restore the Manager profile name originally prepared for this device before retrying.";
@@ -230,6 +237,9 @@ async function apply(selection) {
         ]);
       }
       if (!state.managerModelReady || !state.workerModelReady) throw new Error("The selected profile models are incomplete.");
+      if (settings.policy.axiomEnabled && !await managedPolicyReady(root, state)) {
+        throw new DesktopPolicyError(managedPolicyProblem);
+      }
       const addWorker = !state.installWorker;
       state.installWorker = true;
       await writeAuthority(root, state, addWorker);
@@ -241,7 +251,7 @@ async function apply(selection) {
       return inspect();
     });
   } catch (error) {
-    return inspect(error instanceof SetupProviderError ? error.message : problem);
+    return inspect(error instanceof SetupProviderError || error instanceof DesktopPolicyError ? error.message : problem);
   }
 }
 
