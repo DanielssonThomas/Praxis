@@ -9,6 +9,10 @@ use specta::Type;
 pub(crate) struct ManagerTurnRequest {
     turn_id: String,
     prompt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    intent: Option<WorkspaceInitIntent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace_id: Option<String>,
 }
 
 impl ManagerTurnRequest {
@@ -19,6 +23,11 @@ impl ManagerTurnRequest {
             && id.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
             && !self.prompt.trim().is_empty()
             && self.prompt.len() <= 4_096
+            && self.intent.is_some() == self.workspace_id.is_some()
+    }
+
+    pub(crate) fn is_workspace_init(&self) -> bool {
+        self.intent.is_some()
     }
 }
 
@@ -70,9 +79,44 @@ pub(crate) struct ManagerContext {
 }
 
 #[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct ManagerHistory {
     messages: Vec<ManagerMessage>,
     context: Option<ManagerContext>,
+    workspace_init: Option<ManagerWorkspaceInit>,
+    #[serde(default)]
+    workspace_history: Vec<ManagerMessage>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WorkspaceInitIntent {
+    Initial,
+    Refresh,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WorkspaceInitState {
+    Eligible,
+    Preparing,
+    Running,
+    Ready,
+    Skipped,
+    Waiting,
+    Failed,
+    Uncertain,
+    Unavailable,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ManagerWorkspaceInit {
+    workspace_id: String,
+    state: WorkspaceInitState,
+    can_refresh: bool,
+    intent: Option<WorkspaceInitIntent>,
+    turn_id: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Type)]

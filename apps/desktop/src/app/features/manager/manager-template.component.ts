@@ -19,6 +19,8 @@ export class ManagerTemplate {
     effect(() => {
       if (host.deviceOperator() && host.managerConnection() === "connected") {
         untracked(() => this.manager.unlockDevice());
+      } else {
+        untracked(() => this.manager.revokeDevice());
       }
     });
   }

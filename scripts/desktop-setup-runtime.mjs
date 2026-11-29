@@ -12,7 +12,7 @@ import { readSettings, settingsPath } from "@praxis/settings";
 import { parse } from "yaml";
 import { hermesPython, resolveHermesExecutable } from "./desktop-setup-hermes.mjs";
 import { run } from "./desktop-setup-downloads.mjs";
-import { prepareManagerProfile } from "./desktop-setup-manager-profile.mjs";
+import { installWorkspaceInitSkill, prepareManagerProfile } from "./desktop-setup-manager-profile.mjs";
 import { installedPolicyDirectory, policyInstalled } from "./desktop-setup-policy.mjs";
 import { hermesEnvironment } from "./hermes-profile-setup.mjs";
 import { readLocalFile, workerProfile, writeLocalFile } from "./desktop-setup-profiles.mjs";
@@ -31,8 +31,9 @@ export const mcpEndpoint = (state) => `${localhost(state.mcpPort)}/mcp`;
 const managerProfileHome = (root, state) => state.sharedCodexHome
   ? sharedCodexProfileDirectory(state, state.managerProfile) : join(managerHome(root), "profiles", state.managerProfile);
 
-export function prepareManagerAccess(root, state, binary = state.binary) {
+export async function prepareManagerAccess(root, state, binary = state.binary) {
   const profile = managerProfileHome(root, state);
+  await installWorkspaceInitSkill(profile).catch(() => {});
   return prepareManagerProfile(profile, state, async () => {
     if (!binary) return [];
     try {
@@ -249,6 +250,7 @@ export async function restoreDesktopConnection(root) {
     const script = fileURLToPath(new URL("./hermes-manager-skills.py", import.meta.url));
     const operation = run(python, ["-X", "utf8", "-I", script], {
       env: { ...hermesEnvironment(profileHome), HERMES_PLATFORM: "api_server" },
+      ...(request?.name === "praxis-workspace-init" ? { cwd: profileHome } : {}),
       timeout: request ? 15_000 : 6_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024,
     });
     // Send arguments over stdin so chat text never appears in the process command line.

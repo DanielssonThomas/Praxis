@@ -1,6 +1,7 @@
 """Read or activate a native skill command from the managed Manager's profile."""
 from contextlib import redirect_stdout
 import json
+from pathlib import Path
 import sys
 
 
@@ -8,6 +9,7 @@ request = json.load(sys.stdin)
 with redirect_stdout(sys.stderr):
     from agent.skill_commands import (
         build_skill_invocation_message,
+        get_interactive_skill_commands,
         get_skill_commands,
         resolve_skill_command_key,
     )
@@ -19,8 +21,29 @@ with redirect_stdout(sys.stderr):
         ]
     else:
         key = resolve_skill_command_key(request["name"])
-        result = None if key is None else build_skill_invocation_message(
-            key, user_instruction=request["instruction"], task_id=request["sessionId"],
-        )
+        result = None
+        if key == "/praxis-workspace-init":
+            from hermes_constants import get_hermes_home
+
+            installed = get_hermes_home() / "skills" / "praxis-workspace-init" / "SKILL.md"
+            asset = Path(__file__).with_name("praxis-workspace-init.md")
+            selected = get_interactive_skill_commands().get(key, {}).get("skill_md_path")
+            if (selected and Path(selected) == installed and installed.resolve() == installed
+                    and installed.stat().st_size == asset.stat().st_size
+                    and installed.read_bytes() == asset.read_bytes()):
+                rendered = build_skill_invocation_message(
+                    key, user_instruction=request["instruction"], task_id=request["sessionId"],
+                )
+                if rendered:
+                    # Keep Hermes's activation and loaded content. Workspace summaries need no
+                    # machine-specific skill directory or list of supporting files.
+                    body, marker, _ = rendered.partition("\n\n[Skill directory: ")
+                    expected = asset.read_text(encoding="utf-8").split("---", 2)[2].strip()
+                    if marker and expected in body:
+                        result = f'{body}\n\nUser instruction: {request["instruction"]}'
+        elif key is not None:
+            result = build_skill_invocation_message(
+                key, user_instruction=request["instruction"], task_id=request["sessionId"],
+            )
 
 print(json.dumps(result, ensure_ascii=False))

@@ -1,5 +1,6 @@
 export function installManagerFixture({
   history = [], context = null, setupRequired = false, skills = [], tools = [], refusedPrompts = [],
+  deviceOperator = false, workspaceInit = null, workspaceHistory = [],
 } = {}) {
   const callbacks = new Map();
   const streams = [];
@@ -13,10 +14,10 @@ export function installManagerFixture({
     unregisterCallback(id) { callbacks.delete(id); },
     async invoke(command, args) {
       switch (command) {
-        case "host_status": return { stage: "ready", nodeVersion: "24.22.3", managerConnection: "connected" };
+        case "host_status": return { stage: "ready", nodeVersion: "24.22.3", managerConnection: "connected", deviceOperator };
         case "unlock_manager":
           if (setupRequired) throw { code: "setup_required", message: "Configure the local operator and named Hermes manager." };
-          return { messages: history, context };
+          return { messages: history, context, workspaceInit, workspaceHistory };
         case "lock_manager": return;
         case "manager_catalog": return args.kind === "skills" ? skills : tools;
         case "reset_manager":

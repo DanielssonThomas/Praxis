@@ -35,6 +35,7 @@ export interface ManagerCardSelection {
 
 export interface ManagerTurn {
   readonly id: string;
+  readonly workspaceId?: string;
   readonly prompt: string;
   readonly response: string;
   readonly cards: readonly ManagerCard[];

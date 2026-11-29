@@ -1,6 +1,9 @@
 <header>
   <h1 [class.visually-hidden]="manager.unlocked()">Manager</h1>
   @if (manager.unlocked()) {
+    @if (manager.workspaceInitStatus(); as initialization) {
+      <p role="status">{{ initialization }}</p>
+    }
     <button praxisButton type="button" id="manager-lock" (click)="manager.lock()">Lock manager</button>
   }
 </header>
@@ -33,7 +36,7 @@
         </ul>
       </section>
     }
-    @if (manager.history().length || manager.turns().length) {
+    @if (manager.displayHistory().length || manager.turns().length) {
       <praxis-manager-conversation />
     } @else if (!manager.toolsets()) {
       <section class="start" aria-labelledby="manager-start">

@@ -4,16 +4,17 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { ApprovalError } from "@praxis/approvals";
 import { approvalRoutesFromEnv } from "@praxis/approvals/http";
 import { kanbanRoutesFromEnv } from "@praxis/kanban/http";
-import { settingsPath } from "@praxis/settings";
+import { readSettings, settingsPath } from "@praxis/settings";
 import { serveSettings } from "@praxis/settings/http";
 import { CodexDelegationError, codexDelegationFromEnv } from "./codex-delegation.js";
 import { managerForegroundFromEnv } from "./manager-foreground.js";
+import type { ManagerInitDependencies } from "./manager-onboarding.js";
 import type { RenderManagerSkill } from "./manager-skill-command.js";
 import { overviewRoutesFromEnv } from "./overview-server.js";
 import { reportsRoutesFromEnv } from "./reports-server.js";
 import { workspaceRoutesFromEnv } from "./workspaces.js";
 import { providerInvestigationRoutesFromEnv } from "./provider-investigation.js";
-import { projectKnowledgeRoutesFromEnv } from "./project-knowledge.js";
+import { managerKnowledgeBriefing, projectKnowledgeRoutesFromEnv } from "./project-knowledge.js";
 
 const desktopLaunch = process.env.PRAXIS_DESKTOP_HOST === "1";
 const desktopConnection: {
@@ -49,12 +50,40 @@ const activity = await approvalRoutesFromEnv(codex && {
 });
 const kanban = await kanbanRoutesFromEnv();
 const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => codex.list()));
+const workspaces = workspaceRoutesFromEnv();
+const managerInit: ManagerInitDependencies | undefined = desktopConnection && workspaces && {
+  async load() {
+    if (!await desktopConnection.ready()) return;
+    const workspace = await workspaces.selectedForManager();
+    if (!workspace) return;
+    const { registry, selected, ready, verify } = workspace;
+    const { id, mode, onboarding } = selected;
+    const refreshAllowed = ready && onboarding.discovery === "ready" && registry.repositoriesFor(id).length > 0;
+    return {
+      workspaceId: id,
+      available: ready,
+      initialAllowed: desktopConnection.enrollWorkspace === true && mode === "new"
+        && refreshAllowed && onboarding.managerInit === "waiting",
+      refreshAllowed,
+      skipped: onboarding.discovery === "skipped",
+      verify,
+      async briefing(signal) {
+        const settings = await readSettings(config);
+        return managerKnowledgeBriefing(registry, id, settings.memory.enabled, verify, signal);
+      },
+      complete(outcome) {
+        const prior = registry.requireSelected(id).onboarding.managerInit;
+        const status = outcome === "completed" ? "ready" : "failed";
+        if (prior !== status && prior !== "ready") registry.recordMilestone(id, "managerInit", prior, status, true);
+      },
+    };
+  },
+};
 const managerForeground = managerForegroundFromEnv(
   config, overview?.readManagerResources, desktopConnection?.readManagerContext, desktopConnection?.readManagerSkills,
-  desktopConnection?.renderManagerSkill,
+  desktopConnection?.renderManagerSkill, managerInit,
 );
 const reports = await reportsRoutesFromEnv(config);
-const workspaces = workspaceRoutesFromEnv();
 const providerInvestigation = providerInvestigationRoutesFromEnv();
 const projectKnowledge = projectKnowledgeRoutesFromEnv();
 const assets = new Map([

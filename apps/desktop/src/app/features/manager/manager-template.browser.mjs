@@ -74,6 +74,52 @@ const worker = { kind: "session", session: { id: "session_fixture", taskId: task
 const wide = { width: 1280, height: 800 };
 const narrow = { width: 360, height: 620 };
 
+test("device entry starts eligible workspace /init and a later explicit /init is a refresh", async (t) => {
+  const workspaceId = "workspace_manager_fixture";
+  const page = await open(t, wide, "manager-workspace-init", {
+    deviceOperator: true, workspaceInit: { workspaceId, state: "eligible", canRefresh: true },
+    history: [{ role: "assistant", text: "An existing Manager conversation is still here." }],
+  });
+  await page.waitForFunction(() => window.managerFixture.requests().length === 1);
+  assert.deepEqual(await page.evaluate(() => window.managerFixture.requests().map(({ prompt, intent, workspaceId }) =>
+    ({ prompt, intent, workspaceId }))), [{ prompt: "/init", intent: "initial", workspaceId }]);
+  await page.getByText("An existing Manager conversation is still here.", { exact: true }).waitFor();
+  await emit(page, "Workspace knowledge is ready.", { status: "completed" });
+  await page.evaluate(() => window.managerFixture.finish());
+  await page.getByText("Workspace /init complete.", { exact: false }).waitFor();
+  await command(page, "/init");
+  await page.waitForFunction(() => window.managerFixture.requests().length === 2);
+  const refresh = await page.evaluate(() => window.managerFixture.requests()[1]);
+  assert.equal(refresh.intent, "refresh");
+  assert.equal(refresh.workspaceId, workspaceId);
+  await emit(page, "The registered evidence is current.", { status: "completed" });
+  await page.evaluate(() => window.managerFixture.finish());
+  await screenshot(page, "manager-workspace-init");
+});
+
+test("device entry resumes the observed workspace turn and leaves skipped or uncertain work optional", async (t) => {
+  const workspaceId = "workspace_manager_fixture";
+  const page = await open(t, wide, "manager-workspace-init-resume", {
+    deviceOperator: true,
+    workspaceInit: { workspaceId, state: "running", canRefresh: false, intent: "initial", turnId: "saved-init-turn" },
+  });
+  await page.waitForFunction(() => window.managerFixture.requests().length === 1);
+  assert.deepEqual(await page.evaluate(() => window.managerFixture.requests()[0]),
+    { turnId: "saved-init-turn", prompt: "/init", intent: "initial", workspaceId });
+  await emit(page, "The resumed run completed.", { status: "completed" });
+  await page.evaluate(() => window.managerFixture.finish());
+  for (const state of ["skipped", "uncertain"]) {
+    const optional = await open(t, wide, "manager-workspace-init-" + state, {
+      deviceOperator: true, workspaceInit: { workspaceId, state, canRefresh: false },
+    });
+    await optional.getByRole("button", { name: "Lock manager" }).waitFor();
+    assert.equal(await optional.evaluate(() => window.managerFixture.requests().length), 0);
+    await command(optional, "Ask an ordinary Manager question.");
+    await optional.waitForFunction(() => window.managerFixture.requests().length === 1);
+    assert.equal(await optional.evaluate(() => window.managerFixture.requests()[0].intent), undefined);
+  }
+});
+
 test("a dismissed resource stays dismissed when a later snapshot repeats it", async (t) => {
   const page = await open(t, wide, "manager-dismissal");
   await unlock(page);

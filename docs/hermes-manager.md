@@ -40,3 +40,11 @@ node --test tests/runtime/hermes-manager-install.live.mjs
 ```
 
 It checks initial installation, reinstall, explicit bundle replacement, preservation of local files, exact Axiom core and skill discovery in a real native request, all four Praxis MCP tool schemas, and authenticated task inspection.
+
+## Workspace initialization
+
+After verified desktop Setup and repository enrollment, Praxis opens Manager and starts the first workspace `/init` for the selected new workspace. Skipping repository discovery leaves ordinary Manager chat available. An existing Manager opens its current conversation. Once a workspace has a registered repository, enter `/init` in Manager to refresh its knowledge.
+
+Praxis checks only registered checkouts and refreshes committed evidence through Project Knowledge when engineering memory is enabled. The managed Hermes skill receives bounded fact summaries with repository aliases, relative source paths and commits. It uses the saved choices to explain optional next steps. The initialization conversation belongs to the selected workspace and named Manager profile. Normal Manager chat and its reset remain available independently.
+
+Praxis records the initialization identity before submitting the native run and advances the ready milestone after Hermes reports completion. A restart with a known run ID can observe that run again. If acceptance is uncertain and no run ID was saved, Hermes 0.23.5 offers no read-only lookup by idempotency key. Praxis retains the unresolved attempt and sends no replacement model request. Ordinary Manager chat remains available while the initialization receipt is unresolved.

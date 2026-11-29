@@ -10,6 +10,8 @@ import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { defaultSettings } from "@praxis/settings";
+import { OperationalStore } from "@praxis/state";
+import { managerKnowledgeBriefing } from "../packages/shell/dist/project-knowledge.js";
 
 const run = promisify(execFile);
 const operator = "sourced-knowledge-fixture-operator";
@@ -151,6 +153,45 @@ async function enrolledKnowledge(t, { linked = false } = {}) {
   return { root, git, first, second, workspacePath, sourceScope, targetScope, target, sourceView: sourceView.data,
     register, read, confirm, retrieve, knowledge };
 }
+
+test("Manager /init reuses scoped committed evidence and preserves declined memory and repository instructions", { timeout: 40_000 }, async (t) => {
+  const { root, git, first, second, sourceScope } = await enrolledKnowledge(t);
+  const store = new OperationalStore(join(root, "operations.sqlite"));
+  try {
+    const { workspaceId } = sourceScope;
+    const verify = () => store.workspaces.requireSelected(workspaceId);
+    const briefing = (enabled) => managerKnowledgeBriefing(store.workspaces, workspaceId, enabled, verify, AbortSignal.timeout(15_000));
+    const firstBrief = await briefing(true);
+    assert.equal(firstBrief.data.registeredRepositories, 2);
+    const catalog = firstBrief.data.sources.find(({ alias }) => alias === "Catalog");
+    assert.equal(catalog.commit, first.commit);
+    assert.ok(catalog.facts.some(({ summary, path, commit }) =>
+      summary === "Package identity: @fixture/catalog." && path === "package.json" && commit === first.commit));
+    const initiallySafe = JSON.stringify(firstBrief.data);
+    assert.doesNotMatch(initiallySafe, /Run the fixture checks|Catalog reads the types/);
+    assert.ok(!initiallySafe.includes(first.directory));
+    assert.ok(!initiallySafe.includes(second.directory));
+
+    const instruction = "# Fixture instructions\n\nDO NOT send this raw instruction paragraph.\n";
+    await writeFile(join(first.directory, "AGENTS.md"), instruction);
+    await writeFile(join(first.directory, "package.json"), JSON.stringify({ name: "@fixture/refreshed", scripts: { test: "node --test" } }));
+    await git(first.directory, "add", "--all");
+    await git(first.directory, "commit", "--quiet", "-m", "feat: update scoped evidence");
+    assert.throws(firstBrief.verify, /could not be inspected/);
+    const refreshed = await briefing(true);
+    const newCommit = await git(first.directory, "rev-parse", "HEAD");
+    const changed = refreshed.data.sources.find(({ alias }) => alias === "Catalog");
+    assert.equal(changed.commit, newCommit);
+    assert.ok(changed.facts.some(({ summary, commit }) => summary === "Package identity: @fixture/refreshed." && commit === newCommit));
+    assert.doesNotMatch(JSON.stringify(refreshed.data), /DO NOT send this|@fixture\/catalog/);
+    const decline = await briefing(false);
+    assert.equal(decline.data.engineeringMemory, "declined");
+    assert.ok(decline.data.sources.every(({ status, commit }) => status === "not inspected" && !commit));
+    assert.equal(await readFile(join(first.directory, "AGENTS.md"), "utf8"), instruction);
+  } finally {
+    store.close();
+  }
+});
 
 test("the host indexes only registered Git sources and returns machine provenance for the selected workspace", { timeout: 40_000 }, async (t) => {
   const { root, git, repository, start, startMcp } = await knowledgeFixture(t);

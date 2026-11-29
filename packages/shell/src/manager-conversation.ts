@@ -14,7 +14,7 @@ function managerSession(id: string) {
   return sessionSchema.parse({ schemaVersion: contractVersion, taskId, id });
 }
 
-export function confirmedManagerTurn(status: RuntimeSessionStatus): boolean {
+export function confirmedManagerTurn(status: RuntimeSessionStatus): status is NonNullable<WorkspaceInitReceipt["outcome"]> {
   return status === "completed" || status === "failed" || status === "stopped" || status === "interrupted";
 }
 
@@ -26,11 +26,21 @@ interface TurnRow {
   settled: number;
 }
 
+export type WorkspaceInitIntent = "initial" | "refresh";
+export type WorkspaceInitReceipt = {
+  turn_id: string;
+  intent: WorkspaceInitIntent;
+  gateway: string;
+  sent_at: number | null;
+  outcome: "completed" | "failed" | "stopped" | "interrupted" | null;
+  assignment?: HermesAssignment;
+};
+
 export type ManagerTurn =
   | { kind: "busy" | "stale" }
   | { kind: "ready"; assignment?: HermesAssignment; skillPrompt?: string };
 
-function assignmentFor(turn: TurnRow): HermesAssignment | undefined {
+function assignmentFor(turn: Pick<TurnRow, "run_id" | "session_id">): HermesAssignment | undefined {
   if (turn.run_id === null) return;
   return hermesAssignmentSchema.parse({
     schemaVersion: contractVersion, taskId, sessionId: turn.session_id, runId: turn.run_id,
@@ -39,7 +49,13 @@ function assignmentFor(turn: TurnRow): HermesAssignment | undefined {
 
 /** The local pointer and turn receipts keep Hermes history in the owning native profile. */
 export class ManagerConversation {
-  constructor(private readonly path: string, private readonly profile: string) {}
+  private readonly profile: string;
+  private readonly initial: string;
+
+  constructor(private readonly path: string, profile: string, workspaceId?: string) {
+    this.profile = workspaceId ? profile + "\0" + workspaceId : profile;
+    this.initial = workspaceId ? initialSessionId + "_" + createHash("sha256").update(workspaceId).digest("hex") : initialSessionId;
+  }
 
   current() {
     return this.use((db) => managerSession(this.sessionId(db)));
@@ -120,6 +136,59 @@ export class ManagerConversation {
     });
   }
 
+  workspaceInit(turnId?: string): WorkspaceInitReceipt | undefined {
+    return this.use((db) => this.readWorkspaceInit(db, turnId));
+  }
+
+  hasCompletedWorkspaceInit(gateway: string): boolean {
+    return this.use((db) => Boolean(db.prepare(
+      "SELECT 1 FROM workspace_init_turns WHERE profile = ? AND gateway = ? AND outcome = 'completed' LIMIT 1",
+    ).get(this.profile, gateway)));
+  }
+
+  beginWorkspaceInit(turnId: string, intent: WorkspaceInitIntent, gateway: string): WorkspaceInitReceipt | undefined {
+    return this.write((db) => {
+      const existing = this.readWorkspaceInit(db, turnId);
+      if (existing) return existing.intent === intent ? existing : undefined;
+      const latest = this.readWorkspaceInit(db);
+      if (latest && !latest.outcome) return;
+      db.prepare("INSERT INTO workspace_init_turns (profile, turn_id, intent, gateway) VALUES (?, ?, ?, ?)")
+        .run(this.profile, turnId, intent, gateway);
+      return this.readWorkspaceInit(db, turnId);
+    });
+  }
+
+  claimWorkspaceInitSend(turnId: string, gateway: string): boolean {
+    return this.write((db) => db.prepare(`
+      UPDATE workspace_init_turns SET sent_at = ?
+      WHERE profile = ? AND turn_id = ? AND gateway = ? AND sent_at IS NULL AND outcome IS NULL
+    `).run(Date.now(), this.profile, turnId, gateway).changes === 1);
+  }
+
+  finishWorkspaceInit(turnId: string, outcome: NonNullable<WorkspaceInitReceipt["outcome"]>): void {
+    this.write((db) => {
+      db.prepare("UPDATE workspace_init_turns SET outcome = ? WHERE profile = ? AND turn_id = ? AND outcome IS NULL")
+        .run(outcome, this.profile, turnId);
+      db.prepare("UPDATE foreground_turns SET settled = 1 WHERE profile = ? AND turn_id = ?")
+        .run(this.profile, turnId);
+      this.dropSkillPrompt(db, turnId);
+    });
+  }
+
+  private readWorkspaceInit(db: DatabaseSync, turnId?: string): WorkspaceInitReceipt | undefined {
+    const row = db.prepare(`
+      SELECT a.turn_id, a.intent, a.gateway, a.sent_at, a.outcome, t.run_id, t.session_id
+      FROM workspace_init_turns a LEFT JOIN foreground_turns t
+        ON t.profile = a.profile AND t.turn_id = a.turn_id
+      WHERE a.profile = ? ${turnId === undefined ? "" : "AND a.turn_id = ?"}
+      ORDER BY a.sequence DESC LIMIT 1
+    `).get(this.profile, ...(turnId === undefined ? [] : [turnId])) as
+      (Omit<WorkspaceInitReceipt, "assignment"> & Pick<TurnRow, "run_id" | "session_id">) | undefined;
+    if (!row) return;
+    const { run_id, session_id, ...receipt } = row;
+    return { ...receipt, assignment: run_id === null ? undefined : assignmentFor({ run_id, session_id }) };
+  }
+
   reset(sessionId: string): boolean {
     return this.write((db) => {
       if (this.sessionId(db) !== sessionId || this.unresolved(db)) return false;
@@ -132,7 +201,7 @@ export class ManagerConversation {
   private sessionId(db: DatabaseSync): string {
     const current = db.prepare("SELECT session_id FROM foreground_sessions WHERE profile = ?")
       .get(this.profile) as { session_id: string } | undefined;
-    return current?.session_id ?? initialSessionId;
+    return current?.session_id ?? this.initial;
   }
 
   private unresolved(db: DatabaseSync): TurnRow | undefined {
@@ -168,6 +237,16 @@ export class ManagerConversation {
           turn_id TEXT NOT NULL,
           prompt TEXT NOT NULL,
           PRIMARY KEY (profile, turn_id)
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS workspace_init_turns (
+          sequence INTEGER PRIMARY KEY,
+          profile TEXT NOT NULL,
+          turn_id TEXT NOT NULL,
+          intent TEXT NOT NULL CHECK (intent IN ('initial', 'refresh')),
+          gateway TEXT NOT NULL,
+          sent_at INTEGER,
+          outcome TEXT CHECK (outcome IN ('completed', 'failed', 'stopped', 'interrupted')),
+          UNIQUE (profile, turn_id)
         ) STRICT;
       `);
       return operation(db);

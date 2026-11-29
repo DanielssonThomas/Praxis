@@ -1,7 +1,7 @@
 import { computed, inject, Injectable, signal } from "@angular/core";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
 import type {
-  ManagerCatalogEntry, ManagerContext, ManagerFrame, ManagerMessage, UsageMeasurement, WorkflowError,
+  ManagerCatalogEntry, ManagerContext, ManagerFrame, ManagerMessage, ManagerTurnRequest, ManagerWorkspaceInit, UsageMeasurement, WorkflowError,
 } from "../../native/desktop-bridge.service";
 import { managerCards } from "./manager-view.model";
 import type { ManagerCardSelection, ManagerProgress, ManagerTurn } from "./manager-view.model";
@@ -12,12 +12,14 @@ const settled = new Set(["completed", "failed", "interrupted", "stopped"]);
 export class ManagerService {
   private readonly native = inject(DesktopBridge);
   private generation = 0;
-  private deviceAttempted = false;
+  private unlockGeneration = 0;
+  private deviceUnlocked = false;
+  private devicePaused = false;
   private resetting = false;
   private catalogRequest = 0;
   private skillRequest = 0;
   private refreshingSkills = false;
-  private readonly pending = signal<{ turnId: string; prompt: string } | null>(null);
+  private readonly pending = signal<ManagerTurnRequest | null>(null);
   private readonly selection = signal<ManagerCardSelection | null>(null);
   readonly supported = this.native.available;
   readonly unlocked = signal(false);
@@ -25,6 +27,23 @@ export class ManagerService {
   readonly unlocking = signal(false);
   readonly reconnectable = computed(() => this.pending() !== null && !this.active());
   readonly history = signal<readonly ManagerMessage[]>([]);
+  private readonly workspaceHistory = signal<readonly ManagerMessage[]>([]);
+  readonly displayHistory = computed(() => [...this.history(), ...this.workspaceHistory()]);
+  readonly workspaceInit = signal<ManagerWorkspaceInit | null>(null);
+  readonly workspaceInitStatus = computed(() => {
+    switch (this.workspaceInit()?.state) {
+      case "eligible": return "Workspace /init is ready to start.";
+      case "preparing": return "Preparing workspace /init…";
+      case "running": return "Hermes is learning the selected workspace…";
+      case "ready": return "Workspace /init complete. Run /init to refresh registered repository knowledge.";
+      case "skipped": return "Repository discovery was skipped. You can use Manager now.";
+      case "unavailable": return "The selected workspace folder is unavailable. You can use Manager now.";
+      case "waiting": return this.workspaceInit()?.canRefresh ? "Run /init to learn about the registered repositories." : "";
+      case "failed": return "Workspace /init did not complete. Run /init to refresh when you are ready.";
+      case "uncertain": return "Hermes may already have accepted workspace /init. Praxis kept the attempt and will not resubmit it.";
+      default: return "";
+    }
+  });
   readonly turns = signal<readonly ManagerTurn[]>([]);
   readonly toolsets = signal<ManagerCatalogEntry[] | null>(null);
   readonly skillCommands = signal<readonly ManagerCatalogEntry[]>([]);
@@ -36,16 +55,21 @@ export class ManagerService {
   readonly status = signal(this.supported ? "" : "The desktop Manager connection is unavailable.");
 
   unlockDevice(): void {
-    if (this.deviceAttempted) return;
-    this.deviceAttempted = true;
-    if (!this.unlocked()) void this.unlock("");
+    if (!this.devicePaused) void this.unlock("", true);
   }
 
-  async unlock(token: string): Promise<void> {
+  revokeDevice(): void {
+    if (this.deviceUnlocked) void this.lock(false);
+  }
+
+  async unlock(token: string, fromDevice = false): Promise<void> {
     if (this.unlocking() || this.resetting) return;
+    const generation = ++this.unlockGeneration;
+    this.deviceUnlocked = fromDevice;
     this.unlocking.set(true);
     try {
       const result = await this.native.unlockManager(token);
+      if (generation !== this.unlockGeneration) return;
       if (result.status === "error") {
         this.status.set(this.message(result.error, "The manager connection is unavailable."));
         return;
@@ -53,15 +77,38 @@ export class ManagerService {
       if (this.turns().length === 0) this.history.set(result.data.messages);
       this.context.set(result.data.context);
       this.unlocked.set(true);
+      const initialization = result.data.workspaceInit ?? null;
+      const oldWorkspace = this.workspaceInit()?.workspaceId;
+      if (initialization?.workspaceId !== oldWorkspace) {
+        this.turns.update((turns) => turns.filter(({ workspaceId }) => !workspaceId));
+        if (this.pending()?.intent) {
+          this.generation++;
+          this.pending.set(null);
+          this.active.set(false);
+          this.progress.set(null);
+        }
+      }
+      this.workspaceInit.set(initialization);
+      if (!this.turns().some(({ workspaceId }) => workspaceId)) this.workspaceHistory.set(result.data.workspaceHistory ?? []);
       this.status.set(this.pending() ? "Reconnect to continue the current turn." : "");
+      if (fromDevice && initialization && !this.pending()) {
+        if (initialization.state === "eligible") {
+          this.queue({ turnId: crypto.randomUUID(), prompt: "/init", intent: "initial", workspaceId: initialization.workspaceId });
+        } else if (initialization.turnId && initialization.intent) {
+          this.queue({ turnId: initialization.turnId, prompt: "/init", intent: initialization.intent, workspaceId: initialization.workspaceId });
+        }
+      }
     } catch {
-      this.status.set("The manager connection is unavailable.");
+      if (generation === this.unlockGeneration) this.status.set("The manager connection is unavailable.");
     } finally {
-      this.unlocking.set(false);
+      if (generation === this.unlockGeneration) this.unlocking.set(false);
     }
   }
 
-  async lock(): Promise<void> {
+  async lock(pauseDevice = true): Promise<void> {
+    this.unlockGeneration++;
+    this.deviceUnlocked = false;
+    if (pauseDevice) this.devicePaused = true;
     this.unlocking.set(true);
     this.unlocked.set(false);
     this.closeToolsets();
@@ -74,6 +121,10 @@ export class ManagerService {
     this.context.set(null);
     this.usage.set(null);
     this.status.set("Manager locked.");
+    this.workspaceHistory.set([]);
+    this.turns.update((turns) => turns.filter(({ workspaceId }) => !workspaceId));
+    if (this.pending()?.intent) this.pending.set(null);
+    this.workspaceInit.set(null);
     try {
       await this.native.lockManager();
     } catch {
@@ -137,7 +188,7 @@ export class ManagerService {
         return this.message(result.error, "The Manager conversation could not be reset. Try again.");
       }
       this.history.set([]);
-      this.turns.set([]);
+      this.turns.update((turns) => turns.filter(({ workspaceId }) => workspaceId));
       this.context.set(null);
       this.usage.set(null);
       this.closeCard();
@@ -154,16 +205,31 @@ export class ManagerService {
     if (!this.supported) return "The desktop Manager connection is unavailable.";
     if (!this.unlocked()) return "Open Manager before sending.";
     if (this.pending()) return this.active() ? "Wait for the current turn." : "Reconnect to continue the current turn.";
-    const turnId = crypto.randomUUID();
+    const request: ManagerTurnRequest = { turnId: crypto.randomUUID(), prompt };
+    if (prompt.trim().toLowerCase() === "/init") {
+      const workspace = this.workspaceInit();
+      if (workspace?.state === "uncertain") return "Workspace /init is unresolved. Reopen Manager to check whether Hermes reported the run.";
+      if (!workspace?.canRefresh) return "Register a repository in the selected workspace before using /init.";
+      request.prompt = "/init";
+      request.workspaceId = workspace.workspaceId;
+      request.intent = "refresh";
+    }
+    this.queue(request);
+  }
+
+  private queue(request: ManagerTurnRequest): void {
+    const { turnId, prompt, workspaceId } = request;
     this.turns.update((turns) => [...turns, {
       id: turnId,
       prompt,
+      workspaceId: workspaceId ?? undefined,
       response: "",
       cards: [],
       dismissedCards: [],
       presentedCards: false,
     }].slice(-24));
-    this.pending.set({ turnId, prompt });
+    this.pending.set(request);
+    if (request.intent) this.setWorkspaceInitState("preparing");
     void this.reconnect();
   }
 
@@ -178,13 +244,25 @@ export class ManagerService {
     this.status.set("");
     try {
       const result = await this.native.managerTurn(request, (frame) => {
-        if (generation === this.generation) this.onFrame(request.turnId, frame);
+        if (generation === this.generation) this.onFrame(request, frame);
       });
       if (generation !== this.generation) return;
       if (result.status === "error") {
         if (result.error?.code === "denied" || result.error?.code === "locked") this.unlocked.set(false);
+        if (request.intent && result.error?.code === "conflict") {
+          this.pending.set(null);
+          this.setWorkspaceInitState("uncertain");
+          this.status.set("");
+          return;
+        }
         if (result.error?.code === "invalid_input") {
           this.pending.set(null);
+          if (request.intent) {
+            this.turns.update((turns) => turns.filter(({ id }) => id !== request.turnId));
+            this.setWorkspaceInitState("waiting");
+            this.status.set(this.message(result.error, "Praxis could not resume workspace /init."));
+            return;
+          }
           if (request.prompt.trimStart().startsWith("/")) {
             this.turns.update((turns) => turns.filter(({ id }) => id !== request.turnId));
             this.status.set("Hermes skill command unavailable. Check the name and your Hermes profile.");
@@ -222,18 +300,27 @@ export class ManagerService {
     this.closeCard();
   }
 
-  private onFrame(turnId: string, frame: ManagerFrame): void {
+  private onFrame(request: ManagerTurnRequest, frame: ManagerFrame): void {
     if (frame.kind !== "snapshot") return;
+    const { turnId, intent, workspaceId } = request;
+    if (intent && workspaceId !== this.workspaceInit()?.workspaceId) return;
     const { snapshot, usage, resources, actions, context } = frame;
     if (snapshot.status === "unknown") {
+      if (intent) {
+        this.setWorkspaceInitState("uncertain");
+        this.pending.set(null);
+      }
       this.progress.set(null);
       this.status.set("The current Manager turn is unresolved. Reconnect to continue.");
       return;
     }
     const terminal = settled.has(snapshot.status);
+    if (intent) this.setWorkspaceInitState(terminal ? snapshot.status === "completed" ? "ready" : "failed" : "running");
     if (terminal) {
-      this.usage.set(usage);
-      if (snapshot.status === "completed" || context) this.context.set(context ?? null);
+      if (!intent) {
+        this.usage.set(usage);
+        if (snapshot.status === "completed" || context) this.context.set(context ?? null);
+      }
       this.progress.set(null);
     } else {
       const needsApproval = snapshot.status === "waiting_for_approval";
@@ -261,6 +348,11 @@ export class ManagerService {
     }));
     if (terminal) this.pending.set(null);
     this.status.set(terminal && snapshot.status !== "completed" ? `Hermes reported the turn as ${snapshot.status}.` : "");
+  }
+
+  private setWorkspaceInitState(state: ManagerWorkspaceInit["state"]): void {
+    this.workspaceInit.update((workspace) => workspace ? { ...workspace, state,
+      canRefresh: state === "ready" || state === "failed" || (state === "waiting" && workspace.canRefresh) } : null);
   }
 
   private message(error: WorkflowError | undefined, fallback: string): string {

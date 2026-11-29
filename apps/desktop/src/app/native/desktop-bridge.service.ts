@@ -8,7 +8,7 @@ import type {
 
 export type {
   ActivityCard, DecideActivityRequest, ManagerAction, ManagerCatalogEntry, ManagerCatalogKind, ManagerConnection, ManagerContext,
-  ManagerFrame, ManagerMessage, ManagerResource,
+  ManagerFrame, ManagerMessage, ManagerResource, ManagerTurnRequest, ManagerWorkspaceInit,
   OperatorDecision, OverviewPane, OverviewProjection, SessionControl, SessionControlRequest,
   SetupCodexStatus, SetupEffort, SetupEnvironment, SetupInventory, SetupModelChoice, SetupProviderKind,
   SetupProgress, SetupProviderPage, UsageMeasurement, WorkflowError,

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { lstatSync, realpathSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir } from "node:os";
@@ -225,5 +226,27 @@ export function workspaceRoutesFromEnv() {
   return {
     close: () => active?.store.close(), serve,
     enrollmentPending: async () => (await loadRegistry()).enrollmentPending(),
+    async selectedForManager() {
+      const registry = await loadRegistry();
+      const { selected } = registry.snapshot();
+      if (!selected || registry.enrollmentPending()) return;
+      const ready = await rootReady(selected.root);
+      const identity = ready ? await lstat(selected.root, { bigint: true }) : undefined;
+      const verify = () => {
+        const current = registry.requireSelected(selected.id);
+        if (current.onboarding.discovery !== selected.onboarding.discovery || registry.enrollmentPending()) {
+          throw new WorkspaceRequestError(409, "The workspace onboarding decisions changed. Reopen Manager.");
+        }
+        if (identity) {
+          const root = lstatSync(current.root, { bigint: true });
+          if (!root.isDirectory() || realpathSync(current.root) !== current.root
+            || root.dev !== identity.dev || root.ino !== identity.ino || root.birthtimeNs !== identity.birthtimeNs) {
+            throw new WorkspaceRequestError(409, "The selected workspace folder changed. Reopen Manager.");
+          }
+        }
+      };
+      verify();
+      return { registry, selected, ready, verify };
+    },
   };
 }

@@ -1,5 +1,5 @@
 <ol role="log" aria-label="Manager conversation" tabindex="0">
-  @for (message of manager.history(); track $index) {
+  @for (message of manager.displayHistory(); track $index) {
     <li [class.user]="message.role === 'user'">
       <strong>{{ message.role === "user" ? "You" : "Manager" }}</strong>
       <p>{{ message.text }}</p>
