@@ -1,9 +1,11 @@
+use crate::models::project_knowledge::{ProjectKnowledgeRequest, ProjectKnowledgeView};
 use crate::models::workflow_error::{WorkflowError, WorkflowErrorCode};
 use crate::models::workspace_discovery::{DiscoveryRequest, DiscoveryResult};
 use crate::models::workspaces::{
     ChooseWorkspaceOnboarding, CreateWorkspace, SelectWorkspace, WorkspaceRegistry,
 };
 use crate::services::host_http::HostClient;
+use crate::services::project_knowledge;
 use crate::services::workspace_discovery;
 use crate::services::workspaces::{self, WorkspaceOperation};
 use crate::state::host::ManagedHost;
@@ -22,6 +24,17 @@ pub(crate) async fn workspace_repository_discovery(
     request: DiscoveryRequest,
 ) -> Result<DiscoveryResult, WorkflowError> {
     workspace_discovery::execute(&client, &host, &sessions, request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn workspace_project_knowledge(
+    host: State<'_, ManagedHost>,
+    client: State<'_, HostClient>,
+    sessions: State<'_, OperatorSessions>,
+    request: ProjectKnowledgeRequest,
+) -> Result<ProjectKnowledgeView, WorkflowError> {
+    project_knowledge::execute(&client, &host, &sessions, request).await
 }
 
 #[tauri::command]

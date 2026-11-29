@@ -23,7 +23,12 @@ import { OperationalStoreError } from "@praxis/state";
 import type { OperationalStore } from "@praxis/state";
 import { z } from "zod";
 import { MemoryError, memoryId, recordMemorySchema, retrieveMemorySchema } from "./memory.js";
-import type { ProjectMemory } from "./memory.js";
+import { ProjectMemory } from "./memory.js";
+import { knowledgeScopeSchema, relevantKnowledge, workspaceKnowledgeDirectory } from "./project-knowledge.js";
+import { knowledgeSourceCurrent, registeredKnowledgeRoots } from "./project-knowledge-source.js";
+export { MemoryError, ProjectMemory } from "./memory.js";
+export * from "./project-knowledge.js";
+export { knowledgeSourceCurrent, registeredKnowledgeRoots } from "./project-knowledge-source.js";
 import {
   decideProposalInputSchema, decideProposalSchema, inspectProposalsSchema, loadCuratedSkillSchema,
   proposedSkillSchema, reviewProposalsSchema, SkillCurationError, skillSelectionSchema,
@@ -56,7 +61,7 @@ const grantSchema = z.strictObject({
   ),
   actionKinds: z.array(actionSchema.shape.kind),
   canReviewSkills: z.boolean().optional(),
-  memoryProjects: z.array(z.strictObject({ projectId: memoryId, canWrite: z.boolean() })).refine(
+  memoryProjects: z.array(z.strictObject({ projectId: memoryId, canWrite: z.boolean(), knowledge: knowledgeScopeSchema.optional() })).refine(
     (projects) => new Set(projects.map(({ projectId }) => projectId)).size === projects.length,
     "Granted memory projects must be unique",
   ).optional(),
@@ -85,7 +90,7 @@ interface Options {
   store: OperationalStore;
   grants: unknown;
   runtime?: Pick<HermesRuntime, "inspectAssignment">;
-  memory?: { service: ProjectMemory; enabled: () => Promise<boolean> };
+  memory?: { service?: ProjectMemory; enabled: () => Promise<boolean> };
   skills?: { service: CuratedSkills; curatorPrincipalId: string };
 }
 type ToolErrorCode = "forbidden" | "not_found";
@@ -229,29 +234,53 @@ function makeMcp({ store, runtime, memory, skills }: Options, grant: Grant, cura
     return { status: "pending", event, write: store.appendEvent(event) };
   }));
 
-  if (memory && grant.memoryProjects?.length) {
+  if (memory && grant.memoryProjects?.some((project) => memory.service || project.knowledge)) {
     const permitMemory = async (projectId: string, write: boolean) => {
       const project = grant.memoryProjects?.find((item) => item.projectId === projectId);
       if (!project || (write && !project.canWrite)) {
         throw new ToolError("forbidden", "The memory operation is outside the principal's project scope.");
       }
       if (!await memory.enabled()) throw new MemoryError("disabled", "Engineering memory is disabled in Praxis settings.");
+      return project;
     };
     mcp.registerTool("retrieve_memory", {
-      description: "Retrieve decisions and verified findings from an authorized project by note ID or text search.",
+      description: "Retrieve project notes or search relevant sourced facts from explicitly granted workspace repositories.",
       inputSchema: retrieveMemorySchema,
       annotations: { readOnlyHint: true },
     }, (input) => answer(async () => {
-      await permitMemory(input.projectId, false);
-      return memory.service.retrieve(input);
+      const project = await permitMemory(input.projectId, false);
+      if (!input.knowledge) {
+        if (!memory.service) throw new MemoryError("disabled", "No legacy project note vault is configured.");
+        return memory.service.retrieve(input);
+      }
+      const scope = input.knowledge;
+      if (project.knowledge?.workspaceId !== scope.workspaceId || !scope.repositoryIds.every((id) => project.knowledge?.repositoryIds.includes(id))) {
+        throw new ToolError("forbidden", "The requested repositories are outside the principal's project knowledge scope.");
+      }
+      const workspace = store.workspaces.snapshot().selected;
+      if (workspace?.id !== scope.workspaceId) throw new ToolError("forbidden", "The requested workspace is outside the selected scope.");
+      const registered = store.workspaces.repositoriesFor(scope.workspaceId);
+      if (!scope.repositoryIds.every((id) => registered.some((repository) => repository.id === id))) {
+        throw new ToolError("forbidden", "The requested repository is unavailable in the registered workspace.");
+      }
+      const knowledge = new ProjectMemory(workspaceKnowledgeDirectory(workspace.root));
+      const records = knowledge.knowledge(scope).filter(({ current }) => {
+        const repository = registered.find(({ id }) => id === current.repositoryId);
+        const checkout = store.workspaces.registeredCheckout(scope.workspaceId, current.repositoryId, current.checkoutId);
+        if (!repository || !checkout) return false;
+        return knowledgeSourceCurrent(current, checkout,
+          registeredKnowledgeRoots(checkout.path, repository.checkouts, registered.flatMap(({ checkouts }) => checkouts)));
+      });
+      return { facts: relevantKnowledge(records, scope, input.query!, input.limit) };
     }));
-    mcp.registerTool("record_memory", {
+    const notes = memory.service;
+    if (notes) mcp.registerTool("record_memory", {
       description: "Save a project decision or verified finding. Supply verification evidence for a finding and reuse the note ID when retrying.",
       inputSchema: recordMemorySchema,
       annotations: { destructiveHint: false, idempotentHint: true },
     }, (input) => answer(async () => {
       await permitMemory(input.projectId, true);
-      return memory.service.record(input);
+      return notes.record(input);
     }));
   }
 

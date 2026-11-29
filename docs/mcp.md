@@ -59,6 +59,14 @@ npm run mcp -- memory export /absolute/path/to/new-export
 npm run mcp -- memory prune 2026-01-01
 ```
 
+### Sourced repository facts
+
+To grant retrieval of indexed facts, add `knowledge` to the corresponding `memoryProjects` entry. Its `workspaceId` and `repositoryIds` must match the stable IDs in the workspace registry. Existing grants without `knowledge` still govern their Markdown notes. `canWrite` applies to manual notes. The desktop operator refreshes and confirms sourced facts.
+
+Call `retrieve_memory` with `projectId`, a task-related `query`, and `knowledge` containing the workspace ID and the requested repository IDs. Praxis checks the selected workspace, the explicit repository grant, and the registered source revision. It returns up to twelve matching facts with exact commit and source metadata. A relationship is included when both repository sources are within the requested scope and their inspected evidence is current. Moved or changed evidence requires a new refresh before retrieval. Each fact carries its source classification, and commit history observations are evidence of recorded practice. Use the current scoped instructions when carrying out a task.
+
+Sourced facts and their recent superseded inspections live in the workspace’s `praxis/knowledge` location. The legacy note export and prune commands operate on the manually configured Markdown vault. [Workspace Settings](settings.md#workspaces)
+
 ## Curated skills
 
 Opt in through the local MCP authority file by adding the following fields. Use a locally owned directory outside worker workspaces and private session directories. Relative paths resolve from the authority file. Set `PRAXIS_AXIOM_ROOT` to the trusted clean checkout used by the manager installer and build that checkout before restarting MCP. [Pinned Axiom setup](hermes-manager.md#install)

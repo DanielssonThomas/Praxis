@@ -7,6 +7,9 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { knowledgeScopeSchema } from "./project-knowledge.js";
+import type { KnowledgeScope, KnowledgeSnapshot } from "./project-knowledge.js";
+import { readKnowledgeRecord, saveKnowledgeRecord } from "./project-knowledge-files.js";
 
 export const memoryId = z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
 const noteKind = z.enum(["decision", "finding"]);
@@ -30,7 +33,9 @@ export const retrieveMemorySchema = z.strictObject({
   noteId: memoryId.optional(),
   query: z.string().trim().min(1).max(200).optional(),
   limit: z.int().min(1).max(50).default(20),
-});
+  knowledge: knowledgeScopeSchema.optional(),
+}).refine(({ knowledge, noteId, query }) => !knowledge || (query !== undefined && noteId === undefined),
+  "Supply a task-related query when retrieving repository knowledge.");
 
 const metadataSchema = z.strictObject({ version: z.literal(1), createdAt: z.iso.datetime(), ...noteDetails });
 type Metadata = z.infer<typeof metadataSchema>;
@@ -190,6 +195,55 @@ export class ProjectMemory {
         (text) => text?.toLowerCase().includes(term),
       )).sort((left, right) => right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id));
     return { notes: notes.slice(0, limit) };
+  }
+
+  knowledge(scope: KnowledgeScope) {
+    if (!directoryExists(this.#directory)) return [];
+    return scope.repositoryIds.flatMap((id) => {
+      const record = readKnowledgeRecord(this.#directory, id);
+      if (!record) return [];
+      if (record.current.workspaceId !== scope.workspaceId || record.current.repositoryId !== id) {
+        throw new MemoryError("identity_conflict", "The project knowledge record belongs to another scope.");
+      }
+      return [record];
+    });
+  }
+
+  async publishKnowledge(snapshot: KnowledgeSnapshot, expectedFingerprint: string | undefined, requireScope: () => void) {
+    const saved = await this.#serialize(true, (root) => {
+      requireScope();
+      const previous = this.knowledge({ workspaceId: snapshot.workspaceId, repositoryIds: [snapshot.repositoryId] })[0];
+      if (previous?.current.fingerprint !== expectedFingerprint) {
+        throw new MemoryError("identity_conflict", "The repository knowledge was refreshed elsewhere. Reload and retry.");
+      }
+      if (previous?.current.fingerprint === snapshot.fingerprint) return previous;
+      const record = { version: 1 as const, current: snapshot,
+        superseded: previous ? [previous.current, ...previous.superseded].slice(0, 3) : [] };
+      saveKnowledgeRecord(root, record);
+      return record;
+    });
+    if (!saved) throw new MemoryError("unavailable", "The registered project knowledge directory is unavailable.");
+    return saved;
+  }
+
+  async confirmKnowledge(scope: KnowledgeScope, repositoryId: string, checkoutId: string, fingerprint: string, factId: string, requireScope: () => void) {
+    const saved = await this.#serialize(false, (root) => {
+      requireScope();
+      const record = this.knowledge(scope).find(({ current }) => current.repositoryId === repositoryId);
+      const current = record?.current;
+      if (!record || current?.checkoutId !== checkoutId || current.fingerprint !== fingerprint) {
+        throw new MemoryError("identity_conflict", "The repository evidence changed. Reload before confirming a fact.");
+      }
+      const fact = current.facts.find(({ id }) => id === factId);
+      if (!fact || fact.status === "unknown") throw new MemoryError("not_found", "Only an evidence-backed fact can be confirmed.");
+      if (fact.status === "confirmed") return record;
+      fact.confirmation = { priorStatus: fact.status, confirmedAt: new Date().toISOString() };
+      fact.status = "confirmed";
+      saveKnowledgeRecord(root, record);
+      return record;
+    });
+    if (!saved) throw new MemoryError("unavailable", "The registered project knowledge directory is unavailable.");
+    return saved;
   }
 
   async export(destination: string) {

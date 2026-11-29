@@ -1,0 +1,83 @@
+<section class="knowledge" aria-label="Project knowledge">
+  <button praxisButton type="button" aria-controls="workspace-project-knowledge" [attr.aria-expanded]="expanded()" (click)="toggle()">
+    Project knowledge
+  </button>
+  @if (expanded()) {
+    <div id="workspace-project-knowledge">
+      <p role="status" aria-live="polite">{{ message() }}</p>
+      @if (view(); as current) {
+        @if (current.repositories.length) {
+          <fieldset [disabled]="busy()">
+            <legend>Inspect a registered checkout in {{ current.workspace.name }}</legend>
+            <label>
+              <span>Repository</span>
+              <select #repositoryInput [value]="repositoryId()" (change)="chooseRepository(repositoryInput.value)">
+                <option value="">Select a repository</option>
+                @for (entry of current.repositories; track entry.id) { <option [value]="entry.id">{{ entry.alias }}</option> }
+              </select>
+            </label>
+            @if (repository(); as selected) {
+              <label>
+                <span>Checkout</span>
+                <select #checkoutInput [value]="checkoutId()" (change)="checkoutId.set(checkoutInput.value)">
+                  @for (checkout of selected.checkouts; track checkout.id) { <option [value]="checkout.id">{{ checkout.path }}</option> }
+                </select>
+              </label>
+              <button praxisButton type="button" [disabled]="!checkoutId()" (click)="refresh()">Refresh from Git</button>
+            }
+          </fieldset>
+        } @else {
+          <p>Register a repository in this workspace to inspect project knowledge.</p>
+        }
+        @if (current.inspection; as inspected) {
+          @if (inspected.repositoryId === repositoryId()) {
+            <div class="revision">
+              <span>Last inspected commit</span>
+              <code>{{ inspected.commit }}</code>
+              @if (!inspected.fresh) { <p>This checkout has changed. Refresh to use the current evidence.</p> }
+              <p>Use the current scoped instructions when carrying out a task.</p>
+            </div>
+            <ul class="facts" aria-label="Sourced facts">
+              @for (fact of current.facts; track fact.id) {
+                <li>
+                  <p><strong>{{ statuses[fact.status] }}</strong> <span>{{ fact.summary }}</span></p>
+                  @if (fact.source.path) { <code>{{ fact.source.path }}</code> }
+                  @if (fact.targetSource; as target) {
+                    <p>Related evidence in {{ targetLabel(target.repositoryId) }} <code>{{ target.source.path }}</code></p>
+                  }
+                  <details>
+                    <summary>Source details</summary>
+                    <dl>
+                      <dt>Commit</dt><dd><code>{{ fact.source.commit }}</code></dd>
+                      @if (fact.source.blob) { <dt>Git blob</dt><dd><code>{{ fact.source.blob }}</code></dd> }
+                      @if (fact.source.history.length) {
+                        <dt>Commit sample</dt>
+                        <dd><ul>@for (commit of fact.source.history; track commit) { <li><code>{{ commit }}</code></li> }</ul></dd>
+                      }
+                      @if (fact.targetSource; as target) {
+                        <dt>Related repository commit</dt><dd><code>{{ target.source.commit }}</code></dd>
+                        @if (target.source.blob) { <dt>Related Git blob</dt><dd><code>{{ target.source.blob }}</code></dd> }
+                      }
+                      @if (fact.confirmation; as confirmation) {
+                        <dt>Original classification</dt><dd>{{ statuses[confirmation.priorStatus] }}</dd>
+                      }
+                    </dl>
+                  </details>
+                  @if (fact.status !== 'confirmed' && fact.status !== 'unknown') {
+                    <button praxisButton type="button" [disabled]="busy() || !inspected.fresh || inspected.checkoutId !== checkoutId()" (click)="confirm(fact)">Confirm fact</button>
+                  }
+                </li>
+              }
+            </ul>
+            @if (current.superseded.length) {
+              <details>
+                <summary>Superseded inspections</summary>
+                <ul>@for (previous of current.superseded; track $index) { <li><code>{{ previous.commit }}</code> · {{ previous.inspectedAt }}</li> }</ul>
+              </details>
+            }
+          }
+        }
+      }
+    </div>
+  }
+</section>

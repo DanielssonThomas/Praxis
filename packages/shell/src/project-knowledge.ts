@@ -1,0 +1,166 @@
+import { readFile } from "node:fs/promises";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { resolve } from "node:path";
+import { ApprovalError } from "@praxis/approvals";
+import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
+import { workspaceIdSchema } from "@praxis/contracts";
+import type { WorkspaceId } from "@praxis/contracts";
+import { knowledgeConfirmSchema, knowledgeRefreshSchema, knowledgeRepositoryId, knowledgeSourceCurrent, MemoryError, mcpAuthoritySchema,
+  ProjectMemory, registeredKnowledgeRoots, workspaceKnowledgeDirectory } from "@praxis/mcp";
+import type { KnowledgeRecord } from "@praxis/mcp";
+import { readSettings, settingsPath } from "@praxis/settings";
+import { OperationalStore, WorkspaceRegistryError } from "@praxis/state";
+import { z } from "zod";
+import { indexKnowledge } from "./knowledge-facts.js";
+import { inspectRegisteredGit } from "./knowledge-git.js";
+
+const prefix = "/api/project-knowledge";
+const paths = new Set([`${prefix}/read`, `${prefix}/refresh`, `${prefix}/confirm`]);
+const readRequest = z.strictObject({ workspaceId: workspaceIdSchema, repositoryId: knowledgeRepositoryId.nullable() });
+type Registry = OperationalStore["workspaces"];
+
+class KnowledgeError extends Error {
+  constructor(readonly status: number, readonly code: string, message: string) { super(message); }
+}
+
+function input<T>(schema: z.ZodType<T>, value: unknown): T {
+  const result = schema.safeParse(value);
+  if (!result.success) throw new KnowledgeError(400, "invalid_input", "Choose a registered repository and checkout.");
+  return result.data;
+}
+
+function send(response: ServerResponse, status: number, value: unknown) {
+  response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  response.end(JSON.stringify(value));
+}
+
+function unavailable() {
+  return new KnowledgeError(409, "source_unavailable", "The registered Git revision could not be inspected. Check the checkout and local Git installation, then retry.");
+}
+
+function scope(registry: Registry, workspaceId: WorkspaceId) {
+  const workspace = registry.requireSelected(workspaceId);
+  const repositories = registry.repositoriesFor(workspaceId);
+  const directory = workspaceKnowledgeDirectory(workspace.root);
+  const memory = new ProjectMemory(directory);
+  const read = (ids: string[]) => memory.knowledge({ workspaceId, repositoryIds: ids.map((id) => knowledgeRepositoryId.parse(id)) });
+  return { workspace, repositories, directory, memory, read };
+}
+
+function view(current: ReturnType<typeof scope>, record?: KnowledgeRecord, fresh = true) {
+  const { workspace, repositories } = current;
+  const inspection = record?.current;
+  return {
+    workspace: { id: workspace.id, name: workspace.name }, repositories,
+    inspection: inspection ? { repositoryId: inspection.repositoryId, checkoutId: inspection.checkoutId, commit: inspection.commit,
+      fingerprint: inspection.fingerprint, inspectedAt: inspection.inspectedAt, fresh } : null,
+    facts: inspection?.facts ?? [],
+    superseded: record?.superseded.map((entry) => ({ commit: entry.commit, inspectedAt: entry.inspectedAt })) ?? [],
+  };
+}
+
+export function projectKnowledgeRoutesFromEnv() {
+  const { PRAXIS_OPERATOR_TOKEN_DIGEST: digest, PRAXIS_MCP_CONFIG_FILE: authorityFile } = process.env;
+  if (!digest || !authorityFile) return;
+  const operator = localOperatorGuard(digest);
+  let active: { database: string; store: OperationalStore } | undefined;
+  let inspecting = false;
+
+  async function registry() {
+    const config = mcpAuthoritySchema.parse(JSON.parse(await readFile(authorityFile!, "utf8")));
+    const database = resolve(config.database);
+    if ((active && active.database !== database) || config.grants.some(({ tokenDigest }) => tokenDigest === digest)) {
+      throw new KnowledgeError(503, "authority_changed", "The local project knowledge authority is unavailable.");
+    }
+    active ??= { database, store: new OperationalStore(database) };
+    return active.store.workspaces;
+  }
+
+  async function operation(path: string, body: unknown, response: ServerResponse) {
+    const workspaceRegistry = await registry();
+    if (path === `${prefix}/read`) {
+      const request = input(readRequest, body);
+      const current = scope(workspaceRegistry, request.workspaceId);
+      const repositoryId = request.repositoryId;
+      if (repositoryId !== null && !current.repositories.some(({ id }) => id === repositoryId)) {
+        throw new KnowledgeError(404, "not_found", "The repository is outside the selected workspace.");
+      }
+      const record = repositoryId === null ? undefined : current.read([repositoryId])[0];
+      if (!record) return view(current);
+      const snapshot = record.current;
+      const repository = current.repositories.find(({ id }) => id === snapshot.repositoryId);
+      const checkout = workspaceRegistry.registeredCheckout(request.workspaceId, snapshot.repositoryId, snapshot.checkoutId);
+      const roots = checkout && repository && registeredKnowledgeRoots(checkout.path, repository.checkouts,
+        current.repositories.flatMap(({ checkouts }) => checkouts));
+      return view(current, record, Boolean(checkout && roots && knowledgeSourceCurrent(snapshot, checkout, roots)));
+    }
+
+    const confirmation = path === `${prefix}/confirm` ? input(knowledgeConfirmSchema, body) : undefined;
+    const request = confirmation ?? input(knowledgeRefreshSchema, body);
+    const { workspaceId, repositoryId, checkoutId } = request;
+    const current = scope(workspaceRegistry, workspaceId);
+    const repo = current.repositories.find(({ id }) => id === repositoryId);
+    const registered = workspaceRegistry.registeredCheckout(workspaceId, repositoryId, checkoutId);
+    if (!repo || !registered) throw new KnowledgeError(404, "not_found", "The checkout is outside the selected workspace repository.");
+    const roots = registeredKnowledgeRoots(registered.path, repo.checkouts, current.repositories.flatMap(({ checkouts }) => checkouts));
+    const checkout = { ...registered, roots };
+    const prior = current.read([repositoryId])[0];
+    const signal = AbortSignal.timeout(10_000);
+    const requireScope = () => {
+      const found = workspaceRegistry.registeredCheckout(workspaceId, repositoryId, checkoutId);
+      if (response.destroyed || JSON.stringify(found) !== JSON.stringify(registered)
+        || workspaceKnowledgeDirectory(current.workspace.root) !== current.directory) {
+        throw new KnowledgeError(409, "scope_changed", "The selected repository changed. Reload and retry.");
+      }
+    };
+    if (confirmation) {
+      if (!prior || !knowledgeSourceCurrent(prior.current, checkout, roots)) {
+        throw new KnowledgeError(409, "source_changed", "Refresh the Git revision before confirming evidence.");
+      }
+      return view(current, await current.memory.confirmKnowledge({ workspaceId, repositoryIds: [repositoryId] }, repositoryId,
+        checkoutId, confirmation.fingerprint, confirmation.factId, () => {
+          requireScope();
+          if (!knowledgeSourceCurrent(prior.current, checkout, roots)) {
+            throw new KnowledgeError(409, "source_changed", "Refresh the Git revision before confirming evidence.");
+          }
+        }));
+    }
+
+    if (inspecting) throw new KnowledgeError(409, "busy", "Another project knowledge refresh is running.");
+    inspecting = true;
+    try {
+      const previous = current.read(current.repositories.slice(0, 24).map(({ id }) => id)).map(({ current }) => current);
+      const snapshot = await inspectRegisteredGit(checkout, (git) => indexKnowledge({ ...git, workspaceId, repositoryId, checkoutId,
+        alias: registered.alias, previous, repositories: current.repositories }), signal).catch(() => { throw unavailable(); });
+      return view(current, await current.memory.publishKnowledge(snapshot, prior?.current.fingerprint, () => {
+        requireScope();
+        if (!knowledgeSourceCurrent(snapshot, checkout, roots)) throw unavailable();
+      }));
+    } finally { inspecting = false; }
+  }
+
+  async function serve(request: IncomingMessage, response: ServerResponse) {
+    const path = request.url ?? "";
+    if (!paths.has(path)) return false;
+    const denied = operator(request);
+    try {
+      if (denied) throw new KnowledgeError(denied.status, "operator_required", denied.error);
+      if (request.method !== "POST") {
+        response.setHeader("Allow", "POST");
+        throw new KnowledgeError(405, "method_denied", "Use the authenticated project knowledge action.");
+      }
+      if (!(await readSettings(settingsPath())).memory.enabled) throw new KnowledgeError(403, "disabled", "Enable engineering memory to view or refresh project knowledge.");
+      const result = await operation(path, await readOperatorJson(request), response);
+      if (!response.destroyed) send(response, 200, result);
+    } catch (error) {
+      if (response.destroyed) return true;
+      if (error instanceof KnowledgeError) send(response, error.status, { code: error.code, error: error.message });
+      else if (error instanceof WorkspaceRegistryError || error instanceof MemoryError) {
+        send(response, error.code === "not_found" ? 404 : 409, { code: error.code, error: error.message });
+      } else if (error instanceof ApprovalError) send(response, 400, { code: "invalid_input", error: error.message });
+      else send(response, 503, { code: "unavailable", error: "The registered project knowledge is unavailable." });
+    }
+    return true;
+  }
+  return { serve, close: () => active?.store.close() };
+}

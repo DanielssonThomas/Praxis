@@ -50,6 +50,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             settings::read_settings,
             settings::save_settings,
             workspaces::workspace_repository_discovery,
+            workspaces::workspace_project_knowledge,
             workspaces::read_workspace_registry,
             workspaces::unlock_workspace_registry,
             workspaces::create_workspace,

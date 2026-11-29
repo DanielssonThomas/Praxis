@@ -12,7 +12,7 @@ The [Reports view](reports.md) can add local reporting preferences to the same f
 
 Only the declared preference fields are accepted. Keep tokens and other credentials in the selected host's native credential configuration. Axiom, memory and automatic presentation have independent preferences. Host authentication and permissions apply regardless of the Axiom setting. Runtime integrations own profile activation, model availability and budget enforcement.
 
-Engineering memory requires a user-selected directory and manager project grant in the MCP authority file. Turn off **Enable engineering memory** to pause manager access and retain the notes. [Project memory setup](mcp.md#project-memory)
+Manual engineering notes use a selected vault and a project grant in the MCP authority file. Turn off **Enable engineering memory** to pause note access and sourced project knowledge while retaining the stored material. [Project memory setup](mcp.md#project-memory)
 
 ## Workspaces
 
@@ -22,4 +22,6 @@ The local operational database restores the selected workspace and its onboardin
 
 Praxis prepares one registration at a time and saves the selection after checking the managed folders. If preparation fails, the message identifies when empty folders from the attempt were kept. An interrupted preparation can be retried after the process that held it exits.
 
-Workspace records stay with the local operational database, while portable preferences stay in the settings file and credentials stay in the host’s authority stores. To verify the registry from a clean build, run `node --test tests/workspaces.test.mjs` and `npm run test:desktop`.
+Open **Settings → Workspaces → Project knowledge**, select a registered checkout, and choose **Refresh from Git**. Praxis inspects the committed revision using an installed local Git executable. The view shows the inspected commit, source paths and blob identities, observed history, and inferred or unknown relationships. Confirm an evidence-backed fact to record your review. When the registered revision changes, refresh to replace the current evidence and retain its superseded inspection. [Scoped task retrieval](mcp.md#sourced-repository-facts)
+
+Workspace records stay with the local operational database, while portable preferences stay in the settings file and credentials stay in the host’s authority stores. To verify the registry and project knowledge from a clean build, run `node --test tests/workspaces.test.mjs tests/project-knowledge.test.mjs` and `npm run test:desktop`.
