@@ -1,0 +1,11 @@
+:host { display: block; width: 100%; min-width: 0; }
+.outcomes { display: grid; gap: .8rem; border-block-start: 1px solid var(--border); padding-block: .75rem; }
+article { display: grid; gap: .45rem; border: 1px solid var(--border); border-radius: .4rem; padding: .7rem; min-width: 0; }
+h3, h4, h5, p, ul, pre { margin: 0; }
+h3, h4, h5 { font-size: 1rem; }
+ul { padding-inline-start: 1.1rem; }
+li { margin-block: .25rem; }
+pre, p, code { overflow-wrap: anywhere; }
+pre, .value { white-space: pre-wrap; }
+p:has(time) { color: var(--muted); }
+summary { cursor: pointer; }
