@@ -1,0 +1,177 @@
+import { execFile } from "node:child_process";
+import { lstat, realpath } from "node:fs/promises";
+import { delimiter, isAbsolute, join } from "node:path";
+import { promisify } from "node:util";
+import type { OperationalStore } from "@praxis/state";
+import { gitDirectoryAnchor, isWithin, readGitLayout, rejectRedirects, requireLocalGitConfig } from "./git-layout.js";
+
+const run = promisify(execFile);
+const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+const configNull = process.platform === "win32" ? "NUL" : "/dev/null";
+
+type Record = Parameters<OperationalStore["workerWorktrees"]["reserve"]>[0];
+type Source = Record["source"];
+type ExactCheckout = Pick<Source, "path" | "repositoryAnchor" | "checkoutAnchor" | "checkoutRootAnchor">;
+
+let gitProgram: Promise<string> | undefined;
+async function locateGit() {
+  for (const directory of (process.env.PATH ?? "").split(delimiter)) {
+    if (!isAbsolute(directory)) continue;
+    const candidate = join(directory, process.platform === "win32" ? "git.exe" : "git");
+    const physical = await realpath(candidate).catch(() => undefined);
+    if (physical && (await lstat(physical)).isFile()) return physical;
+  }
+  throw new Error("Install Git in a trusted absolute PATH directory to prepare worker worktrees.");
+}
+
+async function git(directory: string, ...args: string[]) {
+  const executable = await (gitProgram ??= locateGit().catch((error) => {
+    gitProgram = undefined;
+    throw error;
+  }));
+  return run(executable, ["--no-optional-locks", "-C", directory, "-c", "core.hooksPath=/dev/null",
+    "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "-c", "protocol.allow=never", ...args], {
+    env: {
+      PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP,
+      GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: configNull, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C",
+    },
+    windowsHide: true, timeout: 10_000, maxBuffer: 1024 * 1024,
+  }).then(({ stdout }) => stdout);
+}
+
+export async function verifyRegisteredCheckout(checkout: ExactCheckout) {
+  const layout = await readGitLayout(checkout.path, ".git", [checkout.path], undefined, checkout);
+  if (layout.repositoryAnchor !== checkout.repositoryAnchor || layout.checkoutAnchor !== checkout.checkoutAnchor) {
+    throw new Error("The registered Git identity changed.");
+  }
+  await requireLocalGitConfig(layout.gitDirectory, layout.commonDirectory);
+  const prefix = (await git(checkout.path, "rev-parse", "--show-toplevel")).trimEnd();
+  if (await realpath(prefix) !== checkout.path) throw new Error("The registered Git checkout root changed.");
+  return layout;
+}
+
+export async function resolveWorkerBase(checkout: ExactCheckout, base: string) {
+  await verifyRegisteredCheckout(checkout);
+  if (!objectId.test(base)) {
+    if (!/^refs\/(?:heads|tags|remotes)\/[A-Za-z0-9._/-]+$/.test(base)) throw new Error("Choose a full local Git ref or commit ID.");
+    await git(checkout.path, "check-ref-format", base);
+  }
+  const revision = (await git(checkout.path, "rev-parse", "--verify", "--end-of-options", base + "^{commit}")).trim();
+  if (!objectId.test(revision)) throw new Error("The approved Git base did not resolve to a commit.");
+  return revision;
+}
+
+function requireOwnedTarget(record: Record): void {
+  if (!/^worker_[a-f0-9]{64}$/.test(record.id) ||
+      record.branch !== "praxis/worker/" + record.id.slice("worker_".length) ||
+      record.path !== join(record.source.worktreeRoot, record.id) ||
+      !isWithin(record.source.workspaceRoot, record.source.worktreeRoot)) {
+    throw new Error("The allocated worktree path or branch is invalid.");
+  }
+}
+
+async function worktreeParent(record: Record) {
+  requireOwnedTarget(record);
+  await rejectRedirects(record.source.worktreeRoot);
+  if (await realpath(record.source.worktreeRoot) !== record.source.worktreeRoot ||
+      await gitDirectoryAnchor(record.source.worktreeRoot) !== record.source.worktreeRootAnchor) {
+    throw new Error("The managed worktree directory changed.");
+  }
+}
+
+async function present(path: string) {
+  try { await lstat(path); return true; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+export async function workerRootFor(workspaceRoot: string) {
+  const requested = join(workspaceRoot, "praxis", "worktrees");
+  await rejectRedirects(requested);
+  const actual = await realpath(requested);
+  const anchor = await gitDirectoryAnchor(actual);
+  if (!anchor || !isWithin(workspaceRoot, actual) || actual === workspaceRoot) throw new Error("The managed worktree directory is invalid.");
+  return { path: actual, anchor };
+}
+
+async function entries(record: Record): Promise<Map<string, string[]>> {
+  const result = new Map<string, string[]>();
+  const fields = (await git(record.source.path, "worktree", "list", "--porcelain", "-z")).split("\0");
+  let path: string | undefined;
+  for (const field of fields) {
+    if (field.startsWith("worktree ")) {
+      path = field.slice(9);
+      // Git for Windows returns forward slashes in porcelain paths.
+      if (process.platform === "win32") path = path.replaceAll("/", "\\");
+      result.set(path, []);
+    } else if (field && path) result.get(path)?.push(field);
+    else path = undefined;
+  }
+  return result;
+}
+
+async function inspect(record: Record) {
+  await worktreeParent(record);
+  const source = await verifyRegisteredCheckout(record.source);
+  const listed = (await entries(record)).get(record.path);
+  if (!listed?.includes("branch refs/heads/" + record.branch) || listed.some((field) => /^(?:locked|prunable)\b/.test(field))) {
+    throw new Error("The Git worktree registration changed.");
+  }
+  const layout = await readGitLayout(record.path, ".git", [record.path, source.commonDirectory]);
+  if (layout.commonDirectory !== source.commonDirectory || layout.repositoryAnchor !== record.source.repositoryAnchor ||
+      layout.gitDirectory === source.commonDirectory || !isWithin(join(source.commonDirectory, "worktrees"), layout.gitDirectory) ||
+      !layout.checkoutAnchor) {
+    throw new Error("This path is not the allocated Git worktree.");
+  }
+  await requireLocalGitConfig(layout.gitDirectory, layout.commonDirectory);
+  const prefix = (await git(record.path, "rev-parse", "--show-toplevel")).trimEnd();
+  if (await realpath(prefix) !== record.path) throw new Error("The allocated Git checkout root changed.");
+  if (record.staged && (record.staged.rootAnchor !== layout.checkoutRootAnchor || record.staged.gitAnchor !== layout.checkoutAnchor)) {
+    throw new Error("The allocated worktree directory changed.");
+  }
+  return { rootAnchor: layout.checkoutRootAnchor, gitAnchor: layout.checkoutAnchor };
+}
+
+export async function prepareWorkerWorktree(record: Record) {
+  await worktreeParent(record);
+  await verifyRegisteredCheckout(record.source);
+  if (await present(record.path)) throw new Error("The worker worktree folder already exists.");
+  await git(record.source.path, "worktree", "add", "--no-track", "-b", record.branch, "--", record.path, record.source.revision);
+  return verifyWorkerPreparation(record);
+}
+
+export async function verifyWorkerPreparation(record: Record) {
+  const staged = await inspect(record);
+  if ((await git(record.path, "rev-parse", "--verify", "HEAD")).trim() !== record.source.revision) {
+    throw new Error("The staged revision differs from the approved Git base.");
+  }
+  return staged;
+}
+
+export async function inspectWorktreeRetention(record: Record): Promise<"modified" | "unpublished" | "clean"> {
+  await inspect(record);
+  const index = (await git(record.path, "ls-files", "-v", "-z")).split("\0").filter(Boolean);
+  if (index.some((entry) => !entry.startsWith("H "))) return "modified";
+  const staged = (await git(record.path, "ls-files", "--stage", "-z")).split("\0");
+  if (staged.some((entry) => entry.startsWith("160000 "))) return "modified";
+  const status = await git(record.path, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none");
+  if (status) return "modified";
+  const head = (await git(record.path, "rev-parse", "--verify", "HEAD")).trim();
+  const seen = (await git(record.path, "reflog", "show", "--format=%H", "HEAD")).trim().split(/\r?\n/);
+  if (head !== record.source.revision || seen.some((revision) => revision !== record.source.revision)) return "unpublished";
+  return "clean";
+}
+
+export async function alreadyRemoved(record: Record) {
+  await worktreeParent(record);
+  await verifyRegisteredCheckout(record.source);
+  return !await present(record.path) && !(await entries(record)).has(record.path);
+}
+
+export async function removeWorkerWorktree(record: Record) {
+  if (await inspectWorktreeRetention(record) !== "clean") throw new Error("The checkout contains work.");
+  await git(record.source.path, "worktree", "remove", "--", record.path);
+  if (!await alreadyRemoved(record)) throw new Error("Git removal could not be verified.");
+}

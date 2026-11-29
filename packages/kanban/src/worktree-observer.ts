@@ -1,0 +1,91 @@
+import { lstat, realpath } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
+
+export type NativeWorktreeScope = { key: string; path: string; assignee: string; taskId?: string };
+const nativeId = z.string().regex(/^t_[a-f0-9]{8,64}$/);
+const taskShape = z.object({
+  id: nativeId, status: z.string(), assignee: z.string().nullable(), workspace_kind: z.string(),
+  workspace_path: z.string().nullable(), current_run_id: z.int().positive().nullable(),
+  claim_lock: z.string().nullable(), claim_expires: z.int().nullable(), worker_pid: z.int().positive().nullable(),
+});
+const runShape = z.object({
+  id: z.int().positive(), status: z.string(), outcome: z.string().nullable(), ended_at: z.int().nullable(),
+  worker_pid: z.int().positive().nullable(), claim_lock: z.string().nullable(),
+});
+const eventShape = z.object({ kind: z.string(), run_id: z.int().positive(), payload: z.string().nullable() });
+const boundShape = z.object({
+  pid: z.int().positive(),
+  started_at: z.string().regex(/^[^|]{0,256}\|[0-9]+(?:\.[0-9]+)?$/),
+  claim_lock: z.string().min(1),
+});
+const resultShape = z.object({ pid: z.int().positive(), exit_code: z.int(), claim_lock: z.string().min(1) });
+export type NativeWorktreeObservation = {
+  taskId: string; status: string; runId?: string; outcome?: "completed" | "failed" | "unknown"; release: boolean;
+};
+
+function mayBeAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+}
+
+function parseEvent(value: string | null) {
+  if (!value || value.length > 16_384) return;
+  try { return JSON.parse(value) as unknown; } catch { return; }
+}
+
+function boundWorkerSettled(attempt: z.infer<typeof runShape>, events: z.infer<typeof eventShape>[]) {
+  const proof = events.filter(({ run_id }) => run_id === attempt.id);
+  const bound = proof.filter(({ kind }) => kind === "worker_bound");
+  const result = proof.filter(({ kind }) => kind === "worker_result");
+  if (bound.length !== 1 || result.length !== 1) return false;
+  const owner = boundShape.safeParse(parseEvent(bound[0].payload));
+  const ended = resultShape.safeParse(parseEvent(result[0].payload));
+  return owner.success && ended.success && owner.data.pid === ended.data.pid &&
+    owner.data.claim_lock === ended.data.claim_lock && owner.data.claim_lock === attempt.claim_lock &&
+    !mayBeAlive(owner.data.pid);
+}
+
+export async function inspectNativeWorktree(home: string, board: string, scope: NativeWorktreeScope): Promise<NativeWorktreeObservation | undefined> {
+  const path = board === "default" ? join(home, "kanban.db") : join(home, "kanban", "boards", board, "kanban.db");
+  try {
+    if (await realpath(path) !== path || await realpath(home) !== home || !(await lstat(path)).isFile()) return;
+    for (let parent = dirname(path); parent !== home; parent = dirname(parent)) {
+      if (dirname(parent) === parent || !(await lstat(parent)).isDirectory()) return;
+    }
+    const database = new DatabaseSync(path, { readOnly: true, timeout: 1_000 });
+    try {
+      database.exec("BEGIN");
+      const tasks = z.array(taskShape).parse(database.prepare(
+        "SELECT id,status,assignee,workspace_kind,workspace_path,current_run_id,claim_lock,claim_expires,worker_pid "
+        + "FROM tasks WHERE idempotency_key=? LIMIT 2",
+      ).all(scope.key));
+      if (tasks.length !== 1) return;
+      const [task] = tasks;
+      if ((scope.taskId && task.id !== scope.taskId) || task.assignee !== scope.assignee || task.workspace_kind !== "dir" ||
+          task.workspace_path !== scope.path) return;
+      const runs = z.array(runShape).parse(database.prepare(
+        "SELECT id,status,outcome,ended_at,worker_pid,claim_lock FROM task_runs WHERE task_id=? ORDER BY id DESC LIMIT 65",
+      ).all(task.id));
+      const events = z.array(eventShape).parse(database.prepare(
+        "SELECT kind,run_id,CASE WHEN length(payload)<=16384 THEN payload ELSE NULL END AS payload "
+        + "FROM task_events WHERE task_id=? AND kind IN ('worker_bound','worker_result','owner_admitted') AND run_id IS NOT NULL LIMIT 196",
+      ).all(task.id));
+      const latest = runs[0];
+      const observation: NativeWorktreeObservation = {
+        taskId: task.id, status: task.status, runId: latest ? String(latest.id) : undefined,
+        outcome: latest?.outcome === "completed" ? "completed" : latest?.ended_at ? "failed" : "unknown",
+        release: false,
+      };
+      // Archived cards cannot dispatch. Hermes clears its own recorded submitter PID after reaping.
+      // The gateway-bound worker has its own result/claim and can outlive the submitter.
+      if (task.status !== "archived" || task.current_run_id !== null || task.claim_lock !== null ||
+          task.claim_expires !== null || task.worker_pid !== null || !latest ||
+          runs.length > 64 || events.length >= 196) return observation;
+      observation.release = runs.every((attempt) => attempt.status !== "running" && attempt.ended_at !== null &&
+        attempt.worker_pid === null && boundWorkerSettled(attempt, events));
+      return observation;
+    } finally { database.close(); }
+  } catch { return undefined; }
+}

@@ -122,6 +122,11 @@ export async function resolveHermesExecutable(launcher) {
   return (await windowsPackageManagerExecutable(launcher))?.binary ?? launcher;
 }
 
+export async function hermesPackageReleaseRoot(launcher, binary) {
+  const installation = await windowsPackageManagerExecutable(launcher);
+  return installation?.binary === binary ? installation.project : undefined;
+}
+
 export async function inspectHermes(root, state, home) {
   const { bundled, candidates } = await hermesLaunchers(root, state, home);
   if (!candidates.length) return { version: null, ready: false, updateRequired: false, candidates };

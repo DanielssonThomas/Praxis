@@ -17,6 +17,7 @@ import type { ZodType } from "zod";
 import { z } from "zod";
 import { initializeManagement, ManagementQueue } from "./management.js";
 import { initializeWorkspaces, WorkspaceRegistry, WorkspaceRegistryError } from "./workspaces.js";
+import { initializeWorkerWorktrees, WorkerWorktrees } from "./worker-worktrees.js";
 import { initializeProviderInvestigations, ProviderInvestigations, InvestigationStoreError } from "./provider-investigation.js";
 export { managementWorkSchema } from "./management.js";
 export type { ManagementClaim, ManagementEntry, ManagementWork } from "./management.js";
@@ -112,6 +113,7 @@ export class OperationalStore {
   readonly #database: DatabaseSync;
   readonly management: ManagementQueue;
   #workspaces?: WorkspaceRegistry;
+  #workerWorktrees?: WorkerWorktrees;
   #providerInvestigations?: ProviderInvestigations;
 
   constructor(path: string) {
@@ -138,6 +140,14 @@ export class OperationalStore {
       this.#workspaces = new WorkspaceRegistry(this.#database, (write) => this.#transaction(write));
     }
     return this.#workspaces;
+  }
+
+  get workerWorktrees(): WorkerWorktrees {
+    if (!this.#workerWorktrees) {
+      this.#transaction(() => initializeWorkerWorktrees(this.#database));
+      this.#workerWorktrees = new WorkerWorktrees(this.#database);
+    }
+    return this.#workerWorktrees;
   }
 
   get providerInvestigations(): ProviderInvestigations {

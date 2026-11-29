@@ -1,0 +1,271 @@
+import { createHash } from "node:crypto";
+import { lstat, readFile } from "node:fs/promises";
+import { isAbsolute, join, resolve } from "node:path";
+import { ApprovalError } from "@praxis/approvals";
+import type { TaskDelegation } from "@praxis/approvals";
+import { contractVersion, sessionIdSchema, taskIdSchema, workspaceIdSchema } from "@praxis/contracts";
+import type { RuntimeSessionSnapshot, TaskId } from "@praxis/contracts";
+import { HermesKanban } from "@praxis/kanban";
+import { mcpAuthoritySchema } from "@praxis/mcp";
+import { OperationalStore } from "@praxis/state";
+import { z } from "zod";
+import { confirmedTaskApproval } from "./task-approval.js";
+import {
+  alreadyRemoved, inspectWorktreeRetention, prepareWorkerWorktree, removeWorkerWorktree,
+  resolveWorkerBase, verifyWorkerPreparation, workerRootFor,
+} from "./worker-worktree-git.js";
+
+const checkoutId = z.string().regex(/^checkout_[a-f0-9-]{36}$/);
+const repositoryId = z.string().regex(/^repository_[a-f0-9-]{36}$/);
+const portablePath = z.string().max(250).regex(/^[^\u0000-\u001f:\\/]+(?:\/[^\u0000-\u001f:\\/]+)*$/)
+  .refine((value) => value.split("/").every((part) => part !== "." && part !== ".." && part.toLowerCase() !== ".git"));
+const enrollmentSchema = z.strictObject({
+  taskId: taskIdSchema, sessionId: sessionIdSchema, workspaceId: workspaceIdSchema, repositoryId, checkoutId,
+  base: z.string().min(1).max(256), assignee: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
+  brief: z.string().trim().min(1).max(12_000), ownedPaths: z.array(portablePath).min(1).max(32),
+});
+const configSchema = z.strictObject({ schemaVersion: z.literal(1), assignments: z.array(enrollmentSchema).max(64) })
+  .refine(({ assignments }) => new Set(assignments.map(({ taskId }) => taskId)).size === assignments.length);
+type Request = Parameters<TaskDelegation["preview"]>[0];
+type Allocation = Parameters<OperationalStore["workerWorktrees"]["reserve"]>[0];
+type Stored = NonNullable<ReturnType<OperationalStore["workerWorktrees"]["find"]>>;
+type NativeEvidence = Awaited<ReturnType<HermesKanban["observePreparedWorktree"]>>;
+
+const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const invalidated = () => new ApprovalError("invalidated", "The approved Hermes worktree scope changed. A new request is required.");
+const uncertain = () => new Error("The transferred Hermes task could not be verified. See Overview for its retained worktree.");
+function mayBeAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+}
+
+function scope(record: Allocation) {
+  return { key: record.id, path: record.path, assignee: record.assignee, taskId: record.native?.taskId };
+}
+
+function snapshot(record: Allocation, evidence?: NativeEvidence): RuntimeSessionSnapshot {
+  const status = record.retention === "unverified" && record.dispatch !== "settled"
+    ? undefined : evidence?.status ?? record.native?.status;
+  const native = evidence ?? record.native;
+  return {
+    schemaVersion: contractVersion, taskId: record.taskId, sessionId: record.sessionId,
+    status: status === "running" ? "running" : status === "ready" || status === "todo" ? "queued"
+      : status === "review" || status === "blocked" ? "waiting_for_approval"
+      : native?.outcome === "completed" ? "completed" : native?.outcome === "failed" ? "failed" : "unknown",
+    output: { availability: "unavailable", reason: "Open the native Hermes Kanban card for its output." },
+  };
+}
+
+export class HermesWorktreeService implements TaskDelegation {
+  private readonly store: OperationalStore;
+  private readonly lifecycle: OperationalStore["workerWorktrees"];
+  private scanning?: ReturnType<HermesWorktreeService["observe"]>;
+
+  constructor(private readonly file: string, private readonly authorityFile: string, private readonly database: string,
+    private readonly operatorDigest: string, private readonly board: HermesKanban) {
+    this.store = new OperationalStore(database);
+    this.lifecycle = this.store.workerWorktrees;
+  }
+
+  close() { this.store.close(); }
+
+  private async enrollment(taskId: TaskId) {
+    try {
+      const info = await lstat(this.file);
+      if (!info.isFile() || info.size > 64 * 1024) throw invalidated();
+      return configSchema.parse(JSON.parse(await readFile(this.file, "utf8"))).assignments.find((item) => item.taskId === taskId);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw invalidated();
+    }
+  }
+
+  private async grants() {
+    const authority = mcpAuthoritySchema.parse(JSON.parse(await readFile(this.authorityFile, "utf8")));
+    if (resolve(authority.database) !== this.database || authority.grants.some(({ tokenDigest }) => tokenDigest === this.operatorDigest)) {
+      throw invalidated();
+    }
+    return authority.grants;
+  }
+
+  private async granted(request: Request, taskId: TaskId): Promise<boolean> {
+    return (await this.grants()).some((grant) => grant.principalId === request.actorId &&
+      grant.taskIds.includes(taskId) && grant.actionKinds.includes("task.delegate"));
+  }
+
+  async applies(request: Request): Promise<boolean> {
+    return request.action.kind === "task.delegate" && request.action.target.kind === "task" &&
+      await this.enrollment(request.action.target.id) !== undefined;
+  }
+
+  private async plan(request: Request) {
+    if (request.action.kind !== "task.delegate" || request.action.target.kind !== "task") throw invalidated();
+    const taskId = request.action.target.id;
+    const [enrollment, granted] = await Promise.all([this.enrollment(taskId), this.granted(request, taskId)]);
+    const task = this.store.getTask(taskId);
+    const session = enrollment && this.store.getSession(enrollment.sessionId);
+    if (!granted || !enrollment || !task || session?.taskId !== taskId || !await this.board.supportsPreparedWorktrees()) throw invalidated();
+    const { workspaceId, repositoryId, checkoutId, base } = enrollment;
+    const workspace = this.store.workspaces.requireSelected(workspaceId);
+    const checkout = this.store.workspaces.registeredCheckout(workspaceId, repositoryId, checkoutId);
+    if (!checkout?.repositoryAnchor || !checkout.checkoutAnchor) throw invalidated();
+    const identity = { path: checkout.path, repositoryAnchor: checkout.repositoryAnchor,
+      checkoutAnchor: checkout.checkoutAnchor, checkoutRootAnchor: checkout.checkoutRootAnchor };
+    const [revision, worktreeRoot] = await Promise.all([resolveWorkerBase(identity, base), workerRootFor(workspace.root)]);
+    const source = {
+      workspaceId, repositoryId, checkoutId, ...identity, base, revision,
+      workspaceRoot: workspace.root, worktreeRoot: worktreeRoot.path, worktreeRootAnchor: worktreeRoot.anchor,
+    };
+    const board = this.board.worktreeBoard;
+    const scopeDigest = fingerprint(["hermes-worktree", request, enrollment, task, session, source, board]);
+    const id = "worker_" + fingerprint([request.requestId, session.id]);
+    return { enrollment, task, session, source, board, scopeDigest, id };
+  }
+
+  async preview(request: Request): Promise<string | undefined> {
+    try { return (await this.plan(request)).scopeDigest; } catch { return undefined; }
+  }
+
+  private approval(request: Request, scopeDigest: string) {
+    if (!confirmedTaskApproval(this.store, request.requestId, scopeDigest)) throw invalidated();
+  }
+
+  async execute(request: Request, expected: string): Promise<RuntimeSessionSnapshot> {
+    const plan = await this.plan(request).catch(() => { throw invalidated(); });
+    if (plan.scopeDigest !== expected) throw invalidated();
+    this.approval(request, expected);
+    const record: Allocation = {
+      schemaVersion: 1, id: plan.id, requestId: request.requestId, taskId: plan.task.id, sessionId: plan.session.id,
+      source: plan.source, scopeDigest: expected, board: plan.board, assignee: plan.enrollment.assignee,
+      path: join(plan.source.worktreeRoot, plan.id), branch: "praxis/worker/" + plan.id.slice(7),
+      ownerPid: process.pid, preparation: "preparing", dispatch: "unsubmitted", retention: "active",
+    };
+    if (!this.lifecycle.reserve(record)) throw invalidated();
+    let state = this.lifecycle.find(record.id);
+    if (!state) throw uncertain();
+    try {
+      const staged = await prepareWorkerWorktree(record);
+      const prepared = this.lifecycle.advance(state, { preparation: "ready", staged });
+      if (!prepared) throw uncertain();
+      state = prepared;
+      const current = await this.plan(request).catch(() => { throw invalidated(); });
+      if (current.scopeDigest !== expected) throw invalidated();
+      await verifyWorkerPreparation(state.record);
+      this.approval(request, expected);
+      const submitting = this.lifecycle.advance(state, { dispatch: "submitting" });
+      if (!submitting) throw invalidated();
+      state = submitting;
+      const brief = [
+        plan.enrollment.brief, "Approved source revision: " + record.source.revision,
+        "Use the prepared checkout. Edit only the approved paths:",
+        ...plan.enrollment.ownedPaths.map((path) => "- " + path),
+      ].join("\n");
+      const receipt = await this.board.submitPreparedWorktree(scope(record), plan.task.title, brief);
+      const queued = this.lifecycle.advance(state, { dispatch: "queued", native: receipt });
+      if (!queued) throw uncertain();
+      return snapshot(queued.record);
+    } catch (error) {
+      if (state.record.dispatch === "submitting") {
+        this.lifecycle.advance(state, { dispatch: "uncertain", retention: "unverified" });
+        throw uncertain();
+      }
+      this.lifecycle.advance(state, { preparation: "interrupted", retention: "unverified" });
+      if (error instanceof ApprovalError) throw error;
+      throw new Error("Praxis could not prepare the approved worktree. See Overview for the retained allocation.");
+    }
+  }
+
+  list() {
+    return this.scanning ??= this.observe().finally(() => { this.scanning = undefined; });
+  }
+
+  private async observe() {
+    const grants = await this.grants();
+    const rows = [];
+    for (const initial of this.lifecycle.list()) {
+      const prior = initial.record;
+      const request = this.store.getEvent(prior.requestId);
+      if (request?.details?.type !== "action_request") continue;
+      const { actorId } = request.details;
+      if (!grants.some((grant) => grant.principalId === actorId &&
+            grant.taskIds.includes(prior.taskId) && grant.actionKinds.includes("task.delegate"))) continue;
+      const observed = await this.reconcile(initial);
+      const record = observed.record;
+      rows.push({ taskId: record.taskId, sessionId: record.sessionId, snapshot: snapshot(record), worktree: {
+        preparation: record.preparation, retention: record.retention, revision: record.source.revision, branch: record.branch,
+      } });
+    }
+    return rows;
+  }
+
+  private async reconcile(initial: Stored): Promise<Stored> {
+    let state = initial;
+    const save = (change: Parameters<typeof this.lifecycle.advance>[1]) => {
+      if (Object.entries(change).every(([key, value]) => JSON.stringify(state.record[key as keyof Allocation]) === JSON.stringify(value))) return true;
+      const updated = this.lifecycle.advance(state, change);
+      state = updated ?? this.lifecycle.find(state.record.id) ?? state;
+      return updated !== undefined;
+    };
+    const record = initial.record;
+    if (record.retention === "removed" || record.board !== this.board.worktreeBoard) return state;
+    if (record.retention === "removing") {
+      if (!mayBeAlive(record.ownerPid)) {
+        save({ retention: await alreadyRemoved(record).catch(() => false) ? "removed" : "unverified" });
+      }
+      return state;
+    }
+    if (record.preparation === "preparing") {
+      if (mayBeAlive(record.ownerPid)) return state;
+      const staged = await verifyWorkerPreparation(record).catch(() => undefined);
+      save({ preparation: staged ? "ready" : "interrupted", retention: "unverified", staged });
+      return state;
+    }
+    if (record.dispatch === "unsubmitted") {
+      if (!mayBeAlive(record.ownerPid)) save({ retention: "unverified" });
+      return state;
+    }
+    if (record.dispatch === "submitting" && mayBeAlive(record.ownerPid)) return state;
+
+    const observed = await this.board.observePreparedWorktree(scope(record));
+    if (!observed) {
+      save({ retention: "unverified" });
+      return state;
+    }
+    const { release, ...native } = observed;
+    const settled = ["done", "archived"].includes(native.status);
+    const retention = native.status === "review" ? "review"
+      : !settled ? "active" : record.retention === "active" ? "review" : record.retention;
+    if (!save({ native, dispatch: settled ? "settled" : "queued", retention })) return state;
+    if (!release || native.outcome !== "completed" || !record.staged) return state;
+    try {
+      const checkout = this.store.workspaces.registeredCheckout(record.source.workspaceId, record.source.repositoryId, record.source.checkoutId);
+      if (checkout?.path !== record.source.path) throw new Error("The source checkout registration changed.");
+      const retention = await inspectWorktreeRetention(record);
+      if (retention !== "clean") {
+        save({ retention });
+        return state;
+      }
+      const cleanup = this.lifecycle.advance(state, { retention: "removing", ownerPid: process.pid });
+      if (!cleanup) return this.lifecycle.find(state.record.id) ?? state;
+      state = cleanup;
+      const fresh = await this.board.observePreparedWorktree(scope(state.record));
+      if (!fresh?.release || fresh.taskId !== observed.taskId || fresh.runId !== observed.runId) {
+        save({ retention: "unverified" });
+        return state;
+      }
+      await removeWorkerWorktree(state.record);
+      save({ retention: "removed" });
+    } catch { save({ retention: "unverified" }); }
+    return state;
+  }
+}
+
+export async function hermesWorktreesFromEnv() {
+  const { PRAXIS_HERMES_WORKTREES_FILE: file, PRAXIS_MCP_CONFIG_FILE: authorityFile, PRAXIS_OPERATOR_TOKEN_DIGEST: operatorDigest,
+    PRAXIS_KANBAN_HERMES_HOME: home, PRAXIS_KANBAN_HERMES_RUNTIME_HOME: runtimeHome, PRAXIS_KANBAN_BOARD: board,
+    PRAXIS_KANBAN_HERMES_RELEASE_ROOT: releaseRoot } = process.env;
+  if (!file || !isAbsolute(file) || !authorityFile || !operatorDigest || !home) return;
+  const { database } = mcpAuthoritySchema.parse(JSON.parse(await readFile(authorityFile, "utf8")));
+  const kanban = new HermesKanban({ executable: process.env.PRAXIS_KANBAN_HERMES_BIN ?? "hermes", home, runtimeHome, board, releaseRoot });
+  return new HermesWorktreeService(resolve(file), resolve(authorityFile), resolve(database), operatorDigest, kanban);
+}

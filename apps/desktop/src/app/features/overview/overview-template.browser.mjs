@@ -151,6 +151,23 @@ test("a Codex Overview pane displays its own native identity and unavailable con
   assert.equal(await pane.getByRole("button", { name: /take over|send guidance|return control/i }).count(), 0);
 });
 
+test("a prepared Hermes Overview pane explains why its exact checkout was retained", async (t) => {
+  const fixture = projection(1);
+  const revision = "a".repeat(40);
+  const branch = "praxis/worker/" + "b".repeat(64);
+  Object.assign(fixture.panes[0], {
+    worktree: { preparation: "ready", retention: "modified", revision, branch },
+    control: { ...readOnly, unavailableReason: "Hermes Kanban owns this worker’s lifecycle." },
+  });
+  const page = await openOverview(t, { width: 360, height: 620 }, "overview-prepared-worker", 1, { 1: fixture });
+  const pane = workers(page).first();
+  await pane.getByRole("button", { name: /^Expand/ }).press("Enter");
+  for (const text of ["Hermes Kanban", "Checkout prepared", "Retained with modified, untracked, or ignored files", revision, branch]) {
+    await pane.getByText(text, { exact: true }).waitFor();
+  }
+  await assertNoHorizontalOverflow(page);
+});
+
 test("desktop gives one loaded worker prominence and preserves its focused session controls", async (t) => {
   const page = await openOverview(t, { width: 1280, height: 800 }, "overview-desktop", 4);
   const panes = workers(page);
