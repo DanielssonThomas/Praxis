@@ -24,10 +24,13 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
     reports: { collectionEnabled: true, retentionDays: 90, visibleMetrics: ["tokens"], allowExport: false, allowClearHistory: false },
   };
   let approved = false;
+  let statusChecks = 0;
   window.workspaceFixture = {
     calls,
+    restoreManagerConnection() { connection = "connected"; },
     removeManagedAccess() { managed = false; },
     get approved() { return approved; },
+    get statusChecks() { return statusChecks; },
   };
   window.isTauri = true;
   window.__TAURI_INTERNALS__ = {
@@ -44,6 +47,7 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
       };
       switch (command) {
         case "host_status":
+          statusChecks += 1;
           return { stage: "ready", nodeVersion: "24.22.3", managerConnection: connection, deviceOperator: managed, retryAfterMs: 120 };
         case "plugin:window|is_maximized": return false;
         case "setup_environment": return { os: "windows", architecture: "x64", hostDirectory: "C:/fixture/host" };
@@ -155,6 +159,19 @@ for (const view of Object.keys(views)) {
     await content(page, view).waitFor();
   });
 }
+
+test("a direct route waits for its existing managed connection during startup", async (t) => {
+  const route = "#/reports";
+  const page = await start(t, "workspace-reopen-while-starting", route, { connection: "unavailable" });
+  await page.getByRole("heading", { level: 1, name: "Setup", exact: true }).waitFor();
+  await page.waitForFunction(() => window.workspaceFixture.statusChecks > 1);
+  assert.equal(await content(page, "Reports").count(), 0);
+  assert.equal(await page.evaluate(() => window.workspaceFixture.calls.length), 0);
+  await page.evaluate(() => window.workspaceFixture.restoreManagerConnection());
+  await content(page, "Reports").waitFor();
+  assert.equal(new URL(page.url()).hash, route);
+  assert.equal(await form(page, "Reports").count(), 0);
+});
 
 test("manual configuration still validates an operator token", async (t) => {
   const page = await start(t, "workspace-manual-authorization", "#/reports", { managed: false });
