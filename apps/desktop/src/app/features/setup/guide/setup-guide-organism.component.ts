@@ -30,6 +30,7 @@ export class SetupGuideOrganism {
   private readonly bridge = inject(DesktopBridge);
   private readonly setupTitle = viewChild<ElementRef<HTMLHeadingElement>>("setupTitle");
   private readonly signInStatus = viewChild<ElementRef<HTMLParagraphElement>>("signInStatus");
+  private readonly waitingTitle = viewChild<ElementRef<HTMLHeadingElement>>("waitingTitle");
   private providerSelectedByUser = false;
   private readonly environment = signal<SetupEnvironment | null>(null);
   protected readonly platform = computed(() => {
@@ -44,6 +45,7 @@ export class SetupGuideOrganism {
     return inventory && !inventory.manual && !this.showingAdvanced() ? inventory : null;
   });
   protected readonly scanning = signal(false);
+  protected readonly waitingForSetup = signal(false);
   protected readonly operation = signal<SetupOperation | null>(null);
   private downloadedForSignIn = false;
   protected readonly providerKind = signal<SetupProviderKind | null>(null);
@@ -132,7 +134,7 @@ export class SetupGuideOrganism {
           untracked(() => { void this.loadProfile(); });
         }
       });
-      afterNextRender(() => { void this.recoverSetup(); });
+      afterNextRender(() => { void this.checkSetup(true); });
     }
   }
 
@@ -152,51 +154,71 @@ export class SetupGuideOrganism {
     if (this.activeAttempt === attempt) this.activeAttempt = null;
   }
 
-  protected async scanSetup(): Promise<void> {
+  protected scanSetup(): Promise<void> {
+    return this.checkSetup(false);
+  }
+
+  private async checkSetup(lookForSignIn: boolean): Promise<void> {
     const attempt = this.begin("check");
     if (!attempt) return;
     try {
-      const detected = await this.scan(attempt);
-      if (detected) await this.loadCatalog(attempt);
+      while (this.current(attempt)) {
+        if (lookForSignIn && await this.recoverSignIn(attempt)) return;
+        if (!this.current(attempt)) return;
+        const outcome = await this.scan(attempt);
+        if (outcome !== "busy") {
+          if (outcome === "catalog") await this.loadCatalog(attempt);
+          return;
+        }
+        this.activity.recover(attempt);
+        lookForSignIn = true;
+        if (!this.waitingForSetup()) {
+          this.waitingForSetup.set(true);
+          afterNextRender({ write: () => this.waitingTitle()?.nativeElement.focus() }, { injector: this.injector });
+        }
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 1000));
+      }
     } finally {
-      this.end(attempt);
+      this.waitingForSetup.set(false);
+      if (!this.recoveringSignIn()) this.end(attempt);
     }
   }
 
-  private async recoverSetup(): Promise<void> {
-    const attempt = this.begin("check");
-    if (!attempt) return;
-    const result = await this.bridge.setupCodexSignIn({ action: "recover" }).catch(() => null);
-    if (!this.current(attempt)) return;
-    if (result?.status === "ok" && result.data.stage !== "idle") {
-      this.recoveringSignIn.set(true);
-      await this.updateSignIn(result.data, attempt);
-      return;
-    }
+  private async recoverSignIn(attempt: SetupAttempt): Promise<boolean> {
+    let status: SetupCodexStatus;
     try {
-      const detected = await this.scan(attempt);
-      if (detected) await this.loadCatalog(attempt);
-    } finally {
-      this.end(attempt);
+      const result = await this.bridge.setupCodexSignIn({ action: "recover" });
+      if (result.status !== "ok" || result.data.stage === "idle" || !this.current(attempt)) return false;
+      status = result.data;
+    } catch {
+      return false;
     }
+    if (status.stage === "pending" || status.stage === "preparing") this.activity.recover(attempt);
+    this.waitingForSetup.set(false);
+    this.recoveringSignIn.set(true);
+    await this.updateSignIn(status, attempt);
+    return true;
   }
 
-  private async scan(attempt: SetupAttempt): Promise<boolean> {
+  private async scan(attempt: SetupAttempt): Promise<"busy" | "catalog" | "settled"> {
     this.scanning.set(true);
     this.setupStatus.set("");
     try {
       const result = await this.bridge.inspectSetup();
-      if (!this.current(attempt)) return false;
+      if (!this.current(attempt)) return "settled";
       let detected = false;
       if (result.status === "ok") {
         this.inventory.set(result.data);
         detected = this.refreshProviderSelection(result.data);
-      } else this.setupStatus.set(result.error.message);
+      } else {
+        if (result.error.code === "setup_busy") return "busy";
+        this.setupStatus.set(result.error.message);
+      }
       await this.host.refresh();
-      return detected;
+      return detected ? "catalog" : "settled";
     } catch {
       if (this.current(attempt)) this.setupStatus.set("Praxis could not check the local requirements.");
-      return false;
+      return "settled";
     } finally {
       if (this.current(attempt)) this.scanning.set(false);
     }
@@ -426,7 +448,10 @@ export class SetupGuideOrganism {
     const verifying = status.stage === "complete";
     if (resuming || verifying) {
       this.codexVerifying.set(verifying);
-      await this.scan(attempt);
+      while (this.current(attempt) && await this.scan(attempt) === "busy") {
+        this.activity.recover(attempt);
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 1000));
+      }
       if (!this.current(attempt)) return;
       if (resuming && this.inventory()?.provider !== "ready") {
         this.setProvider(this.inventory()?.providers.find(({ kind }) => kind === "hermesCodex"));

@@ -38,11 +38,19 @@
     <h1 id="resuming-sign-in">ChatGPT sign-in</h1>
     <ng-container [ngTemplateOutlet]="signInProgress" />
   </section>
+} @else if (waitingForSetup()) {
+  <section aria-labelledby="waiting-for-setup">
+    <h1 #waitingTitle id="waiting-for-setup" tabindex="-1">Setup in progress</h1>
+    <p role="status">Waiting for Praxis to finish the active Setup operation…</p>
+  </section>
 } @else {
 <header>
   <h1 #setupTitle tabindex="-1">Setup</h1>
   <p>Prepare this device and connect a Hermes Manager to open the workspace.</p>
 </header>
+@if (!inventory() && setupStatus()) {
+  <p class="feedback" role="status">{{ setupStatus() }}</p>
+}
 @if (checklist(); as current) {
 <section aria-labelledby="setup-requirements">
   @if (platform(); as detected) {

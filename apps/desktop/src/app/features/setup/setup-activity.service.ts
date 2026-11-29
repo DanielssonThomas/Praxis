@@ -4,10 +4,11 @@ import type { SetupAttempt } from "./setup-activity.model";
 @Injectable({ providedIn: "root" })
 export class SetupActivity {
   private readonly active = signal<SetupAttempt | null>(null);
+  private readonly recovering = signal(false);
   readonly busy = computed(() => this.active() !== null);
   readonly preparing = computed(() => {
     const kind = this.active()?.kind;
-    return kind === "apply" || kind === "signIn";
+    return kind === "apply" || kind === "signIn" || this.recovering();
   });
 
   begin(kind: SetupAttempt["kind"]): SetupAttempt | null {
@@ -21,7 +22,14 @@ export class SetupActivity {
     return this.active() === attempt;
   }
 
+  recover(attempt: SetupAttempt): void {
+    if (this.current(attempt)) this.recovering.set(true);
+  }
+
   finish(attempt: SetupAttempt): void {
-    if (this.current(attempt)) this.active.set(null);
+    if (this.current(attempt)) {
+      this.active.set(null);
+      this.recovering.set(false);
+    }
   }
 }

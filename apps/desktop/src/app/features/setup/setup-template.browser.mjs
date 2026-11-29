@@ -289,6 +289,7 @@ test("Setup keeps browser access available, fences cancellation, and retries exp
   const browser = page.getByRole("button", { name: "Open ChatGPT in browser", exact: true });
   await browser.click();
   const cancel = page.getByRole("button", { name: "Cancel sign-in", exact: true });
+  await cancel.click({ trial: true });
   await cancel.evaluate((button) => {
     button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
@@ -325,6 +326,43 @@ test("a fresh renderer recovers and can safely cancel an existing native sign-in
   await page.getByText(/ChatGPT sign-in was canceled/).waitFor();
   assert.deepEqual(await page.evaluate(() => window.setupFixture.signInRequests()
     .filter(({ action }) => action === "cancel")), [{ action: "cancel", attempt: 1 }]);
+});
+
+test("a fresh renderer waits for native Apply and validates its saved state before enabling Setup", async (t) => {
+  const page = await open(t, wide, "setup-apply-recover", "", {
+    workspaceConnected: false,
+    initialize: `(${installFixture})(${JSON.stringify({ host: "ready", inventory: onboardingInventory })});
+      const native = window.__TAURI_INTERNALS__;
+      const invoke = native.invoke.bind(native);
+      native.invoke = async (command, args) => {
+        if (command === "apply_setup") {
+          sessionStorage.setItem("fixtureNativeApply", "running");
+          args.progress.onmessage("preparingManager");
+          return new Promise(() => {});
+        }
+        if (command === "inspect_setup" && sessionStorage.getItem("fixtureNativeApply")) {
+          throw { code: "setup_busy", message: "Praxis is already running a Setup operation." };
+        }
+        return invoke(command, args);
+      };`,
+  });
+  await page.getByRole("button", { name: "Approve and set up", exact: true }).click();
+  await page.getByText("Preparing the Manager profile…", { exact: true }).waitFor();
+  await page.reload();
+  const waiting = page.getByRole("heading", { name: "Setup in progress", exact: true });
+  await waiting.waitFor();
+  assert.equal(await page.getByRole("button", { name: "Continue", exact: true }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Approve and set up", exact: true }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Close window", exact: true }).isEnabled(), true);
+  await page.evaluate((inventory) => {
+    window.setupFixture.setInventory({
+      ...inventory, hermesVersion: "0.23.5", hermesReady: true, managerReady: true,
+      workerReady: true, localAccessReady: true, provider: "ready",
+    });
+    sessionStorage.removeItem("fixtureNativeApply");
+  }, onboardingInventory);
+  await page.getByRole("button", { name: "Finish setup", exact: true }).waitFor();
+  assert.equal(await waiting.count(), 0);
 });
 
 test("first run explains detected requirements and provisions only after approval", async (t) => {
