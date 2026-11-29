@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { access, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -6,9 +7,11 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { test } from "node:test";
 import { HermesRuntime } from "@praxis/hermes-runtime";
+import { OperationalStore } from "@praxis/state";
 import { parse } from "yaml";
+import { policyInstalled } from "../../scripts/desktop-setup-policy.mjs";
 import { desktopPackageRoot, enter, eventually, startDesktop } from "./desktop-fixture.mjs";
-import { providerFixture } from "./hermes-fixture.mjs";
+import { providerFixture, stopProcess } from "./hermes-fixture.mjs";
 
 async function stopFixtureServices(root) {
   const marker = `PRAXIS_MANAGED_HOME=${root}`;
@@ -21,6 +24,103 @@ async function stopFixtureServices(root) {
     }
   }
 }
+
+test("Linux packaged approval provisions the verified Axiom policy for a native scoped read", { timeout: 100_000 }, async (t) => {
+  const { PRAXIS_DESKTOP_DEB: deb, PRAXIS_HERMES_BIN: hermes } = process.env;
+  assert.ok([deb, hermes].every((file) => file && isAbsolute(file)), "Set the packaged app and pinned Hermes paths.");
+  const directory = await mkdtemp(join(tmpdir(), "praxis-axiom-desktop-linux-"));
+  const root = join(directory, "setup");
+  const source = join(directory, "existing-hermes");
+  const host = join(desktopPackageRoot(deb, directory), "usr/lib/Praxis/host");
+  const node = join(host, "bin/node");
+  const task = { schemaVersion: 1, id: "task_scoped_linux_axiom", title: "Linux scoped policy fixture" };
+  const prompt = "Read the Linux scoped policy fixture through Praxis.";
+  const reply = "The Linux named Manager read the scoped task.";
+  const tool = "mcp__praxis__inspect_task";
+  let observedTool = false;
+  const provider = await providerFixture((call) => {
+    const lastUser = call.messages.findLastIndex(({ role }) => role === "user");
+    const names = call.tools?.map(({ function: item }) => item.name) ?? [];
+    const respond = (content) => ({ message: { role: "assistant", content } });
+    if (call.messages[lastUser]?.content !== prompt || !names.length) return respond("Fixture title");
+    const results = call.messages.slice(lastUser + 1).filter(({ role }) => role === "tool");
+    if (results.length) {
+      observedTool = results.some(({ content }) => JSON.stringify(content).includes(task.title));
+      return respond(observedTool ? reply : "The scoped read returned an unexpected result.");
+    }
+    const args = { taskId: task.id };
+    const invoke = names.includes(tool) ? { name: tool, arguments: args }
+      : { name: "tool_call", arguments: { calls: [{ name: tool, arguments: args }] } };
+    return { finishReason: "tool_calls", message: { role: "assistant", content: null, tool_calls: [
+      { id: "call_praxis_linux_fixture", type: "function",
+        function: { name: invoke.name, arguments: JSON.stringify(invoke.arguments) } },
+    ] } };
+  });
+  let shell;
+  t.after(async () => {
+    try { await stopProcess(shell); }
+    finally {
+      await stopFixtureServices(root);
+      await provider.close();
+      await rm(directory, { recursive: true, force: true, maxRetries: 4 });
+    }
+  });
+  await mkdir(source);
+  await writeFile(join(source, "config.yaml"), JSON.stringify({ model: {
+    provider: "custom", default: "fake-model", base_url: provider.origin, api_key: "fixture-only", context_length: 128000,
+  } }), { mode: 0o600 });
+  const environment = {
+    PATH: "/usr/local/bin:/usr/bin:/bin", HOME: directory, HERMES_HOME: source, PRAXIS_HERMES_BIN: hermes,
+    PRAXIS_MANAGED_HOME: root, PRAXIS_CONFIG_FILE: join(directory, "settings.json"),
+  };
+  async function setup(...args) {
+    const script = join(host, "setup/desktop-setup.mjs");
+    const child = spawn(node, [script, ...args], { env: environment, stdio: ["pipe", "pipe", "ignore"] });
+    const closed = once(child, "close");
+    child.stdin.end(args.includes("--approved") ? JSON.stringify({
+      kind: "existingHermes", managerModel: "fake-model", workerModel: "fake-model",
+    }) : undefined);
+    const chunks = [];
+    for await (const chunk of child.stdout) chunks.push(chunk);
+    assert.equal((await closed)[0], 0, "The packaged setup command must exit successfully.");
+    return JSON.parse(Buffer.concat(chunks));
+  }
+  const inspected = await setup("inspect");
+  assert.equal(inspected.axiomReady, true);
+  assert.equal(inspected.hermesVersion, "0.23.3");
+  assert.equal(inspected.nodeVersion, "24.22.3");
+  assert.equal(inspected.localAccessReady, false);
+  await assert.rejects(access(root), { code: "ENOENT" });
+  const approved = await setup("apply", "--approved");
+  assert.equal(approved.problem, null);
+  assert.equal(approved.localAccessReady && approved.managerReady && approved.workerReady, true);
+  for (const [role, profile] of [["manager", "praxis-manager"], ["worker", "praxis-worker"]]) {
+    assert.equal(await policyInstalled(join(root, `hermes-${role}`, "profiles", profile, "plugins", "axiom")), true);
+  }
+  const authorityFile = join(root, "authority.json");
+  const authority = JSON.parse(await readFile(authorityFile, "utf8"));
+  const store = new OperationalStore(authority.database);
+  try { store.recordTask(task); }
+  finally { store.close(); }
+  authority.grants.find(({ principalId }) => principalId === "principal_praxis_manager").taskIds.push(task.id);
+  await writeFile(authorityFile, JSON.stringify(authority));
+  const { manager, managerProfile } = JSON.parse(await readFile(join(root, "connection.json"), "utf8"));
+  shell = spawn(node, [join(host, "app/dist/cli.js")], {
+    env: { ...environment, PRAXIS_DESKTOP_HOST: "1", PRAXIS_PORT: "0" }, stdio: "ignore",
+  });
+  const runtime = new HermesRuntime({
+    origin: `http://127.0.0.1:${manager.port}/p/${managerProfile}`, apiKey: manager.gateway,
+  });
+  await eventually(async () => (await runtime.capabilities().catch(() => null))?.submission.available,
+    "The designated Manager gateway did not come up from the packaged host.", 30_000);
+  const run = await runtime.submitTurn({ schemaVersion: 1, taskId: task.id, id: "session_linux_axiom_fixture" }, prompt, "linux-axiom");
+  await eventually(async () => {
+    const result = await runtime.inspectAssignment(run);
+    return result.status === "completed" && result.output.availability === "available" && result.output.text === reply;
+  }, "The native Linux named Manager did not return the scoped task.", 25_000);
+  assert.ok(observedTool);
+  t.diagnostic("Actual packaged Linux Node 24.22.3 approved setup to Hermes 0.23.3 and a scoped MCP read completed through the installed policy.");
+});
 
 test("packaged first run provisions a Manager and Worker with a reused model", { timeout: 150_000 }, async (t) => {
   const deb = process.env.PRAXIS_DESKTOP_DEB;

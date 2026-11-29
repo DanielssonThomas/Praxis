@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { access, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
+import { HermesRuntime } from "@praxis/hermes-runtime";
 import { OperationalStore } from "@praxis/state";
 import { chromium } from "playwright";
 import { eventually } from "./desktop-fixture.mjs";
@@ -20,23 +22,38 @@ async function openDesktop(binary, environment) {
   const { port } = listener.address();
   await new Promise((resolve) => listener.close(resolve));
   const app = spawn(binary, [], {
-    env: { ...environment, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` },
-    windowsHide: true, stdio: "ignore",
+    cwd: dirname(binary),
+    env: {
+      ...environment,
+      WEBVIEW2_USER_DATA_FOLDER: environment.WEBVIEW2_USER_DATA_FOLDER + "-" + randomUUID(),
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --remote-debugging-address=127.0.0.1`,
+    },
+    windowsHide: true, stdio: ["ignore", "ignore", "pipe"],
   });
   let browser;
+  let launchProblem = "";
+  app.on("error", (error) => { launchProblem = error.code ?? "spawn failed"; });
+  app.stderr.on("data", (chunk) => { launchProblem = (launchProblem + chunk).slice(-1024); });
   async function close() {
     if (app.pid && app.exitCode === null) {
-      const exited = once(app, "exit");
-      await execute(join(environment.SystemRoot, "System32", "taskkill.exe"),
-        ["/PID", String(app.pid), "/T", "/F"], { windowsHide: true, timeout: 10_000 });
-      await exited;
+      const exited = once(app, "exit", { signal: AbortSignal.timeout(15_000) });
+      const stopped = execute(join(environment.SystemRoot, "System32", "taskkill.exe"),
+        ["/PID", String(app.pid), "/T", "/F"], { windowsHide: true, timeout: 10_000 })
+        .catch((error) => {
+          if (error.code !== 128) throw error;
+          // A helper may exit while taskkill enumerates descendants.
+        });
+      await Promise.all([stopped, exited]);
     }
     await browser?.close().catch(() => {});
   }
   try {
     const origin = `http://127.0.0.1:${port}`;
-    const details = await eventually(() => fetch(origin + "/json/version", { signal: AbortSignal.timeout(600) })
-      .then((response) => response.ok && response.json()).catch(() => false), "WebView2 did not expose the fixture.");
+    const details = await eventually(async () => {
+      if (app.exitCode !== null || launchProblem) throw new Error(`Praxis fixture launch failed (${app.exitCode}): ${launchProblem}`);
+      return fetch(origin + "/json/version", { signal: AbortSignal.timeout(600) })
+        .then((response) => response.ok && response.json()).catch(() => false);
+    }, "WebView2 did not expose the fixture.", 25_000);
     browser = await chromium.connectOverCDP(origin);
     const page = await eventually(() => browser.contexts().flatMap((context) => context.pages())
       .find((entry) => entry.url().startsWith("http://tauri.localhost")), "Praxis native WebView did not appear.");
@@ -59,6 +76,7 @@ test("approved Windows setup enforces scoped Axiom tool calls and repairs the re
     "Supply the Windows fixture executable, its dedicated Tauri data override, and pinned native Hermes.");
   assert.match(fixtureRoot, /[\\/]praxis-90-fixture-[a-z0-9-]+$/i);
   const directory = await realpath(dirname(fixtureRoot));
+  assert.equal(await realpath(dirname(dirname(binary))), directory, "Use the isolated fixture package and data in one test directory.");
   const root = join(fixtureRoot, "setup");
   await assert.rejects(access(root), { code: "ENOENT" });
   const source = join(directory, "existing-hermes");
@@ -67,14 +85,13 @@ test("approved Windows setup enforces scoped Axiom tool calls and repairs the re
   await mkdir(source, { recursive: true });
   await mkdir(data, { recursive: true });
   const windowsEnvironment = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-    /^(systemroot|windir|systemdrive|comspec|pathext|processor_architecture|programfiles(?:\(x86\))?|programdata)$/i.test(key)));
+    /^(systemroot|windir|systemdrive|comspec|pathext|processor_architecture|programfiles(?:\(x86\))?|commonprogramfiles(?:\(x86\))?|allusersprofile|username|userdomain|programdata|userprofile|localappdata|appdata)$/i.test(key)));
   const directories = [];
   for (const path of (process.env.PATH ?? "").split(delimiter)) {
     if (isAbsolute(path) && !await access(join(path, "node.exe")).then(() => true, () => false)) directories.push(path);
   }
   const environment = {
-    ...windowsEnvironment, PATH: directories.join(delimiter), HOME: data, USERPROFILE: data,
-    LOCALAPPDATA: join(data, "local"), APPDATA: join(data, "roaming"), TEMP: directory, TMP: directory,
+    ...windowsEnvironment, PATH: directories.join(delimiter), HOME: data, TEMP: directory, TMP: directory,
     HERMES_HOME: source, PRAXIS_HERMES_BIN: hermes, PRAXIS_CONFIG_FILE: settings,
     WEBVIEW2_USER_DATA_FOLDER: join(directory, "webview"),
   };
@@ -179,16 +196,37 @@ test("approved Windows setup enforces scoped Axiom tool calls and repairs the re
     await page.getByText(turns[prompt].answer, { exact: true }).waitFor();
     assert.ok(observed.has(prompt));
   }
+  const runtime = new HermesRuntime({
+    origin: `http://127.0.0.1:${connection.manager.port}/p/${connection.managerProfile}`, apiKey: connection.manager.gateway,
+  });
+  async function requestNative(prompt, session) {
+    const run = await runtime.submitTurn({ schemaVersion: 1, id: session, taskId: task.id }, prompt, session);
+    await eventually(async () => {
+      const result = await runtime.inspectAssignment(run);
+      return result.status === "completed" && result.output.availability === "available"
+        && result.output.text === turns[prompt].answer;
+    }, "The app-managed gateway did not return the expected policy disposition.", 30_000);
+    assert.ok(observed.has(prompt));
+  }
   let page = await reopen();
+  await page.getByRole("button", { name: "Open workspace" }).click();
   await page.getByRole("button", { name: "Lock manager", exact: true }).waitFor();
   await request(page, "Read the first scoped fixture task.");
-  await request(page, "Read the unshared fixture task.");
+  await requestNative("Read the unshared fixture task.", "session_scope_axiom_fixture");
+  const soul = join(manager, "SOUL.md");
+  await writeFile(soul, (await readFile(soul, "utf8")) + "\nFixture profile customization.\n");
   const profileFiles = new Map(await Promise.all(["config.yaml", ".env", "SOUL.md"].map(async (name) =>
     [name, await readFile(join(manager, name))])));
   const instanceFile = join(policyFolder(manager), ".axiom-install-instance");
   const identity = await readFile(instanceFile);
   await writeFile(join(policyFolder(manager), checker), "deliberately invalid fixture checker\n");
-  await request(page, "Read with the deliberately invalid checker.");
+  const invalidPrompt = "Read with the deliberately invalid checker.";
+  await requestNative(invalidPrompt, "session_invalid_axiom_fixture");
+  const observations = join(manager, ".axiom-hermes");
+  const blocked = (await readdir(observations)).filter((name) => name.startsWith("pre-tool-blocked-"));
+  const dispositions = await Promise.all(blocked.map(async (name) =>
+    JSON.parse(await readFile(join(observations, name), "utf8")).outcome));
+  assert.ok(dispositions.some(({ reason }) => reason === turns[invalidPrompt].expected));
   await desktop.close();
   desktop = undefined;
 
