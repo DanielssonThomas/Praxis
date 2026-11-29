@@ -49,7 +49,7 @@ async function fileInfo(path: string) {
   }
 }
 
-async function metadata(path: string, limit: number): Promise<string | undefined> {
+export async function readGitMetadata(path: string, limit: number): Promise<string | undefined> {
   const info = await fileInfo(path);
   if (!info) return;
   if (info.isSymbolicLink()) throw new GitLayoutError("redirected");
@@ -70,6 +70,12 @@ function pointer(value: string) {
   if (!path || /[\u0000-\u001f\u007f]/.test(path) || (process.platform === "win32" &&
       (/^[a-z]:[^\\/]/i.test(path) || /^[\\/](?![\\/])/.test(path)))) throw new GitLayoutError("invalid_metadata");
   return path;
+}
+
+export async function gitfilePointer(marker: string): Promise<string> {
+  const target = await readGitMetadata(marker, 4_096);
+  if (!target?.startsWith("gitdir: ")) throw new GitLayoutError("invalid_metadata");
+  return pointer(target.slice(8));
 }
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -128,23 +134,23 @@ export async function readGitLayout(root: string, markerName: string, roots: rea
   if (!info) throw new GitLayoutError("unavailable");
   if (info.isSymbolicLink()) throw new GitLayoutError("redirected");
   const gitfile = !info.isDirectory();
-  const target = gitfile ? await metadata(marker, 4_096) : undefined;
+  const target = gitfile ? await readGitMetadata(marker, 4_096) : undefined;
   signal?.throwIfAborted();
   if (gitfile && !target?.startsWith("gitdir: ")) throw new GitLayoutError("invalid_metadata");
   const gitDirectory = await physicalDirectory(target ? resolve(root, pointer(target.slice(8))) : marker, roots);
   signal?.throwIfAborted();
-  const common = await metadata(join(gitDirectory, "commondir"), 4_096);
+  const common = await readGitMetadata(join(gitDirectory, "commondir"), 4_096);
   const commonDirectory = common ? await physicalDirectory(resolve(gitDirectory, pointer(common)), roots) : gitDirectory;
   signal?.throwIfAborted();
   const objects = await fileInfo(join(commonDirectory, "objects"));
-  const head = await metadata(join(gitDirectory, "HEAD"), 4_096);
+  const head = await readGitMetadata(join(gitDirectory, "HEAD"), 4_096);
   signal?.throwIfAborted();
   if (!objects?.isDirectory() || !head || !/^(?:ref: refs\/[^\x00-\x20~^:?*\[\\\x7f]+|[a-f0-9]{40}|[a-f0-9]{64})\r?\n?$/i.test(head)) {
     throw new GitLayoutError("invalid_metadata");
   }
   let remote: ReturnType<typeof origin> = null;
   let configIssue: GitIssue | null = null;
-  try { remote = origin(await metadata(join(commonDirectory, "config"), 64 * 1024) ?? ""); }
+  try { remote = origin(await readGitMetadata(join(commonDirectory, "config"), 64 * 1024) ?? ""); }
   catch (error) { configIssue = error instanceof GitLayoutError ? error.reason : "unavailable"; }
   signal?.throwIfAborted();
   if (!checkoutRootAnchor || checkoutRootAnchor !== await anchor(root)) throw new GitLayoutError("unavailable");

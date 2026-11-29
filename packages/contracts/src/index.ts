@@ -342,3 +342,5 @@ const reportedUsageSchema = z.strictObject({
 
 export const usageSchema = z.discriminatedUnion("metering", [unknownUsageSchema, reportedUsageSchema]);
 export type Usage = z.infer<typeof usageSchema>;
+
+export * from "./workspace-relocation.js";

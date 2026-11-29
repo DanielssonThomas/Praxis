@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { access, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { access, mkdtemp, mkdir, readFile, realpath, rename, rm, rmdir, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
@@ -14,12 +14,14 @@ import { OperationalStore } from "@praxis/state";
 
 const token = "workspace-registry-fixture-operator";
 const digest = createHash("sha256").update(token).digest("hex");
+const relocationSupported = process.platform === "win32" || process.platform === "linux";
 
 async function startHost(root, hosts, preload, desktop = true) {
   const host = spawn(process.execPath, [
     ...(preload ? ["--import", pathToFileURL(preload).href] : []), "packages/shell/dist/cli.js",
   ], {
     env: {
+      PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
       HOME: root, USERPROFILE: root, PRAXIS_CONFIG_FILE: join(root, "settings.json"),
       PRAXIS_MCP_CONFIG_FILE: join(root, "authority.json"), PRAXIS_OPERATOR_TOKEN_DIGEST: digest,
       PRAXIS_DESKTOP_HOST: desktop ? "1" : "0", PRAXIS_PORT: "0",
@@ -29,7 +31,7 @@ async function startHost(root, hosts, preload, desktop = true) {
   const exited = once(host, "exit");
   async function close() {
     if (desktop) {
-      if (!host.stdin.writableEnded) host.stdin.end();
+      if (host.exitCode === null && !host.stdin.destroyed && !host.stdin.writableEnded) host.stdin.end();
       assert.deepEqual(await exited, [0, null]);
     } else {
       host.kill();
@@ -53,7 +55,7 @@ async function startHost(root, hosts, preload, desktop = true) {
       return fetch(new URL("/api/workspaces" + operation, base), {
         method: value === undefined ? "GET" : "POST",
         headers, body: value === undefined ? undefined : JSON.stringify(value),
-        signal: AbortSignal.timeout(3_000),
+        signal: AbortSignal.timeout(operation.startsWith("/relocation") ? 10_000 : 3_000),
       });
     },
   };
@@ -166,6 +168,314 @@ test("the native host keeps workspace roots, initial mode, deferred discovery an
   const secondStore = new OperationalStore(database);
   try { assert.deepEqual(secondStore.getTask(oldTask.id), oldTask); }
   finally { secondStore.close(); }
+});
+
+async function relocationFixture(t, { linked = false } = {}) {
+  const { root, database, start } = await workspaceFixture(t);
+  const scanRoot = join(root, "Original Git");
+  const source = join(scanRoot, "Source Repository");
+  const otherCheckout = join(scanRoot, "Linked checkout");
+  await mkdir(source, { recursive: true });
+  const git = async (path, ...args) => {
+    const processHandle = spawn("git", ["-C", path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+      "-c", "commit.gpgsign=false", ...args], {
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(root, "empty-git-config") },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    const exit = once(processHandle, "exit");
+    const output = [];
+    for await (const chunk of processHandle.stdout) output.push(chunk);
+    assert.deepEqual(await exit, [0, null]);
+    return Buffer.concat(output).toString().trim();
+  };
+  await git(source, "init", "--quiet", "--template=", "--initial-branch=trunk");
+  await writeFile(join(source, "project.txt"), "preserve this tracked file\n");
+  await git(source, "add", "--", "project.txt");
+  await git(source, "commit", "--quiet", "-m", "Controlled project");
+  if (linked) await git(source, "worktree", "add", "--quiet", "-b", "verification", otherCheckout);
+  const revision = await git(source, "rev-parse", "HEAD");
+  const host = await start();
+  const { selected } = await (await host.request("/create", {
+    name: "Move fixture", kind: "work", mode: "existing", root: join(root, "Workspace"),
+  })).json();
+  const scanId = randomUUID();
+  const scan = await host.request("/discovery/scan", { id: selected.id, scanId, roots: [scanRoot] });
+  assert.equal(scan.status, 200);
+  const { candidates } = await scan.json();
+  assert.equal(candidates.length, linked ? 2 : 1);
+  const saved = await host.request("/discovery/register", {
+    id: selected.id, scanId, entries: candidates.map(({ key }) => ({ candidate: key, alias: "Fixture" })),
+  });
+  assert.equal(saved.status, 200);
+  const { repositories: [repository] } = await saved.json();
+  const checkout = repository.checkouts.find(({ path }) => path === source);
+  const request = { id: selected.id, repositoryId: repository.id, checkoutId: checkout.id };
+  return { root, database, start, source, otherCheckout, revision, git, host, repository, checkout, request, selected };
+}
+
+test("the selected workspace gives relocation a scoped checkout identity receipt", { timeout: 15_000 }, async (t) => {
+  const { database, host, request, root, source } = await relocationFixture(t);
+  const store = new OperationalStore(database);
+  try {
+    const receipt = store.workspaces.registeredCheckout(request.id, request.repositoryId, request.checkoutId);
+    assert.equal(receipt.path, source);
+    assert.equal(receipt.alias, "Fixture");
+    assert.match(receipt.checkoutRootAnchor, /^[a-f0-9]{64}$/);
+    assert.equal(store.workspaces.registeredCheckout(request.id, request.repositoryId, "checkout_" + randomUUID()), undefined);
+    const { selected } = await (await host.request("/create", {
+      name: "Separate scope", kind: "personal", mode: "existing", root: join(root, "Other workspace"),
+    })).json();
+    assert.equal(store.workspaces.registeredCheckout(selected.id, request.repositoryId, request.checkoutId), undefined);
+    assert.throws(() => store.workspaces.registeredCheckout(request.id, request.repositoryId, request.checkoutId), /Select this workspace/);
+  } finally { store.close(); }
+});
+
+test("optional relocation previews and keeps a declined repository usable in place", { timeout: 15_000 }, async (t) => {
+  const { host, source, selected, request, start, checkout } = await relocationFixture(t);
+  const denied = await host.request("/relocation/plan", request, { authorized: false });
+  assert.equal(denied.status, 401);
+  const proposed = await host.request("/relocation/plan", request);
+  assert.equal(proposed.status, 200, "the approved host presents a concrete relocation plan");
+  const plan = await proposed.json();
+  assert.equal(plan.source, source);
+  assert.equal(plan.destination, join(selected.root, "repos", "work", "Fixture"));
+  assert.equal(plan.status, "review");
+  assert.deepEqual(await (await host.request("/relocation/plan", request)).json(), plan);
+  const declined = await host.request("/relocation/decision", { id: request.id, planId: plan.planId, digest: plan.digest, choice: "leave_in_place" });
+  assert.equal(declined.status, 200);
+  assert.equal((await declined.json()).status, "skipped");
+  assert.equal(await readFile(join(source, "project.txt"), "utf8"), "preserve this tracked file\n");
+  await assert.rejects(access(plan.destination), { code: "ENOENT" });
+  await host.close();
+  const reopened = await start();
+  const { plans } = await (await reopened.request("/relocation", { id: request.id })).json();
+  assert.equal(plans[0].status, "skipped");
+  const { repositories: [known] } = await (await reopened.request("/discovery", { id: request.id })).json();
+  assert.deepEqual(known.checkouts, [checkout]);
+});
+
+test("approved relocation verifies the source and exact destination before updating its registered path", { timeout: 20_000, skip: !relocationSupported }, async (t) => {
+  const { host, source, request, checkout, revision, git, start } = await relocationFixture(t);
+  const preview = await host.request("/relocation/plan", request);
+  assert.equal(preview.status, 200, "the approved host presents a concrete relocation plan");
+  const plan = await preview.json();
+  const decision = { id: request.id, planId: plan.planId, digest: plan.digest, choice: "move" };
+  assert.equal((await host.request("/relocation/decision", { ...decision, digest: "0".repeat(64) })).status, 409);
+  await mkdir(plan.destination, { recursive: true });
+  await writeFile(join(plan.destination, "occupant.txt"), "unrelated fixture content");
+  assert.equal((await host.request("/relocation/decision", decision)).status, 409);
+  assert.equal(await readFile(join(plan.destination, "occupant.txt"), "utf8"), "unrelated fixture content");
+  assert.equal(await git(source, "rev-parse", "HEAD"), revision);
+  await rm(join(plan.destination, "occupant.txt"));
+  await rmdir(plan.destination);
+  const reviewed = await (await host.request("/relocation/plan", request)).json();
+  const moved = await host.request("/relocation/decision", { ...decision, planId: reviewed.planId, digest: reviewed.digest });
+  assert.equal(moved.status, 200);
+  assert.equal((await moved.json()).status, "completed");
+  await assert.rejects(access(source), { code: "ENOENT" });
+  assert.equal(await git(plan.destination, "rev-parse", "HEAD"), revision);
+  assert.equal(await readFile(join(plan.destination, "project.txt"), "utf8"), "preserve this tracked file\n");
+  await host.close();
+  const restored = await start();
+  const { repositories: [known] } = await (await restored.request("/discovery", { id: request.id })).json();
+  assert.deepEqual(known.checkouts, [{ id: checkout.id, path: plan.destination }]);
+});
+
+test("relocation refuses a replacement destination parent after review", { timeout: 15_000, skip: !relocationSupported }, async (t) => {
+  const { host, source, selected, request, git, revision } = await relocationFixture(t);
+  const parent = join(selected.root, "repos", "work");
+  await mkdir(parent, { recursive: true });
+  const plan = await (await host.request("/relocation/plan", request)).json();
+  assert.equal(dirname(plan.destination), parent);
+  const original = parent + " original fixture";
+  await rename(parent, original);
+  await mkdir(parent);
+  const response = await host.request("/relocation/decision", {
+    id: request.id, planId: plan.planId, digest: plan.digest, choice: "move",
+  });
+  assert.equal(response.status, 409);
+  assert.equal(await git(source, "rev-parse", "HEAD"), revision);
+  await assert.rejects(access(plan.destination), { code: "ENOENT" });
+});
+
+test("relocation never replaces a destination file that appears at move time", { timeout: 15_000, skip: !relocationSupported }, async (t) => {
+  const { root, host, source, request, checkout, git, revision, start } = await relocationFixture(t);
+  const plan = await (await host.request("/relocation/plan", request)).json();
+  await host.close();
+  const preload = join(root, "destination-collision.mjs");
+  await writeFile(preload, [
+    'import { writeFileSync } from "node:fs";',
+    'import child from "node:child_process";',
+    'import { syncBuiltinESMExports } from "node:module";',
+    'const source = ' + JSON.stringify(source) + ';',
+    'const destination = ' + JSON.stringify(plan.destination) + ';',
+    'function createOccupant(from, to) {',
+    '  if (from === source && to === destination) writeFileSync(to, "late occupant", { flag: "wx" });',
+    '}',
+    'const spawn = child.spawn;',
+    'child.spawn = (file, args, options) => {',
+    '  if (options?.env?.PRAXIS_RELOCATION_SOURCE) {',
+    '    createOccupant(options.env.PRAXIS_RELOCATION_SOURCE, options.env.PRAXIS_RELOCATION_DESTINATION);',
+    '  } else if (Array.isArray(args)) {',
+    '    createOccupant(args.at(-2), args.at(-1));',
+    '  }',
+    '  return spawn(file, args, options);',
+    '};',
+    'syncBuiltinESMExports();',
+  ].join("\n"));
+  const fault = await start(preload);
+  const response = await fault.request("/relocation/decision", {
+    id: request.id, planId: plan.planId, digest: plan.digest, choice: "move",
+  });
+  assert.equal(await readFile(plan.destination, "utf8"), "late occupant");
+  assert.equal(response.status, 409);
+  assert.equal(await git(source, "rev-parse", "HEAD"), revision);
+  const { repositories: [known] } = await (await fault.request("/relocation", { id: request.id })).json();
+  assert.deepEqual(known.checkouts, [checkout]);
+});
+
+for (const moveLinked of [false, true]) {
+  test("relocation repairs Git references when moving the " + (moveLinked ? "linked checkout" : "primary checkout"), { timeout: 25_000, skip: !relocationSupported }, async (t) => {
+    const { host, source, otherCheckout, repository, request, revision, git } = await relocationFixture(t, { linked: true });
+    const movedPath = moveLinked ? otherCheckout : source;
+    const retainedPath = moveLinked ? source : otherCheckout;
+    const checkout = repository.checkouts.find(({ path }) => path === movedPath);
+    const preview = await host.request("/relocation/plan", { ...request, checkoutId: checkout.id });
+    assert.equal(preview.status, 200);
+    const plan = await preview.json();
+    assert.deepEqual(plan.blockers, []);
+    assert.equal(plan.linked, moveLinked);
+    assert.deepEqual(plan.worktrees.map(({ path }) => path).sort(), [source, otherCheckout].sort());
+    const result = await host.request("/relocation/decision", { id: request.id, planId: plan.planId, digest: plan.digest, choice: "move" });
+    assert.equal(result.status, 200, JSON.stringify(await result.clone().json()));
+    await assert.rejects(access(movedPath), { code: "ENOENT" });
+    for (const path of [plan.destination, retainedPath]) {
+      assert.equal(await git(path, "rev-parse", "HEAD"), revision);
+      assert.equal(await git(path, "status", "--short"), "");
+    }
+    const { repositories: [known] } = await (await host.request("/discovery", { id: request.id })).json();
+    assert.deepEqual(known.checkouts.map(({ id }) => id).sort(), repository.checkouts.map(({ id }) => id).sort());
+    assert.equal(known.checkouts.find(({ id }) => id === checkout.id).path, plan.destination);
+  });
+}
+
+test("relocation shows related submodules and active Git work before a decision", { timeout: 15_000 }, async (t) => {
+  const { host, source, request, revision, git } = await relocationFixture(t);
+  await git(source, "update-index", "--add", "--cacheinfo", "160000," + revision + ",modules/dependency");
+  await git(source, "commit", "--quiet", "-m", "Fixture Gitlink");
+  await writeFile(join(source, ".git", "index.lock"), "controlled active Git lock");
+  const plan = await (await host.request("/relocation/plan", request)).json();
+  assert.deepEqual(plan.submodules, ["modules/dependency"]);
+  assert.ok(plan.activeWork.some((line) => line.includes("index.lock")));
+  assert.ok(plan.blockers.some((line) => /submodules/.test(line)));
+  assert.ok(plan.blockers.some((line) => /active work/.test(line)));
+  const decision = { id: request.id, planId: plan.planId, digest: plan.digest };
+  assert.equal((await host.request("/relocation/decision", { ...decision, choice: "move" })).status, 409);
+  assert.equal((await host.request("/relocation/decision", { ...decision, choice: "leave_in_place" })).status, 200);
+  assert.equal(await readFile(join(source, ".git", "index.lock"), "utf8"), "controlled active Git lock");
+  await assert.rejects(access(plan.destination), { code: "ENOENT" });
+});
+
+for (const interrupted of [true, false]) {
+  test("relocation keeps a durable recovery path after " + (interrupted ? "an interrupted move" : "failed verification"), { timeout: 25_000, skip: !relocationSupported }, async (t) => {
+    const { root, host, source, request, checkout, revision, git, start } = await relocationFixture(t);
+    const plan = await (await host.request("/relocation/plan", request)).json();
+    assert.deepEqual(plan.blockers, []);
+    await host.close();
+    const preload = join(root, "interrupted-relocation.mjs");
+    await writeFile(preload, [
+      'import { existsSync } from "node:fs";',
+      'import fs from "node:fs/promises";',
+      'import { syncBuiltinESMExports } from "node:module";',
+      'const original = fs.lstat;',
+      'const source = ' + JSON.stringify(source) + ';',
+      'const destination = ' + JSON.stringify(plan.destination) + ';',
+      'fs.lstat = async (path, options) => {',
+      '  if (path === source && !existsSync(source) && existsSync(destination)) {',
+      interrupted ? '    process.exit(0);' : '    throw new Error("Controlled failure after the real directory move.");',
+      '  }',
+      '  return original(path, options);',
+      '};',
+      'syncBuiltinESMExports();',
+    ].join("\n"));
+    const fault = await start(preload);
+    const decision = { id: request.id, planId: plan.planId, digest: plan.digest };
+    const move = fault.request("/relocation/decision", { ...decision, choice: "move" });
+    if (interrupted) await assert.rejects(move, /fetch failed/);
+    else assert.equal((await move).status, 409);
+    await fault.close();
+    assert.equal(await git(plan.destination, "rev-parse", "HEAD"), revision);
+    await assert.rejects(access(source), { code: "ENOENT" });
+
+    const reopened = await start();
+    const { plans, repositories: [known] } = await (await reopened.request("/relocation", { id: request.id })).json();
+    assert.equal(plans[0].status, "recovery");
+    assert.equal(plans[0].source, source);
+    assert.equal(plans[0].destination, plan.destination);
+    assert.deepEqual(known.checkouts, [checkout]);
+
+    const recovered = await reopened.request("/relocation/recover", { ...decision, choice: interrupted ? "verify" : "restore" });
+    assert.equal(recovered.status, 200, JSON.stringify(await recovered.clone().json()));
+    assert.equal((await recovered.json()).status, interrupted ? "completed" : "stale");
+    const verified = interrupted ? plan.destination : source;
+    assert.equal(await git(verified, "rev-parse", "HEAD"), revision);
+    assert.equal(await readFile(join(verified, "project.txt"), "utf8"), "preserve this tracked file\n");
+    await assert.rejects(access(interrupted ? source : plan.destination), { code: "ENOENT" });
+    const { repositories: [record] } = await (await reopened.request("/discovery", { id: request.id })).json();
+    assert.deepEqual(record.checkouts, [{ id: checkout.id, path: verified }]);
+  });
+}
+
+test("relocation waits for its recorded helper before recovering after host closure", { timeout: 20_000, skip: !relocationSupported }, async (t) => {
+  const { root, host, source, request, checkout, start } = await relocationFixture(t);
+  const plan = await (await host.request("/relocation/plan", request)).json();
+  await host.close();
+  const helper = join(root, "held-move.mjs");
+  const release = join(root, "release-held-move");
+  await writeFile(helper, [
+    'import { existsSync } from "node:fs";',
+    'import { setTimeout as delay } from "node:timers/promises";',
+    'for await (const chunk of process.stdin) { if (!String(chunk).trim()) process.exit(2); }',
+    'console.log("ready");',
+    'const deadline = Date.now() + 15_000;',
+    'while (!existsSync(process.argv[2]) && Date.now() < deadline) await delay(25);',
+  ].join("\n"));
+  const preload = join(root, "close-during-helper.mjs");
+  await writeFile(preload, [
+    'import child from "node:child_process";',
+    'import { syncBuiltinESMExports } from "node:module";',
+    'const source = ' + JSON.stringify(source) + ';',
+    'const spawn = child.spawn;',
+    'child.spawn = (file, args, opts) => {',
+    '  if (opts?.env?.PRAXIS_RELOCATION_SOURCE !== source && args?.at(-2) !== source) return spawn(file, args, opts);',
+    '  const child = spawn(process.execPath, ' + JSON.stringify([helper, release]) + ', { detached: true, windowsHide: true, stdio: ["pipe", "pipe", "inherit"] });',
+    '  child.stdout.once("data", () => process.exit(0));',
+    '  return child;',
+    '};',
+    'syncBuiltinESMExports();',
+  ].join("\n"));
+  try {
+    const closing = await start(preload);
+    const decision = { id: request.id, planId: plan.planId, digest: plan.digest };
+    await assert.rejects(closing.request("/relocation/decision", { ...decision, choice: "move" }), /fetch failed/);
+    await closing.close();
+    const reopened = await start();
+    const read = async () => (await reopened.request("/relocation", { id: request.id })).json();
+    assert.equal((await read()).plans[0].status, "moving");
+    assert.equal((await reopened.request("/relocation/recover", { ...decision, choice: "verify" })).status, 409);
+    await writeFile(release, "");
+    const deadline = Date.now() + 5_000;
+    let state = await read();
+    while (state.plans[0].status === "moving" && Date.now() < deadline) {
+      await delay(25);
+      state = await read();
+    }
+    assert.equal(state.plans[0].status, "recovery");
+    const verified = await reopened.request("/relocation/recover", { ...decision, choice: "verify" });
+    assert.equal(verified.status, 200);
+    assert.equal((await verified.json()).status, "stale");
+    assert.deepEqual((await read()).repositories[0].checkouts, [checkout]);
+  } finally { await writeFile(release, ""); }
 });
 
 test("registry migrations are deferred until use and a registry read failure leaves the host available", { timeout: 10_000 }, async (t) => {

@@ -47,6 +47,7 @@ export class DesktopBridge {
   readonly readWorkspaceRegistry = commands.readWorkspaceRegistry;
   readonly unlockWorkspaceRegistry = commands.unlockWorkspaceRegistry;
   readonly createWorkspace = commands.createWorkspace;
+  readonly workspaceRelocation = commands.workspaceRelocation;
   readonly selectWorkspace = commands.selectWorkspace;
   readonly chooseWorkspaceOnboarding = commands.chooseWorkspaceOnboarding;
   readonly pickWorkspaceRoot = commands.pickWorkspaceRoot;

@@ -1,0 +1,80 @@
+<section class="relocation" aria-labelledby="relocation-title">
+  <div class="heading">
+    <h3 id="relocation-title">Checkout relocation</h3>
+    <button praxisButton type="button" [disabled]="disabled()" (click)="reload()">Reload relocation status</button>
+  </div>
+  <p class="status" role="status">{{ notice() }}</p>
+  @if (repositories().length) {
+    <div class="controls">
+      <label>
+        <span>Registered checkout</span>
+        <select #checkout [disabled]="disabled()" (change)="select(checkout.value)">
+          <option value="" [selected]="selected() === ''">Choose a checkout</option>
+          @for (repository of repositories(); track repository.id) {
+            @for (item of repository.checkouts; track item.id) {
+              <option [value]="item.id" [selected]="selected() === item.id">{{ repository.alias }} · {{ item.path }}</option>
+            }
+          }
+        </select>
+      </label>
+      <button praxisButton type="button" [disabled]="disabled() || !selected() || pendingRecovery()" (click)="review()">Review move</button>
+    </div>
+  } @else if (!working() && !notice()) {
+    <p>Register a checkout before planning a move.</p>
+  }
+
+  @if (plan(); as current) {
+    <section class="plan" aria-labelledby="relocation-plan-title">
+      <h4 id="relocation-plan-title" #reviewHeading tabindex="-1">Move plan for {{ current.name }}</h4>
+      <p role="status">{{ states[current.status] }}@if (current.message) {<span class="detail">{{ current.message }}</span>}</p>
+      <dl>
+        <dt>Source</dt><dd>{{ current.source }}</dd>
+        <dt>Destination</dt><dd>{{ current.destination }}</dd>
+        <dt>Git checkout</dt><dd>{{ current.branch || "Detached or unavailable" }}{{ current.linked ? " · linked worktree" : "" }}</dd>
+        @if (current.revision) { <dt>Git revision</dt><dd>{{ current.revision }}</dd> }
+      </dl>
+      @if (current.blockers.length) {
+        <div>
+          <h5>Move unavailable</h5>
+          <ul>@for (item of current.blockers; track item) { <li>{{ item }}</li> }</ul>
+        </div>
+      }
+      <div>
+        <h5>Known active work</h5>
+        @if (current.activeWork.length) {
+          <ul>@for (item of current.activeWork; track item) { <li>{{ item }}</li> }</ul>
+        } @else {
+          <p>No Git activity was detected. Close editors and processes using these folders before moving.</p>
+        }
+      </div>
+      <div>
+        <h5>Known references</h5>
+        <ul>@for (item of current.references; track item) { <li>{{ item }}</li> }</ul>
+      </div>
+      @if (current.worktrees.length > 1 || current.submodules.length) {
+        <div>
+          <h5>Related worktrees and submodules</h5>
+          <ul>
+            @for (item of current.worktrees; track item.path) {
+              @if (item.path !== current.source) {
+                <li>{{ item.path }} · {{ item.branch || item.revision }}{{ item.locked ? " · locked" : "" }}{{ item.registered ? "" : " · unregistered" }}</li>
+              }
+            }
+            @for (item of current.submodules; track item) { <li>{{ item }} · submodule</li> }
+          </ul>
+        </div>
+      }
+      @if (current.status === 'review') {
+        <div class="actions">
+          <button praxisButton type="button" [disabled]="disabled()" (click)="decide('leave_in_place')">Leave in place</button>
+          <button praxisButton type="button" [disabled]="disabled() || current.blockers.length > 0" (click)="decide('move')">Move checkout</button>
+        </div>
+      } @else if (current.status === 'recovery') {
+        <div class="actions">
+          <button praxisButton type="button" [disabled]="disabled()" (click)="recover('restore')">Restore original location</button>
+          <button praxisButton type="button" [disabled]="disabled()" (click)="recover('verify')">Verify and finish</button>
+        </div>
+      }
+    </section>
+  }
+</section>

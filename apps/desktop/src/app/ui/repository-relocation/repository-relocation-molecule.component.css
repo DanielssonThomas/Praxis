@@ -1,0 +1,40 @@
+.relocation, .plan { display: grid; gap: 0.75rem; min-inline-size: 0; overflow-wrap: anywhere; }
+.relocation { padding-block: 0.75rem; border-block-start: 1px solid var(--border); }
+.plan {
+  padding: 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 0.6rem;
+  background: var(--surface);
+}
+.heading, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.65rem; }
+.heading { justify-content: space-between; }
+.actions { justify-content: flex-end; }
+.controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.65rem; align-items: end; }
+label { display: grid; gap: 0.3rem; min-inline-size: 0; }
+select {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-inline-size: 0;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+h3, h4, h5, p, dl, dd, ul { margin: 0; }
+h3, h4 { font-size: 0.95rem; }
+h5 { font-size: inherit; font-weight: 650; }
+p, label, dl, ul, h5 { font-size: 0.85rem; }
+dd, p, li { color: var(--muted); }
+.detail { display: block; margin-block-start: 0.25rem; }
+.status:empty { display: none; }
+dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.35rem 0.65rem; }
+ul { padding-inline-start: 1.2rem; margin-block-start: 0.3rem; }
+h4:focus { outline-offset: 0.2rem; }
+
+@media (max-width: 36rem) {
+  .controls, dl { grid-template-columns: minmax(0, 1fr); }
+  .controls button { justify-self: start; }
+  dd + dt { margin-block-start: 0.25rem; }
+}

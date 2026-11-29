@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { initializeWorkspaceRepositories, WorkspaceRepositories, WorkspaceRepositoryConflict, type RepositoryChoice } from "./workspace-repositories.js";
+import { initializeWorkspaceRelocations, WorkspaceRelocations } from "./workspace-relocations.js";
 
 export class WorkspaceRegistryError extends Error {
   constructor(readonly code: "not_found" | "conflict" | "busy", message: string) {
@@ -36,6 +37,7 @@ export function initializeWorkspaces(database: DatabaseSync): void {
     ) STRICT;
   `);
   initializeWorkspaceRepositories(database);
+  initializeWorkspaceRelocations(database);
 }
 
 function rootKey(root: string): string {
@@ -62,11 +64,15 @@ function ownerExited(pid: number): boolean {
 
 export class WorkspaceRegistry {
   private readonly repositories: WorkspaceRepositories;
+  readonly relocations: WorkspaceRelocations;
 
   constructor(
     private readonly database: DatabaseSync,
     private readonly transaction: <T>(write: () => T) => T,
-  ) { this.repositories = new WorkspaceRepositories(database); }
+  ) {
+    this.repositories = new WorkspaceRepositories(database);
+    this.relocations = new WorkspaceRelocations(database, transaction, (id) => this.requireSelected(id));
+  }
 
   enrollmentPending(): boolean { return this.repositories.enrollmentPending(); }
 
@@ -81,6 +87,28 @@ export class WorkspaceRegistry {
   repositoriesFor(id: WorkspaceId) {
     this.requireSelected(id);
     return this.repositories.snapshot(id);
+  }
+
+  registeredCheckout(id: WorkspaceId, repositoryId: string, checkoutId: string) {
+    this.requireSelected(id);
+    return this.database.prepare(`
+      SELECT c.id, c.repository_id AS repositoryId, r.name, r.alias, c.path,
+        c.repository_anchor AS repositoryAnchor, c.checkout_anchor AS checkoutAnchor,
+        c.checkout_root_anchor AS checkoutRootAnchor
+      FROM workspace_checkout AS c
+      JOIN workspace_repository AS r ON r.workspace_id = c.workspace_id AND r.id = c.repository_id
+      JOIN workspace_selection AS s ON s.singleton = 1 AND s.workspace_id = c.workspace_id
+      WHERE c.workspace_id = ? AND c.repository_id = ? AND c.id = ?
+    `).get(id, repositoryId, checkoutId) as {
+      id: string;
+      repositoryId: string;
+      name: string;
+      alias: string;
+      path: string;
+      repositoryAnchor: string | null;
+      checkoutAnchor: string | null;
+      checkoutRootAnchor: string;
+    } | undefined;
   }
 
   knownRepository(id: WorkspaceId, candidate: Omit<RepositoryChoice, "alias">) {

@@ -1,14 +1,15 @@
-import { Component, inject, output, signal } from "@angular/core";
+import { Component, computed, inject, output, signal, viewChild } from "@angular/core";
 import type { WorkspaceDiscoveryDecision, WorkspaceKind, WorkspaceRegistry, WorkspaceStatus } from "../../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../../native/desktop-bridge.service";
 import { WorkspaceOperatorService } from "../../../native/workspace-operator.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
 import { OperatorUnlockMolecule } from "../../../ui/operator-unlock/operator-unlock-molecule.component";
 import { RepositoryDiscoveryMolecule } from "../../../ui/repository-discovery/repository-discovery-molecule.component";
+import { RepositoryRelocationMolecule } from "../../../ui/repository-relocation/repository-relocation-molecule.component";
 
 @Component({
   selector: "praxis-workspace-preferences",
-  imports: [ButtonAtom, OperatorUnlockMolecule, RepositoryDiscoveryMolecule],
+  imports: [ButtonAtom, OperatorUnlockMolecule, RepositoryDiscoveryMolecule, RepositoryRelocationMolecule],
   templateUrl: "./workspace-preferences-organism.component.html",
   styleUrl: "./workspace-preferences-organism.component.css",
 })
@@ -20,7 +21,10 @@ export class WorkspacePreferencesOrganism {
   protected readonly native = this.bridge.available;
   protected readonly expanded = signal(false);
   protected readonly discoveryWorkspace = signal<string | null>(null);
+  protected readonly relocationWorkspace = signal<string | null>(null);
   protected readonly busy = signal(false);
+  private readonly relocation = viewChild(RepositoryRelocationMolecule);
+  protected readonly locked = computed(() => this.busy() || this.relocation()?.working() === true);
   protected readonly feedback = signal("");
   protected readonly registry = signal<WorkspaceRegistry | null>(null);
   protected readonly name = signal("");
@@ -41,6 +45,7 @@ export class WorkspacePreferencesOrganism {
           this.busy.set(false);
           this.registry.set(null);
           this.discoveryWorkspace.set(null);
+          this.relocationWorkspace.set(null);
           this.name.set("");
           this.root.set("");
           this.kind.set("personal");
@@ -51,7 +56,7 @@ export class WorkspacePreferencesOrganism {
   }
 
   protected toggle(): void {
-    if (!this.busy()) this.expanded.update((open) => !open);
+    if (!this.locked()) this.expanded.update((open) => !open);
   }
 
   protected unlock(credential: string): void {
@@ -59,11 +64,11 @@ export class WorkspacePreferencesOrganism {
   }
 
   protected changeKind(value: string): void {
-    if (!this.busy() && (value === "personal" || value === "work")) this.kind.set(value);
+    if (!this.locked() && (value === "personal" || value === "work")) this.kind.set(value);
   }
 
   protected async pickRoot(): Promise<void> {
-    if (this.busy() || !this.operator.canRead("workspaces")) return;
+    if (this.locked() || !this.operator.canRead("workspaces")) return;
     const attempt = ++this.attempt;
     this.busy.set(true);
     this.feedback.set("");
@@ -81,7 +86,7 @@ export class WorkspacePreferencesOrganism {
 
   protected async create(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    if (this.busy() || !this.name().trim() || !this.root()) return;
+    if (this.locked() || !this.name().trim() || !this.root()) return;
     const workspace = { name: this.name(), kind: this.kind(), root: this.root(), mode: "existing" as const };
     const saved = await this.request(() => this.bridge.createWorkspace(workspace), "Workspace created.");
     if (saved && saved === this.registry()) {
@@ -103,17 +108,28 @@ export class WorkspacePreferencesOrganism {
   }
 
   protected toggleDiscovery(id: string): void {
-    if (!this.busy()) this.discoveryWorkspace.update((open) => open === id ? null : id);
+    if (!this.locked()) this.discoveryWorkspace.update((open) => open === id ? null : id);
+  }
+
+  protected toggleRelocation(id: string): void {
+    if (!this.locked()) this.relocationWorkspace.update((open) => open === id ? null : id);
   }
 
   protected refreshWorkspace(): void {
     void this.request(() => this.bridge.readWorkspaceRegistry());
   }
 
+  protected relocationAccessLost(): void {
+    this.registry.set(null);
+    this.discoveryWorkspace.set(null);
+    this.relocationWorkspace.set(null);
+    this.feedback.set("Unlock workspaces to review the saved relocation state.");
+  }
+
   private async request(
     operation: () => ReturnType<DesktopBridge["readWorkspaceRegistry"]>, success = "", credential?: string,
   ): Promise<WorkspaceRegistry | null> {
-    if (this.busy() || (credential === undefined && !this.operator.canRead("workspaces"))) return null;
+    if (this.locked() || (credential === undefined && !this.operator.canRead("workspaces"))) return null;
     if (credential !== undefined) this.operator.beginUnlock("workspaces", credential);
     const attempt = ++this.attempt;
     this.busy.set(true);

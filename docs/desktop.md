@@ -108,6 +108,12 @@ Run `node --test tests/runtime/desktop-axiom-package.live.mjs` to check the qual
 
 Set `PRAXIS_TEST_DESKTOP_DOWNLOAD_EXE` and `PRAXIS_TEST_DESKTOP_DOWNLOAD_DATA` to a second isolated copy for the Windows download and retry scenario. This test downloads the pinned Hermes runtime and uses a disposable loopback provider. The fixture saves PNGs beside the disposable app data directories.
 
+## Optional checkout relocation
+
+Open **Settings → Manage workspaces → Relocate a checkout**. Select a registered checkout and review its exact paths, related Git metadata and detected activity. **Leave in place** saves the choice and keeps the checkout registered at its current path. **Move checkout** requires a current plan and updates the registered path only after Git verification.
+
+Same-volume moves use Windows PowerShell or, on Linux, the system Python 3 and a filesystem with atomic no-replacement rename support. Praxis checks Git activity and requires related worktrees to be registered in the same workspace. Close any other programs using the folders before confirming. Repositories with submodules, redirected folders or custom Git metadata may require a manual move. After an interrupted move, reopen relocation to reload the recorded paths and verify the result or restore the original location.
+
 ## Manager and Overview
 
 Open **Manager** and enter the local operator credential. Text in the permanent command bar starts a turn on the configured named Hermes profile. The command shortcuts remain available while replies stream. A disconnected turn keeps the original prompt and turn ID in memory for reconnect. Reopening Manager reads the bounded user and assistant transcript from that same authenticated Hermes session. Related cards follow the Node host's work scope and saved automatic presentation preference.

@@ -18,10 +18,12 @@ import { z } from "zod";
 import { initializeManagement, ManagementQueue } from "./management.js";
 import { initializeWorkspaces, WorkspaceRegistry, WorkspaceRegistryError } from "./workspaces.js";
 import { initializeProviderInvestigations, ProviderInvestigations, InvestigationStoreError } from "./provider-investigation.js";
+import { WorkspaceRelocationConflict } from "./workspace-relocations.js";
 export { managementWorkSchema } from "./management.js";
 export type { ManagementClaim, ManagementEntry, ManagementWork } from "./management.js";
 export { WorkspaceRegistryError } from "./workspaces.js";
 export { InvestigationStoreError } from "./provider-investigation.js";
+export { WorkspaceRelocationConflict };
 
 type StoredRecord = Task | Session | Event | Usage;
 type WriteResult = "inserted" | "duplicate";
@@ -59,7 +61,7 @@ function storage<T>(operation: string, execute: () => T): T {
     return execute();
   } catch (error) {
     if (error instanceof OperationalStoreError || error instanceof WorkspaceRegistryError
-      || error instanceof InvestigationStoreError) throw error;
+      || error instanceof InvestigationStoreError || error instanceof WorkspaceRelocationConflict) throw error;
     throw new OperationalStoreError("storage_failure", `Could not ${operation} operational state`, { cause: error });
   }
 }

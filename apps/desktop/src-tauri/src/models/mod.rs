@@ -13,4 +13,5 @@ pub(crate) mod setup;
 pub(crate) mod update;
 pub(crate) mod workflow_error;
 pub(crate) mod workspace_discovery;
+pub(crate) mod workspace_relocation;
 pub(crate) mod workspaces;
