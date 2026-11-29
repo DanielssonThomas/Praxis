@@ -44,6 +44,7 @@ export const commands = {
 	readWorkspaceRegistry: (options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("read_workspace_registry", undefined, options)),
 	unlockWorkspaceRegistry: (credential: string, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_workspace_registry", { credential }, options)),
 	createWorkspace: (workspace: CreateWorkspace, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("create_workspace", { workspace }, options)),
+	workspaceRelocation: (request: RelocationRequest, options?: InvokeOptions) => typedError<RelocationResult_Serialize, WorkflowError>(__TAURI_INVOKE("workspace_relocation", { request }, options)),
 	selectWorkspace: (selection: SelectWorkspace, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("select_workspace", { selection }, options)),
 	chooseWorkspaceOnboarding: (choice: ChooseWorkspaceOnboarding, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("choose_workspace_onboarding", { choice }, options)),
 	pickWorkspaceRoot: (directory: string | null, options?: InvokeOptions) => typedError<string | null, WorkflowError>(__TAURI_INVOKE("pick_workspace_root", { directory }, options)),
@@ -940,6 +941,8 @@ export type MemoryPreferences = {
 	enabled: boolean,
 };
 
+export type MoveChoice = "leave_in_place" | "move";
+
 export type OperatorDecision = "approve" | "deny";
 
 export type OverviewAssociation = OverviewAssociation_Serialize | OverviewAssociation_Deserialize;
@@ -1117,6 +1120,8 @@ export type ReadProjectKnowledge_Serialize = {
 	repositoryId: string | null,
 };
 
+export type RecoveryChoice = "verify" | "restore";
+
 export type RefreshProjectKnowledge = {
 	workspaceId: string,
 	repositoryId: string,
@@ -1139,6 +1144,110 @@ export type RegisteredRepository = {
 	name: string,
 	alias: string,
 	checkouts: RegisteredCheckout[],
+};
+
+export type RelocationDecision = {
+	id: string,
+	planId: string,
+	digest: string,
+	choice: MoveChoice,
+};
+
+export type RelocationPlan = RelocationPlan_Serialize | RelocationPlan_Deserialize;
+
+export type RelocationPlan_Deserialize = {
+	planId: string,
+	digest: string,
+	repositoryId: string,
+	checkoutId: string,
+	name: string,
+	alias: string,
+	source: string,
+	destination: string,
+	revision?: string | null,
+	branch?: string | null,
+	linked: boolean,
+	worktrees: RelocationWorktree_Deserialize[],
+	submodules: string[],
+	references: string[],
+	activeWork: string[],
+	blockers: string[],
+	status: RelocationStatus,
+	message?: string | null,
+};
+
+export type RelocationPlan_Serialize = {
+	planId: string,
+	digest: string,
+	repositoryId: string,
+	checkoutId: string,
+	name: string,
+	alias: string,
+	source: string,
+	destination: string,
+	revision: string | null,
+	branch: string | null,
+	linked: boolean,
+	worktrees: RelocationWorktree_Serialize[],
+	submodules: string[],
+	references: string[],
+	activeWork: string[],
+	blockers: string[],
+	status: RelocationStatus,
+	message: string | null,
+};
+
+export type RelocationRecovery = {
+	id: string,
+	planId: string,
+	digest: string,
+	choice: RecoveryChoice,
+};
+
+export type RelocationRegistry = RelocationRegistry_Serialize | RelocationRegistry_Deserialize;
+
+export type RelocationRegistry_Deserialize = {
+	plans: RelocationPlan_Deserialize[],
+	repositories: RegisteredRepository[],
+};
+
+export type RelocationRegistry_Serialize = {
+	plans: RelocationPlan_Serialize[],
+	repositories: RegisteredRepository[],
+};
+
+export type RelocationRequest = { action: "read"; data: SelectWorkspace } | { action: "plan"; data: RelocationSelection } | { action: "decide"; data: RelocationDecision } | { action: "recover"; data: RelocationRecovery };
+
+export type RelocationResult = RelocationResult_Serialize | RelocationResult_Deserialize;
+
+export type RelocationResult_Deserialize = { stage: "registry"; data: RelocationRegistry_Deserialize } | { stage: "plan"; data: RelocationPlan_Deserialize };
+
+export type RelocationResult_Serialize = { stage: "registry"; data: RelocationRegistry_Serialize } | { stage: "plan"; data: RelocationPlan_Serialize };
+
+export type RelocationSelection = {
+	id: string,
+	repositoryId: string,
+	checkoutId: string,
+};
+
+export type RelocationStatus = "review" | "skipped" | "moving" | "recovery" | "completed" | "stale";
+
+export type RelocationWorktree = RelocationWorktree_Serialize | RelocationWorktree_Deserialize;
+
+export type RelocationWorktree_Deserialize = {
+	path: string,
+	revision: string,
+	branch?: string | null,
+	registered: boolean,
+	locked: boolean,
+};
+
+export type RelocationWorktree_Serialize = {
+	path: string,
+	revision: string,
+	branch: string | null,
+	registered: boolean,
+	locked: boolean,
 };
 
 export type ReportBucket = ReportBucket_Serialize | ReportBucket_Deserialize;
