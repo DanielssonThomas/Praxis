@@ -12,6 +12,7 @@ import { readSettings, settingsPath } from "@praxis/settings";
 import { parse } from "yaml";
 import { hermesPython } from "./desktop-setup-hermes.mjs";
 import { run } from "./desktop-setup-downloads.mjs";
+import { prepareManagerProfile } from "./desktop-setup-manager-profile.mjs";
 import { installedPolicyDirectory, policyInstalled } from "./desktop-setup-policy.mjs";
 import { hermesEnvironment } from "./hermes-profile-setup.mjs";
 import { readLocalFile, workerProfile, writeLocalFile } from "./desktop-setup-profiles.mjs";
@@ -27,6 +28,29 @@ export const managerHome = (root) => join(root, "hermes-manager");
 export const workerHome = (root) => join(root, "hermes-worker");
 export const managerOrigin = (state) => `${localhost(state.manager.port)}/p/${state.managerProfile}`;
 export const mcpEndpoint = (state) => `${localhost(state.mcpPort)}/mcp`;
+const managerProfileHome = (root, state) => state.sharedCodexHome
+  ? sharedCodexProfileDirectory(state, state.managerProfile) : join(managerHome(root), "profiles", state.managerProfile);
+
+export function prepareManagerAccess(root, state) {
+  const profile = managerProfileHome(root, state);
+  return prepareManagerProfile(profile, state, async () => {
+    if (!state.binary) return [];
+    try {
+      const python = await hermesPython(state.sharedCodexHome ?? managerHome(root), [state.binary]);
+      if (!python) return [];
+      const metadata = [
+        "import json",
+        "from hermes_cli.config_defaults import OPTIONAL_ENV_VARS",
+        "print(json.dumps([name for name, meta in OPTIONAL_ENV_VARS.items() if meta.get('category') == 'tool']))",
+      ].join("\n");
+      const { stdout } = await run(python, ["-I", "-c", metadata], {
+        env: hermesEnvironment(profile), timeout: 4_000, windowsHide: true, maxBuffer: 32 * 1024,
+      });
+      const values = JSON.parse(stdout);
+      return Array.isArray(values) ? values : [];
+    } catch { return []; }
+  });
+}
 
 export function externalWorkspace() {
   return ["PRAXIS_HERMES_ORIGIN", "PRAXIS_HERMES_API_KEY", "PRAXIS_MCP_CONFIG_FILE", "PRAXIS_OPERATOR_TOKEN_DIGEST"]
@@ -168,7 +192,7 @@ async function startGateway(state, home, profile, credential, multiplex, kanbanH
     ...hermesEnvironment(home),
     PRAXIS_MANAGED_HOME: process.env.PRAXIS_MANAGED_HOME,
     API_SERVER_ENABLED: "true", API_SERVER_HOST: "127.0.0.1", API_SERVER_PORT: String(credential.port),
-    ...(kanbanHome ? { HERMES_KANBAN_HOME: kanbanHome } : {}),
+    HERMES_KANBAN_HOME: kanbanHome,
     ...(multiplex ? { API_SERVER_KEY: credential.defaultGateway } : {}),
     AXIOM_HERMES_NODE: process.execPath,
   });
@@ -183,6 +207,8 @@ export async function restoreDesktopConnection(root) {
   const sharedCodex = state.sharedCodexHome !== undefined;
   if (sharedCodex && (!await ownsSharedCodexProfile(state, state.managerProfile) ||
       !await ownsSharedCodexProfile(state, workerProfile))) return;
+  // Apply defaults to the managed profile without interrupting its running gateway.
+  await prepareManagerAccess(root, state).catch(() => {});
   const authority = join(root, "authority.json");
   const access = {
     PRAXIS_MCP_CONFIG_FILE: authority,
@@ -190,7 +216,7 @@ export async function restoreDesktopConnection(root) {
     PRAXIS_HERMES_API_KEY: state.manager.gateway,
     PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID: managerPrincipal,
   };
-  // Restoration never downloads or changes profiles. These detached services can serve ongoing Hermes work after the window closes.
+  // These detached services can serve ongoing Hermes work after the window closes.
   void (async () => {
     if (!await mcpAvailable(state)) {
       const cli = fileURLToPath(new URL("./cli.js", import.meta.resolve("@praxis/mcp")));
@@ -199,7 +225,7 @@ export async function restoreDesktopConnection(root) {
       });
     }
     const home = (profile, dedicated) => sharedCodex ? sharedCodexProfileDirectory(state, profile) : dedicated;
-    const kanbanHome = sharedCodex ? managerHome(root) : undefined;
+    const kanbanHome = managerHome(root);
     await startGateway(state, home(state.managerProfile, managerHome(root)), state.managerProfile, state.manager, !sharedCodex, kanbanHome);
     if (state.installWorker && state.workerModelReady) {
       // Hermes checks sibling gateways during startup. Let the Manager publish its profile before starting the Worker.
@@ -211,18 +237,28 @@ export async function restoreDesktopConnection(root) {
     PRAXIS_OPERATOR_TOKEN_DIGEST: digest(state.operatorToken),
     PRAXIS_KANBAN_HERMES_BIN: state.binary,
     PRAXIS_KANBAN_HERMES_HOME: managerHome(root),
+    PRAXIS_KANBAN_HERMES_RUNTIME_HOME: state.sharedCodexHome ?? managerHome(root),
   });
-  const profileHome = sharedCodex ? sharedCodexProfileDirectory(state, state.managerProfile)
-    : join(managerHome(root), "profiles", state.managerProfile);
+  const profileHome = managerProfileHome(root, state);
+  const runtimeHome = state.sharedCodexHome ?? managerHome(root);
   return {
     ready: () => mcpAvailable(state),
     async readManagerContext(sessionId) {
-      const runtimeHome = state.sharedCodexHome ?? managerHome(root);
       const python = await hermesPython(runtimeHome, [state.binary]);
       if (!python) return;
       const script = fileURLToPath(new URL("./hermes-manager-context.py", import.meta.url));
       const { stdout } = await run(python, ["-I", script, sessionId], {
         env: hermesEnvironment(profileHome), timeout: 3_000, windowsHide: true, maxBuffer: 4_096,
+      });
+      return JSON.parse(stdout);
+    },
+    async readManagerSkills() {
+      const python = await hermesPython(runtimeHome, [state.binary]);
+      if (!python) throw new Error("The Hermes skills runtime is unavailable.");
+      const script = fileURLToPath(new URL("./hermes-manager-skills.py", import.meta.url));
+      const { stdout } = await run(python, ["-X", "utf8", "-I", script], {
+        env: { ...hermesEnvironment(profileHome), HERMES_PLATFORM: "api_server" },
+        timeout: 6_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024,
       });
       return JSON.parse(stdout);
     },

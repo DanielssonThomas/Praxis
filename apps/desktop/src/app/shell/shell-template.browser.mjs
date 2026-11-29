@@ -296,6 +296,42 @@ test("/update checks and installs a preview through the native bridge", async (t
   await feedback.getByText("Praxis 0.1.1-preview.2.1 is up to date.").waitFor();
 });
 
+test("/skills and /tools show the current Hermes catalog in the Manager", async (t) => {
+  const page = await open(t, { width: 800, height: 700 }, "manager-hermes-catalog", "", {
+    initialize: () => {
+      window.isTauri = true;
+      window.__TAURI_INTERNALS__ = {
+        async invoke(name, args) {
+          if (name === "host_status") {
+            return { stage: "ready", managerConnection: "connected", nodeVersion: "24.22.3", deviceOperator: true };
+          }
+          if (name === "unlock_manager") return { messages: [], context: null };
+          if (name === "manager_catalog") {
+            return args.kind === "skills"
+              ? [{ name: "user-skill", description: "A user-created Hermes skill.", available: true }]
+              : [{ name: "kanban", description: "Native Kanban", available: true },
+                { name: "browser", description: "Browser automation", available: false }];
+          }
+          throw new Error("Unexpected fixture command " + name);
+        },
+      };
+    },
+  });
+  await page.getByRole("button", { name: "Lock manager" }).waitFor();
+  await commandField(page).fill("/sk");
+  await page.getByRole("option", { name: /\/skills.*Hermes skills/ }).waitFor();
+  await command(page, "/skills");
+  const skills = page.getByRole("region", { name: "Hermes skills" });
+  await skills.getByText("user-skill", { exact: true }).waitFor();
+  await skills.getByText("A user-created Hermes skill.", { exact: true }).waitFor();
+  await command(page, "/tools");
+  const tools = page.getByRole("region", { name: "Hermes toolsets" });
+  await tools.getByText("kanban", { exact: true }).waitFor();
+  await tools.getByText("Unavailable in this session", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Lock manager" }).click();
+  await tools.waitFor({ state: "hidden" });
+});
+
 test("the permanent composer sends multiline text and retains native status and Activity access", async (t) => {
   const page = await open(t, { width: 360, height: 620 }, "native-shell-controls", "", {
     initialize: installSyntheticDesktop,

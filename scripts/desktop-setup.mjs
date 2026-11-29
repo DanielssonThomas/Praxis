@@ -16,7 +16,8 @@ import {
   setupProviderOptions, SetupProviderError,
 } from "./desktop-setup-providers.mjs";
 import {
-  connectionFile, externalWorkspace, managedPolicyReady, managerHome, mcpEndpoint, newConnection, readConnection, workerHome, writeAuthority,
+  connectionFile, externalWorkspace, managedPolicyReady, managerHome, mcpEndpoint, newConnection, prepareManagerAccess,
+  readConnection, workerHome, writeAuthority,
 } from "./desktop-setup-runtime.mjs";
 import { checkSharedCodexTargets, provisionSharedCodexProfile, sharedCodexProfileReady } from "./desktop-setup-shared-codex.mjs";
 import { prepareManagerRoot } from "./install-hermes-manager.mjs";
@@ -237,6 +238,7 @@ async function apply(selection) {
         ]);
       }
       if (!state.managerModelReady || !state.workerModelReady) throw new Error("The selected profile models are incomplete.");
+      await prepareManagerAccess(root, state);
       if (settings.policy.axiomEnabled && !await managedPolicyReady(root, state)) {
         throw new DesktopPolicyError(managedPolicyProblem);
       }

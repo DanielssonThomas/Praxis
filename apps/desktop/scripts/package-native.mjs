@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { bundleDesktopAxiom } from "../../../scripts/desktop-setup-downloads.mjs";
 import { windowsPreviewVersion } from "./windows-preview.mjs";
 
 const repository = fileURLToPath(new URL("../../../", import.meta.url));
@@ -35,6 +34,7 @@ const run = (script, args, cwd) => execFileSync(process.execPath, [script, ...ar
 const workspace = await mkdtemp(join(tmpdir(), "praxis-desktop-package-"));
 try {
   run(npm, ["run", "build"], repository);
+  const { bundleDesktopAxiom } = await import("../../../scripts/desktop-setup-downloads.mjs");
   await cp(join(repository, "package.json"), join(workspace, "package.json"));
   await cp(join(repository, "package-lock.json"), join(workspace, "package-lock.json"));
   for (const group of ["apps", "packages"]) {
@@ -74,8 +74,10 @@ try {
     "install-hermes-manager.mjs", "install-hermes-worker.mjs", "hermes-profile-setup.mjs",
     "hermes-manager-soul.md", "hermes-worker-soul.md", "desktop-setup.mjs",
     "desktop-setup-downloads.mjs", "desktop-setup-profiles.mjs", "desktop-setup-providers.mjs", "desktop-setup-runtime.mjs",
+    "desktop-setup-manager-profile.mjs",
     "desktop-setup-shared-codex.mjs", "desktop-setup-policy.mjs",
     "desktop-setup-hermes.mjs", "desktop-setup-models.mjs", "hermes-codex-models.py", "hermes-manager-context.py",
+    "hermes-manager-skills.py",
   ]) {
     await cp(join(repository, "scripts", file), join(setup, file));
   }

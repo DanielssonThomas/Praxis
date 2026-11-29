@@ -5,6 +5,9 @@ import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { hermesEnvironment } from "@praxis/hermes-runtime";
+
+export { hermesEnvironment };
 
 const execute = promisify(execFile);
 const axiomRevision = "ef35e6f5fb881db878a9547f124f8c28a08b414e";
@@ -77,21 +80,6 @@ export async function prepareDedicatedRoot(home, markerName, contents) {
   } else if (await readFile(marker, "utf8") !== contents) {
     throw new Error("The selected Hermes root has an unsupported Praxis installation marker.");
   }
-}
-
-export function hermesEnvironment(home) {
-  const env = {
-    PATH: process.env.PATH,
-    HOME: homedir(),
-    HERMES_HOME: home,
-    HERMES_DISABLE_LAZY_INSTALLS: "1",
-    HERMES_NO_SYSTEMD: "1",
-    TERM: "dumb",
-  };
-  for (const name of ["SystemRoot", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "HERMES_RUNTIME_DIR"]) {
-    if (process.env[name]) env[name] = process.env[name];
-  }
-  return env;
 }
 
 export function hermesCommand(binary, home) {

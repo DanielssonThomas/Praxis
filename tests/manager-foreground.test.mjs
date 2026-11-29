@@ -49,6 +49,13 @@ test("the local manager route authenticates the operator and durably resets only
       auth: { type: "bearer", required: true },
       features: { run_submission: true, run_status: true },
     });
+    if (route === "/v1/toolsets") return json(200, { data: [
+      { name: "skills", description: "Native skills", enabled: true, configured: true },
+      { name: "browser", description: "Browser", enabled: true, configured: false },
+    ] });
+    if (route === "/v1/skills") return json(200, { data: [
+      { name: "user-skill", description: "My skill", path: "fixture-private-path" },
+    ] });
     if (route === "/v1/runs" && request.method === "POST") {
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
@@ -126,7 +133,21 @@ test("the local manager route authenticates the operator and durably resets only
   assert.equal((await submit(turn, operator, "http://example.invalid")).status, 403);
   assert.equal((await submit({ ...turn, sessionId: "session_spoofed" })).status, 400);
   assert.equal((await submit({ ...turn, turnId: "bad/id" })).status, 400);
+  const catalog = (kind, token = operator, method = "GET") => fetch(
+    new URL("/api/manager/catalog/" + kind, shell.origin),
+    { method, headers: { Authorization: `Bearer ${token}`, Origin: new URL(shell.origin).origin } },
+  );
+  assert.equal((await catalog("skills", "fixture-mcp-only")).status, 401);
+  assert.equal((await catalog("tools", operator, "POST")).status, 405);
   assert.deepEqual(calls, []);
+  assert.deepEqual(await (await catalog("skills")).json(), [
+    { name: "user-skill", description: "My skill", available: true },
+  ]);
+  assert.deepEqual(await (await catalog("tools")).json(), [
+    { name: "skills", description: "Native skills", available: true },
+    { name: "browser", description: "Browser", available: false },
+  ]);
+  assert.equal(submissions.length, 0);
 
   const response = await submit(turn);
   assert.equal(response.status, 200);

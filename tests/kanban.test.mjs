@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { GitHubIssueProvider, KanbanBoard } from "@praxis/kanban";
+import { GitHubIssueProvider, HermesKanban, KanbanBoard } from "@praxis/kanban";
 import { OperationalStore } from "@praxis/state";
 
 const nativeId = "t_aabbcc11";
@@ -13,6 +13,24 @@ const task = { schemaVersion: 1, id: "task_hermes_fixture", title: "Native board
 const native = { nativeId, task, assignee: "default", status: "ready" };
 const fixtureToken = "fixture-github-credential";
 const issue = { provider: "github", repository: "owner/project", number: 7 };
+
+test("a managed Kanban reader launches in the runtime home while reading the private board", {
+  skip: process.platform === "win32" && "The Windows launcher is exercised by the packaged fixture.",
+}, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "praxis-kanban-runtime-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const home = join(directory, "board");
+  const runtimeHome = join(directory, "runtime");
+  const executable = join(directory, "hermes");
+  await writeFile(executable, `#!/usr/bin/env node
+    if (process.env.HERMES_HOME !== ${JSON.stringify(runtimeHome)} ||
+        process.env.HERMES_KANBAN_HOME !== ${JSON.stringify(home)}) process.exit(1);
+    console.log(JSON.stringify([{ id: ${JSON.stringify(nativeId)}, title: ${JSON.stringify(task.title)}, status: "ready" }]));
+  `, { mode: 0o700 });
+  const [row] = await new HermesKanban({ executable, home, runtimeHome }).list();
+  assert.equal(row.nativeId, nativeId);
+  assert.equal(row.task.title, task.title);
+});
 
 async function fixture(t, providerEnabled = true) {
   const directory = await mkdtemp(join(tmpdir(), "praxis-kanban-"));

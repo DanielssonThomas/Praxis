@@ -5,9 +5,59 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
+import { parse } from "yaml";
 import { detectHermesCodexSignIn, hostedModelCatalog, selectedSetupProfiles, setupProviderOptions } from "../scripts/desktop-setup-providers.mjs";
+import { prepareManagerAccess } from "../scripts/desktop-setup-runtime.mjs";
 
 const execute = promisify(execFile);
+
+test("the managed Manager inherits native tool choices and live skill roots from the Hermes profile", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-manager-access-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = join(root, "hermes");
+  const profile = join(home, "profiles", "praxis-manager");
+  const settings = join(profile, "config.yaml");
+  const sourceFile = join(home, "config.yaml");
+  const source = {
+    platform_toolsets: { cli: ["terminal", "skills", "mcp-fixture"] },
+    agent: { disabled_toolsets: ["browser"] },
+    mcp_servers: { fixture: { url: "http://127.0.0.1:49281/mcp", headers: { Authorization: "Bearer \${HERMES_FIXTURE_KEY}" } } },
+    skills: { disabled: ["unavailable-fixture"] },
+  };
+  const sourceText = JSON.stringify(source);
+  await mkdir(profile, { recursive: true });
+  await writeFile(sourceFile, sourceText);
+  await writeFile(join(home, ".env"), 'HERMES_FIXTURE_KEY="local-fixture"\nAPI_SERVER_ENABLED=true\n');
+  await writeFile(settings, JSON.stringify({
+    model: { provider: "openai-codex", default: "selected" },
+    mcp_servers: { praxis: { url: "http://127.0.0.1:3211/mcp" } },
+  }));
+  await writeFile(join(profile, ".env"), 'PRAXIS_MCP_TOKEN="managed-fixture"\n');
+  await prepareManagerAccess(root, { sharedCodexHome: home, managerProfile: "praxis-manager" });
+  const result = parse(await readFile(settings, "utf8"));
+  assert.deepEqual(result.platform_toolsets.api_server, ["terminal", "skills", "mcp-fixture", "kanban"]);
+  assert.deepEqual(result.agent.disabled_toolsets, ["browser"]);
+  assert.deepEqual(result.mcp_servers, {
+    praxis: { url: "http://127.0.0.1:3211/mcp" }, fixture: source.mcp_servers.fixture,
+  });
+  assert.deepEqual(result.skills, {
+    disabled: ["unavailable-fixture"], external_dirs: [join(home, "skills")],
+  });
+  assert.deepEqual(result.model, { provider: "openai-codex", default: "selected" });
+  assert.equal(await readFile(sourceFile, "utf8"), sourceText);
+  const environment = await readFile(join(profile, ".env"), "utf8");
+  assert.match(environment, /HERMES_FIXTURE_KEY="local-fixture"/);
+  assert.match(environment, /PRAXIS_MCP_TOKEN="managed-fixture"/);
+  assert.doesNotMatch(environment, /API_SERVER_ENABLED/);
+  result.platform_toolsets.api_server = [];
+  await writeFile(settings, JSON.stringify(result));
+  await writeFile(sourceFile, JSON.stringify({ ...source, mcp_servers: {} }));
+  await prepareManagerAccess(root, { sharedCodexHome: home, managerProfile: "praxis-manager" });
+  const refreshed = parse(await readFile(settings, "utf8"));
+  assert.deepEqual(refreshed.platform_toolsets.api_server, []);
+  assert.deepEqual(Object.keys(refreshed.mcp_servers), ["praxis"]);
+  assert.doesNotMatch(await readFile(join(profile, ".env"), "utf8"), /HERMES_FIXTURE_KEY/);
+});
 
 test("setup finds installed CLIs and real Hermes configuration without exposing credentials", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "praxis-provider-discovery-"));
