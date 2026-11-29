@@ -285,6 +285,19 @@ async function verify(registry: Registry, id: WorkspaceId, plan: RelocationPlan,
   }
 }
 
+function guardedMove(registry: Registry, id: WorkspaceId, source: string, destination: string,
+  sourceAnchor: string | null, parentAnchor: string | null, track: (pid: number) => void) {
+  return moveDirectory(source, destination, async (pid) => {
+    track(pid);
+    // The native helper waits for permission. Recheck the exact folders after its launch.
+    if (!sourceAnchor || !parentAnchor || await directoryAnchor(source) !== sourceAnchor
+        || await directoryAnchor(dirname(destination)) !== parentAnchor) {
+      throw new RelocationError(409, "A move location changed before relocation could start.");
+    }
+    registry.requireSelected(id);
+  });
+}
+
 export async function proposeRelocation(registry: Registry, id: WorkspaceId, repositoryId: string, checkoutId: string) {
   const inspection = await inspect(registry, id, repositoryId, checkoutId);
   return registry.relocations.save(id, inspection.details, fingerprint(inspection));
@@ -315,7 +328,7 @@ export async function decideRelocation(registry: Registry, id: WorkspaceId, plan
     await qualify(plan.source, expected, plan.worktrees.map(({ path }) => path));
     registry.requireSelected(id);
     mayHaveMoved = true;
-    await moveDirectory(plan.source, plan.destination, track);
+    await guardedMove(registry, id, plan.source, plan.destination, expected.checkoutRootAnchor, parent.parentAnchor, track);
     if (await entry(plan.source)) throw new Error("The original checkout still exists.");
     await repair(registry, id, plan, plan.destination, plan.source, track);
     await verify(registry, id, plan, plan.destination);
@@ -347,7 +360,7 @@ export async function recoverRelocation(registry: Registry, id: WorkspaceId, pla
     const toParent = await physical(dirname(plan.source));
     if (from.dev !== toParent.dev || await entry(plan.source)) throw new Error("The original folder is not available.");
     registry.requireSelected(id);
-    await moveDirectory(plan.destination, plan.source, track);
+    await guardedMove(registry, id, plan.destination, plan.source, anchor(from), anchor(toParent), track);
     if (await entry(plan.destination)) throw new Error("The proposed folder is still present.");
     await repair(registry, id, plan, plan.source, plan.destination, track);
     await verify(registry, id, plan, plan.source);

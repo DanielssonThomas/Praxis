@@ -4,7 +4,7 @@ import { access } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 
-type Track = (pid: number) => void;
+type Track = (pid: number) => void | Promise<void>;
 const permit = "praxis-relocation";
 const python = "/usr/bin/python3";
 const execute = promisify(execFile);
@@ -49,7 +49,7 @@ async function approvedCommand(program: string, args: string[], environment: Nod
       throw new Error("The relocation tool did not start.");
     }
     // A host can close while a subprocess is running. Persist its PID before it can change Git or disk.
-    track(child.pid);
+    await track(child.pid);
     child.stdin.end(permit + "\n");
   } catch (error) {
     child.stdin.end();

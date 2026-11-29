@@ -334,6 +334,45 @@ test("relocation never replaces a destination file that appears at move time", {
   assert.deepEqual(known.checkouts, [checkout]);
 });
 
+for (const replaceSource of [true, false]) {
+  test("relocation rechecks the " + (replaceSource ? "source checkout" : "destination parent") + " before permitting the helper",
+    { timeout: 15_000, skip: !relocationSupported }, async (t) => {
+      const { root, host, source, request, checkout, git, revision, start } = await relocationFixture(t);
+      const plan = await (await host.request("/relocation/plan", request)).json();
+      await host.close();
+      const changed = replaceSource ? source : dirname(plan.destination);
+      const backup = changed + " fixture backup";
+      const preload = join(root, "changed-location.mjs");
+      await writeFile(preload, [
+        'import { mkdirSync, renameSync, writeFileSync } from "node:fs";',
+        'import child from "node:child_process";',
+        'import { syncBuiltinESMExports } from "node:module";',
+        'const source = ' + JSON.stringify(source) + ';',
+        'const location = ' + JSON.stringify(changed) + ';',
+        'const spawn = child.spawn;',
+        'child.spawn = (file, args, options) => {',
+        '  if (options?.env?.PRAXIS_RELOCATION_SOURCE === source || args?.at(-2) === source) {',
+        '    renameSync(location, ' + JSON.stringify(backup) + ');',
+        '    mkdirSync(location);',
+        '    writeFileSync(' + JSON.stringify(join(changed, "substitute.txt")) + ', "substitute fixture file");',
+        '  }',
+        '  return spawn(file, args, options);',
+        '};',
+        'syncBuiltinESMExports();',
+      ].join("\n"));
+      const fault = await start(preload);
+      const response = await fault.request("/relocation/decision", {
+        id: request.id, planId: plan.planId, digest: plan.digest, choice: "move",
+      });
+      assert.equal(await readFile(join(changed, "substitute.txt"), "utf8"), "substitute fixture file");
+      assert.equal(response.status, 409);
+      await assert.rejects(access(plan.destination), { code: "ENOENT" });
+      assert.equal(await git(replaceSource ? backup : source, "rev-parse", "HEAD"), revision);
+      const { repositories: [known] } = await (await fault.request("/relocation", { id: request.id })).json();
+      assert.deepEqual(known.checkouts, [checkout]);
+    });
+}
+
 for (const moveLinked of [false, true]) {
   test("relocation repairs Git references when moving the " + (moveLinked ? "linked checkout" : "primary checkout"), { timeout: 25_000, skip: !relocationSupported }, async (t) => {
     const { host, source, otherCheckout, repository, request, revision, git } = await relocationFixture(t, { linked: true });
