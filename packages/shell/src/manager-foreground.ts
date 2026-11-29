@@ -11,6 +11,8 @@ import { z } from "zod";
 import { ManagerConversation, confirmedManagerTurn } from "./manager-conversation.js";
 import { splitManagerReferences, unavailableManagerResources } from "./manager-resources.js";
 import type { ReadManagerResources } from "./manager-resources.js";
+import { parseManagerSkill, presentManagerPrompt, recordManagerSkillCommand } from "./manager-skill-command.js";
+import type { RenderManagerSkill } from "./manager-skill-command.js";
 
 const route = "/api/manager/turn";
 const resetRoute = "/api/manager/reset";
@@ -33,7 +35,7 @@ type ReadManagerContext = (sessionId: string) => Promise<unknown>;
 async function readContext(runtime: HermesRuntime, session: Session, reader?: ReadManagerContext) {
   if (!reader) return;
   try {
-    return contextSchema.safeParse(await runtime.readTurnContext(session, reader)).data;
+    return contextSchema.safeParse(await runtime.readTurnSession(session, reader)).data;
   } catch { /* The turn remains available without context metadata. */ }
 }
 
@@ -115,7 +117,7 @@ function definiteRefusal(error: unknown): boolean {
 
 export function managerForegroundFromEnv(
   settingsFile: string, readManagerResources?: ReadManagerResources, contextReader?: ReadManagerContext,
-  readManagedSkills?: () => Promise<unknown>,
+  readManagedSkills?: () => Promise<unknown>, renderManagerSkill?: RenderManagerSkill,
 ) {
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
   const apiKey = process.env.PRAXIS_HERMES_API_KEY;
@@ -123,6 +125,7 @@ export function managerForegroundFromEnv(
   const guard = digest ? localOperatorGuard(digest) : undefined;
   const pathname = origin && URL.parse(origin)?.pathname.replace(/\/$/, "");
   const gateway = origin && apiKey && guard ? new HermesRuntime({ origin, apiKey }) : undefined;
+  const preparingSkills = new Map<string, Promise<string>>();
   const selectedRuntime = async () => {
     if (!gateway) return;
     const settings = await readSettings(settingsFile).catch(() => undefined);
@@ -146,6 +149,35 @@ export function managerForegroundFromEnv(
     const unavailable = unavailableManagerResources(references);
     return readManagerResources === undefined ? unavailable : readManagerResources(references).catch(() => unavailable);
   };
+
+  async function prepareSkill(
+    runtime: HermesRuntime, conversation: ManagerConversation, session: Session, turnId: string, prompt: string,
+  ): Promise<string> {
+    if (!renderManagerSkill && process.env.PRAXIS_DESKTOP_HOST !== "1") return prompt;
+    const skill = parseManagerSkill(prompt);
+    if (!skill) return prompt;
+    if (!renderManagerSkill) throw new Error("Native Manager skill commands are unavailable.");
+    const key = session.id + "\0" + turnId;
+    const current = preparingSkills.get(key);
+    if (current) return current;
+    const preparation = (async () => {
+      const toolsets = await runtime.readCatalog("tools");
+      if (!toolsets.some(({ name, available }) => name === "skills" && available)) {
+        throw new Error("Hermes skills are unavailable in this profile.");
+      }
+      const rendered = await runtime.readTurnSession(session,
+        (nativeSessionId) => renderManagerSkill(skill.name, skill.instruction, nativeSessionId));
+      if (!rendered) throw new Error("Hermes could not resolve this skill command.");
+      // Hermes requires the same payload on a keyed retry, including across a host restart.
+      return conversation.stageSkillPrompt(session.id, turnId, recordManagerSkillCommand(rendered, prompt));
+    })();
+    preparingSkills.set(key, preparation);
+    try {
+      return await preparation;
+    } finally {
+      preparingSkills.delete(key);
+    }
+  }
 
   const serve = async (request: IncomingMessage, response: ServerResponse): Promise<boolean> => {
     const catalogKind = request.url === skillCatalogRoute ? "skills" : request.url === toolCatalogRoute ? "tools" : undefined;
@@ -208,7 +240,7 @@ export function managerForegroundFromEnv(
       try {
         const session = conversation.current();
         const [history, context] = await Promise.all([
-          runtime.readTurnHistory(session), readContext(runtime, session, contextReader),
+          runtime.readTurnHistory(session, presentManagerPrompt), readContext(runtime, session, contextReader),
         ]);
         const messages = history.map(({ role, text }) => ({
           role, text: role === "assistant" ? splitManagerReferences(text).text : text,
@@ -254,7 +286,8 @@ export function managerForegroundFromEnv(
       } else {
         let submissionAttempted = false;
         try {
-          assignment = await runtime.submitTurn(session, prompt, turnId, () => { submissionAttempted = true; });
+          const nativePrompt = turn.skillPrompt ?? await prepareSkill(runtime, conversation, session, turnId, prompt);
+          assignment = await runtime.submitTurn(session, nativePrompt, turnId, () => { submissionAttempted = true; });
         } catch (error) {
           if ((!submissionAttempted || definiteRefusal(error)) && conversation.refuseTurn(session.id, turnId)) {
             sendError(response, 409, "Hermes refused this turn. Check the Manager connection and send again.");

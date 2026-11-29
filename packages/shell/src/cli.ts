@@ -8,6 +8,7 @@ import { settingsPath } from "@praxis/settings";
 import { serveSettings } from "@praxis/settings/http";
 import { CodexDelegationError, codexDelegationFromEnv } from "./codex-delegation.js";
 import { managerForegroundFromEnv } from "./manager-foreground.js";
+import type { RenderManagerSkill } from "./manager-skill-command.js";
 import { overviewRoutesFromEnv } from "./overview-server.js";
 import { reportsRoutesFromEnv } from "./reports-server.js";
 
@@ -16,6 +17,7 @@ const desktopConnection: {
   ready(): Promise<boolean>;
   readManagerContext(sessionId: string): Promise<unknown>;
   readManagerSkills(): Promise<unknown>;
+  renderManagerSkill: RenderManagerSkill;
 } | undefined = desktopLaunch && process.env.PRAXIS_MANAGED_HOME
   ? await import(new URL("../../setup/desktop-setup-runtime.mjs", import.meta.url).href)
     .then(({ restoreDesktopConnection }) => restoreDesktopConnection(process.env.PRAXIS_MANAGED_HOME))
@@ -45,6 +47,7 @@ const kanban = await kanbanRoutesFromEnv();
 const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => codex.list()));
 const managerForeground = managerForegroundFromEnv(
   config, overview?.readManagerResources, desktopConnection?.readManagerContext, desktopConnection?.readManagerSkills,
+  desktopConnection?.renderManagerSkill,
 );
 const reports = await reportsRoutesFromEnv(config);
 const assets = new Map([

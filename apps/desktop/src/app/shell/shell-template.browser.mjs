@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { installManagerFixture } from "../features/manager/manager-browser-fixture.mjs";
 import { desktopBrowserSuite } from "./desktop-browser-fixture.mjs";
 
 const { open, capture } = desktopBrowserSuite();
@@ -15,6 +16,13 @@ async function command(page, value) {
 
 async function heading(page, name) {
   await page.getByRole("heading", { level: 1, name, exact: true }).waitFor();
+}
+
+async function unlockManager(page) {
+  const form = page.getByRole("form", { name: "Open Manager" });
+  await form.getByLabel("Operator token").fill("test-operator");
+  await form.getByRole("button", { name: "Open manager", exact: true }).click();
+  await page.getByRole("button", { name: "Lock manager" }).waitFor();
 }
 
 async function assertLayout(page) {
@@ -296,34 +304,46 @@ test("/update checks and installs a preview through the native bridge", async (t
   await feedback.getByText("Praxis 0.1.1-preview.2.1 is up to date.").waitFor();
 });
 
-test("/skills and /tools show the current Hermes catalog in the Manager", async (t) => {
-  const page = await open(t, { width: 800, height: 700 }, "manager-hermes-catalog", "", {
-    initialize: () => {
-      window.isTauri = true;
-      window.__TAURI_INTERNALS__ = {
-        async invoke(name, args) {
-          if (name === "host_status") {
-            return { stage: "ready", managerConnection: "connected", nodeVersion: "24.22.3", deviceOperator: true };
-          }
-          if (name === "unlock_manager") return { messages: [], context: null };
-          if (name === "manager_catalog") {
-            return args.kind === "skills"
-              ? [{ name: "user-skill", description: "A user-created Hermes skill.", available: true }]
-              : [{ name: "kanban", description: "Native Kanban", available: true },
-                { name: "browser", description: "Browser automation", available: false }];
-          }
-          throw new Error("Unexpected fixture command " + name);
-        },
-      };
+test("a typed Hermes skill with arguments starts a Manager turn directly", async (t) => {
+  const page = await open(t, { width: 800, height: 700 }, "manager-skill-command", "", {
+    initialize: installManagerFixture,
+    initializeArg: { skills: [{ name: "user-skill", description: "A user-created Hermes skill.", available: true }] },
+  });
+  await unlockManager(page);
+  const prompt = "/user-skill Keep THIS case.\nApply it to the current report.";
+  await command(page, prompt);
+  await page.waitForFunction(() => window.managerFixture.requests().length === 1, null, { timeout: 2500 });
+  assert.equal(await page.evaluate(() => window.managerFixture.requests()[0].prompt), prompt);
+  assert.equal(await page.getByRole("region", { name: "Hermes skills" }).count(), 0);
+});
+
+test("the composer suggests available Hermes skills without a skills panel", async (t) => {
+  const page = await open(t, { width: 800, height: 700 }, "manager-skill-suggestions", "", {
+    initialize: installManagerFixture,
+    initializeArg: {
+      refusedPrompts: ["/skills"],
+      skills: [{ name: "user-disabled", description: "Disabled skill", available: false },
+        { name: "tools", description: "Shadowed skill", available: true }],
+      tools: [{ name: "kanban", description: "Native Kanban", available: true },
+        { name: "browser", description: "Browser automation", available: false }],
     },
   });
-  await page.getByRole("button", { name: "Lock manager" }).waitFor();
-  await commandField(page).fill("/sk");
-  await page.getByRole("option", { name: /\/skills.*Hermes skills/ }).waitFor();
+  await unlockManager(page);
   await command(page, "/skills");
-  const skills = page.getByRole("region", { name: "Hermes skills" });
-  await skills.getByText("user-skill", { exact: true }).waitFor();
-  await skills.getByText("A user-created Hermes skill.", { exact: true }).waitFor();
+  await page.getByText("Hermes skill command unavailable. Check the name and your Hermes profile.").waitFor();
+  assert.equal(await page.getByRole("region", { name: "Hermes skills" }).count(), 0);
+  await page.evaluate(() => window.managerFixture.addSkill({
+    name: "user-late-skill", description: "Newly added skill", available: true,
+  }));
+  await commandField(page).fill("/user-");
+  const skill = page.getByRole("option", { name: /\/user-late-skill.*Newly added skill/ });
+  await skill.waitFor();
+  assert.equal(await page.getByRole("option", { name: /user-disabled/ }).count(), 0);
+  await commandField(page).press("ArrowDown");
+  await commandField(page).press("Enter");
+  assert.equal(await page.evaluate(() => window.managerFixture.requests().at(-1).prompt), "/user-late-skill");
+  await commandField(page).fill("/tool");
+  assert.equal(await page.getByRole("option", { name: /Shadowed skill/ }).count(), 0);
   await command(page, "/tools");
   const tools = page.getByRole("region", { name: "Hermes toolsets" });
   await tools.getByText("kanban", { exact: true }).waitFor();

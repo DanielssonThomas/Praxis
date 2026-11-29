@@ -44,7 +44,7 @@ export class ShellTemplate {
 
   protected async submit(value: string): Promise<void> {
     if (!this.access.open()) return;
-    const command = resolveCommand(value, this.navigation.view().id);
+    const command = resolveCommand(value, this.navigation.view().id, this.managerCommands.composerContext() !== null);
     switch (command.kind) {
       case "empty":
         return;
@@ -61,14 +61,14 @@ export class ShellTemplate {
         this.navigation.command.reset();
         await this.updateDesktop();
         return;
-      case "manager-catalog": {
+      case "manager-toolsets": {
         if (this.navigation.view().id !== managerView.id) {
           this.feedback.set("Open Manager to see its Hermes capabilities.");
           return;
         }
         this.navigation.command.reset();
         this.feedback.set("Reading the Hermes catalog…");
-        const error = await this.managerCommands.showCatalog(command.catalog);
+        const error = await this.managerCommands.showToolsets();
         if (this.navigation.view().id === managerView.id) this.feedback.set(error ?? "");
         return;
       }

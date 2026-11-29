@@ -241,6 +241,21 @@ export async function restoreDesktopConnection(root) {
   });
   const profileHome = managerProfileHome(root, state);
   const runtimeHome = state.sharedCodexHome ?? managerHome(root);
+  async function managedSkills(request) {
+    const python = await hermesPython(runtimeHome, [state.binary]);
+    if (!python) throw new Error("The Hermes skills runtime is unavailable.");
+    const script = fileURLToPath(new URL("./hermes-manager-skills.py", import.meta.url));
+    const operation = run(python, ["-X", "utf8", "-I", script], {
+      env: { ...hermesEnvironment(profileHome), HERMES_PLATFORM: "api_server" },
+      timeout: request ? 15_000 : 6_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024,
+    });
+    // Send arguments over stdin so chat text never appears in the process command line.
+    operation.child.stdin.on("error", () => {});
+    operation.child.stdin.end(JSON.stringify(request));
+    const { stdout } = await operation;
+    return JSON.parse(stdout);
+  }
+
   return {
     ready: () => mcpAvailable(state),
     async readManagerContext(sessionId) {
@@ -252,15 +267,12 @@ export async function restoreDesktopConnection(root) {
       });
       return JSON.parse(stdout);
     },
-    async readManagerSkills() {
-      const python = await hermesPython(runtimeHome, [state.binary]);
-      if (!python) throw new Error("The Hermes skills runtime is unavailable.");
-      const script = fileURLToPath(new URL("./hermes-manager-skills.py", import.meta.url));
-      const { stdout } = await run(python, ["-X", "utf8", "-I", script], {
-        env: { ...hermesEnvironment(profileHome), HERMES_PLATFORM: "api_server" },
-        timeout: 6_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024,
-      });
-      return JSON.parse(stdout);
+    readManagerSkills: () => managedSkills(null),
+    async renderManagerSkill(name, instruction, sessionId) {
+      const result = await managedSkills({ name, instruction, sessionId });
+      if (typeof result === "string" && result.length) return result;
+      if (result === null) return null;
+      throw new Error("Hermes returned an invalid skill turn.");
     },
   };
 }
