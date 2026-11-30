@@ -224,7 +224,7 @@ async function materializedSource(checkout: string, staged: string) {
   return checksum.digest("hex");
 }
 
-export async function workerApplicationSource(record: Record, stage: "pre_assignment" | "post_work") {
+export async function workerApplicationGitState(record: Record, stage: "pre_assignment" | "post_work") {
   if (!record.staged) throw new Error("The worker checkout has no qualified physical identity.");
   await inspect(record);
   const head = (await git(record.path, "rev-parse", "--verify", "HEAD")).trim();
@@ -247,6 +247,11 @@ export async function workerApplicationSource(record: Record, stage: "pre_assign
   if (stage === "pre_assignment" && (head !== record.source.revision || changed)) {
     throw new Error("The prepared source has changed from the approved Git base.");
   }
+  return { head, changed };
+}
+
+export async function workerApplicationSource(record: Record, stage: "pre_assignment" | "post_work") {
+  const { head, changed } = await workerApplicationGitState(record, stage);
   const staged = await git(record.path, "ls-files", "--stage", "-z");
   const materialized = await materializedSource(record.path, staged);
   if ((await git(record.path, "rev-parse", "--verify", "HEAD")).trim() !== head ||

@@ -16,7 +16,7 @@ import { workerBrowserDirectory } from "./project-preparation/browser.js";
 import { verifyWorkerApplication } from "./worker-application/index.js";
 import {
   alreadyRemoved, inspectWorktreeRetention, prepareWorkerWorktree, removeWorkerWorktree,
-  resolveWorkerBase, verifyWorkerPreparation, workerRootFor,
+  resolveWorkerBase, verifyWorkerPreparation, workerApplicationGitState, workerRootFor,
 } from "./worker-worktree-git.js";
 
 const checkoutId = z.string().regex(/^checkout_[a-f0-9-]{36}$/);
@@ -202,6 +202,7 @@ export class HermesWorktreeService implements TaskDelegation {
       const current = await this.plan(request).catch(() => { throw invalidated(); });
       if (current.scopeDigest !== expected) throw invalidated();
       await verifyWorkerPreparation(state.record);
+      if (readiness.application) await workerApplicationGitState(state.record, "pre_assignment");
       await reauthorize();
       const submitting = this.lifecycle.advance(state, { dispatch: "submitting" });
       if (!submitting) throw invalidated();

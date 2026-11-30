@@ -28,7 +28,8 @@ const request = {
     action: { schemaVersion: 1, id: "action_worktree_request", kind: "task.delegate", target: { kind: "task", id: task.id } } },
 };
 
-async function prepare(t, { loseReceipt = false, holdVerification = false, launchNative, projectPreparation, applicationVerification = false } = {}) {
+async function prepare(t, { loseReceipt = false, holdVerification = false, launchNative, projectPreparation,
+  applicationVerification = false, changeTrackedSource = false } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-approved-worktree-")));
   const hosts = [];
   let runtime;
@@ -56,6 +57,11 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
       await writeFile(join(repository, ".gitignore"), "ignored-cache.txt\nprepared.marker\n");
       await writeFile(join(repository, "app.cjs"), "throw new Error('This fixture does not supply an owned application runner.');\n");
       await writeFile(join(repository, "verify.cjs"), 'require("node:fs").writeFileSync("premature.marker", "unowned verification");\n');
+    }
+    if (changeTrackedSource) {
+      manifest.scripts.postinstall = "node change-tracked.cjs";
+      await writeFile(join(repository, "change-tracked.cjs"),
+        'require("node:fs").writeFileSync("base.txt", "changed by controlled lifecycle");\n');
     }
     await writeFile(join(repository, "package.json"), JSON.stringify(manifest));
     await writeFile(join(repository, "package-lock.json"), JSON.stringify({
@@ -322,6 +328,24 @@ test("an app declaration preserves isolated installs when the native app owner i
   assert.equal(readiness.phases.find(({ id }) => id === "verification").status, "unavailable");
   assert.equal(await readFile(join(checkout, "prepared.marker"), "utf8"), "native npm lifecycle");
   await assert.rejects(access(join(checkout, "premature.marker")), { code: "ENOENT" });
+});
+
+test("a declared app never dispatches after postinstall modifies the approved tracked source", { timeout: 30_000 }, async (t) => {
+  const { host, native, database, repository } = await prepare(t, {
+    projectPreparation: "compatible_downloads", applicationVerification: true, changeTrackedSource: true,
+  });
+  const decision = await host.request("/api/activity/decision", await approval(host));
+  assert.notEqual(decision.body.state, "resolved");
+  await assert.rejects(access(native), { code: "ENOENT" });
+  const store = new OperationalStore(database);
+  try {
+    const [{ record }] = store.workerWorktrees.list();
+    assert.equal(record.dispatch, "unsubmitted");
+    assert.equal(record.projectReadiness.status, "failed");
+    assert.match(record.projectReadiness.application.detail, /approved Git source changed/);
+    assert.equal(await readFile(join(record.path, "base.txt"), "utf8"), "changed by controlled lifecycle");
+    assert.match(await readFile(join(repository, "base.txt"), "utf8"), /another branch/);
+  } finally { store.close(); }
 });
 
 

@@ -9,7 +9,7 @@ import { qualifiedWorkerBrowsers } from "../project-preparation/browser.js";
 import { cacheKey } from "../project-preparation/cache.js";
 import { inspectProject, projectInputsUnchanged, qualifyProject } from "../project-preparation/project.js";
 import { preparationEnvironment } from "../project-preparation/tools.js";
-import { workerApplicationSource } from "../worker-worktree-git.js";
+import { workerApplicationGitState, workerApplicationSource } from "../worker-worktree-git.js";
 import { ApplicationOwner, installedOwner } from "./helper.js";
 
 type Worktrees = OperationalStore["workerWorktrees"];
@@ -86,9 +86,16 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
     !Number.isInteger(capacity) || capacity < 1 || capacity > 4) {
     return unavailable("The worker does not have an exact prepared checkout.");
   }
+  const worktree = first.record;
+  if (stage === "pre_assignment") {
+    try { await workerApplicationGitState(worktree, stage); }
+    catch {
+      update({ status: "failed", detail: "The approved Git source changed or could not be confirmed after preparation. The checkout was preserved." });
+      return state;
+    }
+  }
   const executable = await installedOwner();
   if (!executable) return unavailable("Native ownership for worker applications is unavailable on this host.");
-  const worktree = first.record;
   const release = stage === "post_work" ? worktree.native : undefined;
   if (stage === "post_work" && (worktree.dispatch !== "settled" || !release?.runId ||
       !["done", "archived"].includes(release.status))) {
