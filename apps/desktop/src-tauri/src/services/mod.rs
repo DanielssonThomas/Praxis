@@ -15,6 +15,8 @@ mod setup_codex;
 pub(crate) mod update;
 #[cfg(windows)]
 mod windows_runtime;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) mod worker_application;
 pub(crate) mod workspace_discovery;
 pub(crate) mod workspace_relocation;
 pub(crate) mod workspaces;

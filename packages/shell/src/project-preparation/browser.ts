@@ -1,11 +1,12 @@
-import { cp, lstat, realpath } from "node:fs/promises";
+import { cp, lstat, realpath, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { isWithin, readGitMetadata } from "../git-layout.js";
+import { isWithin, readGitMetadata, rejectRedirects } from "../git-layout.js";
 import { cacheKey, removeManagedRegistration, validateCacheTree, withDownloadStore } from "./cache.js";
 import { runTool, runtimeLibc } from "./tools.js";
 
 export const workerBrowserDirectory = ".praxis-playwright";
+const browserReceipt = "praxis-browser-compatibility.json";
 const launch = `
 const [modulePath, ...browsers] = process.argv.slice(1);
 const playwright = require(modulePath);
@@ -16,8 +17,7 @@ const playwright = require(modulePath);
   }
 })().catch(() => { process.exitCode = 1; });`;
 
-export async function prepareBrowsers(checkout: string, workspaceCache: string, browsers: string[],
-  environment: NodeJS.ProcessEnv, authorize: () => Promise<void>, budget: (maximum: number) => number) {
+async function browserPlan(checkout: string, browsers: string[]) {
   let cli: string, version: string, manifest: string;
   try {
     const project = createRequire(join(checkout, "package.json"));
@@ -33,16 +33,37 @@ export async function prepareBrowsers(checkout: string, workspaceCache: string, 
       installed = createRequire(publisher).resolve("playwright-core/package.json");
     }
     cli = await realpath(join(dirname(installed), "cli.js"));
-    if (!isWithin(checkout, cli) || !(await lstat(cli)).isFile()) return false;
+    if (!isWithin(checkout, cli) || !(await lstat(cli)).isFile()) return;
     const packagePath = dirname(cli);
     const data = JSON.parse(await readGitMetadata(join(packagePath, "package.json"), 64_000) ?? "{}");
-    if (data.name !== "playwright-core" || !/^\d+\.\d+\.\d+$/.test(data.version)) return false;
+    if (data.name !== "playwright-core" || !/^\d+\.\d+\.\d+$/.test(data.version)) return;
     version = data.version;
     manifest = await readGitMetadata(join(packagePath, "browsers.json"), 128_000) ?? "";
-    if (!manifest) return false;
-  } catch { return false; }
+    if (!manifest) return;
+  } catch { return; }
   const included = [...browsers].sort();
   const key = cacheKey(["playwright", 1, version, manifest, process.platform, process.arch, runtimeLibc ?? null, included]);
+  return { cli, key, included };
+}
+
+export async function qualifiedWorkerBrowsers(checkout: string, browsers: string[]) {
+  const plan = await browserPlan(checkout, browsers);
+  if (!plan) return;
+  try {
+    const path = join(checkout, workerBrowserDirectory);
+    await rejectRedirects(path);
+    if (await realpath(path) !== path ||
+        await readGitMetadata(join(path, browserReceipt), 128) !== plan.key) return;
+    await validateCacheTree(path);
+    return { path, key: plan.key };
+  } catch { return; }
+}
+
+export async function prepareBrowsers(checkout: string, workspaceCache: string, browsers: string[],
+  environment: NodeJS.ProcessEnv, authorize: () => Promise<void>, budget: (maximum: number) => number) {
+  const plan = await browserPlan(checkout, browsers);
+  if (!plan) return false;
+  const { cli, key, included } = plan;
   return withDownloadStore(workspaceCache, key, async (downloads) => {
     const env = { ...environment, PLAYWRIGHT_BROWSERS_PATH: downloads, PLAYWRIGHT_SKIP_BROWSER_GC: "1" };
     await authorize();
@@ -57,6 +78,7 @@ export async function prepareBrowsers(checkout: string, workspaceCache: string, 
     try { await lstat(target); return false; }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     await cp(downloads, target, { recursive: true, force: false, errorOnExist: true });
+    await writeFile(join(target, browserReceipt), key, { flag: "wx" });
     return true;
   }, { publish: (completed) => completed, waitMs: budget(45_000) });
 }

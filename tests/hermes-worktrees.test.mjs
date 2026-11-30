@@ -28,7 +28,8 @@ const request = {
     action: { schemaVersion: 1, id: "action_worktree_request", kind: "task.delegate", target: { kind: "task", id: task.id } } },
 };
 
-async function prepare(t, { loseReceipt = false, holdVerification = false, launchNative, projectPreparation } = {}) {
+async function prepare(t, { loseReceipt = false, holdVerification = false, launchNative, projectPreparation,
+  applicationVerification = false, changeTrackedSource = false, holdFinalAuthorization = false, holdFinalSource = false } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-approved-worktree-")));
   const hosts = [];
   let runtime;
@@ -50,6 +51,18 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
   if (projectPreparation) {
     const manifest = { name: "praxis-prepared-project", version: "1.0.0", private: true,
       packageManager: "npm@11.19.1", scripts: { install: "node materialize.cjs" } };
+    if (applicationVerification) {
+      Object.assign(manifest.scripts, { start: "node app.cjs", verify: "node verify.cjs" });
+      manifest.praxisPreparation = { application: { start: "start", readyPath: "/health" }, verify: "verify" };
+      await writeFile(join(repository, ".gitignore"), "ignored-cache.txt\nprepared.marker\n");
+      await writeFile(join(repository, "app.cjs"), "throw new Error('This fixture does not supply an owned application runner.');\n");
+      await writeFile(join(repository, "verify.cjs"), 'require("node:fs").writeFileSync("premature.marker", "unowned verification");\n');
+    }
+    if (changeTrackedSource) {
+      manifest.scripts.postinstall = "node change-tracked.cjs";
+      await writeFile(join(repository, "change-tracked.cjs"),
+        'require("node:fs").writeFileSync("base.txt", "changed by controlled lifecycle");\n');
+    }
     await writeFile(join(repository, "package.json"), JSON.stringify(manifest));
     await writeFile(join(repository, "package-lock.json"), JSON.stringify({
       name: manifest.name, version: manifest.version, lockfileVersion: 3, requires: true,
@@ -105,23 +118,53 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
     import child from "node:child_process";
     import { syncBuiltinESMExports } from "node:module";
     import { existsSync, readFileSync, writeFileSync } from "node:fs";
+    import files from "node:fs/promises";
     import { EventEmitter } from "node:events";
     import { basename } from "node:path";
     import { DatabaseSync } from "node:sqlite";
     import { promisify } from "node:util";
+    const readFile = files.readFile;
+    function prepared() {
+      const database = new DatabaseSync(${JSON.stringify(database)}, { readOnly: true });
+      try {
+        const exists = database.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'worker_worktree'").get();
+        return exists && database.prepare("SELECT 1 FROM worker_worktree WHERE json_extract(payload, '$.preparation') = 'ready'").get();
+      } finally { database.close(); }
+    }
+    function holdUntilReleased() {
+      writeFileSync(${JSON.stringify(verificationStarted)}, "waiting");
+      return new Promise((resolve) => {
+        const waiting = setInterval(() => {
+          if (!existsSync(${JSON.stringify(verificationReleased)})) return;
+          clearInterval(waiting);
+          resolve();
+        }, 20);
+        waiting.unref();
+      });
+    }
+    let readyReads = 0;
+    if (${holdFinalAuthorization}) files.readFile = async function (path, ...options) {
+      const value = await readFile(path, ...options);
+      if (path === ${JSON.stringify(authority)} && prepared() && ++readyReads === 2) await holdUntilReleased();
+      return value;
+    };
     const execFile = child.execFile;
     let verifications = 0;
+    let heldFinalSource = false;
     child.execFile = function (executable, args, options, callback) {
+      if (${holdFinalSource} && !heldFinalSource && args.includes("diff") && args.includes("--binary") &&
+          basename(args[args.indexOf("-C") + 1] ?? "").startsWith("worker_") && prepared()) {
+        heldFinalSource = true;
+        return execFile(executable, args, options, async (...result) => {
+          await holdUntilReleased();
+          callback(...result);
+        });
+      }
       if (${holdVerification} && args.at(-1) === "HEAD" && args.at(-2) === "--verify" &&
           basename(args[args.indexOf("-C") + 1] ?? "").startsWith("worker_") && ++verifications === 2) {
-        return execFile(executable, args, options, (...result) => {
-          writeFileSync(${JSON.stringify(verificationStarted)}, "ready");
-          const release = setInterval(() => {
-            if (!existsSync(${JSON.stringify(verificationReleased)})) return;
-            clearInterval(release);
-            callback(...result);
-          }, 20);
-          release.unref();
+        return execFile(executable, args, options, async (...result) => {
+          await holdUntilReleased();
+          callback(...result);
         });
       }
       if (executable !== process.execPath || (!args.includes("kanban") && args[0] !== "--version")) {
@@ -222,7 +265,7 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
       ownedPaths: runtime ? ["native-canary.txt"] : ["base.txt"] },
   ] }));
   return { root, host, open, git, revision, repository, native, selected, boardDatabase, database, board,
-    authority, verificationStarted, verificationReleased };
+    authority, enrollment, verificationStarted, verificationReleased };
 }
 
 async function approval(host, requestId = request.id) {
@@ -302,6 +345,83 @@ for (const mode of ["compatible_downloads", "on_demand", "evaluate_migration"]) 
       assert.equal(install.status, "completed");
       assert.ok(install.durationMs >= 0);
     }
+  });
+}
+
+test("an app declaration preserves isolated installs when the native app owner is unavailable", { timeout: 30_000 }, async (t) => {
+  const { host, native } = await prepare(t, { projectPreparation: "compatible_downloads", applicationVerification: true });
+  const decision = await host.request("/api/activity/decision", await approval(host));
+  assert.equal(decision.body.state, "resolved");
+  const { workspace_path: checkout } = JSON.parse(await readFile(native, "utf8"));
+  const readiness = (await pane(host)).worktree.projectReadiness;
+  assert.equal(readiness.status, "prepared", "a declared app should retain its completed dependent install");
+  assert.equal(readiness.phases.find(({ id }) => id === "verification").status, "unavailable");
+  assert.equal(await readFile(join(checkout, "prepared.marker"), "utf8"), "native npm lifecycle");
+  await assert.rejects(access(join(checkout, "premature.marker")), { code: "ENOENT" });
+});
+
+test("a declared app never dispatches after postinstall modifies the approved tracked source", { timeout: 30_000 }, async (t) => {
+  const { host, native, database, repository } = await prepare(t, {
+    projectPreparation: "compatible_downloads", applicationVerification: true, changeTrackedSource: true,
+  });
+  const decision = await host.request("/api/activity/decision", await approval(host));
+  assert.notEqual(decision.body.state, "resolved");
+  await assert.rejects(access(native), { code: "ENOENT" });
+  const store = new OperationalStore(database);
+  try {
+    const [{ record }] = store.workerWorktrees.list();
+    assert.equal(record.dispatch, "unsubmitted");
+    assert.equal(record.projectReadiness.status, "failed");
+    assert.match(record.projectReadiness.application.detail, /approved Git source changed/);
+    assert.equal(await readFile(join(record.path, "base.txt"), "utf8"), "changed by controlled lifecycle");
+    assert.match(await readFile(join(repository, "base.txt"), "utf8"), /another branch/);
+  } finally { store.close(); }
+});
+
+test("the final application handoff refuses source changes during asynchronous reauthorization", { timeout: 30_000 }, async (t) => {
+  const { host, native, database, verificationStarted, verificationReleased } = await prepare(t, {
+    projectPreparation: "compatible_downloads", applicationVerification: true, holdFinalAuthorization: true,
+  });
+  const executing = host.request("/api/activity/decision", await approval(host));
+  const store = new OperationalStore(database);
+  try {
+    try {
+      await until(async () => { try { await access(verificationStarted); return true; } catch { return false; } },
+        "The final authorization did not reach its controlled delay.", 8_000);
+      const [{ record }] = store.workerWorktrees.list();
+      await writeFile(join(record.path, "base.txt"), "changed during final authorization");
+    } finally { await writeFile(verificationReleased, "release"); }
+    const decision = await executing;
+    assert.equal(decision.body.state, "invalidated");
+    await assert.rejects(access(native), { code: "ENOENT" });
+    const [{ record }] = store.workerWorktrees.list();
+    assert.equal(record.dispatch, "unsubmitted");
+    assert.equal(record.projectReadiness.application.status, "interrupted");
+    assert.equal(await readFile(join(record.path, "base.txt"), "utf8"), "changed during final authorization");
+  } finally { store.close(); }
+});
+
+for (const changed of ["assignment", "application capacity"]) {
+  test("the native claim rejects changes to " + changed + " during the final source check", { timeout: 30_000 }, async (t) => {
+    const { root, host, native, enrollment, verificationStarted, verificationReleased } = await prepare(t, {
+      projectPreparation: "compatible_downloads", applicationVerification: true, holdFinalSource: true,
+    });
+    const executing = host.request("/api/activity/decision", await approval(host));
+    try {
+      await until(async () => { try { await access(verificationStarted); return true; } catch { return false; } },
+        "The final source check did not reach its controlled delay.", 8_000);
+      if (changed === "assignment") {
+        const current = JSON.parse(await readFile(enrollment, "utf8"));
+        current.assignments[0].ownedPaths = ["replacement.txt"];
+        await writeFile(enrollment, JSON.stringify(current));
+      } else {
+        const path = join(root, "settings.json");
+        const current = JSON.parse(await readFile(path, "utf8"));
+        await writeFile(path, JSON.stringify({ ...current, workerApplicationCapacity: 3 }));
+      }
+    } finally { await writeFile(verificationReleased, "release"); }
+    assert.equal((await executing).body.state, "invalidated");
+    await assert.rejects(access(native), { code: "ENOENT" });
   });
 }
 

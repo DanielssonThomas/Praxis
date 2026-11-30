@@ -35,6 +35,10 @@ tempfile = "3"
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
 tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["native-tls", "system-proxy"] }
+windows-sys = { version = "=0.61.2", features = [
+  "Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock",
+  "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading",
+] }
 
 [build-dependencies]
 tauri-build = "=2.7.6"

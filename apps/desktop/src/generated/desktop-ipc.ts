@@ -1075,6 +1075,7 @@ export type PortableSettings_Deserialize = {
 	memory: MemoryPreferences,
 	display: DisplayPreferences,
 	projectPreparation?: ProjectPreparationMode | null,
+	workerApplicationCapacity?: number | null,
 	reports?: ReportPreferences_Deserialize | null,
 };
 
@@ -1087,6 +1088,7 @@ export type PortableSettings_Serialize = {
 	memory: MemoryPreferences,
 	display: DisplayPreferences,
 	projectPreparation?: ProjectPreparationMode,
+	workerApplicationCapacity?: number,
 	reports?: ReportPreferences_Serialize,
 };
 
@@ -1151,6 +1153,7 @@ export type ProjectReadiness_Deserialize = {
 	manager?: ProjectPackageManager | null,
 	managerVersion?: string | null,
 	cache?: ProjectCacheUse | null,
+	application?: WorkerApplicationReceipt_Deserialize | null,
 	phases: ProjectPreparationPhase_Deserialize[],
 };
 
@@ -1161,6 +1164,7 @@ export type ProjectReadiness_Serialize = {
 	manager?: ProjectPackageManager,
 	managerVersion?: string,
 	cache?: ProjectCacheUse,
+	application?: WorkerApplicationReceipt_Serialize,
 	phases: ProjectPreparationPhase_Serialize[],
 };
 
@@ -1701,6 +1705,38 @@ export type UsageMeasurement = UsageMeasurement_Serialize | UsageMeasurement_Des
 export type UsageMeasurement_Deserialize = { metering: "unknown"; reason: string } | { metering: "reported"; inputTokens?: number | null; outputTokens?: number | null; cost?: UsageCost | null };
 
 export type UsageMeasurement_Serialize = { metering: "unknown"; reason: string } | { metering: "reported"; inputTokens: number | null; outputTokens: number | null; cost: UsageCost | null };
+
+export type WorkerApplicationCleanup = "closed" | "unverified";
+
+export type WorkerApplicationReceipt = WorkerApplicationReceipt_Serialize | WorkerApplicationReceipt_Deserialize;
+
+export type WorkerApplicationReceipt_Deserialize = {
+	stage: WorkerApplicationStage,
+	status: WorkerApplicationStatus,
+	detail: string,
+	sourceIdentity?: string | null,
+	inputDigest?: string | null,
+	artifactDirectory?: string | null,
+	endpoint?: string | null,
+	cleanup?: WorkerApplicationCleanup | null,
+	durationMs?: number | null,
+};
+
+export type WorkerApplicationReceipt_Serialize = {
+	stage: WorkerApplicationStage,
+	status: WorkerApplicationStatus,
+	detail: string,
+	sourceIdentity?: string,
+	inputDigest?: string,
+	artifactDirectory?: string,
+	endpoint?: string,
+	cleanup?: WorkerApplicationCleanup,
+	durationMs?: number,
+};
+
+export type WorkerApplicationStage = "pre_assignment" | "post_work";
+
+export type WorkerApplicationStatus = "waiting_capacity" | "starting" | "verifying" | "passed" | "failed" | "unavailable" | "interrupted";
 
 export type WorkerPreferences = WorkerPreferences_Serialize | WorkerPreferences_Deserialize;
 

@@ -21,7 +21,7 @@ export class SettingsFormOrganism {
     const fields = new FormData(form);
     const read = (name: string) => String(fields.get(name) ?? "").trim();
     const numberOrNull = (name: string) => read(name) === "" ? null : Number(read(name));
-    const { projectPreparation: _projectPreparation, ...settings } = this.settings();
+    const { projectPreparation: _projectPreparation, workerApplicationCapacity: _workerApplicationCapacity, ...settings } = this.settings();
     this.submitted.emit({
       ...settings,
       policy: {

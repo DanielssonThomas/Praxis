@@ -96,4 +96,28 @@ Qualified automatic preparation modes use bundled Node 24.22.3 with npm 11.19.1 
 
 A successful installation publishes only its compatible download store under the selected workspace's `praxis/cache`. Each worker install and browser directory is independently writable, and the cache outlives worker checkout cleanup. **Overview** records download reuse, frozen install duration and available lifecycle observations. It shows browser and application verification when the project declares them. An interrupted or failed installation keeps the checkout available for diagnosis.
 
-Name an existing application verification script under `praxisPreparation.verify` in `package.json`. Overview records the declaration and waits for a worker-owned application endpoint. Optionally declare `praxisPreparation.browsers` as a list of the project's installed Playwright browsers (`chromium`, `firefox`, or `webkit`). Praxis checks the locked Playwright version, prepares and launches those browsers using a compatible cache, and supplies the worker-local browser path in its brief. Operating-system dependencies and worker application ports have their own prerequisites.
+Name an existing application verification script under `praxisPreparation.verify` in `package.json`. Optionally declare `praxisPreparation.browsers` as a list of the project's installed Playwright browsers (`chromium`, `firefox`, or `webkit`). Praxis prepares and launches those browsers using the compatible cache, records that compatibility, and supplies the worker-local browser path in its brief.
+
+### Owned application checks
+
+On Windows x64, a project that uses automatic preparation can declare its application entry point and an HTTP readiness path.
+
+```json
+{
+  "scripts": {
+    "start:worker": "node application.mjs",
+    "verify:worker": "node verification.mjs"
+  },
+  "praxisPreparation": {
+    "application": { "start": "start:worker", "readyPath": "/health" },
+    "verify": "verify:worker",
+    "browsers": ["chromium"]
+  }
+}
+```
+
+The start script runs in the worker checkout and binds to its supplied `HOST` and `PORT`. Praxis checks that the Windows listener belongs to this exact Job and that the readiness path responds, then supplies `PRAXIS_APPLICATION_URL` to the verification script. Each run gets separate `PRAXIS_APP_DATA_DIR`, `PRAXIS_APP_BUILD_DIR` and `PRAXIS_BROWSER_PROFILE` locations. Use the supplied `PRAXIS_BROWSER_DOWNLOADS`, `PRAXIS_BROWSER_TRACES`, `PRAXIS_BROWSER_REPORTS` and `PRAXIS_VERIFICATION_ARTIFACTS` locations. Each script starts its own browser context or persistent profile. Windows uses short paths to the worker’s own prepared browser binaries on the same volume. If a project starts a Playwright MCP instance, give that session a new process and its own supplied browser profile.
+
+**Settings → Workspaces** sets the host's concurrent application checks from one to four. Overview shows capacity waits, startup, the verified endpoint, cleanup and workspace artifacts. Windows Job cleanup is independent of Git worktree retention. A native owner that cannot confirm cleanup keeps its reservation for recovery.
+
+Checks performed during preparation describe the approved, pre-assignment source. The verification receipt covers the physical worker checkout, Git revision and bounded materialized tracked source. Post-work checks require the exact settled worker run and a revision descended from its approved base. Stage or commit new source files before requesting a post-work check. Checks that exceed the source inspection limits or cannot qualify their inputs leave the checkout available for review. Existing tasks and platforms without qualified ownership can still prepare their dependencies and continue with the reported verification limitation.

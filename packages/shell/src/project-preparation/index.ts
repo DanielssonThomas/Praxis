@@ -11,13 +11,20 @@ import { preparationEnvironment, PreparationInterrupted, runTool, runtimeLibc } 
 type Worker = Parameters<OperationalStore["workerWorktrees"]["reserve"]>[0];
 type Readiness = NonNullable<Worker["projectReadiness"]>;
 type Phase = Readiness["phases"][number];
-type Input = { checkout: string; workspace: string; revision: string; mode: ProjectPreparationMode };
+type Application = NonNullable<Readiness["application"]>;
+type Input = {
+  checkout: string; workspace: string; revision: string; mode: ProjectPreparationMode;
+  runApplication?: (authorize: () => Promise<void>, budget: (cap: number) => number,
+    progress: (receipt: Application) => void) => Promise<Application>;
+};
 type Progress = (result: Readiness) => void;
 const elapsed = (start: number) => Math.round(performance.now() - start);
 
 export function stoppedReadiness(readiness: Readiness, status: "failed" | "interrupted", detail: string): Readiness {
   return { ...readiness, status, detail, phases: readiness.phases.map((phase) =>
-    phase.status === "running" ? { ...phase, status: "failed", detail } : phase) };
+    phase.status === "running" ? { ...phase, status: "failed", detail } : phase),
+  ...(readiness.application && ["waiting_capacity", "starting", "verifying"].includes(readiness.application.status)
+    ? { application: { ...readiness.application, status: "interrupted", detail } } : {}) };
 }
 
 function pnpmEvidence(output: string) {
@@ -154,13 +161,25 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
         ? "The declared Playwright browsers launched successfully."
         : "The project's Playwright version or browser prerequisites could not be verified.", elapsed(start));
     } else phase("browser", "skipped", "The project has no explicit Playwright preparation declaration.");
-    if (project.verify) phase("verification", "waiting",
+    const browsersReady = !project.browsers.length || readyBrowser;
+    let applicationReady = true;
+    if (browsersReady && project.application && input.runApplication) {
+      const app = await input.runApplication(check, budget, (receipt) => {
+        update({ application: receipt });
+        const status = receipt.status === "waiting_capacity" ? "waiting"
+          : receipt.status === "starting" || receipt.status === "verifying" ? "running"
+          : receipt.status === "passed" ? "completed"
+          : receipt.status === "unavailable" ? "unavailable" : "failed";
+        phase("verification", status, receipt.detail, receipt.durationMs);
+      });
+      applicationReady = app.status === "passed" || app.status === "unavailable";
+    } else if (project.verify) phase("verification", "waiting",
       "The declared " + project.verify + " script is waiting for the worker's application endpoint.");
     else phase("verification", "skipped", "The project has no declared application verification script.");
-    const completed = !project.browsers.length || readyBrowser;
+    const completed = browsersReady && applicationReady;
     update({ status: completed ? "prepared" : "failed", detail: completed
       ? "Project preparation completed in this worker checkout."
-      : "Browser prerequisites failed. Start a newly authorized worker session to prepare a fresh checkout." });
+      : "A declared prerequisite failed. Start a newly authorized worker session for a fresh checkout." });
     return state;
   } catch (error) {
     if (!authorized) throw error;

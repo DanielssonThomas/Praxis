@@ -62,7 +62,55 @@ pub(crate) struct ProjectReadiness {
     manager_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cache: Option<ProjectCacheUse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    application: Option<WorkerApplicationReceipt>,
     phases: Vec<ProjectPreparationPhase>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkerApplicationReceipt {
+    stage: WorkerApplicationStage,
+    status: WorkerApplicationStatus,
+    detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    input_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    artifact_directory: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cleanup: Option<WorkerApplicationCleanup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    duration_ms: Option<u32>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WorkerApplicationStage {
+    PreAssignment,
+    PostWork,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WorkerApplicationStatus {
+    WaitingCapacity,
+    Starting,
+    Verifying,
+    Passed,
+    Failed,
+    Unavailable,
+    Interrupted,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WorkerApplicationCleanup {
+    Closed,
+    Unverified,
 }
 
 #[derive(Deserialize, Serialize, Type)]

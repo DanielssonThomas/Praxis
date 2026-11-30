@@ -58,6 +58,7 @@ export const settingsSchema = z.strictObject({
   memory: z.strictObject({ enabled: z.boolean() }),
   display: z.strictObject({ autoPresent: z.boolean() }),
   projectPreparation: projectPreparationSchema.optional(),
+  workerApplicationCapacity: z.int().min(1).max(4).optional(),
   reports: reportPreferencesSchema.safeExtend({ clearedBefore: z.iso.datetime().optional() }).optional(),
 });
 export type Settings = z.infer<typeof settingsSchema>;

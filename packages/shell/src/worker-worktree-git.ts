@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
-import { lstat, opendir, realpath } from "node:fs/promises";
-import { delimiter, isAbsolute, join } from "node:path";
+import { createHash } from "node:crypto";
+import { lstat, open, opendir, realpath } from "node:fs/promises";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import type { OperationalStore } from "@praxis/state";
 import { gitDirectoryAnchor, isWithin, readGitLayout, rejectRedirects, requireLocalGitConfig } from "./git-layout.js";
@@ -172,6 +173,92 @@ export async function verifyWorkerPreparation(record: Record) {
     throw new Error("The staged revision differs from the approved Git base.");
   }
   return staged;
+}
+
+async function materializedSource(checkout: string, staged: string) {
+  const entries = staged.split("\0").filter(Boolean);
+  if (entries.length > 8192) throw new Error("The tracked worker source exceeds the automatic verification limit.");
+  const checksum = createHash("sha256");
+  const qualified = new Set<string>();
+  let remaining = 128 * 1024 * 1024;
+  const chunk = Buffer.allocUnsafe(64 * 1024);
+  for (const entry of entries) {
+    const match = /^100(?:644|755) [0-9a-f]{40,64} 0\t([\s\S]+)$/.exec(entry);
+    const name = match?.[1];
+    if (!name || /[\\:\uFFFD]/.test(name) || name.split("/").some((part) => !part || part === "." || part === "..")) {
+      throw new Error("The worker has unqualified tracked source paths.");
+    }
+    const path = join(checkout, name);
+    if (path === checkout || !isWithin(checkout, path)) throw new Error("The tracked source leaves the worker checkout.");
+    const parent = dirname(path);
+    if (!qualified.has(parent)) {
+      await rejectRedirects(parent);
+      qualified.add(parent);
+    }
+    const listed = await lstat(path, { bigint: true });
+    if (!listed.isFile() || listed.nlink !== 1n || listed.size > BigInt(remaining)) {
+      throw new Error("The materialized worker source is redirected or exceeds the automatic verification limit.");
+    }
+    const file = await open(path, "r");
+    try {
+      const first = await file.stat({ bigint: true });
+      if (!first.isFile() || first.ino !== listed.ino || first.dev !== listed.dev || first.size !== listed.size) {
+        throw new Error("The tracked worker source changed during inspection.");
+      }
+      checksum.update(entry).update("\0").update(String(first.size)).update("\0");
+      for (let offset = 0, size = Number(first.size); offset < size;) {
+        const { bytesRead } = await file.read(chunk, 0, Math.min(chunk.length, size - offset), offset);
+        if (!bytesRead) throw new Error("The tracked worker source changed during inspection.");
+        checksum.update(chunk.subarray(0, bytesRead));
+        offset += bytesRead;
+      }
+      const after = await file.stat({ bigint: true });
+      if (after.size !== first.size || after.mtimeNs !== first.mtimeNs || after.ctimeNs !== first.ctimeNs) {
+        throw new Error("The tracked worker source changed during inspection.");
+      }
+      remaining -= Number(first.size);
+    } finally {
+      await file.close();
+    }
+  }
+  return checksum.digest("hex");
+}
+
+export async function workerApplicationGitState(record: Record, stage: "pre_assignment" | "post_work") {
+  if (!record.staged) throw new Error("The worker checkout has no qualified physical identity.");
+  await inspect(record);
+  const head = (await git(record.path, "rev-parse", "--verify", "HEAD")).trim();
+  if (!objectId.test(head)) throw new Error("The worker revision is unavailable.");
+  const index = (await git(record.path, "ls-files", "-v", "-z")).split("\0").filter(Boolean);
+  if (index.some((entry) => !entry.startsWith("H "))) {
+    throw new Error("The worker has unqualified checkout state.");
+  }
+  if (await git(record.path, "ls-files", "--others", "-z", ...(stage === "pre_assignment" ? ["--exclude-standard"] : []),
+    "--exclude=node_modules/", "--exclude=.praxis-playwright/")) {
+    throw new Error("Stage or commit new source files before verifying this worker's changes.");
+  }
+  if (stage === "post_work") {
+    if (!objectId.test(record.source.revision)) throw new Error("The approved Git base is unavailable.");
+    await git(record.path, "merge-base", "--is-ancestor", record.source.revision, head).catch(() => {
+      throw new Error("The worker revision is outside its approved Git base history.");
+    });
+  }
+  const changed = await git(record.path, "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--");
+  if (stage === "pre_assignment" && (head !== record.source.revision || changed)) {
+    throw new Error("The prepared source has changed from the approved Git base.");
+  }
+  return { head, changed };
+}
+
+export async function workerApplicationSource(record: Record, stage: "pre_assignment" | "post_work") {
+  const { head, changed } = await workerApplicationGitState(record, stage);
+  const staged = await git(record.path, "ls-files", "--stage", "-z");
+  const materialized = await materializedSource(record.path, staged);
+  if ((await git(record.path, "rev-parse", "--verify", "HEAD")).trim() !== head ||
+      await git(record.path, "ls-files", "--stage", "-z") !== staged) {
+    throw new Error("The worker source changed during inspection.");
+  }
+  return { head, fingerprint: createHash("sha256").update(head).update("\0").update(changed).update("\0").update(materialized).digest("hex") };
 }
 
 export async function inspectWorktreeRetention(record: Record): Promise<"modified" | "unpublished" | "clean"> {

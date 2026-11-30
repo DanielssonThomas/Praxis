@@ -105,6 +105,11 @@ impl OwnedHost {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             command.creation_flags(CREATE_NO_WINDOW);
         }
+        command.env_remove("PRAXIS_WORKER_APPLICATION_HELPER");
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if let Ok(helper) = std::env::current_exe() {
+            command.env("PRAXIS_WORKER_APPLICATION_HELPER", helper);
+        }
         let mut child = command
             .arg(entrypoint)
             .current_dir(root)

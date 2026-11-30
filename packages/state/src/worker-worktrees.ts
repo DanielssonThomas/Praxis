@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { EventId, SessionId, TaskId, WorkspaceId } from "@praxis/contracts";
+import { initializeWorkerApplications, WorkerApplications, type WorkerApplicationReceipt } from "./worker-applications.js";
 
 type Source = {
   workspaceId: WorkspaceId; repositoryId: string; checkoutId: string;
@@ -24,6 +25,7 @@ export type ProjectReadiness = {
   manager?: "npm" | "pnpm";
   managerVersion?: string;
   cache?: "cold" | "warm";
+  application?: WorkerApplicationReceipt;
   phases: ProjectPreparationPhase[];
 };
 
@@ -51,6 +53,7 @@ export function initializeWorkerWorktrees(database: DatabaseSync): void {
       payload TEXT NOT NULL
     ) STRICT
   `);
+  initializeWorkerApplications(database);
 }
 
 type Stored = { payload: string; revision: number };
@@ -59,7 +62,10 @@ function decode(row: Stored) {
 }
 
 export class WorkerWorktrees {
-  constructor(private readonly database: DatabaseSync) {}
+  readonly applications: WorkerApplications;
+  constructor(private readonly database: DatabaseSync) {
+    this.applications = new WorkerApplications(database);
+  }
 
   reserve(entry: WorkerWorktreeRecord) {
     return this.database.prepare(`
@@ -81,7 +87,9 @@ export class WorkerWorktrees {
     const next = { ...current.record, ...change };
     const updated = this.database.prepare(`
       UPDATE worker_worktree SET revision = revision + 1, payload = ? WHERE id = ? AND revision = ?
-    `).run(JSON.stringify(next), next.id, current.revision).changes === 1;
+        AND (? = 0 OR NOT EXISTS (SELECT 1 FROM worker_application_lease
+          WHERE worker_id = worker_worktree.id AND status IN ('active', 'releasing')))
+    `).run(JSON.stringify(next), next.id, current.revision, change.retention === "removing" ? 1 : 0).changes === 1;
     return updated ? { record: next, revision: current.revision + 1 } : undefined;
   }
 }

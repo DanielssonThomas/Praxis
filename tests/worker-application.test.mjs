@@ -1,0 +1,178 @@
+import assert from "node:assert/strict";
+import { fork, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { OperationalStore } from "@praxis/state";
+import { WorkerBrowserBinaries } from "../packages/shell/dist/worker-application/browser-binaries.js";
+
+test("worker app capacity and Git removal use the same durable ownership fence", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "praxis-app-lease-"));
+  const database = join(temporary, "operations.sqlite");
+  const firstHost = new OperationalStore(database);
+  const secondHost = new OperationalStore(database);
+  t.after(async () => {
+    firstHost.close();
+    secondHost.close();
+    await rm(temporary, { recursive: true, force: true });
+  });
+  const first = firstHost.workerWorktrees;
+  const second = secondHost.workerWorktrees;
+  for (const suffix of ["a", "b", "c"]) {
+    assert.ok(first.reserve({ id: "worker_" + suffix.repeat(64), requestId: "event_" + suffix,
+      taskId: "task_" + suffix, sessionId: "session_" + suffix, path: join(temporary, suffix),
+      staged: { rootAnchor: "physical-root", gitAnchor: "physical-git" }, retention: "review" }));
+  }
+  const request = (suffix, lease, entries) => {
+    const workerId = "worker_" + suffix.repeat(64);
+    return { id: lease, workerId, revision: entries.find(workerId).revision,
+      sourceIdentity: "3".repeat(64), inputDigest: "4".repeat(64) };
+  };
+  const runA = request("a", "run-a", first);
+  const runB = request("b", "run-b", second);
+  assert.equal(first.applications.reserve(runA, 1), true);
+  assert.equal(second.applications.reserve(runB, 1), false);
+  assert.equal(first.applications.claimPort("run-a", 39_812), true);
+  assert.equal(first.applications.bind("run-a", process.pid, {
+    path: join(temporary, "unconfirmed.json"), nonce: "test-lease", anchor: "unconfirmed-directory",
+  }), true);
+  assert.equal(second.applications.owns("run-a", runA.workerId, process.pid), true);
+  assert.equal(second.advance(second.find(runA.workerId), { retention: "removing" }), undefined);
+  first.applications.settle("run-a", false);
+  assert.equal(second.applications.reserve(runB, 1), false, "an unverified native owner holds capacity");
+  assert.equal(second.applications.preventsCleanup(runA.workerId), true);
+
+  const runC = request("c", "run-c", second);
+  assert.ok(second.advance(second.find(runC.workerId), { retention: "removing" }));
+  assert.equal(first.applications.reserve(request("c", "run-d", first), 3), false);
+  assert.equal(second.applications.reserve(runB, 2), true);
+  assert.equal(second.applications.claimPort("run-b", 39_812), false);
+  assert.equal(second.applications.claimPort("run-b", 39_813), true);
+  second.applications.settle("run-b", true);
+  assert.ok(first.advance(first.find(runB.workerId), { retention: "removing" }));
+});
+
+test("a departed native guardian cannot free its lease without exact closure proof", async (t) => {
+  const temporary = await realpath(await mkdtemp(join(tmpdir(), "praxis-departed-guardian-")));
+  const store = new OperationalStore(join(temporary, "ops.sqlite"));
+  t.after(async () => {
+    store.close();
+    await rm(temporary, { recursive: true, force: true });
+  });
+  const operations = store.workerWorktrees;
+  const workerId = "worker_" + "d".repeat(64);
+  assert.ok(operations.reserve({ id: workerId, requestId: "event_app_guardian", taskId: "task_app_guardian",
+    sessionId: "session_app_guardian", path: join(temporary, "checkout"),
+    staged: { rootAnchor: "worker-directory", gitAnchor: "worker-git" }, retention: "review" }));
+  assert.ok(operations.applications.reserve({ id: "lease-d", workerId,
+    revision: operations.find(workerId).revision, sourceIdentity: "9".repeat(64), inputDigest: "x" }, 1));
+  const child = spawn(process.execPath, ["-e", ""], { windowsHide: true });
+  const exited = once(child, "exit");
+  const pid = child.pid;
+  const info = await lstat(temporary, { bigint: true });
+  const anchor = createHash("sha256").update([info.dev, info.ino, info.birthtimeNs].join("/")).digest("hex");
+  const path = join(temporary, "closed.json");
+  const nonce = "9d8e1052-0f3b-4387-86eb-e612891c610c";
+  assert.ok(operations.applications.bind("lease-d", pid, { path, nonce, anchor }));
+  await exited;
+  operations.applications.settle("lease-d", false);
+  assert.equal(operations.applications.preventsCleanup(workerId), true);
+  await writeFile(path, JSON.stringify({ pid, nonce: "a different owner" }));
+  assert.equal(operations.applications.preventsCleanup(workerId), true);
+  await writeFile(path, JSON.stringify({ pid, nonce }));
+  assert.equal(operations.applications.preventsCleanup(workerId), false);
+});
+
+test("short browser staging uses only independent worker binaries and preserves unexplained files", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-short-browser-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = join(root, "qualified");
+  const target = join(root, "short");
+  const original = join(source, "engine.exe");
+  const staged = join(target, "engine.exe");
+  await mkdir(source);
+  await writeFile(original, "qualified worker browser");
+  const bins = new WorkerBrowserBinaries(source, target);
+  await bins.prepare();
+  await bins.check();
+  assert.equal((await lstat(staged, { bigint: true })).ino, (await lstat(original, { bigint: true })).ino);
+  assert.equal((await lstat(original)).nlink, 2);
+  await writeFile(join(target, "other.txt"), "unexplained addition");
+  await assert.rejects(bins.check(), /unexplained entries/);
+  await bins.release();
+  assert.equal((await lstat(original)).nlink, 1);
+  assert.equal(await readFile(join(target, "other.txt"), "utf8"), "unexplained addition");
+
+  const other = join(root, "replacement");
+  const replacement = new WorkerBrowserBinaries(source, other);
+  await replacement.prepare();
+  await unlink(join(other, "engine.exe"));
+  await writeFile(join(other, "engine.exe"), "unexplained replacement");
+  await assert.rejects(replacement.check(), /binary changed/);
+  await replacement.release();
+  assert.equal(await readFile(join(other, "engine.exe"), "utf8"), "unexplained replacement");
+  assert.equal(await readFile(original, "utf8"), "qualified worker browser");
+});
+
+test("after staging is interrupted before native bind, another preparation can use the same qualified browser",
+  { timeout: 15_000 }, async (t) => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-browser-interruption-")));
+    const source = join(root, "qualified");
+    const previous = join(root, "previous");
+    const target = join(root, "new");
+    const database = join(root, "operations.sqlite");
+    const workerId = "worker_" + "a".repeat(64);
+    const store = new OperationalStore(database);
+    t.after(async () => {
+      store.close();
+      await rm(root, { recursive: true, force: true, maxRetries: 2 });
+    });
+    assert.ok(store.workerWorktrees.reserve({
+      id: workerId, requestId: "event_short", taskId: "task_short", sessionId: "session_short",
+      path: join(root, "checkout"), staged: { rootAnchor: "root", gitAnchor: "git" }, retention: "review",
+    }));
+    const revision = store.workerWorktrees.find(workerId).revision;
+    const scope = { workerId, revision, sourceIdentity: "a".repeat(64), inputDigest: "receipt" };
+    await mkdir(source);
+    await writeFile(join(source, "engine.exe"), "qualified independent engine");
+    const entry = join(root, "controller.mjs");
+    await writeFile(entry, `
+import { OperationalStore } from ${JSON.stringify(new URL("../packages/state/dist/index.js", import.meta.url).href)};
+import { WorkerBrowserBinaries } from ${JSON.stringify(new URL("../packages/shell/dist/worker-application/browser-binaries.js", import.meta.url).href)};
+const db = new OperationalStore(${JSON.stringify(database)});
+if (!db.workerWorktrees.applications.reserve(${JSON.stringify({ ...scope, id: "interrupted" })}, 1)) throw Error("fixture admission");
+await new WorkerBrowserBinaries(${JSON.stringify(source)}, ${JSON.stringify(previous)}).prepare();
+process.send("prepared");
+setInterval(() => {}, 1000);
+`);
+    const child = fork(entry, [], { windowsHide: true, stdio: ["ignore", "ignore", "inherit", "ipc"] });
+    const exited = once(child, "exit");
+    try {
+      const [ready] = await Promise.race([once(child, "message"), exited]);
+      assert.equal(ready, "prepared");
+      assert.equal((await lstat(join(source, "engine.exe"))).nlink, 2);
+      assert.equal(store.workerWorktrees.applications.reserve({ ...scope, id: "next" }, 1), false);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await exited;
+    }
+
+    const reopened = new OperationalStore(database);
+    try {
+      assert.ok(reopened.workerWorktrees.applications.reserve({ ...scope, id: "next" }, 1));
+      const next = new WorkerBrowserBinaries(source, target);
+      await next.prepare();
+      await next.check();
+      const [original, copied] = await Promise.all(["qualified", "new"].map((folder) =>
+        lstat(join(root, folder, "engine.exe"), { bigint: true })));
+      assert.notEqual(copied.ino, original.ino);
+      assert.equal(copied.nlink, 1n);
+      assert.equal(await readFile(join(target, "engine.exe"), "utf8"), "qualified independent engine");
+      await next.release();
+      assert.equal(await readFile(join(previous, "engine.exe"), "utf8"), "qualified independent engine");
+      assert.equal((await lstat(join(source, "engine.exe"))).nlink, 2);
+    } finally { reopened.close(); }
+  });
