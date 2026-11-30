@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, realpath, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, win32 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { OperationalStore } from "@praxis/state";
 import { gitDirectoryAnchor, isWithin, rejectRedirects } from "../git-layout.js";
@@ -188,7 +188,8 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
       PRAXIS_APP_DATA_DIR: data, PRAXIS_APP_BUILD_DIR: build, PRAXIS_BROWSER_PROFILE: profile,
       PRAXIS_VERIFICATION_ARTIFACTS: artifacts, PRAXIS_BROWSER_DOWNLOADS: downloads,
       PRAXIS_BROWSER_TRACES: traces, PRAXIS_BROWSER_REPORTS: reports,
-      ...(browser ? { PLAYWRIGHT_BROWSERS_PATH: browser.path } : {}),
+      // The qualified worker path may exceed Win32's ordinary executable length.
+      ...(browser ? { PLAYWRIGHT_BROWSERS_PATH: process.platform === "win32" ? win32.toNamespacedPath(browser.path) : browser.path } : {}),
     });
     const pid = owner.pid;
     if (!pid || (await owner.send({ command: "register", closure: { path: closure.path, nonce: closure.nonce } })).state !== "registered" ||

@@ -1,4 +1,4 @@
-use std::ffi::{OsStr, OsString, c_void};
+use std::ffi::{OsStr, c_void};
 use std::fs::OpenOptions;
 use std::io;
 use std::mem::{size_of, zeroed};
@@ -191,7 +191,7 @@ fn environment(application_url: Option<&str>) -> Vec<u16> {
     variables.sort_unstable_by_key(|(name, _)| name.to_string_lossy().to_ascii_uppercase());
     let mut block = Vec::new();
     for (name, value) in variables {
-        let mut entry = OsString::from(name);
+        let mut entry = name;
         entry.push("=");
         entry.push(value);
         block.extend(wide(&entry));
