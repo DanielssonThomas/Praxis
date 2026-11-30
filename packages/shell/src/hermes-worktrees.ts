@@ -11,7 +11,7 @@ import { readSettings, settingsPath, type ProjectPreparationMode } from "@praxis
 import { OperationalStore } from "@praxis/state";
 import { z } from "zod";
 import { confirmedTaskApproval, delegationRequest } from "./task-approval.js";
-import { prepareProject } from "./project-preparation/index.js";
+import { prepareProject, stoppedReadiness } from "./project-preparation/index.js";
 import { workerBrowserDirectory } from "./project-preparation/browser.js";
 import {
   alreadyRemoved, inspectWorktreeRetention, prepareWorkerWorktree, removeWorkerWorktree,
@@ -186,7 +186,9 @@ export class HermesWorktreeService implements TaskDelegation {
         if (!updated) throw uncertain();
         state = updated;
       });
-      if (readiness.status === "failed") throw new Error("The declared project preparation failed.");
+      if (readiness.status === "failed" || readiness.status === "interrupted") {
+        throw new Error("The declared project preparation failed.");
+      }
       const prepared = this.lifecycle.advance(state, { preparation: "ready" });
       if (!prepared) throw uncertain();
       state = prepared;
@@ -216,7 +218,8 @@ export class HermesWorktreeService implements TaskDelegation {
       const projectReadiness = state.record.projectReadiness;
       this.lifecycle.advance(state, { preparation: "interrupted", retention: "unverified",
         ...(projectReadiness?.status === "preparing"
-          ? { projectReadiness: { ...projectReadiness, status: "interrupted", detail: "The project preparation was interrupted." } } : {}) });
+          ? { projectReadiness: stoppedReadiness(projectReadiness, "interrupted",
+            "Project preparation was interrupted. Start a newly authorized worker session for a fresh checkout.") } : {}) });
       if (error instanceof ApprovalError) throw error;
       throw new Error("Praxis could not prepare the approved worktree. See Overview for the retained allocation.");
     }
@@ -268,7 +271,8 @@ export class HermesWorktreeService implements TaskDelegation {
       const projectReadiness = record.projectReadiness;
       save({ preparation: staged && !projectReadiness ? "ready" : "interrupted", retention: "unverified", staged,
         ...(projectReadiness?.status === "preparing"
-          ? { projectReadiness: { ...projectReadiness, status: "interrupted", detail: "The project preparation was interrupted." } } : {}) });
+          ? { projectReadiness: stoppedReadiness(projectReadiness, "interrupted",
+            "The previous owner stopped during preparation. Start a newly authorized worker session for a fresh checkout.") } : {}) });
       return state;
     }
     if (record.dispatch === "unsubmitted") {

@@ -4,6 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { gitDirectoryAnchor, rejectRedirects } from "../git-layout.js";
+import { PreparationInterrupted } from "./tools.js";
 
 type Entry = { owner: number | null; lease: string | null; complete: string | null };
 const absent = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
@@ -29,12 +30,14 @@ async function inspectDirectory(path: string) {
 export async function removeManagedRegistration(parent: string, name: string) {
   const path = join(parent, name);
   if (dirname(path) !== parent) throw new Error("The preparation registration is outside its cache.");
-  try { await lstat(path); }
+  try {
+    await inspectDirectory(parent);
+    await inspectDirectory(path);
+  }
   catch (error) {
     if (absent(error)) return;
     throw error;
   }
-  await inspectDirectory(path);
   await rm(path, { recursive: true, force: true });
 }
 
@@ -50,7 +53,7 @@ function ownerAlive(pid: number) {
   catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
 
-async function validateCacheTree(path: string, budget = { entries: 0 }, depth = 0): Promise<void> {
+export async function validateCacheTree(path: string, budget = { entries: 0 }, depth = 0): Promise<void> {
   if (depth > 24 || !(await lstat(path)).isDirectory()) throw new Error("The shared download store is not safe to reuse.");
   for await (const entry of await opendir(path)) {
     if (++budget.entries > 150_000 || (!entry.isDirectory() && !entry.isFile())) {
@@ -100,6 +103,15 @@ export async function withDownloadStore<T>(workspaceCache: string, key: string,
   const lease = randomUUID();
   let ownsKey = false;
   let staging: string | undefined;
+  let stagingAnchor: string | null = null;
+  let keepStaging = false;
+  const currentStaging = async (path: string) => {
+    await currentRoot();
+    await inspectDirectory(path);
+    if (!stagingAnchor || await gitDirectoryAnchor(path) !== stagingAnchor) {
+      throw new Error("The private cache staging directory changed.");
+    }
+  };
   try {
     db.exec("CREATE TABLE IF NOT EXISTS download_entry (key TEXT PRIMARY KEY, owner INTEGER, lease TEXT, complete TEXT) STRICT");
     const read = db.prepare("SELECT owner,lease,complete FROM download_entry WHERE key=?");
@@ -118,12 +130,13 @@ export async function withDownloadStore<T>(workspaceCache: string, key: string,
       await delay(125);
     }
     staging = await mkdtemp(join(root, "private-"));
+    stagingAnchor = await gitDirectoryAnchor(staging);
     const downloads = join(staging, "downloads");
     if (ready) await cp(ready, downloads, { recursive: true, force: false, errorOnExist: true });
     else await mkdir(downloads, { mode: 0o700 });
     const result = await use(downloads, staging, ready ? "warm" : "cold");
     if (ownsKey && publish(result)) {
-      await currentRoot();
+      await currentStaging(staging);
       await validateCacheTree(downloads);
       const assembly = join(staging, "publish");
       await mkdir(assembly);
@@ -134,12 +147,21 @@ export async function withDownloadStore<T>(workspaceCache: string, key: string,
         .run(lease, key, lease);
     }
     return result;
+  } catch (error) {
+    if (error instanceof PreparationInterrupted && staging) {
+      keepStaging = true;
+      const path = staging;
+      await currentStaging(path).then(() =>
+        writeFile(join(path, "interrupted.json"), JSON.stringify({ schema: 1, key, lease, pid: process.pid }),
+          { flag: "wx" })).catch(() => {});
+    }
+    throw error;
   } finally {
     if (ownsKey) db.prepare("DELETE FROM download_entry WHERE key=? AND lease=?").run(key, lease);
     db.close();
-    if (staging && /^private-[a-zA-Z0-9]+$/.test(basename(staging))) {
+    if (!keepStaging && staging && /^private-[a-zA-Z0-9]+$/.test(basename(staging))) {
       const path = staging;
-      await currentRoot().then(() => inspectDirectory(path)).then(() =>
+      await currentStaging(path).then(() =>
         rm(path, { recursive: true, force: true, maxRetries: 2 })).catch(() => {});
     }
   }

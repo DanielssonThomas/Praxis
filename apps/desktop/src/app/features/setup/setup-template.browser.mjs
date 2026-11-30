@@ -269,6 +269,7 @@ test("a busy routed Setup rejects a competing URL change and keeps the composer 
   await page.evaluate(() => window.setupFixture.holdInspection());
   await scan.click();
   await page.waitForFunction(() => window.setupFixture.verifyingSignIn);
+  await page.locator("praxis-command-bar[inert]").waitFor();
   assert.equal(await page.locator("praxis-command-bar").evaluate((composer) => composer.inert), true);
   await page.evaluate(() => { window.location.hash = "#/overview"; });
   await page.waitForFunction(() => window.location.hash === "#/setup");
@@ -294,6 +295,7 @@ test("Setup keeps browser access available, fences cancellation, and retries exp
     button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   });
+  await browser.and(page.locator("button:disabled")).waitFor();
   assert.equal(await browser.isDisabled(), true);
   assert.equal(await cancel.isDisabled(), true);
   assert.deepEqual(await page.evaluate(() => window.setupFixture.signInRequests()

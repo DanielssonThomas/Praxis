@@ -1,9 +1,9 @@
-import { cp, lstat, readFile, realpath } from "node:fs/promises";
+import { cp, lstat, realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { isWithin } from "../git-layout.js";
-import { cacheKey, removeManagedRegistration, withDownloadStore } from "./cache.js";
-import { runTool } from "./tools.js";
+import { isWithin, readGitMetadata } from "../git-layout.js";
+import { cacheKey, removeManagedRegistration, validateCacheTree, withDownloadStore } from "./cache.js";
+import { runTool, runtimeLibc } from "./tools.js";
 
 export const workerBrowserDirectory = ".praxis-playwright";
 const launch = `
@@ -35,14 +35,14 @@ export async function prepareBrowsers(checkout: string, workspaceCache: string, 
     cli = await realpath(join(dirname(installed), "cli.js"));
     if (!isWithin(checkout, cli) || !(await lstat(cli)).isFile()) return false;
     const packagePath = dirname(cli);
-    const data = JSON.parse(await readFile(join(packagePath, "package.json"), "utf8"));
+    const data = JSON.parse(await readGitMetadata(join(packagePath, "package.json"), 64_000) ?? "{}");
     if (data.name !== "playwright-core" || !/^\d+\.\d+\.\d+$/.test(data.version)) return false;
     version = data.version;
-    manifest = await readFile(join(packagePath, "browsers.json"), "utf8");
-    if (manifest.length > 128_000) return false;
+    manifest = await readGitMetadata(join(packagePath, "browsers.json"), 128_000) ?? "";
+    if (!manifest) return false;
   } catch { return false; }
   const included = [...browsers].sort();
-  const key = cacheKey(["playwright", 1, version, manifest, process.platform, process.arch, included]);
+  const key = cacheKey(["playwright", 1, version, manifest, process.platform, process.arch, runtimeLibc ?? null, included]);
   return withDownloadStore(workspaceCache, key, async (downloads) => {
     const env = { ...environment, PLAYWRIGHT_BROWSERS_PATH: downloads, PLAYWRIGHT_SKIP_BROWSER_GC: "1" };
     await authorize();
@@ -51,7 +51,12 @@ export async function prepareBrowsers(checkout: string, workspaceCache: string, 
     if (!(await runTool("-e", [launch, join(dirname(cli), "index.js"), ...included], checkout, env, budget(18_000))).ok) return false;
     // Playwright's link receipts contain the location of the local client package.
     await removeManagedRegistration(downloads, ".links");
-    await cp(downloads, join(checkout, workerBrowserDirectory), { recursive: true, force: false, errorOnExist: true });
+    await validateCacheTree(downloads);
+    await authorize();
+    const target = join(checkout, workerBrowserDirectory);
+    try { await lstat(target); return false; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    await cp(downloads, target, { recursive: true, force: false, errorOnExist: true });
     return true;
   }, { publish: (completed) => completed, waitMs: budget(45_000) });
 }

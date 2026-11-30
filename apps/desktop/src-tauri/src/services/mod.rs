@@ -16,4 +16,5 @@ pub(crate) mod update;
 #[cfg(windows)]
 mod windows_runtime;
 pub(crate) mod workspace_discovery;
+pub(crate) mod workspace_relocation;
 pub(crate) mod workspaces;

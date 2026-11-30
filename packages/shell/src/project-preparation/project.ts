@@ -2,7 +2,8 @@ import { parse } from "yaml";
 import { z } from "zod";
 import { join } from "node:path";
 import { readGitMetadata } from "../git-layout.js";
-import { findManager, qualified, runtimeMatches, type Manager } from "./tools.js";
+import { qualifiesLocalDependencies } from "./local-dependencies.js";
+import { findManager, installedRuntimeMatches, qualified, runtimeLibc, runtimeMatches, type Manager } from "./tools.js";
 
 const files = ["package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock",
   "bun.lock", "bun.lockb", ".npmrc", "pnpm-workspace.yaml", ".node-version", ".nvmrc", ".tool-versions"] as const;
@@ -10,9 +11,10 @@ const foreign = ["yarn.lock", "bun.lock", "bun.lockb"] as const;
 const scriptName = /^[A-Za-z0-9][A-Za-z0-9:_-]{0,63}$/;
 const declaration = z.object({
   packageManager: z.string().optional(),
-  engines: z.object({ node: z.string().optional() }).optional(),
+  engines: z.object({ node: z.string().optional(), npm: z.string().optional(), pnpm: z.string().optional() }).optional(),
   os: z.array(z.string()).optional(),
   cpu: z.array(z.string()).optional(),
+  libc: z.array(z.string()).optional(),
   scripts: z.record(z.string(), z.string()).optional(),
   praxisPreparation: z.strictObject({
     verify: z.string().regex(scriptName).optional(),
@@ -75,8 +77,12 @@ export async function qualifyProject(project: Project) {
   const toolVersions = inputs[".tool-versions"]?.match(/^nodejs\s+([^#\r\n]+)/m)?.[1].trim();
   const runtimeHints = [parsed.engines?.node, inputs[".node-version"]?.trim(), inputs[".nvmrc"]?.trim(), toolVersions];
   const matches = await Promise.all(runtimeHints.map((hint) => runtimeMatches(hint, checkout, workspace)));
-  if (!matches.every(Boolean) || !acceptedValue(parsed.os, process.platform) || !acceptedValue(parsed.cpu, process.arch)) {
+  if (!matches.every(Boolean) || !acceptedValue(parsed.os, process.platform) || !acceptedValue(parsed.cpu, process.arch) ||
+      (parsed.libc?.length && (!runtimeLibc || !acceptedValue(parsed.libc, "glibc")))) {
     throw new PreparationUnavailable("The project requires a different Node runtime, operating system or architecture.");
+  }
+  if (!await runtimeMatches(parsed.engines?.[manager], checkout, workspace, version) || !await installedRuntimeMatches()) {
+    throw new PreparationUnavailable("The declared package manager engine or packaged Node runtime is unavailable.");
   }
   // The download/cache location and process credentials are supplied by Praxis. Conflicting declarations use on-demand setup.
   const npmrc = inputs[".npmrc"] ?? "";
@@ -99,6 +105,11 @@ export async function qualifyProject(project: Project) {
   }
   const tool = await findManager(manager, checkout, workspace);
   if (!tool) throw new PreparationUnavailable("The qualified " + manager + " " + version + " executable is unavailable.");
+  const lockfile = manager === "npm" ? JSON.parse(inputs["npm-shrinkwrap.json"] ?? inputs["package-lock.json"]!)
+    : parse(inputs["pnpm-lock.yaml"]!);
+  if (!await qualifiesLocalDependencies(checkout, manager, JSON.parse(inputs["package.json"]!), lockfile)) {
+    throw new PreparationUnavailable("A local dependency leaves the checkout or uses an unqualified path. Prepare it on demand.");
+  }
   const verify = parsed.praxisPreparation?.verify;
   if (verify && !Object.hasOwn(parsed.scripts ?? {}, verify)) {
     throw new PreparationUnavailable("The declared application verification script is missing from the project manifest.");

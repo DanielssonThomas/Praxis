@@ -217,6 +217,80 @@ test("Workspace Settings choose a root, keep a decline, and restore the selected
   await capture(page, "settings-workspace-registry");
 });
 
+test("workspace relocation shows the exact plan and fences repeated decisions until the host settles", async (t) => {
+  function relocationFixture() {
+    const source = "/fixture/existing-checkout";
+    const destination = "/fixture/workspace/repos/personal/fixture";
+    const repositories = [{ id: "repo_fixture", name: "Fixture", alias: "fixture", checkouts: [{ id: "checkout_fixture", path: source }] }];
+    const invoke = window.__TAURI_INTERNALS__.invoke.bind(window.__TAURI_INTERNALS__);
+    const fixture = window.relocationFixture = { calls: [], release: null, revoked: false };
+    let plan = null;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command !== "workspace_relocation") return invoke(command, args);
+      if (fixture.revoked) throw { code: "denied", message: "Workspace access expired." };
+      fixture.calls.push(structuredClone(args.request));
+      const { action, data } = args.request;
+      if (action === "read") return { stage: "registry", data: { repositories, plans: plan ? [plan] : [] } };
+      if (action === "plan") {
+        plan = {
+          ...data, planId: "rel_fixture", digest: "a".repeat(64), name: "Fixture", alias: "fixture", source, destination,
+          revision: "b".repeat(40), branch: "refs/heads/trunk", linked: false, worktrees: [], submodules: [],
+          references: ["Praxis repository alias and registered checkout path"], activeWork: [], blockers: [],
+          status: "review", message: null,
+        };
+      } else if (action === "decide") {
+        await new Promise((resolve) => { fixture.release = resolve; });
+        plan = { ...plan, status: "skipped", message: "The original checkout is still registered." };
+      }
+      return { stage: "plan", data: plan };
+    };
+  }
+  const page = await open(t, { width: 400, height: 680 }, "settings-relocation-review", "#/settings", {
+    initialize: `(${installSettingsFixture})(); (${installWorkspaceRegistryFixture})(); (${relocationFixture})();`,
+  });
+  await page.getByRole("button", { name: "Manage workspaces" }).click();
+  const workspaces = page.getByRole("region", { name: "Workspaces", exact: true });
+  await workspaces.getByRole("textbox", { name: "Workspace name" }).fill("Disposable workspace");
+  await workspaces.getByRole("button", { name: "Create workspace" }).click();
+  const toggle = workspaces.getByRole("button", { name: "Relocate a checkout" });
+  await toggle.waitFor();
+  assert.deepEqual(await page.evaluate(() => window.relocationFixture.calls), []);
+  await toggle.press("Enter");
+  const relocation = workspaces.getByRole("region", { name: "Checkout relocation" });
+  await relocation.getByLabel("Registered checkout").selectOption("checkout_fixture");
+  await relocation.getByRole("button", { name: "Review move" }).press("Enter");
+  const review = relocation.getByRole("heading", { name: "Move plan for Fixture" });
+  await review.waitFor();
+  assert.equal(await review.evaluate((node) => document.activeElement === node), true);
+  assert.equal(await relocation.getByText("/fixture/existing-checkout", { exact: true }).count(), 1);
+  await relocation.getByText("/fixture/workspace/repos/personal/fixture", { exact: true }).waitFor();
+  await relocation.getByText("Praxis repository alias and registered checkout path", { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.relocationFixture.calls.map(({ action }) => action)), ["read", "plan"]);
+  await capture(page, "settings-relocation-review");
+
+  const skip = relocation.getByRole("button", { name: "Leave in place" });
+  await skip.press("Enter");
+  await page.waitForFunction(() => Boolean(window.relocationFixture.release));
+  await skip.and(page.locator("button:disabled")).waitFor();
+  assert.equal(await skip.isDisabled(), true);
+  assert.equal(await relocation.getByRole("button", { name: "Move checkout" }).isDisabled(), true);
+  assert.equal(await workspaces.getByRole("combobox", { name: "Active workspace" }).isDisabled(), true);
+  await skip.press("Enter");
+  await skip.dispatchEvent("click");
+  const decisions = await page.evaluate(() => window.relocationFixture.calls.filter(({ action }) => action === "decide"));
+  assert.deepEqual(decisions, [{ action: "decide", data: {
+    id: "workspace_1", planId: "rel_fixture", digest: "a".repeat(64), choice: "leave_in_place",
+  } }]);
+  await page.evaluate(() => window.relocationFixture.release());
+  await relocation.getByText("The original checkout is still registered.", { exact: true }).waitFor();
+  assert.equal(await workspaces.getByRole("combobox", { name: "Active workspace" }).isEnabled(), true);
+  assert.equal(await relocation.evaluate((node) => node.scrollWidth <= node.clientWidth), true);
+  await page.evaluate(() => { window.relocationFixture.revoked = true; });
+  await relocation.getByRole("button", { name: "Reload relocation status" }).click();
+  await workspaces.getByRole("form", { name: "Open workspace preferences" }).waitFor();
+  assert.equal(await review.count(), 0);
+});
+
 for (const reconnect of [false, true]) {
   const caseName = reconnect ? "across managed reconnect" : "after managed access is lost";
   test("Workspace Settings discards an old onboarding response " + caseName, async (t) => {

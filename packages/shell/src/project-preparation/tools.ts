@@ -15,10 +15,18 @@ const nodeDirectory = dirname(process.execPath);
 const searchPath = (process.env.PATH ?? "").split(delimiter).filter(isAbsolute);
 const applicationDirectory = fileURLToPath(new URL("../../", import.meta.url)).replace(/[\\/]$/, "");
 const installedHost = basename(applicationDirectory) === "app" && basename(dirname(applicationDirectory)) === "host";
-const resourceNpm = join(dirname(applicationDirectory), "bin", "node_modules", "npm", "bin", "npm-cli.js");
+const resourceBin = join(dirname(applicationDirectory), "bin");
+const resourceNpm = join(resourceBin, "node_modules", "npm", "bin", "npm-cli.js");
+const resourceNode = join(resourceBin, process.platform === "win32" ? "node.exe" : "node");
+
+export class PreparationInterrupted extends Error {}
+
+export const runtimeLibc = process.platform === "linux"
+  ? (process.report.getReport() as { header: { glibcVersionRuntime?: string } }).header.glibcVersionRuntime : undefined;
 
 export function preparationEnvironment(workdir: string, workspace: string, personalData: string) {
-  const path = [nodeDirectory, ...searchPath.filter((directory) => !isWithin(workspace, directory) && !isWithin(workdir, directory))];
+  const path = [installedHost ? resourceBin : nodeDirectory,
+    ...searchPath.filter((directory) => !isWithin(workspace, directory) && !isWithin(workdir, directory))];
   return {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => system.test(key))),
     PATH: [...new Set(path)].join(delimiter),
@@ -57,14 +65,27 @@ export async function findManager(manager: Manager, checkout: string, workspace:
   }
 }
 
-export async function runtimeMatches(engines: unknown, checkout: string, workspace: string): Promise<boolean> {
+export async function installedRuntimeMatches(): Promise<boolean> {
+  if (!installedHost) return true;
+  try {
+    await rejectRedirects(resourceBin);
+    if (await realpath(resourceNode) !== resourceNode || !(await lstat(resourceNode)).isFile()) return false;
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => system.test(key))), PATH: resourceBin };
+    const result = await execute(resourceNode, ["--version"], {
+      cwd: resourceBin, env, windowsHide: true, timeout: 3_000, maxBuffer: 4096,
+    });
+    return result.stdout.trim() === process.version;
+  } catch { return false; }
+}
+
+export async function runtimeMatches(engines: unknown, checkout: string, workspace: string, actual = process.versions.node): Promise<boolean> {
   if (engines === undefined) return true;
   if (typeof engines !== "string" || engines.length > 128) return false;
   const cli = await findManager("npm", checkout, workspace);
-  if (!cli) return engines.replace(/^v/, "") === process.versions.node;
+  if (!cli) return engines.replace(/^v/, "") === actual;
   try {
     const semver: { satisfies(version: string, range: string): boolean } = createRequire(cli)("semver");
-    return semver.satisfies(process.versions.node, engines);
+    return semver.satisfies(actual, engines);
   } catch { return false; }
 }
 
@@ -72,5 +93,9 @@ export async function runTool(cli: string, args: string[], cwd: string, env: Nod
   try {
     const result = await execute(process.execPath, [cli, ...args], { cwd, env, windowsHide: true, timeout, maxBuffer: 2 * 1024 * 1024 });
     return { ok: true, stdout: result.stdout };
-  } catch { return { ok: false, stdout: "" }; }
+  } catch (error) {
+    const stopped = error as NodeJS.ErrnoException & { killed?: boolean; signal?: string };
+    if (stopped.killed || stopped.signal) throw new PreparationInterrupted("The package tool stopped before its process family could be verified.");
+    return { ok: false, stdout: "" };
+  }
 }

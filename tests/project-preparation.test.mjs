@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import { withDownloadStore } from "../packages/shell/dist/project-preparation/cache.js";
 import { prepareProject } from "../packages/shell/dist/project-preparation/index.js";
-import { findManager, preparationEnvironment } from "../packages/shell/dist/project-preparation/tools.js";
+import { findManager, preparationEnvironment, runTool } from "../packages/shell/dist/project-preparation/tools.js";
 
 const execute = promisify(execFile);
 const dependency = "praxis-cache-fixture";
@@ -147,6 +147,40 @@ test("wrong runtime or operating system prevents all project tools from running"
   assert.equal(count(), 0);
 });
 
+test("an incompatible package manager engine or libc requirement stays on demand", { timeout: 16_000 }, async (t) => {
+  const { workspace, checkout, count, npmrc, projectManifest } = await fixture(t, "npm");
+  const wrongEngine = await checkout("wrong-engine", npmrc, JSON.stringify({
+    ...projectManifest, engines: { npm: ">=99.0.0" },
+  }));
+  const wrongLibc = await checkout("wrong-libc", npmrc, JSON.stringify({ ...projectManifest, libc: ["musl"] }));
+  for (const path of [wrongEngine, wrongLibc]) {
+    const receipt = await prepareProject({ checkout: path, workspace, revision, mode: "compatible_downloads" },
+      async () => assert.fail("incompatible prerequisites cannot authorize execution"), () => {});
+    assert.equal(receipt.status, "unavailable");
+  }
+  assert.equal(count(), 0);
+});
+
+test("local lock entries require canonical paths inside each worker checkout", async (t) => {
+  const { base, workspace } = await disposable(t);
+  const { qualifiesLocalDependencies } = await import("../packages/shell/dist/project-preparation/local-dependencies.js");
+  const checkout = join(workspace, "worker");
+  const outside = join(base, "external");
+  await Promise.all([mkdir(outside), mkdir(join(checkout, "packages", "own"), { recursive: true })]);
+  await writeFile(join(checkout, "packages", "signed.tgz"), "local fixture");
+  const link = (resolved) => ({ packages: { "node_modules/pkg": { link: true, resolved } } });
+  assert.equal(await qualifiesLocalDependencies(checkout, "npm", {}, link("packages/own")), true);
+  assert.equal(await qualifiesLocalDependencies(checkout, "npm", {}, link("../../external")), false);
+  const redirect = join(checkout, "redirect");
+  await symlink(outside, redirect, process.platform === "win32" ? "junction" : "dir");
+  assert.equal(await qualifiesLocalDependencies(checkout, "npm", {}, link("redirect")), false);
+  const pnpmLock = (importer, specifier, version) => ({ importers: {
+    [importer]: { dependencies: { fixture: { specifier, version } } },
+  } });
+  assert.equal(await qualifiesLocalDependencies(checkout, "pnpm", {}, pnpmLock(".", "file:packages/signed.tgz", "file:packages/signed.tgz")), true);
+  assert.equal(await qualifiesLocalDependencies(checkout, "pnpm", {}, pnpmLock(".", "link:../../external", "link:../../external")), false);
+});
+
 test("an interrupted or replaced cache entry never seeds a later install", { timeout: 16_000 }, async (t) => {
   const { cache } = await disposable(t);
   const key = "c".repeat(64);
@@ -188,4 +222,22 @@ test("a redirected package manager registration is preserved and refused", async
   await assert.rejects(removeManagedRegistration(cache, "projects"));
   assert.equal((await lstat(registration)).isSymbolicLink(), true);
   assert.equal(await readFile(join(external, "ownership"), "utf8"), "Keep this directory");
+});
+
+test("a timed-out cache tool retains its private staging and never publishes it", { timeout: 15_000 }, async (t) => {
+  const { base, cache } = await disposable(t);
+  const key = "d".repeat(64);
+  await assert.rejects(withDownloadStore(cache, key, async (downloads) => {
+    await writeFile(join(downloads, "partial"), "retain for ownership verification");
+    return runTool("-e", ["setInterval(() => {}, 1000)"], base, {}, 150);
+  }), /process family/);
+  const ownership = join(cache, "project-preparation-v1");
+  const staged = (await readdir(ownership)).find((name) => name.startsWith("private-"));
+  assert.ok(staged);
+  assert.equal(JSON.parse(await readFile(join(ownership, staged, "interrupted.json"), "utf8")).key, key);
+  await assert.rejects(readFile(join(ownership, staged, "receipt.json")), { code: "ENOENT" });
+  await withDownloadStore(cache, key, async (downloads, _run, mode) => {
+    assert.equal(mode, "cold");
+    await assert.rejects(readFile(join(downloads, "partial")), { code: "ENOENT" });
+  });
 });

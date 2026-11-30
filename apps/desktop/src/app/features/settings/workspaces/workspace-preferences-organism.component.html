@@ -3,7 +3,7 @@
     <header>
       <h2 id="workspace-preferences-title">Workspaces</h2>
       <button praxisButton type="button" aria-controls="workspace-preferences"
-        [attr.aria-expanded]="expanded()" [disabled]="busy()" (click)="toggle()">
+        [attr.aria-expanded]="expanded()" [disabled]="locked()" (click)="toggle()">
         {{ expanded() ? "Hide workspaces" : "Manage workspaces" }}
       </button>
     </header>
@@ -15,7 +15,7 @@
             @if (current.workspaces.length) {
               <label class="field active">
                 <span>Active workspace</span>
-                <select #selection [disabled]="busy()" (change)="select(selection)">
+                <select #selection [disabled]="locked()" (change)="select(selection)">
                   @for (workspace of current.workspaces; track workspace.id) {
                     <option [value]="workspace.id" [selected]="workspace.id === current.selected?.id">{{ workspace.name }}</option>
                   }
@@ -23,7 +23,7 @@
               </label>
             }
             <form aria-label="Create a workspace" (submit)="create($event)">
-              <fieldset [disabled]="busy()">
+              <fieldset [disabled]="locked()">
                 <legend>Create a workspace</legend>
                 <div class="identity-fields">
                   <label class="field">
@@ -67,16 +67,21 @@
                 <dt>Manager initialization</dt><dd>{{ statusLabels[workspace.onboarding.managerInit] }}</dd>
               </dl>
               @if (workspace.onboarding.discovery === "waiting") {
-                <button praxisButton type="button" [disabled]="busy()" (click)="choose('defer')">Defer repository selection</button>
+                <button praxisButton type="button" [disabled]="locked()" (click)="choose('defer')">Defer repository selection</button>
               } @else if (workspace.onboarding.discovery === "skipped") {
-                <button praxisButton type="button" [disabled]="busy()" (click)="choose('resume')">Resume repository selection</button>
+                <button praxisButton type="button" [disabled]="locked()" (click)="choose('resume')">Resume repository selection</button>
               }
               @if (workspace.onboarding.discovery === "waiting" || workspace.onboarding.discovery === "ready") {
-                <button praxisButton type="button" [disabled]="busy()" [attr.aria-expanded]="discoveryWorkspace() === workspace.id"
+                <button praxisButton type="button" [disabled]="locked()" [attr.aria-expanded]="discoveryWorkspace() === workspace.id"
                   (click)="toggleDiscovery(workspace.id)">Repository discovery</button>
                 @if (discoveryWorkspace() === workspace.id) {
-                  <praxis-repository-discovery [workspaceId]="workspace.id" (settled)="refreshWorkspace()" />
+                  <praxis-repository-discovery [workspaceId]="workspace.id" [parentBusy]="locked" (settled)="refreshWorkspace()" />
                 }
+              }
+              <button praxisButton type="button" [disabled]="locked()" [attr.aria-expanded]="relocationWorkspace() === workspace.id"
+                (click)="toggleRelocation(workspace.id)">{{ relocationWorkspace() === workspace.id ? "Hide checkout relocation" : "Relocate a checkout" }}</button>
+              @if (relocationWorkspace() === workspace.id) {
+                <praxis-repository-relocation [workspaceId]="workspace.id" [parentBusy]="busy" (accessLost)="relocationAccessLost()" />
               }
               <praxis-project-knowledge [workspaceId]="workspace.id" />
               <praxis-project-preparation />

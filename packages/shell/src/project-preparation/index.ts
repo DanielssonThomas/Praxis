@@ -2,11 +2,11 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } fro
 import { join } from "node:path";
 import type { OperationalStore } from "@praxis/state";
 import type { ProjectPreparationMode } from "@praxis/settings";
-import { rejectRedirects } from "../git-layout.js";
+import { gitDirectoryAnchor, rejectRedirects } from "../git-layout.js";
 import { prepareBrowsers } from "./browser.js";
 import { cacheKey, removeManagedRegistration, withDownloadStore } from "./cache.js";
 import { inspectProject, PreparationUnavailable, projectInputsUnchanged, qualifyProject } from "./project.js";
-import { preparationEnvironment, runTool } from "./tools.js";
+import { preparationEnvironment, PreparationInterrupted, runTool, runtimeLibc } from "./tools.js";
 
 type Worker = Parameters<OperationalStore["workerWorktrees"]["reserve"]>[0];
 type Readiness = NonNullable<Worker["projectReadiness"]>;
@@ -14,6 +14,11 @@ type Phase = Readiness["phases"][number];
 type Input = { checkout: string; workspace: string; revision: string; mode: ProjectPreparationMode };
 type Progress = (result: Readiness) => void;
 const elapsed = (start: number) => Math.round(performance.now() - start);
+
+export function stoppedReadiness(readiness: Readiness, status: "failed" | "interrupted", detail: string): Readiness {
+  return { ...readiness, status, detail, phases: readiness.phases.map((phase) =>
+    phase.status === "running" ? { ...phase, status: "failed", detail } : phase) };
+}
 
 function pnpmEvidence(output: string) {
   const downloads = new Set<string>();
@@ -56,6 +61,7 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
     return Math.min(remaining, cap);
   };
   let state: Readiness = { mode, status: "preparing", detail: "Checking the approved project.", phases: [] };
+  progress(state);
   const update = (change: Partial<Readiness>) => { state = { ...state, ...change }; progress(state); };
   const phase = (id: Phase["id"], status: Phase["status"], detail: string, durationMs?: number) =>
     update({ phases: [...state.phases.filter((entry) => entry.id !== id), { id, status, detail, durationMs }] });
@@ -82,13 +88,12 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
   }
   const { manager, version, tool } = project;
   const workspaceCache = join(workspace, "praxis", "cache");
-  const diagnostic = process.platform === "linux"
-    ? process.report.getReport() as { header: { glibcVersionRuntime?: string } } : undefined;
-  const libc = diagnostic?.header.glibcVersionRuntime ?? null;
   const key = cacheKey(["dependencies", 1, revision, manager, version, process.versions.node,
-    process.versions.modules, process.platform, process.arch, libc, project.inputs]);
+    process.versions.modules, process.platform, process.arch, runtimeLibc ?? null, project.inputs]);
   update({ manager, managerVersion: version });
   let scratch: string | undefined;
+  let scratchAnchor: string | null = null;
+  let keepScratch = false;
   let authorized = true;
   const check = async () => {
     if (!await projectInputsUnchanged(project)) throw new Error("The declared project inputs changed before preparation.");
@@ -99,6 +104,8 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
     await rejectRedirects(workspaceCache);
     if (await realpath(workspaceCache) !== workspaceCache) throw new Error("The workspace cache changed.");
     scratch = await mkdtemp(join(workspaceCache, "prepare-env-"));
+    scratchAnchor = await gitDirectoryAnchor(scratch);
+    if (!scratchAnchor) throw new Error("The preparation scratch directory identity could not be verified.");
     await Promise.all(["user.npmrc", "global.npmrc"].map((file) => writeFile(join(scratch!, file), "", { flag: "wx" })));
     const env = preparationEnvironment(checkout, workspace, scratch);
     const npmLogs = join(scratch, "npm-logs");
@@ -135,7 +142,7 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
     }, { publish: (result) => result, waitMs: budget(95_000) });
     if (!installed) {
       phase("downloads", "failed", "The failed installation did not publish a cache entry.");
-      update({ status: "failed", detail: "The declared project installation failed." });
+      update({ status: "failed", detail: "The installation failed. Start a newly authorized worker session to prepare a fresh checkout." });
       return state;
     }
     let readyBrowser = false;
@@ -152,18 +159,25 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
     else phase("verification", "skipped", "The project has no declared application verification script.");
     const completed = !project.browsers.length || readyBrowser;
     update({ status: completed ? "prepared" : "failed", detail: completed
-      ? "Project preparation completed in this worker checkout." : "Project prerequisites or verification failed." });
+      ? "Project preparation completed in this worker checkout."
+      : "Browser prerequisites failed. Start a newly authorized worker session to prepare a fresh checkout." });
     return state;
   } catch (error) {
     if (!authorized) throw error;
-    const running = state.phases.find((entry) => entry.status === "running");
-    if (running) phase(running.id, "failed", "This preparation phase could not complete safely.");
-    update({ status: "failed", detail: "The workspace cache or a preparation operation was unavailable." });
+    keepScratch = error instanceof PreparationInterrupted;
+    const detail = keepScratch ? "Preparation stopped with process ownership unverified. The checkout and temporary files were retained."
+      : "A cache or preparation operation failed. The checkout was retained.";
+    update(stoppedReadiness(state, keepScratch ? "interrupted" : "failed",
+      detail + " Start a newly authorized worker session for a fresh checkout."));
     return state;
   } finally {
-    if (scratch) {
+    if (scratch && !keepScratch) {
       const path = scratch;
-      await rejectRedirects(path).then(() => rm(path, { recursive: true, force: true, maxRetries: 2 })).catch(() => {});
+      await rejectRedirects(path).then(async () => {
+        if (scratchAnchor && await gitDirectoryAnchor(path) === scratchAnchor) {
+          await rm(path, { recursive: true, force: true, maxRetries: 2 });
+        }
+      }).catch(() => {});
     }
   }
 }
