@@ -74,6 +74,47 @@ const worker = { kind: "session", session: { id: "session_fixture", taskId: task
 const wide = { width: 1280, height: 800 };
 const narrow = { width: 360, height: 620 };
 
+test("Manager locally inspects classified workflow evidence, requests review, and shows the exact decision", async (t) => {
+  const workspaceId = "workspace_manager_fixture";
+  const evidenceDigest = "a".repeat(64);
+  const findingKey = "workflow-" + "b".repeat(55);
+  const example = {
+    source: { provider: "github", repository: "fixture/project", issueNumber: 42 },
+    evidenceDigest, explicitCount: 1, inferredCount: 1, concerns: [],
+  };
+  const approval = { decision: "create", skillId: "apply-verified-issue-workflow", version: 1 };
+  const draft = { findingKey, revision: 7, taskId: task.task.id, evidenceDigest, stale: false, approval };
+  const claims = [
+    { classification: "explicit", selector: "acceptance_criteria", text: "Verify the fixture output." },
+    { classification: "inferred", selector: "body", text: "Must preserve the fixture branch." },
+  ];
+  const view = { workspaceId, enabled: true, examples: [example], tasks: [task.task], proposals: [] };
+  const page = await open(t, wide, "manager-workflow-review", {
+    deviceOperator: true, workspaceInit: { workspaceId, state: "ready", canRefresh: true },
+    workflowResponses: {
+      list: view, inspect_example: { ...view, inspected: { evidenceDigest, claims } },
+      propose: { ...view, proposals: [draft] }, review: { ...view, proposals: [{ ...draft, review: { state: "queued" } }] },
+      approve: { ...view, proposals: [{ ...draft, approval: null, decision: "create", rationale: "The exact criteria were verified.",
+        skill: { skillId: approval.skillId, version: 1, digest: "c".repeat(64) } }] },
+    },
+  });
+  await page.getByRole("button", { name: "Workflow curation", exact: true }).click();
+  assert.equal(await page.getByText("Verify the fixture output.").count(), 0);
+  await page.getByRole("button", { name: "Inspect example", exact: true }).click();
+  await page.getByText("Verify the fixture output.").waitFor();
+  await page.getByText("Inferred", { exact: true }).waitFor();
+  await page.getByLabel("Curation task").selectOption(task.task.id);
+  await page.getByRole("button", { name: "Propose procedure" }).click();
+  await page.getByRole("button", { name: "Request review" }).click();
+  await page.getByText("Review queued").waitFor();
+  await page.getByLabel("Decision rationale").fill("The exact criteria were verified.");
+  await page.getByRole("button", { name: "Approve procedure" }).click();
+  await page.getByText("Published version 1").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.managerFixture.workflowRequests().at(-1)),
+    { kind: "approve", workspaceId, findingKey, revision: 7, expected: approval, rationale: "The exact criteria were verified." });
+  await screenshot(page, "manager-workflow-review");
+});
+
 test("device entry starts eligible workspace /init and a later explicit /init is a refresh", async (t) => {
   const workspaceId = "workspace_manager_fixture";
   const page = await open(t, wide, "manager-workspace-init", {

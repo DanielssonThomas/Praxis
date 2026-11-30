@@ -48,8 +48,10 @@ const fieldIdentity = { id: jiraFieldIdSchema, name: name.nullable(), schema: ji
 const jiraFieldEvidence = z.strictObject({
   ...fieldIdentity, value: z.json(), truncated: z.boolean(),
 });
+export const jiraRequirementTextLimit = 2_000;
+export const jiraRequirementCountLimit = 80;
 const jiraRequirement = z.strictObject({
-  kind: z.enum(["explicit", "inferred"]), fieldId: jiraFieldIdSchema, text: z.string().min(1).max(2_000),
+  kind: z.enum(["explicit", "inferred"]), fieldId: jiraFieldIdSchema, text: z.string().min(1).max(jiraRequirementTextLimit),
 });
 const jiraQuestion = z.strictObject({
   kind: z.enum(["ambiguous_field", "conflict"]), fields: z.array(jiraFieldIdSchema).min(1).max(2),
@@ -60,7 +62,8 @@ export const jiraIssueSnapshotSchema = z.strictObject({
   project: jiraNamedIdSchema.extend({ key: z.string().min(1).max(40) }),
   issueType: jiraNamedIdSchema, status: jiraNamedIdSchema,
   fields: z.array(jiraFieldEvidence).max(180), fieldsOmitted: z.boolean(),
-  requirements: z.array(jiraRequirement).max(80), questions: z.array(jiraQuestion).max(40),
+  requirements: z.array(jiraRequirement).max(jiraRequirementCountLimit), requirementsOmitted: z.boolean().optional(),
+  questions: z.array(jiraQuestion).max(40),
 });
 export type JiraIssueSnapshot = z.infer<typeof jiraIssueSnapshotSchema>;
 

@@ -47,7 +47,8 @@ header {
 .connection p { margin: 0; }
 .connection p:not(:empty) { margin-block: 0.7rem; }
 
-.workspace:has(.catalog) { grid-template-rows: auto auto 1fr; }
+.workspace:has(.catalog), .workspace:has(praxis-manager-workflow) { grid-template-rows: auto auto 1fr; }
+.workspace:has(.catalog):has(praxis-manager-workflow) { grid-template-rows: auto auto auto 1fr; }
 
 .catalog {
   margin-block: 0.7rem 1rem;

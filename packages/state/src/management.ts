@@ -137,6 +137,11 @@ export class ManagementQueue {
     return this.database.prepare("SELECT * FROM management_work ORDER BY sequence").all().map(entry);
   }
 
+  get(id: string): ManagementEntry | undefined {
+    const row = this.database.prepare("SELECT * FROM management_work WHERE id = ?").get(id);
+    return row && entry(row);
+  }
+
   claim(concurrency: number, now: number, leaseMs: number): ManagementClaim[] {
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 10) throw new Error("Choose concurrency from 1 to 10.");
     return this.journal.transaction(() => {

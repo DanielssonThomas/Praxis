@@ -5,18 +5,21 @@ import { ApprovalError } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import {
   investigationContext, investigationDecisionSchema, investigationRevokeSchema,
-  investigationRunSchema, investigationSource,
+  investigationRunSchema, investigationSource, jiraRunSchema,
 } from "@praxis/contracts";
-import type { InvestigationEvidence, InvestigationResource } from "@praxis/contracts";
+import type { InvestigationEvidence, InvestigationResource, InvestigationRun } from "@praxis/contracts";
 import { githubIssueProviderFromEnv, KanbanError } from "@praxis/kanban";
 import type { GitHubIssueExample, GitHubIssueProvider } from "@praxis/kanban";
-import { mcpAuthoritySchema } from "@praxis/mcp";
+import { mcpAuthoritySchema, SkillCurationError } from "@praxis/mcp";
 import { InvestigationStoreError, OperationalStore } from "@praxis/state";
-import { jiraPaths, jiraRoute, serveJiraInvestigation } from "./jira-investigation.js";
+import { jiraPaths, jiraRoute, readJiraInvestigation, serveJiraInvestigation } from "./jira-investigation.js";
 import { investigationInput, InvestigationRequestError, verifyContext } from "./provider-investigation-requests.js";
+import { observeGitHubWorkflow } from "./workflow-evidence.js";
+import { ManagerWorkflow, managerWorkflowRequest } from "./manager-workflow.js";
 
 const route = "/api/provider-investigation";
 const paths = new Set([route, `${route}/decision`, `${route}/revoke`, `${route}/investigate`]);
+const workflowRoute = "/api/manager/workflow";
 
 function send(response: ServerResponse, status: number, data: unknown): void {
   response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -75,7 +78,7 @@ function view(investigations: OperationalStore["providerInvestigations"]) {
 async function investigate(provider: GitHubIssueProvider, resource: InvestigationResource) {
   if (resource.kind === "issue") {
     const issue = await provider.readIssue({ provider: "github", repository: resource.repository, number: resource.issueNumber });
-    return { issues: [observe(issue)] };
+    return { issues: [observe(issue)], workflow: observeGitHubWorkflow(issue) };
   }
   if (resource.kind === "repository") {
     const examples = await provider.sampleIssues(resource.repository);
@@ -94,6 +97,20 @@ async function investigate(provider: GitHubIssueProvider, resource: Investigatio
   }
 }
 
+async function readGitHubInvestigation(run: InvestigationRun, investigations: OperationalStore["providerInvestigations"], refreshAuthority: () => Promise<unknown>) {
+  verifyContext(run.contextId);
+  const { provider, sourceKey } = connection();
+  if (!provider) throw new InvestigationRequestError(503, "provider_unavailable", "The local GitHub connection is unavailable.");
+  const expected = investigations.admit(run, sourceKey);
+  const findings = await investigate(provider, run.resource);
+  await refreshAuthority();
+  verifyContext(run.contextId);
+  if (connection().sourceKey !== sourceKey) {
+    throw new InvestigationRequestError(409, "context_changed", "The GitHub connection changed. Review a new approval.");
+  }
+  investigations.publish(run, sourceKey, findings, expected);
+}
+
 export function providerInvestigationRoutesFromEnv() {
   const { PRAXIS_OPERATOR_TOKEN_DIGEST: digest, PRAXIS_MCP_CONFIG_FILE: authorityFile } = process.env;
   if (!digest || !authorityFile) return;
@@ -110,10 +127,26 @@ export function providerInvestigationRoutesFromEnv() {
     return active.store;
   }
 
+  const workflow = new ManagerWorkflow(authorityFile, digest, {
+    async refreshEvidence(workspaceId, { source, consentId, issueTypeId }) {
+      const { providerInvestigations } = await localStore();
+      const scope = { workspaceId, consentId, contextId: investigationContext.id };
+      if (source.provider === "github") {
+        const resource = { kind: "issue", repository: source.repository, issueNumber: source.issueNumber };
+        await readGitHubInvestigation(investigationRunSchema.parse({ ...scope, operation: "read_issue", resource }), providerInvestigations, localStore);
+      } else {
+        const issue = { kind: "jira_issue", projectId: source.projectId, issueKey: source.issueKey };
+        const fields = { kind: "jira_fields", projectId: source.projectId, issueTypeId };
+        await readJiraInvestigation(jiraRunSchema.parse({ ...scope, operation: "read_jira_fields", resource: fields }), providerInvestigations, localStore, source.site);
+        await readJiraInvestigation(jiraRunSchema.parse({ ...scope, operation: "read_jira_issue", resource: issue }), providerInvestigations, localStore, source.site);
+      }
+    },
+  });
+
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
     const path = request.url ?? "";
     const isJira = jiraPaths.has(path);
-    if (!isJira && !paths.has(path)) return false;
+    if (!isJira && !paths.has(path) && path !== workflowRoute) return false;
     const denied = operator(request);
     if (denied) {
       send(response, denied.status, { code: "operator_required", error: denied.error });
@@ -126,7 +159,14 @@ export function providerInvestigationRoutesFromEnv() {
         throw new InvestigationRequestError(405, "method_denied", "This investigation route does not support that method.");
       }
       const body = method === "POST" ? await readOperatorJson(request) : undefined;
-      const investigations = (await localStore()).providerInvestigations;
+      const store = await localStore();
+      if (path === workflowRoute) {
+        const input = managerWorkflowRequest.safeParse(body);
+        if (!input.success) throw new InvestigationRequestError(400, "invalid_input", "Select a valid workflow example or review revision.");
+        send(response, 200, await workflow.request(input.data, store, active!.database));
+        return true;
+      }
+      const investigations = store.providerInvestigations;
       if (isJira) {
         send(response, 200, await serveJiraInvestigation(path, body, investigations, localStore));
         return true;
@@ -143,22 +183,14 @@ export function providerInvestigationRoutesFromEnv() {
         investigations.revoke(investigationInput(investigationRevokeSchema, body, "GitHub"));
       } else if (path === `${route}/investigate`) {
         const run = investigationInput(investigationRunSchema, body, "GitHub");
-        verifyContext(run.contextId);
-        const { provider, sourceKey } = connection();
-        if (!provider) throw new InvestigationRequestError(503, "provider_unavailable", "The local GitHub connection is unavailable.");
-        investigations.admit(run, sourceKey);
-        const findings = await investigate(provider, run.resource);
-        // The request may have been revoked or replaced while GitHub was responding.
-        await localStore();
-        verifyContext(run.contextId);
-        if (connection().sourceKey !== sourceKey) {
-          throw new InvestigationRequestError(409, "context_changed", "The GitHub connection changed. Review a new approval.");
-        }
-        investigations.publish(run, sourceKey, findings);
+        await readGitHubInvestigation(run, investigations, localStore);
       }
       send(response, 200, view(investigations));
     } catch (error) {
       if (error instanceof InvestigationRequestError) send(response, error.status, { code: error.code, error: error.message });
+      else if (error instanceof SkillCurationError) send(response, error.code === "forbidden" ? 403 : error.code === "not_found" ? 404 : 409, {
+        code: error.code, error: error.message,
+      });
       else if (error instanceof InvestigationStoreError) send(response, error.code === "denied" ? 403 : error.code === "evidence_limit" ? 503 : 409, {
         code: error.code, error: error.message,
       });
@@ -171,5 +203,5 @@ export function providerInvestigationRoutesFromEnv() {
     return true;
   }
 
-  return { close: () => active?.store.close(), serve };
+  return { close: () => { workflow.close(); active?.store.close(); }, serve };
 }

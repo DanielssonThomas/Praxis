@@ -366,3 +366,4 @@ export const usageSchema = z.discriminatedUnion("metering", [unknownUsageSchema,
 export type Usage = z.infer<typeof usageSchema>;
 
 export * from "./workspace-relocation.js";
+export * from "./workflow.js";

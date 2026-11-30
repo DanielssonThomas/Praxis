@@ -40,6 +40,8 @@ export class ManagerService {
     ] : []),
   ]);
   readonly workspaceInit = signal<ManagerWorkspaceInit | null>(null);
+  readonly verifiedManagerVisit = this.verifiedWorkspaceView.asReadonly();
+  readonly verifiedWorkspaceId = computed(() => this.verifiedWorkspaceView() ? this.workspaceInit()?.workspaceId : undefined);
   readonly workspaceInitStatus = computed(() => {
     if (!this.verifiedWorkspaceView()) return "";
     switch (this.workspaceInit()?.state) {
