@@ -90,7 +90,7 @@ On Windows x64, the opt-in native regression uses a disposable prequalified Herm
 
 ## Project preparation
 
-Choose a default under **Worker project preparation** during workspace enrollment or in **Settings → Workspaces**. **Prepare on demand** leaves installation to the approved worker or operator. **Use the current manager and reuse compatible downloads** runs a frozen installation in the exact approved worker checkout. **Evaluate a manager migration separately** leaves all project files in place and hands migration evaluation to a separate task. Changing the default does not run a project command.
+Choose a default under **Worker project preparation** during workspace enrollment or in **Settings → Workspaces**. **Prepare on demand** leaves installation to the approved worker or operator. **Reuse compatible downloads with the same package manager** runs a frozen installation in the exact approved worker checkout. **Evaluate a package manager migration separately** leaves all project files in place and hands migration evaluation to a separate task. Changing the default does not run a project command.
 
 Qualified automatic preparation modes use bundled Node 24.22.3 with npm 11.19.1 or declared pnpm 11.25.0. The pnpm workspace declares an isolated linker, copy import, and both global virtual store and side-effect caching off. Use a trusted pnpm installation on the host or set `PRAXIS_PROJECT_PNPM_CLI` to its absolute installed CLI path. Projects with directory, credential, runtime, or tool requirements that Praxis cannot qualify remain available for on-demand preparation. The project retains its lockfile, lifecycle configuration, and selected manager.
 
