@@ -473,6 +473,16 @@ test("Manager records two isolated handoffs and verifies only the coordinator's 
     return f.store.workerWorktrees.findRequest(requestId).record;
   };
   const [left, right] = await Promise.all(plan.workers.map(start));
+  const gitEnvironment = [
+    "Git command environment",
+    "GIT_CONFIG_NOSYSTEM=1",
+    "GIT_CONFIG_GLOBAL=" + (process.platform === "win32" ? "NUL" : "/dev/null"),
+    "GIT_TERMINAL_PROMPT=0",
+    "GIT_NO_REPLACE_OBJECTS=1",
+    "LC_ALL=C",
+  ].join("\n");
+  assert.ok(left.preparedBrief.includes(gitEnvironment), "the approved role receives Praxis's qualified Git environment");
+  assert.ok(right.preparedBrief.includes(gitEnvironment), "each worker uses the same Git policy");
   for (const [name, record] of [["left", left], ["right", right]]) {
     await mkdir(join(record.path, name));
     await writeFile(join(record.path, name, "marker.txt"), name + " canary\n");
@@ -541,6 +551,7 @@ test("Manager records two isolated handoffs and verifies only the coordinator's 
   assert.equal(f.store.workerWorktrees.findRequest(incomplete.requestId).record.result.application, undefined);
 
   const coordinator = await start(plan.coordinator);
+  assert.ok(coordinator.preparedBrief.includes(gitEnvironment), "the coordinator gets the same command environment as Git verification");
   assert.notEqual(coordinator.path, left.path);
   assert.notEqual(coordinator.path, right.path);
   for (const role of settled.workers) {
@@ -594,6 +605,7 @@ test("Manager intake is durable and uses one scoped Activity approval across wor
   assert.match(brief, /Keep the fixture marker one line/);
   assert.match(brief, /Prepared branch: praxis\/worker\//);
   assert.match(brief, /refs\/heads\/trunk/);
+  assert.doesNotMatch(brief, /Git command environment/);
   assert.match(scope.path, /praxis[\\/]worktrees[\\/]worker_/);
   assert.equal(f.store.workerWorktrees.findRequest(requestId).record.preparedBrief, brief);
 });

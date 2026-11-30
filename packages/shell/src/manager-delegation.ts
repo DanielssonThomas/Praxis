@@ -14,7 +14,7 @@ import type {
   ManagedDelegation, ManagedWorkerResult, ManagedWorkflowAdoption, PreparedWorkerProfile,
 } from "@praxis/state";
 import { z } from "zod";
-import { resolveWorkerBase, workerInstructions } from "./worker-worktree-git.js";
+import { resolveWorkerBase, workerGitEnvironment, workerInstructions } from "./worker-worktree-git.js";
 import type { ManagerWorkflow } from "./manager-workflow.js";
 import { readManagerInitSettings } from "./manager-onboarding.js";
 import { settingsPath } from "@praxis/settings";
@@ -224,6 +224,8 @@ function collaborationBrief(plan: CollaborationPlan, role: CollaborationRole, sc
     `Collaboration ${plan.id} · ${role.name} · Attempt ${scope.number}`,
     `Shared objective: ${plan.objective}`,
     `Integration and verification owner: ${plan.coordinator.name}`,
+    ["Git command environment", ...Object.entries(workerGitEnvironment).map(([name, value]) => name + "=" + value)].join("\n"),
+    "Pass this environment to each Git command in the prepared checkout. Keep the checkout's repository-local Git settings and .gitattributes.",
     ...(scope.shared.length ? [listLines("Operator collaboration entries", scope.shared.map(({ kind, text }) => `${kind} · ${text}`))] : []),
     ...(scope.integration ? [
       "Integrate only the approved native worker commits into this separate coordinator checkout. Apply them in the listed order with Git cherry-pick and stop if there is a conflict.",

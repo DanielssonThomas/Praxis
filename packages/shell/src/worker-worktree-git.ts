@@ -8,7 +8,13 @@ import { gitDirectoryAnchor, isWithin, readGitLayout, rejectRedirects, requireLo
 
 const run = promisify(execFile);
 const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
-const configNull = process.platform === "win32" ? "NUL" : "/dev/null";
+export const workerGitEnvironment = Object.freeze({
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_NO_REPLACE_OBJECTS: "1",
+  LC_ALL: "C",
+});
 const gitStorageTrees = new Set(["refs", "objects", "logs", "worktrees"]);
 
 type Record = Parameters<OperationalStore["workerWorktrees"]["reserve"]>[0];
@@ -35,7 +41,7 @@ async function git(directory: string, ...args: string[]) {
     "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "-c", "protocol.allow=never", ...args], {
     env: {
       PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP,
-      GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: configNull, GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1", LC_ALL: "C",
+      ...workerGitEnvironment,
     },
     windowsHide: true, timeout: 10_000, maxBuffer: 1024 * 1024,
   }).then(({ stdout }) => stdout);
