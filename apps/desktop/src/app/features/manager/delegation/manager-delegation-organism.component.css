@@ -1,4 +1,5 @@
 :host { display: block; }
+:host > button { max-inline-size: 100%; }
 section { margin-block: .75rem; }
 header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .75rem; }
 fieldset { display: grid; gap: .75rem; margin-block: .75rem; }

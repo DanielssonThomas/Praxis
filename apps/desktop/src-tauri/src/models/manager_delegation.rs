@@ -38,7 +38,7 @@ pub(crate) enum ManagerDelegationRequest {
         dependencies: Vec<String>,
         uncertainties: Vec<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        workflow: Option<DelegationWorkflowSelection>,
+        workflow: Option<Box<DelegationWorkflowSelection>>,
     },
 }
 
