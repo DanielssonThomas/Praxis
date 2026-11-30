@@ -1,0 +1,18 @@
+:host {
+  display: block;
+}
+
+fieldset {
+  margin-block: 1rem;
+}
+
+label {
+  display: grid;
+  gap: .4rem;
+  max-width: 34rem;
+}
+
+select {
+  width: 100%;
+  padding: .45rem;
+}

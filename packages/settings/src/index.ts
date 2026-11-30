@@ -13,6 +13,8 @@ const model = z.string().max(120).regex(
   "Enter a model identifier using letters, digits, dots, underscores, colons, slashes or hyphens.",
 ).nullable();
 const workerRuntimes = ["codex", "claude", "hermes"] as const;
+const projectPreparationSchema = z.enum(["on_demand", "compatible_downloads", "evaluate_migration"]);
+export type ProjectPreparationMode = z.infer<typeof projectPreparationSchema>;
 
 export const reportMetrics = [
   "prsOpened", "prsMerged", "ticketsCompleted", "taskMinutes", "tokens", "costUsd", "interventions",
@@ -55,6 +57,7 @@ export const settingsSchema = z.strictObject({
   }),
   memory: z.strictObject({ enabled: z.boolean() }),
   display: z.strictObject({ autoPresent: z.boolean() }),
+  projectPreparation: projectPreparationSchema.optional(),
   reports: reportPreferencesSchema.safeExtend({ clearedBefore: z.iso.datetime().optional() }).optional(),
 });
 export type Settings = z.infer<typeof settingsSchema>;

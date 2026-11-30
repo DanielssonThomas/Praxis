@@ -6,6 +6,7 @@
     } @else if (current.selected?.mode === "new") {
       @if (current.selected; as workspace) {
         <p>{{ workspace.name }} · {{ workspace.root }}</p>
+        <praxis-project-preparation />
         <praxis-repository-discovery [workspaceId]="workspace.id" [parentBusy]="busy" (settled)="continue()" />
         <button praxisButton type="button" [disabled]="busy() || discoveryBusy()" (click)="defer(workspace.id)">Defer discovery</button>
       }

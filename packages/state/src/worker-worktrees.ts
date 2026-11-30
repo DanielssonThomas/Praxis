@@ -10,15 +10,34 @@ type Preparation = "preparing" | "ready" | "interrupted";
 type Dispatch = "unsubmitted" | "submitting" | "queued" | "uncertain" | "settled";
 type Retention = "active" | "review" | "unpublished" | "modified" | "unverified" | "removing" | "removed";
 
+export type ProjectPreparationPhase = {
+  id: "downloads" | "install" | "lifecycle" | "browser" | "verification";
+  status: "running" | "completed" | "unavailable" | "failed" | "skipped" | "waiting";
+  detail: string;
+  durationMs?: number;
+};
+
+export type ProjectReadiness = {
+  mode: "on_demand" | "compatible_downloads" | "evaluate_migration";
+  status: "deferred" | "preparing" | "prepared" | "unavailable" | "failed" | "interrupted";
+  detail: string;
+  manager?: "npm" | "pnpm";
+  managerVersion?: string;
+  cache?: "cold" | "warm";
+  phases: ProjectPreparationPhase[];
+};
+
 export type WorkerWorktreeRecord = {
   schemaVersion: 1; id: string; requestId: EventId; taskId: TaskId; sessionId: SessionId;
   source: Source; scopeDigest: string; board: string; assignee: string;
   path: string; branch: string; ownerPid: number;
   preparation: Preparation; dispatch: Dispatch; retention: Retention;
   staged?: { rootAnchor: string; gitAnchor: string };
+  projectReadiness?: ProjectReadiness;
   native?: { taskId: string; status: string; runId?: string; outcome?: "completed" | "failed" | "unknown" };
 };
-type Transition = Partial<Pick<WorkerWorktreeRecord, "preparation" | "dispatch" | "retention" | "staged" | "native" | "ownerPid">>;
+type Transition = Partial<Pick<WorkerWorktreeRecord,
+  "preparation" | "dispatch" | "retention" | "staged" | "projectReadiness" | "native" | "ownerPid">>;
 
 export function initializeWorkerWorktrees(database: DatabaseSync): void {
   database.exec(`

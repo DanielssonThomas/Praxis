@@ -37,6 +37,26 @@
           <div><dt>Worker branch</dt><dd class="identity">{{ worktree.branch }}</dd></div>
         }
       </dl>
+      @if (pane().worktree?.projectReadiness; as readiness) {
+        <section aria-label="Project preparation phases">
+          <h3>Project preparation</h3>
+          <p>{{ readiness.detail }}</p>
+          @if (readiness.manager; as manager) {
+            <p>{{ manager }} {{ readiness.managerVersion }}
+              @if (readiness.cache) { · {{ readiness.cache === "warm" ? "Reused compatible downloads" : "Started with an empty download cache" }} }
+            </p>
+          }
+          <dl>
+            @for (phase of readiness.phases; track phase.id) {
+              <div><dt>{{ phaseLabels[phase.id] }}</dt>
+                <dd>{{ phaseStatus[phase.status] }} · {{ phase.detail }}
+                  @if (phase.durationMs != null) { · {{ phase.durationMs.toLocaleString() }} ms }
+                </dd>
+              </div>
+            }
+          </dl>
+        </section>
+      }
       <praxis-session-control [sessionId]="pane().session.id" [control]="pane().control" />
     </section>
     <section>
