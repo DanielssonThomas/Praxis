@@ -139,7 +139,7 @@ export function managerForegroundFromEnv(
   const pathname = origin && URL.parse(origin)?.pathname.replace(/\/$/, "");
   const gateway = origin && apiKey && guard ? new HermesRuntime({ origin, apiKey }) : undefined;
   const onboarding = origin && apiKey && initDependencies && renderManagerSkill
-    ? new ManagerOnboarding(settingsFile + ".manager.sqlite", initDependencies,
+    ? new ManagerOnboarding(settingsFile, initDependencies,
       createHash("sha256").update(origin).update("\0").update(apiKey).digest("hex"))
     : undefined;
   const preparingSkills = new Map<string, Promise<string>>();

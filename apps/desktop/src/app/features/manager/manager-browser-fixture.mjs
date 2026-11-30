@@ -5,6 +5,8 @@ export function installManagerFixture({
   const callbacks = new Map();
   const streams = [];
   const initRequests = [];
+  let nextWorkspace;
+  let pendingWorkspace;
   let callbackId = 0;
   window.isTauri = true;
   window.__TAURI_INTERNALS__ = {
@@ -18,6 +20,14 @@ export function installManagerFixture({
         case "host_status": return { stage: "ready", nodeVersion: "24.22.3", managerConnection: "connected", deviceOperator };
         case "unlock_manager":
           if (setupRequired) throw { code: "setup_required", message: "Configure the local operator and named Hermes manager." };
+          if (nextWorkspace) {
+            const selection = nextWorkspace;
+            nextWorkspace = undefined;
+            await new Promise((resolve) => { pendingWorkspace = resolve; });
+            pendingWorkspace = undefined;
+            workspaceInit = selection.init;
+            workspaceHistory = selection.history;
+          }
           return { messages: history, context, workspaceInit, workspaceHistory };
         case "lock_manager": return;
         case "manager_catalog": return args.kind === "skills" ? skills : tools;
@@ -46,6 +56,9 @@ export function installManagerFixture({
   window.managerFixture = {
     requests: () => streams.map(({ request }) => request),
     initRequests: () => initRequests,
+    prepareWorkspace: (init, history) => { nextWorkspace = { init, history }; },
+    awaitingWorkspace: () => Boolean(pendingWorkspace),
+    finishWorkspace: () => pendingWorkspace?.(),
     addSkill: (skill) => skills.push(skill),
     emit(message, stream = streams.length - 1) {
       const current = streams[stream];

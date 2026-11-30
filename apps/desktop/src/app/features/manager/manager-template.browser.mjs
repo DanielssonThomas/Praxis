@@ -139,6 +139,33 @@ test("a failed optional workspace skill leaves ordinary chat available and /init
   await page.evaluate(() => window.managerFixture.finish());
 });
 
+test("returning to Manager hides prior workspace evidence while the current selection is verified", async (t) => {
+  const page = await open(t, wide, "manager-workspace-selection", {
+    deviceOperator: true,
+    workspaceInit: { workspaceId: "workspace_old", state: "ready", canRefresh: true },
+    workspaceHistory: [{ role: "assistant", text: "The previous workspace evidence." }],
+    history: [{ role: "assistant", text: "The ordinary Manager history." }],
+  });
+  const previous = page.getByText("The previous workspace evidence.", { exact: true });
+  await previous.waitFor();
+  await command(page, "/overview");
+  await previous.waitFor({ state: "hidden" });
+  await page.evaluate(() => window.managerFixture.prepareWorkspace(
+    { workspaceId: "workspace_new", state: "ready", canRefresh: true },
+    [{ role: "assistant", text: "The current workspace evidence." }],
+  ));
+  await command(page, "/manager");
+  await page.waitForFunction(() => window.managerFixture.awaitingWorkspace());
+  assert.equal(await previous.count(), 0);
+  await page.getByText("The ordinary Manager history.", { exact: true }).waitFor();
+  await command(page, "Use ordinary chat while workspace verification is pending.");
+  await page.waitForFunction(() => window.managerFixture.requests().length === 1);
+  assert.equal(await page.evaluate(() => window.managerFixture.requests()[0].intent), undefined);
+  await page.evaluate(() => window.managerFixture.finishWorkspace());
+  await page.getByText("The current workspace evidence.", { exact: true }).waitFor();
+  assert.equal(await previous.count(), 0);
+});
+
 test("a dismissed resource stays dismissed when a later snapshot repeats it", async (t) => {
   const page = await open(t, wide, "manager-dismissal");
   await unlock(page);

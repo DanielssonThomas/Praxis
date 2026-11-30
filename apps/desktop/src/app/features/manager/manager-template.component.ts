@@ -16,6 +16,7 @@ export class ManagerTemplate {
 
   constructor() {
     const host = inject(HostLaunchService);
+    this.manager.prepareWorkspaceView();
     effect(() => {
       if (host.deviceOperator() && host.managerConnection() === "connected") {
         untracked(() => this.manager.unlockDevice());

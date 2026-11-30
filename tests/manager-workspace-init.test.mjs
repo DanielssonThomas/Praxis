@@ -199,4 +199,15 @@ test("eligible Manager entry durably resumes one native init after interruption"
   await retried.text();
   assert.equal(submissions.length, 6);
   assert.equal(state.initialAllowed, false);
+
+  Object.assign(state, { workspaceId: "workspace_profile_change", initialAllowed: true });
+  afterBriefing = () => {
+    const settings = defaultSettings();
+    settings.manager.profile = "another-manager";
+    return writeFile(settingsFile, JSON.stringify(settings));
+  };
+  const profileChanged = await enter("profile-changed-during-briefing");
+  if (profileChanged.status === 200) await profileChanged.text();
+  assert.equal(profileChanged.status, 409, "An outdated Manager profile must receive no workspace evidence.");
+  assert.equal(submissions.length, 6);
 });

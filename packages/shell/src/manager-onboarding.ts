@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
 import type { WorkspaceId } from "@praxis/contracts";
 import { HermesRuntimeError } from "@praxis/hermes-runtime";
 import type { HermesRuntime } from "@praxis/hermes-runtime";
+import { defaultSettings, parseSettings } from "@praxis/settings";
 import { ManagerConversation } from "./manager-conversation.js";
 import type { WorkspaceInitIntent, WorkspaceInitReceipt } from "./manager-conversation.js";
 
@@ -16,7 +18,7 @@ export type ManagerInitScope = {
   refreshAllowed: boolean;
   skipped: boolean;
   verify(): void;
-  briefing(signal: AbortSignal, batch: number): Promise<{ data: unknown; verify(): void }>;
+  briefing(signal: AbortSignal, batch: number, verify: () => void): Promise<{ data: unknown; verify(): void }>;
   complete(outcome: NonNullable<WorkspaceInitReceipt["outcome"]>): void;
 };
 
@@ -28,17 +30,36 @@ export class ManagerInitError extends Error {
   }
 }
 
+export function readManagerInitSettings(path: string) {
+  try {
+    return parseSettings(JSON.parse(readFileSync(path, "utf8")));
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return defaultSettings();
+    throw error;
+  }
+}
+
 export class ManagerOnboarding {
-  constructor(private readonly database: string, private readonly dependencies: ManagerInitDependencies,
+  constructor(private readonly settingsFile: string, private readonly dependencies: ManagerInitDependencies,
     private readonly gateway: string) {}
+
+  private scopeVerifier(profile: string, scope: ManagerInitScope) {
+    return () => {
+      scope.verify();
+      if (readManagerInitSettings(this.settingsFile).manager.profile !== profile) {
+        throw new ManagerInitError(409, "The selected Manager profile changed. Reopen Manager before using /init.", "scope_changed");
+      }
+    };
+  }
 
   async entry(profile: string) {
     const scope = await this.dependencies.load();
     if (!scope) return null;
-    const conversation = new ManagerConversation(this.database, profile, scope.workspaceId);
+    const conversation = new ManagerConversation(this.settingsFile + ".manager.sqlite", profile, scope.workspaceId);
     const initial = conversation.workspaceInit(initialTurnId);
     const latest = conversation.workspaceInit();
-    scope.verify();
+    const verify = this.scopeVerifier(profile, scope);
+    verify();
     if (scope.available && initial?.outcome && initial.gateway === this.gateway) scope.complete(initial.outcome);
     const receipt = latest ?? initial;
     const state = !scope.available ? "unavailable" : !receipt
@@ -56,7 +77,7 @@ export class ManagerOnboarding {
         ...(["running", "preparing", "retryable"].includes(state) ? { turnId: receipt?.turn_id, intent: receipt?.intent } : {}),
       },
       session: scope.available && conversation.hasCompletedWorkspaceInit(this.gateway) ? conversation.current() : undefined,
-      verify: scope.verify,
+      verify,
     };
   }
 
@@ -73,7 +94,8 @@ export class ManagerOnboarding {
       throw new ManagerInitError(409, "Select the workspace you want the Manager to initialize, then reopen Manager.", "scope_changed");
     }
     if (!scope.available) throw new ManagerInitError(409, "Restore the selected workspace folder before using /init.", "not_ready");
-    const conversation = new ManagerConversation(this.database, profile, scope.workspaceId);
+    const conversation = new ManagerConversation(this.settingsFile + ".manager.sqlite", profile, scope.workspaceId);
+    const verify = this.scopeVerifier(profile, scope);
     const turnId = intent === "initial" ? initialTurnId : requestedId;
     const prior = conversation.workspaceInit(turnId);
     if (!prior && !(intent === "initial" ? scope.initialAllowed : scope.refreshAllowed)) {
@@ -87,7 +109,7 @@ export class ManagerOnboarding {
       throw new ManagerInitError(503, "The named Hermes Manager is unavailable.");
     }
     signal.throwIfAborted();
-    scope.verify();
+    verify();
     const receipt = conversation.beginWorkspaceInit(turnId, intent, this.gateway);
     if (!receipt) throw new ManagerInitError(423, "The current workspace /init is unresolved. Reopen Manager to check its status.");
     if (receipt.gateway !== this.gateway || (!receipt.assignment && receipt.sent_at !== null)) {
@@ -104,11 +126,11 @@ export class ManagerOnboarding {
       if (!assignment) {
         let claimed = false;
         try {
-          const briefing = await scope.briefing(signal, receipt.batch);
+          const briefing = await scope.briefing(signal, receipt.batch, verify);
           const prompt = await render(session, JSON.stringify(briefing.data));
           assignment = await runtime.submitTurn(session, prompt, turnId, () => {
             signal.throwIfAborted();
-            scope.verify();
+            verify();
             briefing.verify();
             // Once this reservation is durable the request may have reached Hermes, even if its reply is lost.
             if (!conversation.claimWorkspaceInitSend(turnId, this.gateway)) {
@@ -135,6 +157,6 @@ export class ManagerOnboarding {
       conversation.finishWorkspaceInit(turnId, outcome);
       if (intent === "initial" || outcome === "completed") scope.complete(outcome);
     };
-    return { assignment, session, conversation, verify: scope.verify, finish };
+    return { assignment, session, conversation, verify, finish };
   }
 }

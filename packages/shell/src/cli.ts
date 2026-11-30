@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -6,11 +5,12 @@ import { ApprovalError } from "@praxis/approvals";
 import type { TaskDelegation } from "@praxis/approvals";
 import { approvalRoutesFromEnv } from "@praxis/approvals/http";
 import { kanbanRoutesFromEnv } from "@praxis/kanban/http";
-import { defaultSettings, parseSettings, settingsPath } from "@praxis/settings";
+import { settingsPath } from "@praxis/settings";
 import { serveSettings } from "@praxis/settings/http";
 import { CodexDelegationError, codexDelegationFromEnv } from "./codex-delegation.js";
 import { hermesWorktreesFromEnv } from "./hermes-worktrees.js";
 import { managerForegroundFromEnv } from "./manager-foreground.js";
+import { readManagerInitSettings } from "./manager-onboarding.js";
 import type { ManagerInitDependencies } from "./manager-onboarding.js";
 import type { RenderManagerSkill } from "./manager-skill-command.js";
 import { overviewRoutesFromEnv } from "./overview-server.js";
@@ -37,14 +37,7 @@ if (!Number.isInteger(port) || port < 0 || port > 65535) {
 }
 
 const config = settingsPath();
-const managerMemoryChoice = () => {
-  try {
-    return parseSettings(JSON.parse(readFileSync(config, "utf8"))).memory.enabled;
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return defaultSettings().memory.enabled;
-    throw error;
-  }
-};
+const managerMemoryChoice = () => readManagerInitSettings(config).memory.enabled;
 const codex = await codexDelegationFromEnv();
 const hermesWorktrees = await hermesWorktreesFromEnv();
 async function enrolledRuntime(request: Parameters<TaskDelegation["preview"]>[0]) {
@@ -90,8 +83,8 @@ const managerInit: ManagerInitDependencies | undefined = desktopConnection && wo
       refreshAllowed,
       skipped: onboarding.discovery === "skipped",
       verify,
-      briefing(signal, batch) {
-        return managerKnowledgeBriefing(registry, id, managerMemoryChoice, verify, signal, batch);
+      briefing(signal, batch, verifyCurrent) {
+        return managerKnowledgeBriefing(registry, id, managerMemoryChoice, verifyCurrent, signal, batch);
       },
       complete(outcome) {
         const prior = registry.requireSelected(id).onboarding.managerInit;
