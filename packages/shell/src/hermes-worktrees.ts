@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { ApprovalError } from "@praxis/approvals";
@@ -8,7 +8,7 @@ import { contractVersion, sessionIdSchema, taskIdSchema, workspaceIdSchema } fro
 import type { RuntimeSessionSnapshot, SessionId, TaskId } from "@praxis/contracts";
 import { HermesKanban } from "@praxis/kanban";
 import { mcpAuthoritySchema } from "@praxis/mcp";
-import { readSettings, settingsPath, type ProjectPreparationMode } from "@praxis/settings";
+import { parseSettings, readSettings, settingsPath, type ProjectPreparationMode, type Settings } from "@praxis/settings";
 import { OperationalStore } from "@praxis/state";
 import { z } from "zod";
 import { confirmedTaskApproval, delegationRequest } from "./task-approval.js";
@@ -76,11 +76,15 @@ export class HermesWorktreeService implements TaskDelegation {
 
   close() { this.store.close(); }
 
+  private parseEnrollment(taskId: TaskId, content: string) {
+    return configSchema.parse(JSON.parse(content)).assignments.find((item) => item.taskId === taskId);
+  }
+
   private async enrollment(taskId: TaskId) {
     try {
       const info = await lstat(this.file);
       if (!info.isFile() || info.size > 64 * 1024) throw invalidated();
-      return configSchema.parse(JSON.parse(await readFile(this.file, "utf8"))).assignments.find((item) => item.taskId === taskId);
+      return this.parseEnrollment(taskId, await readFile(this.file, "utf8"));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
       throw invalidated();
@@ -119,12 +123,7 @@ export class HermesWorktreeService implements TaskDelegation {
       await this.enrollment(request.action.target.id) !== undefined;
   }
 
-  private async admit(request: Request) {
-    if (request.action.kind !== "task.delegate" || request.action.target.kind !== "task") throw invalidated();
-    const taskId = request.action.target.id;
-    const [enrollment, grants, settings] = await Promise.all([
-      this.enrollment(taskId), this.grants(), readSettings(settingsPath()).catch(() => undefined),
-    ]);
+  private admittedScope(request: Request, taskId: TaskId, enrollment: Enrollment | undefined, grants: Grants, settings: Settings | undefined) {
     const recorded = delegationRequest(this.store, request.requestId);
     const task = this.store.getTask(taskId);
     const session = enrollment && this.store.getSession(enrollment.sessionId);
@@ -134,6 +133,26 @@ export class HermesWorktreeService implements TaskDelegation {
     const mode: ProjectPreparationMode = settings?.projectPreparation ?? "on_demand";
     return { enrollment, task, session, ...this.selectedCheckout(enrollment), mode,
       applicationCapacity: settings?.workerApplicationCapacity ?? 2 };
+  }
+
+  private async admit(request: Request) {
+    if (request.action.kind !== "task.delegate" || request.action.target.kind !== "task") throw invalidated();
+    const taskId = request.action.target.id;
+    const [enrollment, grants, settings] = await Promise.all([
+      this.enrollment(taskId), this.grants(), readSettings(settingsPath()).catch(() => undefined),
+    ]);
+    return this.admittedScope(request, taskId, enrollment, grants, settings);
+  }
+
+  private finalAdmission(request: Request, taskId: TaskId) {
+    const entry = lstatSync(this.file);
+    if (!entry.isFile() || entry.size > 64 * 1024) throw invalidated();
+    const enrollment = this.parseEnrollment(taskId, readFileSync(this.file, "utf8"));
+    const grants = this.readGrants(readFileSync(this.authorityFile, "utf8"));
+    let settings;
+    try { settings = parseSettings(JSON.parse(readFileSync(settingsPath(), "utf8"))); }
+    catch { /* Match the admission defaults for missing or invalid optional settings. */ }
+    return this.admittedScope(request, taskId, enrollment, grants, settings);
   }
 
   private async plan(request: Request) {
@@ -235,10 +254,7 @@ export class HermesWorktreeService implements TaskDelegation {
         }
       } else await verifyWorkerPreparation(state.record);
       try {
-        const selected = this.selectedCheckout(plan.enrollment);
-        if (selected.workspaceRoot !== plan.admission.workspaceRoot ||
-            fingerprint(selected.identity) !== fingerprint(plan.admission.identity)) throw invalidated();
-        this.verifyGrant(request, record.taskId, record.sessionId, this.readGrants(readFileSync(this.authorityFile, "utf8")));
+        if (fingerprint(this.finalAdmission(request, record.taskId)) !== fingerprint(plan.admission)) throw invalidated();
         this.approval(request, expected);
       } catch { throw invalidated(); }
       const submitting = this.lifecycle.advance(state, { dispatch: "submitting" });
