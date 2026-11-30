@@ -29,7 +29,7 @@ const request = {
 };
 
 async function prepare(t, { loseReceipt = false, holdVerification = false, launchNative, projectPreparation,
-  applicationVerification = false, changeTrackedSource = false } = {}) {
+  applicationVerification = false, changeTrackedSource = false, holdFinalAuthorization = false } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-approved-worktree-")));
   const hosts = [];
   let runtime;
@@ -118,10 +118,33 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
     import child from "node:child_process";
     import { syncBuiltinESMExports } from "node:module";
     import { existsSync, readFileSync, writeFileSync } from "node:fs";
+    import files from "node:fs/promises";
     import { EventEmitter } from "node:events";
     import { basename } from "node:path";
     import { DatabaseSync } from "node:sqlite";
     import { promisify } from "node:util";
+    const readFile = files.readFile;
+    let readyReads = 0;
+    if (${holdFinalAuthorization}) files.readFile = async function (path, ...options) {
+      const value = await readFile(path, ...options);
+      if (path !== ${JSON.stringify(authority)}) return value;
+      const database = new DatabaseSync(${JSON.stringify(database)}, { readOnly: true });
+      const exists = database.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'worker_worktree'").get();
+      const ready = exists && database.prepare("SELECT 1 FROM worker_worktree WHERE json_extract(payload, '$.preparation') = 'ready'").get();
+      database.close();
+      if (ready && ++readyReads === 2) {
+        writeFileSync(${JSON.stringify(verificationStarted)}, "reauthorizing");
+        await new Promise((resolve) => {
+          const waiting = setInterval(() => {
+            if (!existsSync(${JSON.stringify(verificationReleased)})) return;
+            clearInterval(waiting);
+            resolve();
+          }, 20);
+          waiting.unref();
+        });
+      }
+      return value;
+    };
     const execFile = child.execFile;
     let verifications = 0;
     child.execFile = function (executable, args, options, callback) {
@@ -345,6 +368,29 @@ test("a declared app never dispatches after postinstall modifies the approved tr
     assert.match(record.projectReadiness.application.detail, /approved Git source changed/);
     assert.equal(await readFile(join(record.path, "base.txt"), "utf8"), "changed by controlled lifecycle");
     assert.match(await readFile(join(repository, "base.txt"), "utf8"), /another branch/);
+  } finally { store.close(); }
+});
+
+test("the final application handoff refuses source changes during asynchronous reauthorization", { timeout: 30_000 }, async (t) => {
+  const { host, native, database, verificationStarted, verificationReleased } = await prepare(t, {
+    projectPreparation: "compatible_downloads", applicationVerification: true, holdFinalAuthorization: true,
+  });
+  const executing = host.request("/api/activity/decision", await approval(host));
+  const store = new OperationalStore(database);
+  try {
+    try {
+      await until(async () => { try { await access(verificationStarted); return true; } catch { return false; } },
+        "The final authorization did not reach its controlled delay.", 8_000);
+      const [{ record }] = store.workerWorktrees.list();
+      await writeFile(join(record.path, "base.txt"), "changed during final authorization");
+    } finally { await writeFile(verificationReleased, "release"); }
+    const decision = await executing;
+    assert.equal(decision.body.state, "invalidated");
+    await assert.rejects(access(native), { code: "ENOENT" });
+    const [{ record }] = store.workerWorktrees.list();
+    assert.equal(record.dispatch, "unsubmitted");
+    assert.equal(record.projectReadiness.application.status, "interrupted");
+    assert.equal(await readFile(join(record.path, "base.txt"), "utf8"), "changed during final authorization");
   } finally { store.close(); }
 });
 

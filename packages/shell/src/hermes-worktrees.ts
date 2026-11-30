@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { ApprovalError } from "@praxis/approvals";
 import type { TaskDelegation } from "@praxis/approvals";
 import { contractVersion, sessionIdSchema, taskIdSchema, workspaceIdSchema } from "@praxis/contracts";
-import type { RuntimeSessionSnapshot, TaskId } from "@praxis/contracts";
+import type { RuntimeSessionSnapshot, SessionId, TaskId } from "@praxis/contracts";
 import { HermesKanban } from "@praxis/kanban";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { readSettings, settingsPath, type ProjectPreparationMode } from "@praxis/settings";
@@ -16,7 +17,7 @@ import { workerBrowserDirectory } from "./project-preparation/browser.js";
 import { verifyWorkerApplication } from "./worker-application/index.js";
 import {
   alreadyRemoved, inspectWorktreeRetention, prepareWorkerWorktree, removeWorkerWorktree,
-  resolveWorkerBase, verifyWorkerPreparation, workerApplicationGitState, workerRootFor,
+  resolveWorkerBase, verifyWorkerPreparation, workerApplicationGitState, workerApplicationSource, workerRootFor,
 } from "./worker-worktree-git.js";
 
 const checkoutId = z.string().regex(/^checkout_[a-f0-9-]{36}$/);
@@ -31,6 +32,8 @@ const enrollmentSchema = z.strictObject({
 const configSchema = z.strictObject({ schemaVersion: z.literal(1), assignments: z.array(enrollmentSchema).max(64) })
   .refine(({ assignments }) => new Set(assignments.map(({ taskId }) => taskId)).size === assignments.length);
 type Request = Parameters<TaskDelegation["preview"]>[0];
+type Enrollment = z.infer<typeof enrollmentSchema>;
+type Grants = z.infer<typeof mcpAuthoritySchema>["grants"];
 type Allocation = Parameters<OperationalStore["workerWorktrees"]["reserve"]>[0];
 type Stored = NonNullable<ReturnType<OperationalStore["workerWorktrees"]["find"]>>;
 type NativeEvidence = Awaited<ReturnType<HermesKanban["observePreparedWorktree"]>>;
@@ -84,12 +87,31 @@ export class HermesWorktreeService implements TaskDelegation {
     }
   }
 
-  private async grants() {
-    const authority = mcpAuthoritySchema.parse(JSON.parse(await readFile(this.authorityFile, "utf8")));
+  private readGrants(content: string) {
+    const authority = mcpAuthoritySchema.parse(JSON.parse(content));
     if (resolve(authority.database) !== this.database || authority.grants.some(({ tokenDigest }) => tokenDigest === this.operatorDigest)) {
       throw invalidated();
     }
     return authority.grants;
+  }
+
+  private async grants() {
+    return this.readGrants(await readFile(this.authorityFile, "utf8"));
+  }
+
+  private verifyGrant(request: Request, taskId: TaskId, sessionId: SessionId, grants: Grants) {
+    if (!grants.some((grant) => grant.principalId === request.actorId &&
+        grant.taskIds.includes(taskId) && grant.actionKinds.includes("task.delegate")) ||
+        grants.some(({ sessions }) => sessions.some(({ assignment }) => assignment &&
+          (assignment.taskId === taskId || assignment.sessionId === sessionId)))) throw invalidated();
+  }
+
+  private selectedCheckout({ workspaceId, repositoryId, checkoutId }: Enrollment) {
+    const workspace = this.store.workspaces.requireSelected(workspaceId);
+    const checkout = this.store.workspaces.registeredCheckout(workspaceId, repositoryId, checkoutId);
+    if (!checkout?.repositoryAnchor || !checkout.checkoutAnchor) throw invalidated();
+    return { workspaceRoot: workspace.root, identity: { path: checkout.path, repositoryAnchor: checkout.repositoryAnchor,
+      checkoutAnchor: checkout.checkoutAnchor, checkoutRootAnchor: checkout.checkoutRootAnchor } };
   }
 
   async applies(request: Request): Promise<boolean> {
@@ -103,23 +125,14 @@ export class HermesWorktreeService implements TaskDelegation {
     const [enrollment, grants, settings] = await Promise.all([
       this.enrollment(taskId), this.grants(), readSettings(settingsPath()).catch(() => undefined),
     ]);
-    const granted = grants.some((grant) => grant.principalId === request.actorId &&
-      grant.taskIds.includes(taskId) && grant.actionKinds.includes("task.delegate"));
     const recorded = delegationRequest(this.store, request.requestId);
     const task = this.store.getTask(taskId);
     const session = enrollment && this.store.getSession(enrollment.sessionId);
-    if (!granted || !recorded || fingerprint(recorded) !== fingerprint(request) ||
+    if (!recorded || fingerprint(recorded) !== fingerprint(request) ||
         !enrollment || !task || session?.taskId !== taskId) throw invalidated();
-    if (grants.some(({ sessions }) => sessions.some(({ assignment }) => assignment &&
-        (assignment.taskId === taskId || assignment.sessionId === session.id)))) throw invalidated();
-    const { workspaceId, repositoryId, checkoutId } = enrollment;
-    const workspace = this.store.workspaces.requireSelected(workspaceId);
-    const checkout = this.store.workspaces.registeredCheckout(workspaceId, repositoryId, checkoutId);
-    if (!checkout?.repositoryAnchor || !checkout.checkoutAnchor) throw invalidated();
-    const identity = { path: checkout.path, repositoryAnchor: checkout.repositoryAnchor,
-      checkoutAnchor: checkout.checkoutAnchor, checkoutRootAnchor: checkout.checkoutRootAnchor };
+    this.verifyGrant(request, taskId, session.id, grants);
     const mode: ProjectPreparationMode = settings?.projectPreparation ?? "on_demand";
-    return { enrollment, task, session, identity, workspaceRoot: workspace.root, mode,
+    return { enrollment, task, session, ...this.selectedCheckout(enrollment), mode,
       applicationCapacity: settings?.workerApplicationCapacity ?? 2 };
   }
 
@@ -201,9 +214,33 @@ export class HermesWorktreeService implements TaskDelegation {
       state = prepared;
       const current = await this.plan(request).catch(() => { throw invalidated(); });
       if (current.scopeDigest !== expected) throw invalidated();
-      await verifyWorkerPreparation(state.record);
-      if (readiness.application) await workerApplicationGitState(state.record, "pre_assignment");
       await reauthorize();
+      const application = readiness.application;
+      if (application) {
+        try {
+          if (application.status === "passed") {
+            const latest = await workerApplicationSource(state.record, "pre_assignment");
+            if (latest.fingerprint !== application.sourceIdentity) throw invalidated();
+          } else {
+            await workerApplicationGitState(state.record, "pre_assignment");
+          }
+        } catch {
+          const detail = "The approved worker source changed before dispatch. The checkout and prior evidence were preserved.";
+          const interrupted = this.lifecycle.advance(state, { projectReadiness: {
+            ...readiness, status: "interrupted", detail, application: { ...application, status: "interrupted", detail },
+            phases: readiness.phases.map((phase) => phase.id === "verification" ? { ...phase, status: "failed", detail } : phase),
+          } });
+          if (interrupted) state = interrupted;
+          throw invalidated();
+        }
+      } else await verifyWorkerPreparation(state.record);
+      try {
+        const selected = this.selectedCheckout(plan.enrollment);
+        if (selected.workspaceRoot !== plan.admission.workspaceRoot ||
+            fingerprint(selected.identity) !== fingerprint(plan.admission.identity)) throw invalidated();
+        this.verifyGrant(request, record.taskId, record.sessionId, this.readGrants(readFileSync(this.authorityFile, "utf8")));
+        this.approval(request, expected);
+      } catch { throw invalidated(); }
       const submitting = this.lifecycle.advance(state, { dispatch: "submitting" });
       if (!submitting) throw invalidated();
       state = submitting;
