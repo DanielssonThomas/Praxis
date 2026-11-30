@@ -61,6 +61,11 @@ try {
   await mkdir(join(host, "bin"), { recursive: true });
   await cp(process.execPath, join(host, "bin", windows ? "node.exe" : "node"));
   await cp(join(nodeRoot, "LICENSE"), join(host, "bin", "LICENSE"));
+  // The optional project-preparation adapter uses the npm shipped with this exact Node distribution.
+  const npmRoot = join(nodeRoot, windows ? "node_modules" : "lib/node_modules", "npm");
+  const bundledNpm = join(host, "bin", "node_modules", "npm");
+  await mkdir(bundledNpm, { recursive: true });
+  await cp(npmRoot, bundledNpm, { recursive: true });
   await cp(join(workspace, "packages", "shell"), join(host, "app"), { recursive: true });
   await cp(join(workspace, "node_modules"), join(host, "node_modules"), {
     recursive: true,

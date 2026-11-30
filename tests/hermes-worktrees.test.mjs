@@ -28,7 +28,7 @@ const request = {
     action: { schemaVersion: 1, id: "action_worktree_request", kind: "task.delegate", target: { kind: "task", id: task.id } } },
 };
 
-async function prepare(t, { loseReceipt = false, holdVerification = false, launchNative } = {}) {
+async function prepare(t, { loseReceipt = false, holdVerification = false, launchNative, projectPreparation } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-approved-worktree-")));
   const hosts = [];
   let runtime;
@@ -47,7 +47,24 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
   await git(repository, "init", "--initial-branch=trunk", "--quiet");
   await writeFile(join(repository, ".gitignore"), "ignored-cache.txt\n");
   await writeFile(join(repository, "base.txt"), "trunk contents\n");
-  await git(repository, "add", "base.txt", ".gitignore");
+  if (projectPreparation) {
+    const manifest = { name: "praxis-prepared-project", version: "1.0.0", private: true,
+      packageManager: "npm@11.19.1", scripts: { install: "node materialize.cjs" } };
+    await writeFile(join(repository, "package.json"), JSON.stringify(manifest));
+    await writeFile(join(repository, "package-lock.json"), JSON.stringify({
+      name: manifest.name, version: manifest.version, lockfileVersion: 3, requires: true,
+      packages: { "": { name: manifest.name, version: manifest.version, hasInstallScript: true } },
+    }));
+    await writeFile(join(repository, ".npmrc"), "audit=false\nfund=false\n");
+    await writeFile(join(repository, "materialize.cjs"), 'require("node:fs").writeFileSync("prepared.marker", "native npm lifecycle");\n');
+    await writeFile(join(root, "settings.json"), JSON.stringify({
+      schemaVersion: 1, policy: { axiomEnabled: true, profiles: [] },
+      manager: { runtime: "hermes", profile: "praxis-manager", model: null },
+      worker: { runtime: "hermes", model: null }, budgets: { maxTaskTokens: null, maxTaskUsd: null },
+      memory: { enabled: true }, display: { autoPresent: true }, projectPreparation,
+    }));
+  }
+  await git(repository, "add", "--all");
   await git(repository, "commit", "-m", "Trunk base", "--quiet");
   const revision = await git(repository, "rev-parse", "HEAD");
   await git(repository, "switch", "-c", "other", "--quiet");
@@ -107,7 +124,9 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
           release.unref();
         });
       }
-      if (executable !== process.execPath) return execFile(executable, args, options, callback);
+      if (executable !== process.execPath || (!args.includes("kanban") && args[0] !== "--version")) {
+        return execFile(executable, args, options, callback);
+      }
       const file = ${JSON.stringify(native)};
       const processHandle = new EventEmitter();
       processHandle.stdin = { on() {}, end() {} };
@@ -262,6 +281,29 @@ test("Activity approval stages the exact registered non-default base and Overvie
   assert.equal(pane.worktree.preparation, "ready");
   assert.equal(pane.worktree.revision, revision);
 });
+
+for (const mode of ["compatible_downloads", "on_demand", "evaluate_migration"]) {
+  test("approved native delegation honors the " + mode + " project preparation preference", { timeout: 30_000 }, async (t) => {
+    const { host, native, repository } = await prepare(t, { projectPreparation: mode });
+    const approvalResult = await host.request("/api/activity/decision", await approval(host));
+    assert.equal(approvalResult.body.state, "resolved",
+      approvalResult.body.state === "resolved" ? undefined : JSON.stringify((await pane(host)).worktree.projectReadiness));
+    const { workspace_path: checkout } = JSON.parse(await readFile(native, "utf8"));
+    const installed = join(checkout, "prepared.marker");
+    if (mode === "compatible_downloads") assert.equal(await readFile(installed, "utf8"), "native npm lifecycle");
+    else await assert.rejects(access(installed), { code: "ENOENT" });
+    await assert.rejects(access(join(repository, "prepared.marker")), { code: "ENOENT" });
+    const readiness = (await pane(host)).worktree.projectReadiness;
+    assert.equal(readiness.mode, mode);
+    assert.equal(readiness.status, mode === "compatible_downloads" ? "prepared" : "deferred");
+    assert.equal(readiness.manager, "npm");
+    if (mode === "compatible_downloads") {
+      const install = readiness.phases.find(({ id }) => id === "install");
+      assert.equal(install.status, "completed");
+      assert.ok(install.durationMs >= 0);
+    }
+  });
+}
 
 
 test("separate host processes cannot allocate the same worker session twice", { timeout: 30_000 }, async (t) => {

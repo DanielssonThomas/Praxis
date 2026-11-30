@@ -13,6 +13,7 @@ pub(crate) const SCOPE: &str = "activity";
 const PATH: &str = "/api/activity";
 const LIMIT_BYTES: usize = 2 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(25);
+const DECISION_TIMEOUT: Duration = Duration::from_secs(270);
 
 #[derive(Deserialize)]
 struct ApprovalErrorCode {
@@ -59,10 +60,15 @@ pub(crate) async fn submit<T: Serialize>(
     input: &T,
 ) -> Result<ActivityCard, WorkflowError> {
     let credential = sessions.get(SCOPE).ok_or_else(denied)?;
+    let timeout = if path == "/api/activity/decision" {
+        DECISION_TIMEOUT
+    } else {
+        TIMEOUT
+    };
     let response = client
         .request(host, Method::POST, path)?
         .header(AUTHORIZATION, credential)
-        .timeout(TIMEOUT)
+        .timeout(timeout)
         .json(input)
         .send()
         .await
