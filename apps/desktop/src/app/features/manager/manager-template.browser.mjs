@@ -74,6 +74,136 @@ const worker = { kind: "session", session: { id: "session_fixture", taskId: task
 const wide = { width: 1280, height: 800 };
 const narrow = { width: 360, height: 620 };
 
+test("device entry starts eligible workspace /init and a later explicit /init is a refresh", async (t) => {
+  const workspaceId = "workspace_manager_fixture";
+  const page = await open(t, wide, "manager-workspace-init", {
+    deviceOperator: true, workspaceInit: { workspaceId, state: "eligible", canRefresh: true },
+    history: [{ role: "assistant", text: "An existing Manager conversation is still here." }],
+  });
+  await page.waitForFunction(() => window.managerFixture.requests().length === 1);
+  assert.deepEqual(await page.evaluate(() => window.managerFixture.requests().map(({ prompt, intent, workspaceId }) =>
+    ({ prompt, intent, workspaceId }))), [{ prompt: "/init", intent: "initial", workspaceId }]);
+  await page.getByText("An existing Manager conversation is still here.", { exact: true }).waitFor();
+  await emit(page, "Workspace knowledge is ready.", { status: "completed" });
+  await page.evaluate(() => window.managerFixture.finish());
+  await page.getByText("Workspace /init complete.", { exact: false }).waitFor();
+  await command(page, "/init");
+  await page.waitForFunction(() => window.managerFixture.requests().length === 2);
+  const refresh = await page.evaluate(() => window.managerFixture.requests()[1]);
+  assert.equal(refresh.intent, "refresh");
+  assert.equal(refresh.workspaceId, workspaceId);
+  await emit(page, "The registered evidence is current.", { status: "completed" });
+  await page.evaluate(() => window.managerFixture.finish());
+  await screenshot(page, "manager-workspace-init");
+});
+
+test("device entry resumes the observed workspace turn and leaves skipped or uncertain work optional", async (t) => {
+  const workspaceId = "workspace_manager_fixture";
+  const page = await open(t, wide, "manager-workspace-init-resume", {
+    deviceOperator: true,
+    workspaceInit: { workspaceId, state: "running", canRefresh: false, intent: "initial", turnId: "saved-init-turn" },
+  });
+  await page.waitForFunction(() => window.managerFixture.requests().length === 1);
+  assert.deepEqual(await page.evaluate(() => window.managerFixture.requests()[0]),
+    { turnId: "saved-init-turn", prompt: "/init", intent: "initial", workspaceId });
+  await emit(page, "The resumed run completed.", { status: "completed" });
+  await page.evaluate(() => window.managerFixture.finish());
+  for (const state of ["skipped", "uncertain"]) {
+    const optional = await open(t, wide, "manager-workspace-init-" + state, {
+      deviceOperator: true, workspaceInit: { workspaceId, state, canRefresh: false },
+    });
+    await optional.getByRole("button", { name: "Lock manager" }).waitFor();
+    assert.equal(await optional.evaluate(() => window.managerFixture.requests().length), 0);
+    await command(optional, "Ask an ordinary Manager question.");
+    await optional.waitForFunction(() => window.managerFixture.requests().length === 1);
+    assert.equal(await optional.evaluate(() => window.managerFixture.requests()[0].intent), undefined);
+  }
+});
+
+test("a failed optional workspace skill leaves ordinary chat available and /init retries its original intent", async (t) => {
+  const page = await open(t, wide, "manager-workspace-init-retry", {
+    deviceOperator: true, workspaceInit: { workspaceId: "workspace_retry", state: "eligible", canRefresh: true },
+    failFirstWorkspaceInit: true,
+  });
+  await page.getByText("The workspace skill could not start.", { exact: true }).waitFor();
+  await command(page, "Continue with ordinary Manager chat.");
+  await page.waitForFunction(() => window.managerFixture.requests().some(({ prompt }) => prompt === "Continue with ordinary Manager chat."));
+  await emit(page, "Ordinary chat remains available.", { status: "completed" });
+  await page.evaluate(() => window.managerFixture.finish());
+  await command(page, "/init");
+  await page.waitForFunction(() => window.managerFixture.initRequests().length === 2);
+  const [initial, retried] = await page.evaluate(() => window.managerFixture.initRequests());
+  assert.equal(retried.intent, "initial");
+  assert.equal(retried.turnId, initial.turnId);
+  await emit(page, "Workspace learning completed after retry.", { status: "completed" });
+  await page.evaluate(() => window.managerFixture.finish());
+});
+
+test("returning to Manager hides prior workspace evidence while the current selection is verified", async (t) => {
+  const page = await open(t, wide, "manager-workspace-selection", {
+    deviceOperator: true,
+    workspaceInit: { workspaceId: "workspace_old", state: "ready", canRefresh: true },
+    workspaceHistory: [{ role: "assistant", text: "The previous workspace evidence." }],
+    history: [{ role: "assistant", text: "The ordinary Manager history." }],
+  });
+  const previous = page.getByText("The previous workspace evidence.", { exact: true });
+  await previous.waitFor();
+  await command(page, "/overview");
+  await previous.waitFor({ state: "hidden" });
+  await page.evaluate(() => window.managerFixture.prepareWorkspace(
+    { workspaceId: "workspace_new", state: "ready", canRefresh: true },
+    [{ role: "assistant", text: "The current workspace evidence." }],
+  ));
+  await command(page, "/manager");
+  await page.waitForFunction(() => window.managerFixture.awaitingWorkspace());
+  assert.equal(await previous.count(), 0);
+  await page.getByText("The ordinary Manager history.", { exact: true }).waitFor();
+  await command(page, "Use ordinary chat while workspace verification is pending.");
+  await page.waitForFunction(() => window.managerFixture.requests().length === 1);
+  assert.equal(await page.evaluate(() => window.managerFixture.requests()[0].intent), undefined);
+  await page.evaluate(() => window.managerFixture.finishWorkspace());
+  await page.getByText("The current workspace evidence.", { exact: true }).waitFor();
+  assert.equal(await previous.count(), 0);
+});
+
+test("overlapping Manager visits publish only the latest verified workspace", async (t) => {
+  const page = await open(t, wide, "manager-overlapping-workspace-visits", {
+    deviceOperator: true,
+    workspaceInit: { workspaceId: "workspace_a", state: "ready", canRefresh: true },
+    workspaceHistory: [{ role: "assistant", text: "Workspace A evidence." }],
+    history: [{ role: "assistant", text: "Ordinary profile conversation." }],
+  });
+  const evidenceA = page.getByText("Workspace A evidence.", { exact: true });
+  const evidenceB = page.getByText("Workspace B evidence.", { exact: true });
+  const evidenceC = page.getByText("Workspace C evidence.", { exact: true });
+  const prepare = (workspaceId, text) => page.evaluate(({ workspaceId, text }) => window.managerFixture.prepareWorkspace(
+    { workspaceId, state: "ready", canRefresh: true }, [{ role: "assistant", text }],
+  ), { workspaceId, text });
+  await evidenceA.waitFor();
+  await command(page, "/overview");
+  await evidenceA.waitFor({ state: "hidden" });
+  await prepare("workspace_b", "Workspace B evidence.");
+  await command(page, "/manager");
+  await page.waitForFunction(() => window.managerFixture.pendingWorkspaceId() === "workspace_b");
+  await command(page, "/overview");
+  await page.locator("praxis-manager").waitFor({ state: "hidden" });
+  await prepare("workspace_c", "Workspace C evidence.");
+  await command(page, "/manager");
+  await page.locator("praxis-manager").waitFor();
+  await page.evaluate(() => window.managerFixture.finishWorkspace());
+  await page.waitForFunction(() => window.managerFixture.pendingWorkspaceId() === "workspace_c"
+    || document.body.textContent.includes("Workspace B evidence."));
+  assert.equal(await evidenceB.count(), 0, "The abandoned visit's response must not publish workspace B.");
+  assert.equal(await evidenceA.count(), 0);
+  await page.getByText("Ordinary profile conversation.", { exact: true }).waitFor();
+  await command(page, "Ordinary chat while visiting workspace C.");
+  await page.waitForFunction(() => window.managerFixture.requests().length === 1);
+  assert.equal(await page.evaluate(() => window.managerFixture.requests()[0].intent), undefined);
+  await page.evaluate(() => window.managerFixture.finishWorkspace());
+  await evidenceC.waitFor();
+  assert.equal(await evidenceB.count(), 0);
+});
+
 test("a dismissed resource stays dismissed when a later snapshot repeats it", async (t) => {
   const page = await open(t, wide, "manager-dismissal");
   await unlock(page);

@@ -26,6 +26,14 @@ ol > li.user {
   background: var(--accent-soft);
 }
 
+ol > li.conversation-heading {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.conversation-heading h2 { margin: 0; font-size: 0.9rem; }
+
 .user > strong { color: var(--accent); }
 
 .progress {
