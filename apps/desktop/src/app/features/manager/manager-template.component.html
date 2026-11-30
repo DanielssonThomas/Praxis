@@ -18,8 +18,10 @@
 
   @if (manager.unlocked()) {
     @if (manager.verifiedManagerVisit()) {
-      <praxis-manager-workflow [workspaceId]="manager.verifiedWorkspaceId()" />
-      <praxis-manager-delegation [workspaceId]="manager.verifiedWorkspaceId()" />
+      <div class="manager-tools">
+        <praxis-manager-workflow [workspaceId]="manager.verifiedWorkspaceId()" />
+        <praxis-manager-delegation [workspaceId]="manager.verifiedWorkspaceId()" />
+      </div>
     }
     @if (manager.toolsets(); as toolsets) {
       <section class="catalog" aria-labelledby="manager-catalog-title">

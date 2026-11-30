@@ -22,7 +22,7 @@
                 }
               </select>
             </label>
-            <label>Base ref <input name="base" required maxlength="256" value="refs/heads/main" spellcheck="false" /></label>
+            <label>Base ref <input name="base" required maxlength="256" placeholder="refs/heads/your-branch" spellcheck="false" /></label>
             <label>Task objective <input name="objective" required maxlength="450" /></label>
             <label>Acceptance criteria <textarea name="acceptance" required maxlength="5100" rows="3"></textarea></label>
             <label>Allowed paths <textarea name="ownedPaths" required maxlength="6100" rows="2" spellcheck="false"></textarea></label>
@@ -33,7 +33,7 @@
               <label>Reviewed workflow
                 <select name="workflow">
                   <option value="">Task criteria only</option>
-                  @for (workflow of current.workflows; track workflow.revision) {
+                  @for (workflow of current.workflows; track workflow.findingKey + '/' + workflow.revision) {
                     <option [value]="workflow.findingKey + '/' + workflow.revision">{{ workflow.skill.skillId }} v{{ workflow.skill.version }} · {{ workflow.evidenceDigest.slice(0, 12) }}</option>
                   }
                 </select>
@@ -50,8 +50,9 @@
           <h4>{{ request.title }}</h4>
           <p>Git base <code>{{ request.base }}</code> · <code>{{ request.revision }}</code></p>
           @if (request.branch) { <p>Prepared branch <code>{{ request.branch }}</code></p> }
-          @if (request.stage === "pending_approval") { <p>Pending Activity approval</p> }
-          @else { <p>Native state {{ request.stage }}</p> }
+          @if (request.nativeId) { <p>Hermes task <code>{{ request.nativeId }}</code></p> }
+          <p>{{ describeStage(request.stage) }}</p>
+          @if (request.approvalReason) { <p>{{ request.approvalReason }}</p> }
           @if (request.stage === "done" && !request.result) { <p>Waiting for native worker ownership to settle.</p> }
           @if (request.workflow; as workflow) {
             <p>On-device workflow · {{ workflow.skill.skillId }} v{{ workflow.skill.version }}</p>
@@ -70,7 +71,10 @@
               @if (app.cleanup === "closed") { <p>Owned application resources closed.</p> }
             }
             @if (request.stage === "done" && result.status === "complete") {
-              <button praxisButton type="button" [disabled]="busy()" (click)="archive(request.requestId)">Archive reviewed task</button>
+              <p>Archive the completed task in Hermes after review, then refresh here to evaluate checkout cleanup.</p>
+            }
+            @if (result.status === "interrupted") {
+              <button praxisButton type="button" [disabled]="busy()" (click)="retryVerification(request.requestId, result.runId)">Retry verification</button>
             }
           }
           @if (request.retention) { <p>Checkout retention {{ request.retention }}</p> }

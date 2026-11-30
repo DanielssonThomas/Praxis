@@ -903,6 +903,7 @@ export type ManagerDelegationReceipt_Deserialize = {
 	branch?: string | null,
 	nativeId?: string | null,
 	stage: string,
+	approvalReason?: string | null,
 	retention?: string | null,
 	result?: ManagerDelegationResult_Deserialize | null,
 	workflow?: DelegationWorkflowAdoption | null,
@@ -918,6 +919,7 @@ export type ManagerDelegationReceipt_Serialize = {
 	branch: string | null,
 	nativeId: string | null,
 	stage: string,
+	approvalReason: string | null,
 	retention: string | null,
 	result: ManagerDelegationResult_Serialize | null,
 	workflow: DelegationWorkflowAdoption | null,
@@ -925,9 +927,9 @@ export type ManagerDelegationReceipt_Serialize = {
 
 export type ManagerDelegationRequest = ManagerDelegationRequest_Serialize | ManagerDelegationRequest_Deserialize;
 
-export type ManagerDelegationRequest_Deserialize = { kind: "list"; workspaceId?: string | null } | { kind: "read_profile"; workspaceId: string } | { kind: "select_profile"; workspaceId: string; profile?: string | null } | { kind: "archive_reviewed"; workspaceId: string; requestId: string } | { kind: "create"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; ownedPaths: string[]; dependencies: string[]; uncertainties: string[]; workflow?: DelegationWorkflowSelection | null };
+export type ManagerDelegationRequest_Deserialize = { kind: "list"; workspaceId?: string | null } | { kind: "read_profile"; workspaceId: string } | { kind: "select_profile"; workspaceId: string; profile?: string | null } | { kind: "retry_verification"; workspaceId: string; requestId: string; runId: string } | { kind: "create"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; ownedPaths: string[]; dependencies: string[]; uncertainties: string[]; workflow?: DelegationWorkflowSelection | null };
 
-export type ManagerDelegationRequest_Serialize = { kind: "list"; workspaceId?: string } | { kind: "read_profile"; workspaceId: string } | { kind: "select_profile"; workspaceId: string; profile: string | null } | { kind: "archive_reviewed"; workspaceId: string; requestId: string } | { kind: "create"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; ownedPaths: string[]; dependencies: string[]; uncertainties: string[]; workflow?: DelegationWorkflowSelection };
+export type ManagerDelegationRequest_Serialize = { kind: "list"; workspaceId?: string } | { kind: "read_profile"; workspaceId: string } | { kind: "select_profile"; workspaceId: string; profile: string | null } | { kind: "retry_verification"; workspaceId: string; requestId: string; runId: string } | { kind: "create"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; ownedPaths: string[]; dependencies: string[]; uncertainties: string[]; workflow?: DelegationWorkflowSelection };
 
 export type ManagerDelegationResult = ManagerDelegationResult_Serialize | ManagerDelegationResult_Deserialize;
 

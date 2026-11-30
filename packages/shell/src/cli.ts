@@ -76,7 +76,9 @@ const workspaces = workspaceRoutesFromEnv();
 const managerDelegation = managerDelegationRoutesFromEnv({
   workers: desktopConnection?.workers,
   workflows: providerInvestigation?.workflow,
-  archive: hermesWorktrees && ((requestId, workspaceId) => hermesWorktrees.archiveReviewed(requestId, workspaceId)),
+  refresh: hermesWorktrees && ((workspaceId) => hermesWorktrees.refreshManaged(workspaceId)),
+  activity: activity?.list,
+  retryVerification: hermesWorktrees && ((requestId, workspaceId, runId) => hermesWorktrees.retryVerification(requestId, workspaceId, runId)),
 });
 const managerInit: ManagerInitDependencies | undefined = desktopConnection && workspaces && {
   async load() {

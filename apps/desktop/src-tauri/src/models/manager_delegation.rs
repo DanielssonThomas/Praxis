@@ -21,9 +21,10 @@ pub(crate) enum ManagerDelegationRequest {
         workspace_id: String,
         profile: Option<String>,
     },
-    ArchiveReviewed {
+    RetryVerification {
         workspace_id: String,
         request_id: String,
+        run_id: String,
     },
     Create {
         workspace_id: String,
@@ -98,6 +99,7 @@ pub(crate) struct ManagerDelegationReceipt {
     branch: Option<String>,
     native_id: Option<String>,
     stage: String,
+    approval_reason: Option<String>,
     retention: Option<String>,
     result: Option<ManagerDelegationResult>,
     workflow: Option<DelegationWorkflowAdoption>,

@@ -22,6 +22,7 @@ const reviewLabels: Record<WorkflowReviewState, string> = {
 
 @Component({
   selector: "praxis-manager-workflow",
+  host: { "[class.panel-open]": "open()" },
   imports: [ButtonAtom],
   templateUrl: "./workflow-organism.component.html",
   styleUrl: "./workflow-organism.component.css",

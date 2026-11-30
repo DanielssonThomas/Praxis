@@ -247,6 +247,10 @@ export class OperationalStore {
     return this.#write(record, { subjectId: record.subject.id });
   }
 
+  appendEventIf(value: unknown, isCurrent: () => boolean): WriteResult | undefined {
+    return this.#transaction(() => isCurrent() ? this.appendEvent(value) : undefined);
+  }
+
   claimPolicyAdmission(authorityEvent: Event, admissionEvent: Event, limits: { maxAttempts: number; maxConcurrency: number }): WriteResult {
     const authority = parseInput(eventSchema, authorityEvent);
     const admission = parseInput(eventSchema, admissionEvent);

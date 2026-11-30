@@ -171,14 +171,15 @@ export class ApprovalService {
 
     const decision = { scopeDigest: review.scopeDigest, approvalId: review.approval.id };
     const grants = await this.#grants();
+    this.#requireVisible(request);
     if (parsed.data.decision === "deny") {
-      this.#requireVisible(request);
       this.#claim(request, { ...decision, kind: "deny" });
     } else {
       try {
         if (isTaskDelegation(request)) await this.#requireDelegation(request, review, grants);
         else this.#requireBinding(request, review, grants);
       } catch (error) {
+        this.#requireVisible(request);
         this.#invalidate(request, review, error);
         throw error;
       }
@@ -416,7 +417,14 @@ export class ApprovalService {
   }
 
   #writeStage(request: ActionRequest, transition: ActionLifecycle) {
-    return this.#store.appendEvent(this.#stageEvent(request, transition));
+    const event = this.#stageEvent(request, transition);
+    const delegation = this.#taskDelegation;
+    if (transition.stage === "settlement" || delegation?.localVisibility?.(request) === undefined) {
+      return this.#store.appendEvent(event);
+    }
+    const written = this.#store.appendEventIf(event, () => delegation.localVisibility?.(request) === true);
+    if (written === undefined) throw new ApprovalError("not_found", "The requested activity is unavailable in this workspace.");
+    return written;
   }
 
   #stageEvent(request: ActionRequest, transition: ActionLifecycle): Event {

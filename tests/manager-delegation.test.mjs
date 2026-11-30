@@ -65,8 +65,8 @@ async function fixture(t, { legacy = false, protectedWorkflow = false } = {}) {
     loadValidator: async () => () => {}, refreshEvidence: async () => {},
   }) : undefined;
   const runtime = new HermesWorktreeService(legacy ? enrollment : undefined, authority, database, digest, board, legacy ? undefined : workers, workflows);
-  const manager = managerDelegationRoutesFromEnv({ workers, workflows,
-    archive: (requestId, workspaceId) => runtime.archiveReviewed(requestId, workspaceId) });
+  const manager = managerDelegationRoutesFromEnv({ workers, workflows, refresh: (workspaceId) => runtime.refreshManaged(workspaceId),
+    activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId) });
   const approvals = new ApprovalService({ store, loadGrants: async () => grants, runtime: {}, taskDelegation: runtime });
   const server = createServer(async (request, response) => {
     if (!await manager.serve(request, response)) response.writeHead(404).end();
@@ -160,6 +160,50 @@ test("Manager intake is durable and uses one scoped Activity approval across wor
   assert.equal(f.store.workerWorktrees.findRequest(requestId).record.preparedBrief, brief);
 });
 
+test("Manager shows the Activity decision and accepts a deliberately new submission of the same brief", { timeout: 15_000 }, async (t) => {
+  const f = await fixture(t);
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const first = await f.request(f.payload);
+  assert.equal(first.status, 200);
+  const { requestId } = first.body.created;
+  const review = await f.approvals.inspect(requestId);
+  assert.equal((await f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "deny" })).state, "denied");
+  const history = await f.request({ kind: "list", workspaceId: f.workspaceId });
+  assert.equal(history.body.requests.find((item) => item.requestId === requestId).stage, "denied");
+  const second = await f.request({ ...f.payload, submissionId: randomUUID() });
+  assert.equal(second.status, 200);
+  assert.notEqual(second.body.created.requestId, requestId);
+  assert.equal(f.board.submissions.length, 0);
+});
+
+test("an Activity request stays pending if its workspace changes during review", { timeout: 15_000 }, async (t) => {
+  const f = await fixture(t);
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  const review = await f.approvals.inspect(requestId);
+  const decision = { requestId, approvalId: review.approval.id, decision: "approve" };
+  const preview = f.runtime.preview.bind(f.runtime);
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  f.runtime.preview = async (request) => {
+    entered.resolve();
+    await resume.promise;
+    return preview(request);
+  };
+  const pending = f.approvals.decide(decision);
+  await entered.promise;
+  try {
+    await f.addWorkspace("Another workspace opened during review");
+  } finally {
+    resume.resolve();
+  }
+  await assert.rejects(pending, { code: "not_found" });
+  assert.equal(f.store.eventsOfKind("action.decision").length, 0);
+  f.store.workspaces.select(f.workspaceId);
+  f.runtime.preview = preview;
+  assert.equal((await f.approvals.decide(decision)).state, "resolved");
+});
+
 test("a reviewed provider workflow is adopted for one local task without giving its claims to the native worker", { timeout: 20_000 }, async (t) => {
   const f = await fixture(t, { protectedWorkflow: true });
   const sourceTask = "task_fixture_workflow_review";
@@ -215,10 +259,11 @@ test("native done needs exact owner settlement and preserves dirty approved work
   await writeFile(join(allocation.path, "marker.txt"), "Changed by controlled worker\n");
   f.board.observed = { taskId: "t_abcdef01", status: "done", runId: "11", outcome: "completed",
     release: false, workerSettled: false, summary: "Observed exact fixture result." };
-  await f.runtime.list();
+  const pending = await f.request({ kind: "list", workspaceId: f.workspaceId });
+  assert.equal(pending.body.requests[0].stage, "done", "Manager refresh observes the board without opening Overview");
   assert.equal(f.store.workerWorktrees.findRequest(requestId).record.result, undefined);
   f.board.observed.workerSettled = true;
-  await f.runtime.list();
+  await f.request({ kind: "list", workspaceId: f.workspaceId });
   const settled = await until(() => {
     const current = f.store.workerWorktrees.findRequest(requestId).record;
     return current.result && current.result.status !== "verifying" ? current : false;
@@ -228,7 +273,22 @@ test("native done needs exact owner settlement and preserves dirty approved work
   assert.deepEqual(settled.result.changedPaths, ["marker.txt"]);
   assert.match(settled.result.sourceIdentity, /^[a-f0-9]{64}$/);
   assert.equal(settled.retention, "review");
-  assert.equal((await f.request({ kind: "archive_reviewed", workspaceId: f.workspaceId, requestId })).status, 409);
+  const current = await f.request({ kind: "list", workspaceId: f.workspaceId });
+  assert.equal(current.body.requests[0].result.runId, "11");
+  const retained = f.store.workerWorktrees.findRequest(requestId);
+  assert.ok(f.store.workerWorktrees.advance(retained, { result: { ...settled.result, status: "interrupted" } }));
+  const retry = { kind: "retry_verification", workspaceId: f.workspaceId, requestId, runId: "11" };
+  assert.equal((await f.request({ ...retry, runId: "12" })).status, 409);
+  assert.equal((await f.request(retry)).status, 200);
+  await until(() => f.store.workerWorktrees.findRequest(requestId).record.result.status === "review_required",
+    "The retained result was not verified again", 5_000);
+  assert.equal(f.board.submissions.length, 1, "Verification retries do not delegate the task again");
+  f.board.observed = { taskId: "t_abcdef01", status: "running", runId: "12", release: false, workerSettled: false };
+  const reopened = await f.request({ kind: "list", workspaceId: f.workspaceId });
+  assert.equal(reopened.body.requests[0].stage, "running");
+  assert.equal(reopened.body.requests[0].result, undefined);
+  assert.equal(f.store.workerWorktrees.findRequest(requestId).record.result.runId, "11");
+  assert.equal((await f.request({ kind: "archive_reviewed", workspaceId: f.workspaceId, requestId })).status, 400);
 });
 
 test("an existing legacy MCP principal with the local enrollment spelling keeps its file-backed assignment", { timeout: 15_000 }, async (t) => {
@@ -270,7 +330,7 @@ test("a separate SQLite profile update committed while dispatch waits invalidate
     if (!writer && f.store.workerWorktrees.findRequest(requestId)?.record.preparation === "ready") {
       writer = spawn(process.execPath, ["--input-type=module", "--eval", `
         import { DatabaseSync } from "node:sqlite";
-        const db = new DatabaseSync(${JSON.stringify(f.database)});
+        const db = new DatabaseSync(${JSON.stringify(f.database)}, { timeout: 5_000 });
         db.exec("BEGIN IMMEDIATE");
         db.prepare("DELETE FROM manager_worker_profile WHERE workspace_id=?").run(${JSON.stringify(f.workspaceId)});
         process.stdout.write("held");

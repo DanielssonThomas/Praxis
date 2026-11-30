@@ -60,13 +60,15 @@ function snapshot(record: Allocation, evidence?: NativeEvidence): RuntimeSession
   const status = record.retention === "unverified" && record.dispatch !== "settled"
     ? undefined : evidence?.status ?? record.native?.status;
   const native = evidence ?? record.native;
+  const result = record.retention !== "unverified" && (status === "done" || status === "archived")
+    && record.result?.runId === native?.runId ? record.result : undefined;
   return {
     schemaVersion: contractVersion, taskId: record.taskId, sessionId: record.sessionId,
     status: status === "running" ? "running" : status === "ready" || status === "todo" ? "queued"
       : record.preparedBrief && status === "done" ? "waiting_for_approval"
       : status === "review" || status === "blocked" ? "waiting_for_approval"
       : native?.outcome === "completed" ? "completed" : native?.outcome === "failed" ? "failed" : "unknown",
-    output: record.result?.summary ? { availability: "available", text: record.result.summary, truncated: record.result.summary.length >= 3_000 }
+    output: result?.summary ? { availability: "available", text: result.summary, truncated: result.summary.length >= 3_000 }
       : { availability: "unavailable", reason: "Open the native Hermes Kanban card for its output." },
   };
 }
@@ -362,40 +364,56 @@ export class HermesWorktreeService implements TaskDelegation {
     return this.scanning ??= this.observe().finally(() => { this.scanning = undefined; });
   }
 
+  async refreshManaged(workspaceId: Allocation["source"]["workspaceId"]): Promise<void> {
+    const requireScope = () => { this.store.workspaces.requireSelected(workspaceId); };
+    requireScope();
+    await this.grants();
+    for (const { requestId } of this.store.managerDelegations.forWorkspace(workspaceId)) {
+      requireScope();
+      const current = this.lifecycle.findRequest(requestId);
+      const request = delegationRequest(this.store, requestId);
+      if (current?.record.source.workspaceId === workspaceId && request && this.managed(request)) {
+        await this.reconcile(current, requireScope);
+      }
+    }
+    requireScope();
+  }
+
   private requireResultScope(record: Allocation, managed: ManagedDelegation) {
     const checkout = this.store.workspaces.registeredCheckout(managed.workspaceId, managed.repositoryId, managed.checkoutId);
     if (!checkout || fingerprint(checkout) !== managed.checkoutIdentity || record.source.workspaceId !== managed.workspaceId ||
         record.board !== this.board.worktreeBoard) throw invalidated();
   }
 
-  async archiveReviewed(requestId: Allocation["requestId"], workspaceId: Allocation["source"]["workspaceId"]) {
-    const managed = this.store.managerDelegations.request(requestId);
-    const record = this.lifecycle.findRequest(requestId)?.record;
-    if (!managed || managed.workspaceId !== workspaceId || !record?.result || record.result.status !== "complete" ||
-        this.lifecycle.applications.preventsCleanup(record.id)) throw invalidated();
-    const { runId, sourceIdentity } = record.result;
-    this.requireResultScope(record, managed);
-    if (record.native?.status === "archived" && record.native.runId === runId) return;
-    if ((await workerApplicationSource(record, "post_work")).fingerprint !== sourceIdentity) throw invalidated();
-    await this.board.archivePreparedWorktree(scope(record), runId, () => {
-      this.requireResultScope(record, managed);
-      const latest = this.lifecycle.find(record.id)?.record;
-      if (latest?.result?.runId !== runId || latest.result.status !== "complete" || latest.result.sourceIdentity !== sourceIdentity ||
-          this.lifecycle.applications.preventsCleanup(record.id)) throw invalidated();
-    });
-    await this.list();
+  async retryVerification(requestId: Allocation["requestId"], workspaceId: Allocation["source"]["workspaceId"], runId: string) {
+    this.store.workspaces.requireSelected(workspaceId);
+    await this.grants();
+    const request = delegationRequest(this.store, requestId);
+    const managed = request && this.managed(request);
+    const state = this.lifecycle.findRequest(requestId);
+    if (!managed || managed.workspaceId !== workspaceId || !state || state.record.result?.runId !== runId
+        || state.record.result.status !== "interrupted" || ["removing", "removed"].includes(state.record.retention)
+        || this.lifecycle.applications.preventsCleanup(state.record.id)) throw invalidated();
+    const native = await this.board.observePreparedWorktree(scope(state.record));
+    this.store.workspaces.requireSelected(workspaceId);
+    this.requireResultScope(state.record, managed);
+    if (!native || native.runId !== runId || !this.scheduleResult(state, managed, native, true)) {
+      throw new ApprovalError("invalidated", "Retry requires the same verified settled worker and its retained checkout.");
+    }
   }
 
-  private scheduleResult(state: Stored, managed: ManagedDelegation, native: NonNullable<NativeEvidence>) {
-    if (!native.runId || !native.workerSettled || native.outcome !== "completed" || !state.record.staged) return;
+  private scheduleResult(state: Stored, managed: ManagedDelegation, native: NonNullable<NativeEvidence>, retry = false): boolean {
+    if (!native.runId || !native.workerSettled || native.outcome !== "completed" ||
+        !["done", "archived"].includes(native.status) || !state.record.staged) return false;
     const latest = state.record.result;
-    if (latest?.runId === native.runId || this.verifying.has(state.record.id)) return;
+    if (this.verifying.has(state.record.id) ||
+        (latest?.runId === native.runId && !(retry && latest.status === "interrupted"))) return false;
     const started = {
       runId: native.runId, status: "verifying" as const, detail: "Checking the exact settled worker's changes.",
       ownerPid: process.pid, ...(native.summary && { summary: native.summary }),
     };
     const claim = this.lifecycle.advance(state, { result: started });
-    if (!claim) return;
+    if (!claim) return false;
     const record = claim.record;
     const remember = (change: Partial<NonNullable<Allocation["result"]>>) => {
       if (this.closing) return;
@@ -409,11 +427,13 @@ export class HermesWorktreeService implements TaskDelegation {
         const fresh = await this.board.observePreparedWorktree(scope(record));
         if (fresh?.taskId !== native.taskId || fresh.runId !== started.runId ||
             !fresh.workerSettled || fresh.outcome !== "completed" || fresh.status !== native.status) throw invalidated();
+        if (retry) this.store.workspaces.requireSelected(managed.workspaceId);
         this.requireResultScope(record, managed);
       };
       try {
         await authorize();
         const source = await workerApplicationSource(record, "post_work");
+        if (retry && latest?.sourceIdentity && latest.sourceIdentity !== source.fingerprint) throw invalidated();
         const changedPaths = await workerChangedPaths(record, managed.ownedPaths);
         remember({ sourceIdentity: source.fingerprint, changedPaths });
         const deadline = performance.now() + 120_000;
@@ -435,6 +455,7 @@ export class HermesWorktreeService implements TaskDelegation {
       }
     };
     this.verifying.set(record.id, verify().catch(() => {}).finally(() => { this.verifying.delete(record.id); }));
+    return true;
   }
 
   private async observe() {
@@ -460,9 +481,10 @@ export class HermesWorktreeService implements TaskDelegation {
     return rows;
   }
 
-  private async reconcile(initial: Stored): Promise<Stored> {
+  private async reconcile(initial: Stored, requireScope?: () => void): Promise<Stored> {
     let state = initial;
     const save = (change: Parameters<typeof this.lifecycle.advance>[1]) => {
+      requireScope?.();
       if (Object.entries(change).every(([key, value]) => JSON.stringify(state.record[key as keyof Allocation]) === JSON.stringify(value))) return true;
       const updated = this.lifecycle.advance(state, change);
       state = updated ?? this.lifecycle.find(state.record.id) ?? state;
@@ -500,15 +522,16 @@ export class HermesWorktreeService implements TaskDelegation {
     const { release, workerSettled, summary, ...native } = observed;
     const settled = ["done", "archived"].includes(native.status);
     const retention = native.status === "review" ? "review"
-      : !settled ? "active" : record.retention === "active" ? "review" : record.retention;
+      : !settled ? "active" : (record.retention === "active" || record.retention === "unverified") ? "review" : record.retention;
     if (!save({ native, dispatch: settled ? "settled" : "queued", retention })) return state;
     if (record.preparedBrief) {
       const managed = this.store.managerDelegations.request(record.requestId);
-      if (managed) this.scheduleResult(state, managed, { ...native, workerSettled, release, summary });
-      if (record.result?.status === "verifying" && !mayBeAlive(record.result.ownerPid) &&
+      const result = state.record.result;
+      if (result?.runId === native.runId && result?.status === "verifying" && !mayBeAlive(result.ownerPid) &&
           !this.lifecycle.applications.preventsCleanup(record.id)) {
-        save({ result: { ...record.result, status: "interrupted", detail: "Verification was interrupted. The checkout and its evidence were retained." } });
+        save({ result: { ...result, status: "interrupted", detail: "Verification was interrupted. The checkout and its evidence were retained." } });
       }
+      if (managed) this.scheduleResult(state, managed, { ...native, workerSettled, release, summary });
       if (state.record.result?.status !== "complete" || state.record.result.runId !== native.runId) return state;
     }
     if (!release || native.outcome !== "completed" || !record.staged || this.lifecycle.applications.preventsCleanup(record.id)) return state;
@@ -524,15 +547,21 @@ export class HermesWorktreeService implements TaskDelegation {
         save({ retention: "unverified" });
         return state;
       }
+      requireScope?.();
       const cleanup = this.lifecycle.advance(state, { retention: "removing", ownerPid: process.pid });
       if (!cleanup) return this.lifecycle.find(state.record.id) ?? state;
       state = cleanup;
       await removeWorkerWorktree(state.record, async () => {
         const fresh = await this.board.observePreparedWorktree(scope(state.record));
+        requireScope?.();
         return Boolean(fresh?.release && fresh.taskId === observed.taskId && fresh.runId === observed.runId);
       });
-      save({ retention: "removed" });
-    } catch { save({ retention: "unverified" }); }
+      state = this.lifecycle.advance(state, { retention: "removed" }) ?? this.lifecycle.find(record.id) ?? state;
+    } catch {
+      if (state.record.retention === "removing") {
+        state = this.lifecycle.advance(state, { retention: "unverified" }) ?? this.lifecycle.find(record.id) ?? state;
+      } else save({ retention: "unverified" });
+    }
     return state;
   }
 }

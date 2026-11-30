@@ -115,6 +115,47 @@ test("Manager locally inspects classified workflow evidence, requests review, an
   await screenshot(page, "manager-workflow-review");
 });
 
+test("prepared Manager intake requires the operator to choose the registered non-main Git ref", async (t) => {
+  const workspaceId = "workspace_manager_fixture";
+  const checkoutId = "checkout_fixture";
+  const view = { workspaceId, availability: "ready", workflows: [], requests: [], created: null,
+    profile: { name: "fixture-worker", provider: "custom", model: "fixture-model" },
+    checkouts: [{ repositoryId: "repository_fixture", checkoutId, alias: "Fixture maintenance", path: "C:/fixture/maintenance" }] };
+  const page = await open(t, wide, "manager-prepared-exact-ref", {
+    deviceOperator: true, workspaceInit: { workspaceId, state: "ready", canRefresh: true },
+    delegationResponses: { list: view, create: { ...view, created: { requestId: "event_created" } } },
+  });
+  await page.getByRole("button", { name: "Delegate a task", exact: true }).click();
+  const form = page.getByRole("form", { name: "Request a prepared Hermes task" });
+  await form.getByLabel("Registered checkout").selectOption(checkoutId);
+  const base = form.getByLabel("Base ref");
+  assert.equal(await base.inputValue(), "");
+  await form.getByLabel("Task objective").fill("Update the maintenance marker");
+  await form.getByLabel("Acceptance criteria").fill("Retain the marker shape.");
+  await form.getByLabel("Allowed paths").fill("marker.txt");
+  const submit = form.getByRole("button", { name: "Request Hermes approval" });
+  await submit.click();
+  assert.equal(await base.evaluate((field) => field.validity.valueMissing), true);
+  assert.deepEqual(await page.evaluate(() => window.managerFixture.delegationRequests().map(({ kind }) => kind)), ["list"]);
+  await base.fill("refs/heads/maintenance");
+  await submit.click();
+  await page.getByText("Task requested.", { exact: false }).waitFor();
+  const sent = await page.evaluate(() => window.managerFixture.delegationRequests().at(-1));
+  assert.equal(sent.base, "refs/heads/maintenance");
+  assert.equal(sent.checkoutId, checkoutId);
+  assert.equal(await base.inputValue(), "", "A confirmed request clears the completed form");
+  await submit.click();
+  assert.equal(await page.evaluate(() => window.managerFixture.delegationRequests().filter(({ kind }) => kind === "create").length), 1);
+  await form.getByLabel("Registered checkout").selectOption(checkoutId);
+  await base.fill(sent.base);
+  await form.getByLabel("Task objective").fill(sent.objective);
+  await form.getByLabel("Acceptance criteria").fill(sent.acceptance[0]);
+  await form.getByLabel("Allowed paths").fill(sent.ownedPaths[0]);
+  await submit.click();
+  const repeated = await page.evaluate(() => window.managerFixture.delegationRequests().at(-1));
+  assert.notEqual(repeated.submissionId, sent.submissionId);
+});
+
 test("device entry starts eligible workspace /init and a later explicit /init is a refresh", async (t) => {
   const workspaceId = "workspace_manager_fixture";
   const page = await open(t, wide, "manager-workspace-init", {

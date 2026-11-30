@@ -109,18 +109,6 @@ export class HermesKanban {
     return inspectNativeWorktree(this.#home, this.#board, scope);
   }
 
-  async archivePreparedWorktree(scope: NativeWorktreeScope, runId: string, authorize: () => void) {
-    const current = await this.observePreparedWorktree(scope);
-    if (!current?.workerSettled || current.outcome !== "completed" || current.runId !== runId || current.taskId !== scope.taskId ||
-        !["done", "archived"].includes(current.status)) throw new KanbanError("unavailable", "The exact native worker has not settled.");
-    if (current.release) return;
-    const profile = this.#runtimeHome === undefined ? [] : ["-p", "default"];
-    authorize();
-    await execute(this.#executable, [...profile, "kanban", "--board", this.#board, "archive", current.taskId], this.#options());
-    const archived = await this.observePreparedWorktree(scope);
-    if (!archived?.release || archived.runId !== runId) throw new KanbanError("unavailable", "Hermes did not confirm archive of the exact completed run.");
-  }
-
   #task(row: NativeRow): NativeTask {
     return {
       nativeId: row.id,

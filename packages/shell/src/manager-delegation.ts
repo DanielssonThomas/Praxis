@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { ApprovalError } from "@praxis/approvals";
+import type { ApprovalActivity } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { actionSchema, contractVersion, eventIdSchema, eventSchema, sessionIdSchema, taskIdSchema, workspaceIdSchema } from "@praxis/contracts";
 import type { Session, Task, WorkspaceId } from "@praxis/contracts";
@@ -24,7 +25,9 @@ export type WorkerProfileAuthority = {
 type DelegationDependencies = {
   workers?: WorkerProfileAuthority;
   workflows?: ManagerWorkflow;
-  archive?(requestId: ManagedDelegation["requestId"], workspaceId: WorkspaceId): Promise<void>;
+  refresh?(workspaceId: WorkspaceId): Promise<void>;
+  activity?(): Promise<ApprovalActivity[]>;
+  retryVerification?(requestId: ManagedDelegation["requestId"], workspaceId: WorkspaceId, runId: string): Promise<void>;
 };
 export const hashDelegation = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const profileName = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64);
@@ -45,7 +48,8 @@ const input = z.union([
   z.strictObject({ kind: z.literal("list"), workspaceId: workspaceIdSchema.optional() }),
   z.strictObject({ kind: z.literal("read_profile"), workspaceId: workspaceIdSchema }),
   z.strictObject({ kind: z.literal("select_profile"), workspaceId: workspaceIdSchema, profile: profileName.nullable() }),
-  z.strictObject({ kind: z.literal("archive_reviewed"), workspaceId: workspaceIdSchema, requestId: eventIdSchema }),
+  z.strictObject({ kind: z.literal("retry_verification"), workspaceId: workspaceIdSchema, requestId: eventIdSchema,
+    runId: z.string().regex(/^[1-9][0-9]{0,15}$/) }),
   create,
 ]);
 
@@ -145,21 +149,28 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
   });
 }
 
-function summarize(delegation: ManagedDelegation, store: OperationalStore, database: string, workflows?: ManagerWorkflow) {
+const inactiveApprovals = new Set(["denied", "expired", "invalidated", "refused", "uncertain"]);
+
+function summarize(delegation: ManagedDelegation, store: OperationalStore, database: string, workflows: ManagerWorkflow | undefined,
+  activity: ApprovalActivity | undefined) {
   const { requestId, title, taskId, sessionId, base, revision } = delegation;
   const native = store.workerWorktrees.findRequest(requestId)?.record;
   const workflow = delegation.workflow;
   const currentWorkflow = workflow && workflows?.confirmAdoption(store, database, delegation.workspaceId, workflow) === true;
+  const stage = activity && inactiveApprovals.has(activity.state) ? activity.state
+    : native?.retention === "unverified" ? "unverified" : native?.native?.status ?? native?.dispatch ?? "pending_approval";
+  const result = native?.result && native.native?.runId === native.result.runId && (stage === "done" || stage === "archived")
+    ? native.result : undefined;
   return { requestId, title, taskId, sessionId, base, revision, branch: native?.branch ?? null, nativeId: native?.native?.taskId ?? null,
-    stage: native?.native?.status ?? native?.dispatch ?? "pending_approval", retention: native?.retention ?? null,
-    ...(native?.result && { result: native.result }),
+    stage, retention: native?.retention ?? null, ...(result && { result }),
+    ...(activity && "reason" in activity && { approvalReason: activity.reason }),
     ...(workflow && { workflow: { ...workflow, explicitSelectors: currentWorkflow ? workflow.explicitSelectors : [],
       context: "on_device", inference: "review_required", current: currentWorkflow === true } }),
   };
 }
 
 export function managerDelegationRoutesFromEnv(dependencies: DelegationDependencies = {}) {
-  const { workers, workflows, archive } = dependencies;
+  const { workers, workflows, refresh, activity, retryVerification } = dependencies;
   const { PRAXIS_OPERATOR_TOKEN_DIGEST: digest, PRAXIS_MCP_CONFIG_FILE: authorityFile } = process.env;
   if (!digest || !authorityFile) return;
   const guard = localOperatorGuard(digest);
@@ -171,7 +182,7 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
     return resolve(current.database);
   };
   let active: { database: string; store: OperationalStore } | undefined;
-  function view(store: OperationalStore, database: string, scope?: WorkspaceId) {
+  function view(store: OperationalStore, database: string, approvals: Map<string, ApprovalActivity>, scope?: WorkspaceId) {
     const selected = scope ? store.workspaces.requireSelected(scope) : store.workspaces.snapshot().selected;
     if (!selected) return { workspaceId: null, checkouts: [], profile: null, requests: [], availability: "workspace_required" };
     const id = selected.id;
@@ -179,7 +190,8 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
       ({ repositoryId, checkoutId, alias, path }))).slice(0, 100);
     const savedProfile = store.managerDelegations.profile(id);
     const profile = displayProfile(savedProfile);
-    const requests = store.managerDelegations.forWorkspace(id).map((record) => summarize(record, store, database, workflows));
+    const requests = store.managerDelegations.forWorkspace(id)
+      .map((record) => summarize(record, store, database, workflows, approvals.get(record.requestId)));
     const availability = !workers ? "runtime_unavailable" : !savedProfile || !workers.matches(savedProfile) ? "profile_required"
       : !checkouts.length ? "checkout_required" : "ready";
     return { workspaceId: id, checkouts, profile, requests, availability };
@@ -212,22 +224,29 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
           if (profile && !workers?.matches(profile)) throw new DelegationError(409, "scope_changed", "The native worker profile changed. Verify it again.");
           store.selectPreparedWorker(data.workspaceId, profile);
         }
-        if (data.kind === "archive_reviewed") {
-          if (!archive) throw new DelegationError(503, "unavailable", "The local prepared worker is unavailable.");
-          await archive(data.requestId, data.workspaceId);
+        if (data.kind === "retry_verification") {
+          if (!retryVerification) throw new DelegationError(503, "unavailable", "The local prepared worker is unavailable.");
+          await retryVerification(data.requestId, data.workspaceId, data.runId);
         }
         const created = data.kind === "create" ?
           await createDelegation(data, store, database, verify, dependencies) : undefined;
         verify();
         const profileOnly = data.kind === "read_profile" || data.kind === "select_profile";
         const workspaceId = data.workspaceId ?? store.workspaces.snapshot().selected?.id;
+        if (data.kind === "list" && workspaceId && refresh) {
+          store.workspaces.requireSelected(workspaceId);
+          await refresh(workspaceId);
+          verify();
+        }
         const choices = !profileOnly && workspaceId
           ? await workflows?.availableAdoptions(store, database, workspaceId).catch(() => []) : undefined;
+        const entries = !profileOnly && workspaceId ? await activity?.() : undefined;
+        const approvals = new Map(entries?.map((item) => [item.requestId, item]));
         verify();
-        const current = view(store, database, workspaceId);
+        const current = view(store, database, approvals, workspaceId);
         send(response, 200, { ...current, ...(profileOnly && { checkouts: [], requests: [] }),
           ...(choices?.length && { workflows: choices }),
-          ...(created && { created: summarize(created, store, database, workflows) }) });
+          ...(created && { created: summarize(created, store, database, workflows, approvals.get(created.requestId)) }) });
       } catch (error) {
         if (error instanceof DelegationError) send(response, error.status, { code: error.code, error: error.message });
         else if (error instanceof ApprovalError) send(response, error.code === "invalidated" ? 409 : 400, { code: error.code, error: error.message });

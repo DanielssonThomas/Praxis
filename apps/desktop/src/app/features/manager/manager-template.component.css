@@ -47,8 +47,18 @@ header {
 .connection p { margin: 0; }
 .connection p:not(:empty) { margin-block: 0.7rem; }
 
-.workspace:has(.catalog), .workspace:has(praxis-manager-workflow) { grid-template-rows: auto auto 1fr; }
-.workspace:has(.catalog):has(praxis-manager-workflow) { grid-template-rows: auto auto auto 1fr; }
+.workspace:has(.catalog), .workspace:has(.manager-tools) { grid-template-rows: auto auto 1fr; }
+.workspace:has(.catalog):has(.manager-tools) { grid-template-rows: auto auto auto 1fr; }
+
+.manager-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: .5rem;
+  min-inline-size: 0;
+}
+
+.manager-tools > .panel-open { flex: 1 1 100%; min-inline-size: 0; }
 
 .catalog {
   margin-block: 0.7rem 1rem;

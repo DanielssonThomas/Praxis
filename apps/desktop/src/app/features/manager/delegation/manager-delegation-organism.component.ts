@@ -11,8 +11,19 @@ const availability = {
   ready: "",
 };
 
+const stageMessages: Record<string, string> = {
+  pending_approval: "Pending Activity approval",
+  denied: "Activity approval denied",
+  expired: "Activity approval expired",
+  invalidated: "Activity approval scope changed",
+  refused: "Activity approval unavailable",
+  uncertain: "Activity outcome needs review",
+  unverified: "Native worker ownership needs verification",
+};
+
 @Component({
   selector: "praxis-manager-delegation",
+  host: { "[class.panel-open]": "open()" },
   imports: [ButtonAtom],
   templateUrl: "./manager-delegation-organism.component.html",
   styleUrl: "./manager-delegation-organism.component.css",
@@ -58,8 +69,9 @@ export class ManagerDelegationOrganism {
   protected create(event: SubmitEvent): void {
     event.preventDefault();
     const scope = this.data();
-    if (this.busy() || scope?.availability !== "ready" || !scope.workspaceId || !(event.currentTarget instanceof HTMLFormElement)) return;
-    const values = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    if (this.busy() || scope?.availability !== "ready" || !scope.workspaceId || !(form instanceof HTMLFormElement) || !form.checkValidity()) return;
+    const values = new FormData(form);
     const text = (name: string) => String(values.get(name) ?? "").trim();
     const lines = (name: string) => text(name).split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
     const checkout = scope.checkouts.find(({ checkoutId }) => checkoutId === text("checkout"));
@@ -75,18 +87,22 @@ export class ManagerDelegationOrganism {
     }
     const digest = JSON.stringify(input);
     if (this.submitted?.digest !== digest) this.submitted = { digest, key: crypto.randomUUID() };
-    void this.run({ kind: "create", submissionId: this.submitted.key, ...input });
+    void this.run({ kind: "create", submissionId: this.submitted.key, ...input }, form);
   }
 
-  protected archive(requestId: string): void {
+  protected describeStage(stage: string): string {
+    return Object.hasOwn(stageMessages, stage) ? stageMessages[stage] : "Native state " + stage;
+  }
+
+  protected retryVerification(requestId: string, runId: string): void {
     const data = this.data();
     if (data?.workspaceId && data.requests.some((request) =>
-      request.requestId === requestId && request.stage === "done" && request.result?.status === "complete")) {
-      void this.run({ kind: "archive_reviewed", workspaceId: data.workspaceId, requestId });
+      request.requestId === requestId && request.result?.runId === runId && request.result.status === "interrupted")) {
+      void this.run({ kind: "retry_verification", workspaceId: data.workspaceId, requestId, runId });
     }
   }
 
-  private async run(request: ManagerDelegationRequest_Deserialize): Promise<void> {
+  private async run(request: ManagerDelegationRequest_Deserialize, form?: HTMLFormElement): Promise<void> {
     if (!this.open() || this.busy()) return;
     const attempt = ++this.generation;
     const workspace = this.workspaceId();
@@ -103,8 +119,11 @@ export class ManagerDelegationOrganism {
       }
       if (request.workspaceId && result.data.workspaceId !== request.workspaceId) return;
       this.saved.set(result.data);
-      if (result.data.created) this.notice.set("Task requested. Inspect and approve its exact scope in Activity.");
-      else if (request.kind === "archive_reviewed") this.notice.set("The settled native task was archived. Check its workspace retention below.");
+      if (result.data.created && request.kind === "create") {
+        this.submitted = undefined;
+        form?.reset();
+        this.notice.set("Task requested. Inspect and approve its exact scope in Activity.");
+      } else if (request.kind === "retry_verification") this.notice.set("Checking the retained worker result again.");
     } catch {
       if (attempt === this.generation) this.error.set("Prepared delegation is unavailable. Refresh and retry.");
     } finally {
