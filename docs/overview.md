@@ -26,6 +26,8 @@ Build and run `npm run test:control:live` with `PRAXIS_HERMES_BIN` pointing at H
 
 ## Native desktop Overview
 
-In the packaged desktop, open **Overview** or run `/o`, then enter the local operator credential. The view reads registered sessions from the same Node host used by the browser shell. The native bridge keeps the verified credential in memory until you lock the view or close Praxis. Session output remains bounded and distinguishes an unavailable or truncated replay from live text. Expanding one worker collapses the previous one. Overview reconnects to independently running sessions after Praxis is reopened.
+In the packaged desktop, open **Overview** or run `/o`. A verified device session opens the view directly. For a manual connection, enter the local operator credential. The bridge keeps verified access in memory until you lock the view or close Praxis. Session output distinguishes an unavailable or truncated replay from live text. Expanding one worker collapses the previous one. Overview reconnects to registered sessions after Praxis reopens.
+
+For a prepared worker, expand its card to see the Git source, preparation phases, application check and retention. When the declared application passes verification, Manager shows the verified URL and artifact directory. A recorded closed application has finished its owned processes, so use the retained artifacts to review that run. After review, archive the exact Hermes task and refresh to evaluate its checkout. Unpublished, modified or unverified work remains available. [Prepared worker results](hermes-worker.md#request-prepared-work-from-manager)
 
 An approved [direct Codex assignment](codex-worker.md) appears on the same Overview pages. Its expanded details show the Codex run identity and any reported usage. The independent worker records the latest bounded observation so the window can reopen to the same run. Codex uses a read-only pane with its control availability shown explicitly.

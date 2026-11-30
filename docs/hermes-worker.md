@@ -122,6 +122,8 @@ The start script runs in the worker checkout and binds to its supplied `HOST` an
 
 Checks performed during preparation describe the approved, pre-assignment source. The verification receipt covers the physical worker checkout, Git revision and bounded materialized tracked source. Post-work checks require the exact settled worker run and a revision descended from its approved base. Stage or commit new source files before requesting a post-work check. Checks that exceed the source inspection limits or cannot qualify their inputs leave the checkout available for review. Existing tasks and platforms without qualified ownership can still prepare their dependencies and continue with the reported verification limitation.
 
+Native preparation and owned application processes run with the current user's OS access. Checkouts, build outputs, browser profiles and per-run artifacts each have their own paths. The runtime's native permission configuration governs its tools.
+
 ### Request prepared work from Manager
 
 In **Settings → Workspaces**, select an existing dedicated named worker profile in the managed Hermes dispatcher. Praxis verifies the physical profile, effective CLI file tools, configured model, and Hermes 0.23.5. **Clear worker profile** withdraws it from future dispatch. The selected profile retains its existing permissions, and the workspace's preparation mode and application capacity still apply.

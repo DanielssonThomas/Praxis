@@ -4,6 +4,8 @@ Praxis is a local-first workstation for managing parallel Hermes agent sessions.
 
 Install the published Linux x64 package with the [desktop release guide](docs/desktop-release.md), or build the native application for Windows, Linux, or macOS using the [desktop development guide](docs/desktop.md).
 
+On a clean Windows install, approve Hermes setup, choose a workspace, and register an existing checkout. Manager starts its initial `/init` once the workspace is ready. Use Activity to approve the first prepared task. [Windows onboarding](docs/desktop.md#local-setup), [Prepared worker tasks](docs/hermes-worker.md#request-prepared-work-from-manager)
+
 ## Development
 
 Use the Node.js release in [.node-version](.node-version) with its bundled npm. Run these commands from a clean checkout:
