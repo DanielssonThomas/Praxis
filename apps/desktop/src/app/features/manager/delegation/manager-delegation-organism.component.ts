@@ -102,8 +102,10 @@ export class ManagerDelegationOrganism {
 
   protected retryVerification(requestId: string, runId: string): void {
     const data = this.data();
-    if (data?.workspaceId && data.requests.some((request) =>
-      request.requestId === requestId && request.result?.runId === runId && request.result.retryAvailable)) {
+    const resultMatches = (request: ManagerDelegationView_Serialize["requests"][number] | null) =>
+      request?.requestId === requestId && request.result?.runId === runId && request.result.retryAvailable;
+    if (data?.workspaceId && (data.requests.some(resultMatches) ||
+      data.collaborations.some(({ coordinator }) => coordinator.attempts.some(({ task }) => resultMatches(task))))) {
       void this.run({ kind: "retry_verification", workspaceId: data.workspaceId, requestId, runId });
     }
   }

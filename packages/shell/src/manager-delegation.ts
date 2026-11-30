@@ -144,8 +144,12 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
     return previous;
   }
   const profile = store.managerDelegations.profile(workspaceId);
-  if (!profile || !workers || (await workers.qualify(profile.name))?.identity !== profile.identity) {
+  const qualified = profile && await workers?.qualify(profile.name);
+  if (!profile || qualified?.identity !== profile.identity) {
     throw new DelegationError(409, "profile_required", "Select a currently qualified native worker profile in Settings.");
+  }
+  if (collaborative && !qualified.terminalGit) {
+    throw new DelegationError(409, "collaboration_profile", "The selected profile needs an effective local terminal tool and Git for collaboration.");
   }
   const identity = exactCheckout(store, request);
   const revision = await resolveWorkerBase(identity, base).catch(() => {
@@ -188,7 +192,7 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
       ? "Commit only the approved role paths. Include the role findings and evidence as short string arrays in metadata.praxisCollaboration (facts, decisions, messages and evidence) when calling the native Kanban completion tool."
       : "Report the observed result for every acceptance criterion, changed paths, commands and evidence. Use the verification URL supplied by the owned application runner. Call the native Kanban completion tool when work and evidence are ready for review.",
   ].join("\n\n");
-  if (await resolveWorkerBase(identity, base) !== revision || !workers.matches(profile)) {
+  if (await resolveWorkerBase(identity, base) !== revision || !workers?.matches(profile)) {
     throw new DelegationError(409, "scope_changed", "The worker profile or approved Git revision changed. Review the task again.");
   }
   const task: Task = { schemaVersion: contractVersion, id: taskId, title: objective };
@@ -208,7 +212,7 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
   }, task, session, event, () => {
     verify();
     collaborative?.authorize();
-    if (!workers.matches(profile) || (knowledgeDigest && hashDelegation(currentFacts()) !== knowledgeDigest)
+    if (!workers?.matches(profile) || (knowledgeDigest && hashDelegation(currentFacts()) !== knowledgeDigest)
       || (workflow && !workflows?.confirmAdoption(store, database, workspaceId, workflow, true))) {
       throw new OperationalStoreError("identity_conflict", "The selected worker profile or workflow changed. Review the current scope.");
     }
@@ -231,12 +235,18 @@ function collaborationBrief(plan: CollaborationPlan, role: CollaborationRole, sc
 
 const retryableApproval = new Set(["denied", "expired", "invalidated", "refused"]);
 
-function canRequestRole(store: OperationalStore, last: CollaborationAttempt | undefined, approval: ApprovalActivity | undefined): boolean {
+function canRequestRole(store: OperationalStore, history: CollaborationAttempt[], approval: ApprovalActivity | undefined): boolean {
+  const last = history[0];
   if (!last) return true;
   if (last.number >= 3) return false;
+  const lifecycle = store.workerWorktrees;
+  if (history.some(({ requestId, phase }) => {
+    if (phase !== "failed" && phase !== "settled") return false;
+    const record = lifecycle.findRequest(requestId)?.record;
+    return record?.native && (record.dispatch !== "settled" || record.retention === "unverified");
+  })) return false;
   if (last.phase === "failed" || last.phase === "requested" && approval && retryableApproval.has(approval.state)) return true;
   if (last.roleId !== "coordinator" || last.phase !== "settled") return false;
-  const lifecycle = store.workerWorktrees;
   const record = lifecycle.findRequest(last.requestId)?.record;
   return Boolean(record?.dispatch === "settled" && record.result?.status === "review_required" &&
     record.result.runId === record.native?.runId && !record.result.application && !lifecycle.applications.preventsCleanup(record.id));
@@ -267,16 +277,17 @@ async function createCollaborationAttempt(request: z.infer<typeof requestAttempt
     if (existing.collaboration?.planId === planId && existing.collaboration.roleId === roleId) return existing;
     throw new ManagerCollaborationError("collaboration_scope", "This submission already records a different task.");
   }
-  if (roleId === plan.coordinator.id) {
+  if (roleId === plan.coordinator.id || collaborations.attempts(planId).some((attempt) => attempt.roleId === roleId)) {
     await dependencies.refresh?.(workspaceId);
     verify();
   }
   const approvals = await dependencies.activity?.();
   const basis = () => {
     collaborations.requireEnabled(workspaceId);
-    const last = collaborations.attempts(planId).find((attempt) => attempt.roleId === roleId);
+    const history = collaborations.attempts(planId).filter((attempt) => attempt.roleId === roleId);
+    const last = history[0];
     const approval = approvals?.find(({ requestId }) => requestId === last?.requestId);
-    if (!canRequestRole(store, last, approval)) {
+    if (!canRequestRole(store, history, approval)) {
       throw new ManagerCollaborationError("collaboration_scope", "The previous role attempt is still current or its attempt limit was reached.");
     }
     const integration = roleId === plan.coordinator.id ? currentIntegrationInputs(store, plan) : undefined;
@@ -344,7 +355,7 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
     return resolve(current.database);
   };
   let active: { database: string; store: OperationalStore } | undefined;
-  function view(store: OperationalStore, database: string, approvals: Map<string, ApprovalActivity>, scope?: WorkspaceId) {
+  function view(store: OperationalStore, database: string, approvals: Map<string, ApprovalActivity>, scope?: WorkspaceId, preferredPlan?: string) {
     const selected = scope ? store.workspaces.requireSelected(scope) : store.workspaces.snapshot().selected;
     if (!selected) return { workspaceId: null, checkouts: [], profile: null, requests: [], availability: "workspace_required" };
     const id = selected.id;
@@ -352,18 +363,18 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
       ({ repositoryId, checkoutId, alias, path }))).slice(0, 100);
     const savedProfile = store.managerDelegations.profile(id);
     const profile = displayProfile(savedProfile);
-    const requests = store.managerDelegations.forWorkspace(id)
+    const requests = store.managerDelegations.forWorkspace(id, true)
       .map((record) => summarize(record, store, database, workflows, approvals.get(record.requestId)));
     const availability = !workers ? "runtime_unavailable" : !savedProfile || !workers.matches(savedProfile) ? "profile_required"
       : !checkouts.length ? "checkout_required" : "ready";
     const collaboration = store.managerCollaborations.preferences(id);
-    const collaborations = store.managerCollaborations.plans(id).map(({ inputDigest: _digest, checkoutIdentity: _identity, ...plan }) => {
+    const collaborations = store.managerCollaborations.plans(id, preferredPlan).map(({ inputDigest: _digest, checkoutIdentity: _identity, ...plan }) => {
       const attempts = store.managerCollaborations.attempts(plan.id);
       const roleView = (role: CollaborationRole) => {
         const history = attempts.filter(({ roleId }) => roleId === role.id);
         const last = history[0];
         const approval = last && approvals.get(last.requestId);
-        const canRequest = collaboration.enabled && canRequestRole(store, last, approval) &&
+        const canRequest = collaboration.enabled && canRequestRole(store, history, approval) &&
           (role.id !== plan.coordinator.id || Boolean(currentIntegrationInputs(store, plan)));
         return { ...role, canRequest, attempts: history.map(({ handoff, ...attempt }) => {
           const delegation = store.managerDelegations.request(attempt.requestId);
@@ -382,6 +393,51 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
   const send = (response: ServerResponse, status: number, data: unknown) => {
     response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }).end(JSON.stringify(data));
   };
+  function sendView(response: ServerResponse, data: Omit<ReturnType<typeof view>, "requests" | "collaborations"> & {
+    requests: ReturnType<typeof summarize>[];
+    collaborations?: NonNullable<ReturnType<typeof view>["collaborations"]>;
+    workflows?: Awaited<ReturnType<ManagerWorkflow["availableAdoptions"]>>;
+    created?: ReturnType<typeof summarize>;
+  }) {
+    if (!data.collaborations?.length) { send(response, 200, data); return; }
+    const limit = 1024 * 1024;
+    const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
+    const base = { ...data, collaborations: [] as NonNullable<typeof data.collaborations> };
+    const compactReceipt = (receipt: ReturnType<typeof summarize>) => {
+      if (!receipt.result) return receipt;
+      const { summary: _summary, changedPaths, ...result } = receipt.result;
+      return { ...receipt, result: { ...result, detail: changedPaths?.length
+        ? result.detail + " Review the retained checkout for the complete changed paths." : result.detail } };
+    };
+    if (bytes(base) > limit) {
+      base.requests = base.requests.map(compactReceipt);
+      if (base.created) base.created = compactReceipt(base.created);
+    }
+    let remaining = limit - bytes(base);
+    const details = [];
+    for (const plan of data.collaborations) {
+      const compactRole = (role: typeof plan.coordinator) => ({ ...role, attempts: role.attempts.map(({ task, handoff, ...attempt }) => ({
+        ...attempt, ...(task && { task: compactReceipt(task) }),
+        ...(handoff && { handoff: { ...handoff, entries: handoff.entries.slice(0, 4), changedPaths: handoff.changedPaths.slice(0, 8) } }),
+      })) });
+      const compact = { ...plan, entries: plan.entries.slice(0, 4),
+        coordinator: compactRole(plan.coordinator), workers: plan.workers.map(compactRole) };
+      const size = bytes(compact) + 1;
+      if (size <= remaining) {
+        details.push({ index: base.collaborations.length, plan, size });
+        base.collaborations.push(compact);
+        remaining -= size;
+      }
+    }
+    for (const { plan, index, size } of details) {
+      const more = bytes(plan) + 1 - size;
+      if (more <= remaining) {
+        base.collaborations[index] = plan;
+        remaining -= more;
+      }
+    }
+    send(response, 200, base);
+  }
   return {
     close: () => active?.store.close(),
     async serve(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
@@ -415,7 +471,7 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
           verify();
           store.saveCollaborationPreferences(data.workspaceId, data);
         }
-        if (data.kind === "create_collaboration") await planCollaboration(data, store, verify);
+        const planned = data.kind === "create_collaboration" ? await planCollaboration(data, store, verify) : undefined;
         if (data.kind === "record_collaboration_entry") {
           verify();
           store.recordCollaborationEntry(data.workspaceId, data.planId, {
@@ -437,8 +493,9 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
         const entries = !profileOnly && workspaceId ? await activity?.() : undefined;
         const approvals = new Map(entries?.map((item) => [item.requestId, item]));
         verify();
-        const current = view(store, database, approvals, workspaceId);
-        send(response, 200, { ...current, ...(profileOnly && { checkouts: [], requests: [], collaborations: [] }),
+        const preferredPlan = planned?.id ?? ("planId" in data ? data.planId : undefined);
+        const current = view(store, database, approvals, workspaceId, preferredPlan);
+        sendView(response, { ...current, ...(profileOnly && { checkouts: [], requests: [], collaborations: [] }),
           ...(choices?.length && { workflows: choices }),
           ...(created && { created: summarize(created, store, database, workflows, approvals.get(created.requestId)) }) });
       } catch (error) {

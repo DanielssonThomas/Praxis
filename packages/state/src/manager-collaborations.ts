@@ -114,9 +114,12 @@ export class ManagerCollaborations {
     return row && JSON.parse(String(row.payload)) as CollaborationPlan;
   }
 
-  plans(workspaceId: WorkspaceId): CollaborationPlan[] {
-    return this.database.prepare("SELECT payload FROM manager_collaboration WHERE workspace_id = ? ORDER BY rowid DESC LIMIT 20")
-      .all(workspaceId).map(({ payload }) => JSON.parse(String(payload)) as CollaborationPlan);
+  plans(workspaceId: WorkspaceId, preferred?: string): CollaborationPlan[] {
+    return this.database.prepare(`SELECT plan.payload FROM manager_collaboration AS plan
+      WHERE plan.workspace_id = ? ORDER BY (plan.id = ?) DESC,
+        COALESCE((SELECT max(CASE phase WHEN 'reserved' THEN 2 WHEN 'requested' THEN 1 ELSE 0 END)
+          FROM manager_collaboration_attempt WHERE plan_id = plan.id), 0) DESC, plan.rowid DESC LIMIT 20`)
+      .all(workspaceId, preferred ?? "").map(({ payload }) => JSON.parse(String(payload)) as CollaborationPlan);
   }
 
   insert(plan: CollaborationPlan): CollaborationPlan {
@@ -151,6 +154,13 @@ export class ManagerCollaborations {
       .all(workspaceId).map(({ requestId }) => requestId as EventId);
   }
 
+  releasedAttempts(workspaceId: WorkspaceId): Pick<CollaborationAttempt, "requestId" | "planId" | "roleId">[] {
+    const rows = this.database.prepare(`SELECT attempt.request_id AS requestId, attempt.plan_id AS planId, attempt.role_id AS roleId
+      FROM manager_collaboration_attempt AS attempt JOIN manager_collaboration AS plan ON plan.id = attempt.plan_id
+      WHERE plan.workspace_id = ? AND attempt.phase IN ('failed', 'settled')`).all(workspaceId);
+    return rows as Pick<CollaborationAttempt, "requestId" | "planId" | "roleId">[];
+  }
+
   requireAttempt(workspaceId: WorkspaceId, scope: CollaborationAttemptScope, requestId: EventId): CollaborationPlan {
     this.requireEnabled(workspaceId);
     const plan = this.plan(workspaceId, scope.planId);
@@ -175,14 +185,18 @@ export class ManagerCollaborations {
       .run(requestId, scope.planId, scope.roleId, scope.number);
   }
 
-  reserve(workspaceId: WorkspaceId, requestId: EventId): void {
+  requireCapacity(workspaceId: WorkspaceId, additional: number): void {
     const { capacity } = this.requireEnabled(workspaceId);
     const active = this.database.prepare(`SELECT count(*) AS count FROM manager_collaboration_attempt AS attempt
       JOIN manager_collaboration AS plan ON plan.id = attempt.plan_id WHERE plan.workspace_id = ? AND attempt.phase = 'reserved'`)
       .get(workspaceId);
-    if (Number(active?.count) >= capacity) {
+    if (Number(active?.count) + additional > capacity) {
       throw new ManagerCollaborationError("collaboration_capacity", "All collaboration slots are in use. Request a new attempt after a worker settles.");
     }
+  }
+
+  reserve(workspaceId: WorkspaceId, requestId: EventId, outsideReservations: number): void {
+    this.requireCapacity(workspaceId, outsideReservations + 1);
     if (this.database.prepare("UPDATE manager_collaboration_attempt SET phase = 'reserved' WHERE request_id = ? AND phase = 'requested'")
       .run(requestId).changes !== 1) throw new ManagerCollaborationError("collaboration_scope", "The collaboration attempt is already claimed.");
   }

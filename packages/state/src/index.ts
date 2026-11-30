@@ -271,15 +271,15 @@ export class OperationalStore {
     });
   }
 
-  reserveCollaborativeWorktree(record: Parameters<WorkerWorktrees["reserve"]>[0], authorize: () => void): boolean {
+  reserveCollaborativeWorktree(record: Parameters<WorkerWorktrees["reserve"]>[0], authorize: () => number): boolean {
     const workspaces = this.workspaces;
     const collaborations = this.managerCollaborations;
     const lifecycle = this.workerWorktrees;
     return this.#transaction(() => {
       workspaces.requireSelected(record.source.workspaceId);
-      authorize();
+      const outsideReservations = authorize();
       if (lifecycle.findRequest(record.requestId)) return false;
-      collaborations.reserve(record.source.workspaceId, record.requestId);
+      collaborations.reserve(record.source.workspaceId, record.requestId, outsideReservations);
       if (!lifecycle.reserve(record)) throw new OperationalStoreError("identity_conflict", "The prepared checkout is already reserved.");
       return true;
     });

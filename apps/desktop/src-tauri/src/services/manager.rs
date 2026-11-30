@@ -156,11 +156,20 @@ pub(crate) async fn delegation(
                 .await
                 .ok()
                 .map(|failure| failure.code);
-            if reason.as_deref() == Some("collaboration_scope") {
-                return Err(WorkflowError::new(
-                    WorkflowErrorCode::InvalidInput,
-                    "Review the collaboration roles, disjoint paths, and settled handoffs before trying again.",
-                ));
+            match reason.as_deref() {
+                Some("collaboration_scope") => {
+                    return Err(WorkflowError::new(
+                        WorkflowErrorCode::InvalidInput,
+                        "Review the collaboration roles, disjoint paths, and settled handoffs before trying again.",
+                    ));
+                }
+                Some("collaboration_profile") => {
+                    return Err(WorkflowError::new(
+                        WorkflowErrorCode::InvalidInput,
+                        "Select a worker profile with an effective local terminal tool and Git for collaboration.",
+                    ));
+                }
+                _ => (),
             }
             let kind = match code {
                 StatusCode::BAD_REQUEST => WorkflowErrorCode::InvalidInput,

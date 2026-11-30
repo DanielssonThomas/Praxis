@@ -10,7 +10,7 @@ import { hermesEnvironment } from "@praxis/hermes-runtime";
 import { OperationalStoreError } from "@praxis/state";
 import type { OperationalStore } from "@praxis/state";
 import { z } from "zod";
-import { inspectNativeWorktree, type NativeWorktreeScope } from "./worktree-observer.js";
+import { inspectNativeWorktree, inspectNativeWorktrees, type NativeWorktreeScope } from "./worktree-observer.js";
 
 const execute = promisify(execFile);
 const nativeIdSchema = z.string().regex(/^t_[0-9a-f]{8,64}$/);
@@ -107,6 +107,10 @@ export class HermesKanban {
 
   observePreparedWorktree(scope: NativeWorktreeScope) {
     return inspectNativeWorktree(this.#home, this.#board, scope);
+  }
+
+  observePreparedWorktrees(scopes: readonly NativeWorktreeScope[]) {
+    return inspectNativeWorktrees(this.#home, this.#board, scopes);
   }
 
   #task(row: NativeRow): NativeTask {

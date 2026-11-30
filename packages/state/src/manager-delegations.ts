@@ -7,6 +7,7 @@ export type PreparedWorkerProfile = {
   provider: string;
   model: string;
   identity: string;
+  terminalGit?: boolean;
 };
 
 export type ManagedWorkflowAdoption = {
@@ -77,9 +78,10 @@ export class ManagerDelegations {
     if (row) return JSON.parse(String(row.payload)) as ManagedDelegation;
   }
 
-  forWorkspace(workspaceId: WorkspaceId): ManagedDelegation[] {
-    return this.database.prepare("SELECT payload FROM manager_delegation WHERE workspace_id = ? ORDER BY rowid DESC LIMIT 30")
-      .all(workspaceId).map(({ payload }) => JSON.parse(String(payload)) as ManagedDelegation);
+  forWorkspace(workspaceId: WorkspaceId, individualOnly = false): ManagedDelegation[] {
+    return this.database.prepare(`SELECT payload FROM manager_delegation WHERE workspace_id = ?
+      AND (? = 0 OR json_extract(payload, '$.collaboration') IS NULL) ORDER BY rowid DESC LIMIT 30`)
+      .all(workspaceId, Number(individualOnly)).map(({ payload }) => JSON.parse(String(payload)) as ManagedDelegation);
   }
 
   insert(delegation: ManagedDelegation): void {

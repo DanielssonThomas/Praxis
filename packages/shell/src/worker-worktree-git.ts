@@ -250,7 +250,7 @@ async function materializedSource(checkout: string, staged: string) {
   return checksum.digest("hex");
 }
 
-export async function workerApplicationGitState(record: Record, stage: "pre_assignment" | "post_work") {
+export async function workerApplicationGitState(record: Record, stage: "pre_assignment" | "post_work", requireCommitted = false) {
   if (!record.staged) throw new Error("The worker checkout has no qualified physical identity.");
   await inspect(record);
   const head = (await git(record.path, "rev-parse", "--verify", "HEAD")).trim();
@@ -269,15 +269,19 @@ export async function workerApplicationGitState(record: Record, stage: "pre_assi
       throw new Error("The worker revision is outside its approved Git base history.");
     });
   }
-  const changed = await git(record.path, "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--");
+  const changed = await git(record.path, "diff", "--binary", "--no-ext-diff", "--no-textconv", head, "--");
+  if (requireCommitted && (changed || await git(record.path, "diff", "--cached", "--name-only",
+    "--no-ext-diff", "--no-textconv", head, "--") || (await git(record.path, "rev-parse", "--verify", "HEAD")).trim() !== head)) {
+    throw new Error("Commit the exact collaboration changes before reporting a handoff.");
+  }
   if (stage === "pre_assignment" && (head !== record.source.revision || changed)) {
     throw new Error("The prepared source has changed from the approved Git base.");
   }
   return { head, changed };
 }
 
-export async function workerApplicationSource(record: Record, stage: "pre_assignment" | "post_work") {
-  const { head, changed } = await workerApplicationGitState(record, stage);
+export async function workerApplicationSource(record: Record, stage: "pre_assignment" | "post_work", requireCommitted = false) {
+  const { head, changed } = await workerApplicationGitState(record, stage, requireCommitted);
   const staged = await git(record.path, "ls-files", "--stage", "-z");
   const materialized = await materializedSource(record.path, staged);
   if ((await git(record.path, "rev-parse", "--verify", "HEAD")).trim() !== head ||
@@ -287,23 +291,27 @@ export async function workerApplicationSource(record: Record, stage: "pre_assign
   return { head, fingerprint: createHash("sha256").update(head).update("\0").update(changed).update("\0").update(materialized).digest("hex") };
 }
 
-export async function workerChangedPaths(record: Record, ownedPaths: string[]): Promise<string[]> {
-  const paths = (await git(record.path, "diff", "--name-only", "--no-ext-diff", "--no-textconv", "--no-renames", "-z",
-    record.source.revision, "--")).split("\0").filter(Boolean);
+function scopedChangedPaths(output: string, ownedPaths: string[]): string[] {
+  const paths = output.split("\0").filter(Boolean);
   if (paths.length > 128 || paths.some((path) => !ownedPaths.some((owned) => path === owned || path.startsWith(owned + "/")))) {
     throw new Error("The worker changed a path outside its approved scope.");
   }
   return paths;
 }
 
+export async function workerChangedPaths(record: Record, ownedPaths: string[]): Promise<string[]> {
+  return scopedChangedPaths(await git(record.path, "diff", "--name-only", "--no-ext-diff", "--no-textconv", "--no-renames", "-z",
+    record.source.revision, "--"), ownedPaths);
+}
+
 export async function collaborationWorkerChanges(record: Record, ownedPaths: string[], singleCommit: boolean) {
-  const { head, changed } = await workerApplicationGitState(record, "post_work");
-  if (changed) throw new Error("Commit the exact collaboration changes before reporting a handoff.");
+  const { head } = await workerApplicationGitState(record, "post_work", true);
   if (singleCommit && head !== record.source.revision &&
       (await git(record.path, "rev-list", "--parents", "-n", "1", head)).trim() !== head + " " + record.source.revision) {
     throw new Error("A worker handoff must be a single commit based on the approved revision.");
   }
-  const paths = await workerChangedPaths(record, ownedPaths);
+  const paths = scopedChangedPaths(await git(record.path, "diff", "--name-only", "--no-ext-diff", "--no-textconv",
+    "--no-renames", "-z", record.source.revision, head, "--"), ownedPaths);
   const entries = new Map<string, CollaborationChange>();
   if (paths.length) {
     const records = (await git(record.path, "ls-tree", "-z", head, "--", ...paths)).split("\0").filter(Boolean);
