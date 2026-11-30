@@ -21,7 +21,11 @@ export class WorkspaceEnrollmentOrganism {
   protected readonly registry = signal<WorkspaceRegistry | null>(null);
   protected readonly busy = signal(false);
   private readonly discovery = viewChild(RepositoryDiscoveryMolecule);
+  private readonly preparation = viewChild(ProjectPreparationMolecule);
   protected readonly discoveryBusy = computed(() => this.discovery()?.working() === true);
+  private readonly preparationSaving = computed(() => this.preparation()?.saving() === true);
+  protected readonly enrollmentBusy = computed(() => this.busy() || this.preparationSaving());
+  protected readonly preparationBlocked = computed(() => this.busy() || this.discoveryBusy());
   protected readonly notice = signal("");
   protected readonly name = signal("");
   protected readonly root = signal("");
@@ -49,7 +53,7 @@ export class WorkspaceEnrollmentOrganism {
   }
 
   private async load(operation: () => ReturnType<DesktopBridge["readWorkspaceRegistry"]>, credential?: string) {
-    if (this.busy() || (credential === undefined && !this.operator.canRead("workspaces"))) return false;
+    if (this.enrollmentBusy() || (credential === undefined && !this.operator.canRead("workspaces"))) return false;
     if (credential !== undefined) this.operator.beginUnlock("workspaces", credential);
     const attempt = ++this.attempt;
     this.busy.set(true);
@@ -99,11 +103,12 @@ export class WorkspaceEnrollmentOrganism {
   }
 
   protected async defer(id: string): Promise<void> {
-    if (this.discoveryBusy()) return;
+    if (this.discoveryBusy() || this.preparationSaving()) return;
     if (await this.load(() => this.desktop.chooseWorkspaceOnboarding({ id, decision: "defer" }))) this.continue();
   }
 
   protected continue(): void {
+    if (this.preparationSaving()) return;
     this.finishedDiscovery.set(true);
     this.finished.emit();
   }

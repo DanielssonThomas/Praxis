@@ -2,13 +2,13 @@
   <h1>Set up your workspace</h1>
   @if (registry(); as current) {
     @if (finishedDiscovery()) {
-      <button praxisButton type="button" (click)="continue()">Go to Manager</button>
+      <button praxisButton type="button" [disabled]="enrollmentBusy()" (click)="continue()">Go to Manager</button>
     } @else if (current.selected?.mode === "new") {
       @if (current.selected; as workspace) {
         <p>{{ workspace.name }} · {{ workspace.root }}</p>
-        <praxis-project-preparation />
-        <praxis-repository-discovery [workspaceId]="workspace.id" [parentBusy]="busy" (settled)="continue()" />
-        <button praxisButton type="button" [disabled]="busy() || discoveryBusy()" (click)="defer(workspace.id)">Defer discovery</button>
+        <praxis-project-preparation [parentBusy]="preparationBlocked" />
+        <praxis-repository-discovery [workspaceId]="workspace.id" [parentBusy]="enrollmentBusy" (settled)="continue()" />
+        <button praxisButton type="button" [disabled]="enrollmentBusy() || discoveryBusy()" (click)="defer(workspace.id)">Defer discovery</button>
       }
     } @else {
       <form aria-label="Create a workspace" (submit)="create($event)">

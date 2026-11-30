@@ -228,13 +228,22 @@ for (const reopenBeforeGo of [false, true]) test(
     let reportScan;
     let releaseDefer;
     let holdDefer = false;
-    window.discoveryFixture = { deferred: 0, scanned: 0, releaseScan() { reportScan(); },
-      holdDefer() { holdDefer = true; }, releaseDefer() { releaseDefer(); } };
+    let releasePreference;
+    let savedPreference;
+    window.discoveryFixture = { deferred: 0, scanned: 0, preferenceSaves: 0, releaseScan() { reportScan(); },
+      holdDefer() { holdDefer = true; }, releaseDefer() { releaseDefer(); }, releasePreference() { releasePreference(); } };
     if (pending) window.workspaceFixture.restoreManagerConnection();
     const registry = () => ({ defaultRoot: "C:/fixture/workspace", workspaces: mode ? [{ id: "workspace_fixture", name: "Local workspace", kind: "personal" }] : [],
       selected: mode ? { schemaVersion: 1, id: "workspace_fixture", name: "Local workspace", mode, kind: "personal", root: "C:/fixture/workspace", rootStatus: "ready",
         onboarding: { discovery: pending ? "waiting" : "skipped", managerInit: "waiting" }, locations: {} } : null });
     window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "read_settings" && savedPreference) return savedPreference;
+      if (command === "save_settings") {
+        window.discoveryFixture.preferenceSaves += 1;
+        await new Promise((resolve) => { releasePreference = resolve; });
+        savedPreference = args.settings;
+        return savedPreference;
+      }
       if (command === "host_status") return { ...await shellInvoke(command, args), deviceOperator: pending || Boolean(mode) || window.workspaceFixture.approved, workspaceEnrollmentPending: pending };
       if (command === "apply_setup") {
         const result = await shellInvoke(command, args);
@@ -295,11 +304,33 @@ for (const reopenBeforeGo of [false, true]) test(
   if (!reopenBeforeGo) {
     const defer = enrollment.getByRole("button", { name: "Defer discovery" });
     const scan = enrollment.getByRole("button", { name: "Scan selected folders" });
+    const preference = enrollment.getByRole("combobox", { name: "Default for workspace workers" });
+    const savePreference = enrollment.getByRole("button", { name: "Save preparation default" });
     await enrollment.getByRole("textbox", { name: "Search folder 1" }).fill("C:/fixture/approved");
+    await preference.selectOption("evaluate_migration");
+    await savePreference.click();
+    await page.waitForFunction(() => window.discoveryFixture.preferenceSaves === 1);
+    await defer.and(page.locator(":disabled")).waitFor();
+    assert.equal(await scan.isDisabled(), true, "Setup locks discovery while saving preparation choices");
+    assert.equal(await preference.isDisabled(), true, "Setup locks the choice until the verified preference is saved");
+    await defer.dispatchEvent("click");
+    await enrollment.getByRole("form", { name: "Select repository folders" }).dispatchEvent("submit");
+    await savePreference.dispatchEvent("click");
+    assert.deepEqual(await page.evaluate(() => {
+      const { deferred, scanned, preferenceSaves } = window.discoveryFixture;
+      return { deferred, scanned, preferenceSaves };
+    }), { deferred: 0, scanned: 0, preferenceSaves: 1 });
+    await page.evaluate(() => window.discoveryFixture.releasePreference());
+    await enrollment.getByText("Preparation default saved.").waitFor();
+    await preference.selectOption("compatible_downloads");
     await scan.click();
     const cancel = enrollment.getByRole("button", { name: "Cancel scan" });
     await cancel.waitFor();
     assert.equal(await defer.isDisabled(), true, "Setup cannot defer discovery while a scan owns the controls");
+    assert.equal(await preference.isDisabled(), true, "Setup locks preparation choices during discovery");
+    assert.equal(await savePreference.isDisabled(), true, "Setup cannot save preparation choices during discovery");
+    await savePreference.dispatchEvent("click");
+    assert.equal(await page.evaluate(() => window.discoveryFixture.preferenceSaves), 1);
     await defer.dispatchEvent("click");
     assert.equal(await page.evaluate(() => window.discoveryFixture.deferred), 0);
     await cancel.click();
@@ -309,6 +340,7 @@ for (const reopenBeforeGo of [false, true]) test(
     await page.evaluate(() => window.discoveryFixture.releaseScan());
     await enrollment.getByText("1 folders inspected.", { exact: false }).waitFor();
     assert.equal(await defer.isEnabled(), true);
+    assert.equal(await preference.isEnabled(), true);
   }
   await page.reload();
   await enrollment.getByRole("heading", { name: "Discover repositories" }).waitFor();
