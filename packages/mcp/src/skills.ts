@@ -117,6 +117,13 @@ function reviewId(findingKey: string, revision: number): string {
   return "event_skill_review_" + hash(findingKey + "\0" + revision);
 }
 
+function selectedPublication(decision?: Decision): SkillSelection | undefined {
+  if (decision?.decision === "create" || decision?.decision === "update") {
+    return { skillId: decision.draft.skillId, version: decision.decision === "update" ? decision.previousVersion + 1 : 1 };
+  }
+  if (decision?.decision === "reuse" && "skillId" in decision.reference) return decision.reference;
+}
+
 const hostPath = /(?:\b[A-Za-z]:[\\/]|\\\\[^\s\\]+\\|(?:^|[\s"'(])\/(?:home|Users|mnt|private|tmp|var\/log)\/)/im;
 const credential = /(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-(?:proj-)?|gh[pousr]_)[A-Za-z0-9_-]{16,}|\bBearer\s+[A-Za-z0-9._~-]{24,})/i;
 const controls = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
@@ -185,8 +192,16 @@ export class CuratedSkills {
   submitWorkflow(input: { workspaceId: string; taskId: string; scopeDigest: string; evidenceDigest: string }, curator: string) {
     const { workspaceId, taskId, scopeDigest, evidenceDigest } = input;
     const findingKey = workflowPrefix + hash(JSON.stringify([workspaceId, taskId, scopeDigest])).slice(0, 55);
-    const id = hash(JSON.stringify([findingKey, evidenceDigest, curator]));
     return this.#write(() => {
+      const current = this.#database.prepare(`
+        SELECT local.sequence, local.evidence_digest FROM skill_workflow_findings local
+        JOIN skill_findings findings USING (sequence) WHERE findings.finding_key = ?
+        ORDER BY local.sequence DESC LIMIT 1
+      `).get(findingKey);
+      if (current?.evidence_digest === evidenceDigest) {
+        return { findingKey, revision: Number(current.sequence), write: "duplicate" as const };
+      }
+      const id = hash(JSON.stringify([findingKey, evidenceDigest, curator, current?.sequence ?? null]));
       const payload = JSON.stringify({
         findingKey, taskId, principalId: curator,
         observation: "An approved local issue observation can inform a reusable intake, delegation and reporting procedure.",
@@ -235,9 +250,7 @@ export class CuratedSkills {
 
   #workflowProposal(row: Record<string, unknown>): WorkflowProposal {
     const decision = row.payload ? decideProposalSchema.parse(JSON.parse(String(row.payload))) : undefined;
-    const skill = decision?.decision === "create" || decision?.decision === "update"
-      ? { skillId: decision.draft.skillId, version: decision.decision === "update" ? decision.previousVersion + 1 : 1 }
-      : decision?.decision === "reuse" && "skillId" in decision.reference ? decision.reference : undefined;
+    const skill = selectedPublication(decision);
     const findingKey = String(row.finding_key);
     const revision = Number(row.sequence);
     return {
@@ -284,12 +297,18 @@ export class CuratedSkills {
       ...JSON.parse(String(payload)), submittedAt: submitted_at,
     }));
     const nextBefore = rows.length > pageSize ? Number(rows[pageSize - 1].sequence) : undefined;
-    const decisions = includeDecisions ? this.#database.prepare(
-      "SELECT payload, curator, decided_at FROM skill_decisions "
-      + "WHERE finding_key = ? AND revision <= ? ORDER BY revision DESC LIMIT 50",
-    ).all(findingKey, snapshot).map(({ payload, curator, decided_at }) => ({
-      ...JSON.parse(String(payload)), curator, decidedAt: decided_at,
-    })) : [];
+    const decisions = includeDecisions ? this.#database.prepare(`
+      SELECT decisions.payload, decisions.curator, decisions.decided_at, local.sequence AS workflow
+      FROM skill_decisions decisions LEFT JOIN skill_workflow_findings local ON local.sequence = decisions.revision
+      WHERE decisions.finding_key = ? AND decisions.revision <= ? ORDER BY decisions.revision DESC LIMIT 50
+    `).all(findingKey, snapshot).map(({ payload, curator, decided_at, workflow }) => {
+      const decision = decideProposalSchema.parse(JSON.parse(String(payload)));
+      if (workflow !== null) {
+        const skill = selectedPublication(decision);
+        return { findingKey: decision.findingKey, revision: decision.revision, decision: decision.decision, skill, decidedAt: decided_at };
+      }
+      return { ...decision, curator, decidedAt: decided_at };
+    }) : [];
     return { group: { ...group, revision: snapshot, findings, decisions, ...(nextBefore !== undefined && { nextBefore }) } };
   }
 

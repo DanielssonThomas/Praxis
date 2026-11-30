@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { githubWorkflowObservationSchema } from "@praxis/contracts";
+import { githubWorkflowObservationSchema, jiraRequirementTextLimit } from "@praxis/contracts";
 import type { GitHubWorkflowObservation, JiraProfile, WorkflowClaim, WorkflowConcern, WorkflowSource } from "@praxis/contracts";
 import type { GitHubIssueExample } from "@praxis/kanban";
 
@@ -93,7 +93,8 @@ export function jiraWorkflowEvidence(profile: JiraProfile, site: string): Eviden
     const concerns: WorkflowConcern[] = [];
     if (!claims.some(({ classification }) => classification === "explicit")) addConcern(concerns, "missing_requirements");
     if (!metadata || metadata.availability !== "available" || !metadata.pageComplete) addConcern(concerns, "schema_unavailable");
-    if (issue.fieldsOmitted || issue.fields.some(({ truncated }) => truncated) || issue.requirements.length > claimLimit) {
+    const requirementsOmitted = issue.requirementsOmitted ?? issue.requirements.some(({ text }) => text.length === jiraRequirementTextLimit);
+    if (requirementsOmitted || issue.fieldsOmitted || issue.fields.some(({ truncated }) => truncated) || issue.requirements.length > claimLimit) {
       addConcern(concerns, "incomplete");
     }
     for (const field of metadata?.fields ?? []) {

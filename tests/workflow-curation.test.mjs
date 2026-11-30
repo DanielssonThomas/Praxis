@@ -56,11 +56,27 @@ test("Jira uses exact project and issue type metadata, accepts false and zero, a
   assert.ok(evaluate(conflicting).concerns.some(({ kind }) => kind === "conflict"));
 });
 
+test("a truncated ADF requirement keeps the Jira workflow incomplete", () => {
+  const issue = structuredClone(jiraWorkflowIssue);
+  const text = requirement.padEnd(2_050, "x");
+  issue.fields[richField].content[1].content[0].text = text;
+  const snapshot = observeIssue(issue, jiraUrl);
+  assert.ok(!snapshot.fields.find(({ id }) => id === richField).truncated, "the field fits the local provider profile");
+  assert.ok(snapshot.requirements.find(({ fieldId }) => fieldId === richField).text.length <= 2_000);
+  const [result] = jiraWorkflowEvidence({ ...emptyJiraProfile(), issues: [snapshot], metadata: [jiraWorkflowMetadata] }, jiraSite);
+  assert.ok(result.concerns.some(({ kind }) => kind === "incomplete"), "the dropped text must prevent approval");
+  const aggregate = structuredClone(jiraWorkflowIssue);
+  const paragraph = (line) => ({ type: "paragraph", content: [{ type: "text", text: `Confirm fixture step ${line}.` }] });
+  aggregate.fields[richField].content.push(...Array.from({ length: 81 }, (_, line) => paragraph(line)));
+  assert.equal(observeIssue(aggregate, jiraUrl).requirementsOmitted, true);
+});
+
 const groupTask = { schemaVersion: 1, id: "task_workflow_fixture", title: "Scoped workflow fixture" };
 const session = { schemaVersion: 1, id: "session_workflow_fixture", taskId: groupTask.id };
 const worker = "principal_workflow_worker";
 const curator = "principal_workflow_curator";
 const bearer = "synthetic-workflow-worker-credential";
+const curatorBearer = "synthetic-workflow-curator-credential";
 const githubToken = "synthetic-workflow-github-credential";
 const githubOrigin = "http://127.0.0.1:32117";
 const skillId = "apply-verified-issue-workflow";
@@ -92,7 +108,7 @@ async function fixture(t, { validate = () => {}, refreshEvidence = async () => {
   const authority = {
     schemaVersion: 1, database,
     skills: { directory: skillsDirectory, curatorPrincipalId: curator },
-    grants: [grant(curator, "4".repeat(64), []), grant(worker, digest(bearer), [
+    grants: [grant(curator, digest(curatorBearer), []), grant(worker, digest(bearer), [
       { sessionId: session.id, canReport: true, curatedSkills: [{ skillId, version: 1 }] },
     ])],
   };
@@ -124,8 +140,8 @@ async function fixture(t, { validate = () => {}, refreshEvidence = async () => {
     return (await request("propose", { taskId: groupTask.id, evidenceDigest: view.examples[0].evidenceDigest })).proposals[0];
   }
   const fields = ({ findingKey, revision }) => ({ findingKey, revision });
-  const accept = (draft) => request("approve", { ...fields(draft), expected: draft.approval, rationale: "Checked the exact local receipt." });
-  return { store, publisher, workflow, example, second, approve, observe, request, propose, accept, fields, authority, writeAuthority };
+  const accept = (draft, rationale = "Checked the exact local receipt.") => request("approve", { ...fields(draft), expected: draft.approval, rationale });
+  return { directory, store, publisher, workflow, example, second, approve, observe, request, propose, accept, fields, authority, writeAuthority };
 }
 
 test("a held evaluation cannot publish after consent, curator grant, or source evidence changes", async (t) => {
@@ -177,8 +193,10 @@ test("review rejection, scoped evaluation, and worker consumption preserve the i
   assert.equal(missing.approval, undefined);
   await assert.rejects(current.request("approve", { ...current.fields(missing),
     expected: { decision: "create", skillId, version: 1 }, rationale: "Try to publish a missing example." }), { code: "review_required" });
-  const refused = await current.request("reject", { ...current.fields(missing), rationale: "The approved issue has no requirements." });
+  const declinedRationale = "The synthetic fixture-labs/marker-app#27 has no requirements.";
+  const refused = await current.request("reject", { ...current.fields(missing), rationale: declinedRationale });
   assert.equal(refused.proposals[0].decision, "reject");
+  assert.equal(refused.proposals[0].rationale, declinedRationale);
   assert.equal(validated.length, 0);
   current.observe();
   const proposed = await current.propose();
@@ -190,14 +208,16 @@ test("review rejection, scoped evaluation, and worker consumption preserve the i
   await assert.rejects(current.accept(proposed), { code: "invalid_skill" });
   assert.throws(() => current.publisher.read({ skillId, version: 1 }), { code: "not_found" });
   refuseEvaluation = false;
-  const approved = await current.accept(proposed);
+  const privateRationale = `My local decision reviewed the synthetic claim: ${requirement}`;
+  const approved = await current.accept(proposed, privateRationale);
+  assert.equal(approved.proposals[0].rationale, privateRationale);
   const { skill } = approved.proposals[0];
   assert.equal(skill.version, 1);
   assert.equal(validated[0].skill.digest, skill.digest);
   assert.deepEqual(validated[0].evaluation.skill, { id: skillId, version: "1" });
   const source = { provider: "github", repository: current.example.reference.repository, issueNumber: current.example.reference.number };
   const bound = { workspaceId, taskId: groupTask.id, sessionId: session.id, ...current.fields(proposed), skill, source };
-  const read = () => current.workflow.readWorkflowRequirements(bound, worker, current.store);
+  const read = () => current.workflow.readWorkflowRequirements(bound, worker);
   const requirements = await read();
   assert.equal(requirements.kind, "available");
   assert.equal(requirements.evidenceDigest, proposed.evidenceDigest);
@@ -205,30 +225,68 @@ test("review rejection, scoped evaluation, and worker consumption preserve the i
   assert.equal(requirements.claims[0].text, requirement);
   assert.deepEqual(requirements.context, investigationContext);
   current.observe(current.second);
-  const another = await current.workflow.readWorkflowRequirements({ ...bound, source: { ...source, issueNumber: 28 } }, worker, current.store);
+  const another = await current.workflow.readWorkflowRequirements({ ...bound, source: { ...source, issueNumber: 28 } }, worker);
   assert.equal(another.kind, "available");
   assert.equal(another.claims[0].text, "Record the second observation.");
-  await assert.rejects(current.workflow.readWorkflowRequirements({ ...bound, skill: { ...skill, digest: "1".repeat(64) } }, worker, current.store), { code: "scope_denied" });
-  await assert.rejects(current.workflow.readWorkflowRequirements(bound, curator, current.store), { code: "scope_denied" });
+  await assert.rejects(current.workflow.readWorkflowRequirements({ ...bound, skill: { ...skill, digest: "1".repeat(64) } }, worker), { code: "scope_denied" });
+  await assert.rejects(current.workflow.readWorkflowRequirements(bound, curator), { code: "scope_denied" });
 
   const server = createPraxisMcpServer({ store: current.store, grants: current.authority.grants,
     skills: { service: current.publisher, curatorPrincipalId: curator } });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const client = new Client({ name: "fixture-workflow-worker", version: "1" });
+  const reviewing = new Client({ name: "fixture-workflow-curator", version: "1" });
+  const uri = new URL(`http://127.0.0.1:${server.address().port}/mcp`);
   try {
-    await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${server.address().port}/mcp`),
-      { requestInit: { headers: { Authorization: `Bearer ${bearer}` } } }));
+    await Promise.all([[client, bearer], [reviewing, curatorBearer]].map(([caller, credential]) =>
+      caller.connect(new StreamableHTTPClientTransport(uri, { requestInit: { headers: { Authorization: `Bearer ${credential}` } } }))));
+    const inspection = await reviewing.callTool({ name: "inspect_skill_proposals", arguments: { findingKey: proposed.findingKey } });
+    assert.deepEqual(inspection.structuredContent.group.decisions.map(({ decision }) => decision), ["create", "reject"]);
+    assert.doesNotMatch(JSON.stringify(inspection.structuredContent), /fixture-labs\/marker-app|allocated to this worker/u);
     const result = await client.callTool({ name: "load_curated_skill", arguments: { sessionId: session.id, skillId, version: 1 } });
     assert.equal(result.structuredContent.skill.digest, skill.digest);
     assert.doesNotMatch(JSON.stringify(result.structuredContent), /fixture-labs|allocated to this worker|customfield_/u);
     const wrong = await client.callTool({ name: "load_curated_skill", arguments: { sessionId: session.id, skillId, version: 2 } });
     assert.equal(wrong.structuredContent.code, "forbidden");
   } finally {
-    await client.close();
+    await Promise.all([client.close(), reviewing.close()]);
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   }
   current.observe({ ...current.example, body: null });
   assert.equal((await read()).reason, "stale_evidence");
+});
+
+test("returning to an earlier exact observation produces a new reviewable revision", async (t) => {
+  const current = await fixture(t);
+  current.approve();
+  current.observe();
+  const first = await current.propose();
+  const retry = await current.propose();
+  assert.equal(retry.revision, first.revision);
+  current.observe({ ...current.example, body: current.example.body.replace(requirement, "Verify the intervening rule.") });
+  const second = await current.propose();
+  current.observe();
+  const resumed = await current.propose();
+  assert.ok(resumed.revision > second.revision);
+  assert.equal(resumed.evidenceDigest, first.evidenceDigest);
+  assert.equal(resumed.stale, false);
+  assert.equal((await current.accept(resumed)).proposals[0].decision, "create");
+});
+
+test("an authority database rotation cannot resolve a prior workspace's raw requirements", async (t) => {
+  const current = await fixture(t);
+  current.approve();
+  current.observe();
+  const draft = await current.propose();
+  const { skill } = (await current.accept(draft)).proposals[0];
+  const source = { provider: "github", repository: current.example.reference.repository, issueNumber: current.example.reference.number };
+  const input = { workspaceId, taskId: groupTask.id, sessionId: session.id, ...current.fields(draft), skill, source };
+  assert.equal((await current.workflow.readWorkflowRequirements(input, worker)).kind, "available");
+  current.authority.database = join(current.directory, "rotation.sqlite");
+  const replacement = new OperationalStore(current.authority.database);
+  replacement.close();
+  await current.writeAuthority();
+  await assert.rejects(current.workflow.readWorkflowRequirements(input, worker, current.store), { code: "selection_changed" });
 });

@@ -7,7 +7,7 @@ import type { WorkflowSource } from "@praxis/contracts";
 import { githubIssueProviderFromEnv } from "@praxis/kanban";
 import { CuratedSkills, loadSkillValidator, mcpAuthoritySchema, queueSkillReview } from "@praxis/mcp";
 import type { McpGrant } from "@praxis/mcp";
-import type { OperationalStore } from "@praxis/state";
+import { OperationalStore } from "@praxis/state";
 import { z } from "zod";
 import { jiraConnection } from "./jira-cloud.js";
 import { InvestigationRequestError } from "./provider-investigation-requests.js";
@@ -247,36 +247,40 @@ export class ManagerWorkflow {
   }
 
   // Trusted on-device callers only. The worker's MCP skill read never exposes a provider observation.
-  async readWorkflowRequirements(input: WorkflowRequirementRead, principalId: string, store: OperationalStore) {
+  async readWorkflowRequirements(input: WorkflowRequirementRead, authenticatedPrincipalId: string) {
     const initial = this.authority();
     const service = await this.service(initial);
     if (!service) throw new InvestigationRequestError(503, "curation_unavailable", "The local workflow curation service is unavailable.");
     const source = workflowSourceSchema.parse(input.source);
     const receipt = service.workflowProposal(input.workspaceId, input.findingKey, input.revision);
-    return withEvidence(store, input.workspaceId, (examples) => {
-      const authority = this.requireAuthority(initial);
-      const grant = authority.grants.find((item) => item.principalId === principalId);
-      requireTask(store, grant, input.taskId);
-      const access = grant.sessions.find(({ sessionId }) => sessionId === input.sessionId);
-      const { skill } = input;
-      if (receipt.taskId !== input.taskId || store.getSession(input.sessionId)?.taskId !== input.taskId
-        || !access?.curatedSkills?.some((value) => value.skillId === skill.skillId && value.version === skill.version)
-        || receipt.skill?.skillId !== skill.skillId || receipt.skill.version !== skill.version || service.read(skill).digest !== skill.digest) {
-        throw new InvestigationRequestError(403, "scope_denied", "The task and session do not admit this exact reviewed skill selection.");
-      }
-      const reviewed = examples.find(({ evidenceDigest }) => evidenceDigest === receipt.evidenceDigest);
-      const evidence = examples.find((example) => JSON.stringify(example.source) === JSON.stringify(source));
-      if (!reviewed || !evidence || workflowScopeDigest(reviewed) !== receipt.scopeDigest || workflowScopeDigest(evidence) !== receipt.scopeDigest) {
-        return { kind: "review_required" as const, concerns: evidence?.concerns ?? [], reason: "stale_evidence" as const };
-      }
-      if (evidence.concerns.length) {
-        return { kind: "review_required" as const, concerns: evidence.concerns, reason: "unresolved_requirements" as const };
-      }
-      if (evidence.schemaDigest !== reviewed.schemaDigest || JSON.stringify(explicitSelectors(evidence)) !== JSON.stringify(explicitSelectors(reviewed))) {
-        return { kind: "review_required" as const, concerns: [], reason: "mapping_changed" as const };
-      }
-      return { kind: "available" as const, source, skill, evidenceDigest: evidence.evidenceDigest,
-        schemaDigest: evidence.schemaDigest, claims: evidence.claims, context: investigationContext };
-    });
+    const { database } = this.requireAuthority(initial);
+    const store = new OperationalStore(resolve(database));
+    try {
+      return withEvidence(store, input.workspaceId, (examples) => {
+        const authority = this.requireAuthority(initial);
+        const grant = authority.grants.find((item) => item.principalId === authenticatedPrincipalId);
+        requireTask(store, grant, input.taskId);
+        const access = grant.sessions.find(({ sessionId }) => sessionId === input.sessionId);
+        const { skill } = input;
+        if (receipt.taskId !== input.taskId || store.getSession(input.sessionId)?.taskId !== input.taskId
+          || !access?.curatedSkills?.some((value) => value.skillId === skill.skillId && value.version === skill.version)
+          || receipt.skill?.skillId !== skill.skillId || receipt.skill.version !== skill.version || service.read(skill).digest !== skill.digest) {
+          throw new InvestigationRequestError(403, "scope_denied", "The task and session do not admit this exact reviewed skill selection.");
+        }
+        const reviewed = examples.find(({ evidenceDigest }) => evidenceDigest === receipt.evidenceDigest);
+        const evidence = examples.find((example) => JSON.stringify(example.source) === JSON.stringify(source));
+        if (!reviewed || !evidence || workflowScopeDigest(reviewed) !== receipt.scopeDigest || workflowScopeDigest(evidence) !== receipt.scopeDigest) {
+          return { kind: "review_required" as const, concerns: evidence?.concerns ?? [], reason: "stale_evidence" as const };
+        }
+        if (evidence.concerns.length) {
+          return { kind: "review_required" as const, concerns: evidence.concerns, reason: "unresolved_requirements" as const };
+        }
+        if (evidence.schemaDigest !== reviewed.schemaDigest || JSON.stringify(explicitSelectors(evidence)) !== JSON.stringify(explicitSelectors(reviewed))) {
+          return { kind: "review_required" as const, concerns: [], reason: "mapping_changed" as const };
+        }
+        return { kind: "available" as const, source, skill, evidenceDigest: evidence.evidenceDigest,
+          schemaDigest: evidence.schemaDigest, claims: evidence.claims, context: investigationContext };
+      });
+    } finally { store.close(); }
   }
 }

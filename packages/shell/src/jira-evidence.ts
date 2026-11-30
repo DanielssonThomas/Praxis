@@ -1,4 +1,4 @@
-import { jiraFieldIdSchema, jiraFieldSchema, jiraIssueSnapshotSchema, jiraNamedIdSchema } from "@praxis/contracts";
+import { jiraFieldIdSchema, jiraFieldSchema, jiraIssueSnapshotSchema, jiraNamedIdSchema, jiraRequirementCountLimit, jiraRequirementTextLimit } from "@praxis/contracts";
 import type { JiraIssueSnapshot, JiraMetadata } from "@praxis/contracts";
 import type { z } from "zod";
 
@@ -76,8 +76,8 @@ function requirementsIn(value: Json): { kind: "explicit" | "inferred"; text: str
   const imperative = /^(?:[-*]\s*)?(?:the .+? )?(?:must|shall)\b/iu;
   if (typeof value === "string") {
     const explicit = /^\s*(?:#{1,6}\s+)?(?:acceptance criteria|requirements?)\s*:\s*(\S[\s\S]*)$/iu.exec(value)?.[1];
-    if (explicit) return [{ kind: "explicit", text: explicit.trim().slice(0, 2_000) }];
-    return imperative.test(value) ? [{ kind: "inferred", text: value.trim().slice(0, 2_000) }] : [];
+    if (explicit) return [{ kind: "explicit", text: explicit.trim() }];
+    return imperative.test(value) ? [{ kind: "inferred", text: value.trim() }] : [];
   }
   if (adf.type !== "doc" || !Array.isArray(adf.content)) return [];
   let explicitLevel: number | undefined;
@@ -93,7 +93,7 @@ function requirementsIn(value: Json): { kind: "explicit" | "inferred"; text: str
     }
     if (!text || node.type === "codeBlock") continue;
     if (explicitLevel !== undefined || imperative.test(text)) {
-      result.push({ kind: explicitLevel === undefined ? "inferred" : "explicit", text: text.slice(0, 2_000) });
+      result.push({ kind: explicitLevel === undefined ? "inferred" : "explicit", text });
     }
   }
   return result;
@@ -157,12 +157,16 @@ export function observeIssue(raw: unknown, url: string): JiraIssueSnapshot {
       value: truncated ? null : (content as Json | undefined) ?? null,
     });
   }
-  const requirements = fields.flatMap(({ id, value, truncated }) =>
-    truncated ? [] : requirementsIn(value).map((claim) => ({ fieldId: id, ...claim }))).slice(0, 80);
+  const observed = fields.flatMap(({ id, value, truncated }) =>
+    truncated ? [] : requirementsIn(value).map((claim) => ({ fieldId: id, ...claim })));
+  const requirementsOmitted = observed.length > jiraRequirementCountLimit || observed.some(({ text }) => text.length > jiraRequirementTextLimit);
+  const requirements = observed.slice(0, jiraRequirementCountLimit).map(({ text, ...claim }) => ({
+    ...claim, text: text.slice(0, jiraRequirementTextLimit),
+  }));
   const project = object(values.project);
   return jiraIssueSnapshotSchema.parse({
     id: issue.id, key: issue.key, url, observedAt: new Date().toISOString(),
     project: { ...namedId(project), key: label(project.key) }, issueType: namedId(values.issuetype), status: namedId(values.status),
-    fields, fieldsOmitted, requirements, questions: findQuestions(fields, requirements),
+    fields, fieldsOmitted, requirements, requirementsOmitted, questions: findQuestions(fields, requirements),
   });
 }
