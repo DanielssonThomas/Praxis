@@ -1,14 +1,19 @@
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { ApprovalError } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
+import { workspaceIdSchema } from "@praxis/contracts";
 import type { Session } from "@praxis/contracts";
 import { HermesRuntime, HermesRuntimeError } from "@praxis/hermes-runtime";
 import type { HermesAssignment, HermesOutputCursor } from "@praxis/hermes-runtime";
 import { readSettings } from "@praxis/settings";
 import { z } from "zod";
 import { ManagerConversation, confirmedManagerTurn } from "./manager-conversation.js";
+import type { WorkspaceInitReceipt } from "./manager-conversation.js";
+import { ManagerInitError, ManagerOnboarding, workspaceInitSkill } from "./manager-onboarding.js";
+import type { ManagerInitDependencies } from "./manager-onboarding.js";
 import { splitManagerReferences, unavailableManagerResources } from "./manager-resources.js";
 import type { ReadManagerResources } from "./manager-resources.js";
 import { parseManagerSkill, presentManagerPrompt, recordManagerSkillCommand } from "./manager-skill-command.js";
@@ -21,6 +26,8 @@ const toolCatalogRoute = "/api/manager/catalog/tools";
 const requestSchema = z.strictObject({
   turnId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/),
   prompt: z.string().refine((prompt) => prompt.trim().length > 0),
+  intent: z.enum(["initial", "refresh"]).optional(),
+  workspaceId: workspaceIdSchema.optional(),
 });
 const tokenCount = z.int().min(1).max(0xFFFF_FFFF);
 const contextSchema = z.object({
@@ -39,14 +46,15 @@ async function readContext(runtime: HermesRuntime, session: Session, reader?: Re
   } catch { /* The turn remains available without context metadata. */ }
 }
 
-function sendError(response: ServerResponse, status: number, error: string): void {
+function sendError(response: ServerResponse, status: number, error: string, code?: string): void {
   response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-  response.end(JSON.stringify({ error }));
+  response.end(JSON.stringify({ error, code }));
 }
 
 async function streamTurn(
   response: ServerResponse, runtime: HermesRuntime, assignment: HermesAssignment, session: Session,
   readResources: ReadManagerResources, conversation: ManagerConversation, contextReader?: ReadManagerContext,
+  init?: { verify(): void; finish(outcome: NonNullable<WorkspaceInitReceipt["outcome"]>): void },
 ): Promise<void> {
   const controller = new AbortController();
   const disconnect = () => controller.abort();
@@ -59,8 +67,13 @@ async function streamTurn(
   try {
     while (!controller.signal.aborted) {
       const current = await runtime.inspectLiveAssignment(assignment, cursor);
-      const confirmed = confirmedManagerTurn(current.snapshot.status);
-      if (confirmed) conversation.settleRun(assignment);
+      const status = current.snapshot.status;
+      const confirmed = confirmedManagerTurn(status);
+      init?.verify();
+      if (confirmed) {
+        if (init) init.finish(status);
+        else conversation.settleRun(assignment);
+      }
       if (controller.signal.aborted) return;
       const context = confirmed ? await readContext(runtime, session, contextReader) : undefined;
       cursor = current.cursor;
@@ -117,7 +130,7 @@ function definiteRefusal(error: unknown): boolean {
 
 export function managerForegroundFromEnv(
   settingsFile: string, readManagerResources?: ReadManagerResources, contextReader?: ReadManagerContext,
-  readManagedSkills?: () => Promise<unknown>, renderManagerSkill?: RenderManagerSkill,
+  readManagedSkills?: () => Promise<unknown>, renderManagerSkill?: RenderManagerSkill, initDependencies?: ManagerInitDependencies,
 ) {
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
   const apiKey = process.env.PRAXIS_HERMES_API_KEY;
@@ -125,6 +138,10 @@ export function managerForegroundFromEnv(
   const guard = digest ? localOperatorGuard(digest) : undefined;
   const pathname = origin && URL.parse(origin)?.pathname.replace(/\/$/, "");
   const gateway = origin && apiKey && guard ? new HermesRuntime({ origin, apiKey }) : undefined;
+  const onboarding = origin && apiKey && initDependencies && renderManagerSkill
+    ? new ManagerOnboarding(settingsFile, initDependencies,
+      createHash("sha256").update(origin).update("\0").update(apiKey).digest("hex"))
+    : undefined;
   const preparingSkills = new Map<string, Promise<string>>();
   const selectedRuntime = async () => {
     if (!gateway) return;
@@ -150,26 +167,31 @@ export function managerForegroundFromEnv(
     return readManagerResources === undefined ? unavailable : readManagerResources(references).catch(() => unavailable);
   };
 
+  async function renderSkill(runtime: HermesRuntime, session: Session, name: string, instruction: string, prompt: string) {
+    if (!renderManagerSkill) throw new Error("Native Manager skill commands are unavailable.");
+    const toolsets = await runtime.readCatalog("tools");
+    if (!toolsets.some(({ name, available }) => name === "skills" && available)) {
+      throw new Error("Hermes skills are unavailable in this profile.");
+    }
+    const rendered = await runtime.readTurnSession(session,
+      (nativeSessionId) => renderManagerSkill(name, instruction, nativeSessionId));
+    if (!rendered) throw new Error("Hermes could not resolve this skill command.");
+    return recordManagerSkillCommand(rendered, prompt);
+  }
+
   async function prepareSkill(
     runtime: HermesRuntime, conversation: ManagerConversation, session: Session, turnId: string, prompt: string,
   ): Promise<string> {
     if (!renderManagerSkill && process.env.PRAXIS_DESKTOP_HOST !== "1") return prompt;
     const skill = parseManagerSkill(prompt);
     if (!skill) return prompt;
-    if (!renderManagerSkill) throw new Error("Native Manager skill commands are unavailable.");
     const key = session.id + "\0" + turnId;
     const current = preparingSkills.get(key);
     if (current) return current;
     const preparation = (async () => {
-      const toolsets = await runtime.readCatalog("tools");
-      if (!toolsets.some(({ name, available }) => name === "skills" && available)) {
-        throw new Error("Hermes skills are unavailable in this profile.");
-      }
-      const rendered = await runtime.readTurnSession(session,
-        (nativeSessionId) => renderManagerSkill(skill.name, skill.instruction, nativeSessionId));
-      if (!rendered) throw new Error("Hermes could not resolve this skill command.");
+      const rendered = await renderSkill(runtime, session, skill.name, skill.instruction, prompt);
       // Hermes requires the same payload on a keyed retry, including across a host restart.
-      return conversation.stageSkillPrompt(session.id, turnId, recordManagerSkillCommand(rendered, prompt));
+      return conversation.stageSkillPrompt(session.id, turnId, rendered);
     })();
     preparingSkills.set(key, preparation);
     try {
@@ -203,7 +225,7 @@ export function managerForegroundFromEnv(
         const catalog = await runtime.readCatalog(catalogKind, readManagedSkills);
         response.writeHead(200, {
           "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
-        }).end(JSON.stringify(catalog));
+        }).end(JSON.stringify(catalog.filter(({ name }) => !isWorkspaceInitAlias(name))));
       } catch {
         sendError(response, 503, "Hermes could not report the current Manager catalog.");
       }
@@ -239,15 +261,23 @@ export function managerForegroundFromEnv(
     if (request.method === "GET" && process.env.PRAXIS_DESKTOP_HOST === "1") {
       try {
         const session = conversation.current();
-        const [history, context] = await Promise.all([
+        const [history, context, entry] = await Promise.all([
           runtime.readTurnHistory(session, presentManagerPrompt), readContext(runtime, session, contextReader),
+          onboarding?.entry(profile).catch(() => null),
         ]);
         const messages = history.map(({ role, text }) => ({
           role, text: role === "assistant" ? splitManagerReferences(text).text : text,
         }));
+        const workspaceHistory = entry?.session
+          ? await runtime.readTurnHistory(entry.session, presentManagerPrompt).then((items) => {
+            entry.verify();
+            return items;
+          }).catch(() => []) : [];
+        let workspaceInit = entry?.view ?? null;
+        try { entry?.verify(); } catch { workspaceInit = null; }
         response.writeHead(200, {
           "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
-        }).end(JSON.stringify({ messages, context }));
+        }).end(JSON.stringify({ messages, context, workspaceInit, workspaceHistory: workspaceInit ? workspaceHistory : [] }));
       } catch {
         sendError(response, 503, "The named manager history is unavailable.");
       }
@@ -268,7 +298,24 @@ export function managerForegroundFromEnv(
         sendError(response, 400, "Supply a stable turn ID and prompt.");
         return true;
       }
-      const { prompt, turnId } = input.data;
+      const { prompt, turnId, intent, workspaceId } = input.data;
+      const skill = parseManagerSkill(prompt);
+      if (intent || workspaceId || skill?.name.toLowerCase() === "init" || (skill && isWorkspaceInitAlias(skill.name))) {
+        if (!onboarding || !intent || !workspaceId || prompt.trim().toLowerCase() !== "/init") {
+          throw new ManagerInitError(409, "Open a registered workspace in Manager to use /init.");
+        }
+        const preparation = new AbortController();
+        const cancel = () => preparation.abort();
+        response.once("close", cancel);
+        try {
+          const init = await onboarding.start(runtime, profile, workspaceId, intent, turnId,
+            (session, instruction) => renderSkill(runtime, session, workspaceInitSkill, instruction, "/init"), preparation.signal);
+          if (!response.destroyed) {
+            await streamTurn(response, runtime, init.assignment, init.session, async () => [], init.conversation, undefined, init);
+          }
+        } finally { response.off("close", cancel); }
+        return true;
+      }
       let turn = conversation.beginTurn(session.id, turnId, prompt);
       if (turn.kind === "busy" && await settlePending(runtime, conversation)) {
         turn = conversation.beginTurn(session.id, turnId, prompt);
@@ -298,7 +345,10 @@ export function managerForegroundFromEnv(
         conversation.recordRun(turnId, assignment);
       }
     } catch (error) {
-      if (error instanceof ApprovalError) {
+      if (response.destroyed) return true;
+      if (error instanceof ManagerInitError) {
+        sendError(response, error.status, error.message, error.code);
+      } else if (error instanceof ApprovalError) {
         sendError(response, 400, error.message);
       } else {
         sendError(response, 503, "The native manager could not start this turn.");
@@ -311,4 +361,8 @@ export function managerForegroundFromEnv(
     return true;
   };
   return { available: async () => (await selectedRuntime()) !== undefined, connection, serve };
+}
+
+function isWorkspaceInitAlias(name: string) {
+  return name.toLowerCase().replaceAll("_", "-") === workspaceInitSkill;
 }

@@ -7,6 +7,7 @@ use crate::state::host::ManagedHost;
 use crate::state::manager_stream::ManagerStreams;
 use crate::state::operator::OperatorSessions;
 use reqwest::{Method, Response, StatusCode, header::AUTHORIZATION};
+use serde::Deserialize;
 use std::time::Duration;
 
 pub(crate) const SCOPE: &str = "manager";
@@ -129,6 +130,7 @@ pub(crate) async fn stream(
     let active = streams
         .claim()
         .ok_or_else(|| WorkflowError::new(WorkflowErrorCode::Busy, "Wait for the current turn."))?;
+    let workspace_init = request.is_workspace_init();
     let request = client
         .request(host, Method::POST, PATH)?
         .header(AUTHORIZATION, authorization)
@@ -140,9 +142,44 @@ pub(crate) async fn stream(
             if matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
                 sessions.clear(SCOPE);
             }
+            if workspace_init && response.status() == StatusCode::CONFLICT {
+                return Err(workspace_init_conflict(response).await);
+            }
             stream_frames(accepted(response)?, publish).await
         } => result
     }
+}
+
+#[derive(Deserialize)]
+struct WorkspaceInitConflict {
+    code: Option<String>,
+}
+
+async fn workspace_init_conflict(response: Response) -> WorkflowError {
+    let reason = read_json::<WorkspaceInitConflict>(response, 1024)
+        .await
+        .ok()
+        .and_then(|body| body.code);
+    if reason.as_deref() == Some("uncertain") {
+        return WorkflowError::new(
+            WorkflowErrorCode::Conflict,
+            "Hermes may already have accepted workspace /init. Praxis kept the attempt and will not send it again.",
+        );
+    }
+    if reason.as_deref() == Some("retryable") {
+        return WorkflowError::new(
+            WorkflowErrorCode::Unavailable,
+            "Workspace /init could not start. Run /init to retry preparation or continue with Manager chat.",
+        );
+    }
+    let message = match reason.as_deref() {
+        Some("scope_changed") => {
+            "The selected workspace changed. Reopen Manager to view its current state."
+        }
+        Some("not_ready") => "Finish repository registration before using workspace /init.",
+        _ => "Praxis could not resume workspace /init.",
+    };
+    WorkflowError::new(WorkflowErrorCode::InvalidInput, message)
 }
 
 async fn stream_frames(

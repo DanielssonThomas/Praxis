@@ -21,7 +21,7 @@ export const commands = {
 	unlockManager: (token: string, options?: InvokeOptions) => typedError<ManagerHistory_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_manager", { token }, options)),
 	managerCatalog: (kind: ManagerCatalogKind, options?: InvokeOptions) => typedError<ManagerCatalogEntry[], WorkflowError>(__TAURI_INVOKE("manager_catalog", { kind }, options)),
 	lockManager: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_manager", undefined, options),
-	managerTurn: (request: ManagerTurnRequest, output: Channel<ManagerFrame_Deserialize>, options?: InvokeOptions) => typedError<null, WorkflowError>(__TAURI_INVOKE("manager_turn", { request, output }, options)),
+	managerTurn: (request: ManagerTurnRequest_Deserialize, output: Channel<ManagerFrame_Deserialize>, options?: InvokeOptions) => typedError<null, WorkflowError>(__TAURI_INVOKE("manager_turn", { request, output }, options)),
 	resetManager: (options?: InvokeOptions) => typedError<null, WorkflowError>(__TAURI_INVOKE("reset_manager", undefined, options)),
 	unlockOverview: (token: string, options?: InvokeOptions) => typedError<OverviewProjection_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_overview", { token }, options)),
 	lockOverview: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_overview", undefined, options),
@@ -863,11 +863,15 @@ export type ManagerHistory = ManagerHistory_Serialize | ManagerHistory_Deseriali
 export type ManagerHistory_Deserialize = {
 	messages: ManagerMessage[],
 	context?: ManagerContext_Deserialize | null,
+	workspaceInit?: ManagerWorkspaceInit_Deserialize | null,
+	workspaceHistory?: ManagerMessage[],
 };
 
 export type ManagerHistory_Serialize = {
 	messages: ManagerMessage[],
 	context: ManagerContext_Serialize | null,
+	workspaceInit: ManagerWorkspaceInit_Serialize | null,
+	workspaceHistory: ManagerMessage[],
 };
 
 export type ManagerMessage = {
@@ -899,9 +903,38 @@ export type ManagerRole = "user" | "assistant";
 
 export type ManagerRuntime = "hermes";
 
-export type ManagerTurnRequest = {
+export type ManagerTurnRequest = ManagerTurnRequest_Serialize | ManagerTurnRequest_Deserialize;
+
+export type ManagerTurnRequest_Deserialize = {
 	turnId: string,
 	prompt: string,
+	intent?: WorkspaceInitIntent | null,
+	workspaceId?: string | null,
+};
+
+export type ManagerTurnRequest_Serialize = {
+	turnId: string,
+	prompt: string,
+	intent?: WorkspaceInitIntent,
+	workspaceId?: string,
+};
+
+export type ManagerWorkspaceInit = ManagerWorkspaceInit_Serialize | ManagerWorkspaceInit_Deserialize;
+
+export type ManagerWorkspaceInit_Deserialize = {
+	workspaceId: string,
+	state: WorkspaceInitState,
+	canRefresh: boolean,
+	intent?: WorkspaceInitIntent | null,
+	turnId?: string | null,
+};
+
+export type ManagerWorkspaceInit_Serialize = {
+	workspaceId: string,
+	state: WorkspaceInitState,
+	canRefresh: boolean,
+	intent: WorkspaceInitIntent | null,
+	turnId: string | null,
 };
 
 export type MemoryPreferences = {
@@ -1712,6 +1745,10 @@ export type WorkspaceDetail = {
 };
 
 export type WorkspaceDiscoveryDecision = "defer" | "resume";
+
+export type WorkspaceInitIntent = "initial" | "refresh";
+
+export type WorkspaceInitState = "eligible" | "preparing" | "retryable" | "running" | "ready" | "skipped" | "waiting" | "failed" | "uncertain" | "unavailable";
 
 export type WorkspaceKind = "personal" | "work";
 
