@@ -1,11 +1,11 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  contractVersion, githubRepositorySchema, investigationConsentSchema, investigationEvidenceSchema, investigationMetadataSchema,
+  contractVersion, githubRepositorySchema, githubWorkflowObservationSchema, investigationConsentSchema, investigationEvidenceSchema, investigationMetadataSchema,
   investigationOperation, investigationResourceKey, investigationSource, jiraConsentSchema, jiraOperation, jiraProfileSchema, jiraResourceKey,
 } from "@praxis/contracts";
 import type {
-  InvestigationConsent, InvestigationDecision, InvestigationEvidence, InvestigationMetadata, InvestigationRevoke,
+  GitHubWorkflowObservation, InvestigationConsent, InvestigationDecision, InvestigationEvidence, InvestigationMetadata, InvestigationRevoke,
   InvestigationRun, JiraConsent, JiraDecision, JiraRun, JiraSource, WorkspaceRecord,
 } from "@praxis/contracts";
 import { z } from "zod";
@@ -54,8 +54,31 @@ const profileSchema = z.strictObject({
   issues: z.array(investigationEvidenceSchema).max(40),
   metadata: z.array(investigationMetadataSchema).max(8),
   emptySamples: z.array(githubRepositorySchema).max(8),
+  githubWorkflow: z.array(githubWorkflowObservationSchema).max(8).optional(),
   jira: jiraProfileSchema.optional(),
 });
+
+function observationRevision(profile: State["profile"], resource: Run["resource"]): string | undefined {
+  let content: unknown;
+  if (resource.kind === "issue") {
+    content = profile.githubWorkflow?.find(({ repository, issueNumber }) =>
+      repository === resource.repository && issueNumber === resource.issueNumber);
+  } else if (resource.kind === "jira_issue") {
+    const issue = profile.jira?.issues.find(({ key, project }) => key === resource.issueKey && project.id === resource.projectId);
+    const known = profile.jira?.knownSchemas.filter(({ projectId, issueTypeId, source }) => projectId === resource.projectId
+      && source === "issue" && (!issue || issue.issueType.id === issueTypeId));
+    content = [issue, known?.map(({ issueTypeId, fieldId, schema }) => [issueTypeId, fieldId, schema]).sort()];
+  } else if (resource.kind === "jira_fields") {
+    content = profile.jira?.metadata.find(({ projectId, issueTypeId }) => projectId === resource.projectId && issueTypeId === resource.issueTypeId);
+  } else return undefined;
+  return createHash("sha256").update(JSON.stringify(content ?? null)).digest("hex");
+}
+
+function requireCurrentObservation(state: State, request: Run, expected?: string): void {
+  if (expected !== undefined && observationRevision(state.profile, request.resource) !== expected) {
+    throw new InvestigationStoreError("invalidated", "A newer workflow observation arrived. Retry the exact provider read.");
+  }
+}
 
 export class ProviderInvestigations {
   constructor(
@@ -69,6 +92,22 @@ export class ProviderInvestigations {
       const workspace = this.selectedWorkspace();
       return { workspace, state: workspace && source ? this.current(workspace.id, source) : null };
     });
+  }
+
+  withWorkflowSnapshots<T>(workspaceId: string, sources: readonly Source[], consume: (states: readonly State[]) => T): T {
+    let callbackFailure: { error: unknown } | undefined;
+    try {
+      return this.transaction(() => {
+        this.requireSelected(workspaceId);
+        const states = sources.flatMap((source) => this.current(workspaceId, source) ?? []);
+        try { return consume(states); }
+        catch (error) { callbackFailure = { error }; throw error; }
+      });
+    } catch (error) {
+      // The operational transaction rolls back before returning the caller's domain error.
+      if (callbackFailure && error instanceof Error && error.cause === callbackFailure.error) throw callbackFailure.error;
+      throw error;
+    }
   }
 
   decide(
@@ -107,17 +146,19 @@ export class ProviderInvestigations {
     });
   }
 
-  admit(request: Run, sourceKey: string, source: Source = investigationSource): void {
-    this.transaction(() => this.authorized(request, sourceKey, source, false));
+  admit(request: Run, sourceKey: string, source: Source = investigationSource): string | undefined {
+    return this.transaction(() => observationRevision(this.authorized(request, sourceKey, source, false).profile, request.resource));
   }
 
   publish(
     request: InvestigationRun, sourceKey: string,
-    findings: { issues: InvestigationEvidence[] } | { metadata: InvestigationMetadata },
+    findings: { issues: InvestigationEvidence[]; workflow?: GitHubWorkflowObservation } | { metadata: InvestigationMetadata }, expected?: string,
   ): void {
     this.transaction(() => {
       const state = this.authorized(request, sourceKey, investigationSource, true);
+      requireCurrentObservation(state, request, expected);
       let { issues, metadata, emptySamples } = state.profile;
+      let { githubWorkflow } = state.profile;
       if ("issues" in findings) {
         const observations = new Map(issues.map((item) => [`${item.repository}#${item.issueNumber}`, item]));
         for (const item of findings.issues) {
@@ -132,19 +173,29 @@ export class ProviderInvestigations {
           emptySamples = emptySamples.filter((item) => item !== repository);
           if (!findings.issues.length) emptySamples.push(repository);
         }
+        const { workflow } = findings;
+        if (workflow) {
+          const { resource } = request;
+          if (resource.kind !== "issue" || resource.repository !== workflow.repository || resource.issueNumber !== workflow.issueNumber) {
+            throw new InvestigationStoreError("invalidated", "The workflow observation did not identify the approved issue.");
+          }
+          githubWorkflow = [...(githubWorkflow ?? []).filter(({ repository, issueNumber }) =>
+            repository !== workflow.repository || issueNumber !== workflow.issueNumber), workflow].slice(-8);
+        }
       } else {
         const current = findings.metadata;
         metadata = [...metadata.filter(({ repository }) => repository !== current.repository), current];
       }
-      const profile = profileSchema.parse({ issues, metadata, emptySamples });
+      const profile = profileSchema.parse({ issues, metadata, emptySamples, githubWorkflow });
       this.database.prepare("UPDATE workspace_provider_investigations SET profile = ? WHERE id = ?")
         .run(JSON.stringify(profile), state.consent.id);
     });
   }
 
-  publishJira(request: JiraRun, sourceKey: string, source: JiraSource, finding: JiraFinding): void {
+  publishJira(request: JiraRun, sourceKey: string, source: JiraSource, finding: JiraFinding, expected?: string): void {
     this.transaction(() => {
       const state = this.authorized(request, sourceKey, source, true);
+      requireCurrentObservation(state, request, expected);
       const profile = JSON.stringify({ ...state.profile, jira: updateJiraProfile(state.profile.jira, finding) });
       // Leave room for the consent and selected workspace in the desktop response.
       if (Buffer.byteLength(profile) > 1792 * 1024) {

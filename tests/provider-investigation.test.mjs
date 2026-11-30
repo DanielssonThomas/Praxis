@@ -29,9 +29,11 @@ async function fixture(t) {
   const operations = [];
   const hosts = [];
   let hold;
+  let exactBody;
   const github = createServer(async (request, response) => {
     operations.push({ method: request.method, path: request.url });
     assert.equal(request.headers.authorization, "Bearer " + providerToken);
+    const exact = fixtureIssue(5, exactBody === undefined ? {} : { body: exactBody });
     if (hold) {
       const current = hold;
       hold = undefined;
@@ -55,7 +57,7 @@ async function fixture(t) {
     const payload = request.url.includes("?")
       ? [fixtureIssue(5), fixtureIssue(6, { pull_request: {} }), fixtureIssue(7, { body: null, labels: ["needs-review"] }),
         fixtureIssue(8, { html_url: "https://github.com/outside/other/issues/8" })]
-      : fixtureIssue(5);
+      : exact;
     response.writeHead(200, { "Content-Type": "application/json", "Link": '<https://api.github.com/unused>; rel="next"' });
     response.end(JSON.stringify(payload));
   });
@@ -124,7 +126,7 @@ async function fixture(t) {
     t.after(gate.resolve);
     return { arrived: arrived.promise, release: gate.resolve };
   }
-  return { start, operations, holdNext };
+  return { start, operations, holdNext, changeIssue: (body) => { exactBody = body; } };
 }
 
 function propose(workspaceId, resources, decision = "approve", overrides = {}) {
@@ -182,6 +184,56 @@ test("the host requires selected workspace, trusted processing and explicit cons
   assert.deepEqual(observed.labels, ["bug"]);
   assert.ok(evidence.data.unknowns.length);
   assert.doesNotMatch(JSON.stringify(evidence.data), /Do not store this fixture body|investigation-fixture-github/);
+});
+
+test("Manager projects requirements only from exact on-device issue observations and removes revoked evidence", { timeout: 22_000 }, async (t) => {
+  const { start } = await fixture(t);
+  const host = await start();
+  const workspaceId = await host.workspace("Work");
+  const base = "/api/manager/workflow";
+  const view = (options) => host.request("", { kind: "list", workspaceId }, { base, ...options });
+  assert.equal((await view({ authorized: false })).status, 401);
+  const approved = await host.request("/decision", propose(workspaceId, [repository, issue]));
+  const consentId = approved.data.consent.id;
+  await host.request("/investigate", investigate(workspaceId, consentId, repository));
+  const sampled = await view();
+  assert.equal(sampled.status, 200);
+  assert.deepEqual(sampled.data.examples, []);
+  const receipt = await host.request("/investigate", investigate(workspaceId, consentId));
+  assert.equal(receipt.status, 200);
+  assert.doesNotMatch(JSON.stringify(receipt.data), /Verify sample behavior/);
+  const exact = (await view()).data.examples[0];
+  assert.equal(exact.source.issueNumber, issue.issueNumber);
+  assert.equal(exact.claims, undefined);
+  const detail = await host.request("", { kind: "inspect_example", workspaceId, evidenceDigest: exact.evidenceDigest }, { base });
+  assert.ok(detail.data.inspected.claims.some(({ classification, text }) => classification === "explicit" && text === "Verify sample behavior"));
+  assert.match(exact.evidenceDigest, /^[a-f0-9]{64}$/u);
+  const another = await host.workspace("Other scope");
+  assert.equal((await view()).status, 409);
+  assert.deepEqual((await host.request("", { kind: "list", workspaceId: another }, { base })).data.examples, []);
+  await host.request("/select", { id: workspaceId }, { base: "/api/workspaces" });
+  await host.request("/revoke", { workspaceId, consentId });
+  assert.deepEqual((await view()).data.examples, []);
+});
+
+test("a held older exact GitHub receipt cannot replace a concurrent newer workflow observation", { timeout: 22_000 }, async (t) => {
+  const { start, holdNext, changeIssue } = await fixture(t);
+  const [first, second] = await Promise.all([start(), start()]);
+  const workspaceId = await first.workspace("Work");
+  const approved = await first.request("/decision", propose(workspaceId, [issue]));
+  const run = investigate(workspaceId, approved.data.consent.id);
+  const held = holdNext();
+  const pending = first.request("/investigate", run);
+  try {
+    assert.equal(await Promise.race([held.arrived.then(() => true), pending.then(() => false)]), true);
+    changeIssue("## Acceptance criteria\n- [ ] Verify the current workflow rule.");
+    assert.equal((await second.request("/investigate", run)).status, 200);
+  } finally { held.release(); }
+  assert.equal((await pending).status, 409);
+  const options = { base: "/api/manager/workflow" };
+  const { examples } = (await first.request("", { kind: "list", workspaceId }, options)).data;
+  const { inspected } = (await first.request("", { kind: "inspect_example", workspaceId, evidenceDigest: examples[0].evidenceDigest }, options)).data;
+  assert.deepEqual(inspected.claims.map(({ text }) => text), ["Verify the current workflow rule."]);
 });
 
 test("one repository sample excludes pull requests and unverified issue relationships; decline and revocation survive restart", { timeout: 22_000 }, async (t) => {

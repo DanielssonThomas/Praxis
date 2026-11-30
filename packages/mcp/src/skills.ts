@@ -85,6 +85,23 @@ type Draft = z.infer<typeof draftSchema>;
 type Decision = z.infer<typeof decideProposalSchema>;
 type Validator = (skill: PublishedSkill, evaluation: SkillEvaluation) => void | Promise<void>;
 type Write = "inserted" | "duplicate";
+type SkillDecisionReceipt = { findingKey: string; revision: number; decision: Decision["decision"]; skill?: SkillSelection; write: Write };
+type WorkflowCommit = (write: () => SkillDecisionReceipt) => SkillDecisionReceipt | Promise<SkillDecisionReceipt>;
+
+interface WorkflowProposal {
+  findingKey: string;
+  revision: number;
+  taskId: string;
+  evidenceDigest: string;
+  scopeDigest: string;
+  reviewId: string;
+  decision?: Decision["decision"];
+  rationale?: string;
+  skill?: SkillSelection;
+}
+
+const workflowPrefix = "workflow-";
+const workflowKey = /^workflow-[a-f0-9]{55}$/u;
 
 export class SkillCurationError extends Error {
   constructor(readonly code: "forbidden" | "identity_conflict" | "invalid_skill" | "not_found" | "stale_review", message: string) {
@@ -94,6 +111,10 @@ export class SkillCurationError extends Error {
 
 function hash(text: string): string {
   return createHash("sha256").update(text).digest("hex");
+}
+
+function reviewId(findingKey: string, revision: number): string {
+  return "event_skill_review_" + hash(findingKey + "\0" + revision);
 }
 
 const hostPath = /(?:\b[A-Za-z]:[\\/]|\\\\[^\s\\]+\\|(?:^|[\s"'(])\/(?:home|Users|mnt|private|tmp|var\/log)\/)/im;
@@ -136,7 +157,11 @@ export class CuratedSkills {
         + "markdown TEXT NOT NULL, digest TEXT NOT NULL, guidance_digest TEXT NOT NULL,"
         + "PRIMARY KEY (skill_id, version)) STRICT;"
         + "CREATE INDEX IF NOT EXISTS curated_skills_by_group ON curated_skills(finding_key);"
-        + "CREATE INDEX IF NOT EXISTS curated_skills_by_guidance ON curated_skills(guidance_digest);",
+        + "CREATE INDEX IF NOT EXISTS curated_skills_by_guidance ON curated_skills(guidance_digest);"
+        + "CREATE TABLE IF NOT EXISTS skill_workflow_findings ("
+        + "sequence INTEGER PRIMARY KEY REFERENCES skill_findings(sequence), workspace_id TEXT NOT NULL, "
+        + "evidence_digest TEXT NOT NULL, scope_digest TEXT NOT NULL) STRICT;"
+        + "CREATE INDEX IF NOT EXISTS skill_workflow_findings_by_workspace ON skill_workflow_findings(workspace_id, sequence DESC);",
       );
     } catch (error) {
       this.#database.close();
@@ -149,17 +174,88 @@ export class CuratedSkills {
   }
 
   submit(proposal: Proposal, principalId: string, taskId: string): { write: Write; findingKey: string } {
+    if (workflowKey.test(proposal.findingKey)) {
+      throw new SkillCurationError("forbidden", "Use the local Manager workflow review for this finding group.");
+    }
     const id = hash(principalId + "\0" + proposal.submissionId);
     const payload = JSON.stringify({ ...proposal, principalId, taskId });
+    return this.#write(() => ({ write: this.#recordFinding(id, proposal.findingKey, taskId, payload).write, findingKey: proposal.findingKey }));
+  }
+
+  submitWorkflow(input: { workspaceId: string; taskId: string; scopeDigest: string; evidenceDigest: string }, curator: string) {
+    const { workspaceId, taskId, scopeDigest, evidenceDigest } = input;
+    const findingKey = workflowPrefix + hash(JSON.stringify([workspaceId, taskId, scopeDigest])).slice(0, 55);
+    const id = hash(JSON.stringify([findingKey, evidenceDigest, curator]));
     return this.#write(() => {
-      const previous = this.#database.prepare("SELECT payload FROM skill_findings WHERE id = ?").get(id);
-      if (previous?.payload === payload) return { write: "duplicate", findingKey: proposal.findingKey };
-      if (previous) throw new SkillCurationError("identity_conflict", "This submission ID already records a different finding.");
-      this.#database.prepare(
-        "INSERT INTO skill_findings (id, finding_key, task_id, payload, submitted_at) VALUES (?, ?, ?, ?, ?)",
-      ).run(id, proposal.findingKey, taskId, payload, new Date().toISOString());
-      return { write: "inserted", findingKey: proposal.findingKey };
+      const payload = JSON.stringify({
+        findingKey, taskId, principalId: curator,
+        observation: "An approved local issue observation can inform a reusable intake, delegation and reporting procedure.",
+        evidence: "Review the exact classified observation on-device in Manager. Keep provider material in its approved local context.",
+      });
+      const recorded = this.#recordFinding(id, findingKey, taskId, payload);
+      if (recorded.write === "inserted") {
+        this.#database.prepare("INSERT INTO skill_workflow_findings VALUES (?, ?, ?, ?)")
+          .run(recorded.revision, workspaceId, evidenceDigest, scopeDigest);
+      }
+      return { ...recorded, findingKey };
     });
+  }
+
+  #recordFinding(id: string, findingKey: string, taskId: string, payload: string): { revision: number; write: Write } {
+    const previous = this.#database.prepare("SELECT payload, sequence FROM skill_findings WHERE id = ?").get(id);
+    if (previous?.payload === payload) return { write: "duplicate", revision: Number(previous.sequence) };
+    if (previous) throw new SkillCurationError("identity_conflict", "This submission ID already records a different finding.");
+    const inserted = this.#database.prepare(
+      "INSERT INTO skill_findings (id, finding_key, task_id, payload, submitted_at) VALUES (?, ?, ?, ?, ?)",
+    ).run(id, findingKey, taskId, payload, new Date().toISOString());
+    return { write: "inserted", revision: Number(inserted.lastInsertRowid) };
+  }
+
+  workflowProposals(workspaceId: string, taskIds: readonly string[]): WorkflowProposal[] {
+    const rows = this.#database.prepare(`
+      SELECT findings.finding_key, findings.task_id, local.sequence, local.evidence_digest, local.scope_digest, decision.payload
+      FROM skill_workflow_findings local JOIN skill_findings findings USING (sequence)
+      LEFT JOIN skill_decisions decision ON decision.finding_key = findings.finding_key AND decision.revision = local.sequence
+      WHERE local.workspace_id = ? AND findings.task_id IN (SELECT value FROM json_each(?))
+      ORDER BY local.sequence DESC LIMIT 32
+    `).all(workspaceId, JSON.stringify(taskIds));
+    return rows.map((row) => this.#workflowProposal(row));
+  }
+
+  workflowProposal(workspaceId: string, findingKey: string, expected: number): WorkflowProposal {
+    const row = this.#database.prepare(`
+      SELECT findings.finding_key, findings.task_id, local.sequence, local.evidence_digest, local.scope_digest, decision.payload
+      FROM skill_workflow_findings local JOIN skill_findings findings USING (sequence)
+      LEFT JOIN skill_decisions decision ON decision.finding_key = findings.finding_key AND decision.revision = local.sequence
+      WHERE local.workspace_id = ? AND findings.finding_key = ? AND local.sequence = ?
+    `).get(workspaceId, findingKey, expected);
+    if (!row) throw new SkillCurationError("not_found", "The workflow proposal is unavailable in this workspace.");
+    return this.#workflowProposal(row);
+  }
+
+  #workflowProposal(row: Record<string, unknown>): WorkflowProposal {
+    const decision = row.payload ? decideProposalSchema.parse(JSON.parse(String(row.payload))) : undefined;
+    const skill = decision?.decision === "create" || decision?.decision === "update"
+      ? { skillId: decision.draft.skillId, version: decision.decision === "update" ? decision.previousVersion + 1 : 1 }
+      : decision?.decision === "reuse" && "skillId" in decision.reference ? decision.reference : undefined;
+    const findingKey = String(row.finding_key);
+    const revision = Number(row.sequence);
+    return {
+      findingKey, revision, taskId: String(row.task_id), reviewId: reviewId(findingKey, revision),
+      evidenceDigest: String(row.evidence_digest), scopeDigest: String(row.scope_digest),
+      ...(decision && { decision: decision.decision, rationale: decision.rationale }), ...(skill && { skill }),
+    };
+  }
+
+  publishedOwner(skillId: string): (SkillSelection & { findingKey: string; workflow: boolean }) | undefined {
+    const row = this.#database.prepare(
+      "SELECT version, finding_key, EXISTS (SELECT 1 FROM skill_workflow_findings local "
+      + "JOIN skill_findings findings USING (sequence) WHERE findings.finding_key = curated_skills.finding_key) AS workflow "
+      + "FROM curated_skills WHERE skill_id = ? ORDER BY version DESC LIMIT 1",
+    ).get(skillId);
+    if (row) {
+      return { skillId, version: Number(row.version), findingKey: String(row.finding_key), workflow: row.workflow === 1 };
+    }
   }
 
   inspect(input: z.infer<typeof inspectProposalsSchema>, taskIds: readonly string[], includeDecisions: boolean) {
@@ -220,11 +316,14 @@ export class CuratedSkills {
     if (!this.#database.prepare("SELECT 1 FROM skill_findings WHERE finding_key = ? AND task_id = ?").get(findingKey, taskId)) {
       throw new SkillCurationError("forbidden", "The review task does not have a finding in this group.");
     }
-    return "event_skill_review_" + hash(findingKey + "\0" + expected);
+    return reviewId(findingKey, expected);
   }
 
-  async decide(decision: Decision, curator: string, taskIds: readonly string[]) {
+  async decide(decision: Decision, curator: string, taskIds: readonly string[], workflowCommit?: WorkflowCommit): Promise<SkillDecisionReceipt> {
     const { findingKey, revision: expected } = decision;
+    if (workflowKey.test(findingKey) && !workflowCommit) {
+      throw new SkillCurationError("forbidden", "Review and decide this exact local workflow evidence in Manager.");
+    }
     this.#groupAccess(findingKey, taskIds);
     const payload = JSON.stringify(decision);
     let publication: PublishedSkill | undefined;
@@ -232,7 +331,7 @@ export class CuratedSkills {
       publication = render(decision.draft, decision.decision === "create" ? 1 : decision.previousVersion + 1);
       await this.#validate(publication, decision.draft.evaluation);
     }
-    return this.#write(() => {
+    const commit = () => this.#write((): SkillDecisionReceipt => {
       this.#groupAccess(findingKey, taskIds);
       const existing = this.#database.prepare(
         "SELECT payload FROM skill_decisions WHERE finding_key = ? AND revision = ?",
@@ -253,12 +352,13 @@ export class CuratedSkills {
       ).run(findingKey, expected, payload, curator, new Date().toISOString());
       return { ...receipt, write: "inserted" as const };
     });
+    return workflowCommit ? workflowCommit(commit) : commit();
   }
 
   #publish(decision: Extract<Decision, { decision: "create" | "update" }>, skill: PublishedSkill): void {
     const guidanceDigest = hash(decision.draft.description + "\0" + decision.draft.body);
     const previous = this.#database.prepare(
-      "SELECT version, guidance_digest FROM curated_skills WHERE skill_id = ? ORDER BY version DESC LIMIT 1",
+      "SELECT version, guidance_digest, finding_key FROM curated_skills WHERE skill_id = ? ORDER BY version DESC LIMIT 1",
     ).get(skill.skillId);
     const duplicate = this.#database.prepare(
       "SELECT 1 FROM curated_skills WHERE guidance_digest = ? AND skill_id <> ?",
@@ -272,6 +372,9 @@ export class CuratedSkills {
     } else {
       if (previous?.version !== decision.previousVersion) {
         throw new SkillCurationError("stale_review", "The current published skill version has changed.");
+      }
+      if (previous.finding_key !== decision.findingKey) {
+        throw new SkillCurationError("identity_conflict", "The published skill is owned by another finding group.");
       }
       if (previous.guidance_digest === guidanceDigest) {
         throw new SkillCurationError("invalid_skill", "Reuse the current version when the guidance has no changes.");

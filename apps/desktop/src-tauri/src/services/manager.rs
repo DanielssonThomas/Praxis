@@ -1,6 +1,7 @@
 use crate::models::manager::{
     ManagerCatalogEntry, ManagerCatalogKind, ManagerFrame, ManagerHistory, ManagerTurnRequest,
 };
+use crate::models::manager_workflow::{ManagerWorkflowRequest, ManagerWorkflowView};
 use crate::models::workflow_error::{WorkflowError, WorkflowErrorCode};
 use crate::services::host_http::{HostClient, read_json, transport_error};
 use crate::state::host::ManagedHost;
@@ -65,6 +66,51 @@ pub(crate) async fn catalog(
         _ => Err(WorkflowError::new(
             WorkflowErrorCode::Unavailable,
             "Hermes could not report the current Manager catalog.",
+        )),
+    }
+}
+
+pub(crate) async fn workflow(
+    client: &HostClient,
+    host: &ManagedHost,
+    sessions: &OperatorSessions,
+    request: ManagerWorkflowRequest,
+) -> Result<ManagerWorkflowView, WorkflowError> {
+    let authorization = sessions.get(SCOPE).ok_or_else(|| {
+        WorkflowError::new(
+            WorkflowErrorCode::Locked,
+            "Open Manager before reviewing workflows.",
+        )
+    })?;
+    let response = client
+        .request(host, Method::POST, "/api/manager/workflow")?
+        .header(AUTHORIZATION, authorization)
+        .json(&request)
+        .timeout(Duration::from_secs(40))
+        .send()
+        .await
+        .map_err(transport_error)?;
+    match response.status() {
+        StatusCode::OK => Ok(read_json(response, 1024 * 1024).await?),
+        StatusCode::UNAUTHORIZED => {
+            sessions.clear(SCOPE);
+            Err(denied())
+        }
+        StatusCode::FORBIDDEN => Err(WorkflowError::new(
+            WorkflowErrorCode::Denied,
+            "This workflow is outside the current approval or task grant.",
+        )),
+        StatusCode::BAD_REQUEST => Err(WorkflowError::new(
+            WorkflowErrorCode::InvalidInput,
+            "Choose a valid workflow example or review revision.",
+        )),
+        StatusCode::CONFLICT | StatusCode::NOT_FOUND => Err(WorkflowError::new(
+            WorkflowErrorCode::Conflict,
+            "The workflow review could not settle. Refresh evidence and check the remaining questions.",
+        )),
+        _ => Err(WorkflowError::new(
+            WorkflowErrorCode::Unavailable,
+            "Workflow curation is unavailable. Check the local curation configuration and retry.",
         )),
     }
 }

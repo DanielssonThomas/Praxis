@@ -17,6 +17,9 @@
   </div>
 
   @if (manager.unlocked()) {
+    @if (manager.verifiedManagerVisit()) {
+      <praxis-manager-workflow [workspaceId]="manager.verifiedWorkspaceId()" />
+    }
     @if (manager.toolsets(); as toolsets) {
       <section class="catalog" aria-labelledby="manager-catalog-title">
         <div class="catalog-header">

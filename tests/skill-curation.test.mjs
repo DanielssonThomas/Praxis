@@ -209,6 +209,23 @@ test("the curator checks stale reviews and publishes immutable versions for sele
   assert.deepEqual(final.group.decisions.map(({ decision }) => decision), ["reject", "reuse", "update", "create"]);
 });
 
+test("a separate finding cannot take over a published skill by updating it", async (t) => {
+  const { start } = await fixture(t);
+  const { connect, service } = await start();
+  const [worker, curator] = await Promise.all([connect("worker"), connect("curator")]);
+  await call(worker, "propose_skill", finding());
+  assert.equal((await call(curator, "decide_skill_proposal", create(1))).decision, "create");
+  const otherKey = "independent-finding";
+  await call(worker, "propose_skill", finding(secondSession, "unrelated", { findingKey: otherKey }));
+  const foreignUpdate = await call(curator, "decide_skill_proposal", {
+    ...create(2), findingKey: otherKey, decision: "update", previousVersion: 1,
+    draft: { ...draft, body: draft.body + "\nUse the independent evidence.", evaluation: skillEvaluation(skillId, 2) },
+  });
+  assert.equal(foreignUpdate.code, "identity_conflict");
+  assert.throws(() => service.read({ skillId, version: 2 }), { code: "not_found" });
+  assert.equal(service.read({ skillId, version: 1 }).version, 1);
+});
+
 test("background management refuses a curator credential", async (t) => {
   const { start, root, configuration } = await fixture(t);
   const { store } = await start();
