@@ -90,7 +90,10 @@ Praxis shows only **Setup** while the named Hermes Manager is disconnected. The 
 2. Choose the model provider for `praxis-manager` and `praxis-worker`. **Detected Hermes model** uses the currently configured model when its API key or local endpoint is available. **Codex subscription (Hermes)** uses the shared sign-in in your Hermes home. If no sign-in is saved, **Sign in with ChatGPT** starts Hermes's browser authorization. On a fresh device, check **Sign in to ChatGPT after installing Hermes** and approve the installation first. Hermes owns the browser callback, saves the grant, and manages refresh. Setup also discovers local models exposed by Ollama on port 11434 or an OpenAI-compatible server on port 1234. [Hermes credential pools](https://hermes-agent.nousresearch.com/docs/user-guide/features/credential-pools)
 3. Set each profile's model and reasoning effort. With a saved Codex sign-in, Setup loads Hermes's account catalog. With an OpenAI or Claude API key, **Refresh models** loads the API account catalog. Codex and OpenAI prefer GPT-6.2 Sol at high effort for Manager and GPT-6.1 Terra at medium effort for Worker. Claude prefers Opus 5.5 at high effort and Sonnet 5.5 at medium effort. Setup picks from the returned options when a preferred model or effort is unavailable. For API-key access, use the browser links to create an API key or check subscription API-credit eligibility. [ChatGPT API credits](https://developers.openai.com/api/docs/guides/chatgpt-api-credits), [Claude API credits](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers)
 4. Choose **Approve and set up**. The progress screen shows the current step while Praxis downloads Hermes when needed, prepares both profiles, and saves separate operator, gateway, and scoped MCP credentials. For Codex, Praxis adds two named profiles to the Hermes home and uses its shared sign-in. The app keeps its task board in its own data directory. Other selections prepare both profiles in the app's data directory. Setup checks hosted API selections with the configured key.
-5. Choose **Go to workspace** in the completion dialog. Praxis opens Manager with the operator credential saved on the device. If setup fails, the dialog explains the problem and offers **Back to Setup**. Task and session grants still control what each agent can access, and actions that require approval still appear in Activity.
+5. Choose **Go to workspace** in the completion dialog. On first use, name a work or personal workspace and choose its folder. Use **Scan selected folders** to inventory only the roots you picked. Choose the checkouts to register and give them useful aliases. Registration records the current checkout paths. If setup fails, the dialog explains the problem and offers **Back to Setup**.
+6. Praxis opens Manager with the operator access saved on the device. After the first registration, Manager starts one `/init` against the selected workspace and shows its saved status. Use `/init` again to check current sources. **Defer discovery** opens Manager immediately. To continue later, use **Settings → Workspaces → Resume repository selection**.
+
+During ChatGPT sign-in, complete the browser prompt and return to Setup. Setup shows the current attempt and waits for verified sign-in. **Cancel sign-in** stops the attempt. If it fails or expires, start a fresh sign-in from Setup.
 
 Operator access identifies the person opening workspace views and deciding agent requests. The gateway key authenticates Praxis to Hermes. Setup stores model API keys in the dedicated local profile environments and keeps operator and gateway credentials in the native host. Hermes manages the shared Codex grant and refreshes it in the home that owns it. The managed gateways and MCP service bind to localhost and can remain active for ongoing work after the window closes. [Hermes profile logins](https://hermes-agent.nousresearch.com/docs/user-guide/profiles#creating-a-profile)
 
@@ -108,6 +111,15 @@ Run `node --test tests/runtime/desktop-axiom-package.live.mjs` to check the qual
 
 Set `PRAXIS_TEST_DESKTOP_DOWNLOAD_EXE` and `PRAXIS_TEST_DESKTOP_DOWNLOAD_DATA` to a second isolated copy for the Windows download and retry scenario. This test downloads the pinned Hermes runtime and uses a disposable loopback provider. The fixture saves PNGs beside the disposable app data directories.
 
+After the workspace build, run the focused host checks for onboarding and prepared tasks.
+
+```sh
+node --test tests/workspaces.test.mjs tests/project-knowledge.test.mjs tests/manager-workspace-init.test.mjs
+node --test tests/project-preparation.test.mjs tests/manager-delegation.test.mjs
+```
+
+For the combined Windows replay, build the x64 NSIS and open the application from a disposable installation. Use a test Git checkout and a permitted provider or loopback fixture. Exercise setup, in-place registration, `/init`, Activity approval, the worker's verified app and resource closure, and restart. Record the Windows build, WebView2, Node and Hermes versions, the exact source commit and installer hash, and separate fixture and live outcomes. [Integrated Windows evidence](https://github.com/DanielssonThomas/Praxis/issues/123)
+
 ## Optional checkout relocation
 
 Open **Settings → Manage workspaces → Relocate a checkout**. Select a registered checkout and review its exact paths, related Git metadata and detected activity. **Leave in place** saves the choice and keeps the checkout registered at its current path. **Move checkout** requires a current plan and updates the registered path only after Git verification.
@@ -116,7 +128,7 @@ Same-volume moves use Windows PowerShell or, on Linux, the system Python 3 and a
 
 ## Manager and Overview
 
-Open **Manager** and enter the local operator credential. Text in the permanent command bar starts a turn on the configured named Hermes profile. The command shortcuts remain available while replies stream. A disconnected turn keeps the original prompt and turn ID in memory for reconnect. Reopening Manager reads the bounded user and assistant transcript from that same authenticated Hermes session. Related cards follow the Node host's work scope and saved automatic presentation preference.
+Open **Manager** with the verified device session, or enter the local operator credential when connecting manually. Text in the permanent command bar starts a turn on the configured named Hermes profile. The command shortcuts remain available while replies stream. A disconnected turn keeps the original prompt and turn ID in memory for reconnect. Reopening Manager reads the bounded user and assistant transcript from that same authenticated Hermes session. Related cards follow the Node host's work scope and saved automatic presentation preference.
 
 **Overview** reads registered worker sessions using its own operator unlock. Worker output and usage come from the existing host projection, including unavailable usage and truncated replay markers. The native bridge retains each verified operator credential in memory until that view is locked or Praxis closes.
 

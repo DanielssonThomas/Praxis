@@ -90,7 +90,7 @@ On Windows x64, the opt-in native regression uses a disposable prequalified Herm
 
 ## Project preparation
 
-Choose a default under **Worker project preparation** during workspace enrollment or in **Settings → Workspaces**. **Prepare on demand** leaves installation to the approved worker or operator. **Use the current manager and reuse compatible downloads** runs a frozen installation in the exact approved worker checkout. **Evaluate a manager migration separately** leaves all project files in place and hands migration evaluation to a separate task. Changing the default does not run a project command.
+Choose a default under **Worker project preparation** during workspace enrollment or in **Settings → Workspaces**. **Prepare on demand** leaves installation to the approved worker or operator. **Reuse compatible downloads with the same package manager** runs a frozen installation in the exact approved worker checkout. **Evaluate a package manager migration separately** leaves all project files in place and hands migration evaluation to a separate task. Changing the default does not run a project command.
 
 Qualified automatic preparation modes use bundled Node 24.22.3 with npm 11.19.1 or declared pnpm 11.25.0. The pnpm workspace declares an isolated linker, copy import, and both global virtual store and side-effect caching off. Use a trusted pnpm installation on the host or set `PRAXIS_PROJECT_PNPM_CLI` to its absolute installed CLI path. Projects with directory, credential, runtime, or tool requirements that Praxis cannot qualify remain available for on-demand preparation. The project retains its lockfile, lifecycle configuration, and selected manager.
 
@@ -121,6 +121,8 @@ The start script runs in the worker checkout and binds to its supplied `HOST` an
 **Settings → Workspaces** sets the host's concurrent application checks from one to four. Overview shows capacity waits, startup, the verified endpoint, cleanup and workspace artifacts. Windows Job cleanup is independent of Git worktree retention. A native owner that cannot confirm cleanup keeps its reservation for recovery.
 
 Checks performed during preparation describe the approved, pre-assignment source. The verification receipt covers the physical worker checkout, Git revision and bounded materialized tracked source. Post-work checks require the exact settled worker run and a revision descended from its approved base. Stage or commit new source files before requesting a post-work check. Checks that exceed the source inspection limits or cannot qualify their inputs leave the checkout available for review. Existing tasks and platforms without qualified ownership can still prepare their dependencies and continue with the reported verification limitation.
+
+Native preparation and owned application processes run with the current user's OS access. Checkouts, build outputs, browser profiles and per-run artifacts each have their own paths. The runtime's native permission configuration governs its tools.
 
 ### Request prepared work from Manager
 

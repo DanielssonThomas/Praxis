@@ -4,7 +4,7 @@
     Default for workspace workers
     <select #choice [value]="mode()" (change)="choose(choice.value)">
       <option value="on_demand">Prepare on demand</option>
-      <option value="compatible_downloads">Use the current manager and reuse compatible downloads</option>
+      <option value="compatible_downloads">Reuse compatible downloads with the same package manager</option>
       <option value="evaluate_migration">Evaluate a package manager migration separately</option>
     </select>
   </label>

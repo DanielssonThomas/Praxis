@@ -305,6 +305,8 @@ for (const reopenBeforeGo of [false, true]) test(
     const defer = enrollment.getByRole("button", { name: "Defer discovery" });
     const scan = enrollment.getByRole("button", { name: "Scan selected folders" });
     const preference = enrollment.getByRole("combobox", { name: "Default for workspace workers" });
+    assert.equal(await preference.locator('option[value="compatible_downloads"]').textContent(),
+      "Reuse compatible downloads with the same package manager");
     const savePreference = enrollment.getByRole("button", { name: "Save preparation default" });
     await enrollment.getByRole("textbox", { name: "Search folder 1" }).fill("C:/fixture/approved");
     await preference.selectOption("evaluate_migration");

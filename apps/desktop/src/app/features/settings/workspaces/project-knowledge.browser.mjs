@@ -51,6 +51,8 @@ test("workspace Settings scopes a project knowledge refresh and shows exact sour
   assert.equal((await page.evaluate(() => window.knowledgeRequests)).filter(({ action }) => action !== "read").length, 0);
   await findings.getByRole("button", { name: "Refresh from Git", exact: true }).press("Enter");
   await findings.getByText("Versioned policy location: AGENTS.md.", { exact: true }).waitFor();
+  const instruction = findings.getByRole("listitem").filter({ hasText: "Versioned policy location: AGENTS.md." });
+  assert.match(await instruction.locator("p").first().textContent(), /^Declared\s+Versioned policy location/u);
   await findings.getByText("Unknown", { exact: true }).waitFor();
   await findings.getByText("AGENTS.md", { exact: true }).waitFor();
   await findings.getByRole("button", { name: "Confirm fact", exact: true }).click();

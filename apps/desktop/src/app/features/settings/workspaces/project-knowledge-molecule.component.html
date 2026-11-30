@@ -41,7 +41,7 @@
             <ul class="facts" aria-label="Sourced facts">
               @for (fact of current.facts; track fact.id) {
                 <li>
-                  <p><strong>{{ statuses[fact.status] }}</strong> <span>{{ fact.summary }}</span></p>
+                  <p><strong>{{ statuses[fact.status] }}</strong>&ngsp;<span>{{ fact.summary }}</span></p>
                   @if (fact.source.path) { <code>{{ fact.source.path }}</code> }
                   @if (fact.targetSource; as target) {
                     <p>Related evidence in {{ targetLabel(target.repositoryId) }} <code>{{ target.source.path }}</code></p>
