@@ -216,6 +216,36 @@ test("npm bare directory and archive specifications are checked as local paths",
   assert.equal(await qualifiesLocalDependencies(checkout, "npm", manifest("local.tgz"), lock, npm), true);
 });
 
+test("npm qualifications preserve literal lock links and the pinned parser's file fetch path", async (t) => {
+  const { base, workspace } = await disposable(t);
+  const checkout = join(workspace, "owned");
+  const outside = join(base, "outside-local-target");
+  const packages = join(checkout, "packages");
+  await Promise.all([mkdir(outside), mkdir(packages, { recursive: true })]);
+  const npm = npmArgumentParser(await findManager("npm", checkout, workspace));
+  const { qualifiesLocalDependencies } = await import("../packages/shell/dist/project-preparation/local-dependencies.js");
+  const link = (resolved) => ({ lockfileVersion: 3, packages: { "": {}, "node_modules/pkg": { link: true, resolved } } });
+  const lock = { lockfileVersion: 3, packages: { "": {} } };
+  const manifest = (fixture) => ({ dependencies: { fixture } });
+  const junction = process.platform === "win32" ? "junction" : "dir";
+  await mkdir(join(packages, "target folder"));
+  await mkdir(join(packages, "owned%20"));
+  await symlink(outside, join(packages, "target%20folder"), junction);
+  await symlink(outside, join(packages, "url-target%23fragment.tgz"), junction);
+  await writeFile(join(packages, "url-target#fragment.tgz"), "fixture tarball path");
+  await writeFile(join(packages, "owned%23.tgz"), "fixture literal archive");
+  const explicit = "file:packages/url-target%23fragment.tgz";
+  assert.equal(await realpath(npm(explicit, checkout).fetchSpec), outside);
+  assert.equal(await qualifiesLocalDependencies(checkout, "npm", {}, link("packages/target%20folder"), npm), false);
+  assert.equal(await qualifiesLocalDependencies(checkout, "npm", {}, link("packages/owned%20"), npm), true);
+  assert.equal(await qualifiesLocalDependencies(checkout, "npm", manifest(explicit), lock, npm), false);
+  assert.equal(await qualifiesLocalDependencies(checkout, "npm", manifest("file:packages/owned%23.tgz"), lock, npm), true);
+  const pnpm = { importers: { ".": { dependencies: {
+    fixture: { specifier: "file:packages/owned%23.tgz", version: "file:packages/owned%23.tgz" },
+  } } } };
+  assert.equal(await qualifiesLocalDependencies(checkout, "pnpm", {}, pnpm), false);
+});
+
 test("an interrupted or replaced cache entry never seeds a later install", { timeout: 16_000 }, async (t) => {
   const { cache } = await disposable(t);
   const key = "c".repeat(64);

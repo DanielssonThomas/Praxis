@@ -10,36 +10,44 @@ const dependencyGroups = ["dependencies", "devDependencies", "optionalDependenci
 const relative = /^\.{1,2}(?:[/\\]|$)/;
 const local = /^(?:file|link):/i;
 
-async function privatePath(checkout: string, path: string) {
+async function privatePath(checkout: string, path: string, expected?: "directory" | "file") {
   if (path === checkout || !isWithin(checkout, path)) return false;
   try {
     const info = await lstat(path);
-    if (!info.isDirectory() && !(info.isFile() && /\.tgz$/i.test(path))) return false;
+    const directory = info.isDirectory() && expected !== "file";
+    const archive = info.isFile() && expected !== "directory" && /\.(?:tgz|tar\.gz|tar)$/i.test(path);
+    if (!directory && !archive) return false;
     await rejectRedirects(info.isFile() ? resolve(path, "..") : path);
     return await realpath(path) === path;
   } catch { return false; }
 }
 
-async function ownsPath(checkout: string, parent: string, value: string) {
-  const requested = decodeURIComponent(value.replace(local, "").replace(/^workspace:/i, ""));
+async function relativePath(checkout: string, parent: string, requested: string, expected?: "directory") {
   if (!requested || isAbsolute(requested) || /^[A-Za-z]:|^[/\\]|^~/.test(requested)) return false;
-  return privatePath(checkout, resolve(parent, requested));
+  return privatePath(checkout, resolve(parent, requested), expected);
+}
+
+async function pnpmPath(checkout: string, parent: string, value: string) {
+  const requested = value.replace(local, "").replace(/^workspace:/i, "");
+  if (/%[a-f0-9]{2}/i.test(requested)) return false;
+  return relativePath(checkout, parent, requested);
 }
 
 async function checkSpec(checkout: string, parent: string, value: unknown, npm?: NpmPackageArg) {
   if (typeof value !== "string") return true;
   if (/^git\+file:/i.test(value)) return false;
-  const workspacePath = value.startsWith("workspace:") && /^(?:\.|[/\\]|[A-Za-z]:)/.test(value.slice(10));
-  if (local.test(value) || workspacePath || relative.test(value) || /^[/\\]|^[A-Za-z]:|^~/.test(value)) {
-    return ownsPath(checkout, parent, value);
-  }
   if (npm) {
     try {
       const parsed = npm(value, parent);
       if (parsed.type === "file" || parsed.type === "directory") {
-        return typeof parsed.fetchSpec === "string" && await privatePath(checkout, parsed.fetchSpec);
+        return typeof parsed.fetchSpec === "string" && await privatePath(checkout, parsed.fetchSpec, parsed.type);
       }
     } catch { return false; }
+    return true;
+  }
+  const workspacePath = value.startsWith("workspace:") && /^(?:\.|[/\\]|[A-Za-z]:)/.test(value.slice(10));
+  if (local.test(value) || workspacePath || relative.test(value) || /^[/\\]|^[A-Za-z]:|^~/.test(value)) {
+    return pnpmPath(checkout, parent, value);
   }
   return true;
 }
@@ -64,7 +72,8 @@ export async function qualifiesLocalDependencies(checkout: string, manager: "npm
     for (const [name, data] of Object.entries(lock.packages)) {
       if (!packageLocation(name) || !isRecord(data)) return false;
       if (data.link === true) {
-        if (typeof data.resolved !== "string" || !await ownsPath(checkout, checkout, data.resolved)) return false;
+        // Arborist uses this relative lock location literally when constructing a Link.
+        if (typeof data.resolved !== "string" || !await relativePath(checkout, checkout, data.resolved, "directory")) return false;
       } else if (!await checkSpec(checkout, checkout, data.resolved, npm)) return false;
     }
     return true;
@@ -85,7 +94,7 @@ export async function qualifiesLocalDependencies(checkout: string, manager: "npm
     if (path && !await checkSpec(checkout, checkout, path)) return false;
     const resolution = mapping(mapping(entry).resolution);
     if (!await checkSpec(checkout, checkout, resolution.tarball)) return false;
-    if (typeof resolution.directory === "string" && !await ownsPath(checkout, checkout, resolution.directory)) return false;
+    if (typeof resolution.directory === "string" && !await pnpmPath(checkout, checkout, resolution.directory)) return false;
   }
   return true;
 }
