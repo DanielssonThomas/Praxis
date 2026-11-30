@@ -1,3 +1,4 @@
+use crate::models::manager_delegation::CollaborationAttemptPhase;
 use crate::models::presentation::{SessionSnapshot, SessionSummary, TaskSummary, UsageMeasurement};
 use crate::models::session_control::SessionControl;
 use crate::models::settings::ProjectPreparationMode;
@@ -48,6 +49,22 @@ pub(crate) struct OverviewWorktree {
     branch: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     project_readiness: Option<ProjectReadiness>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    collaboration: Option<OverviewCollaboration>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OverviewCollaboration {
+    objective: String,
+    role: String,
+    integration_owner: String,
+    attempt: u32,
+    phase: CollaborationAttemptPhase,
+    detail: Option<String>,
+    run_id: Option<String>,
+    commit: Option<String>,
+    application: Option<WorkerApplicationReceipt>,
 }
 
 #[derive(Deserialize, Serialize, Type)]

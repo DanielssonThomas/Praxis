@@ -156,6 +156,12 @@ pub(crate) async fn delegation(
                 .await
                 .ok()
                 .map(|failure| failure.code);
+            if reason.as_deref() == Some("collaboration_scope") {
+                return Err(WorkflowError::new(
+                    WorkflowErrorCode::InvalidInput,
+                    "Review the collaboration roles, disjoint paths, and settled handoffs before trying again.",
+                ));
+            }
             let kind = match code {
                 StatusCode::BAD_REQUEST => WorkflowErrorCode::InvalidInput,
                 StatusCode::FORBIDDEN => WorkflowErrorCode::Denied,
@@ -171,6 +177,9 @@ pub(crate) async fn delegation(
                 }
                 Some("invalid_input") => {
                     "Enter an exact Git ref, explicit acceptance criteria and allowed paths."
+                }
+                Some("collaboration_disabled") => {
+                    "Enable coordinated tasks in Workspace Settings before requesting a role."
                 }
                 _ => "Manager delegation is unavailable. Refresh and retry.",
             };

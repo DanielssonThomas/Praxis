@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { EventId, SessionId, TaskId, WorkspaceId } from "@praxis/contracts";
+import type { CollaborationAttemptScope } from "./manager-collaborations.js";
 
 export type PreparedWorkerProfile = {
   name: string;
@@ -35,6 +36,7 @@ export type ManagedDelegation = {
   brief: string;
   knowledgeDigest?: string;
   workflow?: ManagedWorkflowAdoption;
+  collaboration?: CollaborationAttemptScope;
 };
 
 export function initializeManagerDelegations(database: DatabaseSync): void {

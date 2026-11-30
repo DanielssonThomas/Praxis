@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { lstat, open, opendir, realpath } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
-import type { OperationalStore } from "@praxis/state";
+import type { CollaborationChange, OperationalStore } from "@praxis/state";
 import { gitDirectoryAnchor, isWithin, readGitLayout, rejectRedirects, requireLocalGitConfig } from "./git-layout.js";
 
 const run = promisify(execFile);
@@ -294,6 +294,29 @@ export async function workerChangedPaths(record: Record, ownedPaths: string[]): 
     throw new Error("The worker changed a path outside its approved scope.");
   }
   return paths;
+}
+
+export async function collaborationWorkerChanges(record: Record, ownedPaths: string[], singleCommit: boolean) {
+  const { head, changed } = await workerApplicationGitState(record, "post_work");
+  if (changed) throw new Error("Commit the exact collaboration changes before reporting a handoff.");
+  if (singleCommit && head !== record.source.revision &&
+      (await git(record.path, "rev-list", "--parents", "-n", "1", head)).trim() !== head + " " + record.source.revision) {
+    throw new Error("A worker handoff must be a single commit based on the approved revision.");
+  }
+  const paths = await workerChangedPaths(record, ownedPaths);
+  const entries = new Map<string, CollaborationChange>();
+  if (paths.length) {
+    const records = (await git(record.path, "ls-tree", "-z", head, "--", ...paths)).split("\0").filter(Boolean);
+    for (const entry of records) {
+      const match = /^(100644|100755) blob ([a-f0-9]+)\t([^\p{Cc}\p{Cf}]+)$/u.exec(entry);
+      if (!match || !objectId.test(match[2]) || !paths.includes(match[3])) {
+        throw new Error("A collaboration handoff contains an unsupported Git tree entry.");
+      }
+      entries.set(match[3], { path: match[3], mode: match[1], object: match[2] });
+    }
+  }
+  if ((await git(record.path, "rev-parse", "--verify", "HEAD")).trim() !== head) throw new Error("The collaboration source changed during inspection.");
+  return { head, changes: paths.sort().map((path) => entries.get(path) ?? { path, mode: null, object: null }) };
 }
 
 export async function inspectWorktreeRetention(record: Record): Promise<"modified" | "unpublished" | "clean"> {

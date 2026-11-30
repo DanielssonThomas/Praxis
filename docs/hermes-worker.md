@@ -133,3 +133,11 @@ You can select a current reviewed workflow from the same workspace. Praxis recor
 Use **Refresh task results** in Manager. Praxis checks that the exact native owner has settled before inspecting the recorded worktree. On Windows x64, a qualified application check shows its own verification URL, artifacts and cleanup receipt. **Retry verification** checks the same retained run after an interruption or a failure with confirmed resource closure.
 
 Archive the completed task in Hermes after reviewing its result, then refresh Manager. Praxis evaluates checkout cleanup after observing archive and release for the exact run. Modified, unpublished or unverified work stays available.
+
+### Coordinate a task
+
+**Settings → Workspaces → Coordinated tasks** is off by default. Enable it for the selected workspace and choose one to four concurrent attempts. Praxis holds a slot during preparation, dispatch, and native work. An unresolved dispatch or unverified preparation resources keep the slot reserved. The existing application verification setting separately limits owned application and browser resources.
+
+In **Manager → Delegate a task → Plan collaboration**, choose one registered checkout and exact base, name the integration and verification owner, and give each worker a responsibility and disjoint Git paths. Request each attempt and approve its scope in Activity. Hermes schedules the roles in separately writable worktrees. A failed settled attempt can be replaced with a new approval, up to three attempts per role.
+
+Each successful worker can hand off one clean commit from the approved base, or that unchanged base. Manager displays the run and reviewed commit, reported facts, decisions, messages and evidence alongside entries recorded by the local operator. After every worker settles, review the handoffs and request approval for the integration owner. The owner combines the exact commits in a separate checkout, and Praxis checks the combined changes before starting owned application verification. Manager and Overview show the verification and retention state. Archive each reviewed role in Hermes and refresh to evaluate its checkout.

@@ -11,5 +11,21 @@
     @else { <p>The managed Hermes worker runtime is unavailable.</p> }
     @if (profile()) { <button praxisButton type="button" (click)="clear()">Clear worker profile</button> }
   </fieldset>
-  @if (notice()) { <p role="status">{{ notice() }}</p> }
 </form>
+<form aria-label="Coordinated task settings" (submit)="saveCollaboration($event)">
+  <fieldset [disabled]="disabled()">
+    <legend>Coordinated tasks</legend>
+    <label>
+      <input type="checkbox" [checked]="collaborationEnabled()" (change)="collaborationEnabled.set($any($event.target).checked)" />
+      Enable coordinated tasks
+    </label>
+    <p>Each approved role gets its own prepared Git checkout. One named owner integrates and verifies the combined changes.</p>
+    <label>Collaboration slots
+      <input type="number" min="1" max="4" step="1" required [value]="collaborationCapacity()"
+        (input)="collaborationCapacity.set($any($event.target).valueAsNumber)" />
+    </label>
+    @if (collaboration().enabled) { <p>Enabled · {{ collaboration().capacity }} active native attempts per workspace.</p> }
+    <button praxisButton type="submit">Save collaboration settings</button>
+  </fieldset>
+</form>
+@if (notice()) { <p role="status">{{ notice() }}</p> }

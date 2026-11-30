@@ -39,7 +39,7 @@ export function installManagerFixture({
           return workflowResponses[args.request.kind];
         case "manager_delegation":
           delegationRequests.push(args.request);
-          return delegationResponses[args.request.kind];
+            return { collaboration: null, collaborations: [], ...delegationResponses[args.request.kind] };
         case "reset_manager":
           history = [];
           context = null;

@@ -14,6 +14,7 @@ const runShape = z.object({
   id: z.int().positive(), status: z.string(), outcome: z.string().nullable(), ended_at: z.int().nullable(),
   worker_pid: z.int().positive().nullable(), claim_lock: z.string().nullable(),
   summary: z.string().nullable(),
+  metadata: z.string().nullable(),
 });
 const eventShape = z.object({ kind: z.string(), run_id: z.int().positive(), payload: z.string().nullable() });
 const boundShape = z.object({
@@ -25,7 +26,11 @@ const resultShape = z.object({ pid: z.int().positive(), exit_code: z.int(), clai
 export type NativeWorktreeObservation = {
   taskId: string; status: string; runId?: string; outcome?: "completed" | "failed" | "unknown";
   workerSettled: boolean; release: boolean; summary?: string;
+  collaboration?: z.infer<typeof collaborationShape>;
 };
+const handoffItems = z.array(z.string().trim().min(1).max(350).refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value))).max(8).optional();
+const collaborationShape = z.strictObject({ facts: handoffItems, decisions: handoffItems, messages: handoffItems, evidence: handoffItems });
+const collaborationMetadata = z.object({ praxisCollaboration: collaborationShape });
 
 function mayBeAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; }
@@ -67,11 +72,12 @@ export async function inspectNativeWorktree(home: string, board: string, scope: 
       const [task] = tasks;
       if ((scope.taskId && task.id !== scope.taskId) || task.assignee !== scope.assignee || task.workspace_kind !== "dir" ||
           task.workspace_path !== scope.path) return;
-      const summaries = database.prepare("PRAGMA table_info(task_runs)").all().some(({ name }) => name === "summary");
+      const columns = new Set(database.prepare("PRAGMA table_info(task_runs)").all().map(({ name }) => name));
       const runs = z.array(runShape).parse(database.prepare(
         "SELECT id,status,outcome,ended_at,worker_pid,claim_lock,"
-        + (summaries ? "substr(summary,1,3000)" : "NULL")
-        + " AS summary FROM task_runs WHERE task_id=? ORDER BY id DESC LIMIT 65",
+        + (columns.has("summary") ? "substr(summary,1,3000)" : "NULL") + " AS summary,"
+        + (columns.has("metadata") ? "CASE WHEN length(metadata)<=16384 THEN metadata ELSE NULL END" : "NULL")
+        + " AS metadata FROM task_runs WHERE task_id=? ORDER BY id DESC LIMIT 65",
       ).all(task.id));
       const events = z.array(eventShape).parse(database.prepare(
         "SELECT kind,run_id,CASE WHEN length(payload)<=16384 THEN payload ELSE NULL END AS payload "
@@ -85,13 +91,17 @@ export async function inspectNativeWorktree(home: string, board: string, scope: 
       };
       // The task status alone does not establish that the assigned interpreter and submitter stopped.
       // The gateway-bound worker has its own result/claim and can outlive the submitter.
-      if (!["done", "archived"].includes(task.status) || task.current_run_id !== null || task.claim_lock !== null ||
+      if (!["done", "archived", "blocked"].includes(task.status) || task.current_run_id !== null || task.claim_lock !== null ||
           task.claim_expires !== null || task.worker_pid !== null || !latest ||
           runs.length > 64 || events.length >= 196) return observation;
       observation.workerSettled = runs.every((attempt) => attempt.status !== "running" && attempt.ended_at !== null &&
         attempt.worker_pid === null && boundWorkerSettled(attempt, events));
       observation.release = task.status === "archived" && observation.workerSettled;
       if (observation.workerSettled && latest.summary?.trim()) observation.summary = latest.summary.trim();
+      if (observation.workerSettled && observation.outcome === "completed") {
+        const metadata = collaborationMetadata.safeParse(parseEvent(latest.metadata));
+        if (metadata.success) observation.collaboration = metadata.data.praxisCollaboration;
+      }
       return observation;
     } finally { database.close(); }
   } catch { return undefined; }
