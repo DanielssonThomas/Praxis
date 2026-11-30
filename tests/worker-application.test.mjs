@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { lstat, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { OperationalStore } from "@praxis/state";
+import { WorkerBrowserBinaries } from "../packages/shell/dist/worker-application/browser-binaries.js";
 
 test("worker app capacity and Git removal use the same durable ownership fence", async (t) => {
   const temporary = await mkdtemp(join(tmpdir(), "praxis-app-lease-"));
@@ -83,4 +84,35 @@ test("a departed native guardian cannot free its lease without exact closure pro
   assert.equal(operations.applications.preventsCleanup(workerId), true);
   await writeFile(path, JSON.stringify({ pid, nonce }));
   assert.equal(operations.applications.preventsCleanup(workerId), false);
+});
+
+test("short browser staging uses only independent worker binaries and preserves unexplained files", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-short-browser-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = join(root, "qualified");
+  const target = join(root, "short");
+  const original = join(source, "engine.exe");
+  const staged = join(target, "engine.exe");
+  await mkdir(source);
+  await writeFile(original, "qualified worker browser");
+  const bins = new WorkerBrowserBinaries(source, target);
+  await bins.prepare();
+  await bins.check();
+  assert.equal((await lstat(staged, { bigint: true })).ino, (await lstat(original, { bigint: true })).ino);
+  assert.equal((await lstat(original)).nlink, 2);
+  const duplicate = new WorkerBrowserBinaries(source, join(root, "other"));
+  await assert.rejects(duplicate.prepare(), /shared or redirected files/);
+  await duplicate.release();
+  await bins.release();
+  assert.equal((await lstat(original)).nlink, 1);
+  await assert.rejects(lstat(target), { code: "ENOENT" });
+
+  const replacement = new WorkerBrowserBinaries(source, target);
+  await replacement.prepare();
+  await unlink(staged);
+  await writeFile(staged, "unexplained replacement");
+  await assert.rejects(replacement.check(), /binary changed/);
+  await replacement.release();
+  assert.equal(await readFile(staged, "utf8"), "unexplained replacement");
+  assert.equal(await readFile(original, "utf8"), "qualified worker browser");
 });

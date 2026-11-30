@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, realpath, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
-import { isAbsolute, join, win32 } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { OperationalStore } from "@praxis/state";
 import { gitDirectoryAnchor, isWithin, rejectRedirects } from "../git-layout.js";
@@ -10,6 +10,7 @@ import { cacheKey } from "../project-preparation/cache.js";
 import { inspectProject, projectInputsUnchanged, qualifyProject } from "../project-preparation/project.js";
 import { preparationEnvironment } from "../project-preparation/tools.js";
 import { workerApplicationGitState, workerApplicationSource } from "../worker-worktree-git.js";
+import { WorkerBrowserBinaries } from "./browser-binaries.js";
 import { ApplicationOwner, installedOwner } from "./helper.js";
 
 type Worktrees = OperationalStore["workerWorktrees"];
@@ -139,6 +140,7 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
   const lease = randomUUID();
   let reserved = false;
   let owner: ApplicationOwner | undefined;
+  let browserBinaries: WorkerBrowserBinaries | undefined;
   let receiptPath: string | undefined;
   let evidenceAnchor: string | null = null;
   let authorizationError: unknown;
@@ -181,6 +183,15 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
       if (applications.claimPort(lease, candidate)) port = candidate;
     }
     if (port === undefined) throw new ReportedFailure("No independent worker application port was available.");
+    if (browser) {
+      const current = await qualifiedWorkerBrowsers(checkout, project.browsers);
+      if (current?.key !== browser.key || current.path !== browser.path) {
+        throw new ReportedFailure("The worker's qualified browser binaries changed.");
+      }
+      browserBinaries = new WorkerBrowserBinaries(browser.path, join(artifacts, "bin"));
+      await browserBinaries.prepare();
+      await browserBinaries.check();
+    }
     await recheck();
     const env = preparationEnvironment(checkout, workspace, temporary);
     owner = new ApplicationOwner(executable, checkout, {
@@ -188,8 +199,7 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
       PRAXIS_APP_DATA_DIR: data, PRAXIS_APP_BUILD_DIR: build, PRAXIS_BROWSER_PROFILE: profile,
       PRAXIS_VERIFICATION_ARTIFACTS: artifacts, PRAXIS_BROWSER_DOWNLOADS: downloads,
       PRAXIS_BROWSER_TRACES: traces, PRAXIS_BROWSER_REPORTS: reports,
-      // The qualified worker path may exceed Win32's ordinary executable length.
-      ...(browser ? { PLAYWRIGHT_BROWSERS_PATH: process.platform === "win32" ? win32.toNamespacedPath(browser.path) : browser.path } : {}),
+      ...(browserBinaries ? { PLAYWRIGHT_BROWSERS_PATH: browserBinaries.path } : {}),
     });
     const pid = owner.pid;
     if (!pid || (await owner.send({ command: "register", closure: { path: closure.path, nonce: closure.nonce } })).state !== "registered" ||
@@ -211,6 +221,7 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
       await delay(100);
     }
     await recheck();
+    await browserBinaries?.check();
     if (!applications.owns(lease, workerId, pid)) throw new Error("The application verification lease was replaced.");
     const launched = await owner.send({ command: "verify" });
     if (launched.state === "failed") throw phaseFailure(launched.reason);
@@ -225,6 +236,7 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
       await delay(125);
     }
     await recheck();
+    await browserBinaries?.check();
     if (!applications.owns(lease, workerId, pid) || (await owner.send({ command: "observe" })).state !== "verified") {
       throw new ReportedFailure("The completed result no longer matches the exact owned application.");
     }
@@ -235,6 +247,8 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
       detail: error instanceof ReportedFailure ? error.message : "The owned application could not be verified." });
   } finally {
     const acknowledged = owner === undefined || await owner.close().catch(() => false);
+    const closureConfirmed = reserved ? applications.closureConfirmed(lease, acknowledged) : acknowledged;
+    if (closureConfirmed) await browserBinaries?.release().catch(() => {});
     const closed = reserved ? applications.settle(lease, acknowledged) : acknowledged;
     if (!closed) update({ status: "interrupted", detail: "The native application owner could not be reaped. Its resources remain reserved." });
     update({ cleanup: closed ? "closed" : "unverified", durationMs: Math.round(performance.now() - begun) });

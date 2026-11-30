@@ -72,7 +72,7 @@ export class WorkerApplications {
     const entries = this.database.prepare(`SELECT ${leaseFields} FROM worker_application_lease
       WHERE status IN ('active', 'releasing')`).all() as Lease[];
     for (const entry of entries) {
-      if ((entry.status === "active" && entry.helperPid === null && alive(entry.ownerPid)) || !provedClosed(entry)) continue;
+      if ((entry.status === "active" && alive(entry.ownerPid)) || !provedClosed(entry)) continue;
       this.database.prepare(`UPDATE worker_application_lease SET status='interrupted'
         WHERE id=? AND owner_pid=? AND helper_pid IS ? AND status=?`).run(entry.id, entry.ownerPid, entry.helperPid, entry.status);
     }
@@ -112,9 +112,18 @@ export class WorkerApplications {
       .get(id, workerId, process.pid, pid));
   }
 
-  settle(id: string, acknowledged: boolean) {
-    const entry = this.database.prepare(`SELECT ${leaseFields} FROM worker_application_lease WHERE id=? AND owner_pid=?`)
+  private lease(id: string) {
+    return this.database.prepare(`SELECT ${leaseFields} FROM worker_application_lease WHERE id=? AND owner_pid=?`)
       .get(id, process.pid) as Lease | undefined;
+  }
+
+  closureConfirmed(id: string, acknowledged: boolean) {
+    const entry = this.lease(id);
+    return entry ? entry.helperPid === null ? acknowledged : provedClosed(entry) : false;
+  }
+
+  settle(id: string, acknowledged: boolean) {
+    const entry = this.lease(id);
     if (!entry) return false;
     // A registered guardian can independently prove closure after its reply was lost.
     const closed = entry.helperPid === null ? acknowledged : provedClosed(entry);
