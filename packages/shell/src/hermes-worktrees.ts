@@ -411,6 +411,7 @@ export class HermesWorktreeService implements TaskDelegation {
     const started = {
       runId: native.runId, status: "verifying" as const, detail: "Checking the exact settled worker's changes.",
       ownerPid: process.pid, ...(native.summary && { summary: native.summary }),
+      ...(retry && latest?.sourceIdentity && { sourceIdentity: latest.sourceIdentity }),
     };
     const claim = this.lifecycle.advance(state, { result: started });
     if (!claim) return false;

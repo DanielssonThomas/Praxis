@@ -309,7 +309,27 @@ test("native done needs exact owner settlement and preserves dirty approved work
   assert.ok(f.store.workerWorktrees.advance(retained, { result: { ...settled.result, status: "interrupted" } }));
   const retry = { kind: "retry_verification", workspaceId: f.workspaceId, requestId, runId: "11" };
   assert.equal((await f.request({ ...retry, runId: "12" })).status, 409);
-  assert.equal((await f.request(retry)).status, 200);
+  const observe = f.board.observePreparedWorktree.bind(f.board);
+  const checking = Promise.withResolvers();
+  const continueChecking = Promise.withResolvers();
+  let observations = 0;
+  f.board.observePreparedWorktree = async (scope) => {
+    if (++observations === 2) {
+      checking.resolve();
+      await continueChecking.promise;
+    }
+    return observe(scope);
+  };
+  try {
+    assert.equal((await f.request(retry)).status, 200);
+    await checking.promise;
+    const claimed = f.store.workerWorktrees.findRequest(requestId).record.result;
+    assert.equal(claimed.status, "verifying");
+    assert.equal(claimed.sourceIdentity, settled.result.sourceIdentity);
+  } finally {
+    f.board.observePreparedWorktree = observe;
+    continueChecking.resolve();
+  }
   await until(() => f.store.workerWorktrees.findRequest(requestId).record.result.status === "review_required",
     "The retained result was not verified again", 5_000);
   assert.equal(f.board.submissions.length, 1, "Verification retries do not delegate the task again");
