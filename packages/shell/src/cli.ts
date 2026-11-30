@@ -76,7 +76,7 @@ const workspaces = workspaceRoutesFromEnv();
 const managerDelegation = managerDelegationRoutesFromEnv({
   workers: desktopConnection?.workers,
   workflows: providerInvestigation?.workflow,
-  refresh: hermesWorktrees && ((workspaceId) => hermesWorktrees.refreshManaged(workspaceId)),
+  refresh: hermesWorktrees && ((workspaceId, planId) => hermesWorktrees.refreshManaged(workspaceId, planId)),
   activity: activity?.list,
   retryVerification: hermesWorktrees && ((requestId, workspaceId, runId) => hermesWorktrees.retryVerification(requestId, workspaceId, runId)),
 });

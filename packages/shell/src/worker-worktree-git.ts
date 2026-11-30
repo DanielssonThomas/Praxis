@@ -3,12 +3,18 @@ import { createHash } from "node:crypto";
 import { lstat, open, opendir, realpath } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
-import type { OperationalStore } from "@praxis/state";
+import type { CollaborationChange, OperationalStore } from "@praxis/state";
 import { gitDirectoryAnchor, isWithin, readGitLayout, rejectRedirects, requireLocalGitConfig } from "./git-layout.js";
 
 const run = promisify(execFile);
 const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
-const configNull = process.platform === "win32" ? "NUL" : "/dev/null";
+export const workerGitEnvironment = Object.freeze({
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_NO_REPLACE_OBJECTS: "1",
+  LC_ALL: "C",
+});
 const gitStorageTrees = new Set(["refs", "objects", "logs", "worktrees"]);
 
 type Record = Parameters<OperationalStore["workerWorktrees"]["reserve"]>[0];
@@ -35,7 +41,7 @@ async function git(directory: string, ...args: string[]) {
     "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "-c", "protocol.allow=never", ...args], {
     env: {
       PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP,
-      GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: configNull, GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1", LC_ALL: "C",
+      ...workerGitEnvironment,
     },
     windowsHide: true, timeout: 10_000, maxBuffer: 1024 * 1024,
   }).then(({ stdout }) => stdout);
@@ -250,7 +256,7 @@ async function materializedSource(checkout: string, staged: string) {
   return checksum.digest("hex");
 }
 
-export async function workerApplicationGitState(record: Record, stage: "pre_assignment" | "post_work") {
+export async function workerApplicationGitState(record: Record, stage: "pre_assignment" | "post_work", requireCommitted = false) {
   if (!record.staged) throw new Error("The worker checkout has no qualified physical identity.");
   await inspect(record);
   const head = (await git(record.path, "rev-parse", "--verify", "HEAD")).trim();
@@ -269,15 +275,19 @@ export async function workerApplicationGitState(record: Record, stage: "pre_assi
       throw new Error("The worker revision is outside its approved Git base history.");
     });
   }
-  const changed = await git(record.path, "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--");
+  const changed = await git(record.path, "diff", "--binary", "--no-ext-diff", "--no-textconv", head, "--");
+  if (requireCommitted && (changed || await git(record.path, "diff", "--cached", "--name-only",
+    "--no-ext-diff", "--no-textconv", head, "--") || (await git(record.path, "rev-parse", "--verify", "HEAD")).trim() !== head)) {
+    throw new Error("Commit the exact collaboration changes before reporting a handoff.");
+  }
   if (stage === "pre_assignment" && (head !== record.source.revision || changed)) {
     throw new Error("The prepared source has changed from the approved Git base.");
   }
   return { head, changed };
 }
 
-export async function workerApplicationSource(record: Record, stage: "pre_assignment" | "post_work") {
-  const { head, changed } = await workerApplicationGitState(record, stage);
+export async function workerApplicationSource(record: Record, stage: "pre_assignment" | "post_work", requireCommitted = false) {
+  const { head, changed } = await workerApplicationGitState(record, stage, requireCommitted);
   const staged = await git(record.path, "ls-files", "--stage", "-z");
   const materialized = await materializedSource(record.path, staged);
   if ((await git(record.path, "rev-parse", "--verify", "HEAD")).trim() !== head ||
@@ -287,13 +297,40 @@ export async function workerApplicationSource(record: Record, stage: "pre_assign
   return { head, fingerprint: createHash("sha256").update(head).update("\0").update(changed).update("\0").update(materialized).digest("hex") };
 }
 
-export async function workerChangedPaths(record: Record, ownedPaths: string[]): Promise<string[]> {
-  const paths = (await git(record.path, "diff", "--name-only", "--no-ext-diff", "--no-textconv", "--no-renames", "-z",
-    record.source.revision, "--")).split("\0").filter(Boolean);
+function scopedChangedPaths(output: string, ownedPaths: string[]): string[] {
+  const paths = output.split("\0").filter(Boolean);
   if (paths.length > 128 || paths.some((path) => !ownedPaths.some((owned) => path === owned || path.startsWith(owned + "/")))) {
     throw new Error("The worker changed a path outside its approved scope.");
   }
   return paths;
+}
+
+export async function workerChangedPaths(record: Record, ownedPaths: string[]): Promise<string[]> {
+  return scopedChangedPaths(await git(record.path, "diff", "--name-only", "--no-ext-diff", "--no-textconv", "--no-renames", "-z",
+    record.source.revision, "--"), ownedPaths);
+}
+
+export async function collaborationWorkerChanges(record: Record, ownedPaths: string[], singleCommit: boolean) {
+  const { head } = await workerApplicationGitState(record, "post_work", true);
+  if (singleCommit && head !== record.source.revision &&
+      (await git(record.path, "rev-list", "--parents", "-n", "1", head)).trim() !== head + " " + record.source.revision) {
+    throw new Error("A worker handoff must be a single commit based on the approved revision.");
+  }
+  const paths = scopedChangedPaths(await git(record.path, "diff", "--name-only", "--no-ext-diff", "--no-textconv",
+    "--no-renames", "-z", record.source.revision, head, "--"), ownedPaths);
+  const entries = new Map<string, CollaborationChange>();
+  if (paths.length) {
+    const records = (await git(record.path, "ls-tree", "-z", head, "--", ...paths)).split("\0").filter(Boolean);
+    for (const entry of records) {
+      const match = /^(100644|100755) blob ([a-f0-9]+)\t([^\p{Cc}\p{Cf}]+)$/u.exec(entry);
+      if (!match || !objectId.test(match[2]) || !paths.includes(match[3])) {
+        throw new Error("A collaboration handoff contains an unsupported Git tree entry.");
+      }
+      entries.set(match[3], { path: match[3], mode: match[1], object: match[2] });
+    }
+  }
+  if ((await git(record.path, "rev-parse", "--verify", "HEAD")).trim() !== head) throw new Error("The collaboration source changed during inspection.");
+  return { head, changes: paths.sort().map((path) => entries.get(path) ?? { path, mode: null, object: null }) };
 }
 
 export async function inspectWorktreeRetention(record: Record): Promise<"modified" | "unpublished" | "clean"> {

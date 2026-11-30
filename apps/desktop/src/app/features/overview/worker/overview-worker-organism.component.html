@@ -35,6 +35,19 @@
           <div><dt>Retention</dt><dd>{{ retention[worktree.retention] }}</dd></div>
           <div><dt>Base revision</dt><dd class="identity">{{ worktree.revision }}</dd></div>
           <div><dt>Worker branch</dt><dd class="identity">{{ worktree.branch }}</dd></div>
+          @if (worktree.collaboration; as collaboration) {
+            <div><dt>Collaboration</dt><dd>{{ collaboration.objective }}</dd></div>
+            <div><dt>Role</dt><dd>{{ collaboration.role }} · Attempt {{ collaboration.attempt }}</dd></div>
+            <div><dt>Integration and verification owner</dt><dd>{{ collaboration.integrationOwner }}</dd></div>
+            <div><dt>Role status</dt><dd>{{ collaboration.detail ?? collaboration.phase }}</dd></div>
+            @if (collaboration.runId) { <div><dt>Hermes run</dt><dd>{{ collaboration.runId }}</dd></div> }
+            @if (collaboration.commit) { <div><dt>Reviewed commit</dt><dd class="identity">{{ collaboration.commit }}</dd></div> }
+            @if (collaboration.application; as app) {
+              <div><dt>Combined verification</dt><dd>{{ app.detail }}</dd></div>
+              @if (app.endpoint && app.status === "passed") { <div><dt>Verified URL</dt><dd class="identity">{{ app.endpoint }}</dd></div> }
+              @if (app.cleanup === "closed") { <div><dt>Application cleanup</dt><dd>Owned resources closed</dd></div> }
+            }
+          }
         }
       </dl>
       @if (pane().worktree?.projectReadiness; as readiness) {

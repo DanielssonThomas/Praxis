@@ -214,7 +214,12 @@ export class OverviewService {
         control, worker, ...(pane.kind === "worktree" ? { worktree: pane.worktree } : {}),
       };
     }));
-    return { panes, association, page };
+    const selected = registered.some((pane) => pane.kind === "worktree" && pane.collaborationWorkspace)
+      ? store.workspaces.snapshot().selected?.id : undefined;
+    return { panes: panes.filter((_, index) => {
+      const source = registered[index];
+      return source.kind !== "worktree" || !source.collaborationWorkspace || source.collaborationWorkspace === selected;
+    }), association, page };
   }
 
   #observe(assignment: HermesAssignment, observation: AssignmentObservation): Promise<PaneRuntime> {

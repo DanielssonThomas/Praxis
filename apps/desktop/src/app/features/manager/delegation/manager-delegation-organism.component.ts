@@ -2,6 +2,7 @@ import { Component, DestroyRef, computed, inject, input, signal } from "@angular
 import type { ManagerDelegationRequest_Deserialize, ManagerDelegationView_Serialize } from "../../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../../native/desktop-bridge.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
+import { ManagerCollaborationMolecule } from "./manager-collaboration-molecule.component";
 
 const availability = {
   workspace_required: "Select a workspace in Settings.",
@@ -24,7 +25,7 @@ const stageMessages: Record<string, string> = {
 @Component({
   selector: "praxis-manager-delegation",
   host: { "[class.panel-open]": "open()" },
-  imports: [ButtonAtom],
+  imports: [ButtonAtom, ManagerCollaborationMolecule],
   templateUrl: "./manager-delegation-organism.component.html",
   styleUrl: "./manager-delegation-organism.component.css",
 })
@@ -47,6 +48,7 @@ export class ManagerDelegationOrganism {
     const data = this.data();
     return data && availability[data.availability];
   });
+  protected readonly individualRequests = computed(() => this.data()?.requests.filter(({ collaboration }) => !collaboration) ?? []);
 
   constructor() { inject(DestroyRef).onDestroy(() => this.generation++); }
 
@@ -94,10 +96,16 @@ export class ManagerDelegationOrganism {
     return Object.hasOwn(stageMessages, stage) ? stageMessages[stage] : "Native state " + stage;
   }
 
+  protected collaborationAction({ request, form }: { request: ManagerDelegationRequest_Deserialize; form?: HTMLFormElement }): void {
+    if (request.workspaceId === this.data()?.workspaceId) void this.run(request, form);
+  }
+
   protected retryVerification(requestId: string, runId: string): void {
     const data = this.data();
-    if (data?.workspaceId && data.requests.some((request) =>
-      request.requestId === requestId && request.result?.runId === runId && request.result.retryAvailable)) {
+    const resultMatches = (request: ManagerDelegationView_Serialize["requests"][number] | null) =>
+      request?.requestId === requestId && request.result?.runId === runId && request.result.retryAvailable;
+    if (data?.workspaceId && (data.requests.some(resultMatches) ||
+      data.collaborations.some(({ coordinator }) => coordinator.attempts.some(({ task }) => resultMatches(task))))) {
       void this.run({ kind: "retry_verification", workspaceId: data.workspaceId, requestId, runId });
     }
   }
@@ -123,6 +131,14 @@ export class ManagerDelegationOrganism {
         this.submitted = undefined;
         form?.reset();
         this.notice.set("Task requested. Inspect and approve its exact scope in Activity.");
+      } else if (request.kind === "request_collaboration_attempt" && result.data.created) {
+        this.notice.set("Role attempt requested. Review its exact scope in Activity.");
+      } else if (request.kind === "create_collaboration") {
+        form?.reset();
+        this.notice.set("Collaboration plan saved. Request Activity approval for each worker.");
+      } else if (request.kind === "record_collaboration_entry") {
+        form?.reset();
+        this.notice.set("Shared entry recorded.");
       } else if (request.kind === "retry_verification") this.notice.set("Checking the retained worker result again.");
     } catch {
       if (attempt === this.generation) this.error.set("Prepared delegation is unavailable. Refresh and retry.");

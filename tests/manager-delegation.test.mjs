@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,15 +35,19 @@ async function fixture(t, { legacy = false, protectedWorkflow = false } = {}) {
     worktreeBoard: "fixture-board",
     supportsPreparedWorktrees: async () => true,
     submissions: [],
-    async observePreparedWorktree() { return this.observed; },
+    async observePreparedWorktree(scope) { return this.observations?.get(scope.key) ?? this.observed; },
+    observePreparedWorktrees(scopes) {
+      return new Map(scopes.map(({ key }) => [key, this.observations?.get(key) ?? this.observed]));
+    },
     async submitPreparedWorktree(scope, title, brief) {
       this.submissions.push({ scope, title, brief });
-      return { taskId: "t_abcdef01", status: "ready" };
+      return { taskId: "t_" + (0xabcdef00 + this.submissions.length).toString(16), status: "ready" };
     },
   };
   let identity = "a".repeat(64);
+  let terminalGit = true;
   const profile = { name: "fixture-file-worker", provider: "custom", model: "fixture-model", identity };
-  const workers = { qualify: async (name) => name === profile.name ? { ...profile, identity } : undefined,
+  const workers = { qualify: async (name) => name === profile.name ? { ...profile, identity, terminalGit } : undefined,
     matches: (selection) => selection.identity === identity };
   const restore = new Map();
   for (const [key, value] of Object.entries({ PRAXIS_MCP_CONFIG_FILE: authority, PRAXIS_OPERATOR_TOKEN_DIGEST: digest,
@@ -65,7 +69,7 @@ async function fixture(t, { legacy = false, protectedWorkflow = false } = {}) {
     loadValidator: async () => () => {}, refreshEvidence: async () => {},
   }) : undefined;
   const runtime = new HermesWorktreeService(legacy ? enrollment : undefined, authority, database, digest, board, legacy ? undefined : workers, workflows);
-  const manager = managerDelegationRoutesFromEnv({ workers, workflows, refresh: (workspaceId) => runtime.refreshManaged(workspaceId),
+  const manager = managerDelegationRoutesFromEnv({ workers, workflows, refresh: (workspaceId, planId) => runtime.refreshManaged(workspaceId, planId),
     activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId) });
   const approvals = new ApprovalService({ store, loadGrants: async () => grants, runtime: {}, taskDelegation: runtime });
   const server = createServer(async (request, response) => {
@@ -121,9 +125,454 @@ async function fixture(t, { legacy = false, protectedWorkflow = false } = {}) {
   const payload = { kind: "create", workspaceId, submissionId: randomUUID(), repositoryId, checkoutId,
     base: "refs/heads/trunk", objective: "Change the fixture marker", acceptance: ["Keep the marker one line."],
     ownedPaths: ["marker.txt"], dependencies: ["Local fixture checkout."], uncertainties: [] };
-  return { store, request, approvals, board, workspaceId, addWorkspace, profile, payload, configure, enrollment, runtime, database, workflows,
+  return { store, request, approvals, board, workspaceId, addWorkspace, profile, payload, configure, enrollment, runtime, database, workflows, git,
+    excludeTerminal() { terminalGit = false; },
     changeProfile() { identity = "b".repeat(64); } };
 }
+
+function collaborationPlan(f) {
+  const { workspaceId, repositoryId, checkoutId, base } = f.payload;
+  return {
+    kind: "create_collaboration", workspaceId, submissionId: randomUUID(), repositoryId, checkoutId, base,
+    objective: "Deliver both fixture markers", acceptance: ["The left and right markers appear together."],
+    coordinator: "Integration owner",
+    workers: [
+      { name: "Left", objective: "Write the left marker", ownedPaths: ["left/marker.txt"] },
+      { name: "Right", objective: "Write the right marker", ownedPaths: ["right/marker.txt"] },
+    ],
+  };
+}
+
+test("Manager collaboration defaults off and admits only explicitly scoped plans", { timeout: 15_000 }, async (t) => {
+  const f = await fixture(t);
+  assert.equal((await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name })).status, 200);
+  const { workspaceId } = f;
+  const plan = collaborationPlan(f);
+  const preferences = { kind: "select_collaboration", workspaceId, enabled: true, capacity: 2 };
+  const list = { kind: "list", workspaceId };
+  const disabled = await f.request(plan);
+  assert.equal(disabled.status, 409, JSON.stringify(disabled.body));
+  assert.equal(disabled.body.code, "collaboration_disabled");
+  assert.deepEqual((await f.request(list)).body.collaboration, { enabled: false, capacity: 2 });
+  assert.equal((await f.request(preferences)).status, 200);
+  const overlapping = await f.request({
+    ...plan, submissionId: randomUUID(),
+    workers: [plan.workers[0], { ...plan.workers[1], ownedPaths: ["LEFT"] }],
+  });
+  assert.equal(overlapping.status, 409, JSON.stringify(overlapping.body));
+  const created = await f.request(plan);
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  const [saved] = created.body.collaborations;
+  assert.equal(saved.coordinator.name, "Integration owner");
+  assert.deepEqual(saved.workers.map(({ name, ownedPaths }) => ({ name, ownedPaths })),
+    plan.workers.map(({ name, ownedPaths }) => ({ name, ownedPaths })));
+  assert.deepEqual((await f.request(plan)).body.collaborations, created.body.collaborations);
+  assert.equal(f.store.eventsOfKind("action.requested").length, 0, "planning alone must not grant dispatch authority");
+  assert.equal(f.board.submissions.length, 0);
+});
+
+async function selectCollaboration(f, capacity = 2) {
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  await f.request({ kind: "select_collaboration", workspaceId: f.workspaceId, enabled: true, capacity });
+  const { body: { collaborations: [plan] } } = await f.request(collaborationPlan(f));
+  return plan;
+}
+
+function requestRole(f, plan, role = plan.workers[0]) {
+  return f.request({ kind: "request_collaboration_attempt", workspaceId: f.workspaceId, planId: plan.id,
+    roleId: role.id, submissionId: randomUUID() });
+}
+
+async function approveFixtureRequest(f, requestId) {
+  const review = await f.approvals.inspect(requestId);
+  return f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
+}
+
+test("collaboration requires an effective local Git terminal and preserves an ordinary file-only worker", { timeout: 20_000 }, async (t) => {
+  const f = await fixture(t);
+  f.excludeTerminal();
+  const plan = await selectCollaboration(f);
+  const role = await requestRole(f, plan);
+  assert.equal(role.status, 409);
+  assert.match(role.body.error, /terminal.+Git/);
+  const ordinary = await f.request(f.payload);
+  assert.equal(ordinary.status, 200);
+  assert.equal((await approveFixtureRequest(f, ordinary.body.created.requestId)).state, "resolved");
+  assert.equal(f.board.submissions.length, 1);
+});
+
+test("a reopened native role fences a replacement approval even when it resumes after preparation", { timeout: 25_000 }, async (t) => {
+  const f = await fixture(t);
+  const plan = await selectCollaboration(f, 1);
+  const first = await requestRole(f, plan);
+  const requestId = first.body.created.requestId;
+  assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
+  const allocation = f.store.workerWorktrees.findRequest(requestId).record;
+  f.board.observations = new Map([[allocation.id, { taskId: allocation.native.taskId, status: "blocked", runId: "11",
+    outcome: "failed", release: false, workerSettled: true }]]);
+  await f.request({ kind: "list", workspaceId: f.workspaceId });
+  const next = await requestRole(f, plan);
+  assert.equal(next.status, 200);
+  const nextId = next.body.created.requestId;
+  const preparing = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  f.board.supportsPreparedWorktrees = async () => {
+    if (f.store.workerWorktrees.findRequest(nextId)?.record.preparation === "ready") {
+      preparing.resolve();
+      await resume.promise;
+    }
+    return true;
+  };
+  const approval = approveFixtureRequest(f, nextId);
+  try {
+    await Promise.race([preparing.promise, approval.then(() => { throw new Error("Replacement did not wait in prepared state"); })]);
+    f.board.observations.set(allocation.id, { taskId: allocation.native.taskId, status: "running",
+      runId: "12", release: false, workerSettled: false });
+  } finally {
+    resume.resolve();
+  }
+  assert.equal((await approval).state, "invalidated");
+  assert.equal(f.board.submissions.length, 1);
+  assert.equal((await requestRole(f, plan)).status, 409, "the reopened older card also fences a future replacement");
+});
+
+test("the final board snapshot refuses a coordinator's changed input even when the new run settled", { timeout: 25_000 }, async (t) => {
+  const f = await fixture(t);
+  const plan = await selectCollaboration(f, 3);
+  const allocations = [];
+  for (const role of plan.workers) {
+    const attempt = await requestRole(f, plan, role);
+    const { requestId } = attempt.body.created;
+    assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
+    allocations.push(f.store.workerWorktrees.findRequest(requestId).record);
+  }
+  const [earlier, later] = allocations;
+  f.board.observations = new Map(allocations.map(({ id, native }, index) => [id, {
+    taskId: native.taskId, status: "done", runId: String(31 + index), outcome: "completed",
+    release: false, workerSettled: true,
+  }]));
+  await f.request({ kind: "list", workspaceId: f.workspaceId });
+  const coordinator = await requestRole(f, plan, plan.coordinator);
+  assert.equal(coordinator.status, 200);
+  const { requestId } = coordinator.body.created;
+  const review = await f.approvals.inspect(requestId);
+  const nativeObserve = f.board.observePreparedWorktree.bind(f.board);
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  let readyHandoffReads = 0;
+  f.board.observePreparedWorktree = async (scope) => {
+    const captured = await nativeObserve(scope);
+    if (scope.key === later.id && f.store.workerWorktrees.findRequest(requestId)?.record.preparation === "ready" && ++readyHandoffReads === 2) {
+      entered.resolve();
+      await resume.promise;
+    }
+    return captured;
+  };
+  const approval = f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
+  try {
+    await Promise.race([entered.promise, approval.then(() => { throw new Error("The final handoff read was not reached"); })]);
+    f.board.observations.set(earlier.id, { ...f.board.observations.get(earlier.id), runId: "33" });
+  } finally {
+    resume.resolve();
+    f.board.observePreparedWorktree = nativeObserve;
+  }
+  assert.equal((await approval).state, "invalidated", "a different terminal run cannot satisfy the approved coordinator input");
+  assert.equal(f.board.submissions.length, 2);
+});
+
+test("Overview cannot publish or reconcile a collaborative role after the workspace changes", { timeout: 20_000 }, async (t) => {
+  const f = await fixture(t);
+  const plan = await selectCollaboration(f);
+  const role = await requestRole(f, plan);
+  const { requestId } = role.body.created;
+  assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
+  const original = f.store.workerWorktrees.findRequest(requestId).record;
+  const checking = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  f.board.observePreparedWorktree = async () => {
+    checking.resolve();
+    await resume.promise;
+    return { taskId: original.native.taskId, status: "running", runId: "42", release: false, workerSettled: false };
+  };
+  const overview = f.runtime.list();
+  await checking.promise;
+  try { await f.addWorkspace("Another selected scope during Overview"); }
+  finally { resume.resolve(); }
+  assert.deepEqual(await overview, []);
+  assert.equal(f.store.workerWorktrees.findRequest(requestId).record.native.status, "ready");
+});
+
+test("Manager bounds UTF-8 collaboration projection while keeping ordinary requests and active older plans", { timeout: 30_000 }, async (t) => {
+  const f = await fixture(t);
+  const active = await selectCollaboration(f);
+  assert.equal((await requestRole(f, active)).status, 200);
+  const ordinary = await f.request(f.payload);
+  assert.equal(ordinary.status, 200);
+  for (let index = 0; index < 20; index++) {
+    const plan = collaborationPlan(f);
+    const created = await f.request({ ...plan, objective: "Historical plan " + index });
+    const [newest] = created.body.collaborations;
+    for (let count = 0; count < 40; count++) {
+      f.store.managerCollaborations.addEntry(newest.id, { kind: "message", recordedAt: new Date().toISOString(), text: "界".repeat(500) });
+    }
+  }
+  const response = await f.request({ kind: "list", workspaceId: f.workspaceId });
+  assert.ok(Buffer.byteLength(JSON.stringify(response.body), "utf8") <= 1024 * 1024);
+  assert.ok(response.body.requests.some(({ requestId }) => requestId === ordinary.body.created.requestId));
+  assert.ok(response.body.collaborations.some(({ id }) => id === active.id));
+});
+
+test("planned collaboration history cannot starve an ordinary worker from Manager refreshments", { timeout: 45_000 }, async (t) => {
+  const f = await fixture(t);
+  const { workspaceId } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  await f.request({ kind: "select_collaboration", workspaceId, enabled: true, capacity: 2 });
+  const ordinary = await f.request(f.payload);
+  const { requestId } = ordinary.body.created;
+  assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
+  for (let index = 0; index < 8; index++) {
+    const input = collaborationPlan(f);
+    const { body: { collaborations: [plan] } } = await f.request({
+      ...input, objective: "Planned collaboration " + index, workers: [...input.workers,
+        { name: "Third", objective: "Write the third marker", ownedPaths: ["third.txt"] },
+        { name: "Fourth", objective: "Write the fourth marker", ownedPaths: ["fourth.txt"] }],
+    });
+    for (const role of plan.workers) assert.equal((await requestRole(f, plan, role)).status, 200);
+  }
+  const record = f.store.workerWorktrees.findRequest(requestId).record;
+  f.board.observations = new Map([[record.id, {
+    taskId: record.native.taskId, status: "done", runId: "46", outcome: "completed",
+    workerSettled: true, release: false, summary: "The prior ordinary worker finished.",
+  }]]);
+  const progress = await f.request({ kind: "list", workspaceId });
+  const ordinaryRow = progress.body.requests.find((request) => request.requestId === requestId);
+  assert.equal(ordinaryRow.stage, "done");
+  assert.equal(ordinaryRow.result?.runId, "46");
+});
+
+test("collaborative Activity approvals reserve capacity and allow a fresh approved attempt after exact worker failure", { timeout: 25_000 }, async (t) => {
+  const f = await fixture(t);
+  const { workspaceId } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  await f.request({ kind: "select_collaboration", workspaceId, enabled: true, capacity: 1 });
+  const { body: { collaborations: [plan] } } = await f.request(collaborationPlan(f));
+  const request = (role) => f.request({ kind: "request_collaboration_attempt", workspaceId,
+    planId: plan.id, roleId: role.id, submissionId: randomUUID() });
+  const [left, right] = plan.workers;
+  const leftAttempt = await request(left);
+  assert.equal(leftAttempt.status, 200, JSON.stringify(leftAttempt.body));
+  const rightAttempt = await request(right);
+  assert.equal(rightAttempt.status, 200, JSON.stringify(rightAttempt.body));
+  assert.equal((await request(plan.coordinator)).status, 409, "integration requires exact successful worker handoffs");
+  const leftId = leftAttempt.body.created.requestId;
+  const rightId = rightAttempt.body.created.requestId;
+  const [leftReview, rightReview] = await Promise.all([f.approvals.inspect(leftId), f.approvals.inspect(rightId)]);
+  const anotherPlan = await f.request({ ...collaborationPlan(f), objective: "A distinct coordinated task" });
+  assert.equal(anotherPlan.status, 200);
+  const [other] = anotherPlan.body.collaborations;
+  const competing = await f.request({ kind: "request_collaboration_attempt", workspaceId, planId: other.id,
+    roleId: other.workers[0].id, submissionId: randomUUID() });
+  assert.equal(competing.status, 200);
+  const competingReview = await f.approvals.inspect(competing.body.created.requestId);
+  const approve = (review) => f.approvals.decide({ requestId: review.requestId, approvalId: review.approval.id, decision: "approve" });
+  const submit = f.board.submitPreparedWorktree.bind(f.board);
+  const submitted = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  f.board.submitPreparedWorktree = async (...args) => {
+    await submit(...args);
+    submitted.resolve();
+    await finish.promise;
+    throw new Error("The native dispatch response was lost.");
+  };
+  const pending = approve(leftReview);
+  try {
+    await submitted.promise;
+    const capacity = await approve(rightReview);
+    assert.equal(capacity.state, "invalidated");
+    assert.match(capacity.reason, /slots/);
+    assert.equal(f.store.workerWorktrees.findRequest(rightId), undefined, "capacity blocks before checkout allocation");
+    const aggregate = await approve(competingReview);
+    assert.equal(aggregate.state, "invalidated");
+    assert.match(aggregate.reason, /slots/, "the configured bound also covers other plans in the selected workspace");
+    assert.equal(f.board.submissions.length, 1);
+  } finally {
+    finish.resolve();
+    f.board.submitPreparedWorktree = submit;
+  }
+  assert.equal((await pending).state, "uncertain");
+  assert.equal((await request(left)).status, 409, "uncertain dispatch cannot be replayed");
+  f.board.observations = new Map([[f.board.submissions[0].scope.key, {
+    taskId: "t_abcdef01", status: "blocked", runId: "11", outcome: "failed", release: false, workerSettled: true,
+  }]]);
+  await f.request({ kind: "list", workspaceId });
+  const retry = await request(left);
+  assert.equal(retry.status, 200, JSON.stringify(retry.body));
+  assert.notEqual(retry.body.created.requestId, leftId);
+  assert.equal((await approve(await f.approvals.inspect(retry.body.created.requestId))).state, "resolved");
+  assert.equal(f.board.submissions.length, 2);
+  assert.notEqual(f.board.submissions[0].scope.path, f.board.submissions[1].scope.path);
+  const exited = spawn(process.execPath, ["-e", ""], { windowsHide: true });
+  const priorOwner = exited.pid;
+  await once(exited, "exit");
+  const interrupted = f.store.workerWorktrees.findRequest(retry.body.created.requestId);
+  assert.ok(f.store.workerWorktrees.advance(interrupted, {
+    ownerPid: priorOwner, native: undefined, preparedBrief: undefined, dispatch: "unsubmitted", preparation: "interrupted",
+    projectReadiness: { mode: "compatible_downloads", status: "interrupted", detail: "Fixture preparation owner unverified.", phases: [] },
+  }));
+  const refresh = await f.request({ kind: "list", workspaceId });
+  assert.equal((await request(left)).status, 409, "an unverified preparation owner keeps its slot after host restart");
+  const recoveredPlan = refresh.body.collaborations.find(({ id }) => id === plan.id);
+  assert.match(recoveredPlan.workers[0].attempts[0].detail, /ownership/);
+});
+
+test("a clean working diff cannot hide staged content in a collaborative handoff", { timeout: 15_000 }, async (t) => {
+  const f = await fixture(t);
+  const { workspaceId } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  await f.request({ kind: "select_collaboration", workspaceId, enabled: true, capacity: 2 });
+  const { body: { collaborations: [plan] } } = await f.request(collaborationPlan(f));
+  const response = await f.request({ kind: "request_collaboration_attempt", workspaceId, planId: plan.id,
+    roleId: plan.workers[0].id, submissionId: randomUUID() });
+  assert.equal(response.status, 200);
+  const { requestId } = response.body.created;
+  const review = await f.approvals.inspect(requestId);
+  assert.equal((await f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" })).state, "resolved");
+  const allocation = f.store.workerWorktrees.findRequest(requestId).record;
+  await writeFile(join(allocation.path, "marker.txt"), "Staged content outside the approved role\n");
+  await f.git("-C", allocation.path, "add", "--", "marker.txt");
+  await writeFile(join(allocation.path, "marker.txt"), "Before\n");
+  const staged = () => f.git("-C", allocation.path, "diff", "--cached", "--name-only", "HEAD").then(({ stdout }) => stdout.trim());
+  assert.equal(await staged(), "marker.txt");
+  assert.equal((await f.git("-C", allocation.path, "diff", "--name-only", "HEAD")).stdout, "");
+  f.board.observed = { taskId: allocation.native.taskId, status: "done", runId: "18", outcome: "completed",
+    workerSettled: true, release: false };
+  const listed = await f.request({ kind: "list", workspaceId });
+  const [attempt] = listed.body.collaborations[0].workers[0].attempts;
+  assert.equal(attempt.phase, "failed", "staged changes require a clean committed handoff");
+  assert.equal(attempt.handoff, undefined);
+  assert.equal(await staged(), "marker.txt", "rejected staged work stays in the retained checkout");
+});
+
+test("Manager records two isolated handoffs and verifies only the coordinator's combined source", { timeout: 35_000 }, async (t) => {
+  const f = await fixture(t);
+  const { workspaceId } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  await f.request({ kind: "select_collaboration", workspaceId, enabled: true, capacity: 2 });
+  const { body: { collaborations: [plan] } } = await f.request(collaborationPlan(f));
+  const list = { kind: "list", workspaceId };
+  const scope = { workspaceId, planId: plan.id };
+  const note = await f.request({ kind: "record_collaboration_entry", ...scope, entryKind: "decision", text: "Review both exact role commits." });
+  assert.equal(note.status, 200);
+  const start = async ({ id: roleId }) => {
+    const response = await f.request({ kind: "request_collaboration_attempt", ...scope, roleId, submissionId: randomUUID() });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    const { requestId } = response.body.created;
+    const review = await f.approvals.inspect(requestId);
+    const approved = await f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
+    assert.equal(approved.state, "resolved", JSON.stringify(approved));
+    return f.store.workerWorktrees.findRequest(requestId).record;
+  };
+  const [left, right] = await Promise.all(plan.workers.map(start));
+  const gitEnvironment = [
+    "Git command environment",
+    "GIT_CONFIG_NOSYSTEM=1",
+    "GIT_CONFIG_GLOBAL=" + (process.platform === "win32" ? "NUL" : "/dev/null"),
+    "GIT_TERMINAL_PROMPT=0",
+    "GIT_NO_REPLACE_OBJECTS=1",
+    "LC_ALL=C",
+  ].join("\n");
+  assert.ok(left.preparedBrief.includes(gitEnvironment), "the approved role receives Praxis's qualified Git environment");
+  assert.ok(right.preparedBrief.includes(gitEnvironment), "each worker uses the same Git policy");
+  for (const [name, record] of [["left", left], ["right", right]]) {
+    await mkdir(join(record.path, name));
+    await writeFile(join(record.path, name, "marker.txt"), name + " canary\n");
+    await f.git("-C", record.path, "add", "--", name + "/marker.txt");
+    await f.git("-C", record.path, "commit", "-m", "Scoped fixture " + name);
+  }
+  assert.notEqual(left.path, right.path);
+  assert.notEqual(left.branch, right.branch);
+  await assert.rejects(readFile(join(left.path, "right", "marker.txt")), { code: "ENOENT" });
+  await assert.rejects(readFile(join(right.path, "left", "marker.txt")), { code: "ENOENT" });
+  f.board.observations = new Map([[left.id, left], [right.id, right]].map(([id, record], index) => [id, {
+    taskId: record.native.taskId, status: "done", runId: String(20 + index), outcome: "completed",
+    workerSettled: true, release: false, collaboration: { facts: ["Observed scoped marker " + index] },
+  }]));
+  const receipt = await f.request(list);
+  const [settled] = receipt.body.collaborations;
+  assert.equal(settled.entries[0].kind, "decision");
+  assert.equal(settled.workers[0].attempts[0].handoff.commit.length, 40);
+  assert.deepEqual(settled.workers[0].attempts[0].handoff.entries.map(({ kind }) => kind), ["fact"]);
+  assert.deepEqual(settled.workers[1].attempts[0].handoff.changedPaths, ["right/marker.txt"]);
+  assert.equal(f.store.workerWorktrees.findRequest(left.requestId).record.result, undefined, "partial worker output never launches the combined application");
+  const leftHandoff = f.board.observations.get(left.id);
+  f.board.observations.set(left.id, { ...leftHandoff, status: "running", runId: "24", workerSettled: false });
+  await f.request(list);
+  const unavailable = await f.request({ kind: "request_collaboration_attempt", ...scope, roleId: plan.coordinator.id, submissionId: randomUUID() });
+  assert.equal(unavailable.status, 409, "a prior handoff cannot authorize integration during a newer native run");
+  f.board.observations.set(left.id, leftHandoff);
+  await f.request(list);
+  const disrupted = await f.request({ kind: "request_collaboration_attempt", ...scope, roleId: plan.coordinator.id, submissionId: randomUUID() });
+  assert.equal(disrupted.status, 200);
+  const disruptedId = disrupted.body.created.requestId;
+  const review = await f.approvals.inspect(disruptedId);
+  const nativeObserve = f.board.observePreparedWorktree.bind(f.board);
+  const enteredFinalHandoffs = Promise.withResolvers();
+  const resumeFinalHandoffs = Promise.withResolvers();
+  let readyHandoffReads = 0;
+  f.board.observePreparedWorktree = async (nativeScope) => {
+    const allocated = f.store.workerWorktrees.findRequest(disruptedId)?.record;
+    if (nativeScope.key === right.id && allocated?.preparation === "ready" && ++readyHandoffReads === 2) {
+      enteredFinalHandoffs.resolve(allocated);
+      await resumeFinalHandoffs.promise;
+    }
+    return nativeObserve(nativeScope);
+  };
+  const approval = f.approvals.decide({ requestId: disruptedId, approvalId: review.approval.id, decision: "approve" });
+  try {
+    const allocated = await Promise.race([enteredFinalHandoffs.promise,
+      approval.then(() => { throw new Error("Coordinator dispatch did not wait for the final handoffs"); })]);
+    await writeFile(join(allocated.path, "marker.txt"), "Edit during final handoff observation\n");
+  } finally {
+    resumeFinalHandoffs.resolve();
+    f.board.observePreparedWorktree = nativeObserve;
+  }
+  const rejected = await approval;
+  assert.equal(rejected.state, "invalidated", "final qualification rejects changed tracked bytes before dispatch");
+  assert.equal(f.board.submissions.length, 2, "the disputed coordinator never reaches the native board");
+  assert.equal(f.store.workerWorktrees.findRequest(disruptedId).record.retention, "unverified");
+
+  const incomplete = await start(plan.coordinator);
+  await f.git("-C", incomplete.path, "cherry-pick", settled.workers[0].attempts[0].handoff.commit);
+  f.board.observations.set(incomplete.id, { taskId: incomplete.native.taskId, status: "done", runId: "29", outcome: "completed",
+    workerSettled: true, release: false });
+  await f.request(list);
+  await until(() => f.store.workerWorktrees.findRequest(incomplete.requestId).record.result?.status === "review_required",
+    "An incomplete combined checkout reached application verification", 7_000);
+  assert.equal(f.store.workerWorktrees.findRequest(incomplete.requestId).record.result.application, undefined);
+
+  const coordinator = await start(plan.coordinator);
+  assert.ok(coordinator.preparedBrief.includes(gitEnvironment), "the coordinator gets the same command environment as Git verification");
+  assert.notEqual(coordinator.path, left.path);
+  assert.notEqual(coordinator.path, right.path);
+  for (const role of settled.workers) {
+    const { commit } = role.attempts[0].handoff;
+    assert.match(coordinator.preparedBrief, new RegExp(commit));
+    await f.git("-C", coordinator.path, "cherry-pick", commit);
+  }
+  f.board.observations.set(coordinator.id, { taskId: coordinator.native.taskId, status: "done", runId: "30", outcome: "completed",
+    workerSettled: true, release: false });
+  await f.request(list);
+  await until(() => f.store.workerWorktrees.findRequest(coordinator.requestId).record.result?.application?.status === "unavailable",
+    "The exact combined source did not reach the application verifier", 7_000);
+  const integrated = f.store.workerWorktrees.findRequest(coordinator.requestId).record.result;
+  assert.deepEqual(integrated.changedPaths, ["left/marker.txt", "right/marker.txt"]);
+  assert.equal(f.board.submissions.length, 4);
+  const otherWorkspace = await f.addWorkspace("Other collaboration scope");
+  const unrelated = await f.request({ ...list, workspaceId: otherWorkspace });
+  assert.deepEqual(unrelated.body.collaborations, []);
+  assert.equal((await f.request({ kind: "record_collaboration_entry", workspaceId: otherWorkspace,
+    planId: plan.id, entryKind: "fact", text: "Foreign plan write" })).status, 409);
+});
 
 test("Manager intake is durable and uses one scoped Activity approval across workspace visits", { timeout: 20_000 }, async (t) => {
   const f = await fixture(t);
@@ -156,6 +605,7 @@ test("Manager intake is durable and uses one scoped Activity approval across wor
   assert.match(brief, /Keep the fixture marker one line/);
   assert.match(brief, /Prepared branch: praxis\/worker\//);
   assert.match(brief, /refs\/heads\/trunk/);
+  assert.doesNotMatch(brief, /Git command environment/);
   assert.match(scope.path, /praxis[\\/]worktrees[\\/]worker_/);
   assert.equal(f.store.workerWorktrees.findRequest(requestId).record.preparedBrief, brief);
 });

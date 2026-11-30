@@ -44,8 +44,12 @@
           </fieldset>
         </form>
       }
-      @if (current.requests.length) { <h3>Requests and results</h3> }
-      @for (request of current.requests; track request.requestId) {
+      @if (current.collaboration?.enabled || current.collaborations.length) {
+        <praxis-manager-collaboration [data]="current" [busy]="busy()"
+          (action)="collaborationAction($event)" (retry)="retryVerification($event.requestId, $event.runId)" />
+      }
+      @if (individualRequests().length) { <h3>Requests and results</h3> }
+      @for (request of individualRequests(); track request.requestId) {
         <article aria-label="Prepared task">
           <h4>{{ request.title }}</h4>
           <p>Git base <code>{{ request.base }}</code> · <code>{{ request.revision }}</code></p>

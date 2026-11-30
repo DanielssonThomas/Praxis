@@ -1,0 +1,118 @@
+<section aria-label="Coordinated work">
+  @if (data().collaboration?.enabled) {
+    <button praxisButton type="button" [disabled]="busy() || data().availability !== 'ready'"
+      [attr.aria-expanded]="planning()" aria-controls="collaboration-plan-form"
+      (click)="planning.set(!planning())">Plan collaboration</button>
+    @if (planning()) {
+      <form id="collaboration-plan-form" aria-label="Plan a coordinated task" (submit)="create($event)">
+        <fieldset [disabled]="busy()">
+          <label>Collaboration checkout
+            <select name="checkout" required>
+              <option value="">Select a checkout</option>
+              @for (checkout of data().checkouts; track checkout.checkoutId) {
+                <option [value]="checkout.checkoutId">{{ checkout.alias }} · {{ checkout.path }}</option>
+              }
+            </select>
+          </label>
+          <label>Collaboration base ref <input name="base" required maxlength="256" spellcheck="false" /></label>
+          <label>Collaboration objective <input name="objective" required maxlength="450" /></label>
+          <label>Combined acceptance criteria <textarea name="acceptance" required maxlength="5100" rows="2"></textarea></label>
+          <label>Integration owner <input name="coordinator" required maxlength="70" /></label>
+          @for (role of roleNumbers(); track role) {
+            <fieldset>
+              <legend>Worker {{ role }}</legend>
+              <label>Worker {{ role }} name <input [name]="'worker-name-' + role" required maxlength="70" /></label>
+              <label>Worker {{ role }} objective <input [name]="'worker-objective-' + role" required maxlength="450" /></label>
+              <label>Worker {{ role }} paths
+                <textarea [name]="'worker-paths-' + role" required maxlength="1505" rows="2" spellcheck="false"></textarea>
+              </label>
+            </fieldset>
+          }
+          <p>Enter one criterion or repository-relative path per line. Worker paths must be disjoint.</p>
+          <div class="actions">
+            <button praxisButton type="button" (click)="varyWorkers(1)" [disabled]="workerCount() === 4">Add worker role</button>
+            <button praxisButton type="button" (click)="varyWorkers(-1)" [disabled]="workerCount() === 2">Remove last role</button>
+            <button praxisButton type="submit">Create collaboration plan</button>
+          </div>
+        </fieldset>
+      </form>
+    }
+  }
+  @for (plan of data().collaborations; track plan.id) {
+    <article aria-label="Collaboration plan">
+      <h3>{{ plan.objective }}</h3>
+      <p>Integration and verification owner {{ plan.coordinator.name }}</p>
+      <p>Git base <code>{{ plan.base }}</code> · <code>{{ plan.revision }}</code></p>
+      @for (role of roles(plan); track role.id) {
+        <section [attr.aria-label]="role.name + ' role'">
+          <h4>{{ role.name }}</h4>
+          @if (role.id !== plan.coordinator.id) { <p>{{ role.objective }}</p> }
+          <p>Allowed paths <code>{{ role.ownedPaths.join(", ") }}</code></p>
+          @for (attempt of role.attempts; track attempt.requestId) {
+            <div class="attempt">
+              <p>Attempt {{ attempt.number }} · {{ attempt.task?.stage ?? attempt.phase }}</p>
+              @if (attempt.detail) { <p>{{ attempt.detail }}</p> }
+              @if (attempt.task?.approvalReason) { <p>{{ attempt.task?.approvalReason }}</p> }
+              @if (attempt.task?.branch) { <p>Prepared branch <code>{{ attempt.task?.branch }}</code></p> }
+              @if (attempt.task?.retention) { <p>Checkout retention {{ attempt.task?.retention }}</p> }
+              @if (attempt.handoff; as handoff) {
+                <p>{{ handoff.current ? "Settled worker handoff" : "Previous worker handoff" }} · Hermes run {{ handoff.runId }}</p>
+                <p>Commit <code>{{ handoff.commit }}</code></p>
+                <p>Changed paths <code>{{ handoff.changedPaths.join(", ") || "None" }}</code></p>
+                @if (handoff.entries.length) {
+                  <ul aria-label="Worker handoff entries">
+                    @for (entry of handoff.entries; track $index) { <li>{{ entry.kind }} · {{ entry.text }}</li> }
+                  </ul>
+                }
+              }
+              @if (attempt.task?.result; as result) {
+                <h5>Combined verification</h5>
+                <p>{{ result.detail }}</p>
+                @if (result.application; as app) {
+                  @if (app.status === "passed" && app.endpoint) { <p>Verified session URL <code>{{ app.endpoint }}</code></p> }
+                  @if (app.artifactDirectory) { <p>Workspace artifacts <code>{{ app.artifactDirectory }}</code></p> }
+                  @if (app.cleanup === "closed") { <p>Owned application resources closed.</p> }
+                }
+                @if (result.retryAvailable) {
+                  <button praxisButton type="button" [disabled]="busy()"
+                    (click)="retry.emit({requestId: attempt.requestId, runId: result.runId})">Retry verification</button>
+                }
+              }
+              @if (attempt.task?.stage === "done" && (attempt.handoff?.current || attempt.task?.result?.status === "complete")) {
+                <p>Archive the completed task in Hermes after review, then refresh here to evaluate checkout cleanup.</p>
+              }
+            </div>
+          }
+          @if (role.canRequest) {
+            <button praxisButton type="button" [disabled]="busy()" (click)="requestAttempt(plan, role)">
+              {{ role.attempts.length ? "Request another " + role.name + " attempt" : "Request " + role.name + " approval" }}
+            </button>
+          } @else if (role.id === plan.coordinator.id && !role.attempts.length && data().collaboration?.enabled) {
+            <p>Integration approval becomes available after all worker handoffs are ready.</p>
+          }
+        </section>
+      }
+      <form aria-label="Record a shared entry" (submit)="recordEntry($event, plan.id)">
+        <fieldset [disabled]="busy()">
+          <legend>Shared entries</legend>
+          <p>Recent entries are included in future approved role briefs. Earlier entries remain in local records.</p>
+          <label>Entry type
+            <select name="kind">
+              <option value="fact">Fact</option>
+              <option value="decision">Decision</option>
+              <option value="message">Message</option>
+              <option value="evidence">Evidence</option>
+            </select>
+          </label>
+          <label>Shared entry <input name="text" required maxlength="500" /></label>
+          <button praxisButton type="submit">Record entry</button>
+        </fieldset>
+      </form>
+      @if (plan.entries.length) {
+        <ul aria-label="Recent shared entries">
+          @for (entry of plan.entries; track $index) { <li>{{ entry.kind }} · {{ entry.text }}</li> }
+        </ul>
+      }
+    </article>
+  }
+</section>

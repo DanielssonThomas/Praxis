@@ -127,6 +127,7 @@ test("prepared Manager intake requires the operator to choose the registered non
   });
   await page.getByRole("button", { name: "Delegate a task", exact: true }).click();
   const form = page.getByRole("form", { name: "Request a prepared Hermes task" });
+  assert.equal(await page.getByRole("button", { name: "Plan collaboration" }).count(), 0);
   await form.getByLabel("Registered checkout").selectOption(checkoutId);
   const base = form.getByLabel("Base ref");
   assert.equal(await base.inputValue(), "");
@@ -154,6 +155,52 @@ test("prepared Manager intake requires the operator to choose the registered non
   await submit.click();
   const repeated = await page.evaluate(() => window.managerFixture.delegationRequests().at(-1));
   assert.notEqual(repeated.submissionId, sent.submissionId);
+});
+
+test("Manager plans scoped roles and requests each worker through the existing approval entry", async (t) => {
+  const workspaceId = "workspace_manager_fixture";
+  const checkoutId = "checkout_fixture";
+  const coordinator = { id: "coordinator", name: "Integration owner", objective: "Combine both markers",
+    ownedPaths: ["left/marker.txt", "right/marker.txt"], attempts: [], canRequest: false };
+  const workers = [
+    { id: "worker-1", name: "Alpha", objective: "Write left marker", ownedPaths: ["left/marker.txt"], attempts: [], canRequest: true },
+    { id: "worker-2", name: "Beta", objective: "Write right marker", ownedPaths: ["right/marker.txt"], attempts: [], canRequest: true },
+  ];
+  const plan = { id: "collaboration_fixture", base: "refs/heads/trunk", objective: coordinator.objective,
+    revision: "a".repeat(40), coordinator, workers, entries: [] };
+  const view = { workspaceId, availability: "ready", workflows: [], requests: [], created: null,
+    collaboration: { enabled: true, capacity: 2 }, collaborations: [],
+    profile: { name: "fixture-worker", provider: "custom", model: "fixture-model" },
+    checkouts: [{ repositoryId: "repository_fixture", checkoutId, alias: "Fixture", path: "C:/fixture" }] };
+  const page = await open(t, wide, "manager-collaboration-plan", {
+    deviceOperator: true, workspaceInit: { workspaceId, state: "ready", canRefresh: true },
+    delegationResponses: { list: view, create_collaboration: { ...view, collaborations: [plan] },
+      request_collaboration_attempt: { ...view, collaborations: [plan], created: { requestId: "event_role" } } },
+  });
+  await page.getByRole("button", { name: "Delegate a task", exact: true }).click();
+  await page.getByRole("button", { name: "Plan collaboration", exact: true }).click();
+  const form = page.getByRole("form", { name: "Plan a coordinated task" });
+  await form.getByLabel("Collaboration checkout").selectOption(checkoutId);
+  await form.getByLabel("Collaboration base ref").fill(plan.base);
+  await form.getByLabel("Collaboration objective").fill(plan.objective);
+  await form.getByLabel("Combined acceptance criteria").fill("Both markers are verified together.");
+  await form.getByLabel("Integration owner").fill(coordinator.name);
+  for (const [index, { name, objective, ownedPaths }] of workers.entries()) {
+    await form.getByLabel("Worker " + (index + 1) + " name").fill(name);
+    await form.getByLabel("Worker " + (index + 1) + " objective").fill(objective);
+    await form.getByLabel("Worker " + (index + 1) + " paths").fill(ownedPaths[0]);
+  }
+  await form.getByRole("button", { name: "Create collaboration plan" }).click();
+  const article = page.getByRole("article", { name: "Collaboration plan" });
+  await article.getByText("Integration and verification owner Integration owner").waitFor();
+  assert.equal(await article.getByRole("button", { name: "Request Integration owner approval" }).count(), 0);
+  await article.getByRole("region", { name: "Alpha role" }).getByRole("button", { name: "Request Alpha approval" }).click();
+  await page.getByText("Role attempt requested.", { exact: false }).waitFor();
+  const actions = await page.evaluate(() => window.managerFixture.delegationRequests());
+  assert.deepEqual(actions.map(({ kind }) => kind), ["list", "create_collaboration", "request_collaboration_attempt"]);
+  assert.deepEqual(actions[1].workers, workers.map(({ name, objective, ownedPaths }) => ({ name, objective, ownedPaths })));
+  assert.equal(actions[2].planId, plan.id);
+  assert.equal(actions[2].roleId, "worker-1");
 });
 
 test("device entry starts eligible workspace /init and a later explicit /init is a refresh", async (t) => {

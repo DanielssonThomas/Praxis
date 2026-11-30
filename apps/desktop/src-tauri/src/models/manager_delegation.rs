@@ -26,6 +26,34 @@ pub(crate) enum ManagerDelegationRequest {
         request_id: String,
         run_id: String,
     },
+    SelectCollaboration {
+        workspace_id: String,
+        enabled: bool,
+        capacity: u32,
+    },
+    CreateCollaboration {
+        workspace_id: String,
+        submission_id: String,
+        repository_id: String,
+        checkout_id: String,
+        base: String,
+        objective: String,
+        acceptance: Vec<String>,
+        coordinator: String,
+        workers: Vec<CollaborationWorkerInput>,
+    },
+    RequestCollaborationAttempt {
+        workspace_id: String,
+        plan_id: String,
+        role_id: String,
+        submission_id: String,
+    },
+    RecordCollaborationEntry {
+        workspace_id: String,
+        plan_id: String,
+        entry_kind: CollaborationEntryKind,
+        text: String,
+    },
     Create {
         workspace_id: String,
         submission_id: String,
@@ -44,7 +72,12 @@ pub(crate) enum ManagerDelegationRequest {
 
 impl ManagerDelegationRequest {
     pub(crate) fn workspace_preferences(&self) -> bool {
-        matches!(self, Self::ReadProfile { .. } | Self::SelectProfile { .. })
+        matches!(
+            self,
+            Self::ReadProfile { .. }
+                | Self::SelectProfile { .. }
+                | Self::SelectCollaboration { .. }
+        )
     }
 }
 
@@ -69,6 +102,9 @@ pub(crate) struct ManagerDelegationView {
     #[serde(default)]
     workflows: Vec<DelegationWorkflowReference>,
     created: Option<ManagerDelegationReceipt>,
+    collaboration: Option<CollaborationPreferences>,
+    #[serde(default)]
+    collaborations: Vec<CollaborationPlan>,
 }
 
 #[derive(Deserialize, Serialize, Type)]
@@ -103,6 +139,102 @@ pub(crate) struct ManagerDelegationReceipt {
     retention: Option<String>,
     result: Option<ManagerDelegationResult>,
     workflow: Option<DelegationWorkflowAdoption>,
+    collaboration: Option<CollaborationAttemptReference>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CollaborationWorkerInput {
+    name: String,
+    objective: String,
+    owned_paths: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+pub(crate) struct CollaborationPreferences {
+    enabled: bool,
+    capacity: u32,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CollaborationPlan {
+    id: String,
+    objective: String,
+    base: String,
+    revision: String,
+    acceptance: Vec<String>,
+    coordinator: CollaborationRole,
+    workers: Vec<CollaborationRole>,
+    entries: Vec<CollaborationEntry>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CollaborationRole {
+    id: String,
+    name: String,
+    objective: String,
+    owned_paths: Vec<String>,
+    can_request: bool,
+    attempts: Vec<CollaborationAttempt>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CollaborationAttemptPhase {
+    Requested,
+    Reserved,
+    Failed,
+    Settled,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CollaborationAttempt {
+    request_id: String,
+    number: u32,
+    phase: CollaborationAttemptPhase,
+    detail: Option<String>,
+    handoff: Option<CollaborationHandoff>,
+    task: Option<ManagerDelegationReceipt>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CollaborationAttemptReference {
+    plan_id: String,
+    role_id: String,
+    number: u32,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CollaborationHandoff {
+    native_task_id: String,
+    run_id: String,
+    commit: String,
+    source_identity: String,
+    changed_paths: Vec<String>,
+    current: bool,
+    entries: Vec<CollaborationEntry>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CollaborationEntryKind {
+    Fact,
+    Decision,
+    Message,
+    Evidence,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CollaborationEntry {
+    kind: CollaborationEntryKind,
+    text: String,
+    recorded_at: String,
 }
 
 #[derive(Deserialize, Serialize, Type)]

@@ -22,6 +22,13 @@ export type { ManagedWorkerResult } from "./worker-worktrees.js";
 import { initializeProviderInvestigations, ProviderInvestigations, InvestigationStoreError } from "./provider-investigation.js";
 import { WorkspaceRelocationConflict } from "./workspace-relocations.js";
 import { initializeManagerDelegations, ManagerDelegations } from "./manager-delegations.js";
+import { initializeManagerCollaborations, ManagerCollaborations, ManagerCollaborationError } from "./manager-collaborations.js";
+import type { CollaborationEntry, CollaborationPlan, CollaborationPreferences } from "./manager-collaborations.js";
+export { ManagerCollaborationError } from "./manager-collaborations.js";
+export type {
+  CollaborationAttempt, CollaborationAttemptScope, CollaborationChange, CollaborationEntry, CollaborationHandoff,
+  CollaborationPlan, CollaborationPreferences, CollaborationRole,
+} from "./manager-collaborations.js";
 import type { ManagedDelegation, PreparedWorkerProfile } from "./manager-delegations.js";
 export { managementWorkSchema } from "./management.js";
 export type { ManagedDelegation, ManagedWorkflowAdoption, PreparedWorkerProfile } from "./manager-delegations.js";
@@ -65,7 +72,7 @@ function storage<T>(operation: string, execute: () => T): T {
   try {
     return execute();
   } catch (error) {
-    if (error instanceof OperationalStoreError || error instanceof WorkspaceRegistryError
+    if (error instanceof OperationalStoreError || error instanceof WorkspaceRegistryError || error instanceof ManagerCollaborationError
       || error instanceof InvestigationStoreError || error instanceof WorkspaceRelocationConflict) throw error;
     throw new OperationalStoreError("storage_failure", `Could not ${operation} operational state`, { cause: error });
   }
@@ -122,6 +129,7 @@ export class OperationalStore {
   #workerWorktrees?: WorkerWorktrees;
   #providerInvestigations?: ProviderInvestigations;
   #managerDelegations?: ManagerDelegations;
+  #managerCollaborations?: ManagerCollaborations;
 
   constructor(path: string) {
     this.#database = storage("open", () => new DatabaseSync(path, { timeout: 5_000 }));
@@ -176,6 +184,50 @@ export class OperationalStore {
     return this.#managerDelegations;
   }
 
+  get managerCollaborations(): ManagerCollaborations {
+    if (!this.#managerCollaborations) {
+      void this.managerDelegations;
+      this.#transaction(() => initializeManagerCollaborations(this.#database));
+      this.#managerCollaborations = new ManagerCollaborations(this.#database);
+    }
+    return this.#managerCollaborations;
+  }
+
+  saveCollaborationPreferences(workspaceId: ManagedDelegation["workspaceId"], preferences: CollaborationPreferences): void {
+    const workspaces = this.workspaces;
+    const collaborations = this.managerCollaborations;
+    this.#transaction(() => {
+      workspaces.requireSelected(workspaceId);
+      collaborations.savePreferences(workspaceId, preferences);
+    });
+  }
+
+  recordCollaborationPlan(plan: CollaborationPlan, authorize: () => void): CollaborationPlan {
+    const workspaces = this.workspaces;
+    const collaborations = this.managerCollaborations;
+    return this.#transaction(() => {
+      collaborations.requireEnabled(plan.workspaceId);
+      const checkout = workspaces.registeredCheckout(plan.workspaceId, plan.repositoryId, plan.checkoutId);
+      if (!checkout || createHash("sha256").update(JSON.stringify(checkout)).digest("hex") !== plan.checkoutIdentity) {
+        throw new WorkspaceRegistryError("conflict", "The registered checkout changed. Review the plan again.");
+      }
+      authorize();
+      return collaborations.insert(plan);
+    });
+  }
+
+  recordCollaborationEntry(workspaceId: ManagedDelegation["workspaceId"], planId: string, entry: CollaborationEntry): void {
+    const workspaces = this.workspaces;
+    const collaborations = this.managerCollaborations;
+    this.#transaction(() => {
+      workspaces.requireSelected(workspaceId);
+      if (!collaborations.plan(workspaceId, planId)) {
+        throw new ManagerCollaborationError("collaboration_scope", "Choose a collaboration in the selected workspace.");
+      }
+      collaborations.addEntry(planId, entry);
+    });
+  }
+
   selectPreparedWorker(workspaceId: ManagedDelegation["workspaceId"], profile: PreparedWorkerProfile | undefined): void {
     const workspaces = this.workspaces;
     const delegations = this.managerDelegations;
@@ -188,6 +240,7 @@ export class OperationalStore {
   recordManagerDelegation(delegation: ManagedDelegation, task: Task, session: Session, event: Event, authorize?: () => void): ManagedDelegation {
     const workspaces = this.workspaces;
     const delegations = this.managerDelegations;
+    const collaborations = delegation.collaboration && this.managerCollaborations;
     return this.#transaction(() => {
       workspaces.requireSelected(delegation.workspaceId);
       const previous = delegations.request(delegation.requestId);
@@ -213,7 +266,22 @@ export class OperationalStore {
         throw new OperationalStoreError("identity_conflict", "The Manager delegation record is already in use.");
       }
       delegations.insert(delegation);
+      if (collaborations && delegation.collaboration) collaborations.attachAttempt(delegation.collaboration, delegation.requestId);
       return delegation;
+    });
+  }
+
+  reserveCollaborativeWorktree(record: Parameters<WorkerWorktrees["reserve"]>[0], authorize: () => number): boolean {
+    const workspaces = this.workspaces;
+    const collaborations = this.managerCollaborations;
+    const lifecycle = this.workerWorktrees;
+    return this.#transaction(() => {
+      workspaces.requireSelected(record.source.workspaceId);
+      const outsideReservations = authorize();
+      if (lifecycle.findRequest(record.requestId)) return false;
+      collaborations.reserve(record.source.workspaceId, record.requestId, outsideReservations);
+      if (!lifecycle.reserve(record)) throw new OperationalStoreError("identity_conflict", "The prepared checkout is already reserved.");
+      return true;
     });
   }
 

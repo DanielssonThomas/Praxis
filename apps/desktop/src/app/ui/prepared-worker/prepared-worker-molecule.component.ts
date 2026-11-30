@@ -20,6 +20,9 @@ export class PreparedWorkerMolecule {
   protected readonly name = signal("");
   protected readonly notice = signal("");
   protected readonly unavailable = signal(false);
+  protected readonly collaboration = signal({ enabled: false, capacity: 2 });
+  protected readonly collaborationEnabled = signal(false);
+  protected readonly collaborationCapacity = signal(2);
 
   constructor() {
     inject(DestroyRef).onDestroy(() => this.generation++);
@@ -30,6 +33,9 @@ export class PreparedWorkerMolecule {
         this.profile.set(null);
         this.name.set("");
         this.unavailable.set(false);
+        this.collaboration.set({ enabled: false, capacity: 2 });
+        this.collaborationEnabled.set(false);
+        this.collaborationCapacity.set(2);
         void this.apply({ kind: "read_profile", workspaceId });
       });
     });
@@ -45,7 +51,16 @@ export class PreparedWorkerMolecule {
     if (!this.disabled() && this.profile()) void this.apply({ kind: "select_profile", workspaceId: this.workspaceId(), profile: null });
   }
 
-  private async apply(request: Extract<ManagerDelegationRequest_Deserialize, { kind: "read_profile" | "select_profile" }>): Promise<void> {
+  protected saveCollaboration(event: SubmitEvent): void {
+    event.preventDefault();
+    const capacity = this.collaborationCapacity();
+    if (!this.disabled() && Number.isInteger(capacity) && capacity >= 1 && capacity <= 4) {
+      void this.apply({ kind: "select_collaboration", workspaceId: this.workspaceId(), enabled: this.collaborationEnabled(), capacity });
+    }
+  }
+
+  private async apply(request: Extract<ManagerDelegationRequest_Deserialize,
+    { kind: "read_profile" | "select_profile" | "select_collaboration" }>): Promise<void> {
     const attempt = ++this.generation;
     this.working.set(true);
     this.notice.set("");
@@ -60,9 +75,14 @@ export class PreparedWorkerMolecule {
       this.profile.set(result.data.profile);
       this.name.set(result.data.profile?.name ?? "");
       this.unavailable.set(result.data.availability === "runtime_unavailable");
+      const preferences = result.data.collaboration ?? { enabled: false, capacity: 2 };
+      this.collaboration.set(preferences);
+      this.collaborationEnabled.set(preferences.enabled);
+      this.collaborationCapacity.set(preferences.capacity);
       const unqualified = result.data.availability === "profile_required" && result.data.profile;
       if (unqualified) this.notice.set("The saved worker profile changed. Verify it again before requesting new work.");
       else if (request.kind === "select_profile") this.notice.set(result.data.profile ? "Prepared worker profile selected." : "Prepared worker profile cleared.");
+      else if (request.kind === "select_collaboration") this.notice.set(preferences.enabled ? "Coordinated tasks enabled." : "Coordinated tasks disabled.");
     } catch {
       if (attempt === this.generation) this.notice.set("The prepared worker preference could not be loaded.");
     } finally {
