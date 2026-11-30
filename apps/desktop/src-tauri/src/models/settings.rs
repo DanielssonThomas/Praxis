@@ -13,7 +13,17 @@ pub(crate) struct PortableSettings {
     pub(crate) memory: MemoryPreferences,
     pub(crate) display: DisplayPreferences,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) project_preparation: Option<ProjectPreparationMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) reports: Option<ReportPreferences>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProjectPreparationMode {
+    OnDemand,
+    CompatibleDownloads,
+    EvaluateMigration,
 }
 
 #[derive(Deserialize, Serialize, Type)]
