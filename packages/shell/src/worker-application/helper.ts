@@ -1,26 +1,36 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { lstat, realpath } from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { realpath } from "node:fs";
+import { lstat } from "node:fs/promises";
+import { dirname, isAbsolute } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 import { z } from "zod";
+import { rejectRedirects } from "../git-layout.js";
 
 const reply = z.discriminatedUnion("state", [
-  z.strictObject({ state: z.literal(["started", "waiting", "verifying", "verified", "closed"]) }),
+  z.strictObject({ state: z.literal(["registered", "started", "waiting", "verifying", "verified", "closed"]) }),
   z.strictObject({ state: z.literal("owned"), pid: z.int().positive() }),
   z.strictObject({ state: z.literal("failed"), reason: z.string().max(64) }),
 ]);
 type Reply = z.infer<typeof reply>;
 type Request =
+  | { command: "register"; closure: { path: string; nonce: string } }
   | { command: "start"; execution: { checkout: string; node: string; manager: string; startScript: string; verifyScript: string;
-    port: number; closurePath: string; closureNonce: string } }
+    port: number } }
   | { command: "observe" | "verify" | "close" };
 const limit = 8_192;
+const nativePath = promisify(realpath.native);
+
+function ordinaryWindowsPath(path: string) {
+  return path.replace(/^\\\\\?\\(?=[a-z]:\\)/i, "").replace(/^\\\\\?\\UNC\\/i, "\\\\");
+}
 
 export async function installedOwner() {
-  const path = process.env.PRAXIS_WORKER_APPLICATION_HELPER;
+  const path = ordinaryWindowsPath(process.env.PRAXIS_WORKER_APPLICATION_HELPER ?? "");
   if (process.platform !== "win32" || process.arch !== "x64" || !path || !isAbsolute(path) || !/\.exe$/i.test(path)) return;
   try {
-    if ((await lstat(path)).isFile() && await realpath(path) === path) return path;
+    await rejectRedirects(dirname(path));
+    if ((await lstat(path)).isFile()) return ordinaryWindowsPath(await nativePath(path));
   } catch { /* This launch did not qualify a native owner. */ }
 }
 
@@ -32,17 +42,19 @@ export class ApplicationOwner {
 
   constructor(executable: string, checkout: string, env: NodeJS.ProcessEnv) {
     this.child = spawn(executable, ["--praxis-worker-application"], {
-      cwd: checkout, windowsHide: true, env: { ...env, PRAXIS_PRIVATE_WORKER_APP: "1" },
+      // The guardian must survive controller exit long enough to settle its Job and write the receipt.
+      cwd: checkout, detached: true, windowsHide: true, env: { ...env, PRAXIS_PRIVATE_WORKER_APP: "1" },
       stdio: ["pipe", "pipe", "ignore"],
     });
     this.exited = new Promise((resolve) => {
       this.child.once("error", () => {
         this.pending?.reject(new Error("The native application owner failed to start."));
-        resolve(this.child.pid === undefined);
+        if (this.child.pid === undefined) resolve(true);
       });
-      this.child.once("exit", () => {
+      // A clean exit can arrive before the flushed protocol acknowledgement drains.
+      this.child.once("close", (code, signal) => {
         this.pending?.reject(new Error("The native application owner stopped."));
-        resolve(true);
+        resolve(code === 0 && signal === null);
       });
     });
     this.child.stdin?.on("error", () => this.pending?.reject(new Error("The native owner pipe closed.")));
@@ -92,7 +104,8 @@ export class ApplicationOwner {
       acknowledged = (await this.send({ command: "close" }).catch(() => undefined))?.state === "closed";
       this.child.stdin?.end();
     }
-    if (await Promise.race([this.exited, delay(1_500, false)])) return acknowledged;
+    const settled = await Promise.race([this.exited, delay(1_500, undefined)]);
+    if (settled !== undefined) return settled && acknowledged;
     // ChildProcess owns this exact guardian handle. Its Job handle closes when it exits.
     this.child.kill();
     await Promise.race([this.exited, delay(1_500, false)]);

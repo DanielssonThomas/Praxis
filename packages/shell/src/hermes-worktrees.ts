@@ -17,7 +17,6 @@ import { verifyWorkerApplication } from "./worker-application/index.js";
 import {
   alreadyRemoved, inspectWorktreeRetention, prepareWorkerWorktree, removeWorkerWorktree,
   resolveWorkerBase, verifyWorkerPreparation, workerRootFor,
-  workerApplicationSource,
 } from "./worker-worktree-git.js";
 
 const checkoutId = z.string().regex(/^checkout_[a-f0-9-]{36}$/);
@@ -177,14 +176,10 @@ export class HermesWorktreeService implements TaskDelegation {
       let checkedClean = false;
       const readiness = await prepareProject({
         checkout: record.path, workspace: record.source.workspaceRoot, revision: record.source.revision, mode: plan.admission.mode,
-        runApplication: async (authorize, budget, progress) => {
-          const source = await workerApplicationSource(allocated.record, "pre_assignment");
-          if (source.head !== record.source.revision || source.changed) throw invalidated();
-          return verifyWorkerApplication({
-            lifecycle: this.lifecycle, workerId: record.id, capacity: plan.admission.applicationCapacity,
-            stage: "pre_assignment", sourceIdentity: source.fingerprint, authorize, budget, progress,
-          });
-        },
+        runApplication: (authorize, budget, progress) => verifyWorkerApplication({
+          lifecycle: this.lifecycle, workerId: record.id, capacity: plan.admission.applicationCapacity,
+          stage: "pre_assignment", authorize, budget, progress,
+        }),
       }, async () => {
         await verifyWorkerPreparation(allocated.record);
         if (!checkedClean) {

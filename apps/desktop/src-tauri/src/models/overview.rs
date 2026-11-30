@@ -73,7 +73,8 @@ pub(crate) struct WorkerApplicationReceipt {
     stage: WorkerApplicationStage,
     status: WorkerApplicationStatus,
     detail: String,
-    source_identity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_identity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     input_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

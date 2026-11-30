@@ -53,6 +53,7 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
     if (applicationVerification) {
       Object.assign(manifest.scripts, { start: "node app.cjs", verify: "node verify.cjs" });
       manifest.praxisPreparation = { application: { start: "start", readyPath: "/health" }, verify: "verify" };
+      await writeFile(join(repository, ".gitignore"), "ignored-cache.txt\nprepared.marker\n");
       await writeFile(join(repository, "app.cjs"), "throw new Error('This fixture does not supply an owned application runner.');\n");
       await writeFile(join(repository, "verify.cjs"), 'require("node:fs").writeFileSync("premature.marker", "unowned verification");\n');
     }

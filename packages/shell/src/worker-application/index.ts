@@ -17,10 +17,9 @@ type Stored = NonNullable<ReturnType<Worktrees["find"]>>;
 type Receipt = NonNullable<NonNullable<Stored["record"]["projectReadiness"]>["application"]>;
 type Options = {
   lifecycle: Worktrees; workerId: string; capacity: number;
-  stage: Receipt["stage"]; sourceIdentity: string;
   authorize: () => Promise<void>; budget: (maximum: number) => number;
   progress: (receipt: Receipt) => void;
-};
+} & ({ stage: "pre_assignment"; sourceIdentity?: string } | { stage: "post_work"; sourceIdentity: string });
 
 const messages: Record<string, string> = {
   bind_conflict: "The selected loopback port is already in use. Praxis left the other listener alone.",
@@ -77,24 +76,35 @@ function phaseFailure(reason: string) {
 
 /** Requalifies the worker's current source. Post-work callers supply their current approved source fingerprint. */
 export async function verifyWorkerApplication(options: Options): Promise<Receipt> {
-  const { lifecycle, workerId, capacity, stage, sourceIdentity, authorize, budget, progress } = options;
+  const { lifecycle, workerId, capacity, stage, authorize, budget, progress } = options;
   const applications = lifecycle.applications;
-  let state: Receipt = { stage, status: "unavailable", detail: "", sourceIdentity };
+  let state: Receipt = { stage, status: "unavailable", detail: "" };
   const update = (change: Partial<Receipt>) => { state = { ...state, ...change }; progress(state); };
   const unavailable = (detail: string) => { update({ status: "unavailable", detail }); return state; };
   const first = lifecycle.find(workerId);
-  if (!first?.record.staged || !/^worker_[a-f0-9]{64}$/.test(workerId) || !/^[a-f0-9]{64}$/.test(sourceIdentity) ||
+  if (!first?.record.staged || !/^worker_[a-f0-9]{64}$/.test(workerId) ||
     !Number.isInteger(capacity) || capacity < 1 || capacity > 4) {
     return unavailable("The worker does not have an exact prepared checkout.");
   }
   const executable = await installedOwner();
   if (!executable) return unavailable("Native ownership for worker applications is unavailable on this host.");
   const worktree = first.record;
+  const release = stage === "post_work" ? worktree.native : undefined;
+  if (stage === "post_work" && (worktree.dispatch !== "settled" || !release?.runId ||
+      !["done", "archived"].includes(release.status))) {
+    return unavailable("The exact native worker must settle before post-work application verification.");
+  }
   const checkout = worktree.path;
   const workspace = worktree.source.workspaceRoot;
   if (isWithin(checkout, executable) || isWithin(workspace, executable) || !isAbsolute(checkout)) {
     return unavailable("The native application owner does not match the installed host.");
   }
+  const sourceIdentity = options.sourceIdentity ??
+    await workerApplicationSource(worktree, stage).then(({ fingerprint }) => fingerprint).catch(() => undefined);
+  if (!sourceIdentity || !/^[a-f0-9]{64}$/.test(sourceIdentity)) {
+    return unavailable("The materialized worker source could not be qualified for this verification.");
+  }
+  state = { ...state, sourceIdentity };
   let project;
   try { project = await qualifyProject(await inspectProject(checkout, workspace)); }
   catch { return unavailable("The current checkout's application prerequisites could not be qualified."); }
@@ -109,6 +119,8 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
         current.record.staged.rootAnchor !== worktree.staged!.rootAnchor ||
         current.record.staged.gitAnchor !== worktree.staged!.gitAnchor ||
         ["removing", "removed"].includes(current.record.retention) ||
+        (release && (current.record.dispatch !== "settled" || current.record.native?.taskId !== release.taskId ||
+          current.record.native?.runId !== release.runId || current.record.native?.status !== release.status)) ||
         (await workerApplicationSource(current.record, stage)).fingerprint !== sourceIdentity ||
         !await projectInputsUnchanged(project)) {
       throw new ReportedFailure("The exact approved worker source changed during application verification.");
@@ -172,10 +184,12 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
       ...(browser ? { PLAYWRIGHT_BROWSERS_PATH: browser.path } : {}),
     });
     const pid = owner.pid;
-    if (!pid || !applications.bind(lease, pid, closure)) throw new Error("The native owner could not be bound to its durable lease.");
+    if (!pid || (await owner.send({ command: "register", closure: { path: closure.path, nonce: closure.nonce } })).state !== "registered" ||
+        !applications.bind(lease, pid, closure)) {
+      throw new Error("The native owner could not be bound to its durable lease.");
+    }
     const start = await owner.send({ command: "start", execution: {
       checkout, node: process.execPath, manager: project.tool, startScript: project.application.start, verifyScript: project.verify, port,
-      closurePath: closure.path, closureNonce: closure.nonce,
     } });
     if (start.state === "failed") throw phaseFailure(start.reason);
     if (start.state !== "started") throw new Error("The native owner did not acknowledge application startup.");
@@ -212,8 +226,8 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
     update({ status: authorizationError ? "interrupted" : "failed",
       detail: error instanceof ReportedFailure ? error.message : "The owned application could not be verified." });
   } finally {
-    const closed = owner === undefined || await owner.close().catch(() => false);
-    if (reserved) applications.settle(lease, closed);
+    const acknowledged = owner === undefined || await owner.close().catch(() => false);
+    const closed = reserved ? applications.settle(lease, acknowledged) : acknowledged;
     if (!closed) update({ status: "interrupted", detail: "The native application owner could not be reaped. Its resources remain reserved." });
     update({ cleanup: closed ? "closed" : "unverified", durationMs: Math.round(performance.now() - begun) });
     if (receiptPath) {

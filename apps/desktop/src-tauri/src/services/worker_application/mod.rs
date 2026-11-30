@@ -27,6 +27,7 @@ fn requested() -> bool {
 #[derive(Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    Register { closure: ClosureTarget },
     Start { execution: Execution },
     Observe,
     Verify,
@@ -42,13 +43,19 @@ struct Execution {
     start_script: String,
     verify_script: String,
     port: u16,
-    closure_path: PathBuf,
-    closure_nonce: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClosureTarget {
+    path: PathBuf,
+    nonce: String,
 }
 
 #[derive(Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 enum Reply {
+    Registered,
     Started,
     Waiting,
     Owned { pid: u32 },
@@ -72,6 +79,32 @@ struct Closure<'a> {
     nonce: &'a str,
 }
 
+impl ClosureTarget {
+    fn valid(&self) -> bool {
+        self.path.is_absolute()
+            && self.nonce.len() == 36
+            && self
+                .nonce
+                .bytes()
+                .all(|ch| ch.is_ascii_hexdigit() || ch == b'-')
+    }
+
+    fn write(&self) -> io::Result<()> {
+        let mut proof = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&self.path)?;
+        serde_json::to_writer(
+            &mut proof,
+            &Closure {
+                pid: std::process::id(),
+                nonce: &self.nonce,
+            },
+        )?;
+        proof.sync_all()
+    }
+}
+
 fn name_allowed(value: &str) -> bool {
     (1..=64).contains(&value.len())
         && value.as_bytes()[0].is_ascii_alphanumeric()
@@ -89,12 +122,6 @@ impl Session {
             || !execution.node.is_file()
             || !execution.manager.is_absolute()
             || !execution.manager.is_file()
-            || !execution.closure_path.is_absolute()
-            || execution.closure_nonce.len() != 36
-            || !execution
-                .closure_nonce
-                .bytes()
-                .all(|ch| ch.is_ascii_hexdigit() || ch == b'-')
             || !name_allowed(&execution.start_script)
             || !name_allowed(&execution.verify_script)
         {
@@ -152,22 +179,6 @@ impl Session {
         }
     }
 
-    fn close(self) -> io::Result<()> {
-        settle_job(&self.job)?;
-        let mut proof = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&self.execution.closure_path)?;
-        serde_json::to_writer(
-            &mut proof,
-            &Closure {
-                pid: std::process::id(),
-                nonce: &self.execution.closure_nonce,
-            },
-        )?;
-        proof.sync_all()
-    }
-
     fn handle(&mut self, request: Request) -> Result<Reply, &'static str> {
         match request {
             Request::Observe => {
@@ -204,41 +215,59 @@ impl Session {
     }
 }
 
+fn close(session: Option<Session>, closure: Option<ClosureTarget>) -> io::Result<()> {
+    if let Some(session) = session {
+        settle_job(&session.job)?;
+    }
+    closure.map_or(Ok(()), |target| target.write())
+}
+
 fn run() -> i32 {
     let mut stdin = io::stdin().lock();
     let mut stdout = io::stdout().lock();
     let mut session = None;
+    let mut closure = None;
+    let mut started = false;
     loop {
         let mut line = Vec::new();
         match (&mut stdin).take(LIMIT).read_until(b'\n', &mut line) {
             Ok(0) => {
-                return if session.take().map_or(Ok(()), Session::close).is_ok() {
+                return if close(session, closure).is_ok() {
                     0
                 } else {
                     2
                 };
             }
             Ok(_) if line.last() == Some(&b'\n') => {}
-            _ => return 2,
+            _ => {
+                let _ = close(session, closure);
+                return 2;
+            }
         }
         let Ok(request) = serde_json::from_slice::<Request>(&line) else {
+            let _ = close(session, closure);
             return 2;
         };
-        let close = matches!(request, Request::Close);
+        let closing = matches!(request, Request::Close);
         let reply = match request {
-            Request::Close => session
-                .take()
-                .map_or(Ok(()), Session::close)
+            Request::Close => close(session.take(), closure.take())
                 .map(|()| Reply::Closed)
                 .map_err(|_| "job_cleanup_unverified"),
-            Request::Start { execution } if session.is_none() => match Session::start(execution) {
-                Ok(owned) => {
-                    session = Some(owned);
-                    Ok(Reply::Started)
+            Request::Register { closure: target } if closure.is_none() && target.valid() => {
+                closure = Some(target);
+                Ok(Reply::Registered)
+            }
+            Request::Start { execution } if closure.is_some() && !started => {
+                started = true;
+                match Session::start(execution) {
+                    Ok(owned) => {
+                        session = Some(owned);
+                        Ok(Reply::Started)
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::AddrInUse => Err("bind_conflict"),
+                    Err(_) => Err("application_start_failed"),
                 }
-                Err(error) if error.kind() == io::ErrorKind::AddrInUse => Err("bind_conflict"),
-                Err(_) => Err("application_start_failed"),
-            },
+            }
             request => session
                 .as_mut()
                 .ok_or("invalid_protocol")
@@ -249,9 +278,10 @@ fn run() -> i32 {
             || writeln!(stdout).is_err()
             || stdout.flush().is_err()
         {
+            let _ = close(session, closure);
             return 2;
         }
-        if close {
+        if closing {
             return 0;
         }
     }

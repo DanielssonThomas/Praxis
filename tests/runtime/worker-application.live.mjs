@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, fork } from "node:child_process";
+import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { OperationalStore } from "@praxis/state";
 import { chromium } from "playwright";
-import { readGitLayout } from "../../packages/shell/dist/git-layout.js";
+import { gitDirectoryAnchor, readGitLayout } from "../../packages/shell/dist/git-layout.js";
 import { verifyWorkerApplication } from "../../packages/shell/dist/worker-application/index.js";
 import { ApplicationOwner, installedOwner } from "../../packages/shell/dist/worker-application/helper.js";
 import { prepareWorkerWorktree, workerApplicationSource, workerRootFor } from "../../packages/shell/dist/worker-worktree-git.js";
@@ -68,6 +69,8 @@ async function fixture(t) {
     lockfileVersion: 3, packages: { "": { name: manifest.name, version: manifest.version } },
   }));
   await writeFile(join(repository, ".npmrc"), "audit=false\nfund=false\n");
+  await writeFile(join(repository, ".gitattributes"), "line-ending.txt text eol=lf\n");
+  await writeFile(join(repository, "line-ending.txt"), "tracked text\n");
   await writeFile(join(repository, "application.cjs"), `
 const { spawn } = require("node:child_process");
 const { join } = require("node:path");
@@ -146,10 +149,10 @@ const { setTimeout: delay } = require("node:timers/promises");
     assert.ok(lifecycle.advance(lifecycle.find(id), { staged }));
     return { id, path: record.path, marker };
   };
-  const invoke = async (worker, capacity, seen) => {
+  const invoke = async (worker, capacity, seen, stage = "pre_assignment") => {
     const lifecycle = store.workerWorktrees;
-    const source = await workerApplicationSource(lifecycle.find(worker.id).record, "pre_assignment");
-    return verifyWorkerApplication({ lifecycle, workerId: worker.id, capacity, stage: "pre_assignment",
+    const source = await workerApplicationSource(lifecycle.find(worker.id).record, stage);
+    return verifyWorkerApplication({ lifecycle, workerId: worker.id, capacity, stage,
       sourceIdentity: source.fingerprint, progress: (receipt) => seen.push(receipt), authorize: async () => {}, budget: positiveBudget });
   };
   const directory = (receipt) => join(workspace, "praxis", "artifacts", ...receipt.artifactDirectory.split("/"));
@@ -255,25 +258,119 @@ test("an owned startup failure and a foreign port leave the unrelated listener a
     });
     try {
       const embedded = join(process.execPath, "..", "node_modules", "npm", "bin", "npm-cli.js");
+      const path = join(fixtureApp.root, "foreign-closed.json");
+      const nonce = "1b138bc8-2bad-4b57-a705-56c56f126d35";
+      assert.deepEqual(await helper.send({ command: "register", closure: { path, nonce } }), { state: "registered" });
       const reply = await helper.send({ command: "start", execution: {
         checkout: worker.path, node: process.execPath, manager: embedded, startScript: "start", verifyScript: "verify",
-        port: fixtureApp.neighbourPort, closurePath: join(fixtureApp.root, "foreign-closed.json"),
-        closureNonce: "1b138bc8-2bad-4b57-a705-56c56f126d35",
+        port: fixtureApp.neighbourPort,
       } });
       assert.deepEqual(reply, { state: "failed", reason: "bind_conflict" });
     } finally { assert.equal(await helper.close(), true); }
+    assert.ok(await readFile(join(fixtureApp.root, "foreign-closed.json"), "utf8"));
     assert.equal(await (await fetch(fixtureApp.neighbourUrl)).text(), "unrelated");
   });
 
-test("post-work identity requires new source to be staged and then covers it",
-  { skip, timeout: 30_000 }, async (t) => {
+test("post-work verification covers materialized bytes and runs against the staged changed worker source",
+  { skip, timeout: 45_000 }, async (t) => {
     const fixtureApp = await fixture(t);
     const worker = await fixtureApp.setupWorker("c", "source-coverage");
     const { record } = fixtureApp.store.workerWorktrees.find(worker.id);
     const first = await workerApplicationSource(record, "post_work");
+    await writeFile(join(worker.path, "line-ending.txt"), "tracked text\r\n");
+    assert.notEqual((await workerApplicationSource(record, "post_work")).fingerprint, first.fingerprint);
     await writeFile(join(worker.path, "created-by-worker.cjs"), "module.exports = 'new source';\n");
     await assert.rejects(workerApplicationSource(record, "post_work"), /stage or commit/i);
-    await execute("git", ["-C", worker.path, "add", "--", "created-by-worker.cjs"], { windowsHide: true, timeout: 8_000 });
+    await assert.rejects(workerApplicationSource(record, "pre_assignment"), /stage or commit/i);
+    await writeFile(join(worker.path, "marker.txt"), "changed-worker-source");
+    await execute("git", ["-C", worker.path, "add", "--", "created-by-worker.cjs", "marker.txt"],
+      { windowsHide: true, timeout: 8_000 });
     const second = await workerApplicationSource(record, "post_work");
     assert.notEqual(second.fingerprint, first.fingerprint);
+    assert.equal((await fixtureApp.invoke(worker, 1, [], "post_work")).status, "unavailable");
+    const lifecycle = fixtureApp.store.workerWorktrees;
+    assert.ok(lifecycle.advance(lifecycle.find(worker.id), {
+      dispatch: "settled", retention: "modified",
+      native: { status: "done", taskId: "controlled-post-task", runId: "controlled-post-run", outcome: "completed" },
+    }));
+    await fixtureApp.release({ marker: "changed-worker-source" });
+    const verified = await fixtureApp.invoke(worker, 1, [], "post_work");
+    assert.equal(verified.status, "passed", JSON.stringify(verified));
+    assert.equal(verified.stage, "post_work");
+    assert.equal(verified.sourceIdentity, second.fingerprint);
+    assert.equal(await readFile(join(fixtureApp.directory(verified), "downloads", "marker.txt"), "utf8"), "changed-worker-source");
+  });
+
+test("interrupting the actual controller before Start releases the registered native guardian after restart",
+  { skip, timeout: 20_000 }, async (t) => {
+    const fixtureApp = await fixture(t);
+    const worker = await fixtureApp.setupWorker("1", "lost-before-start");
+    const lifecycle = fixtureApp.store.workerWorktrees;
+    const current = lifecycle.find(worker.id);
+    const source = await workerApplicationSource(current.record, "pre_assignment");
+    const id = "pre-start-recovery";
+    const path = join(fixtureApp.root, "pre-start-closed.json");
+    const nonce = "1b138bc8-2bad-4b57-a705-56c56f126d35";
+    const database = join(fixtureApp.root, "operations.sqlite");
+    const entry = join(fixtureApp.root, "controller.mjs");
+    const closure = { path, nonce, anchor: await gitDirectoryAnchor(fixtureApp.root) };
+    const lease = { id, workerId: worker.id, revision: current.revision, sourceIdentity: source.fingerprint, inputDigest: "test" };
+    await writeFile(entry, `
+import { OperationalStore } from ${JSON.stringify(new URL("../../packages/state/dist/index.js", import.meta.url).href)};
+import { ApplicationOwner } from ${JSON.stringify(new URL("../../packages/shell/dist/worker-application/helper.js", import.meta.url).href)};
+const database = new OperationalStore(${JSON.stringify(database)});
+const leases = database.workerWorktrees.applications;
+if (!leases.reserve(${JSON.stringify(lease)}, 1)) throw new Error("Failed to reserve the app fixture");
+const owner = new ApplicationOwner(${JSON.stringify(await installedOwner())}, ${JSON.stringify(worker.path)}, {
+  SystemRoot: process.env.SystemRoot,
+});
+const response = await owner.send({ command: "register", closure: ${JSON.stringify({ path, nonce })} });
+if (response.state !== "registered" || !leases.bind(${JSON.stringify(id)}, owner.pid, ${JSON.stringify(closure)})) {
+  throw new Error("Native owner exited without registering its closure identity");
+}
+process.send({ guardianPid: owner.pid });
+`);
+    const controller = fork(entry, [], { windowsHide: true, stdio: ["ignore", "ignore", "inherit", "ipc"] });
+    const exited = once(controller, "exit");
+    let guardianPid;
+    try {
+      const [reply] = await Promise.race([
+        once(controller, "message"),
+        exited.then(() => { throw new Error("Native owner exited without registering its closure identity"); }),
+      ]);
+      guardianPid = reply.guardianPid;
+      assert.ok(stillAlive(guardianPid));
+      assert.equal(lifecycle.applications.preventsCleanup(worker.id), true);
+    } finally {
+      if (controller.exitCode === null && controller.signalCode === null) controller.kill();
+      await exited;
+    }
+    const reopened = new OperationalStore(database);
+    try {
+      await until(() => !reopened.workerWorktrees.applications.preventsCleanup(worker.id),
+        "A restarted host could not recover its exact native closure", 5_000);
+      assert.deepEqual(JSON.parse(await readFile(path, "utf8")), { pid: guardianPid, nonce });
+      assert.ok(reopened.workerWorktrees.applications.reserve({ ...lease, id: "next" }, 1));
+      await until(() => !stillAlive(guardianPid), "The test-owned guardian did not exit", 3_000);
+    } finally { reopened.close(); }
+  });
+
+test("the native launcher normalizes benign Windows path spelling before admission",
+  { skip, timeout: 20_000 }, async (t) => {
+    const original = process.env.PRAXIS_WORKER_APPLICATION_HELPER;
+    const canonical = await installedOwner();
+    assert.ok(canonical);
+    try {
+      const spelling = win32.toNamespacedPath(canonical[0].toLowerCase() + canonical.slice(1));
+      assert.notEqual(spelling, canonical);
+      process.env.PRAXIS_WORKER_APPLICATION_HELPER = spelling;
+      assert.equal(await installedOwner(), canonical);
+      const example = await fixture(t);
+      const worker = await example.setupWorker("2", "startup-fails");
+      const result = await example.invoke(worker, 1, []);
+      assert.equal(result.cleanup, "closed");
+      assert.match(result.detail, /stopped/);
+    } finally {
+      process.env.PRAXIS_WORKER_APPLICATION_HELPER = original;
+    }
   });

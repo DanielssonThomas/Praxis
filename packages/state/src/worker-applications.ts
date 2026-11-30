@@ -7,7 +7,7 @@ export type WorkerApplicationReceipt = {
   stage: "pre_assignment" | "post_work";
   status: "waiting_capacity" | "starting" | "verifying" | "passed" | "failed" | "unavailable" | "interrupted";
   detail: string;
-  sourceIdentity: string;
+  sourceIdentity?: string;
   inputDigest?: string;
   artifactDirectory?: string;
   endpoint?: string;
@@ -17,15 +17,17 @@ export type WorkerApplicationReceipt = {
 
 type Reservation = { id: string; workerId: string; revision: number; sourceIdentity: string; inputDigest: string };
 type Closure = { path: string; nonce: string; anchor: string };
-type Active = { id: string; ownerPid: number; helperPid: number | null; status: "active" | "releasing";
+type Lease = { id: string; ownerPid: number; helperPid: number | null; status: "active" | "releasing" | "closed" | "interrupted";
   closurePath: string | null; closureNonce: string | null; closureAnchor: string | null };
+const leaseFields = `id, owner_pid AS ownerPid, helper_pid AS helperPid, status,
+  closure_path AS closurePath, closure_nonce AS closureNonce, closure_anchor AS closureAnchor`;
 
 function alive(pid: number) {
   try { process.kill(pid, 0); return true; }
   catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
 
-function provedClosed(entry: Active) {
+function provedClosed(entry: Lease) {
   if (entry.helperPid === null) return true;
   const { closurePath, closureNonce, closureAnchor } = entry;
   if (!closurePath || !isAbsolute(closurePath) || !closureNonce || !closureAnchor) return false;
@@ -67,11 +69,10 @@ export class WorkerApplications {
   constructor(private readonly database: DatabaseSync) {}
 
   private recover() {
-    const entries = this.database.prepare(`SELECT id, owner_pid AS ownerPid, helper_pid AS helperPid, status,
-      closure_path AS closurePath, closure_nonce AS closureNonce, closure_anchor AS closureAnchor
-      FROM worker_application_lease WHERE status IN ('active', 'releasing')`).all() as Active[];
+    const entries = this.database.prepare(`SELECT ${leaseFields} FROM worker_application_lease
+      WHERE status IN ('active', 'releasing')`).all() as Lease[];
     for (const entry of entries) {
-      if ((entry.status === "active" && alive(entry.ownerPid)) || !provedClosed(entry)) continue;
+      if ((entry.status === "active" && entry.helperPid === null && alive(entry.ownerPid)) || !provedClosed(entry)) continue;
       this.database.prepare(`UPDATE worker_application_lease SET status='interrupted'
         WHERE id=? AND owner_pid=? AND helper_pid IS ? AND status=?`).run(entry.id, entry.ownerPid, entry.helperPid, entry.status);
     }
@@ -111,9 +112,16 @@ export class WorkerApplications {
       .get(id, workerId, process.pid, pid));
   }
 
-  settle(id: string, closed: boolean) {
+  settle(id: string, acknowledged: boolean) {
+    const entry = this.database.prepare(`SELECT ${leaseFields} FROM worker_application_lease WHERE id=? AND owner_pid=?`)
+      .get(id, process.pid) as Lease | undefined;
+    if (!entry) return false;
+    // A registered guardian can independently prove closure after its reply was lost.
+    const closed = entry.helperPid === null ? acknowledged : provedClosed(entry);
     this.database.prepare(`UPDATE worker_application_lease SET status=?
-      WHERE id=? AND owner_pid=? AND status='active'`).run(closed ? "closed" : "releasing", id, process.pid);
+      WHERE id=? AND owner_pid=? AND helper_pid IS ? AND status IN ('active','releasing','interrupted')`)
+      .run(closed ? "closed" : "releasing", id, process.pid, entry.helperPid);
+    return closed;
   }
 
   preventsCleanup(workerId: string) {
