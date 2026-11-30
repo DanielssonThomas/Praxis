@@ -1,0 +1,15 @@
+<form aria-label="Prepared worker preference" (submit)="select($event)">
+  <fieldset [disabled]="disabled()">
+    <legend>Prepared Hermes worker</legend>
+    <label>Prepared worker profile
+      <input name="profile" [value]="name()" (input)="name.set($any($event.target).value)"
+        pattern="[a-z0-9]+(?:-[a-z0-9]+)*" maxlength="64" required spellcheck="false" />
+    </label>
+    <p>Choose an existing named file-capable profile on the managed Hermes dispatcher.</p>
+    @if (profile(); as saved) { <p>Selected {{ saved.name }} · {{ saved.provider }} · {{ saved.model }}</p> }
+    @if (!unavailable()) { <button praxisButton type="submit">Use worker profile</button> }
+    @else { <p>The managed Hermes worker runtime is unavailable.</p> }
+    @if (profile()) { <button praxisButton type="button" (click)="clear()">Clear worker profile</button> }
+  </fieldset>
+  @if (notice()) { <p role="status">{{ notice() }}</p> }
+</form>

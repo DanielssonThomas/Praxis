@@ -4,6 +4,7 @@ pub(crate) mod ipc_error;
 pub(crate) mod jira_investigation;
 pub(crate) mod kanban;
 pub(crate) mod manager;
+pub(crate) mod manager_delegation;
 pub(crate) mod manager_workflow;
 pub(crate) mod overview;
 pub(crate) mod presentation;

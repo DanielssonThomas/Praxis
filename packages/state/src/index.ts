@@ -20,7 +20,10 @@ import { initializeWorkspaces, WorkspaceRegistry, WorkspaceRegistryError } from 
 import { initializeWorkerWorktrees, WorkerWorktrees } from "./worker-worktrees.js";
 import { initializeProviderInvestigations, ProviderInvestigations, InvestigationStoreError } from "./provider-investigation.js";
 import { WorkspaceRelocationConflict } from "./workspace-relocations.js";
+import { initializeManagerDelegations, ManagerDelegations } from "./manager-delegations.js";
+import type { ManagedDelegation, PreparedWorkerProfile } from "./manager-delegations.js";
 export { managementWorkSchema } from "./management.js";
+export type { ManagedDelegation, ManagedWorkflowAdoption, PreparedWorkerProfile } from "./manager-delegations.js";
 export type { ManagementClaim, ManagementEntry, ManagementWork } from "./management.js";
 export { WorkspaceRegistryError } from "./workspaces.js";
 export { InvestigationStoreError } from "./provider-investigation.js";
@@ -117,6 +120,7 @@ export class OperationalStore {
   #workspaces?: WorkspaceRegistry;
   #workerWorktrees?: WorkerWorktrees;
   #providerInvestigations?: ProviderInvestigations;
+  #managerDelegations?: ManagerDelegations;
 
   constructor(path: string) {
     this.#database = storage("open", () => new DatabaseSync(path, { timeout: 5_000 }));
@@ -161,6 +165,68 @@ export class OperationalStore {
       );
     }
     return this.#providerInvestigations;
+  }
+
+  get managerDelegations(): ManagerDelegations {
+    if (!this.#managerDelegations) {
+      this.#transaction(() => initializeManagerDelegations(this.#database));
+      this.#managerDelegations = new ManagerDelegations(this.#database);
+    }
+    return this.#managerDelegations;
+  }
+
+  selectPreparedWorker(workspaceId: ManagedDelegation["workspaceId"], profile: PreparedWorkerProfile | undefined): void {
+    const workspaces = this.workspaces;
+    const delegations = this.managerDelegations;
+    this.#transaction(() => {
+      workspaces.requireSelected(workspaceId);
+      delegations.selectProfile(workspaceId, profile);
+    });
+  }
+
+  recordManagerDelegation(delegation: ManagedDelegation, task: Task, session: Session, event: Event, authorize?: () => void): ManagedDelegation {
+    const workspaces = this.workspaces;
+    const delegations = this.managerDelegations;
+    return this.#transaction(() => {
+      workspaces.requireSelected(delegation.workspaceId);
+      const previous = delegations.request(delegation.requestId);
+      if (previous) {
+        if (previous.inputDigest === delegation.inputDigest) return previous;
+        throw new OperationalStoreError("identity_conflict", "This submission already records a different task.");
+      }
+      const profile = delegations.profile(delegation.workspaceId);
+      const checkout = workspaces.registeredCheckout(delegation.workspaceId, delegation.repositoryId, delegation.checkoutId);
+      if (profile?.identity !== delegation.profile.identity || !checkout ||
+          createHash("sha256").update(JSON.stringify(checkout)).digest("hex") !== delegation.checkoutIdentity) {
+        throw new WorkspaceRegistryError("conflict", "The selected worker profile or checkout changed. Review the task scope again.");
+      }
+      if (delegation.taskId !== task.id || delegation.sessionId !== session.id || session.taskId !== task.id
+          || delegation.requestId !== event.id || event.subject.kind !== "task" || event.subject.id !== task.id
+          || event.kind !== "action.requested" || event.details?.type !== "action_request"
+          || event.details.action.kind !== "task.delegate" || event.details.action.target.kind !== "task"
+          || event.details.action.target.id !== task.id) {
+        throw new OperationalStoreError("invalid_record", "The Manager delegation records identify different tasks.");
+      }
+      authorize?.();
+      if (this.recordTask(task) !== "inserted" || this.recordSession(session) !== "inserted" || this.appendEvent(event) !== "inserted") {
+        throw new OperationalStoreError("identity_conflict", "The Manager delegation record is already in use.");
+      }
+      delegations.insert(delegation);
+      return delegation;
+    });
+  }
+
+  claimPreparedManagerDispatch(current: Parameters<WorkerWorktrees["advance"]>[0], brief: string, authorize: () => void) {
+    const delegations = this.managerDelegations;
+    const lifecycle = this.workerWorktrees;
+    return this.#transaction(() => {
+      const enrollment = delegations.request(current.record.requestId);
+      if (!enrollment || enrollment.taskId !== current.record.taskId || enrollment.sessionId !== current.record.sessionId) {
+        throw new OperationalStoreError("invalid_record", "The prepared dispatch is missing its exact local enrollment.");
+      }
+      authorize();
+      return lifecycle.advance(current, { dispatch: "submitting", preparedBrief: brief });
+    });
   }
 
   close(): void {

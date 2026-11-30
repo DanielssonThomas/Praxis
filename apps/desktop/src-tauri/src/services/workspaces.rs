@@ -10,7 +10,7 @@ use reqwest::header::{AUTHORIZATION, HeaderValue};
 use reqwest::{Method, StatusCode};
 use std::time::Duration;
 
-const SCOPE: &str = "workspaces";
+pub(crate) const SCOPE: &str = "workspaces";
 const TIMEOUT: Duration = Duration::from_secs(10);
 const RESPONSE_LIMIT: usize = 128 * 1024;
 

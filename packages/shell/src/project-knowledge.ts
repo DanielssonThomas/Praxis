@@ -165,6 +165,23 @@ export async function managerKnowledgeBriefing(
     registeredRepositories: total, includedRepositories: sources.length, examinedRepositories: examined.length, sources }, verify: verifyEvidence };
 }
 
+export function workerKnowledgeFacts(registry: Registry, workspaceId: WorkspaceId, repositoryId: string, checkoutId: string, revision: string) {
+  registry.requireSelected(workspaceId);
+  try {
+    const current = scope(registry, workspaceId);
+    const snapshot = current.read([repositoryId])[0]?.current;
+    if (snapshot?.checkoutId !== checkoutId || snapshot.commit !== revision) return [];
+    const evidence = current.snapshotEvidence(snapshot);
+    return snapshot.facts.filter((fact) => fact.category !== "alias" && fact.category !== "purpose" &&
+      evidence.factCurrent(snapshot, fact)).slice(0, 6).map(({ category, summary, source }) => ({
+        category, summary: summary.slice(0, 200), path: source.path, revision: source.commit,
+      }));
+  } catch (error) {
+    if (error instanceof WorkspaceRegistryError) throw error;
+    return [];
+  }
+}
+
 export function projectKnowledgeRoutesFromEnv() {
   const { PRAXIS_OPERATOR_TOKEN_DIGEST: digest, PRAXIS_MCP_CONFIG_FILE: authorityFile } = process.env;
   if (!digest || !authorityFile) return;

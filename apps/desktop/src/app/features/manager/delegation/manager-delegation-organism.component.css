@@ -1,0 +1,9 @@
+:host { display: block; }
+section { margin-block: .75rem; }
+header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .75rem; }
+fieldset { display: grid; gap: .75rem; margin-block: .75rem; }
+label { display: grid; gap: .35rem; max-width: 42rem; }
+input, select, textarea { min-width: 0; width: 100%; padding: .45rem; font: inherit; }
+textarea { resize: vertical; }
+article { padding-block: .55rem; border-block-start: 1px solid currentColor; overflow-wrap: anywhere; }
+.summary { white-space: pre-wrap; }

@@ -3,12 +3,13 @@ import { HostLaunchService } from "../../native/host-launch.service";
 import { ButtonAtom } from "../../ui/button/button-atom.component";
 import { OperatorUnlockMolecule } from "../../ui/operator-unlock/operator-unlock-molecule.component";
 import { ManagerConversationOrganism } from "./conversation/manager-conversation-organism.component";
+import { ManagerDelegationOrganism } from "./delegation/manager-delegation-organism.component";
 import { ManagerService } from "./manager.service";
 import { WorkflowOrganism } from "./workflow/workflow-organism.component";
 
 @Component({
   selector: "praxis-manager",
-  imports: [ButtonAtom, OperatorUnlockMolecule, ManagerConversationOrganism, WorkflowOrganism],
+  imports: [ButtonAtom, OperatorUnlockMolecule, ManagerConversationOrganism, ManagerDelegationOrganism, WorkflowOrganism],
   templateUrl: "./manager-template.component.html",
   styleUrl: "./manager-template.component.css",
 })

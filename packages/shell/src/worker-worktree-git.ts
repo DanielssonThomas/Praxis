@@ -85,6 +85,32 @@ export async function resolveWorkerBase(checkout: ExactCheckout, base: string) {
   return revision;
 }
 
+export async function workerInstructions(checkout: ExactCheckout, revision: string, ownedPaths: string[]) {
+  if (!objectId.test(revision)) throw new Error("An approved Git revision is required for instructions.");
+  await verifyRegisteredCheckout(checkout);
+  const candidates = new Set(["AGENTS.md"]);
+  for (const path of ownedPaths) {
+    const parts = path.split("/");
+    for (let depth = 1; depth < parts.length; depth++) candidates.add(parts.slice(0, depth).join("/") + "/AGENTS.md");
+  }
+  const entries = (await git(checkout.path, "ls-tree", "-z", revision, "--", ...[...candidates].slice(0, 96)))
+    .split("\0").filter(Boolean);
+  const sources: { path: string; text: string }[] = [];
+  let omitted = candidates.size > 96;
+  for (const entry of entries) {
+    const match = /^100(?:644|755) blob ([a-f0-9]{40,64})\t([^\r\n]+)$/.exec(entry);
+    if (!match || !candidates.has(match[2]) || sources.length === 6) { omitted = true; continue; }
+    const [, blob, path] = match;
+    const text = (await git(checkout.path, "cat-file", "blob", blob)).trim();
+    if (text.length > 1_300 || /(?:\p{Cf}|[\u0000-\u0008\u000b\u000c\u000e-\u001f]|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-(?:proj-)?|gh[pousr]_)[A-Za-z0-9_-]{16,}|\bBearer\s+[A-Za-z0-9._~-]{24,})/iu.test(text)) {
+      omitted = true;
+      continue;
+    }
+    if (text) sources.push({ path, text });
+  }
+  return { sources, omitted };
+}
+
 function requireOwnedTarget(record: Record): void {
   if (!/^worker_[a-f0-9]{64}$/.test(record.id) ||
       record.branch !== "praxis/worker/" + record.id.slice("worker_".length) ||
@@ -259,6 +285,15 @@ export async function workerApplicationSource(record: Record, stage: "pre_assign
     throw new Error("The worker source changed during inspection.");
   }
   return { head, fingerprint: createHash("sha256").update(head).update("\0").update(changed).update("\0").update(materialized).digest("hex") };
+}
+
+export async function workerChangedPaths(record: Record, ownedPaths: string[]): Promise<string[]> {
+  const paths = (await git(record.path, "diff", "--name-only", "--no-ext-diff", "--no-textconv", "--no-renames", "-z",
+    record.source.revision, "--")).split("\0").filter(Boolean);
+  if (paths.length > 128 || paths.some((path) => !ownedPaths.some((owned) => path === owned || path.startsWith(owned + "/")))) {
+    throw new Error("The worker changed a path outside its approved scope.");
+  }
+  return paths;
 }
 
 export async function inspectWorktreeRetention(record: Record): Promise<"modified" | "unpublished" | "clean"> {

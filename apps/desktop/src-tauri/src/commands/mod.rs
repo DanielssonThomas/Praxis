@@ -32,6 +32,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             manager::unlock_manager,
             manager::manager_catalog,
             manager::manager_workflow,
+            manager::manager_delegation,
             manager::lock_manager,
             manager::manager_turn,
             manager::reset_manager,

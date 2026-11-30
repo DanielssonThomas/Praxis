@@ -26,6 +26,7 @@ export class DesktopBridge {
   readonly openSetupProviderPage = commands.openSetupProviderPage;
   readonly unlockManager = commands.unlockManager;
   readonly managerWorkflow = commands.managerWorkflow;
+  readonly managerDelegation = commands.managerDelegation;
   readonly managerCatalog = commands.managerCatalog;
   readonly lockManager = commands.lockManager;
   readonly resetManager = commands.resetManager;

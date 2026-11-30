@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -45,6 +46,28 @@ async function startOwnedHost(t, environment = {}, initialProfile) {
   const probe = () => fetch(new URL("/api/desktop/status", origin), { signal: AbortSignal.timeout(2_000) });
   return { host, exit, probe, settings };
 }
+
+test("Manager delegation has a local operator entry and reports missing workspace prerequisites", { timeout: 10_000 }, async (t) => {
+  const operator = "synthetic-manager-delegation-operator";
+  const { probe } = await startOwnedHost(t, {
+    PRAXIS_OPERATOR_TOKEN_DIGEST: createHash("sha256").update(operator).digest("hex"),
+    PRAXIS_HERMES_ORIGIN: "http://127.0.0.1:9/p/praxis-manager",
+    PRAXIS_HERMES_API_KEY: "synthetic-manager-delegation",
+  }, "praxis-manager");
+  const status = await probe();
+  const endpoint = new URL("/api/manager/delegation", status.url);
+  const request = (authorization) => fetch(endpoint, {
+    method: "POST", body: JSON.stringify({ kind: "list" }),
+    headers: { "content-type": "application/json", origin: endpoint.origin, ...(authorization && { authorization }) },
+    signal: AbortSignal.timeout(2_000),
+  });
+  assert.equal((await request()).status, 401);
+  const view = await request(`Bearer ${operator}`);
+  assert.equal(view.status, 200);
+  assert.deepEqual(await view.json(), {
+    workspaceId: null, checkouts: [], profile: null, requests: [], availability: "workspace_required",
+  });
+});
 
 test("the desktop-owned host closes when its private launch pipe ends", { timeout: 10_000 }, async (t) => {
   const { host, exit, probe } = await startOwnedHost(t);

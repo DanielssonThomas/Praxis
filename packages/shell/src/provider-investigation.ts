@@ -203,5 +203,5 @@ export function providerInvestigationRoutesFromEnv() {
     return true;
   }
 
-  return { close: () => { workflow.close(); active?.store.close(); }, serve };
+  return { close: () => { workflow.close(); active?.store.close(); }, serve, workflow };
 }

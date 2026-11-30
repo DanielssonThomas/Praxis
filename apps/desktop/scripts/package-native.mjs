@@ -82,7 +82,7 @@ try {
     "desktop-setup-manager-profile.mjs",
     "desktop-setup-shared-codex.mjs", "desktop-setup-policy.mjs",
     "desktop-setup-hermes.mjs", "desktop-setup-models.mjs", "hermes-codex-models.py", "hermes-manager-context.py",
-    "hermes-manager-skills.py", "praxis-workspace-init.md",
+    "hermes-manager-skills.py", "praxis-workspace-init.md", "hermes-worker-qualification.py",
   ]) {
     await cp(join(repository, "scripts", file), join(setup, file));
   }

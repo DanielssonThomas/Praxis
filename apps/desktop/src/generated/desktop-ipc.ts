@@ -21,6 +21,7 @@ export const commands = {
 	unlockManager: (token: string, options?: InvokeOptions) => typedError<ManagerHistory_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_manager", { token }, options)),
 	managerCatalog: (kind: ManagerCatalogKind, options?: InvokeOptions) => typedError<ManagerCatalogEntry[], WorkflowError>(__TAURI_INVOKE("manager_catalog", { kind }, options)),
 	managerWorkflow: (request: ManagerWorkflowRequest_Deserialize, options?: InvokeOptions) => typedError<ManagerWorkflowView_Serialize, WorkflowError>(__TAURI_INVOKE("manager_workflow", { request }, options)),
+	managerDelegation: (request: ManagerDelegationRequest_Deserialize, options?: InvokeOptions) => typedError<ManagerDelegationView_Serialize, WorkflowError>(__TAURI_INVOKE("manager_delegation", { request }, options)),
 	lockManager: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_manager", undefined, options),
 	managerTurn: (request: ManagerTurnRequest_Deserialize, output: Channel<ManagerFrame_Deserialize>, options?: InvokeOptions) => typedError<null, WorkflowError>(__TAURI_INVOKE("manager_turn", { request, output }, options)),
 	resetManager: (options?: InvokeOptions) => typedError<null, WorkflowError>(__TAURI_INVOKE("reset_manager", undefined, options)),
@@ -126,6 +127,34 @@ export type DecideActivityRequest = {
 	requestId: string,
 	approvalId: string,
 	decision: OperatorDecision,
+};
+
+export type DelegationWorkflowAdoption = {
+	current: boolean,
+	context: string,
+	inference: string,
+} & DelegationWorkflowReference;
+
+export type DelegationWorkflowReference = {
+	findingKey: string,
+	revision: number,
+	skill: DelegationWorkflowSkill,
+	evidenceDigest: string,
+	explicitSelectors: string[],
+	explicitCount: number,
+	inferredCount: number,
+};
+
+export type DelegationWorkflowSelection = {
+	findingKey: string,
+	revision: number,
+	skillDigest: string,
+};
+
+export type DelegationWorkflowSkill = {
+	skillId: string,
+	version: number,
+	digest: string,
 };
 
 export type DesktopOs = "windows" | "linux" | "macos" | "other";
@@ -853,6 +882,99 @@ export type ManagerContext_Serialize = {
 	compacted: boolean | null,
 };
 
+export type ManagerDelegationAvailability = "workspace_required" | "runtime_unavailable" | "profile_required" | "checkout_required" | "ready";
+
+export type ManagerDelegationCheckout = {
+	repositoryId: string,
+	checkoutId: string,
+	alias: string,
+	path: string,
+};
+
+export type ManagerDelegationReceipt = ManagerDelegationReceipt_Serialize | ManagerDelegationReceipt_Deserialize;
+
+export type ManagerDelegationReceipt_Deserialize = {
+	requestId: string,
+	title: string,
+	taskId: string,
+	sessionId: string,
+	base: string,
+	revision: string,
+	branch?: string | null,
+	nativeId?: string | null,
+	stage: string,
+	retention?: string | null,
+	result?: ManagerDelegationResult_Deserialize | null,
+	workflow?: DelegationWorkflowAdoption | null,
+};
+
+export type ManagerDelegationReceipt_Serialize = {
+	requestId: string,
+	title: string,
+	taskId: string,
+	sessionId: string,
+	base: string,
+	revision: string,
+	branch: string | null,
+	nativeId: string | null,
+	stage: string,
+	retention: string | null,
+	result: ManagerDelegationResult_Serialize | null,
+	workflow: DelegationWorkflowAdoption | null,
+};
+
+export type ManagerDelegationRequest = ManagerDelegationRequest_Serialize | ManagerDelegationRequest_Deserialize;
+
+export type ManagerDelegationRequest_Deserialize = { kind: "list"; workspaceId?: string | null } | { kind: "read_profile"; workspaceId: string } | { kind: "select_profile"; workspaceId: string; profile?: string | null } | { kind: "archive_reviewed"; workspaceId: string; requestId: string } | { kind: "create"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; ownedPaths: string[]; dependencies: string[]; uncertainties: string[]; workflow?: DelegationWorkflowSelection | null };
+
+export type ManagerDelegationRequest_Serialize = { kind: "list"; workspaceId?: string } | { kind: "read_profile"; workspaceId: string } | { kind: "select_profile"; workspaceId: string; profile: string | null } | { kind: "archive_reviewed"; workspaceId: string; requestId: string } | { kind: "create"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; ownedPaths: string[]; dependencies: string[]; uncertainties: string[]; workflow?: DelegationWorkflowSelection };
+
+export type ManagerDelegationResult = ManagerDelegationResult_Serialize | ManagerDelegationResult_Deserialize;
+
+export type ManagerDelegationResultStatus = "verifying" | "complete" | "review_required" | "interrupted";
+
+export type ManagerDelegationResult_Deserialize = {
+	runId: string,
+	status: ManagerDelegationResultStatus,
+	detail: string,
+	summary?: string | null,
+	changedPaths?: string[] | null,
+	sourceIdentity?: string | null,
+	application?: WorkerApplicationReceipt_Deserialize | null,
+};
+
+export type ManagerDelegationResult_Serialize = {
+	runId: string,
+	status: ManagerDelegationResultStatus,
+	detail: string,
+	summary: string | null,
+	changedPaths: string[] | null,
+	sourceIdentity: string | null,
+	application: WorkerApplicationReceipt_Serialize | null,
+};
+
+export type ManagerDelegationView = ManagerDelegationView_Serialize | ManagerDelegationView_Deserialize;
+
+export type ManagerDelegationView_Deserialize = {
+	workspaceId?: string | null,
+	availability: ManagerDelegationAvailability,
+	checkouts: ManagerDelegationCheckout[],
+	profile?: PreparedWorkerProfile | null,
+	requests: ManagerDelegationReceipt_Deserialize[],
+	workflows?: DelegationWorkflowReference[],
+	created?: ManagerDelegationReceipt_Deserialize | null,
+};
+
+export type ManagerDelegationView_Serialize = {
+	workspaceId: string | null,
+	availability: ManagerDelegationAvailability,
+	checkouts: ManagerDelegationCheckout[],
+	profile: PreparedWorkerProfile | null,
+	requests: ManagerDelegationReceipt_Serialize[],
+	workflows: DelegationWorkflowReference[],
+	created: ManagerDelegationReceipt_Serialize | null,
+};
+
 export type ManagerFrame = ManagerFrame_Serialize | ManagerFrame_Deserialize;
 
 export type ManagerFrame_Deserialize = { kind: "snapshot"; snapshot: SessionSnapshot; usage: UsageMeasurement_Deserialize; resources?: ManagerResource_Deserialize[] | null; actions?: ManagerAction[]; context?: ManagerContext_Deserialize | null } | { kind: "error" };
@@ -1090,6 +1212,12 @@ export type PortableSettings_Serialize = {
 	projectPreparation?: ProjectPreparationMode,
 	workerApplicationCapacity?: number,
 	reports?: ReportPreferences_Serialize,
+};
+
+export type PreparedWorkerProfile = {
+	name: string,
+	provider: string,
+	model: string,
 };
 
 export type ProjectCacheUse = "cold" | "warm";
