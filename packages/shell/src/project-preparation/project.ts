@@ -9,6 +9,8 @@ const files = ["package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm
   "bun.lock", "bun.lockb", ".npmrc", "pnpm-workspace.yaml", ".node-version", ".nvmrc", ".tool-versions"] as const;
 const foreign = ["yarn.lock", "bun.lock", "bun.lockb"] as const;
 const scriptName = /^[A-Za-z0-9][A-Za-z0-9:_-]{0,63}$/;
+const readyPath = z.string().max(200).regex(/^\/(?:[A-Za-z0-9_~.-]+\/?)*$/)
+  .refine((value) => value.split("/").every((part) => part !== "." && part !== ".."));
 const declaration = z.object({
   packageManager: z.string().optional(),
   engines: z.object({ node: z.string().optional(), npm: z.string().optional(), pnpm: z.string().optional() }).optional(),
@@ -19,6 +21,10 @@ const declaration = z.object({
   praxisPreparation: z.strictObject({
     verify: z.string().regex(scriptName).optional(),
     browsers: z.array(z.enum(["chromium", "firefox", "webkit"])).min(1).max(3).optional(),
+    application: z.strictObject({
+      start: z.string().regex(scriptName),
+      readyPath: readyPath.default("/"),
+    }).optional(),
   }).optional(),
 });
 
@@ -115,7 +121,11 @@ export async function qualifyProject(project: Project) {
   if (verify && !Object.hasOwn(parsed.scripts ?? {}, verify)) {
     throw new PreparationUnavailable("The declared application verification script is missing from the project manifest.");
   }
-  return { ...project, version, tool, verify, browsers: [...new Set(parsed.praxisPreparation?.browsers ?? [])] };
+  const application = parsed.praxisPreparation?.application;
+  if (application && (!verify || !Object.hasOwn(parsed.scripts ?? {}, application.start) || verify === application.start)) {
+    throw new PreparationUnavailable("The application needs distinct declared start and verification scripts.");
+  }
+  return { ...project, version, tool, verify, application, browsers: [...new Set(parsed.praxisPreparation?.browsers ?? [])] };
 }
 
 export async function projectInputsUnchanged(project: Project) {

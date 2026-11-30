@@ -55,6 +55,16 @@
               </div>
             }
           </dl>
+          @if (readiness.application; as app) {
+            <dl aria-label="Worker application evidence">
+              <div><dt>Application check</dt><dd>{{ app.stage === "pre_assignment" ? "Before assignment" : "After worker changes" }}</dd></div>
+              @if (app.endpoint) { <div><dt>Session endpoint</dt><dd class="identity">{{ app.endpoint }}</dd></div> }
+              @if (app.artifactDirectory) { <div><dt>Workspace artifacts</dt><dd class="identity">{{ app.artifactDirectory }}</dd></div> }
+              @if (app.cleanup) {
+                <div><dt>Application resources</dt><dd>{{ app.cleanup === "closed" ? "Closed" : "Ownership retained for recovery" }}</dd></div>
+              }
+            </dl>
+          }
         </section>
       }
       <praxis-session-control [sessionId]="pane().session.id" [control]="pane().control" />

@@ -13,9 +13,11 @@ import { z } from "zod";
 import { confirmedTaskApproval, delegationRequest } from "./task-approval.js";
 import { prepareProject, stoppedReadiness } from "./project-preparation/index.js";
 import { workerBrowserDirectory } from "./project-preparation/browser.js";
+import { verifyWorkerApplication } from "./worker-application/index.js";
 import {
   alreadyRemoved, inspectWorktreeRetention, prepareWorkerWorktree, removeWorkerWorktree,
   resolveWorkerBase, verifyWorkerPreparation, workerRootFor,
+  workerApplicationSource,
 } from "./worker-worktree-git.js";
 
 const checkoutId = z.string().regex(/^checkout_[a-f0-9-]{36}$/);
@@ -118,7 +120,8 @@ export class HermesWorktreeService implements TaskDelegation {
     const identity = { path: checkout.path, repositoryAnchor: checkout.repositoryAnchor,
       checkoutAnchor: checkout.checkoutAnchor, checkoutRootAnchor: checkout.checkoutRootAnchor };
     const mode: ProjectPreparationMode = settings?.projectPreparation ?? "on_demand";
-    return { enrollment, task, session, identity, workspaceRoot: workspace.root, mode };
+    return { enrollment, task, session, identity, workspaceRoot: workspace.root, mode,
+      applicationCapacity: settings?.workerApplicationCapacity ?? 2 };
   }
 
   private async plan(request: Request) {
@@ -134,7 +137,8 @@ export class HermesWorktreeService implements TaskDelegation {
       workspaceRoot, worktreeRoot: worktreeRoot.path, worktreeRootAnchor: worktreeRoot.anchor,
     };
     const board = this.board.worktreeBoard;
-    const scopeDigest = fingerprint(["hermes-worktree", request, enrollment, task, session, source, board, admission.mode]);
+    const scopeDigest = fingerprint(["hermes-worktree", request, enrollment, task, session, source, board,
+      admission.mode, admission.applicationCapacity]);
     const id = "worker_" + fingerprint([request.requestId, session.id]);
     return { admission, enrollment, task, session, source, board, scopeDigest, id };
   }
@@ -173,6 +177,14 @@ export class HermesWorktreeService implements TaskDelegation {
       let checkedClean = false;
       const readiness = await prepareProject({
         checkout: record.path, workspace: record.source.workspaceRoot, revision: record.source.revision, mode: plan.admission.mode,
+        runApplication: async (authorize, budget, progress) => {
+          const source = await workerApplicationSource(allocated.record, "pre_assignment");
+          if (source.head !== record.source.revision || source.changed) throw invalidated();
+          return verifyWorkerApplication({
+            lifecycle: this.lifecycle, workerId: record.id, capacity: plan.admission.applicationCapacity,
+            stage: "pre_assignment", sourceIdentity: source.fingerprint, authorize, budget, progress,
+          });
+        },
       }, async () => {
         await verifyWorkerPreparation(allocated.record);
         if (!checkedClean) {
@@ -291,7 +303,7 @@ export class HermesWorktreeService implements TaskDelegation {
     const retention = native.status === "review" ? "review"
       : !settled ? "active" : record.retention === "active" ? "review" : record.retention;
     if (!save({ native, dispatch: settled ? "settled" : "queued", retention })) return state;
-    if (!release || native.outcome !== "completed" || !record.staged) return state;
+    if (!release || native.outcome !== "completed" || !record.staged || this.lifecycle.applications.preventsCleanup(record.id)) return state;
     try {
       const checkout = this.store.workspaces.registeredCheckout(record.source.workspaceId, record.source.repositoryId, record.source.checkoutId);
       if (checkout?.path !== record.source.path) throw new Error("The source checkout registration changed.");

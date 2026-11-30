@@ -8,7 +8,13 @@
       <option value="evaluate_migration">Evaluate a manager migration separately</option>
     </select>
   </label>
+  @if (showCapacity()) {
+    <label>
+      Concurrent worker application checks
+      <input #limit type="number" min="1" max="4" step="1" [value]="capacity()" (input)="changeCapacity(limit.valueAsNumber)">
+    </label>
+  }
   <p>Preparation only runs in an approved worker checkout. Migration evaluation leaves dependency files unchanged.</p>
-  <button praxisButton type="button" [disabled]="mode() === saved()" (click)="save()">Save preparation default</button>
+  <button praxisButton type="button" [disabled]="!canSave()" (click)="save()">Save preparation default</button>
   @if (notice()) { <p role="status">{{ notice() }}</p> }
 </fieldset>

@@ -15,6 +15,8 @@ pub(crate) struct PortableSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) project_preparation: Option<ProjectPreparationMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) worker_application_capacity: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) reports: Option<ReportPreferences>,
 }
 

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { lstat, opendir, realpath } from "node:fs/promises";
 import { delimiter, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
@@ -172,6 +173,27 @@ export async function verifyWorkerPreparation(record: Record) {
     throw new Error("The staged revision differs from the approved Git base.");
   }
   return staged;
+}
+
+export async function workerApplicationSource(record: Record, stage: "pre_assignment" | "post_work") {
+  if (!record.staged) throw new Error("The worker checkout has no qualified physical identity.");
+  await inspect(record);
+  const head = (await git(record.path, "rev-parse", "--verify", "HEAD")).trim();
+  if (!objectId.test(head)) throw new Error("The worker revision is unavailable.");
+  const index = (await git(record.path, "ls-files", "-v", "-z")).split("\0").filter(Boolean);
+  if (index.some((entry) => !entry.startsWith("H ")) ||
+    (await git(record.path, "ls-files", "--stage", "-z")).split("\0").some((entry) => entry.startsWith("160000 "))) {
+    throw new Error("The worker has unqualified checkout or submodule state.");
+  }
+  if (stage === "post_work" && await git(record.path, "ls-files", "--others", "-z",
+    "--exclude=node_modules/", "--exclude=.praxis-playwright/")) {
+    throw new Error("Stage or commit new source files before verifying this worker's changes.");
+  }
+  const changed = await git(record.path, "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--");
+  if ((await git(record.path, "rev-parse", "--verify", "HEAD")).trim() !== head) {
+    throw new Error("The worker source changed during inspection.");
+  }
+  return { head, changed: Boolean(changed), fingerprint: createHash("sha256").update(head).update("\0").update(changed).digest("hex") };
 }
 
 export async function inspectWorktreeRetention(record: Record): Promise<"modified" | "unpublished" | "clean"> {

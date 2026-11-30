@@ -28,7 +28,7 @@ const request = {
     action: { schemaVersion: 1, id: "action_worktree_request", kind: "task.delegate", target: { kind: "task", id: task.id } } },
 };
 
-async function prepare(t, { loseReceipt = false, holdVerification = false, launchNative, projectPreparation } = {}) {
+async function prepare(t, { loseReceipt = false, holdVerification = false, launchNative, projectPreparation, applicationVerification = false } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-approved-worktree-")));
   const hosts = [];
   let runtime;
@@ -50,6 +50,12 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
   if (projectPreparation) {
     const manifest = { name: "praxis-prepared-project", version: "1.0.0", private: true,
       packageManager: "npm@11.19.1", scripts: { install: "node materialize.cjs" } };
+    if (applicationVerification) {
+      Object.assign(manifest.scripts, { start: "node app.cjs", verify: "node verify.cjs" });
+      manifest.praxisPreparation = { application: { start: "start", readyPath: "/health" }, verify: "verify" };
+      await writeFile(join(repository, "app.cjs"), "throw new Error('This fixture does not supply an owned application runner.');\n");
+      await writeFile(join(repository, "verify.cjs"), 'require("node:fs").writeFileSync("premature.marker", "unowned verification");\n');
+    }
     await writeFile(join(repository, "package.json"), JSON.stringify(manifest));
     await writeFile(join(repository, "package-lock.json"), JSON.stringify({
       name: manifest.name, version: manifest.version, lockfileVersion: 3, requires: true,
@@ -304,6 +310,18 @@ for (const mode of ["compatible_downloads", "on_demand", "evaluate_migration"]) 
     }
   });
 }
+
+test("an app declaration preserves isolated installs when the native app owner is unavailable", { timeout: 30_000 }, async (t) => {
+  const { host, native } = await prepare(t, { projectPreparation: "compatible_downloads", applicationVerification: true });
+  const decision = await host.request("/api/activity/decision", await approval(host));
+  assert.equal(decision.body.state, "resolved");
+  const { workspace_path: checkout } = JSON.parse(await readFile(native, "utf8"));
+  const readiness = (await pane(host)).worktree.projectReadiness;
+  assert.equal(readiness.status, "prepared", "a declared app should retain its completed dependent install");
+  assert.equal(readiness.phases.find(({ id }) => id === "verification").status, "unavailable");
+  assert.equal(await readFile(join(checkout, "prepared.marker"), "utf8"), "native npm lifecycle");
+  await assert.rejects(access(join(checkout, "premature.marker")), { code: "ENOENT" });
+});
 
 
 test("separate host processes cannot allocate the same worker session twice", { timeout: 30_000 }, async (t) => {

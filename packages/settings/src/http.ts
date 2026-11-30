@@ -81,8 +81,9 @@ export async function serveSettings(request: IncomingMessage, response: ServerRe
         throw new RequestError(415, "Send settings with the application/json content type.");
       }
       const requested = parseSettings(await requestJson(request));
-      const saved = await updateSettings(path, ({ reports, projectPreparation }) => ({
+      const saved = await updateSettings(path, ({ reports, projectPreparation, workerApplicationCapacity }) => ({
         ...requested, reports, projectPreparation: requested.projectPreparation ?? projectPreparation,
+        workerApplicationCapacity: requested.workerApplicationCapacity ?? workerApplicationCapacity,
       }));
       send(response, 200, jsonType, JSON.stringify(saved));
     } else {
