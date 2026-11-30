@@ -23,7 +23,7 @@ export function installManagerFixture({
           if (nextWorkspace) {
             const selection = nextWorkspace;
             nextWorkspace = undefined;
-            await new Promise((resolve) => { pendingWorkspace = resolve; });
+            await new Promise((resolve) => { pendingWorkspace = { id: selection.init.workspaceId, resolve }; });
             pendingWorkspace = undefined;
             workspaceInit = selection.init;
             workspaceHistory = selection.history;
@@ -58,7 +58,8 @@ export function installManagerFixture({
     initRequests: () => initRequests,
     prepareWorkspace: (init, history) => { nextWorkspace = { init, history }; },
     awaitingWorkspace: () => Boolean(pendingWorkspace),
-    finishWorkspace: () => pendingWorkspace?.(),
+    pendingWorkspaceId: () => pendingWorkspace?.id,
+    finishWorkspace: () => pendingWorkspace?.resolve(),
     addSkill: (skill) => skills.push(skill),
     emit(message, stream = streams.length - 1) {
       const current = streams[stream];

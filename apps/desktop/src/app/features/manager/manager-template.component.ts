@@ -1,4 +1,4 @@
-import { Component, effect, inject, untracked } from "@angular/core";
+import { Component, DestroyRef, effect, inject, untracked } from "@angular/core";
 import { HostLaunchService } from "../../native/host-launch.service";
 import { ButtonAtom } from "../../ui/button/button-atom.component";
 import { OperatorUnlockMolecule } from "../../ui/operator-unlock/operator-unlock-molecule.component";
@@ -16,10 +16,11 @@ export class ManagerTemplate {
 
   constructor() {
     const host = inject(HostLaunchService);
-    this.manager.prepareWorkspaceView();
+    const visit = this.manager.prepareWorkspaceView();
+    inject(DestroyRef).onDestroy(() => this.manager.leaveWorkspaceView(visit));
     effect(() => {
       if (host.deviceOperator() && host.managerConnection() === "connected") {
-        untracked(() => this.manager.unlockDevice());
+        untracked(() => this.manager.unlockDevice(visit));
       } else {
         untracked(() => this.manager.revokeDevice());
       }

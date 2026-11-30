@@ -13,6 +13,9 @@ export class ManagerService {
   private readonly native = inject(DesktopBridge);
   private generation = 0;
   private unlockGeneration = 0;
+  private workspaceVisit = 0;
+  private openingWorkspaceVisit: number | undefined;
+  private queuedDeviceVisit: number | undefined;
   private deviceUnlocked = false;
   private devicePaused = false;
   private resetting = false;
@@ -63,12 +66,29 @@ export class ManagerService {
   readonly progress = signal<ManagerProgress | null>(null);
   readonly status = signal(this.supported ? "" : "The desktop Manager connection is unavailable.");
 
-  unlockDevice(): void {
-    if (!this.devicePaused || this.unlocked()) void this.unlock("", true);
+  unlockDevice(visit: number): void {
+    if (visit !== this.workspaceVisit || (this.devicePaused && !this.unlocked())) return;
+    if (this.unlocking() || this.resetting) {
+      if (this.openingWorkspaceVisit !== visit) this.queuedDeviceVisit = visit;
+      return;
+    }
+    void this.unlock("", true);
   }
 
-  prepareWorkspaceView(): void {
+  prepareWorkspaceView(): number {
     this.verifiedWorkspaceView.set(false);
+    this.queuedDeviceVisit = undefined;
+    return ++this.workspaceVisit;
+  }
+
+  leaveWorkspaceView(visit: number): void {
+    if (visit === this.workspaceVisit) this.prepareWorkspaceView();
+  }
+
+  private resumeDeviceUnlock(): void {
+    const visit = this.queuedDeviceVisit;
+    this.queuedDeviceVisit = undefined;
+    if (visit !== undefined) this.unlockDevice(visit);
   }
 
   revokeDevice(): void {
@@ -78,19 +98,22 @@ export class ManagerService {
   async unlock(token: string, fromDevice = false): Promise<void> {
     if (this.unlocking() || this.resetting) return;
     const generation = ++this.unlockGeneration;
+    const visit = this.workspaceVisit;
+    this.openingWorkspaceVisit = visit;
     this.deviceUnlocked = fromDevice;
-    this.prepareWorkspaceView();
+    this.verifiedWorkspaceView.set(false);
     this.unlocking.set(true);
     try {
       const result = await this.native.unlockManager(token);
       if (generation !== this.unlockGeneration) return;
       if (result.status === "error") {
-        this.status.set(this.message(result.error, "The manager connection is unavailable."));
+        if (visit === this.workspaceVisit) this.status.set(this.message(result.error, "The manager connection is unavailable."));
         return;
       }
       if (this.turns().length === 0) this.history.set(result.data.messages);
       this.context.set(result.data.context);
       this.unlocked.set(true);
+      if (visit !== this.workspaceVisit) return;
       const initialization = result.data.workspaceInit ?? null;
       const oldWorkspace = this.workspaceInit()?.workspaceId;
       if (initialization?.workspaceId !== oldWorkspace) {
@@ -114,14 +137,22 @@ export class ManagerService {
         }
       }
     } catch {
-      if (generation === this.unlockGeneration) this.status.set("The manager connection is unavailable.");
+      if (generation === this.unlockGeneration && visit === this.workspaceVisit) {
+        this.status.set("The manager connection is unavailable.");
+      }
     } finally {
-      if (generation === this.unlockGeneration) this.unlocking.set(false);
+      if (generation === this.unlockGeneration) {
+        this.openingWorkspaceVisit = undefined;
+        this.unlocking.set(false);
+        this.resumeDeviceUnlock();
+      }
     }
   }
 
   async lock(pauseDevice = true): Promise<void> {
     this.unlockGeneration++;
+    this.openingWorkspaceVisit = undefined;
+    this.queuedDeviceVisit = undefined;
     this.deviceUnlocked = false;
     if (pauseDevice) this.devicePaused = true;
     this.unlocking.set(true);
@@ -136,7 +167,7 @@ export class ManagerService {
     this.context.set(null);
     this.usage.set(null);
     this.status.set("Manager locked.");
-    this.prepareWorkspaceView();
+    this.verifiedWorkspaceView.set(false);
     this.workspaceHistory.set([]);
     this.turns.update((turns) => turns.filter(({ workspaceId }) => !workspaceId));
     if (this.pending()?.intent) this.pending.set(null);
@@ -147,6 +178,7 @@ export class ManagerService {
       this.status.set("The manager connection is unavailable.");
     } finally {
       this.unlocking.set(false);
+      this.resumeDeviceUnlock();
     }
   }
 
@@ -213,6 +245,7 @@ export class ManagerService {
       return "The Manager conversation could not be reset. Try again.";
     } finally {
       this.resetting = false;
+      this.resumeDeviceUnlock();
     }
   }
 

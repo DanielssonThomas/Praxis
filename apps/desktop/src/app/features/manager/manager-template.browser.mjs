@@ -166,6 +166,44 @@ test("returning to Manager hides prior workspace evidence while the current sele
   assert.equal(await previous.count(), 0);
 });
 
+test("overlapping Manager visits publish only the latest verified workspace", async (t) => {
+  const page = await open(t, wide, "manager-overlapping-workspace-visits", {
+    deviceOperator: true,
+    workspaceInit: { workspaceId: "workspace_a", state: "ready", canRefresh: true },
+    workspaceHistory: [{ role: "assistant", text: "Workspace A evidence." }],
+    history: [{ role: "assistant", text: "Ordinary profile conversation." }],
+  });
+  const evidenceA = page.getByText("Workspace A evidence.", { exact: true });
+  const evidenceB = page.getByText("Workspace B evidence.", { exact: true });
+  const evidenceC = page.getByText("Workspace C evidence.", { exact: true });
+  const prepare = (workspaceId, text) => page.evaluate(({ workspaceId, text }) => window.managerFixture.prepareWorkspace(
+    { workspaceId, state: "ready", canRefresh: true }, [{ role: "assistant", text }],
+  ), { workspaceId, text });
+  await evidenceA.waitFor();
+  await command(page, "/overview");
+  await evidenceA.waitFor({ state: "hidden" });
+  await prepare("workspace_b", "Workspace B evidence.");
+  await command(page, "/manager");
+  await page.waitForFunction(() => window.managerFixture.pendingWorkspaceId() === "workspace_b");
+  await command(page, "/overview");
+  await page.locator("praxis-manager").waitFor({ state: "hidden" });
+  await prepare("workspace_c", "Workspace C evidence.");
+  await command(page, "/manager");
+  await page.locator("praxis-manager").waitFor();
+  await page.evaluate(() => window.managerFixture.finishWorkspace());
+  await page.waitForFunction(() => window.managerFixture.pendingWorkspaceId() === "workspace_c"
+    || document.body.textContent.includes("Workspace B evidence."));
+  assert.equal(await evidenceB.count(), 0, "The abandoned visit's response must not publish workspace B.");
+  assert.equal(await evidenceA.count(), 0);
+  await page.getByText("Ordinary profile conversation.", { exact: true }).waitFor();
+  await command(page, "Ordinary chat while visiting workspace C.");
+  await page.waitForFunction(() => window.managerFixture.requests().length === 1);
+  assert.equal(await page.evaluate(() => window.managerFixture.requests()[0].intent), undefined);
+  await page.evaluate(() => window.managerFixture.finishWorkspace());
+  await evidenceC.waitFor();
+  assert.equal(await evidenceB.count(), 0);
+});
+
 test("a dismissed resource stays dismissed when a later snapshot repeats it", async (t) => {
   const page = await open(t, wide, "manager-dismissal");
   await unlock(page);
