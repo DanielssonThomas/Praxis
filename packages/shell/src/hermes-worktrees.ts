@@ -247,13 +247,20 @@ export class HermesWorktreeService implements TaskDelegation {
     if (!confirmedTaskApproval(this.store, request.requestId, scopeDigest)) throw invalidated();
   }
 
-  private outsideCollaborationReservations(workspaceId: Allocation["source"]["workspaceId"], current: CollaborationAttemptScope): number {
+  private qualifyCollaborationBoard(workspaceId: Allocation["source"]["workspaceId"], current: CollaborationAttemptScope): number {
     const released = this.store.managerCollaborations.releasedAttempts(workspaceId).flatMap((attempt) => {
       const record = this.lifecycle.findRequest(attempt.requestId)?.record;
       return record?.native && record.dispatch !== "unsubmitted" ? [{ ...attempt, native: scope(record) }] : [];
     });
-    if (!released.length) return 0;
     const observed = this.board.observePreparedWorktrees(released.map(({ native }) => native));
+    for (const { requestId, handoff } of current.integration ?? []) {
+      const input = released.find((item) => item.requestId === requestId);
+      const proof = input && observed.get(input.native.key);
+      if (!proof?.workerSettled || proof.outcome !== "completed" ||
+          proof.taskId !== handoff.nativeTaskId || proof.runId !== handoff.runId) {
+        throw new ManagerCollaborationError("collaboration_scope", "An exact reviewed coordinator input is no longer settled.");
+      }
+    }
     const unresolved = released.filter(({ native }) => !observed.get(native.key)?.workerSettled);
     if (unresolved.some(({ planId, roleId }) => current.planId === planId && current.roleId === roleId)) {
       throw new ManagerCollaborationError("collaboration_scope", "An earlier native card for this role is active or unverified.");
@@ -276,7 +283,7 @@ export class HermesWorktreeService implements TaskDelegation {
       const reserved = collaborative ? this.store.reserveCollaborativeWorktree(record, () => {
         if (fingerprint(this.finalAdmission(request, record.taskId)) !== fingerprint(plan.admission)) throw invalidated();
         this.approval(request, expected);
-        return this.outsideCollaborationReservations(record.source.workspaceId, collaborative);
+        return this.qualifyCollaborationBoard(record.source.workspaceId, collaborative);
       }) : this.lifecycle.reserve(record);
       if (!reserved) throw invalidated();
     } catch (error) {
@@ -352,7 +359,7 @@ export class HermesWorktreeService implements TaskDelegation {
         if (fingerprint(this.finalAdmission(request, record.taskId)) !== fingerprint(plan.admission)) throw invalidated();
         this.approval(request, expected);
         if (collaborative) this.store.managerCollaborations.requireCapacity(record.source.workspaceId,
-          this.outsideCollaborationReservations(record.source.workspaceId, collaborative));
+          this.qualifyCollaborationBoard(record.source.workspaceId, collaborative));
       };
       const brief = [
         plan.enrollment.brief, "Approved source revision: " + record.source.revision,
@@ -401,13 +408,16 @@ export class HermesWorktreeService implements TaskDelegation {
     return this.scanning ??= this.observe().finally(() => { this.scanning = undefined; });
   }
 
-  async refreshManaged(workspaceId: Allocation["source"]["workspaceId"]): Promise<void> {
+  async refreshManaged(workspaceId: Allocation["source"]["workspaceId"], preferredPlan?: string): Promise<void> {
     const requireScope = () => { this.store.workspaces.requireSelected(workspaceId); };
     requireScope();
     await this.grants();
+    const collaborations = this.store.managerCollaborations;
     const requests = new Set([
-      ...this.store.managerDelegations.forWorkspace(workspaceId).map(({ requestId }) => requestId),
-      ...this.store.managerCollaborations.reservedRequests(workspaceId),
+      ...this.store.managerDelegations.forWorkspace(workspaceId, true).map(({ requestId }) => requestId),
+      ...collaborations.reservedRequests(workspaceId),
+      ...collaborations.plans(workspaceId, preferredPlan).flatMap(({ id }) =>
+        collaborations.attempts(id).map(({ requestId }) => requestId)),
     ]);
     for (const requestId of requests) {
       requireScope();

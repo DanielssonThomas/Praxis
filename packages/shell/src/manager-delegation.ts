@@ -28,7 +28,7 @@ export type WorkerProfileAuthority = {
 type DelegationDependencies = {
   workers?: WorkerProfileAuthority;
   workflows?: ManagerWorkflow;
-  refresh?(workspaceId: WorkspaceId): Promise<void>;
+  refresh?(workspaceId: WorkspaceId, preferredPlan?: string): Promise<void>;
   activity?(): Promise<ApprovalActivity[]>;
   retryVerification?(requestId: ManagedDelegation["requestId"], workspaceId: WorkspaceId, runId: string): Promise<void>;
 };
@@ -278,7 +278,7 @@ async function createCollaborationAttempt(request: z.infer<typeof requestAttempt
     throw new ManagerCollaborationError("collaboration_scope", "This submission already records a different task.");
   }
   if (roleId === plan.coordinator.id || collaborations.attempts(planId).some((attempt) => attempt.roleId === roleId)) {
-    await dependencies.refresh?.(workspaceId);
+    await dependencies.refresh?.(workspaceId, planId);
     verify();
   }
   const approvals = await dependencies.activity?.();
@@ -416,10 +416,17 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
     let remaining = limit - bytes(base);
     const details = [];
     for (const plan of data.collaborations) {
-      const compactRole = (role: typeof plan.coordinator) => ({ ...role, attempts: role.attempts.map(({ task, handoff, ...attempt }) => ({
-        ...attempt, ...(task && { task: compactReceipt(task) }),
-        ...(handoff && { handoff: { ...handoff, entries: handoff.entries.slice(0, 4), changedPaths: handoff.changedPaths.slice(0, 8) } }),
-      })) });
+      const compactRole = (role: typeof plan.coordinator) => ({ ...role, attempts: role.attempts.map(({ task, handoff, ...attempt }) => {
+        const core = { ...attempt, ...(task && { task: compactReceipt(task) }) };
+        if (!handoff) return core;
+        const recent = handoff.entries.slice(0, 4);
+        const paths = handoff.changedPaths.slice(0, 8);
+        const limited = recent.length < handoff.entries.length || paths.length < handoff.changedPaths.length;
+        const detail = limited ? [attempt.detail,
+          `Showing ${paths.length} of ${handoff.changedPaths.length} paths and ${recent.length} of ${handoff.entries.length} entries. Full handoff remains in local records.`,
+        ].filter(Boolean).join(" ") : attempt.detail;
+        return { ...core, detail, handoff: { ...handoff, entries: recent, changedPaths: paths } };
+      }) });
       const compact = { ...plan, entries: plan.entries.slice(0, 4),
         coordinator: compactRole(plan.coordinator), workers: plan.workers.map(compactRole) };
       const size = bytes(compact) + 1;
