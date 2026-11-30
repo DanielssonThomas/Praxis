@@ -1,8 +1,12 @@
 export function installManagerFixture({
   history = [], context = null, setupRequired = false, skills = [], tools = [], refusedPrompts = [],
+  deviceOperator = false, workspaceInit = null, workspaceHistory = [], failFirstWorkspaceInit = false,
 } = {}) {
   const callbacks = new Map();
   const streams = [];
+  const initRequests = [];
+  let nextWorkspace;
+  let pendingWorkspace;
   let callbackId = 0;
   window.isTauri = true;
   window.__TAURI_INTERNALS__ = {
@@ -13,10 +17,18 @@ export function installManagerFixture({
     unregisterCallback(id) { callbacks.delete(id); },
     async invoke(command, args) {
       switch (command) {
-        case "host_status": return { stage: "ready", nodeVersion: "24.22.3", managerConnection: "connected" };
+        case "host_status": return { stage: "ready", nodeVersion: "24.22.3", managerConnection: "connected", deviceOperator };
         case "unlock_manager":
           if (setupRequired) throw { code: "setup_required", message: "Configure the local operator and named Hermes manager." };
-          return { messages: history, context };
+          if (nextWorkspace) {
+            const selection = nextWorkspace;
+            nextWorkspace = undefined;
+            await new Promise((resolve) => { pendingWorkspace = { id: selection.init.workspaceId, resolve }; });
+            pendingWorkspace = undefined;
+            workspaceInit = selection.init;
+            workspaceHistory = selection.history;
+          }
+          return { messages: history, context, workspaceInit, workspaceHistory };
         case "lock_manager": return;
         case "manager_catalog": return args.kind === "skills" ? skills : tools;
         case "reset_manager":
@@ -24,6 +36,11 @@ export function installManagerFixture({
           context = null;
           return;
         case "manager_turn": {
+          if (args.request.intent) initRequests.push(args.request);
+          if (args.request.intent && failFirstWorkspaceInit) {
+            failFirstWorkspaceInit = false;
+            throw { code: "unavailable", message: "The workspace skill could not start." };
+          }
           if (refusedPrompts.includes(args.request.prompt)) {
             throw { code: "invalid_input", message: "The manager could not accept this turn." };
           }
@@ -38,6 +55,11 @@ export function installManagerFixture({
   // Fixtures supply the same IPC frames as Tauri, without a native host or an operator credential.
   window.managerFixture = {
     requests: () => streams.map(({ request }) => request),
+    initRequests: () => initRequests,
+    prepareWorkspace: (init, history) => { nextWorkspace = { init, history }; },
+    awaitingWorkspace: () => Boolean(pendingWorkspace),
+    pendingWorkspaceId: () => pendingWorkspace?.id,
+    finishWorkspace: () => pendingWorkspace?.resolve(),
     addSkill: (skill) => skills.push(skill),
     emit(message, stream = streams.length - 1) {
       const current = streams[stream];

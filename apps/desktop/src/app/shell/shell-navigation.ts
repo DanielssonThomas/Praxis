@@ -21,6 +21,7 @@ const slashCommands = [
     command: { kind: "navigate", view } as const,
   })),
   { id: "reset", label: "Start a fresh Manager conversation", short: undefined, command: { kind: "manager-reset" } as const },
+  { id: "init", label: "Refresh workspace knowledge", short: undefined, command: { kind: "manager-prompt", text: "/init" } as const },
   { id: "tools", label: "Hermes toolsets", short: undefined, command: { kind: "manager-toolsets" } as const },
   { id: "update", label: "Update Praxis", short: undefined, command: { kind: "update" } as const },
   { id: "help", label: "Command help", short: "h", command: { kind: "help" } as const },
@@ -54,7 +55,8 @@ export function resolveCommand(value: string, viewId: string, skillsEnabled = fa
   if (command === "") return { kind: "empty" };
   if (command.startsWith("/")) {
     const exact = slashCommands.find(({ id, short }) => command === `/${id}` || short && command === `/${short}`);
-    if (exact) return exact.command;
+    if (exact) return exact.command.kind !== "manager-prompt" || viewId === managerView.id
+      ? exact.command : { kind: "unknown" };
     const name = command.slice(1).split(/\s/, 1)[0];
     if (!skillsEnabled || !skillName.test(name) || builtin.has(name)) return { kind: "unknown" };
   }

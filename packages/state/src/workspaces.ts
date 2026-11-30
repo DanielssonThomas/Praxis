@@ -227,13 +227,14 @@ export class WorkspaceRegistry {
     });
   }
 
-  recordMilestone(id: WorkspaceId, step: WorkspaceMilestone, expected: WorkspaceStatus, status: WorkspaceStatus): boolean {
+  recordMilestone(id: WorkspaceId, step: WorkspaceMilestone, expected: WorkspaceStatus, status: WorkspaceStatus,
+    requireSelection = false): boolean {
     workspaceIdSchema.parse(id);
     workspaceMilestoneSchema.parse(step);
     workspaceStatusSchema.parse(expected);
     workspaceStatusSchema.parse(status);
     return this.transaction(() => {
-      const record = this.get(id);
+      const record = requireSelection ? this.requireSelected(id) : this.get(id);
       if (record.onboarding[step] !== expected) return false;
       this.writeMilestone(record, step, status);
       return true;

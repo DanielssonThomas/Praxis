@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { parseEnv } from "node:util";
 import { isMap, parseDocument } from "yaml";
@@ -140,4 +141,18 @@ export async function prepareManagerProfile(directory, state, toolVariables) {
   if (after !== before) await writeLocalFile(join(directory, "config.yaml"), after);
   const updated = { fields, env, linkedSkills };
   if (JSON.stringify(updated) !== JSON.stringify(previous)) await writeLocalFile(receipt, JSON.stringify(updated) + "\n");
+}
+
+export async function installWorkspaceInitSkill(directory) {
+  for (const target of [join(directory, "skills"), join(directory, "skills", "praxis-workspace-init")]) {
+    if (!await isPhysicalPath(dirname(target))) return;
+    try { await mkdir(target, { mode: 0o700 }); }
+    catch (error) { if (error.code !== "EEXIST") throw error; }
+    if (!await isPhysicalPath(target)) return;
+  }
+  const source = await readFile(new URL("./praxis-workspace-init.md", import.meta.url));
+  const file = join(directory, "skills", "praxis-workspace-init", "SKILL.md");
+  // An existing local skill with this reserved name is never overwritten.
+  try { await writeFile(file, source, { mode: 0o600, flag: "wx" }); }
+  catch (error) { if (error.code !== "EEXIST") throw error; }
 }
