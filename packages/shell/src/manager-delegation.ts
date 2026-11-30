@@ -9,7 +9,7 @@ import { actionSchema, contractVersion, eventIdSchema, eventSchema, sessionIdSch
 import type { Session, Task, WorkspaceId } from "@praxis/contracts";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { OperationalStore, OperationalStoreError, WorkspaceRegistryError } from "@praxis/state";
-import type { ManagedDelegation, ManagedWorkflowAdoption, PreparedWorkerProfile } from "@praxis/state";
+import type { ManagedDelegation, ManagedWorkerResult, ManagedWorkflowAdoption, PreparedWorkerProfile } from "@praxis/state";
 import { z } from "zod";
 import { resolveWorkerBase, workerInstructions } from "./worker-worktree-git.js";
 import type { ManagerWorkflow } from "./manager-workflow.js";
@@ -151,19 +151,30 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
 
 const inactiveApprovals = new Set(["denied", "expired", "invalidated", "refused", "uncertain"]);
 
+export function canRetryVerification(result: ManagedWorkerResult | undefined): boolean {
+  if (result?.status === "interrupted") return true;
+  return result?.status === "review_required" && result.application?.cleanup === "closed"
+    && (result.application.status === "failed" || result.application.status === "interrupted");
+}
+
 function summarize(delegation: ManagedDelegation, store: OperationalStore, database: string, workflows: ManagerWorkflow | undefined,
   activity: ApprovalActivity | undefined) {
   const { requestId, title, taskId, sessionId, base, revision } = delegation;
   const native = store.workerWorktrees.findRequest(requestId)?.record;
   const workflow = delegation.workflow;
   const currentWorkflow = workflow && workflows?.confirmAdoption(store, database, delegation.workspaceId, workflow) === true;
-  const stage = activity && inactiveApprovals.has(activity.state) ? activity.state
+  const recovered = activity?.state === "uncertain" && native?.native !== undefined && native.retention !== "unverified";
+  const stage = activity && inactiveApprovals.has(activity.state) && !recovered ? activity.state
     : native?.retention === "unverified" ? "unverified" : native?.native?.status ?? native?.dispatch ?? "pending_approval";
   const result = native?.result && native.native?.runId === native.result.runId && (stage === "done" || stage === "archived")
     ? native.result : undefined;
+  const approvalReason = recovered ? "Hermes confirmed this task after the original dispatch response was lost."
+    : activity && "reason" in activity ? activity.reason : undefined;
   return { requestId, title, taskId, sessionId, base, revision, branch: native?.branch ?? null, nativeId: native?.native?.taskId ?? null,
-    stage, retention: native?.retention ?? null, ...(result && { result }),
-    ...(activity && "reason" in activity && { approvalReason: activity.reason }),
+    stage, retention: native?.retention ?? null, ...(result && { result: {
+      ...result, retryAvailable: canRetryVerification(result) && native?.retention !== "removed" && native?.retention !== "removing",
+    } }),
+    ...(approvalReason && { approvalReason }),
     ...(workflow && { workflow: { ...workflow, explicitSelectors: currentWorkflow ? workflow.explicitSelectors : [],
       context: "on_device", inference: "review_required", current: currentWorkflow === true } }),
   };

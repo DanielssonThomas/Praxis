@@ -158,6 +158,8 @@ pub(crate) struct ManagerDelegationResult {
     run_id: String,
     status: ManagerDelegationResultStatus,
     detail: String,
+    #[serde(default)]
+    retry_available: bool,
     summary: Option<String>,
     changed_paths: Option<Vec<String>>,
     source_identity: Option<String>,

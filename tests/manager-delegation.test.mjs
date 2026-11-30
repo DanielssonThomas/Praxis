@@ -176,6 +176,36 @@ test("Manager shows the Activity decision and accepts a deliberately new submiss
   assert.equal(f.board.submissions.length, 0);
 });
 
+test("Manager shows the confirmed native result after a dispatch response is lost", { timeout: 20_000 }, async (t) => {
+  const f = await fixture(t);
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  const review = await f.approvals.inspect(requestId);
+  const submit = f.board.submitPreparedWorktree.bind(f.board);
+  f.board.submitPreparedWorktree = async (...args) => {
+    await submit(...args);
+    throw new Error("The test discarded the successful native response.");
+  };
+  const approval = await f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
+  assert.equal(approval.state, "uncertain");
+  const list = { kind: "list", workspaceId: f.workspaceId };
+  assert.equal((await f.request(list)).body.requests[0].stage, "uncertain");
+  f.board.observed = { taskId: "t_abcdef01", status: "done", runId: "13", outcome: "completed",
+    release: false, workerSettled: true, summary: "The recovered worker finished." };
+  const confirmed = await f.request(list);
+  assert.equal(confirmed.body.requests[0].stage, "done");
+  assert.match(confirmed.body.requests[0].approvalReason, /original dispatch response/);
+  await until(() => {
+    const result = f.store.workerWorktrees.findRequest(requestId)?.record.result;
+    return result?.status === "review_required";
+  }, "The confirmed native run did not finish its verification check", 5_000);
+  const recovered = (await f.request(list)).body.requests[0];
+  assert.equal(recovered.result.runId, "13");
+  assert.equal(recovered.result.summary, "The recovered worker finished.");
+  assert.equal((await f.approvals.list()).find((item) => item.requestId === requestId).state, "uncertain");
+  assert.equal(f.board.submissions.length, 1);
+});
+
 test("an Activity request stays pending if its workspace changes during review", { timeout: 15_000 }, async (t) => {
   const f = await fixture(t);
   await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
@@ -283,6 +313,23 @@ test("native done needs exact owner settlement and preserves dirty approved work
   await until(() => f.store.workerWorktrees.findRequest(requestId).record.result.status === "review_required",
     "The retained result was not verified again", 5_000);
   assert.equal(f.board.submissions.length, 1, "Verification retries do not delegate the task again");
+  const priorFailure = f.store.workerWorktrees.findRequest(requestId);
+  const failedReceipt = { stage: "post_work", status: "failed", detail: "Application verification capacity stayed full." };
+  assert.ok(f.store.workerWorktrees.advance(priorFailure, { result: {
+    ...priorFailure.record.result, application: { ...failedReceipt, cleanup: "unverified" },
+  } }));
+  const list = { kind: "list", workspaceId: f.workspaceId };
+  assert.equal((await f.request(list)).body.requests[0].result.retryAvailable, false);
+  assert.equal((await f.request(retry)).status, 409);
+  const closedFailure = f.store.workerWorktrees.findRequest(requestId);
+  assert.ok(f.store.workerWorktrees.advance(closedFailure, { result: {
+    ...closedFailure.record.result, application: { ...failedReceipt, cleanup: "closed" },
+  } }));
+  assert.equal((await f.request(list)).body.requests[0].result.retryAvailable, true);
+  assert.equal((await f.request(retry)).status, 200);
+  await until(() => f.store.workerWorktrees.findRequest(requestId).record.result.application?.status === "unavailable",
+    "Verification did not resume after capacity became available", 5_000);
+  assert.equal(f.board.submissions.length, 1);
   f.board.observed = { taskId: "t_abcdef01", status: "running", runId: "12", release: false, workerSettled: false };
   const reopened = await f.request({ kind: "list", workspaceId: f.workspaceId });
   assert.equal(reopened.body.requests[0].stage, "running");

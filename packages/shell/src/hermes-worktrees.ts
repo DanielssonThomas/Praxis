@@ -14,7 +14,7 @@ import type { ManagedDelegation } from "@praxis/state";
 import { z } from "zod";
 import { confirmedTaskApproval, delegationRequest } from "./task-approval.js";
 import type { DelegationRequest } from "./task-approval.js";
-import { localDelegationActor } from "./manager-delegation.js";
+import { canRetryVerification, localDelegationActor } from "./manager-delegation.js";
 import type { WorkerProfileAuthority } from "./manager-delegation.js";
 import type { ManagerWorkflow } from "./manager-workflow.js";
 import { workerKnowledgeFacts } from "./project-knowledge.js";
@@ -392,7 +392,7 @@ export class HermesWorktreeService implements TaskDelegation {
     const managed = request && this.managed(request);
     const state = this.lifecycle.findRequest(requestId);
     if (!managed || managed.workspaceId !== workspaceId || !state || state.record.result?.runId !== runId
-        || state.record.result.status !== "interrupted" || ["removing", "removed"].includes(state.record.retention)
+        || !canRetryVerification(state.record.result) || ["removing", "removed"].includes(state.record.retention)
         || this.lifecycle.applications.preventsCleanup(state.record.id)) throw invalidated();
     const native = await this.board.observePreparedWorktree(scope(state.record));
     this.store.workspaces.requireSelected(workspaceId);
@@ -407,7 +407,7 @@ export class HermesWorktreeService implements TaskDelegation {
         !["done", "archived"].includes(native.status) || !state.record.staged) return false;
     const latest = state.record.result;
     if (this.verifying.has(state.record.id) ||
-        (latest?.runId === native.runId && !(retry && latest.status === "interrupted"))) return false;
+        (latest?.runId === native.runId && !(retry && canRetryVerification(latest)))) return false;
     const started = {
       runId: native.runId, status: "verifying" as const, detail: "Checking the exact settled worker's changes.",
       ownerPid: process.pid, ...(native.summary && { summary: native.summary }),

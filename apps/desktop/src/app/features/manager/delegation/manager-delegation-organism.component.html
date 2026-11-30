@@ -73,7 +73,7 @@
             @if (request.stage === "done" && result.status === "complete") {
               <p>Archive the completed task in Hermes after review, then refresh here to evaluate checkout cleanup.</p>
             }
-            @if (result.status === "interrupted") {
+            @if (result.retryAvailable) {
               <button praxisButton type="button" [disabled]="busy()" (click)="retryVerification(request.requestId, result.runId)">Retry verification</button>
             }
           }

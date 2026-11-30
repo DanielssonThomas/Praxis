@@ -18,6 +18,7 @@ import { z } from "zod";
 import { initializeManagement, ManagementQueue } from "./management.js";
 import { initializeWorkspaces, WorkspaceRegistry, WorkspaceRegistryError } from "./workspaces.js";
 import { initializeWorkerWorktrees, WorkerWorktrees } from "./worker-worktrees.js";
+export type { ManagedWorkerResult } from "./worker-worktrees.js";
 import { initializeProviderInvestigations, ProviderInvestigations, InvestigationStoreError } from "./provider-investigation.js";
 import { WorkspaceRelocationConflict } from "./workspace-relocations.js";
 import { initializeManagerDelegations, ManagerDelegations } from "./manager-delegations.js";

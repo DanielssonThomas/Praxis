@@ -130,4 +130,6 @@ In Manager, open **Delegate a task** and select a registered checkout. Enter a f
 
 You can select a current reviewed workflow from the same workspace. Praxis records its exact skill version and source evidence for the task and checks it on-device. Provider requirements need a separately qualified inference route. Hermes receives the criteria entered in the task form, and Manager shows the workflow adoption and its review status.
 
-Use **Refresh task results** in Manager. Praxis checks that the exact native owner has settled before inspecting the recorded worktree. On Windows x64, a qualified application check shows its own verification URL, artifacts and cleanup receipt. Results that need further verification keep the checkout available. **Archive reviewed task** is available after owned verification passes. Praxis evaluates cleanup after confirming native archive and release, and keeps modified, unpublished or unverified work.
+Use **Refresh task results** in Manager. Praxis checks that the exact native owner has settled before inspecting the recorded worktree. On Windows x64, a qualified application check shows its own verification URL, artifacts and cleanup receipt. **Retry verification** checks the same retained run after an interruption or a failure with confirmed resource closure.
+
+Archive the completed task in Hermes after reviewing its result, then refresh Manager. Praxis evaluates checkout cleanup after observing archive and release for the exact run. Modified, unpublished or unverified work stays available.

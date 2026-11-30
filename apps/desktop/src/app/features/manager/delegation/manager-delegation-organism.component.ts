@@ -97,7 +97,7 @@ export class ManagerDelegationOrganism {
   protected retryVerification(requestId: string, runId: string): void {
     const data = this.data();
     if (data?.workspaceId && data.requests.some((request) =>
-      request.requestId === requestId && request.result?.runId === runId && request.result.status === "interrupted")) {
+      request.requestId === requestId && request.result?.runId === runId && request.result.retryAvailable)) {
       void this.run({ kind: "retry_verification", workspaceId: data.workspaceId, requestId, runId });
     }
   }
