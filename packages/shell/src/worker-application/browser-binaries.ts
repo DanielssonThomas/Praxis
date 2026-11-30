@@ -1,18 +1,25 @@
-import type { BigIntStats } from "node:fs";
-import { link, lstat, mkdir, opendir, rmdir, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { constants, createReadStream, type BigIntStats } from "node:fs";
+import { copyFile, link, lstat, mkdir, opendir, rmdir, unlink } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { rejectRedirects } from "../git-layout.js";
 
 type Directory = { source: string; target: string; original: BigIntStats; owned: BigIntStats };
-type Binary = { source: string; target: string; original: BigIntStats };
+type Binary = { source: string; target: string; original: BigIntStats; owned: BigIntStats };
 
 function sameFile(left: BigIntStats, right: BigIntStats) {
   return left.dev === right.dev && left.ino === right.ino && left.birthtimeNs === right.birthtimeNs;
 }
 
 function unchanged(file: BigIntStats, original: BigIntStats) {
-  return file.isFile() && file.nlink === 2n && sameFile(file, original) &&
+  return file.isFile() && sameFile(file, original) &&
     file.size === original.size && file.mtimeNs === original.mtimeNs;
+}
+
+async function digest(path: string) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
 }
 
 /** Chromium needs a physically short path for its subprocesses. The source belongs to this worker only. */
@@ -43,27 +50,58 @@ export class WorkerBrowserBinaries {
       if (entry.isDirectory()) {
         await this.addDirectory(from, to, depth + 1);
       } else {
-        const file = await lstat(from, { bigint: true });
-        if (!file.isFile() || file.nlink !== 1n) throw new Error("The worker browser directory contains shared or redirected files.");
-        await link(from, to);
-        this.files.push({ source: from, target: to, original: file });
-        if (!unchanged(await lstat(to, { bigint: true }), file)) throw new Error("The worker browser binary changed during staging.");
+        await this.addFile(from, to);
       }
     }
+  }
+
+  private async addFile(source: string, target: string) {
+    const original = await lstat(source, { bigint: true });
+    if (!original.isFile()) throw new Error("The worker browser directory contains a redirected file.");
+    const independent = original.nlink > 1n;
+    if (independent) {
+      // An earlier run can retain its links after interruption. Keep them and use a verified independent copy.
+      await copyFile(source, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+    } else {
+      await link(source, target);
+    }
+    const owned = await lstat(target, { bigint: true });
+    this.files.push({ source, target, original, owned });
+    const expectedLinks = independent ? 1n : 2n;
+    const correctFileIdentity = independent ? !sameFile(owned, original) : sameFile(owned, original);
+    if (!owned.isFile() || owned.size !== original.size || owned.nlink !== expectedLinks || !correctFileIdentity) {
+      throw new Error("The worker browser binary changed during staging.");
+    }
+    if (independent) {
+      const [sourceDigest, targetDigest] = await Promise.all([digest(source), digest(target)]);
+      if (sourceDigest !== targetDigest) throw new Error("The independent browser copy does not match the qualified binary.");
+    }
+    if (!unchanged(await lstat(source, { bigint: true }), original) ||
+        !unchanged(await lstat(target, { bigint: true }), owned)) throw new Error("The worker browser binary changed during staging.");
   }
 
   async check() {
     await rejectRedirects(this.path);
     await rejectRedirects(this.source);
+    const expected = new Map(this.directories.map(({ target }) => [target, new Set<string>()]));
     for (const directory of this.directories) {
+      expected.get(dirname(directory.target))?.add(basename(directory.target));
       const [source, target] = await Promise.all([lstat(directory.source, { bigint: true }), lstat(directory.target, { bigint: true })]);
       if (!source.isDirectory() || !target.isDirectory() || !sameFile(source, directory.original) || !sameFile(target, directory.owned)) {
         throw new Error("The qualified browser directory changed.");
       }
     }
     for (const file of this.files) {
+      expected.get(dirname(file.target))?.add(basename(file.target));
       const [source, target] = await Promise.all([lstat(file.source, { bigint: true }), lstat(file.target, { bigint: true })]);
-      if (!unchanged(source, file.original) || !unchanged(target, file.original)) throw new Error("The qualified browser binary changed.");
+      if (!unchanged(source, file.original) || !unchanged(target, file.owned) || target.nlink !== file.owned.nlink) {
+        throw new Error("The qualified browser binary changed.");
+      }
+    }
+    for (const [directory, names] of expected) {
+      for await (const entry of await opendir(directory)) {
+        if (!names.has(entry.name)) throw new Error("The staged browser directory contains unexplained entries.");
+      }
     }
   }
 
@@ -79,7 +117,7 @@ export class WorkerBrowserBinaries {
     for (const file of this.files) {
       try {
         const entry = await lstat(file.target, { bigint: true });
-        if (entry.isFile() && sameFile(entry, file.original)) await unlink(file.target);
+        if (entry.isFile() && sameFile(entry, file.owned)) await unlink(file.target);
       } catch { /* Preserve entries that cannot be tied to this staging operation. */ }
     }
     for (const directory of [...this.directories].reverse()) {
