@@ -16,15 +16,9 @@ pub fn export_ipc_bindings(destination: impl AsRef<Path>) -> Result<(), specta_t
     commands::registry().export(Typescript::default(), destination)
 }
 
-pub fn private_helper_exit_code() -> Option<i32> {
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    if services::worker_application::requested() {
-        return Some(services::worker_application::run());
-    }
-    None
-}
-
 pub fn run() -> tauri::Result<()> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    services::worker_application::run_if_requested();
     let context = tauri::generate_context!();
     let builder = tauri::Builder::default();
     #[cfg(all(windows, target_arch = "x86_64"))]

@@ -11,7 +11,13 @@ use std::path::PathBuf;
 pub(crate) const ARGUMENT: &str = "--praxis-worker-application";
 const LIMIT: u64 = 8192;
 
-pub(crate) fn requested() -> bool {
+pub(crate) fn run_if_requested() {
+    if requested() {
+        std::process::exit(run());
+    }
+}
+
+fn requested() -> bool {
     let mut args = std::env::args_os().skip(1);
     args.next().is_some_and(|argument| argument == ARGUMENT)
         && args.next().is_none()
@@ -198,7 +204,7 @@ impl Session {
     }
 }
 
-pub(crate) fn run() -> i32 {
+fn run() -> i32 {
     let mut stdin = io::stdin().lock();
     let mut stdout = io::stdout().lock();
     let mut session = None;
