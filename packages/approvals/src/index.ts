@@ -29,6 +29,8 @@ type Settlement = StageValue<"settlement">;
 type Binding = { assignment: HermesAssignment; scopeDigest: string };
 
 export interface TaskDelegation {
+  authorizesLocal?(request: ActionRequest): boolean;
+  localVisibility?(request: ActionRequest): boolean | undefined;
   preview(request: ActionRequest): Promise<string | undefined>;
   execute(request: ActionRequest, scopeDigest: string): Promise<RuntimeSessionSnapshot>;
 }
@@ -107,7 +109,9 @@ export class ApprovalService {
     const grants = await this.#grants();
     const requests = this.#store.eventsOfKind("action.requested")
       .filter((event) => event.details?.type === "action_request")
-      .map((event) => this.#activity(readRequest(event), grants));
+      .map(readRequest)
+      .filter((request) => this.#visible(request))
+      .map((request) => this.#activity(request, grants));
     const escalations: ApprovalActivity[] = this.#store.eventsOfKind("management.escalated").flatMap(({ id, details }) =>
       details?.type === "management_escalation" ? [{
         requestId: id, actorId: details.actorId, action: details.action, state: "escalated", reason: details.reason,
@@ -131,7 +135,9 @@ export class ApprovalService {
     const id = eventIdSchema.safeParse(requestId);
     if (!id.success) throw new ApprovalError("invalid_input", "Supply a valid action request ID.");
     const request = readRequest(this.#store.getEvent(id.data));
+    this.#requireVisible(request);
     const grants = await this.#grants();
+    this.#requireVisible(request);
     const review = this.#readStage(request, "evaluation") ?? await this.#evaluate(request, grants);
     if (review.mode === "routine" && this.#readStage(request, "decision") === undefined) {
       try {
@@ -140,13 +146,16 @@ export class ApprovalService {
         if (!(error instanceof ApprovalError && error.code === "already_decided")) throw error;
       }
     }
-    return this.#activity(request, await this.#grants());
+    const currentGrants = await this.#grants();
+    this.#requireVisible(request);
+    return this.#activity(request, currentGrants);
   }
 
   async decide(input: unknown): Promise<ApprovalActivity> {
     const parsed = decisionInput.safeParse(input);
     if (!parsed.success) throw new ApprovalError("invalid_input", "Supply an exact request, approval and decision.");
     const request = readRequest(this.#store.getEvent(parsed.data.requestId));
+    this.#requireVisible(request);
     const prior = this.#readStage(request, "decision");
     if (prior?.kind === "expired" || prior?.kind === "invalidated") {
       throw new ApprovalError(prior.kind, prior.reason);
@@ -162,6 +171,7 @@ export class ApprovalService {
 
     const decision = { scopeDigest: review.scopeDigest, approvalId: review.approval.id };
     const grants = await this.#grants();
+    this.#requireVisible(request);
     if (parsed.data.decision === "deny") {
       this.#claim(request, { ...decision, kind: "deny" });
     } else {
@@ -169,16 +179,27 @@ export class ApprovalService {
         if (isTaskDelegation(request)) await this.#requireDelegation(request, review, grants);
         else this.#requireBinding(request, review, grants);
       } catch (error) {
+        this.#requireVisible(request);
         this.#invalidate(request, review, error);
         throw error;
       }
       await this.#execute(request, review, { ...decision, kind: "approve" });
     }
-    return this.#activity(request, await this.#grants());
+    const currentGrants = await this.#grants();
+    this.#requireVisible(request);
+    return this.#activity(request, currentGrants);
   }
 
   async #grants(): Promise<McpGrant[]> {
     return mcpGrantsSchema.parse(await this.#loadGrants());
+  }
+
+  #visible(request: ActionRequest): boolean {
+    return this.#taskDelegation?.localVisibility?.(request) !== false;
+  }
+
+  #requireVisible(request: ActionRequest): void {
+    if (!this.#visible(request)) throw new ApprovalError("not_found", "The requested activity is unavailable in this workspace.");
   }
 
   #binding({ action, actorId }: ActionRequest, grants: McpGrant[]): Binding | undefined {
@@ -193,11 +214,13 @@ export class ApprovalService {
     return { assignment, scopeDigest: digest({ actorId, action, grant, assignment }) };
   }
 
-  #canDelegate({ actorId, action }: ActionRequest, grants: McpGrant[]): boolean {
+  #canDelegate(request: ActionRequest, grants: McpGrant[]): boolean {
+    const { action, actorId } = request;
     const { target } = action;
     return this.#taskDelegation !== undefined && target.kind === "task"
-      && grants.some((grant) => grant.principalId === actorId && grant.actionKinds.includes(action.kind)
-        && grant.taskIds.includes(target.id));
+      && (this.#taskDelegation.authorizesLocal?.(request) === true
+        || grants.some((grant) => grant.principalId === actorId && grant.actionKinds.includes(action.kind)
+          && grant.taskIds.includes(target.id)));
   }
 
   async #delegationScope(request: ActionRequest, grants: McpGrant[]): Promise<string | undefined> {
@@ -209,6 +232,7 @@ export class ApprovalService {
   async #evaluate(request: ActionRequest, grants: McpGrant[]): Promise<Evaluation> {
     const scopeDigest = isTaskDelegation(request) ? await this.#delegationScope(request, grants)
       : this.#binding(request, grants)?.scopeDigest;
+    this.#requireVisible(request);
     let value: Evaluation;
     if (scopeDigest === undefined) {
       value = { mode: "refused", reason: "No trusted runtime scope authorizes this action and target." };
@@ -393,7 +417,14 @@ export class ApprovalService {
   }
 
   #writeStage(request: ActionRequest, transition: ActionLifecycle) {
-    return this.#store.appendEvent(this.#stageEvent(request, transition));
+    const event = this.#stageEvent(request, transition);
+    const delegation = this.#taskDelegation;
+    if (transition.stage === "settlement" || delegation?.localVisibility?.(request) === undefined) {
+      return this.#store.appendEvent(event);
+    }
+    const written = this.#store.appendEventIf(event, () => delegation.localVisibility?.(request) === true);
+    if (written === undefined) throw new ApprovalError("not_found", "The requested activity is unavailable in this workspace.");
+    return written;
   }
 
   #stageEvent(request: ActionRequest, transition: ActionLifecycle): Event {

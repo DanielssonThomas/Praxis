@@ -1,6 +1,7 @@
 use crate::models::manager::{
     ManagerCatalogEntry, ManagerCatalogKind, ManagerFrame, ManagerHistory, ManagerTurnRequest,
 };
+use crate::models::manager_delegation::{ManagerDelegationRequest, ManagerDelegationView};
 use crate::models::manager_workflow::{ManagerWorkflowRequest, ManagerWorkflowView};
 use crate::models::workflow_error::{WorkflowError, WorkflowErrorCode};
 use crate::services::host_http::{HostClient, read_json, transport_error};
@@ -112,6 +113,69 @@ pub(crate) async fn workflow(
             WorkflowErrorCode::Unavailable,
             "Workflow curation is unavailable. Check the local curation configuration and retry.",
         )),
+    }
+}
+
+pub(crate) async fn delegation(
+    client: &HostClient,
+    host: &ManagedHost,
+    sessions: &OperatorSessions,
+    request: ManagerDelegationRequest,
+) -> Result<ManagerDelegationView, WorkflowError> {
+    let scope = if request.workspace_preferences() {
+        super::workspaces::SCOPE
+    } else {
+        SCOPE
+    };
+    let authorization = sessions.get(scope).ok_or_else(|| {
+        WorkflowError::new(
+            WorkflowErrorCode::Locked,
+            "Open the workspace or Manager first.",
+        )
+    })?;
+    let response = client
+        .request(host, Method::POST, "/api/manager/delegation")?
+        .header(AUTHORIZATION, authorization)
+        .json(&request)
+        .timeout(Duration::from_secs(45))
+        .send()
+        .await
+        .map_err(transport_error)?;
+    match response.status() {
+        StatusCode::OK => Ok(read_json(response, 1024 * 1024).await?),
+        StatusCode::UNAUTHORIZED => {
+            sessions.clear(scope);
+            Err(denied())
+        }
+        code => {
+            #[derive(Deserialize)]
+            struct Failure {
+                code: String,
+            }
+            let reason = read_json::<Failure>(response, 4096)
+                .await
+                .ok()
+                .map(|failure| failure.code);
+            let kind = match code {
+                StatusCode::BAD_REQUEST => WorkflowErrorCode::InvalidInput,
+                StatusCode::FORBIDDEN => WorkflowErrorCode::Denied,
+                StatusCode::CONFLICT => WorkflowErrorCode::Conflict,
+                _ => WorkflowErrorCode::Unavailable,
+            };
+            let detail = match reason.as_deref() {
+                Some("profile_required") => {
+                    "Choose a separate file-capable Hermes 0.23.5 profile on the managed dispatcher."
+                }
+                Some("scope_changed" | "invalidated") => {
+                    "The selected workspace, worker profile or approved source changed. Refresh and review the scope again."
+                }
+                Some("invalid_input") => {
+                    "Enter an exact Git ref, explicit acceptance criteria and allowed paths."
+                }
+                _ => "Manager delegation is unavailable. Refresh and retry.",
+            };
+            Err(WorkflowError::new(kind, detail))
+        }
     }
 }
 

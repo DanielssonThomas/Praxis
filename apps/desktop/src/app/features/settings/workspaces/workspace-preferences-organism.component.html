@@ -85,6 +85,7 @@
               }
               <praxis-project-knowledge [workspaceId]="workspace.id" />
               <praxis-project-preparation [showCapacity]="true" />
+              <praxis-prepared-worker [workspaceId]="workspace.id" [parentBusy]="locked" />
             </div>
           }
         } @else {

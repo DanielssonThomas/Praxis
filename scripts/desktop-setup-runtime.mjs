@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
+import { lstatSync, realpathSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { isAbsolute, join } from "node:path";
@@ -199,6 +200,53 @@ async function startGateway(binary, home, profile, credential, multiplex, kanban
   });
 }
 
+function workerProfileAuthority(binary, releaseRoot, runtimeHome, dispatcherHome, excluded) {
+  const script = fileURLToPath(new URL("./hermes-worker-qualification.py", import.meta.url));
+  const profileDirectory = (name) => {
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 64 || excluded.includes(name)) throw Error("Invalid worker profile.");
+    return join(realpathSync.native(runtimeHome), "profiles", name);
+  };
+  function identity(name) {
+    try {
+      const directory = profileDirectory(name);
+      if (realpathSync.native(directory) !== directory || !lstatSync(directory).isDirectory()) return;
+      const config = (path, optional = false) => {
+        try {
+          const info = lstatSync(path, { bigint: true });
+          if (!info.isFile() || info.size > 256n * 1024n || realpathSync.native(path) !== path) throw Error("Unqualified worker config.");
+          return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join("/");
+        } catch (error) {
+          if (optional && error.code === "ENOENT") return null;
+          throw error;
+        }
+      };
+      return digest(JSON.stringify([binary, releaseRoot, dispatcherHome, directory,
+        config(join(dispatcherHome, "config.yaml"), true), config(join(directory, "config.yaml")),
+        config(join(directory, ".env"), true)]));
+    } catch { return; }
+  }
+  return {
+    matches(profile) { return identity(profile.name) === profile.identity; },
+    async qualify(name) {
+      const before = identity(name);
+      if (!before) return;
+      try {
+        const env = { ...hermesEnvironment(dispatcherHome), ...(releaseRoot ? { HERMES_INSTALL_ROOT: releaseRoot } : {}) };
+        const python = await hermesPython(runtimeHome, [binary]);
+        if (!python) return;
+        const version = await run(binary, ["--version"], { env, timeout: 5_000, windowsHide: true, maxBuffer: 65_536 });
+        if (!/\bHermes Agent\s+v?0\.23\.5\b/i.test(version.stdout)) return;
+        const operation = run(python, ["-I", script], { env, timeout: 8_000, windowsHide: true, maxBuffer: 65_536 });
+        operation.child.stdin.on("error", () => {});
+        operation.child.stdin.end(JSON.stringify({ name, profile: profileDirectory(name) }));
+        const { stdout } = await operation;
+        const result = JSON.parse(stdout);
+        if (result && identity(name) === before) return { name, ...result, identity: before };
+      } catch { /* An unqualified runtime never participates in prepared delegation. */ }
+    },
+  };
+}
+
 export async function restoreDesktopConnection(root) {
   if (externalWorkspace()) return;
   const state = await readConnection(root);
@@ -210,7 +258,7 @@ export async function restoreDesktopConnection(root) {
       !await ownsSharedCodexProfile(state, workerProfile))) return;
   // Hermes PM can publish a new environment between Praxis launches. Keep the persisted launcher stable.
   const binary = await resolveHermesExecutable(state.binary);
-  const releaseRoot = process.env.PRAXIS_HERMES_WORKTREES_FILE ? await hermesPackageReleaseRoot(state.binary, binary) : undefined;
+  const releaseRoot = await hermesPackageReleaseRoot(state.binary, binary);
   // Apply defaults to the managed profile without interrupting its running gateway.
   await prepareManagerAccess(root, state, binary).catch(() => {});
   const authority = join(root, "authority.json");
@@ -265,6 +313,8 @@ export async function restoreDesktopConnection(root) {
   return {
     enrollWorkspace: state.enrollWorkspace === true,
     ready: () => mcpAvailable(state),
+    workers: workerProfileAuthority(binary, releaseRoot, runtimeHome, sharedCodex ? profileHome : runtimeHome,
+      ["default", state.managerProfile, workerProfile]),
     async readManagerContext(sessionId) {
       const python = await hermesPython(runtimeHome, [binary]);
       if (!python) return;

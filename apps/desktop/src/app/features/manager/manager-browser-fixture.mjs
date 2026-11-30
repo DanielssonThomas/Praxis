@@ -1,12 +1,13 @@
 export function installManagerFixture({
   history = [], context = null, setupRequired = false, skills = [], tools = [], refusedPrompts = [],
   deviceOperator = false, workspaceInit = null, workspaceHistory = [], failFirstWorkspaceInit = false,
-  workflowResponses = {},
+  workflowResponses = {}, delegationResponses = {},
 } = {}) {
   const callbacks = new Map();
   const streams = [];
   const initRequests = [];
   const workflowRequests = [];
+  const delegationRequests = [];
   let nextWorkspace;
   let pendingWorkspace;
   let callbackId = 0;
@@ -36,6 +37,9 @@ export function installManagerFixture({
         case "manager_workflow":
           workflowRequests.push(args.request);
           return workflowResponses[args.request.kind];
+        case "manager_delegation":
+          delegationRequests.push(args.request);
+          return delegationResponses[args.request.kind];
         case "reset_manager":
           history = [];
           context = null;
@@ -62,6 +66,7 @@ export function installManagerFixture({
     requests: () => streams.map(({ request }) => request),
     initRequests: () => initRequests,
     workflowRequests: () => workflowRequests,
+    delegationRequests: () => delegationRequests,
     prepareWorkspace: (init, history) => { nextWorkspace = { init, history }; },
     awaitingWorkspace: () => Boolean(pendingWorkspace),
     pendingWorkspaceId: () => pendingWorkspace?.id,

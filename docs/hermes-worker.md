@@ -121,3 +121,15 @@ The start script runs in the worker checkout and binds to its supplied `HOST` an
 **Settings → Workspaces** sets the host's concurrent application checks from one to four. Overview shows capacity waits, startup, the verified endpoint, cleanup and workspace artifacts. Windows Job cleanup is independent of Git worktree retention. A native owner that cannot confirm cleanup keeps its reservation for recovery.
 
 Checks performed during preparation describe the approved, pre-assignment source. The verification receipt covers the physical worker checkout, Git revision and bounded materialized tracked source. Post-work checks require the exact settled worker run and a revision descended from its approved base. Stage or commit new source files before requesting a post-work check. Checks that exceed the source inspection limits or cannot qualify their inputs leave the checkout available for review. Existing tasks and platforms without qualified ownership can still prepare their dependencies and continue with the reported verification limitation.
+
+### Request prepared work from Manager
+
+In **Settings → Workspaces**, select an existing dedicated named worker profile in the managed Hermes dispatcher. Praxis verifies the physical profile, effective CLI file tools, configured model, and Hermes 0.23.5. **Clear worker profile** withdraws it from future dispatch. The selected profile retains its existing permissions, and the workspace's preparation mode and application capacity still apply.
+
+In Manager, open **Delegate a task** and select a registered checkout. Enter a full Git ref or commit, the objective, explicit acceptance criteria, and allowed repository-relative paths. Include known interfaces, dependencies, and uncertainties. Praxis records the exact task scope for **Activity** approval. The prepared brief identifies the branch and session, includes applicable bounded repository instructions and current opted-in project facts when available, and describes how to report verification evidence.
+
+You can select a current reviewed workflow from the same workspace. Praxis records its exact skill version and source evidence for the task and checks it on-device. Provider requirements need a separately qualified inference route. Hermes receives the criteria entered in the task form, and Manager shows the workflow adoption and its review status.
+
+Use **Refresh task results** in Manager. Praxis checks that the exact native owner has settled before inspecting the recorded worktree. On Windows x64, a qualified application check shows its own verification URL, artifacts and cleanup receipt. **Retry verification** checks the same retained run after an interruption or a failure with confirmed resource closure.
+
+Archive the completed task in Hermes after reviewing its result, then refresh Manager. Praxis evaluates checkout cleanup after observing archive and release for the exact run. Modified, unpublished or unverified work stays available.

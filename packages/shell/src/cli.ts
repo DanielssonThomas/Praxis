@@ -10,6 +10,8 @@ import { serveSettings } from "@praxis/settings/http";
 import { CodexDelegationError, codexDelegationFromEnv } from "./codex-delegation.js";
 import { hermesWorktreesFromEnv } from "./hermes-worktrees.js";
 import { managerForegroundFromEnv } from "./manager-foreground.js";
+import { managerDelegationRoutesFromEnv } from "./manager-delegation.js";
+import type { WorkerProfileAuthority } from "./manager-delegation.js";
 import { readManagerInitSettings } from "./manager-onboarding.js";
 import type { ManagerInitDependencies } from "./manager-onboarding.js";
 import type { RenderManagerSkill } from "./manager-skill-command.js";
@@ -26,6 +28,7 @@ const desktopConnection: {
   readManagerContext(sessionId: string): Promise<unknown>;
   readManagerSkills(): Promise<unknown>;
   renderManagerSkill: RenderManagerSkill;
+  workers?: WorkerProfileAuthority;
 } | undefined = desktopLaunch && process.env.PRAXIS_MANAGED_HOME
   ? await import(new URL("../../setup/desktop-setup-runtime.mjs", import.meta.url).href)
     .then(({ restoreDesktopConnection }) => restoreDesktopConnection(process.env.PRAXIS_MANAGED_HOME))
@@ -39,13 +42,16 @@ if (!Number.isInteger(port) || port < 0 || port > 65535) {
 const config = settingsPath();
 const managerMemoryChoice = () => readManagerInitSettings(config).memory.enabled;
 const codex = await codexDelegationFromEnv();
-const hermesWorktrees = await hermesWorktreesFromEnv();
+const providerInvestigation = providerInvestigationRoutesFromEnv();
+const hermesWorktrees = await hermesWorktreesFromEnv(desktopConnection?.workers, providerInvestigation?.workflow);
 async function enrolledRuntime(request: Parameters<TaskDelegation["preview"]>[0]) {
   if (!hermesWorktrees || !await hermesWorktrees.applies(request)) return codex;
   if (await codex?.applies(request)) throw new ApprovalError("invalidated", "The task is enrolled in two worker runtimes.");
   return hermesWorktrees;
 }
 const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
+  authorizesLocal: (request) => hermesWorktrees?.authorizesLocal(request) ?? false,
+  localVisibility: (request) => hermesWorktrees?.localVisibility(request),
   async preview(request) {
     try {
       return (await enrolledRuntime(request))?.preview(request);
@@ -67,6 +73,13 @@ const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
 const kanban = await kanbanRoutesFromEnv();
 const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => codex.list()), hermesWorktrees && (() => hermesWorktrees.list()));
 const workspaces = workspaceRoutesFromEnv();
+const managerDelegation = managerDelegationRoutesFromEnv({
+  workers: desktopConnection?.workers,
+  workflows: providerInvestigation?.workflow,
+  refresh: hermesWorktrees && ((workspaceId) => hermesWorktrees.refreshManaged(workspaceId)),
+  activity: activity?.list,
+  retryVerification: hermesWorktrees && ((requestId, workspaceId, runId) => hermesWorktrees.retryVerification(requestId, workspaceId, runId)),
+});
 const managerInit: ManagerInitDependencies | undefined = desktopConnection && workspaces && {
   async load() {
     if (!await desktopConnection.ready()) return;
@@ -99,7 +112,6 @@ const managerForeground = managerForegroundFromEnv(
   desktopConnection?.renderManagerSkill, managerInit,
 );
 const reports = await reportsRoutesFromEnv(config);
-const providerInvestigation = providerInvestigationRoutesFromEnv();
 const projectKnowledge = projectKnowledgeRoutesFromEnv();
 const assets = new Map([
   ["/", { url: new URL("../web/index.html", import.meta.url), type: "text/html; charset=utf-8" }],
@@ -144,6 +156,7 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
   if (await activity?.serve(request, response)) return;
   if (await kanban?.serve(request, response)) return;
   if (await overview?.serve(request, response)) return;
+  if (await managerDelegation?.serve(request, response)) return;
   if (await managerForeground.serve(request, response)) return;
   if (await reports?.serve(request, response)) return;
   if (await workspaces?.serve(request, response)) return;
@@ -188,6 +201,7 @@ server.once("close", () => {
   overview?.close();
   codex?.close();
   hermesWorktrees?.close();
+  managerDelegation?.close();
   reports?.close();
   workspaces?.close();
   providerInvestigation?.close();

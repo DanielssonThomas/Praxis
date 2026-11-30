@@ -4,6 +4,7 @@ import { DesktopBridge } from "../../../native/desktop-bridge.service";
 import { WorkspaceOperatorService } from "../../../native/workspace-operator.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
 import { OperatorUnlockMolecule } from "../../../ui/operator-unlock/operator-unlock-molecule.component";
+import { PreparedWorkerMolecule } from "../../../ui/prepared-worker/prepared-worker-molecule.component";
 import { ProjectPreparationMolecule } from "../../../ui/project-preparation/project-preparation-molecule.component";
 import { RepositoryDiscoveryMolecule } from "../../../ui/repository-discovery/repository-discovery-molecule.component";
 import { RepositoryRelocationMolecule } from "../../../ui/repository-relocation/repository-relocation-molecule.component";
@@ -12,7 +13,7 @@ import { ProjectKnowledgeMolecule } from "./project-knowledge-molecule.component
 @Component({
   selector: "praxis-workspace-preferences",
   imports: [ButtonAtom, OperatorUnlockMolecule, RepositoryDiscoveryMolecule, RepositoryRelocationMolecule,
-    ProjectKnowledgeMolecule, ProjectPreparationMolecule],
+    ProjectKnowledgeMolecule, ProjectPreparationMolecule, PreparedWorkerMolecule],
   templateUrl: "./workspace-preferences-organism.component.html",
   styleUrl: "./workspace-preferences-organism.component.css",
 })

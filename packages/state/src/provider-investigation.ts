@@ -94,12 +94,19 @@ export class ProviderInvestigations {
     });
   }
 
-  withWorkflowSnapshots<T>(workspaceId: string, sources: readonly Source[], consume: (states: readonly State[]) => T): T {
+  withWorkflowSnapshots<T>(workspaceId: string, sources: readonly Source[], consume: (states: readonly State[]) => T, insideClaim = false): T {
+    const snapshots = () => {
+      this.requireSelected(workspaceId);
+      return sources.flatMap((source) => this.current(workspaceId, source) ?? []);
+    };
+    if (insideClaim) {
+      if (!this.database.isTransaction) throw new Error("A workflow adoption claim requires the operational write transaction.");
+      return consume(snapshots());
+    }
     let callbackFailure: { error: unknown } | undefined;
     try {
       return this.transaction(() => {
-        this.requireSelected(workspaceId);
-        const states = sources.flatMap((source) => this.current(workspaceId, source) ?? []);
+        const states = snapshots();
         try { return consume(states); }
         catch (error) { callbackFailure = { error }; throw error; }
       });

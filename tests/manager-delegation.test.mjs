@@ -1,0 +1,421 @@
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { promisify } from "node:util";
+import { ApprovalService } from "@praxis/approvals";
+import { investigationContext, investigationSource } from "@praxis/contracts";
+import { GitHubIssueProvider } from "@praxis/kanban";
+import { OperationalStore } from "@praxis/state";
+import { readGitLayout } from "../packages/shell/dist/git-layout.js";
+import { HermesWorktreeService } from "../packages/shell/dist/hermes-worktrees.js";
+import { localDelegationActor, managerDelegationRoutesFromEnv } from "../packages/shell/dist/manager-delegation.js";
+import { ManagerWorkflow } from "../packages/shell/dist/manager-workflow.js";
+import { observeGitHubWorkflow } from "../packages/shell/dist/workflow-evidence.js";
+import { until } from "./runtime/hermes-fixture.mjs";
+
+const execute = promisify(execFile);
+const hash = (value) => createHash("sha256").update(value).digest("hex");
+
+async function fixture(t, { legacy = false, protectedWorkflow = false } = {}) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-manager-delegation-")));
+  const database = join(root, "operations.sqlite");
+  const authority = join(root, "authority.json");
+  const enrollment = join(root, "workers.json");
+  const repository = join(root, "repository");
+  const store = new OperationalStore(database);
+  const operator = "controlled-local-manager-delegation-token";
+  const digest = hash(operator);
+  const board = {
+    worktreeBoard: "fixture-board",
+    supportsPreparedWorktrees: async () => true,
+    submissions: [],
+    async observePreparedWorktree() { return this.observed; },
+    async submitPreparedWorktree(scope, title, brief) {
+      this.submissions.push({ scope, title, brief });
+      return { taskId: "t_abcdef01", status: "ready" };
+    },
+  };
+  let identity = "a".repeat(64);
+  const profile = { name: "fixture-file-worker", provider: "custom", model: "fixture-model", identity };
+  const workers = { qualify: async (name) => name === profile.name ? { ...profile, identity } : undefined,
+    matches: (selection) => selection.identity === identity };
+  const restore = new Map();
+  for (const [key, value] of Object.entries({ PRAXIS_MCP_CONFIG_FILE: authority, PRAXIS_OPERATOR_TOKEN_DIGEST: digest,
+    PRAXIS_CONFIG_FILE: join(root, "missing-settings.json"),
+    ...(protectedWorkflow && { PRAXIS_AXIOM_ROOT: root, PRAXIS_GITHUB_TOKEN: "fixture-delegation-provider",
+      PRAXIS_GITHUB_API_ORIGIN: "http://127.0.0.1:34127" }) })) {
+    restore.set(key, process.env[key]);
+    process.env[key] = value;
+  }
+  let grants = [];
+  const configure = async (next = [{ principalId: "principal_reporting_fixture", tokenDigest: "e".repeat(64),
+    taskIds: [], actionKinds: [], sessions: [] }]) => {
+    grants = next;
+    await writeFile(authority, JSON.stringify({ schemaVersion: 1, database, grants,
+      ...(protectedWorkflow && { skills: { directory: join(root, "skills"), curatorPrincipalId: "principal_fixture_curator" } }) }));
+  };
+  await configure();
+  const workflows = protectedWorkflow ? new ManagerWorkflow(authority, digest, {
+    loadValidator: async () => () => {}, refreshEvidence: async () => {},
+  }) : undefined;
+  const runtime = new HermesWorktreeService(legacy ? enrollment : undefined, authority, database, digest, board, legacy ? undefined : workers, workflows);
+  const manager = managerDelegationRoutesFromEnv({ workers, workflows, refresh: (workspaceId) => runtime.refreshManaged(workspaceId),
+    activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId) });
+  const approvals = new ApprovalService({ store, loadGrants: async () => grants, runtime: {}, taskDelegation: runtime });
+  const server = createServer(async (request, response) => {
+    if (!await manager.serve(request, response)) response.writeHead(404).end();
+  });
+  server.listen(0, "127.0.0.1");
+  const listening = once(server, "listening");
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    manager.close();
+    workflows?.close();
+    runtime.close();
+    store.close();
+    for (const [key, old] of restore) {
+      if (old === undefined) delete process.env[key];
+      else process.env[key] = old;
+    }
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+  await listening;
+  const endpoint = new URL(`http://127.0.0.1:${server.address().port}/api/manager/delegation`);
+  const request = async (body) => {
+    const response = await fetch(endpoint, { method: "POST", headers: {
+      authorization: `Bearer ${operator}`, origin: endpoint.origin, "content-type": "application/json",
+    }, body: JSON.stringify(body) });
+    return { status: response.status, body: await response.json() };
+  };
+  await mkdir(repository);
+  const git = (...args) => execute("git", ["-C", repository, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args],
+    { windowsHide: true, timeout: 10_000, env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(root, "empty") } });
+  await git("init", "--initial-branch=trunk");
+  await writeFile(join(repository, "AGENTS.md"), "Keep the fixture marker one line.\n");
+  await writeFile(join(repository, "marker.txt"), "Before\n");
+  await git("add", "--all");
+  await git("commit", "-m", "Fixture base");
+  const addWorkspace = async (name) => {
+    const selected = { name, root: join(root, name), kind: "personal", mode: "existing" };
+    await mkdir(join(selected.root, "praxis", "worktrees"), { recursive: true });
+    const id = "workspace_" + randomUUID();
+    store.workspaces.register(store.workspaces.beginPreparation(selected), {
+      ...selected, id, schemaVersion: 1, onboarding: { discovery: "ready", managerInit: "skipped" },
+    });
+    return id;
+  };
+  const workspaceId = await addWorkspace("Selected");
+  const layout = await readGitLayout(repository, ".git", [repository]);
+  store.workspaces.registerRepositories(workspaceId, [{
+    path: repository, label: "Fixture", alias: "Fixture", remoteKey: null, repositoryAnchor: layout.repositoryAnchor,
+    checkoutAnchor: layout.checkoutAnchor, checkoutRootAnchor: layout.checkoutRootAnchor,
+  }]);
+  const [{ id: repositoryId, checkouts: [{ id: checkoutId }] }] = store.workspaces.repositoriesFor(workspaceId);
+  const payload = { kind: "create", workspaceId, submissionId: randomUUID(), repositoryId, checkoutId,
+    base: "refs/heads/trunk", objective: "Change the fixture marker", acceptance: ["Keep the marker one line."],
+    ownedPaths: ["marker.txt"], dependencies: ["Local fixture checkout."], uncertainties: [] };
+  return { store, request, approvals, board, workspaceId, addWorkspace, profile, payload, configure, enrollment, runtime, database, workflows,
+    changeProfile() { identity = "b".repeat(64); } };
+}
+
+test("Manager intake is durable and uses one scoped Activity approval across workspace visits", { timeout: 20_000 }, async (t) => {
+  const f = await fixture(t);
+  assert.equal((await f.request(f.payload)).status, 409);
+  assert.equal((await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name })).status, 200);
+  const first = await f.request(f.payload);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  const { requestId, taskId, sessionId } = first.body.created;
+  assert.deepEqual((await f.request(f.payload)).body.created, first.body.created);
+  assert.equal((await f.request({ ...f.payload, objective: "Changed submission" })).status, 409);
+  assert.equal(f.store.getSession(sessionId).taskId, taskId);
+  assert.equal(f.store.eventsOfKind("action.requested").length, 1);
+  const review = await f.approvals.inspect(requestId);
+  assert.equal(review.state, "attention");
+  const second = await f.request({ ...f.payload, submissionId: randomUUID(), objective: "Another fixture task" });
+  assert.equal(second.status, 200);
+  const other = await f.addWorkspace("Other");
+  assert.equal(f.store.workspaces.snapshot().selected.id, other);
+  assert.deepEqual(await f.approvals.list(), []);
+  await assert.rejects(f.approvals.inspect(second.body.created.requestId), { code: "not_found" });
+  const approval = { requestId, approvalId: review.approval.id, decision: "approve" };
+  await assert.rejects(f.approvals.decide(approval), { code: "not_found" });
+  assert.equal(f.store.eventsOfKind("action.evaluation").length, 1);
+  assert.equal(f.store.eventsOfKind("action.decision").length, 0);
+  f.store.workspaces.select(f.workspaceId);
+  assert.equal((await f.approvals.inspect(requestId)).approval.id, review.approval.id);
+  assert.equal((await f.approvals.decide(approval)).state, "resolved");
+  assert.equal(f.board.submissions.length, 1);
+  const [{ scope, brief }] = f.board.submissions;
+  assert.match(brief, /Keep the fixture marker one line/);
+  assert.match(brief, /Prepared branch: praxis\/worker\//);
+  assert.match(brief, /refs\/heads\/trunk/);
+  assert.match(scope.path, /praxis[\\/]worktrees[\\/]worker_/);
+  assert.equal(f.store.workerWorktrees.findRequest(requestId).record.preparedBrief, brief);
+});
+
+test("Manager shows the Activity decision and accepts a deliberately new submission of the same brief", { timeout: 15_000 }, async (t) => {
+  const f = await fixture(t);
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const first = await f.request(f.payload);
+  assert.equal(first.status, 200);
+  const { requestId } = first.body.created;
+  const review = await f.approvals.inspect(requestId);
+  assert.equal((await f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "deny" })).state, "denied");
+  const history = await f.request({ kind: "list", workspaceId: f.workspaceId });
+  assert.equal(history.body.requests.find((item) => item.requestId === requestId).stage, "denied");
+  const second = await f.request({ ...f.payload, submissionId: randomUUID() });
+  assert.equal(second.status, 200);
+  assert.notEqual(second.body.created.requestId, requestId);
+  assert.equal(f.board.submissions.length, 0);
+});
+
+test("Manager shows the confirmed native result after a dispatch response is lost", { timeout: 20_000 }, async (t) => {
+  const f = await fixture(t);
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  const review = await f.approvals.inspect(requestId);
+  const submit = f.board.submitPreparedWorktree.bind(f.board);
+  f.board.submitPreparedWorktree = async (...args) => {
+    await submit(...args);
+    throw new Error("The test discarded the successful native response.");
+  };
+  const approval = await f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
+  assert.equal(approval.state, "uncertain");
+  const list = { kind: "list", workspaceId: f.workspaceId };
+  assert.equal((await f.request(list)).body.requests[0].stage, "uncertain");
+  f.board.observed = { taskId: "t_abcdef01", status: "done", runId: "13", outcome: "completed",
+    release: false, workerSettled: true, summary: "The recovered worker finished." };
+  const confirmed = await f.request(list);
+  assert.equal(confirmed.body.requests[0].stage, "done");
+  assert.match(confirmed.body.requests[0].approvalReason, /original dispatch response/);
+  await until(() => {
+    const result = f.store.workerWorktrees.findRequest(requestId)?.record.result;
+    return result?.status === "review_required";
+  }, "The confirmed native run did not finish its verification check", 5_000);
+  const recovered = (await f.request(list)).body.requests[0];
+  assert.equal(recovered.result.runId, "13");
+  assert.equal(recovered.result.summary, "The recovered worker finished.");
+  assert.equal((await f.approvals.list()).find((item) => item.requestId === requestId).state, "uncertain");
+  assert.equal(f.board.submissions.length, 1);
+});
+
+test("an Activity request stays pending if its workspace changes during review", { timeout: 15_000 }, async (t) => {
+  const f = await fixture(t);
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  const review = await f.approvals.inspect(requestId);
+  const decision = { requestId, approvalId: review.approval.id, decision: "approve" };
+  const preview = f.runtime.preview.bind(f.runtime);
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  f.runtime.preview = async (request) => {
+    entered.resolve();
+    await resume.promise;
+    return preview(request);
+  };
+  const pending = f.approvals.decide(decision);
+  await entered.promise;
+  try {
+    await f.addWorkspace("Another workspace opened during review");
+  } finally {
+    resume.resolve();
+  }
+  await assert.rejects(pending, { code: "not_found" });
+  assert.equal(f.store.eventsOfKind("action.decision").length, 0);
+  f.store.workspaces.select(f.workspaceId);
+  f.runtime.preview = preview;
+  assert.equal((await f.approvals.decide(decision)).state, "resolved");
+});
+
+test("a reviewed provider workflow is adopted for one local task without giving its claims to the native worker", { timeout: 20_000 }, async (t) => {
+  const f = await fixture(t, { protectedWorkflow: true });
+  const sourceTask = "task_fixture_workflow_review";
+  f.store.recordTask({ schemaVersion: 1, id: sourceTask, title: "Review a synthetic issue convention" });
+  await f.configure([{ principalId: "principal_fixture_curator", tokenDigest: "b".repeat(64),
+    taskIds: [sourceTask], sessions: [], actionKinds: [] }]);
+  const resource = { kind: "issue", repository: "fixture-labs/local-workflow", issueNumber: 21 };
+  const connection = new GitHubIssueProvider({ token: "fixture-delegation-provider", origin: "http://127.0.0.1:34127" });
+  f.store.providerInvestigations.decide({ ...investigationSource, workspaceId: f.workspaceId, contextId: investigationContext.id,
+    decision: "approve", resources: [resource] }, investigationContext, connection.connectionIdentity);
+  const consentId = f.store.providerInvestigations.snapshot().state.consent.id;
+  const canary = "Private normalized fixture condition DELEGATION-PROVIDER-CANARY";
+  f.store.providerInvestigations.publish({ workspaceId: f.workspaceId, consentId, contextId: investigationContext.id,
+    resource, operation: "read_issue" }, connection.connectionIdentity, { issues: [], workflow: observeGitHubWorkflow({
+      reference: { provider: "github", repository: resource.repository, number: resource.issueNumber },
+      body: "## Acceptance criteria\n- " + canary,
+    }) });
+  const requestWorkflow = (kind, fields = {}) => f.workflows.request({ kind, workspaceId: f.workspaceId, ...fields }, f.store, f.database);
+  const [{ evidenceDigest }] = (await requestWorkflow("list")).examples;
+  const [proposal] = (await requestWorkflow("propose", { taskId: sourceTask, evidenceDigest })).proposals;
+  const selector = { findingKey: proposal.findingKey, revision: proposal.revision };
+  const [{ skill }] = (await requestWorkflow("approve", {
+    ...selector, expected: proposal.approval, rationale: "Reviewed the local fixture.",
+  })).proposals;
+  assert.equal((await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name })).status, 200);
+  const create = await f.request({ ...f.payload, workflow: { ...selector, skillDigest: skill.digest } });
+  assert.equal(create.status, 200, JSON.stringify(create.body));
+  const { requestId, taskId, workflow } = create.body.created;
+  assert.notEqual(taskId, sourceTask);
+  assert.equal(workflow.current, true);
+  assert.equal(workflow.inference, "review_required");
+  assert.equal(workflow.evidenceDigest, evidenceDigest);
+  assert.deepEqual(workflow.explicitSelectors, ["acceptance_criteria"]);
+  const approve = await f.approvals.inspect(requestId);
+  assert.equal(approve.state, "attention");
+  assert.equal((await f.approvals.decide({ requestId, approvalId: approve.approval.id, decision: "approve" })).state, "resolved");
+  assert.equal(JSON.stringify(f.board.submissions).includes(canary), false);
+  assert.equal(JSON.stringify(f.store.managerDelegations.request(requestId)).includes(canary), false);
+  f.store.providerInvestigations.revoke({ workspaceId: f.workspaceId, consentId });
+  const hidden = (await f.request({ kind: "list", workspaceId: f.workspaceId })).body.requests[0].workflow;
+  assert.equal(hidden.current, false);
+  assert.deepEqual(hidden.explicitSelectors, []);
+});
+
+test("native done needs exact owner settlement and preserves dirty approved worker results", { timeout: 20_000 }, async (t) => {
+  const f = await fixture(t);
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const response = await f.request(f.payload);
+  const { requestId } = response.body.created;
+  const review = await f.approvals.inspect(requestId);
+  await f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
+  const allocation = f.store.workerWorktrees.findRequest(requestId).record;
+  await writeFile(join(allocation.path, "marker.txt"), "Changed by controlled worker\n");
+  f.board.observed = { taskId: "t_abcdef01", status: "done", runId: "11", outcome: "completed",
+    release: false, workerSettled: false, summary: "Observed exact fixture result." };
+  const pending = await f.request({ kind: "list", workspaceId: f.workspaceId });
+  assert.equal(pending.body.requests[0].stage, "done", "Manager refresh observes the board without opening Overview");
+  assert.equal(f.store.workerWorktrees.findRequest(requestId).record.result, undefined);
+  f.board.observed.workerSettled = true;
+  await f.request({ kind: "list", workspaceId: f.workspaceId });
+  const settled = await until(() => {
+    const current = f.store.workerWorktrees.findRequest(requestId).record;
+    return current.result && current.result.status !== "verifying" ? current : false;
+  }, "The worker result did not settle", 5_000);
+  assert.equal(settled.result.status, "review_required", "No packaged app verifier is available in this fixture");
+  assert.equal(settled.result.summary, "Observed exact fixture result.");
+  assert.deepEqual(settled.result.changedPaths, ["marker.txt"]);
+  assert.match(settled.result.sourceIdentity, /^[a-f0-9]{64}$/);
+  assert.equal(settled.retention, "review");
+  const current = await f.request({ kind: "list", workspaceId: f.workspaceId });
+  assert.equal(current.body.requests[0].result.runId, "11");
+  const retained = f.store.workerWorktrees.findRequest(requestId);
+  assert.ok(f.store.workerWorktrees.advance(retained, { result: { ...settled.result, status: "interrupted" } }));
+  const retry = { kind: "retry_verification", workspaceId: f.workspaceId, requestId, runId: "11" };
+  assert.equal((await f.request({ ...retry, runId: "12" })).status, 409);
+  const observe = f.board.observePreparedWorktree.bind(f.board);
+  const checking = Promise.withResolvers();
+  const continueChecking = Promise.withResolvers();
+  let observations = 0;
+  f.board.observePreparedWorktree = async (scope) => {
+    if (++observations === 2) {
+      checking.resolve();
+      await continueChecking.promise;
+    }
+    return observe(scope);
+  };
+  try {
+    assert.equal((await f.request(retry)).status, 200);
+    await checking.promise;
+    const claimed = f.store.workerWorktrees.findRequest(requestId).record.result;
+    assert.equal(claimed.status, "verifying");
+    assert.equal(claimed.sourceIdentity, settled.result.sourceIdentity);
+  } finally {
+    f.board.observePreparedWorktree = observe;
+    continueChecking.resolve();
+  }
+  await until(() => f.store.workerWorktrees.findRequest(requestId).record.result.status === "review_required",
+    "The retained result was not verified again", 5_000);
+  assert.equal(f.board.submissions.length, 1, "Verification retries do not delegate the task again");
+  const priorFailure = f.store.workerWorktrees.findRequest(requestId);
+  const failedReceipt = { stage: "post_work", status: "failed", detail: "Application verification capacity stayed full." };
+  assert.ok(f.store.workerWorktrees.advance(priorFailure, { result: {
+    ...priorFailure.record.result, application: { ...failedReceipt, cleanup: "unverified" },
+  } }));
+  const list = { kind: "list", workspaceId: f.workspaceId };
+  assert.equal((await f.request(list)).body.requests[0].result.retryAvailable, false);
+  assert.equal((await f.request(retry)).status, 409);
+  const closedFailure = f.store.workerWorktrees.findRequest(requestId);
+  assert.ok(f.store.workerWorktrees.advance(closedFailure, { result: {
+    ...closedFailure.record.result, application: { ...failedReceipt, cleanup: "closed" },
+  } }));
+  assert.equal((await f.request(list)).body.requests[0].result.retryAvailable, true);
+  assert.equal((await f.request(retry)).status, 200);
+  await until(() => f.store.workerWorktrees.findRequest(requestId).record.result.application?.status === "unavailable",
+    "Verification did not resume after capacity became available", 5_000);
+  assert.equal(f.board.submissions.length, 1);
+  f.board.observed = { taskId: "t_abcdef01", status: "running", runId: "12", release: false, workerSettled: false };
+  const reopened = await f.request({ kind: "list", workspaceId: f.workspaceId });
+  assert.equal(reopened.body.requests[0].stage, "running");
+  assert.equal(reopened.body.requests[0].result, undefined);
+  assert.equal(f.store.workerWorktrees.findRequest(requestId).record.result.runId, "11");
+  assert.equal((await f.request({ kind: "archive_reviewed", workspaceId: f.workspaceId, requestId })).status, 400);
+});
+
+test("an existing legacy MCP principal with the local enrollment spelling keeps its file-backed assignment", { timeout: 15_000 }, async (t) => {
+  const f = await fixture(t, { legacy: true });
+  const taskId = "task_legacy_fixture";
+  const sessionId = "session_legacy_fixture";
+  const requestId = "event_legacy_fixture";
+  const target = { kind: "task", id: taskId };
+  await f.configure([{ principalId: localDelegationActor, tokenDigest: "b".repeat(64),
+    taskIds: [taskId], actionKinds: ["task.delegate"], sessions: [] }]);
+  f.store.recordTask({ schemaVersion: 1, id: taskId, title: "Legacy fixture" });
+  f.store.recordSession({ schemaVersion: 1, id: sessionId, taskId });
+  f.store.appendEvent({ schemaVersion: 1, id: requestId, kind: "action.requested", occurredAt: new Date().toISOString(), subject: target,
+    details: { type: "action_request", actorId: localDelegationActor, action: {
+      schemaVersion: 1, id: "action_legacy_fixture", kind: "task.delegate", target,
+    } } });
+  const { workspaceId, repositoryId, checkoutId, base, ownedPaths } = f.payload;
+  await writeFile(f.enrollment, JSON.stringify({ schemaVersion: 1, assignments: [{
+    taskId, sessionId, workspaceId, repositoryId, checkoutId, base, ownedPaths, brief: "Legacy controlled assignment.",
+    assignee: "legacy-worker",
+  }] }));
+  const review = await f.approvals.inspect(requestId);
+  assert.equal(review.state, "attention");
+  assert.equal((await f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" })).state, "resolved");
+  assert.equal(f.board.submissions[0].scope.assignee, "legacy-worker");
+});
+
+test("a separate SQLite profile update committed while dispatch waits invalidates the managed claim", { timeout: 20_000 }, async (t) => {
+  const f = await fixture(t);
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const request = await f.request(f.payload);
+  assert.equal(request.status, 200, JSON.stringify(request.body));
+  const { requestId } = request.body.created;
+  const card = await f.approvals.inspect(requestId);
+  assert.equal(card.state, "attention");
+  let writer;
+  let exited;
+  f.board.supportsPreparedWorktrees = async () => {
+    if (!writer && f.store.workerWorktrees.findRequest(requestId)?.record.preparation === "ready") {
+      writer = spawn(process.execPath, ["--input-type=module", "--eval", `
+        import { DatabaseSync } from "node:sqlite";
+        const db = new DatabaseSync(${JSON.stringify(f.database)}, { timeout: 5_000 });
+        db.exec("BEGIN IMMEDIATE");
+        db.prepare("DELETE FROM manager_worker_profile WHERE workspace_id=?").run(${JSON.stringify(f.workspaceId)});
+        process.stdout.write("held");
+        setTimeout(() => { db.exec("COMMIT"); db.close(); }, 1_400);
+      `], { stdio: ["ignore", "pipe", "inherit"], windowsHide: true });
+      exited = once(writer, "exit");
+      const [held] = await Promise.race([once(writer.stdout, "data"), exited]);
+      assert.equal(String(held), "held");
+    }
+    return true;
+  };
+  try {
+    const result = await f.approvals.decide({ requestId, approvalId: card.approval.id, decision: "approve" });
+    assert.equal(result.state, "invalidated");
+    assert.equal(f.board.submissions.length, 0);
+    assert.equal(f.store.workerWorktrees.findRequest(requestId).record.dispatch, "unsubmitted");
+  } finally {
+    if (exited) assert.deepEqual(await exited, [0, null]);
+  }
+  assert.ok(writer, "the separate writer must interleave after preparation");
+});

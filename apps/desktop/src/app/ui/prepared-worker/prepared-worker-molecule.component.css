@@ -1,0 +1,5 @@
+:host { display: block; }
+fieldset { margin-block: 1rem; }
+label { display: grid; gap: .4rem; max-width: 34rem; }
+input { width: 100%; padding: .45rem; font: inherit; }
+button + button { margin-inline-start: .5rem; }

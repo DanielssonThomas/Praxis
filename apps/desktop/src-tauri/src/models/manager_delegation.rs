@@ -1,0 +1,167 @@
+use super::overview::WorkerApplicationReceipt;
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(crate) enum ManagerDelegationRequest {
+    List {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        workspace_id: Option<String>,
+    },
+    ReadProfile {
+        workspace_id: String,
+    },
+    SelectProfile {
+        workspace_id: String,
+        profile: Option<String>,
+    },
+    RetryVerification {
+        workspace_id: String,
+        request_id: String,
+        run_id: String,
+    },
+    Create {
+        workspace_id: String,
+        submission_id: String,
+        repository_id: String,
+        checkout_id: String,
+        base: String,
+        objective: String,
+        acceptance: Vec<String>,
+        owned_paths: Vec<String>,
+        dependencies: Vec<String>,
+        uncertainties: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        workflow: Option<Box<DelegationWorkflowSelection>>,
+    },
+}
+
+impl ManagerDelegationRequest {
+    pub(crate) fn workspace_preferences(&self) -> bool {
+        matches!(self, Self::ReadProfile { .. } | Self::SelectProfile { .. })
+    }
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ManagerDelegationAvailability {
+    WorkspaceRequired,
+    RuntimeUnavailable,
+    ProfileRequired,
+    CheckoutRequired,
+    Ready,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ManagerDelegationView {
+    workspace_id: Option<String>,
+    availability: ManagerDelegationAvailability,
+    checkouts: Vec<ManagerDelegationCheckout>,
+    profile: Option<PreparedWorkerProfile>,
+    requests: Vec<ManagerDelegationReceipt>,
+    #[serde(default)]
+    workflows: Vec<DelegationWorkflowReference>,
+    created: Option<ManagerDelegationReceipt>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ManagerDelegationCheckout {
+    repository_id: String,
+    checkout_id: String,
+    alias: String,
+    path: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+pub(crate) struct PreparedWorkerProfile {
+    name: String,
+    provider: String,
+    model: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ManagerDelegationReceipt {
+    request_id: String,
+    title: String,
+    task_id: String,
+    session_id: String,
+    base: String,
+    revision: String,
+    branch: Option<String>,
+    native_id: Option<String>,
+    stage: String,
+    approval_reason: Option<String>,
+    retention: Option<String>,
+    result: Option<ManagerDelegationResult>,
+    workflow: Option<DelegationWorkflowAdoption>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DelegationWorkflowSelection {
+    finding_key: String,
+    revision: u32,
+    skill_digest: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DelegationWorkflowSkill {
+    skill_id: String,
+    version: u32,
+    digest: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DelegationWorkflowReference {
+    finding_key: String,
+    revision: u32,
+    skill: DelegationWorkflowSkill,
+    evidence_digest: String,
+    explicit_selectors: Vec<String>,
+    explicit_count: u32,
+    inferred_count: u32,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DelegationWorkflowAdoption {
+    #[serde(flatten)]
+    reference: DelegationWorkflowReference,
+    current: bool,
+    context: String,
+    inference: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ManagerDelegationResultStatus {
+    Verifying,
+    Complete,
+    ReviewRequired,
+    Interrupted,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ManagerDelegationResult {
+    run_id: String,
+    status: ManagerDelegationResultStatus,
+    detail: String,
+    #[serde(default)]
+    retry_available: bool,
+    summary: Option<String>,
+    changed_paths: Option<Vec<String>>,
+    source_identity: Option<String>,
+    application: Option<WorkerApplicationReceipt>,
+}

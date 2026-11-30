@@ -94,7 +94,7 @@ test("Activity identifies delegated Codex work in review and after approval", as
   await unlock(page);
   const review = inbox(page).getByRole("button", { name: "Review", exact: true });
   await review.waitFor();
-  assert.equal(await inbox(page).getByText("Delegate task to Codex", { exact: true }).count(), 1);
+  assert.equal(await inbox(page).getByText("Delegate task", { exact: true }).count(), 1);
   await review.click();
   const dialog = page.getByRole("dialog", { name: "Review request", exact: true });
   await dialog.getByText(card.action.target.id, { exact: true }).waitFor();

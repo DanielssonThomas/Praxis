@@ -47,8 +47,26 @@ header {
 .connection p { margin: 0; }
 .connection p:not(:empty) { margin-block: 0.7rem; }
 
-.workspace:has(.catalog), .workspace:has(praxis-manager-workflow) { grid-template-rows: auto auto 1fr; }
-.workspace:has(.catalog):has(praxis-manager-workflow) { grid-template-rows: auto auto auto 1fr; }
+.manager-content {
+  display: grid;
+  align-content: start;
+  min-inline-size: 0;
+}
+
+.manager-content.empty:not(:has(.panel-open)) { align-content: center; }
+.manager-content.empty:not(:has(.panel-open)) .manager-tools { justify-content: center; }
+
+.manager-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: .5rem;
+  min-inline-size: 0;
+}
+
+.manager-tools:not(:has(> .panel-open)) { flex-wrap: nowrap; }
+.manager-tools > * { min-inline-size: 0; }
+.manager-tools > .panel-open { flex: 1 1 100%; }
 
 .catalog {
   margin-block: 0.7rem 1rem;
@@ -79,7 +97,6 @@ header {
 .catalog li span { display: block; color: var(--muted); font-size: 0.75rem; }
 
 .start {
-  align-self: center;
   display: grid;
   justify-items: center;
   text-align: center;

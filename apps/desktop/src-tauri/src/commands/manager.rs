@@ -1,6 +1,7 @@
 use crate::models::manager::{
     ManagerCatalogEntry, ManagerCatalogKind, ManagerFrame, ManagerHistory, ManagerTurnRequest,
 };
+use crate::models::manager_delegation::{ManagerDelegationRequest, ManagerDelegationView};
 use crate::models::manager_workflow::{ManagerWorkflowRequest, ManagerWorkflowView};
 use crate::models::workflow_error::WorkflowError;
 use crate::services::{host_http::HostClient, manager};
@@ -38,6 +39,17 @@ pub(crate) async fn manager_workflow(
     request: ManagerWorkflowRequest,
 ) -> Result<ManagerWorkflowView, WorkflowError> {
     manager::workflow(&client, &host, &sessions, request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn manager_delegation(
+    client: State<'_, HostClient>,
+    host: State<'_, ManagedHost>,
+    sessions: State<'_, OperatorSessions>,
+    request: ManagerDelegationRequest,
+) -> Result<ManagerDelegationView, WorkflowError> {
+    manager::delegation(&client, &host, &sessions, request).await
 }
 
 #[tauri::command]

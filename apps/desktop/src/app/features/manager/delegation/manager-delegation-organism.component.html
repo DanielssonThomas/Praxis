@@ -1,0 +1,85 @@
+<button praxisButton type="button" (click)="toggle()" [attr.aria-expanded]="open()" aria-controls="manager-delegation">Delegate a task</button>
+@if (open()) {
+  <section id="manager-delegation" aria-labelledby="manager-delegation-heading" [attr.aria-busy]="busy()">
+    <header>
+      <h2 id="manager-delegation-heading">Prepared worker</h2>
+      <button praxisButton type="button" [disabled]="busy()" (click)="refresh()">Refresh task results</button>
+    </header>
+    @if (busy()) { <p role="status">Checking prepared delegation…</p> }
+    @if (notice()) { <p role="status">{{ notice() }}</p> }
+    @if (error()) { <p role="alert">{{ error() }}</p> }
+    @if (data(); as current) {
+      @if (unavailable(); as message) { <p>{{ message }}</p> }
+      @if (current.availability === "ready") {
+        <p>{{ current.profile?.name }} · {{ current.profile?.provider }} · {{ current.profile?.model }}</p>
+        <form aria-label="Request a prepared Hermes task" (submit)="create($event)">
+          <fieldset [disabled]="busy()">
+            <label>Registered checkout
+              <select name="checkout" required>
+                <option value="">Select a checkout</option>
+                @for (checkout of current.checkouts; track checkout.checkoutId) {
+                  <option [value]="checkout.checkoutId">{{ checkout.alias }} · {{ checkout.path }}</option>
+                }
+              </select>
+            </label>
+            <label>Base ref <input name="base" required maxlength="256" placeholder="refs/heads/your-branch" spellcheck="false" /></label>
+            <label>Task objective <input name="objective" required maxlength="450" /></label>
+            <label>Acceptance criteria <textarea name="acceptance" required maxlength="5100" rows="3"></textarea></label>
+            <label>Allowed paths <textarea name="ownedPaths" required maxlength="6100" rows="2" spellcheck="false"></textarea></label>
+            <p>Enter each criterion and each repository-relative path on its own line.</p>
+            <label>Interfaces and dependencies <textarea name="dependencies" maxlength="2200" rows="2"></textarea></label>
+            <label>Uncertainties <textarea name="uncertainties" maxlength="2200" rows="2"></textarea></label>
+            @if (current.workflows.length) {
+              <label>Reviewed workflow
+                <select name="workflow">
+                  <option value="">Task criteria only</option>
+                  @for (workflow of current.workflows; track workflow.findingKey + '/' + workflow.revision) {
+                    <option [value]="workflow.findingKey + '/' + workflow.revision">{{ workflow.skill.skillId }} v{{ workflow.skill.version }} · {{ workflow.evidenceDigest.slice(0, 12) }}</option>
+                  }
+                </select>
+              </label>
+              <p>The approved workflow is checked on this device. Hermes receives the task criteria you enter above.</p>
+            }
+            <button praxisButton type="submit">Request Hermes approval</button>
+          </fieldset>
+        </form>
+      }
+      @if (current.requests.length) { <h3>Requests and results</h3> }
+      @for (request of current.requests; track request.requestId) {
+        <article aria-label="Prepared task">
+          <h4>{{ request.title }}</h4>
+          <p>Git base <code>{{ request.base }}</code> · <code>{{ request.revision }}</code></p>
+          @if (request.branch) { <p>Prepared branch <code>{{ request.branch }}</code></p> }
+          @if (request.nativeId) { <p>Hermes task <code>{{ request.nativeId }}</code></p> }
+          <p>{{ describeStage(request.stage) }}</p>
+          @if (request.approvalReason) { <p>{{ request.approvalReason }}</p> }
+          @if (request.stage === "done" && !request.result) { <p>Waiting for native worker ownership to settle.</p> }
+          @if (request.workflow; as workflow) {
+            <p>On-device workflow · {{ workflow.skill.skillId }} v{{ workflow.skill.version }}</p>
+            @if (workflow.current) { <p>{{ workflow.explicitCount }} explicit · {{ workflow.inferredCount }} inferred</p> }
+            @else { <p>The approved provider observation needs review.</p> }
+            <p>Sending provider requirements to this worker needs a verified model route.</p>
+            <p>Approved evidence <code>{{ workflow.evidenceDigest }}</code></p>
+          }
+          @if (request.result; as result) {
+            <p>{{ result.detail }}</p>
+            @if (result.summary) { <p class="summary">{{ result.summary }}</p> }
+            @if (result.changedPaths?.length) { <p>Changed paths <code>{{ result.changedPaths?.join(", ") }}</code></p> }
+            @if (result.application; as app) {
+              @if (app.status === "passed" && app.endpoint) { <p>Verified session URL <code>{{ app.endpoint }}</code></p> }
+              @if (app.artifactDirectory) { <p>Workspace artifacts <code>{{ app.artifactDirectory }}</code></p> }
+              @if (app.cleanup === "closed") { <p>Owned application resources closed.</p> }
+            }
+            @if (request.stage === "done" && result.status === "complete") {
+              <p>Archive the completed task in Hermes after review, then refresh here to evaluate checkout cleanup.</p>
+            }
+            @if (result.retryAvailable) {
+              <button praxisButton type="button" [disabled]="busy()" (click)="retryVerification(request.requestId, result.runId)">Retry verification</button>
+            }
+          }
+          @if (request.retention) { <p>Checkout retention {{ request.retention }}</p> }
+        </article>
+      }
+    }
+  </section>
+}

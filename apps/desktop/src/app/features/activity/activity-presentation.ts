@@ -16,7 +16,7 @@ const actionNames: Record<string, string> = {
   "session.stop": "Stop worker",
   "session.inspect": "Inspect worker",
   "management.review": "Review background management",
-  "task.delegate": "Delegate task to Codex",
+  "task.delegate": "Delegate task",
 };
 
 export function activityActionLabel(kind: string): string {

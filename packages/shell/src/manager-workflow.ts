@@ -8,6 +8,7 @@ import { githubIssueProviderFromEnv } from "@praxis/kanban";
 import { CuratedSkills, loadSkillValidator, mcpAuthoritySchema, queueSkillReview } from "@praxis/mcp";
 import type { McpGrant } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
+import type { ManagedWorkflowAdoption } from "@praxis/state";
 import { z } from "zod";
 import { jiraConnection } from "./jira-cloud.js";
 import { InvestigationRequestError } from "./provider-investigation-requests.js";
@@ -66,7 +67,7 @@ function explicitSelectors(evidence: WorkflowEvidence): string[] {
   return [...new Set(evidence.claims.filter(({ classification }) => classification === "explicit").map(({ selector }) => selector))].sort();
 }
 
-function withEvidence<T>(store: OperationalStore, workspaceId: string, consume: (examples: WorkflowEvidence[]) => T): T {
+function withEvidence<T>(store: OperationalStore, workspaceId: string, consume: (examples: WorkflowEvidence[]) => T, insideClaim = false): T {
   const github = githubIssueProviderFromEnv();
   const jira = jiraConnection();
   const sources = [...(github ? [investigationSource] : []), ...(jira.source && jira.provider ? [jira.source] : [])];
@@ -87,11 +88,12 @@ function withEvidence<T>(store: OperationalStore, workspaceId: string, consume: 
         pinWorkflowEvidence(evidence, consent.id, sourceKey));
     });
     return consume(examples);
-  });
+  }, insideClaim);
 }
 
 export class ManagerWorkflow {
   private active?: { directory: string; service: Promise<CuratedSkills | undefined> };
+  private loaded?: CuratedSkills;
 
   constructor(private readonly authorityFile: string, private readonly operatorDigest: string, private readonly dependencies: WorkflowDependencies) {}
 
@@ -121,7 +123,11 @@ export class ManagerWorkflow {
     const current = this.active ??= {
       directory, service: (this.dependencies.loadValidator ?? loadSkillValidator)(root).then((validate) => new CuratedSkills({ directory, validate })),
     };
-    try { return await current.service; }
+    try {
+      const result = await current.service;
+      if (this.active === current) this.loaded = result;
+      return result;
+    }
     catch {
       if (this.active === current) this.active = undefined;
       return undefined;
@@ -244,6 +250,44 @@ export class ManagerWorkflow {
         }),
       };
     });
+  }
+
+  private adoption(store: OperationalStore, workspaceId: string, service: CuratedSkills, curator: McpGrant | undefined, receipt: Proposal, insideClaim = false) {
+    requireTask(store, curator, receipt.taskId);
+    if (!receipt.skill) throw stale();
+    const selected = service.read(receipt.skill);
+    return withEvidence(store, workspaceId, (examples): ManagedWorkflowAdoption => {
+      const evidence = evidenceFor(examples, receipt);
+      const explicitCount = evidence.claims.filter(({ classification }) => classification === "explicit").length;
+      if (!explicitCount || evidence.concerns.length) throw stale();
+      return { findingKey: receipt.findingKey, revision: receipt.revision,
+        skill: { skillId: selected.skillId, version: selected.version, digest: selected.digest },
+        evidenceDigest: evidence.evidenceDigest, explicitSelectors: explicitSelectors(evidence), explicitCount,
+        inferredCount: evidence.claims.length - explicitCount };
+    }, insideClaim);
+  }
+
+  async availableAdoptions(store: OperationalStore, database: string, workspaceId: string) {
+    const initial = this.authority();
+    if (database !== resolve(initial.database)) throw stale();
+    const service = await this.service(initial);
+    const curator = this.curator(this.requireAuthority(initial));
+    if (!service || !curator) return [];
+    return service.workflowProposals(workspaceId, curator.taskIds).filter(({ skill }) => Boolean(skill)).flatMap((receipt) => {
+      try { return [this.adoption(store, workspaceId, service, curator, receipt)]; }
+      catch (error) { if (!(error instanceof InvestigationRequestError)) throw error; return []; }
+    }).slice(0, 12);
+  }
+
+  confirmAdoption(store: OperationalStore, database: string, workspaceId: string, expected: ManagedWorkflowAdoption, insideClaim = false): boolean {
+    try {
+      const authority = this.authority();
+      const service = this.loaded;
+      const directory = authority.skills && resolve(dirname(this.authorityFile), authority.skills.directory);
+      if (resolve(authority.database) !== database || !service || directory !== this.active?.directory) return false;
+      const receipt = service.workflowProposal(workspaceId, expected.findingKey, expected.revision);
+      return JSON.stringify(this.adoption(store, workspaceId, service, this.curator(authority), receipt, insideClaim)) === JSON.stringify(expected);
+    } catch { return false; }
   }
 
   // Trusted on-device callers only. The worker's MCP skill read never exposes a provider observation.

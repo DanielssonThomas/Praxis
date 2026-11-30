@@ -29,6 +29,17 @@ export type ProjectReadiness = {
   phases: ProjectPreparationPhase[];
 };
 
+export type ManagedWorkerResult = {
+  runId: string;
+  status: "verifying" | "complete" | "review_required" | "interrupted";
+  detail: string;
+  ownerPid: number;
+  summary?: string;
+  changedPaths?: string[];
+  sourceIdentity?: string;
+  application?: WorkerApplicationReceipt;
+};
+
 export type WorkerWorktreeRecord = {
   schemaVersion: 1; id: string; requestId: EventId; taskId: TaskId; sessionId: SessionId;
   source: Source; scopeDigest: string; board: string; assignee: string;
@@ -36,10 +47,12 @@ export type WorkerWorktreeRecord = {
   preparation: Preparation; dispatch: Dispatch; retention: Retention;
   staged?: { rootAnchor: string; gitAnchor: string };
   projectReadiness?: ProjectReadiness;
+  preparedBrief?: string;
+  result?: ManagedWorkerResult;
   native?: { taskId: string; status: string; runId?: string; outcome?: "completed" | "failed" | "unknown" };
 };
 type Transition = Partial<Pick<WorkerWorktreeRecord,
-  "preparation" | "dispatch" | "retention" | "staged" | "projectReadiness" | "native" | "ownerPid">>;
+  "preparation" | "dispatch" | "retention" | "staged" | "projectReadiness" | "preparedBrief" | "result" | "native" | "ownerPid">>;
 
 export function initializeWorkerWorktrees(database: DatabaseSync): void {
   database.exec(`
@@ -76,6 +89,11 @@ export class WorkerWorktrees {
 
   find(id: string) {
     const row = this.database.prepare("SELECT revision, payload FROM worker_worktree WHERE id = ?").get(id) as Stored | undefined;
+    return row && decode(row);
+  }
+
+  findRequest(id: EventId) {
+    const row = this.database.prepare("SELECT revision, payload FROM worker_worktree WHERE request_id = ?").get(id) as Stored | undefined;
     return row && decode(row);
   }
 
