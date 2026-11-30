@@ -3,7 +3,7 @@ import { z } from "zod";
 import { join } from "node:path";
 import { readGitMetadata } from "../git-layout.js";
 import { qualifiesLocalDependencies } from "./local-dependencies.js";
-import { findManager, installedRuntimeMatches, qualified, runtimeLibc, runtimeMatches, type Manager } from "./tools.js";
+import { findManager, installedRuntimeMatches, npmArgumentParser, qualified, runtimeLibc, runtimeMatches, type Manager } from "./tools.js";
 
 const files = ["package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock",
   "bun.lock", "bun.lockb", ".npmrc", "pnpm-workspace.yaml", ".node-version", ".nvmrc", ".tool-versions"] as const;
@@ -107,7 +107,8 @@ export async function qualifyProject(project: Project) {
   if (!tool) throw new PreparationUnavailable("The qualified " + manager + " " + version + " executable is unavailable.");
   const lockfile = manager === "npm" ? JSON.parse(inputs["npm-shrinkwrap.json"] ?? inputs["package-lock.json"]!)
     : parse(inputs["pnpm-lock.yaml"]!);
-  if (!await qualifiesLocalDependencies(checkout, manager, JSON.parse(inputs["package.json"]!), lockfile)) {
+  const npm = manager === "npm" ? npmArgumentParser(tool) : undefined;
+  if (!await qualifiesLocalDependencies(checkout, manager, JSON.parse(inputs["package.json"]!), lockfile, npm)) {
     throw new PreparationUnavailable("A local dependency leaves the checkout or uses an unqualified path. Prepare it on demand.");
   }
   const verify = parsed.praxisPreparation?.verify;

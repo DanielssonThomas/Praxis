@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { isWithin, readGitMetadata, rejectRedirects } from "../git-layout.js";
 
 export type Manager = "npm" | "pnpm";
+export type NpmPackageArg = (spec: string, directory: string) => { type: string; fetchSpec: string | null };
 export const qualified = { npm: "11.19.1", pnpm: "11.25.0" } as const;
 const execute = promisify(execFile);
 
@@ -87,6 +88,10 @@ export async function runtimeMatches(engines: unknown, checkout: string, workspa
     const semver: { satisfies(version: string, range: string): boolean } = createRequire(cli)("semver");
     return semver.satisfies(actual, engines);
   } catch { return false; }
+}
+
+export function npmArgumentParser(cli: string): NpmPackageArg {
+  return createRequire(cli)("npm-package-arg") as NpmPackageArg;
 }
 
 export async function runTool(cli: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, timeout: number) {

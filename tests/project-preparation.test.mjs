@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import { withDownloadStore } from "../packages/shell/dist/project-preparation/cache.js";
 import { prepareProject } from "../packages/shell/dist/project-preparation/index.js";
-import { findManager, preparationEnvironment, runTool } from "../packages/shell/dist/project-preparation/tools.js";
+import { findManager, npmArgumentParser, preparationEnvironment, runTool } from "../packages/shell/dist/project-preparation/tools.js";
 
 const execute = promisify(execFile);
 const dependency = "praxis-cache-fixture";
@@ -167,18 +167,53 @@ test("local lock entries require canonical paths inside each worker checkout", a
   const checkout = join(workspace, "worker");
   const outside = join(base, "external");
   await Promise.all([mkdir(outside), mkdir(join(checkout, "packages", "own"), { recursive: true })]);
+  const npm = npmArgumentParser(await findManager("npm", checkout, workspace));
   await writeFile(join(checkout, "packages", "signed.tgz"), "local fixture");
-  const link = (resolved) => ({ packages: { "node_modules/pkg": { link: true, resolved } } });
-  assert.equal(await qualifiesLocalDependencies(checkout, "npm", {}, link("packages/own")), true);
-  assert.equal(await qualifiesLocalDependencies(checkout, "npm", {}, link("../../external")), false);
+  const link = (resolved) => ({ lockfileVersion: 3, packages: { "": {}, "node_modules/pkg": { link: true, resolved } } });
+  assert.equal(await qualifiesLocalDependencies(checkout, "npm", {}, link("packages/own"), npm), true);
+  assert.equal(await qualifiesLocalDependencies(checkout, "npm", {}, link("../../external"), npm), false);
   const redirect = join(checkout, "redirect");
   await symlink(outside, redirect, process.platform === "win32" ? "junction" : "dir");
-  assert.equal(await qualifiesLocalDependencies(checkout, "npm", {}, link("redirect")), false);
+  assert.equal(await qualifiesLocalDependencies(checkout, "npm", {}, link("redirect"), npm), false);
   const pnpmLock = (importer, specifier, version) => ({ importers: {
     [importer]: { dependencies: { fixture: { specifier, version } } },
   } });
   assert.equal(await qualifiesLocalDependencies(checkout, "pnpm", {}, pnpmLock(".", "file:packages/signed.tgz", "file:packages/signed.tgz")), true);
   assert.equal(await qualifiesLocalDependencies(checkout, "pnpm", {}, pnpmLock(".", "link:../../external", "link:../../external")), false);
+});
+
+test("legacy, malformed and escaping npm package lock locations cannot qualify", async (t) => {
+  const { base, workspace } = await disposable(t);
+  const checkout = join(workspace, "own");
+  await mkdir(checkout);
+  const npm = npmArgumentParser(await findManager("npm", checkout, workspace));
+  const { qualifiesLocalDependencies } = await import("../packages/shell/dist/project-preparation/local-dependencies.js");
+  const legacy = { lockfileVersion: 1, dependencies: { external: { version: "file:../../external" } } };
+  assert.equal(await qualifiesLocalDependencies(checkout, "npm", {}, legacy, npm), false);
+  for (const packages of [undefined, [], { "packages/example": {} }, { "": {}, "../../external": {} },
+    { "": {}, [join(base, "outside")]: {} }, { "": {}, "packages/../external": {} }, { "": {}, "node_modules/pkg": "invalid" }]) {
+    assert.equal(await qualifiesLocalDependencies(checkout, "npm", {}, { lockfileVersion: 3, packages }, npm), false);
+  }
+  const packages = { "": {}, "packages/example": {}, "node_modules/pkg/node_modules/nested": {} };
+  assert.equal(await qualifiesLocalDependencies(checkout, "npm", {}, { lockfileVersion: 2, packages }, npm), true);
+  assert.equal(await qualifiesLocalDependencies(checkout, "npm", {}, { lockfileVersion: 3, packages }, npm), true);
+});
+
+test("npm bare directory and archive specifications are checked as local paths", async (t) => {
+  const { base, workspace } = await disposable(t);
+  const checkout = join(workspace, "owned");
+  const outside = join(base, "redirected target");
+  await Promise.all([mkdir(outside), mkdir(join(checkout, "packages", "nested", "owned"), { recursive: true })]);
+  const npm = npmArgumentParser(await findManager("npm", checkout, workspace));
+  const { qualifiesLocalDependencies } = await import("../packages/shell/dist/project-preparation/local-dependencies.js");
+  await symlink(outside, join(checkout, "packages", "nested", "redirect"), process.platform === "win32" ? "junction" : "dir");
+  await writeFile(join(checkout, "local.tgz"), "fixture");
+  const lock = { lockfileVersion: 3, packages: { "": {} } };
+  const manifest = (source) => ({ dependencies: { fixture: source } });
+  assert.equal(await qualifiesLocalDependencies(checkout, "npm", manifest("packages/nested/redirect"), lock, npm), false);
+  assert.equal(await qualifiesLocalDependencies(checkout, "npm", manifest("packages/nested/owned"), lock, npm), true);
+  assert.equal(await qualifiesLocalDependencies(checkout, "npm", manifest("missing.tgz"), lock, npm), false);
+  assert.equal(await qualifiesLocalDependencies(checkout, "npm", manifest("local.tgz"), lock, npm), true);
 });
 
 test("an interrupted or replaced cache entry never seeds a later install", { timeout: 16_000 }, async (t) => {
