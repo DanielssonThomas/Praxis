@@ -105,5 +105,5 @@ pub(crate) struct RelocationRegistry {
 #[serde(tag = "stage", content = "data", rename_all = "camelCase")]
 pub(crate) enum RelocationResult {
     Registry(RelocationRegistry),
-    Plan(RelocationPlan),
+    Plan(Box<RelocationPlan>),
 }
