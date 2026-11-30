@@ -9,6 +9,7 @@ import type {
 export type {
   ActivityCard, DecideActivityRequest, ManagerAction, ManagerCatalogEntry, ManagerCatalogKind, ManagerConnection, ManagerContext,
   ManagerFrame, ManagerMessage, ManagerResource, ManagerTurnRequest, ManagerWorkspaceInit,
+  ManagerWorkflowRequest_Deserialize, ManagerWorkflowView_Serialize, WorkflowConcern, WorkflowProposal, WorkflowReviewState, WorkflowSource,
   OperatorDecision, OverviewPane, OverviewProjection, SessionControl, SessionControlRequest,
   SetupCodexStatus, SetupEffort, SetupEnvironment, SetupInventory, SetupModelChoice, SetupProviderKind,
   SetupProgress, SetupProviderPage, UsageMeasurement, WorkflowError,
@@ -24,6 +25,7 @@ export class DesktopBridge {
   readonly setupModelCatalog = commands.setupModelCatalog;
   readonly openSetupProviderPage = commands.openSetupProviderPage;
   readonly unlockManager = commands.unlockManager;
+  readonly managerWorkflow = commands.managerWorkflow;
   readonly managerCatalog = commands.managerCatalog;
   readonly lockManager = commands.lockManager;
   readonly resetManager = commands.resetManager;

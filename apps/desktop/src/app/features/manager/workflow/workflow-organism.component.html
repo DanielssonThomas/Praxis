@@ -1,0 +1,79 @@
+<button praxisButton type="button" (click)="toggle()" [attr.aria-expanded]="open()" aria-controls="manager-workflow">
+  Workflow curation
+</button>
+@if (open()) {
+  <section id="manager-workflow" aria-labelledby="workflow-heading" [attr.aria-busy]="busy()">
+    <div class="toolbar">
+      <h2 id="workflow-heading">Workflow curation</h2>
+      <button praxisButton type="button" [disabled]="busy()" (click)="refresh()">Refresh</button>
+    </div>
+    @if (busy()) { <p role="status">Checking the workflow…</p> }
+    @if (error()) { <p role="alert">{{ error() }}</p> }
+    @if (view(); as data) {
+      @if (!data.enabled) { <p>Configure the local curator and pinned Axiom validator to propose procedures.</p> }
+      @if (!data.workspaceId) { <p>Select a workspace in Settings to review its workflow.</p> }
+      @else if (!data.examples.length) { <p>Read an exact approved GitHub or Jira issue in Settings to review its workflow here.</p> }
+      @for (example of data.examples; track example.evidenceDigest) {
+        <article>
+          <h3>{{ label(example.source) }}</h3>
+          <p>{{ example.explicitCount }} explicit · {{ example.inferredCount }} inferred</p>
+          @if (example.concerns.length) {
+            <ul class="questions" aria-label="Questions to resolve">
+              @for (question of example.concerns; track $index) { <li>{{ concern(question) }}</li> }
+            </ul>
+          }
+          <button praxisButton type="button" [disabled]="busy()" (click)="inspect(example.evidenceDigest)">Inspect example</button>
+          @if (data.inspected && data.inspected.evidenceDigest === example.evidenceDigest) {
+            <ul aria-label="On-device requirements">
+              @for (claim of data.inspected.claims; track $index) {
+                <li><strong>{{ claim.classification === 'explicit' ? 'Explicit' : 'Inferred' }}</strong> · {{ claim.selector }}<br />{{ claim.text }}</li>
+              }
+            </ul>
+            @if (data.enabled && data.tasks.length) {
+              <label for="workflow-task">Curation task</label>
+              <select #taskInput id="workflow-task" [disabled]="busy()" [value]="task()" (change)="task.set(taskInput.value)">
+                <option value="">Select task</option>
+                @for (entry of data.tasks; track entry.id) { <option [value]="entry.id">{{ entry.title }}</option> }
+              </select>
+              <button praxisButton type="button" [disabled]="busy() || !task()" (click)="propose(example.evidenceDigest)">Propose procedure</button>
+            } @else if (data.enabled) {
+              <p>The curator has no registered task in its current grant.</p>
+            }
+          }
+        </article>
+      }
+      @if (data.proposals.length) { <h3>Proposals and results</h3> }
+      @for (draft of data.proposals; track draft.revision) {
+        <article>
+          <h4>Revision {{ draft.revision }}</h4>
+          @if (draft.stale) { <p>The reviewed evidence changed. Inspect a current example before publishing.</p> }
+          @if (draft.review; as review) {
+            <p>{{ reviewLabels[review.state] }}</p>
+            @if (review.result) { <p class="review-result">{{ review.result }}</p> }
+          }
+          @if (draft.decision) {
+            @if (draft.skill; as skill) {
+              <p>{{ draft.decision === 'reuse' ? 'Reused version ' : 'Published version ' }}{{ skill.version }}</p>
+              <p>{{ skill.skillId }} · <code>{{ skill.digest }}</code></p>
+            } @else { <p>Proposal rejected</p> }
+            @if (draft.rationale) { <p>{{ draft.rationale }}</p> }
+          } @else {
+            @if (!draft.review && !draft.stale) {
+              <button praxisButton type="button" [disabled]="busy()" (click)="review(draft)">Request review</button>
+            }
+            @if (draft.approval; as planned) { <p>{{ planned.skillId }} · Version {{ planned.version }}</p> }
+            @if (draft.approval && data.inspected?.evidenceDigest !== draft.evidenceDigest) {
+              <p>Inspect the linked example before approving this procedure.</p>
+            }
+            <label for="workflow-rationale-{{ draft.revision }}">Decision rationale</label>
+            <textarea #rationale id="workflow-rationale-{{ draft.revision }}" [disabled]="busy()" maxlength="500" rows="2" (input)="0"></textarea>
+            <div class="actions">
+              <button praxisButton type="button" [disabled]="busy() || !draft.approval || data.inspected?.evidenceDigest !== draft.evidenceDigest || !rationale.value.trim()" (click)="decide(draft, rationale.value, true)">Approve procedure</button>
+              <button praxisButton type="button" [disabled]="busy() || draft.stale || !rationale.value.trim()" (click)="decide(draft, rationale.value, false)">Reject proposal</button>
+            </div>
+          }
+        </article>
+      }
+    }
+  </section>
+}

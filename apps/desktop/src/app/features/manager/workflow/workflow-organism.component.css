@@ -1,0 +1,11 @@
+:host { display: block; min-width: 0; }
+section { display: grid; gap: var(--space-sm, 0.75rem); margin-block: 0.75rem; max-block-size: min(50dvh, 28rem); overflow: auto; }
+.toolbar, .actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.75rem; }
+h2, h3, h4, p { margin: 0; }
+article { display: grid; gap: 0.5rem; padding: 0.75rem; border: 1px solid var(--border, currentColor); border-radius: 0.4rem; }
+article > button { justify-self: start; }
+ul { margin-block: 0; padding-inline-start: 1.5rem; }
+li + li { margin-block-start: 0.5rem; }
+.review-result { white-space: pre-wrap; }
+code, li, p { overflow-wrap: anywhere; }
+textarea, select { min-width: 0; max-width: 100%; font: inherit; color: inherit; background: inherit; }

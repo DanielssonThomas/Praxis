@@ -82,27 +82,34 @@ export async function serveJiraInvestigation(
     investigations.revoke(investigationInput(investigationRevokeSchema, body, "Jira"), source);
   } else {
     const run = investigationInput(jiraRunSchema, body, "Jira");
-    verifyContext(run.contextId);
-    if (!provider) {
-      throw new InvestigationRequestError(503, "provider_unavailable", "The local Jira connection is unavailable.");
-    }
-    async function confirmConnection() {
-      await refreshAuthority();
-      if (jiraConnection().sourceKey !== sourceKey) {
-        throw new InvestigationRequestError(409, "context_changed", "The Jira connection or principal changed. Review a new approval.");
-      }
-    }
-    const finding = await investigate(provider, run, async (request = run) => {
-      await confirmConnection();
-      investigations.admit(request, sourceKey, source);
-    }).catch((error: unknown) => {
-      if (error instanceof JiraReadError) {
-        throw new InvestigationRequestError(error.status === 401 ? 403 : error.status, error.code, error.message);
-      }
-      throw error;
-    });
-    await confirmConnection();
-    investigations.publishJira(run, sourceKey, source, finding);
+    await readJiraInvestigation(run, investigations, refreshAuthority, source.site);
   }
   return view(investigations);
+}
+
+export async function readJiraInvestigation(run: JiraRun, investigations: Store, refreshAuthority: () => Promise<unknown>, site: string) {
+  verifyContext(run.contextId);
+  const { source, provider, sourceKey } = jiraConnection();
+  if (!provider || !source || source.site !== site) {
+    throw new InvestigationRequestError(503, "provider_unavailable", "The scoped Jira connection is unavailable.");
+  }
+  async function confirmConnection() {
+    await refreshAuthority();
+    if (jiraConnection().sourceKey !== sourceKey) {
+      throw new InvestigationRequestError(409, "context_changed", "The Jira connection or principal changed. Review a new approval.");
+    }
+  }
+  await confirmConnection();
+  const expected = investigations.admit(run, sourceKey, source);
+  const finding = await investigate(provider, run, async (request = run) => {
+    await confirmConnection();
+    investigations.admit(request, sourceKey, source);
+  }).catch((error: unknown) => {
+    if (error instanceof JiraReadError) {
+      throw new InvestigationRequestError(error.status === 401 ? 403 : error.status, error.code, error.message);
+    }
+    throw error;
+  });
+  await confirmConnection();
+  investigations.publishJira(run, sourceKey, source, finding, expected);
 }

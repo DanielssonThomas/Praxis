@@ -34,8 +34,9 @@ import {
   proposedSkillSchema, reviewProposalsSchema, SkillCurationError, skillSelectionSchema,
 } from "./skills.js";
 import type { CuratedSkills } from "./skills.js";
-export { CuratedSkills } from "./skills.js";
+export { CuratedSkills, SkillCurationError, skillSelectionSchema } from "./skills.js";
 export type { PublishedSkill, SkillSelection } from "./skills.js";
+export { loadSkillValidator } from "./skills-axiom.js";
 
 const sessionGrant = z.strictObject({
   sessionId: sessionIdSchema,
@@ -284,6 +285,18 @@ function makeMcp({ store, runtime, memory, skills }: Options, grant: Grant, cura
   return mcp;
 }
 
+export function queueSkillReview(store: OperationalStore, skills: CuratedSkills, grant: McpGrant, input: z.infer<typeof reviewProposalsSchema>) {
+  const { findingKey, revision, taskId } = input;
+  permitTask(grant, taskId);
+  const workId = skills.review(findingKey, revision, grant.taskIds, taskId);
+  const instruction = "Review this proposal using the installed Axiom knowledge skill (axiom:knowledge). "
+    + "Read the scoped evidence through inspect_skill_proposals with " + JSON.stringify({ findingKey, revision })
+    + ". Follow nextBefore at that revision to read older findings. Inspect the authoritative owner and return a rationale, verification and advice "
+    + "to reuse, update, create or reject. Use list_curated_skills to check for existing skills.";
+  const write = store.management.enqueue({ id: workId, taskId, kind: "maintenance", instruction }, Date.now());
+  return { workId, write };
+}
+
 function registerSkillTools(mcp: McpServer, store: OperationalStore, grant: Grant, curator: Grant, skills: CuratedSkills): void {
   const canCurate = grant.principalId === curator.principalId;
   if (!canCurate && grant.sessions.some(({ canReport }) => canReport)) {
@@ -320,16 +333,7 @@ function registerSkillTools(mcp: McpServer, store: OperationalStore, grant: Gran
       description: "Queue a bounded background review of the exact proposal revision using Axiom knowledge. Reuse the same task for retries.",
       inputSchema: reviewProposalsSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-    }, ({ findingKey, revision, taskId }) => answer(() => {
-      permitTask(grant, taskId);
-      const workId = skills.review(findingKey, revision, grant.taskIds, taskId);
-      const instruction = "Review this proposal using the installed Axiom knowledge skill (axiom:knowledge). "
-        + "Read the scoped evidence through inspect_skill_proposals with " + JSON.stringify({ findingKey, revision })
-        + ". Follow nextBefore at that revision to read older findings. Inspect the authoritative owner and return a rationale, verification and advice "
-        + "to reuse, update, create or reject. Use list_curated_skills to check for existing skills.";
-      const write = store.management.enqueue({ id: workId, taskId, kind: "maintenance", instruction }, Date.now());
-      return { workId, write };
-    }));
+    }, (input) => answer(() => queueSkillReview(store, skills, grant, input)));
     mcp.registerTool("decide_skill_proposal", {
       description: "As the configured curator, record a decision and rationale after applying the installed Axiom knowledge workflow. "
         + "Create and update require verified generic Markdown, owner and maintenance lifecycle. Update requires the current version.",

@@ -99,6 +99,14 @@ Background work runs through the existing `npm run management` runner. The dedic
 
 For Hermes, add `"curatedSkills": [{ "skillId": "verify-projection", "version": 1 }]` to the selected session's grant. The worker loads that version through its native MCP client when the procedure applies. For direct Codex, the trusted caller selects versions and passes the registry's `read` results to the adapter. [Direct Codex skill selection](codex-worker.md#curated-skills)
 
+### Workflow curation in Manager
+
+Select a workspace and approve an exact issue read under **Settings**. Read the issue there, then open **Workflow curation** in Manager and inspect its example. GitHub requirement headings provide the location for explicit text. A repository sample supplies structural observations only. Jira uses the issue and its approved project and issue type field metadata. Missing fields, incomplete metadata, conflicting claims, and changed schemas remain review questions. Inferred claims remain separate from explicit acceptance criteria.
+
+Use an existing task in the configured curator grant to propose the procedure. Manager can request the usual background review and show its status, result, and the recorded operator decision. Review runs receive a scoped reference and generic instructions. Source claims and the operator’s decision rationale remain on-device in Manager. Approval pins the proposal revision and expected skill version, evaluates the generic procedure, and re-reads the exact approved provider evidence before committing. Select **Refresh** after reading a changed example in Settings to review its current receipt.
+
+Manager records the exact published or reused version and digest. The normal session grant selects that immutable version. Change the explicit selection to an older version to roll back the guidance. The supported in-process workflow reader also checks the current selected workspace, task and session grants, approved source, mapping, and digest before returning local requirements. A changed or unresolved example produces a review result. Provider text and selectors stay within the on-device processing context. [Provider investigation](jira-investigation.md)
+
 Verify the native Hermes path after building with `PRAXIS_AXIOM_ROOT` and `PRAXIS_HERMES_BIN` set for the pinned Linux target.
 
 ```sh

@@ -20,6 +20,7 @@ export const commands = {
 	kanbanOpenIssue: (target: KanbanIssueTarget, options?: InvokeOptions) => typedError<null, KanbanError>(__TAURI_INVOKE("kanban_open_issue", { target }, options)),
 	unlockManager: (token: string, options?: InvokeOptions) => typedError<ManagerHistory_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_manager", { token }, options)),
 	managerCatalog: (kind: ManagerCatalogKind, options?: InvokeOptions) => typedError<ManagerCatalogEntry[], WorkflowError>(__TAURI_INVOKE("manager_catalog", { kind }, options)),
+	managerWorkflow: (request: ManagerWorkflowRequest_Deserialize, options?: InvokeOptions) => typedError<ManagerWorkflowView_Serialize, WorkflowError>(__TAURI_INVOKE("manager_workflow", { request }, options)),
 	lockManager: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_manager", undefined, options),
 	managerTurn: (request: ManagerTurnRequest_Deserialize, output: Channel<ManagerFrame_Deserialize>, options?: InvokeOptions) => typedError<null, WorkflowError>(__TAURI_INVOKE("manager_turn", { request, output }, options)),
 	resetManager: (options?: InvokeOptions) => typedError<null, WorkflowError>(__TAURI_INVOKE("reset_manager", undefined, options)),
@@ -919,6 +920,32 @@ export type ManagerTurnRequest_Serialize = {
 	workspaceId?: string,
 };
 
+export type ManagerWorkflowRequest = ManagerWorkflowRequest_Serialize | ManagerWorkflowRequest_Deserialize;
+
+export type ManagerWorkflowRequest_Deserialize = { kind: "list"; workspaceId?: string | null } | { kind: "inspect_example"; workspaceId: string; evidenceDigest: string } | { kind: "propose"; workspaceId: string; taskId: string; evidenceDigest: string } | { kind: "review"; workspaceId: string; findingKey: string; revision: number } | { kind: "approve"; workspaceId: string; findingKey: string; revision: number; expected: WorkflowPublication; rationale: string } | { kind: "reject"; workspaceId: string; findingKey: string; revision: number; rationale: string };
+
+export type ManagerWorkflowRequest_Serialize = { kind: "list"; workspaceId?: string } | { kind: "inspect_example"; workspaceId: string; evidenceDigest: string } | { kind: "propose"; workspaceId: string; taskId: string; evidenceDigest: string } | { kind: "review"; workspaceId: string; findingKey: string; revision: number } | { kind: "approve"; workspaceId: string; findingKey: string; revision: number; expected: WorkflowPublication; rationale: string } | { kind: "reject"; workspaceId: string; findingKey: string; revision: number; rationale: string };
+
+export type ManagerWorkflowView = ManagerWorkflowView_Serialize | ManagerWorkflowView_Deserialize;
+
+export type ManagerWorkflowView_Deserialize = {
+	workspaceId?: string | null,
+	enabled: boolean,
+	tasks: WorkflowTask[],
+	examples: WorkflowExample_Deserialize[],
+	inspected?: WorkflowInspection | null,
+	proposals: WorkflowProposal_Deserialize[],
+};
+
+export type ManagerWorkflowView_Serialize = {
+	workspaceId: string | null,
+	enabled: boolean,
+	tasks: WorkflowTask[],
+	examples: WorkflowExample_Serialize[],
+	inspected: WorkflowInspection | null,
+	proposals: WorkflowProposal_Serialize[],
+};
+
 export type ManagerWorkspaceInit = ManagerWorkspaceInit_Serialize | ManagerWorkspaceInit_Deserialize;
 
 export type ManagerWorkspaceInit_Deserialize = {
@@ -1725,12 +1752,117 @@ export type WorkerPreferences_Serialize = {
 
 export type WorkerRuntime = "codex" | "claude" | "hermes";
 
+export type WorkflowClaim = {
+	classification: WorkflowClassification,
+	selector: string,
+	text: string,
+};
+
+export type WorkflowClassification = "explicit" | "inferred";
+
+export type WorkflowConcern = {
+	kind: WorkflowConcernKind,
+	selectors: string[],
+};
+
+export type WorkflowConcernKind = "missing_requirements" | "missing_field" | "ambiguous_field" | "conflict" | "incomplete" | "schema_unavailable" | "schema_changed";
+
+export type WorkflowDecision = "create" | "update" | "reuse" | "reject";
+
 export type WorkflowError = {
 	code: WorkflowErrorCode,
 	message: string,
 };
 
 export type WorkflowErrorCode = "locked" | "denied" | "setup_required" | "invalid_input" | "busy" | "conflict" | "unavailable" | "interrupted";
+
+export type WorkflowExample = WorkflowExample_Serialize | WorkflowExample_Deserialize;
+
+export type WorkflowExample_Deserialize = {
+	source: WorkflowSource,
+	evidenceDigest: string,
+	schemaDigest?: string | null,
+	explicitCount: number,
+	inferredCount: number,
+	concerns: WorkflowConcern[],
+};
+
+export type WorkflowExample_Serialize = {
+	source: WorkflowSource,
+	evidenceDigest: string,
+	schemaDigest: string | null,
+	explicitCount: number,
+	inferredCount: number,
+	concerns: WorkflowConcern[],
+};
+
+export type WorkflowInspection = {
+	evidenceDigest: string,
+	claims: WorkflowClaim[],
+};
+
+export type WorkflowProposal = WorkflowProposal_Serialize | WorkflowProposal_Deserialize;
+
+export type WorkflowProposal_Deserialize = {
+	findingKey: string,
+	revision: number,
+	taskId: string,
+	evidenceDigest: string,
+	stale: boolean,
+	approval?: WorkflowPublication | null,
+	decision?: WorkflowDecision | null,
+	rationale?: string | null,
+	skill?: WorkflowSkill | null,
+	review?: WorkflowReview_Deserialize | null,
+};
+
+export type WorkflowProposal_Serialize = {
+	findingKey: string,
+	revision: number,
+	taskId: string,
+	evidenceDigest: string,
+	stale: boolean,
+	approval: WorkflowPublication | null,
+	decision: WorkflowDecision | null,
+	rationale: string | null,
+	skill: WorkflowSkill | null,
+	review: WorkflowReview_Serialize | null,
+};
+
+export type WorkflowPublication = {
+	decision: WorkflowPublicationKind,
+	skillId: string,
+	version: number,
+};
+
+export type WorkflowPublicationKind = "create" | "update" | "reuse";
+
+export type WorkflowReview = WorkflowReview_Serialize | WorkflowReview_Deserialize;
+
+export type WorkflowReviewState = "queued" | "active" | "completed" | "escalated" | "held";
+
+export type WorkflowReview_Deserialize = {
+	state: WorkflowReviewState,
+	result?: string | null,
+};
+
+export type WorkflowReview_Serialize = {
+	state: WorkflowReviewState,
+	result: string | null,
+};
+
+export type WorkflowSkill = {
+	skillId: string,
+	version: number,
+	digest: string,
+};
+
+export type WorkflowSource = { provider: "github"; repository: string; issueNumber: number | null } | { provider: "jira"; site: string; projectId: string; issueKey: string };
+
+export type WorkflowTask = {
+	id: string,
+	title: string,
+};
 
 export type WorkspaceDetail = {
 	schemaVersion: number,

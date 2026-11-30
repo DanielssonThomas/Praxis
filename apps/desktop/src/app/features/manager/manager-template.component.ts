@@ -4,10 +4,11 @@ import { ButtonAtom } from "../../ui/button/button-atom.component";
 import { OperatorUnlockMolecule } from "../../ui/operator-unlock/operator-unlock-molecule.component";
 import { ManagerConversationOrganism } from "./conversation/manager-conversation-organism.component";
 import { ManagerService } from "./manager.service";
+import { WorkflowOrganism } from "./workflow/workflow-organism.component";
 
 @Component({
   selector: "praxis-manager",
-  imports: [ButtonAtom, OperatorUnlockMolecule, ManagerConversationOrganism],
+  imports: [ButtonAtom, OperatorUnlockMolecule, ManagerConversationOrganism, WorkflowOrganism],
   templateUrl: "./manager-template.component.html",
   styleUrl: "./manager-template.component.css",
 })
