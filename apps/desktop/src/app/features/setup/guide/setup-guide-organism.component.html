@@ -30,9 +30,34 @@
     }
   </div>
 </ng-template>
+<ng-template #agentImportResults>
+  @if (importResults().length) {
+    <section class="setup-import-results" aria-labelledby="setup-import-results">
+      <h2 id="setup-import-results">Agent import results</h2>
+      <ul>
+        @for (item of importResults(); track item.id) {
+          @let profile = item.role === 'manager' ? inventory()?.managerProfile : inventory()?.workerProfile;
+          <li>
+            <strong>{{ item.name }}</strong> · <code>{{ profile }}</code> · {{ importStatus[item.status] }}
+            @if (item.message) { <p>{{ item.message }}</p> }
+            @if (item.status === 'applied' || item.status === 'unchanged') {
+              @if (item.authorization === 'oauth') {
+                <p>Run <code>hermes mcp login {{ item.name }}</code> in the Praxis Hermes profile <code>{{ profile }}</code>, then enable the connection.</p>
+              } @else if (item.authorization === 'credentials') {
+                <p>Add credentials for this server in the Praxis Hermes profile <code>{{ profile }}</code>, then enable the connection.</p>
+              }
+            }
+          </li>
+        }
+      </ul>
+    </section>
+  }
+</ng-template>
 @if (operation(); as currentOperation) {
-  <praxis-setup-operation [operation]="currentOperation"
-    (dismissed)="dismissSetupResult()" (workspaceRequested)="openWorkspace()" />
+  <praxis-setup-operation [operation]="currentOperation" [importNeedsRetry]="importNeedsRetry()"
+    (dismissed)="dismissSetupResult()" (workspaceRequested)="openWorkspace()">
+    <ng-container [ngTemplateOutlet]="agentImportResults" />
+  </praxis-setup-operation>
 } @else if (recoveringSignIn()) {
   <section aria-labelledby="resuming-sign-in">
     <h1 id="resuming-sign-in">ChatGPT sign-in</h1>
@@ -225,6 +250,7 @@
   @if (importPreview(); as preview) {
     <praxis-setup-agent-import [preview]="preview" [busy]="busy()" />
   }
+  <ng-container [ngTemplateOutlet]="agentImportResults" />
   @if (!current.localAccessReady) {
     <p class="setup-consent">
       @if (!current.hermesReady) { Setup downloads Hermes and its Python dependencies. }
@@ -240,12 +266,15 @@
   <footer>
     <button praxisButton type="button" [disabled]="busy()" (click)="scanSetup()">Scan again</button>
     <button praxisButton type="button" [disabled]="busy()" (click)="setAdvanced(true)">Advanced setup</button>
+    @if (host.managerConnection() === 'connected' && importNeedsRetry()) {
+      <button praxisButton type="button" [disabled]="!canApprove()" (click)="applySetup()">Retry import</button>
+    }
     @if (host.managerConnection() === 'connected' && workspaceEntry()) {
       <button praxisButton type="button" class="primary" [disabled]="busy()" (click)="openWorkspace()">Open workspace</button>
     } @else if (host.managerConnection() !== 'connected') {
       <button praxisButton type="button" class="primary"
         [disabled]="!canApprove()" (click)="applySetup()">
-        {{ current.localAccessReady ? 'Finish setup' : 'Approve and set up' }}
+        {{ current.localAccessReady ? (importNeedsRetry() ? 'Retry import' : 'Finish setup') : 'Approve and set up' }}
       </button>
     }
   </footer>
