@@ -12,6 +12,7 @@ const serverName = /^[a-z0-9][a-z0-9_-]{0,79}$/i;
 const windowsDevice = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const memoryDelimiter = "\n§\n";
 const memoryLimit = 2200;
+const receiptPath = (root) => join(root, "agent-import-receipt.json");
 
 class ImportProblem extends Error {
   constructor(status, message) {
@@ -303,7 +304,9 @@ export async function applyApprovedAgentImport({ items }) {
       await verifyTarget(item);
       const operation = operations.get(kind);
       if (!operation) failed("The reviewed item type cannot be imported. Refresh the preview.");
-      results.push({ ...result, ...await operation(item) });
+      if (!item.artifact) failed(item.problem ?? "The reviewed item could not be prepared. Refresh the preview and retry.");
+      const { status, message = null } = await operation(item);
+      results.push({ ...result, status, message });
     } catch (error) {
       results.push({
         ...result,
@@ -314,4 +317,29 @@ export async function applyApprovedAgentImport({ items }) {
     }
   }
   return results;
+}
+
+const receiptStatuses = new Set(["applied", "unchanged", "conflict", "failed", "partial"]);
+
+export async function readAgentImportReceipt(root) {
+  try {
+    const text = await readProfileFile(receiptPath(root));
+    if (!text) return null;
+    const { id, items } = JSON.parse(text);
+    if (typeof id !== "string" || !Array.isArray(items) || items.some((item) =>
+      typeof item?.id !== "string" || typeof item.name !== "string" ||
+      !["manager", "worker"].includes(item.role) || !operations.has(item.kind) ||
+      !receiptStatuses.has(item.status) || ![null, "oauth", "credentials"].includes(item.authorization) ||
+      (item.message !== null && typeof item.message !== "string"))) return null;
+    return { id, items: items.map(({ id, name, role, kind, status, message, authorization }) =>
+      ({ id, name, role, kind, status, message, authorization })) };
+  } catch {
+    return null;
+  }
+}
+
+export async function writeAgentImportReceipt(root, id, items) {
+  await requirePhysicalDirectory(root);
+  const file = receiptPath(root);
+  await writeIfCurrent(file, await readProfileFile(file), JSON.stringify({ id, items }) + "\n");
 }

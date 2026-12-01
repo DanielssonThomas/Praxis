@@ -3,7 +3,9 @@ import { link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { applyApprovedAgentImport } from "../scripts/desktop-setup-agent-import-apply.mjs";
+import {
+  applyApprovedAgentImport, readAgentImportReceipt, writeAgentImportReceipt,
+} from "../scripts/desktop-setup-agent-import-apply.mjs";
 
 const config = "# Keep this comment\r\nmodel:\r\n  default: existing-model\r\nmcp_servers:\r\n  praxis:\r\n    url: 'http://127.0.0.1:3211/mcp'\r\n";
 const workerConfig = config + "platform_toolsets:\r\n  cli: [mcp-praxis]\r\n  api_server: [mcp-praxis]\r\n";
@@ -142,4 +144,18 @@ test("refuses linked profile content and a staged skill containing a hard link",
   assert.deepEqual(results.map(({ status }) => status), ["conflict", "failed"]);
   assert.equal(await readFile(existing, "utf8"), config);
   await assert.rejects(readFile(join(worker, "skills", "codex-imports", "linked", "SKILL.md")), { code: "ENOENT" });
+});
+
+test("records an incomplete staged item independently in an import receipt", async (t) => {
+  const { root, manager } = await ownedProfiles(t);
+  const unavailable = {
+    id: "missing-stage", role: "manager", kind: "instructions", name: "Instructions",
+    targetPath: manager, artifact: null, problem: "This item could not be staged. Retry import.",
+  };
+  const items = await apply([unavailable, server("ready", "manager", manager, "docs", "https://docs.example.test/mcp")]);
+  assert.deepEqual(items.map(({ status }) => status), ["failed", "applied"]);
+  assert.equal(items[0].message, unavailable.problem);
+  assert.equal(await readAgentImportReceipt(root), null);
+  await writeAgentImportReceipt(root, "preview-for-owned-fixtures", items);
+  assert.deepEqual(await readAgentImportReceipt(root), { id: "preview-for-owned-fixtures", items });
 });
