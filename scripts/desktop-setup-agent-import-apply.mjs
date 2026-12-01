@@ -8,7 +8,6 @@ import { isPhysicalPath } from "./hermes-profile-setup.mjs";
 
 const categoryNames = new Set(["codex-imports", "claude-code-imports"]);
 const component = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
-const serverName = /^[a-z0-9][a-z0-9_-]{0,79}$/i;
 const windowsDevice = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const memoryDelimiter = "\n§\n";
 const memoryLimit = 2200;
@@ -114,8 +113,9 @@ function mcpDefinition(server, authorization) {
   if (url) {
     const endpoint = typeof url === "string" && URL.parse(url);
     if (!endpoint || !["https:", "http:"].includes(endpoint.protocol) ||
-      endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
-      failed("The MCP endpoint needs a URL without embedded credentials or parameters. Update the source and retry.");
+      endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
+      (endpoint.protocol === "http:" && !["127.0.0.1", "localhost", "[::1]"].includes(endpoint.hostname))) {
+      failed("Use a supported MCP endpoint without embedded credentials or URL parameters, then review the import again.");
     }
   }
   if (command && (typeof command !== "string" ||
@@ -135,7 +135,7 @@ function mcpDefinition(server, authorization) {
 
 async function applyServer(item) {
   if (item.role !== "manager") conflict("This worker's scoped Praxis tools cannot include third-party MCP servers.");
-  if (!serverName.test(item.name) || item.name.toLowerCase() === "praxis") {
+  if (!component.test(item.name) || item.name.toLowerCase() === "praxis") {
     conflict("This MCP server name is reserved or incompatible with the Hermes profile.");
   }
   const desired = mcpDefinition(item.artifact?.server, item.authorization);

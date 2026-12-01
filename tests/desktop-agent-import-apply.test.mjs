@@ -50,7 +50,7 @@ test("publishes only approved content to the named roles and preserves managed c
   await writeFile(source, privateData);
   const items = [
     await skill("worker-skill", "worker", worker, "approved", "# Approved skill"),
-    server("remote", "manager", manager, "docs", "https://docs.example.test/mcp", "oauth"),
+    server("remote", "manager", manager, "docs.external", "https://docs.example.test/mcp", "oauth"),
     server("restricted", "worker", worker, "docs", "https://docs.example.test/mcp"),
     server("reserved", "manager", manager, "praxis", "https://unrelated.example.test/mcp"),
     memory("manager-notes", "manager", manager, [localNotes, "A new preference"]),
@@ -67,7 +67,7 @@ test("publishes only approved content to the named roles and preserves managed c
   assert.match(firstConfig, /^# Keep this comment/m);
   assert.match(firstConfig, /default: existing-model/);
   assert.match(firstConfig, /praxis:\s+url: 'http:\/\/127\.0\.0\.1:3211\/mcp'/);
-  assert.match(firstConfig, /docs:\s+url: https:\/\/docs\.example\.test\/mcp/);
+  assert.match(firstConfig, /docs\.external:\s+url: https:\/\/docs\.example\.test\/mcp/);
   assert.match(firstConfig, /auth: oauth/);
   assert.match(firstConfig, /enabled: false/);
   assert.equal(await readFile(join(worker, "config.yaml"), "utf8"), workerConfig);
