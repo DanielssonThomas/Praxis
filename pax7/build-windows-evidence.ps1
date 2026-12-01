@@ -119,8 +119,11 @@ if ($Mode -eq 'ipc') {
   $receipt.hostManifestSha256 = (Get-FileHash -LiteralPath $manifestPath).Hash
   $receipt.tauriOverlaySha256 = (Get-FileHash -LiteralPath $overlayPath).Hash
   $receipt.packageCaptureSha256 = (Get-FileHash -LiteralPath $capture).Hash
-  if (Invoke-Checked git @('status', '--porcelain', '--untracked-files=no')) {
-    throw 'The packaging command left a tracked change in the delivery checkout.'
+  $receipt.trackedChanges = @(Invoke-Checked git @('status', '--porcelain', '--untracked-files=no'))
+  if ($receipt.trackedChanges.Count) {
+    $patch = Join-Path $stage 'tracked-build-changes.patch'
+    Invoke-Checked git @('diff', '--binary', "--output=$patch", 'HEAD', '--')
+    Write-Warning ('Tracked build output: ' + ($receipt.trackedChanges -join ', '))
   }
 }
 

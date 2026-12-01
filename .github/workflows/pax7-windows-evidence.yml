@@ -71,6 +71,17 @@ jobs:
             ${{ steps.build.outputs.path }}/source.tar
             ${{ steps.build.outputs.path }}/host-files.json
             ${{ steps.build.outputs.path }}/tauri-fixture.json
+            ${{ steps.build.outputs.path }}/tracked-build-changes.patch
             ${{ steps.build.outputs.path }}/build-evidence.json
           if-no-files-found: error
           retention-days: 7
+      - name: Require an unchanged tracked source after packaging
+        if: steps.target.outputs.mode == 'nsis'
+        shell: pwsh
+        env:
+          PAX7_EVIDENCE: ${{ steps.build.outputs.path }}
+        run: |
+          $receipt = Get-Content -LiteralPath (Join-Path $env:PAX7_EVIDENCE 'build-evidence.json') -Raw | ConvertFrom-Json
+          if (@($receipt.trackedChanges).Count) {
+            throw 'The packaging command left tracked changes. The artifact includes the exact diff for review.'
+          }
