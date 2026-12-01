@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { link, lstat, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
 import { installDesktopPolicy } from "./desktop-setup-policy.mjs";
@@ -26,11 +26,13 @@ export async function readLocalFile(file) {
   }
 }
 
-export async function writeLocalFile(file, text) {
+export async function writeLocalFile(file, text, { beforeCommit, exclusive = false } = {}) {
   const temporary = file + "." + randomUUID();
   try {
     await writeFile(temporary, text, { mode: 0o600, flag: "wx" });
-    await rename(temporary, file);
+    if (beforeCommit) await beforeCommit();
+    if (exclusive) await link(temporary, file);
+    else await rename(temporary, file);
   } finally {
     await rm(temporary, { force: true });
   }
