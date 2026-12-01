@@ -9,7 +9,7 @@ esac
 image="${CARGO_TARGET_DIR:-apps/desktop/src-tauri/target}/release/bundle/dmg/Praxis_1.0.0_${suffix}.dmg"
 out=${1:-macos-candidate}
 mkdir -p "$out"
-mount=$(mktemp -d)
+mount=$(cd "$(mktemp -d)" && pwd -P)
 hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$image" >/dev/null
 trap 'hdiutil detach "$mount" >/dev/null; rmdir "$mount"' EXIT
 contents="$mount/Praxis.app/Contents"
@@ -21,7 +21,7 @@ node="$host/bin/node"
 {
   git rev-parse HEAD 'HEAD^{tree}'
   sw_vers
-  rustc -vV
+  (cd apps/desktop/src-tauri && rustc -vV)
   xcrun clang --version
   xcrun --show-sdk-version
   for key in CFBundleShortVersionString CFBundleVersion LSMinimumSystemVersion; do

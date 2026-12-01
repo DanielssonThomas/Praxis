@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -29,7 +29,7 @@ const observation = {
 };
 
 async function fixture(t) {
-  const directory = await mkdtemp(join(tmpdir(), "praxis-effective-policy-"));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "praxis-effective-policy-")));
   const root = join(directory, "source");
   const workerRoot = join(directory, "worker");
   await Promise.all([mkdir(root), mkdir(workerRoot)]);

@@ -88,8 +88,9 @@ function overlaps(left: string, right: string): boolean {
 }
 
 export async function requireExternalCodexControls(roots: readonly string[], paths: readonly string[]): Promise<void> {
-  const physical = await Promise.all(paths.map((path) => realpath(path)));
-  if ([...paths, ...physical].some((path) => roots.some((root) => within(root, resolve(path))))) {
+  const [physical, physicalRoots] = await Promise.all([paths, roots].map((entries) => Promise.all(entries.map((path) => realpath(path)))));
+  const boundaries = [...roots, ...physicalRoots];
+  if ([...paths, ...physical].some((path) => boundaries.some((root) => within(root, resolve(path))))) {
     throw new Error("Keep local authority and the operational database outside the source and worker roots.");
   }
 }

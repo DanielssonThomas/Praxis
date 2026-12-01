@@ -798,7 +798,10 @@ test("discovery accepts valid multibyte folder selections beyond the generic ope
   const { root, start } = await workspaceFixture(t);
   const roots = [];
   for (let index = 1; index <= 4; index += 1) {
-    const chosen = join(root, "Selection " + index, ...Array(6).fill("資".repeat(75)));
+    const base = join(root, "Selection " + index);
+    // Keep each physical path below macOS PATH_MAX while testing a request over 4 KiB.
+    const width = Math.floor((1019 - Buffer.byteLength(base) - 5) / 15);
+    const chosen = join(base, ...Array(5).fill("資".repeat(width)));
     await mkdir(chosen, { recursive: true });
     roots.push(chosen);
   }
