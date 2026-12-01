@@ -13,6 +13,7 @@ import { defaultSettings } from "@praxis/settings";
 import { hermesPython, resolveHermesExecutable } from "../scripts/desktop-setup-hermes.mjs";
 import { detectHermesCodexSignIn, hostedModelCatalog, selectedSetupProfiles, setupProviderOptions } from "../scripts/desktop-setup-providers.mjs";
 import { prepareManagerAccess } from "../scripts/desktop-setup-runtime.mjs";
+import { approveAgentImport, inspectAgentImport, withApprovedAgentImport } from "../scripts/desktop-setup-import.mjs";
 
 const execute = promisify(execFile);
 
@@ -482,3 +483,153 @@ test("Hermes helpers use the current PM interpreter behind a saved launcher with
     assert.equal(await resolveHermesExecutable(launcher), windows ? executable : launcher);
   }
 });
+
+test("desktop Setup previews and durably declines import before provisioning", async (t) => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "praxis-setup-agent-import-")));
+  t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 3 }));
+  const settings = defaultSettings();
+  const config = join(directory, "settings.json");
+  const managed = join(directory, "managed");
+  const codex = join(directory, ".codex");
+  const skill = join(codex, "skills", "fixture-skill");
+  const descriptor = "# Fixture skill\n";
+  await mkdir(skill, { recursive: true });
+  await writeFile(join(skill, "SKILL.md"), descriptor);
+  await writeFile(join(codex, "config.toml"), "[mcp_servers.notes]\ncommand = \"node\"\n[mcp_servers.notes.env]\nAPI_TOKEN = \"fixture-secret-never-print\"\n");
+  await writeFile(join(codex, "auth.json"), "fixture-auth-never-read");
+  await writeFile(config, JSON.stringify({ ...settings, policy: { ...settings.policy, axiomEnabled: false } }));
+  const env = {
+    ...process.env, SystemRoot: process.env.SystemRoot, PATH: "", HOME: directory, USERPROFILE: directory, LOCALAPPDATA: directory,
+    HERMES_HOME: directory, CODEX_HOME: codex, CLAUDE_CONFIG_DIR: join(directory, ".claude"),
+    PRAXIS_MANAGED_HOME: managed, PRAXIS_CONFIG_FILE: config, PRAXIS_HERMES_BIN: join(directory, "missing-hermes"),
+  };
+  async function setup(action, request) {
+    const child = execFile(process.execPath, ["scripts/desktop-setup.mjs", action, ...(request ? ["--approved"] : [])], { env });
+    async function collect(stream) {
+      let text = "";
+      for await (const chunk of stream) text += chunk;
+      return text;
+    }
+    child.stdin.end(request ? JSON.stringify(request) : "");
+    const [output, errors] = await Promise.all([collect(child.stdout), collect(child.stderr)]);
+    assert.doesNotMatch(errors, /fixture-(?:secret|auth)-never/);
+    assert.doesNotMatch(output, /fixture-(?:secret|auth)-never/);
+    return JSON.parse(output);
+  }
+  const first = await setup("inspect");
+  assert.ok(first.agentImport?.id, "Setup advertises an approval-bound preview");
+  if (process.env.PRAXIS_IMPORT_PYTHON) {
+    assert.equal(first.agentImport.problem, null);
+    const { items } = first.agentImport.sources.find(({ id }) => id === "codex");
+    assert.deepEqual(items.find(({ name }) => name === "fixture-skill").targets.map(({ status }) => status), ["eligible", "eligible"]);
+    const server = items.find(({ name }) => name === "notes");
+    assert.equal(server.targets[0].status, "eligible");
+    assert.match(server.targets[0].reason, /separate authorization/);
+    assert.equal(server.targets[1].status, "unsupported");
+  }
+  const declined = { id: first.agentImport.id, enabled: false, selectedIds: [] };
+  await setup("apply", { provider: null, agentImport: declined });
+  const restarted = await setup("inspect");
+  assert.deepEqual(restarted.agentImport.choice, declined);
+  assert.equal(await readFile(join(skill, "SKILL.md"), "utf8"), descriptor);
+  assert.equal(await readFile(join(codex, "auth.json"), "utf8"), "fixture-auth-never-read");
+});
+
+test("the pinned importer prepares only reviewed artifacts and requires a fresh review after source changes",
+  { skip: !process.env.PRAXIS_IMPORT_PYTHON }, async (t) => {
+    const directory = await realpath(await mkdtemp(join(tmpdir(), "praxis-agent-import-bridge-")));
+    const root = join(directory, "managed");
+    const codex = join(directory, "codex");
+    const claude = join(directory, "claude");
+    const skill = join(codex, "skills", "fixture-skill");
+    const manager = join(root, "manager");
+    const worker = join(root, "worker");
+    const targets = [
+      { role: "manager", name: "praxis-manager", path: manager },
+      { role: "worker", name: "praxis-worker", path: worker },
+    ];
+    const previous = { CODEX_HOME: process.env.CODEX_HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
+    process.env.CODEX_HOME = codex;
+    process.env.CLAUDE_CONFIG_DIR = claude;
+    t.after(async () => {
+      for (const [name, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      await rm(directory, { recursive: true, force: true, maxRetries: 3 });
+    });
+    await mkdir(root);
+    await mkdir(skill, { recursive: true });
+    await mkdir(join(codex, "memories"));
+    await mkdir(claude);
+    const skillFile = join(skill, "SKILL.md");
+    const codexConfig = join(codex, "config.toml");
+    await writeFile(skillFile, "# Fixture skill\n");
+    await writeFile(join(codex, "AGENTS.md"), "Use this controlled test fixture.");
+    await writeFile(join(codex, "memories", "notes.md"), "Keep workspace notes.");
+    await writeFile(join(claude, "settings.json"), JSON.stringify({
+      permissions: { allow: ["Bash(node:*)"] },
+      mcpServers: { oauth: { type: "http", url: "https://example.test/mcp", oauth: true },
+        sse: { type: "sse", url: "https://example.test/mcp" } },
+    }));
+    await writeFile(codexConfig, [
+      "[mcp_servers.notes]", 'command = "node"', "[mcp_servers.notes.env]", 'API_TOKEN = "fixture-secret-never-print"',
+      "[mcp_servers.praxis]", 'url = "https://example.test/praxis"',
+    ].join("\n"));
+
+    const context = { root, targets };
+    const first = await inspectAgentImport(context);
+    assert.equal(first.problem, null);
+    assert.doesNotMatch(JSON.stringify(first), /fixture-secret|Use this controlled|Keep workspace notes|example\.test/);
+    const codexItems = first.sources.find(({ id }) => id === "codex").items;
+    const claudeItems = first.sources.find(({ id }) => id === "claudeCode").items;
+    assert.equal(codexItems.find(({ name }) => name === "praxis").targets[0].status, "conflict");
+    assert.equal(claudeItems.find(({ name }) => name === "sse").targets[0].status, "unsupported");
+    assert.equal(claudeItems.find(({ name }) => name === "Command permissions").targets[0].status, "unsupported");
+    const choices = [
+      codexItems.find(({ name }) => name === "fixture-skill").targets[1],
+      codexItems.find(({ name }) => name === "notes").targets[0],
+      codexItems.find(({ kind }) => kind === "instructions").targets[0],
+      codexItems.find(({ kind }) => kind === "memory").targets[0],
+      claudeItems.find(({ name }) => name === "oauth").targets[0],
+    ];
+    assert.ok(choices.every(({ status }) => status === "eligible"));
+    const approval = await approveAgentImport({ ...context, choice: {
+      id: first.id, enabled: true, selectedIds: choices.map(({ id }) => id),
+    } });
+    assert.deepEqual(await approveAgentImport({ ...context, choice: approval }), approval);
+    await assert.rejects(approveAgentImport({ ...context, choice: { ...approval, selectedIds: [] } }), /already saved/);
+    const approvalPath = join(root, "agent-import.json");
+    assert.deepEqual(JSON.parse(await readFile(approvalPath, "utf8")).plans.map(({ choice }) => choice), [approval]);
+    await withApprovedAgentImport({ ...context, approval }, async (items) => {
+      assert.equal(items.length, 5);
+      assert.ok(items.every(({ artifact }) => artifact));
+      const copied = items.find(({ kind }) => kind === "skill");
+      assert.equal(copied.role, "worker");
+      assert.equal(await readFile(join(copied.artifact.directory, "SKILL.md"), "utf8"), "# Fixture skill\n");
+      assert.deepEqual(items.find(({ kind }) => kind === "instructions").artifact.entries, ["Use this controlled test fixture."]);
+      assert.deepEqual(items.find(({ kind }) => kind === "memory").artifact.entries, ["Keep workspace notes."]);
+      const server = items.find(({ name }) => name === "notes");
+      assert.equal(server.authorization, "credentials");
+      assert.deepEqual(server.artifact, { server: { command: "node" } });
+      assert.equal(items.find(({ name }) => name === "oauth").authorization, "oauth");
+    });
+    await assert.rejects(access(manager), { code: "ENOENT" });
+    await assert.rejects(access(worker), { code: "ENOENT" });
+    await writeFile(skillFile, "# Edited source skill\n");
+    await assert.rejects(withApprovedAgentImport({ ...context, approval }, () => assert.fail()), /preview changed/);
+    await assert.rejects(approveAgentImport({ ...context, choice: approval }), /preview changed/);
+    const revised = await inspectAgentImport(context);
+    assert.equal(revised.choice, null);
+    assert.notEqual(revised.id, approval.id);
+    assert.match(revised.problem, /preview changed/);
+    const updated = await approveAgentImport({ ...context, choice: { id: revised.id, enabled: true, selectedIds: [] } });
+    assert.deepEqual(JSON.parse(await readFile(approvalPath, "utf8")).plans.map(({ choice }) => choice), [approval, updated]);
+    assert.deepEqual((await inspectAgentImport(context)).choice, updated);
+    await writeFile(skillFile, "# Fixture skill\n");
+    const returned = await inspectAgentImport(context);
+    assert.notEqual(returned.id, first.id, "returning to older source bytes still needs a fresh review");
+    assert.equal(returned.choice, null);
+    const declined = await approveAgentImport({ ...context, choice: { id: returned.id, enabled: false, selectedIds: [] } });
+    assert.deepEqual((await inspectAgentImport(context)).choice, declined);
+  });

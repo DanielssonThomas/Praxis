@@ -1785,6 +1785,118 @@ export type SessionSummary = {
 	taskId: string,
 };
 
+export type SetupAgentImportAuthorization = "oauth" | "credentials";
+
+export type SetupAgentImportChoice = {
+	id: string,
+	enabled: boolean,
+	selectedIds: string[],
+};
+
+export type SetupAgentImportItem = SetupAgentImportItem_Serialize | SetupAgentImportItem_Deserialize;
+
+export type SetupAgentImportItem_Deserialize = {
+	id: string,
+	kind: SetupAgentImportKind,
+	name: string,
+	targets: SetupAgentImportTarget_Deserialize[],
+};
+
+export type SetupAgentImportItem_Serialize = {
+	id: string,
+	kind: SetupAgentImportKind,
+	name: string,
+	targets: SetupAgentImportTarget_Serialize[],
+};
+
+export type SetupAgentImportKind = "skill" | "mcp" | "instructions" | "memory" | "settings";
+
+export type SetupAgentImportPreview = SetupAgentImportPreview_Serialize | SetupAgentImportPreview_Deserialize;
+
+export type SetupAgentImportPreview_Deserialize = {
+	id: string,
+	sources: SetupAgentImportSource_Deserialize[],
+	choice?: SetupAgentImportChoice | null,
+	problem?: string | null,
+};
+
+export type SetupAgentImportPreview_Serialize = {
+	id: string,
+	sources: SetupAgentImportSource_Serialize[],
+	choice: SetupAgentImportChoice | null,
+	problem: string | null,
+};
+
+export type SetupAgentImportReceipt = SetupAgentImportReceipt_Serialize | SetupAgentImportReceipt_Deserialize;
+
+export type SetupAgentImportReceipt_Deserialize = {
+	id: string,
+	items: SetupAgentImportResult_Deserialize[],
+};
+
+export type SetupAgentImportReceipt_Serialize = {
+	id: string,
+	items: SetupAgentImportResult_Serialize[],
+};
+
+export type SetupAgentImportResult = SetupAgentImportResult_Serialize | SetupAgentImportResult_Deserialize;
+
+export type SetupAgentImportResultStatus = "applied" | "unchanged" | "conflict" | "failed" | "partial";
+
+export type SetupAgentImportResult_Deserialize = {
+	id: string,
+	name: string,
+	role: SetupAgentImportRole,
+	kind: SetupAgentImportKind,
+	status: SetupAgentImportResultStatus,
+	message?: string | null,
+	authorization?: SetupAgentImportAuthorization | null,
+};
+
+export type SetupAgentImportResult_Serialize = {
+	id: string,
+	name: string,
+	role: SetupAgentImportRole,
+	kind: SetupAgentImportKind,
+	status: SetupAgentImportResultStatus,
+	message: string | null,
+	authorization: SetupAgentImportAuthorization | null,
+};
+
+export type SetupAgentImportRole = "manager" | "worker";
+
+export type SetupAgentImportSource = SetupAgentImportSource_Serialize | SetupAgentImportSource_Deserialize;
+
+export type SetupAgentImportSource_Deserialize = {
+	id: InstalledAgentTool,
+	items: SetupAgentImportItem_Deserialize[],
+};
+
+export type SetupAgentImportSource_Serialize = {
+	id: InstalledAgentTool,
+	items: SetupAgentImportItem_Serialize[],
+};
+
+export type SetupAgentImportStatus = "eligible" | "conflict" | "unsupported";
+
+export type SetupAgentImportTarget = SetupAgentImportTarget_Serialize | SetupAgentImportTarget_Deserialize;
+
+export type SetupAgentImportTarget_Deserialize = {
+	id: string,
+	role: SetupAgentImportRole,
+	profile: string,
+	status: SetupAgentImportStatus,
+	reason?: string | null,
+};
+
+export type SetupAgentImportTarget_Serialize = {
+	id: string,
+	role: SetupAgentImportRole,
+	profile: string,
+	status: SetupAgentImportStatus,
+	reason: string | null,
+};
+
 export type SetupCatalogRequest = SetupCatalogRequest_Serialize | SetupCatalogRequest_Deserialize;
 
 export type SetupCatalogRequest_Deserialize = {
@@ -1847,6 +1959,10 @@ export type SetupInventory_Deserialize = {
 	provider: ProviderSetup,
 	installedTools: InstalledAgentTool[],
 	providers: SetupProviderOption_Deserialize[],
+	agentImport?: SetupAgentImportPreview_Deserialize | null,
+	linkedAgentImport?: SetupAgentImportPreview_Deserialize | null,
+	useLinkedAgentImport: boolean,
+	agentImportReceipt?: SetupAgentImportReceipt_Deserialize | null,
 	manual: boolean,
 	problem?: string | null,
 };
@@ -1869,6 +1985,10 @@ export type SetupInventory_Serialize = {
 	provider: ProviderSetup,
 	installedTools: InstalledAgentTool[],
 	providers: SetupProviderOption_Serialize[],
+	agentImport: SetupAgentImportPreview_Serialize | null,
+	linkedAgentImport: SetupAgentImportPreview_Serialize | null,
+	useLinkedAgentImport: boolean,
+	agentImportReceipt: SetupAgentImportReceipt_Serialize | null,
 	manual: boolean,
 	problem: string | null,
 };
@@ -1945,11 +2065,13 @@ export type SetupRequest = SetupRequest_Serialize | SetupRequest_Deserialize;
 export type SetupRequest_Deserialize = {
 	approved: boolean,
 	provider?: SetupProviderSelection_Deserialize | null,
+	agentImport?: SetupAgentImportChoice | null,
 };
 
 export type SetupRequest_Serialize = {
 	approved: boolean,
 	provider: SetupProviderSelection_Serialize | null,
+	agentImport: SetupAgentImportChoice | null,
 };
 
 export type SupersededKnowledge = {

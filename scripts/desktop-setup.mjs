@@ -24,6 +24,7 @@ import {
 } from "./desktop-setup-runtime.mjs";
 import { checkSharedCodexTargets, provisionSharedCodexProfile, sharedCodexProfileReady } from "./desktop-setup-shared-codex.mjs";
 import { prepareManagerRoot } from "./install-hermes-manager.mjs";
+import { AgentImportError, approveAgentImport, inspectAgentImport } from "./desktop-setup-import.mjs";
 
 const windows = process.platform === "win32";
 const root = process.env.PRAXIS_MANAGED_HOME;
@@ -53,6 +54,19 @@ async function verifyProviders(state, binary) {
     : providerReady(binary, home, profile)));
 }
 
+function validManagerProfile(profile) {
+  return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(profile) && !["default", workerProfile].includes(profile) && profile.length <= 64;
+}
+
+function agentImportTargets(profile, sharedHome) {
+  if (!validManagerProfile(profile)) return [];
+  const paths = sharedHome ? [sharedHome, sharedHome] : [managerHome(root), workerHome(root)];
+  return [
+    { role: "manager", name: profile, path: join(paths[0], "profiles", profile) },
+    { role: "worker", name: workerProfile, path: join(paths[1], "profiles", workerProfile) },
+  ];
+}
+
 async function inspect(problem = null, verifiedProviders = false) {
   const settings = await readSettings(settingsPath());
   const manual = externalWorkspace();
@@ -71,13 +85,19 @@ async function inspect(problem = null, verifiedProviders = false) {
   const profilesReady = verifiedProviders || Boolean(state?.managerModelReady && state.workerModelReady &&
     hermes.ready && (await verifyProviders(state, hermes.binary)).every(Boolean));
   const provider = profilesReady ? "ready" : "choose";
+  const sharedHome = state?.sharedCodexHome ?? (!state?.prepared ? hermesCodex.sharedHome : undefined);
+  const [agentImport, linkedAgentImport] = manual ? [null, null] : await Promise.all([
+    inspectAgentImport({ root, targets: agentImportTargets(managerProfile) }),
+    sharedHome ? inspectAgentImport({ root, targets: agentImportTargets(managerProfile, sharedHome) }) : null,
+  ]);
   return {
     nodeVersion: process.versions.node, systemNodeVersion, hermesVersion: hermes.version, hermesMinimumVersion: minimumHermesVersion,
     hermesReady: hermes.ready, hermesUpdateRequired: hermes.updateRequired,
     hermesCodexSignIn: hermesCodex.found,
     axiomRequired: settings.policy.axiomEnabled, axiomReady, managerProfile, managerReady: installed,
     workerProfile, workerReady: installed && state.installWorker, localAccessReady: installed && !repairPolicy,
-    provider, installedTools, providers, manual, problem: problem ?? policyProblem,
+    provider, installedTools, providers, agentImport, linkedAgentImport,
+    useLinkedAgentImport: Boolean(state?.sharedCodexHome), agentImportReceipt: null, manual, problem: problem ?? policyProblem,
   };
 }
 
@@ -200,7 +220,7 @@ async function prepareCodexLogin(install, progress) {
   }
 }
 
-async function apply(selection, progress) {
+async function apply(selection, agentImport, progress) {
   progress("checkingRequirements");
   if (externalWorkspace()) return inspect("This desktop already uses a manually configured connection.");
   let problem = "Praxis could not prepare the local setup folder.";
@@ -209,7 +229,7 @@ async function apply(selection, progress) {
       problem = "Review the Manager profile name and Axiom selection in Advanced setup.";
       const settings = await readSettings(settingsPath());
       const profile = settings.manager.profile;
-      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(profile) || ["default", workerProfile].includes(profile) || profile.length > 64 ||
+      if (!validManagerProfile(profile) ||
           (settings.policy.axiomEnabled && settings.policy.profiles.length > 0)) throw new Error("Unsupported setup selection.");
 
       if (settings.policy.axiomEnabled && !await policyInstalled(bundledPolicy)) {
@@ -220,11 +240,13 @@ async function apply(selection, progress) {
         problem = "Restore the Manager profile name originally prepared for this device before retrying.";
         throw new Error("Managed profile name changed.");
       }
+      const codex = selection?.kind === "hermesCodex" ? await detectCodex(state) : undefined;
+      const importTargets = agentImportTargets(profile, state?.sharedCodexHome ?? codex?.sharedHome);
+      await approveAgentImport({ root, targets: importTargets, choice: agentImport });
       progress("checkingProvider");
       if (!selection && !(state?.managerModelReady && state.workerModelReady)) {
         throw new SetupProviderError("Choose a model provider for the Manager and Worker.");
       }
-      const codex = selection?.kind === "hermesCodex" ? await detectCodex(state) : undefined;
       const models = selection ? await selectedSetupProfiles(selection, fetch, codex && {
         sharedHome: codex.sharedHome, models: () => readCodexModels(codex.sharedHome, state),
       }) : undefined;
@@ -302,23 +324,29 @@ async function apply(selection, progress) {
       return inspect(null, true);
     });
   } catch (error) {
-    return inspect(error instanceof SetupProviderError || error instanceof DesktopPolicyError ? error.message : problem);
+    return inspect(error instanceof SetupProviderError || error instanceof DesktopPolicyError || error instanceof AgentImportError ? error.message : problem);
   }
 }
 
-async function readSelection() {
+async function readSelection(allowImport = false) {
   const chunks = [];
   let bytes = 0;
   for await (const chunk of process.stdin) {
     bytes += chunk.length;
-    if (bytes > 4096) throw new Error("The approved setup request is too large.");
+    if (bytes > (allowImport ? 8192 : 4096)) throw new Error("The approved setup request is too large.");
     chunks.push(chunk);
   }
   const selection = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  if (allowImport && selection && Object.hasOwn(selection, "provider")) {
+    if (selection.provider !== null && typeof selection.provider?.kind !== "string") {
+      throw new Error("The approved setup selection is invalid.");
+    }
+    return { provider: selection.provider, agentImport: selection.agentImport };
+  }
   if (selection !== null && (typeof selection !== "object" || typeof selection.kind !== "string")) {
     throw new Error("The approved setup selection is invalid.");
   }
-  return selection;
+  return allowImport ? { provider: selection, agentImport: null } : selection;
 }
 
 try {
@@ -333,7 +361,8 @@ try {
     console.log(JSON.stringify(await prepareCodexLogin(options.includes("--install"), progress)));
   }
   else if (action === "apply" && options.length === 1 && options[0] === "--approved") {
-    console.log(JSON.stringify(await apply(await readSelection(), progress)));
+    const { provider, agentImport } = await readSelection(true);
+    console.log(JSON.stringify(await apply(provider, agentImport, progress)));
   } else {
     console.error("Praxis setup requires explicit approval before it can install or configure anything.");
     process.exitCode = 1;

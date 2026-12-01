@@ -34,7 +34,7 @@ const run = (script, args, cwd) => execFileSync(process.execPath, [script, ...ar
 const workspace = await mkdtemp(join(tmpdir(), "praxis-desktop-package-"));
 try {
   run(npm, ["run", "build"], repository);
-  const { bundleDesktopAxiom } = await import("../../../scripts/desktop-setup-downloads.mjs");
+  const { bundleDesktopAxiom, bundleDesktopImportPython } = await import("../../../scripts/desktop-setup-downloads.mjs");
   await cp(join(repository, "package.json"), join(workspace, "package.json"));
   await cp(join(repository, "package-lock.json"), join(workspace, "package-lock.json"));
   for (const group of ["apps", "packages"]) {
@@ -81,12 +81,19 @@ try {
     "desktop-setup-downloads.mjs", "desktop-setup-profiles.mjs", "desktop-setup-providers.mjs", "desktop-setup-runtime.mjs",
     "desktop-setup-manager-profile.mjs",
     "desktop-setup-shared-codex.mjs", "desktop-setup-policy.mjs",
+    "desktop-setup-import.mjs", "hermes-agent-import.py",
     "desktop-setup-hermes.mjs", "desktop-setup-models.mjs", "hermes-codex-models.py", "hermes-manager-context.py",
     "hermes-manager-skills.py", "praxis-workspace-init.md", "hermes-worker-qualification.py",
   ]) {
     await cp(join(repository, "scripts", file), join(setup, file));
   }
+  const importer = join(setup, "vendor", "hermes-agent-importers");
+  await mkdir(importer, { recursive: true });
+  for (const file of ["importer.py", "sync.py", "LICENSE", "PIN"]) {
+    await cp(join(repository, "scripts", "vendor", "hermes-agent-importers", file), join(importer, file));
+  }
   await bundleDesktopAxiom(workspace, join(setup, "axiom"));
+  await bundleDesktopImportPython(workspace, join(setup, "import"));
 
   const bundle = JSON.stringify({
     ...(release && target === "deb" ? { version: "1.0.0" } : {}),
