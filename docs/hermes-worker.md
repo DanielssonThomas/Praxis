@@ -59,6 +59,12 @@ node --test tests/runtime/hermes-worker-install.live.mjs tests/runtime/skill-cur
 The fixtures exercise concurrent native assignments, profile and conversation isolation, loaded Axiom policy, and authority denials while the manager is offline. The installed worker also exercises scoped proposals and reads the selected published skill version through the curation service.
 
 
+## Imported skills in the Setup worker
+
+In [desktop Setup](desktop.md#local-setup), review compatible Codex CLI and Claude Code skills for the `praxis-worker` profile. A skill has a separate selection for each eligible profile. Choose the Worker entry for each skill you want in that profile, then approve Setup. The import summary identifies the target profile and outcome for each selection.
+
+The Setup Worker keeps its scoped Praxis tools. Setup applies compatible MCP definitions, instructions, and memory to the Manager. Sign in for a connection that requires authorization in the Manager profile identified by Setup. Each source account keeps its credentials and session state. The [manual worker installer](#install-or-replace) creates a separate profile with its own configured access.
+
 ## Prepared Hermes worktrees
 
 Set `PRAXIS_HERMES_WORKTREES_FILE` to an absolute, operator-owned JSON file to enroll exact tasks with a Hermes Kanban worker. Use a local Git checkout registered in the selected Praxis workspace. Configure the same native board and file-capable worker profile that the Hermes dispatcher and owner gateway use. The prepared-worktree adapter requires Hermes 0.23.5. Existing named worker profiles installed by the reporting setup keep their scoped tools.
