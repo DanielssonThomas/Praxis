@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { nativeReleaseConfig } from "./native-release.mjs";
 import { windowsPreviewVersion } from "./windows-preview.mjs";
 
 const repository = fileURLToPath(new URL("../../../", import.meta.url));
@@ -96,7 +97,7 @@ try {
   await bundleDesktopImportPython(workspace, join(setup, "import"));
 
   const bundle = JSON.stringify({
-    ...(release && target === "deb" ? { version: "1.0.0" } : {}),
+    ...nativeReleaseConfig(target, release),
     ...(previewVersion ? { version: previewVersion, plugins: { updater } } : {}),
     bundle: { resources: { [host]: "host" } },
   });
