@@ -1,0 +1,56 @@
+name: PAX-5 temporary Intel Mac verification
+
+on:
+  push:
+    branches: [codex/pax-7-windows-evidence]
+    paths: [pax7/mac-target.json]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - name: Check out verification plan
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: plan
+          persist-credentials: false
+      - name: Read exact candidate source
+        id: target
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          with open('plan/pax7/mac-target.json', encoding='utf-8-sig') as file:
+              target = json.load(file)
+          assert all(re.fullmatch(r'[0-9a-f]{40}', target[key]) for key in ('revision', 'tree'))
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as file:
+              for key in ('revision', 'tree'):
+                  print(f'{key}={target[key]}', file=file)
+          PY
+      - name: Check out exact candidate
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ steps.target.outputs.revision }}
+          path: delivery
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: delivery/.node-version
+          package-manager-cache: false
+      - name: Package exact candidate and run native support tests
+        working-directory: delivery
+        env:
+          PAX5_REVISION: ${{ steps.target.outputs.revision }}
+          PAX5_TREE: ${{ steps.target.outputs.tree }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PAX5_REVISION"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$PAX5_TREE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          test "$(uname -m)" = 'x86_64'
+          npm ci
+          npm run package:native --workspace @praxis/desktop -- --release
+          node --test tests/desktop-host.test.mjs tests/hermes-manager-install.test.mjs
