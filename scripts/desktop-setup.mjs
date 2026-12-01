@@ -22,9 +22,14 @@ import {
   connectionFile, externalWorkspace, managedPolicyReady, managerHome, mcpEndpoint, newConnection, prepareManagerAccess,
   readConnection, workerHome, writeAuthority,
 } from "./desktop-setup-runtime.mjs";
-import { checkSharedCodexTargets, provisionSharedCodexProfile, sharedCodexProfileReady } from "./desktop-setup-shared-codex.mjs";
+import {
+  checkSharedCodexTargets, ownsSharedCodexProfile, provisionSharedCodexProfile, sharedCodexProfileReady,
+} from "./desktop-setup-shared-codex.mjs";
 import { prepareManagerRoot } from "./install-hermes-manager.mjs";
 import { AgentImportError, approveAgentImport, inspectAgentImport } from "./desktop-setup-import.mjs";
+import {
+  applySetupAgentImport, readAgentImportReceipt,
+} from "./desktop-setup-agent-import-apply.mjs";
 
 const windows = process.platform === "win32";
 const root = process.env.PRAXIS_MANAGED_HOME;
@@ -86,9 +91,10 @@ async function inspect(problem = null, verifiedProviders = false) {
     hermes.ready && (await verifyProviders(state, hermes.binary)).every(Boolean));
   const provider = profilesReady ? "ready" : "choose";
   const sharedHome = state?.sharedCodexHome ?? (!state?.prepared ? hermesCodex.sharedHome : undefined);
-  const [agentImport, linkedAgentImport] = manual ? [null, null] : await Promise.all([
+  const [agentImport, linkedAgentImport, agentImportReceipt] = manual ? [null, null, null] : await Promise.all([
     inspectAgentImport({ root, targets: agentImportTargets(managerProfile) }),
     sharedHome ? inspectAgentImport({ root, targets: agentImportTargets(managerProfile, sharedHome) }) : null,
+    readAgentImportReceipt(root),
   ]);
   return {
     nodeVersion: process.versions.node, systemNodeVersion, hermesVersion: hermes.version, hermesMinimumVersion: minimumHermesVersion,
@@ -97,7 +103,7 @@ async function inspect(problem = null, verifiedProviders = false) {
     axiomRequired: settings.policy.axiomEnabled, axiomReady, managerProfile, managerReady: installed,
     workerProfile, workerReady: installed && state.installWorker, localAccessReady: installed && !repairPolicy,
     provider, installedTools, providers, agentImport, linkedAgentImport,
-    useLinkedAgentImport: Boolean(state?.sharedCodexHome), agentImportReceipt: null, manual, problem: problem ?? policyProblem,
+    useLinkedAgentImport: Boolean(state?.sharedCodexHome), agentImportReceipt, manual, problem: problem ?? policyProblem,
   };
 }
 
@@ -242,7 +248,7 @@ async function apply(selection, agentImport, progress) {
       }
       const codex = selection?.kind === "hermesCodex" ? await detectCodex(state) : undefined;
       const importTargets = agentImportTargets(profile, state?.sharedCodexHome ?? codex?.sharedHome);
-      await approveAgentImport({ root, targets: importTargets, choice: agentImport });
+      const importApproval = await approveAgentImport({ root, targets: importTargets, choice: agentImport });
       progress("checkingProvider");
       if (!selection && !(state?.managerModelReady && state.workerModelReady)) {
         throw new SetupProviderError("Choose a model provider for the Manager and Worker.");
@@ -271,7 +277,8 @@ async function apply(selection, agentImport, progress) {
         throw new SetupProviderError("Choose a model provider again. Hermes could not verify both saved profiles.");
       }
 
-      problem = "Praxis could not prepare the selected Hermes profiles and their local credentials.";
+      const profileProblem = "Praxis could not prepare the selected Hermes profiles and their local credentials.";
+      problem = profileProblem;
       if (!state) state = await newConnection(launcher, profile, portableHermes);
       state.binary = launcher;
       state.portableHermes = portableHermes;
@@ -312,6 +319,19 @@ async function apply(selection, agentImport, progress) {
       await prepareManagerAccess(root, state, binary);
       if (settings.policy.axiomEnabled && !await managedPolicyReady(root, state)) {
         throw new DesktopPolicyError(managedPolicyProblem);
+      }
+      if (importApproval?.enabled && importApproval.selectedIds.length) {
+        problem = "Praxis could not finish the selected agent import. Check the Hermes profiles and retry Setup.";
+        const targets = agentImportTargets(profile, state.sharedCodexHome);
+        if (state.sharedCodexHome) {
+          for (const { name } of targets) {
+            if (!await ownsSharedCodexProfile(state, name)) {
+              throw new AgentImportError("The linked Hermes profile changed. Review the current selection and approve Setup again.");
+            }
+          }
+        }
+        await applySetupAgentImport({ root, targets, approval: importApproval });
+        problem = profileProblem;
       }
       progress("savingLocalAccess");
       await writeAuthority(root, state, addWorker);

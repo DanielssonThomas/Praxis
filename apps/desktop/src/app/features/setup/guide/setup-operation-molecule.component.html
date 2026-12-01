@@ -15,10 +15,16 @@
         @else { Setup complete }
       </h1>
       @if (current.kind === 'error') { <p id="setup-result-problem">{{ current.problem }}</p> }
-      <button #action praxisButton type="button" class="primary"
-        (click)="current.kind === 'complete' ? workspaceRequested.emit() : dismiss()">
-        {{ current.kind === 'complete' ? 'Go to workspace' : 'Back to Setup' }}
-      </button>
+      @else { <ng-content /> }
+      <div class="setup-result-actions">
+        <button #action praxisButton type="button" class="primary"
+          (click)="current.kind === 'complete' ? workspaceRequested.emit() : dismiss()">
+          {{ current.kind === 'complete' ? 'Go to workspace' : 'Back to Setup' }}
+        </button>
+        @if (current.kind === 'complete' && importNeedsRetry()) {
+          <button praxisButton type="button" (click)="dismiss()">Back to Setup</button>
+        }
+      </div>
     </dialog>
   }
 }

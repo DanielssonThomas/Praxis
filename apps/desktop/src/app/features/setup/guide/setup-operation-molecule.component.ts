@@ -11,6 +11,7 @@ import type { SetupOperation } from "./setup-operation.model";
 })
 export class SetupOperationMolecule {
   readonly operation = input.required<SetupOperation>();
+  readonly importNeedsRetry = input(false);
   readonly dismissed = output<void>();
   readonly workspaceRequested = output<void>();
 

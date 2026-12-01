@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { dirname, isAbsolute, join } from "node:path";
 import { isMap, isScalar, parseDocument } from "yaml";
 import { readLocalFile, writeLocalFile } from "./desktop-setup-profiles.mjs";
+import { AgentImportError, withApprovedAgentImport } from "./desktop-setup-import.mjs";
 import { isPhysicalPath } from "./hermes-profile-setup.mjs";
 
 const categoryNames = new Set(["codex-imports", "claude-code-imports"]);
@@ -342,4 +343,22 @@ export async function writeAgentImportReceipt(root, id, items) {
   await requirePhysicalDirectory(root);
   const file = receiptPath(root);
   await writeIfCurrent(file, await readProfileFile(file), JSON.stringify({ id, items }) + "\n");
+}
+
+export async function applySetupAgentImport({ root, targets, approval }) {
+  const previous = await readAgentImportReceipt(root);
+  const outcomes = new Map(previous?.id === approval.id ? previous.items
+    .filter(({ status }) => ["applied", "unchanged"].includes(status))
+    .map((item) => [item.id, item]) : []);
+  const selectedIds = approval.selectedIds.filter((id) => !outcomes.has(id));
+  if (!selectedIds.length) return;
+  const remaining = new Set(selectedIds);
+  const results = await withApprovedAgentImport({ root, targets, approval: { ...approval, selectedIds } }, async (items) => {
+    if (items.length !== remaining.size || items.some(({ id }) => !remaining.delete(id))) {
+      throw new AgentImportError("Praxis could not prepare the reviewed import selections. Review the current preview and retry.");
+    }
+    return applyApprovedAgentImport({ items });
+  });
+  for (const result of results) outcomes.set(result.id, result);
+  await writeAgentImportReceipt(root, approval.id, approval.selectedIds.map((id) => outcomes.get(id)));
 }

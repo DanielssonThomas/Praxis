@@ -57,6 +57,24 @@ export class SetupGuideOrganism {
       ? inventory?.linkedAgentImport : inventory?.agentImport;
     return preview && (preview.sources.length || preview.choice || preview.problem) ? preview : null;
   });
+  protected readonly importResults = computed(() => {
+    const receipt = this.inventory()?.agentImportReceipt;
+    const preview = this.importPreview();
+    const choice = preview?.choice;
+    const results = receipt?.items ?? [];
+    if (!preview || !choice?.enabled || (receipt && receipt.id !== choice.id)) return results;
+    const selected = new Set(choice.selectedIds);
+    const skipped = preview.sources.flatMap(({ items }) => items.flatMap(({ name, targets }) =>
+      targets.filter(({ id, status }) => status === "eligible" && !selected.has(id))
+        .map(({ id, role }) => ({ id, role, name, status: "skipped" as const, message: null, authorization: null }))));
+    return [...results, ...skipped];
+  });
+  protected readonly importNeedsRetry = computed(() => this.importResults().some(({ status }) =>
+    status === "failed" || status === "conflict" || status === "partial"));
+  protected readonly importStatus = {
+    applied: "Imported", unchanged: "Already present", conflict: "Conflict",
+    failed: "Could not import", partial: "Partially imported", skipped: "Skipped",
+  };
   protected readonly providerLabels: Record<SetupProviderKind, string> = {
     existingHermes: "Detected Hermes model",
     hermesCodex: "Codex subscription (Hermes)",
