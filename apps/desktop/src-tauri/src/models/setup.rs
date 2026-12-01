@@ -1,11 +1,116 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-#[derive(Deserialize, Type)]
+#[derive(Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SetupRequest {
     pub(crate) approved: bool,
     pub(crate) provider: Option<SetupProviderSelection>,
+    pub(crate) agent_import: Option<SetupAgentImportChoice>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SetupAgentImportChoice {
+    id: String,
+    enabled: bool,
+    selected_ids: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SetupAgentImportPreview {
+    id: String,
+    sources: Vec<SetupAgentImportSource>,
+    choice: Option<SetupAgentImportChoice>,
+    problem: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SetupAgentImportSource {
+    id: InstalledAgentTool,
+    items: Vec<SetupAgentImportItem>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SetupAgentImportItem {
+    id: String,
+    kind: SetupAgentImportKind,
+    name: String,
+    targets: Vec<SetupAgentImportTarget>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SetupAgentImportKind {
+    Skill,
+    Mcp,
+    Instructions,
+    Memory,
+    Settings,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SetupAgentImportReceipt {
+    id: String,
+    items: Vec<SetupAgentImportResult>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SetupAgentImportResult {
+    id: String,
+    name: String,
+    role: SetupAgentImportRole,
+    kind: SetupAgentImportKind,
+    status: SetupAgentImportResultStatus,
+    message: Option<String>,
+    authorization: Option<SetupAgentImportAuthorization>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SetupAgentImportResultStatus {
+    Applied,
+    Unchanged,
+    Conflict,
+    Failed,
+    Partial,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SetupAgentImportAuthorization {
+    Oauth,
+    Credentials,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SetupAgentImportTarget {
+    id: String,
+    role: SetupAgentImportRole,
+    profile: String,
+    status: SetupAgentImportStatus,
+    reason: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SetupAgentImportRole {
+    Manager,
+    Worker,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SetupAgentImportStatus {
+    Eligible,
+    Conflict,
+    Unsupported,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize, Type)]
@@ -183,6 +288,10 @@ pub(crate) struct SetupInventory {
     provider: ProviderSetup,
     installed_tools: Vec<InstalledAgentTool>,
     providers: Vec<SetupProviderOption>,
+    agent_import: Option<SetupAgentImportPreview>,
+    linked_agent_import: Option<SetupAgentImportPreview>,
+    use_linked_agent_import: bool,
+    agent_import_receipt: Option<SetupAgentImportReceipt>,
     manual: bool,
     problem: Option<String>,
 }
