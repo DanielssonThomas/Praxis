@@ -81,7 +81,7 @@ try {
     "desktop-setup-downloads.mjs", "desktop-setup-profiles.mjs", "desktop-setup-providers.mjs", "desktop-setup-runtime.mjs",
     "desktop-setup-manager-profile.mjs",
     "desktop-setup-shared-codex.mjs", "desktop-setup-policy.mjs",
-    "desktop-setup-import.mjs", "hermes-agent-import.py",
+    "desktop-setup-import.mjs", "desktop-setup-agent-import-apply.mjs", "hermes-agent-import.py",
     "desktop-setup-hermes.mjs", "desktop-setup-models.mjs", "hermes-codex-models.py", "hermes-manager-context.py",
     "hermes-manager-skills.py", "praxis-workspace-init.md", "hermes-worker-qualification.py",
   ]) {

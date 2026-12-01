@@ -111,7 +111,11 @@ function installFixture(options = {}) {
           if (options.applyProblem) return { ...inventory, problem: options.applyProblem };
           if (!inventory.hermesReady) args.progress?.onmessage("verifyingHermes");
           inventory = { ...inventory, hermesVersion: inventory.hermesMinimumVersion, hermesReady: true, hermesUpdateRequired: false,
-            managerReady: true, workerReady: true, localAccessReady: true, provider: "ready" };
+            managerReady: true, workerReady: true, localAccessReady: true, provider: "ready",
+            agentImportReceipt: options.importReceipt ?? inventory.agentImportReceipt };
+          if (options.importReceipt && setupRequest.agentImport && inventory.agentImport) {
+            inventory.agentImport = { ...inventory.agentImport, choice: setupRequest.agentImport };
+          }
           if (options.deferConnection && managerConnection !== "connected") {
             args.progress?.onmessage("connecting");
             const verified = await new Promise((resolve) => {
@@ -1016,4 +1020,40 @@ test("Setup reviews and clears imports before ordinary approval", async (t) => {
   assert.equal(await enable.isChecked(), false);
   assert.equal(await enable.isDisabled(), true);
   assert.equal(await page.evaluate(() => window.setupFixture.setupCount), 0);
+});
+
+test("Setup shows import results, separate authorization and retry after local setup completes", async (t) => {
+  const agentImport = { id: "fixture-preview", choice: null, problem: null, sources: [
+    { id: "codex", items: ["docs", "writing", "unchecked"].map((name) => ({
+      id: name, name, kind: name === "docs" ? "mcp" : "skill",
+      targets: [{ id: name + "-manager", role: "manager", profile: "praxis-manager", status: "eligible", reason: null }],
+    })) },
+  ] };
+  const importReceipt = { id: "fixture-preview", items: [
+    { id: "docs-manager", name: "docs", role: "manager", kind: "mcp", status: "applied", message: null, authorization: "oauth" },
+    { id: "writing-manager", name: "writing", role: "manager", kind: "skill", status: "conflict",
+      message: "A skill with this name already exists. Review the local copy and retry.", authorization: null },
+  ] };
+  const page = await open(t, wide, "setup-import-results", "#/setup", {
+    initialize: installFixture, workspaceConnected: false, initializeArg: {
+      inventory: { ...onboardingInventory, agentImport, hermesVersion: "0.23.5", hermesReady: true },
+      host: "ready", importReceipt,
+    },
+  });
+  await page.getByRole("checkbox", { name: "unchecked for praxis-manager" }).uncheck();
+  await page.getByRole("button", { name: "Approve and set up" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("heading", { name: "Agent import results" }).waitFor();
+  await dialog.getByText("hermes mcp login docs", { exact: true }).waitFor();
+  await dialog.getByText("A skill with this name already exists. Review the local copy and retry.").waitFor();
+  await dialog.getByRole("listitem").filter({ hasText: /unchecked.*Skipped/ }).waitFor();
+  await dialog.getByRole("button", { name: "Go to workspace" }).waitFor();
+  await capture(page, "setup-import-results");
+  await page.setViewportSize(narrow);
+  assert.equal(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth), true);
+  await capture(page, "setup-import-results-narrow");
+  await dialog.getByRole("button", { name: "Back to Setup" }).click();
+  await page.getByRole("heading", { name: "Agent import results" }).waitFor();
+  await page.getByRole("button", { name: "Retry import" }).click();
+  await page.waitForFunction(() => window.setupFixture.setupCount === 2);
 });

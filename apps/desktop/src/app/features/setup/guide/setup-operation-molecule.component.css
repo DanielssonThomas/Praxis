@@ -40,4 +40,4 @@ dialog {
 
 dialog::backdrop { background: rgb(0 0 0 / 57%); }
 dialog p { margin-block-start: 0.65rem; }
-dialog button { margin-block-start: 1rem; }
+.setup-result-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-block-start: 1rem; }
