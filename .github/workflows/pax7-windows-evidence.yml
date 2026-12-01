@@ -1,0 +1,76 @@
+name: PAX-7 temporary Windows evidence
+
+on:
+  push:
+    branches: [codex/pax-7-windows-evidence]
+    paths: [pax7/target.json]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-evidence:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Check out the temporary build plan
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          path: plan
+          persist-credentials: false
+      - name: Read the exact requested source state
+        id: target
+        shell: pwsh
+        run: |
+          $target = Get-Content -LiteralPath 'plan/pax7/target.json' -Raw | ConvertFrom-Json
+          if ($target.mode -cnotin @('ipc', 'nsis') -or $target.revision -cnotmatch '^[0-9a-f]{40}$' -or
+              $target.tree -cnotmatch '^[0-9a-f]{40}$') {
+            throw 'The target must name a supported mode and a full delivery commit and tree.'
+          }
+          "mode=$($target.mode)" >> $env:GITHUB_OUTPUT
+          "revision=$($target.revision)" >> $env:GITHUB_OUTPUT
+          "tree=$($target.tree)" >> $env:GITHUB_OUTPUT
+      - name: Check out the exact delivery revision
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ steps.target.outputs.revision }}
+          path: delivery
+          persist-credentials: false
+      - name: Set up the delivery's Node.js version
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: delivery/.node-version
+          package-manager-cache: false
+      - name: Generate the binding or build the isolated Windows package
+        id: build
+        shell: pwsh
+        working-directory: delivery
+        env:
+          PAX7_MODE: ${{ steps.target.outputs.mode }}
+          PAX7_REVISION: ${{ steps.target.outputs.revision }}
+          PAX7_TREE: ${{ steps.target.outputs.tree }}
+        run: |
+          & '../plan/pax7/build-windows-evidence.ps1' -Mode $env:PAX7_MODE -Revision $env:PAX7_REVISION -Tree $env:PAX7_TREE
+      - name: Upload the generated IPC binding
+        if: steps.target.outputs.mode == 'ipc'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pax7-ipc-${{ steps.target.outputs.revision }}-${{ github.run_attempt }}
+          path: |
+            ${{ steps.build.outputs.path }}/desktop-ipc.ts
+            ${{ steps.build.outputs.path }}/build-evidence.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload the installers and exact package provenance
+        if: steps.target.outputs.mode == 'nsis'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pax7-nsis-${{ steps.target.outputs.revision }}-${{ github.run_attempt }}
+          path: |
+            ${{ steps.build.outputs.path }}/*.exe
+            ${{ steps.build.outputs.path }}/source.tar
+            ${{ steps.build.outputs.path }}/host-files.json
+            ${{ steps.build.outputs.path }}/tauri-fixture.json
+            ${{ steps.build.outputs.path }}/build-evidence.json
+          if-no-files-found: error
+          retention-days: 7
