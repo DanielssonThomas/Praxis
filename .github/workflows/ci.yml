@@ -110,3 +110,13 @@ jobs:
       - run: npm ci
       - run: npm run package:native --workspace @praxis/desktop -- --release
       - run: node --test tests/desktop-host.test.mjs tests/hermes-manager-install.test.mjs
+      - name: Verify the macOS image and retain signing inputs
+        if: runner.os == 'macOS'
+        run: bash apps/desktop/scripts/verify-macos-release.sh
+      - name: Upload macOS release candidate
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: praxis-macos-${{ runner.arch }}-${{ github.sha }}
+          path: macos-candidate/
+          if-no-files-found: error

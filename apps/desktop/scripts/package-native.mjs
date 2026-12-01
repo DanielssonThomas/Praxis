@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { nativeReleaseConfig } from "./native-release.mjs";
 import { windowsPreviewVersion } from "./windows-preview.mjs";
 
 const repository = fileURLToPath(new URL("../../../", import.meta.url));
@@ -30,7 +31,7 @@ const nodeRoot = windows ? nodeBin : dirname(nodeBin);
 const npm = process.env.npm_execpath ??
   join(nodeRoot, windows ? "node_modules" : "lib/node_modules", "npm/bin/npm-cli.js");
 const tauri = createRequire(import.meta.url).resolve("@tauri-apps/cli/tauri.js");
-const run = (script, args, cwd) => execFileSync(process.execPath, [script, ...args], { cwd, stdio: "inherit" });
+const run = (script, args, cwd, env = process.env) => execFileSync(process.execPath, [script, ...args], { cwd, env, stdio: "inherit" });
 const workspace = await mkdtemp(join(tmpdir(), "praxis-desktop-package-"));
 try {
   run(npm, ["run", "build"], repository);
@@ -96,12 +97,14 @@ try {
   await bundleDesktopImportPython(workspace, join(setup, "import"));
 
   const bundle = JSON.stringify({
-    ...(release && target === "deb" ? { version: "1.0.0" } : {}),
+    ...nativeReleaseConfig(target, release),
     ...(previewVersion ? { version: previewVersion, plugins: { updater } } : {}),
     bundle: { resources: { [host]: "host" } },
   });
   const profile = release ? [] : ["--debug"];
-  run(tauri, ["build", ...profile, "--bundles", target, "--ci", "--config", bundle, "--", "--locked"], desktop);
+  // Tauri checks CI separately from --ci when deciding whether to automate Finder.
+  const env = target === "dmg" ? { ...process.env, CI: "true" } : process.env;
+  run(tauri, ["build", ...profile, "--bundles", target, "--ci", "--config", bundle, "--", "--locked"], desktop, env);
 } finally {
   await rm(workspace, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 }

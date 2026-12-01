@@ -41,6 +41,8 @@ npm run package:native --workspace @praxis/desktop -- --release
 
 On Windows, run the setup executable under `apps/desktop/src-tauri/target/release/bundle/nsis`, then open **Praxis** from Start. On macOS, open the image under `apps/desktop/src-tauri/target/release/bundle/dmg` and copy Praxis to Applications. The paths use `CARGO_TARGET_DIR` when set. These builds include a native Node runtime and start it on loopback.
 
+The macOS v1.0.0 candidate builds target macOS 15 or later. Open the CI run for the desired revision and download the `praxis-macos-ARM64` or `praxis-macos-X64` artifact (the name ends with the revision). Extract the ZIP and run `shasum -a 256 -c SHA256SUMS` in the extracted directory. It contains the DMG, its build receipt and the archived host inputs for signing. The public v1.0.0 release currently contains the Linux installer. Signing and notarization are tracked in PAX-10.
+
 Open **Menu → Setup** to see the detected platform, runtime versions, and connection. macOS distribution requires signing and notarization before release.
 
 ## Native validation

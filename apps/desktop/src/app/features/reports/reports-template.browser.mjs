@@ -79,7 +79,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
 
     const range = reports.getByLabel("Range");
     assert.equal(await range.inputValue(), "30");
-    await range.press("Home");
+    await range.selectOption("7");
     await tokens.getByRole("img", { name: /over 7 days \(UTC\)/ }).waitFor();
     assert.equal(await range.inputValue(), "7");
     await tokens.getByText("6 days without a measurement.", { exact: true }).waitFor();
