@@ -109,16 +109,34 @@ const hermesSourceArtifact = {
   sha256: hermesRelease.sha256,
 };
 
+const previewPython = {
+  // Desktop package targets from pm/lock.json at this exact Hermes revision.
+  hermesRevision: "a428f5344f777ccafe389c79d5b09384abef1437",
+  release: "20261021",
+  version: "3.14.9",
+  artifacts: {
+    "darwin-arm64": ["aarch64-apple-darwin", "226d696642a8a53d03b4d5b255b1c319b1575a6d44bd723a953c9f507755e36a"],
+    "darwin-x64": ["x86_64-apple-darwin", "600cf336dd007e7c72318214fd0708a56c555b516964175df4a748e4ff0487a2"],
+    "linux-arm64": ["aarch64-unknown-linux-gnu", "847895ba727440b012207bb0192282d7e182eb991ae5c7bb5c35c6a12a99e732"],
+    "linux-x64": ["x86_64-unknown-linux-gnu", "dfa4c5a40c47f338f41658017be550c72247c391e6bfb1fa4da03ebc8451abdf"],
+    "win32-arm64": ["aarch64-pc-windows-msvc", "b7af5a4655fcf919f00ef9426f9737637de73062bf9953cc0c13e50e516f282a"],
+    "win32-x64": ["x86_64-pc-windows-msvc", "60739023ce2d9dee1dfde665c73bc61735cd8ecc5e0277345f1dc0ba6c0fc9ba"],
+  },
+};
+
 export async function bundleDesktopImportPython(workspace, destination) {
+  if (previewPython.hermesRevision !== hermesRelease.revision) {
+    throw new Error("Update the desktop preview Python pins from the selected Hermes lock.");
+  }
+  const platform = process.platform + "-" + process.arch;
+  const entry = previewPython.artifacts[platform];
+  if (!entry) throw new Error("No pinned Hermes import preview runtime covers this platform.");
+  const [target, sha256] = entry;
+  const release = previewPython.release;
+  const filename = "cpython-" + previewPython.version + "+" + release + "-" + target + "-install_only.tar.gz";
+  const url = "https://github.com/astral-sh/python-build-standalone/releases/download/" + release + "/" + filename;
   const tar = await tarExecutable();
-  const archive = join(workspace, "hermes-import-source.tar.gz");
-  await download(hermesSourceArtifact, archive, 128 * 1024 * 1024);
-  const { stdout } = await run(tar, ["-xOf", archive, join(hermesSourceDirectory(hermesRelease.revision), "pm", "lock.json").replaceAll("\\", "/")],
-    { timeout: 15_000, windowsHide: true });
-  const { packages } = JSON.parse(stdout);
-  const artifact = packages.python.artifacts[process.platform + "-" + process.arch];
-  if (!artifact) throw new Error("No pinned Hermes import preview runtime covers this platform.");
-  await unpack(artifact, join(workspace, "hermes-import-python.tar.gz"), destination, tar, 128 * 1024 * 1024);
+  await unpack({ url, sha256 }, join(workspace, "hermes-import-python.tar.gz"), destination, tar, 128 * 1024 * 1024);
 }
 
 export async function downloadHermes(directory, progress = () => {}) {
