@@ -222,6 +222,9 @@
       </div>
     </li>
   </ul>
+  @if (importPreview(); as preview) {
+    <praxis-setup-agent-import [preview]="preview" [busy]="busy()" />
+  }
   @if (!current.localAccessReady) {
     <p class="setup-consent">
       @if (!current.hermesReady) { Setup downloads Hermes and its Python dependencies. }

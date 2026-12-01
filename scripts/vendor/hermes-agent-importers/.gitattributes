@@ -1,0 +1,3 @@
+importer.py text eol=lf
+sync.py text eol=lf
+LICENSE text eol=lf

@@ -10,12 +10,13 @@ import type { SetupAttempt } from "../setup-activity.model";
 import { SetupActivity } from "../setup-activity.service";
 import { managerSetupFor } from "./setup-platform.model";
 import { effortLabels, preferredEffort, preferredModel, setupRoles, type SetupRole } from "./setup-model-selection.model";
+import { SetupAgentImportMolecule } from "./setup-agent-import-molecule.component";
 import { SetupOperationMolecule } from "./setup-operation-molecule.component";
 import type { SetupOperation } from "./setup-operation.model";
 
 @Component({
   selector: "praxis-setup",
-  imports: [ButtonAtom, NgTemplateOutlet, SetupOperationMolecule],
+  imports: [ButtonAtom, NgTemplateOutlet, SetupOperationMolecule, SetupAgentImportMolecule],
   templateUrl: "./setup-guide-organism.component.html",
   styleUrl: "./setup-guide-organism.component.css",
 })
@@ -49,6 +50,13 @@ export class SetupGuideOrganism {
   protected readonly operation = signal<SetupOperation | null>(null);
   private downloadedForSignIn = false;
   protected readonly providerKind = signal<SetupProviderKind | null>(null);
+  private readonly importSelection = viewChild(SetupAgentImportMolecule);
+  protected readonly importPreview = computed(() => {
+    const inventory = this.inventory();
+    const preview = inventory?.useLinkedAgentImport || this.providerKind() === "hermesCodex"
+      ? inventory?.linkedAgentImport : inventory?.agentImport;
+    return preview && (preview.sources.length || preview.choice || preview.problem) ? preview : null;
+  });
   protected readonly providerLabels: Record<SetupProviderKind, string> = {
     existingHermes: "Detected Hermes model",
     hermesCodex: "Codex subscription (Hermes)",
@@ -236,6 +244,7 @@ export class SetupGuideOrganism {
       const providerKind = this.providerKind();
       const result = await this.bridge.applySetup({
         approved: true,
+        agentImport: this.importSelection()?.choice() ?? null,
         provider: providerKind && this.inventory()?.provider !== "ready" ? {
           kind: providerKind,
           managerModel: this.roleModels.Manager(),

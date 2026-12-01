@@ -114,7 +114,7 @@ impl DesktopSetup {
         let lease = self.reserve()?;
         let result = self.run(
             &["apply", "--approved", "--progress"],
-            Some(&setup_input(&request.provider)?),
+            Some(&setup_input(&request, 8192)?),
             progress,
         )?;
         Ok((result, lease))
@@ -125,7 +125,7 @@ impl DesktopSetup {
         request: SetupCatalogRequest,
     ) -> Result<SetupModelCatalog, IpcError> {
         let _lease = self.reserve()?;
-        self.run(&["models"], Some(&setup_input(&request)?), |_| {})
+        self.run(&["models"], Some(&setup_input(&request, 4096)?), |_| {})
     }
 
     pub(crate) fn codex(
@@ -266,14 +266,14 @@ fn read_setup_output<T: DeserializeOwned>(
     result.ok_or_else(|| setup_failed(()))
 }
 
-fn setup_input(value: &impl Serialize) -> Result<Vec<u8>, IpcError> {
+fn setup_input(value: &impl Serialize, limit: usize) -> Result<Vec<u8>, IpcError> {
     let bytes = serde_json::to_vec(value).map_err(setup_failed)?;
-    if bytes.len() <= 4096 {
+    if bytes.len() <= limit {
         return Ok(bytes);
     }
     Err(IpcError::new(
         IpcErrorCode::SetupFailed,
-        "The provider setup input is too long.",
+        "The setup request is too large.",
     ))
 }
 
@@ -342,6 +342,7 @@ mod tests {
         let approve = || SetupRequest {
             approved: true,
             provider: None,
+            agent_import: None,
         };
         assert!(
             matches!(setup.apply(approve(), |_| {}), Err(error) if error.code == IpcErrorCode::SetupBusy)
@@ -372,6 +373,7 @@ mod tests {
                 SetupRequest {
                     approved: true,
                     provider: None,
+                    agent_import: None,
                 },
                 |_| {},
             );

@@ -1,0 +1,65 @@
+section {
+  display: grid;
+  gap: 0.75rem;
+  margin-block: 1.25rem;
+}
+
+h2, p, ul {
+  margin: 0;
+}
+
+h2 {
+  font-size: 1rem;
+}
+
+label, .setup-import-name {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+input[type="checkbox"] {
+  flex: none;
+  margin: 0;
+}
+
+fieldset {
+  display: grid;
+  gap: 0.75rem;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0.75rem;
+  border: 1px solid currentColor;
+  border-radius: 0.5rem;
+}
+
+legend {
+  padding-inline: 0.25rem;
+}
+
+.setup-import-toggle, legend {
+  font-weight: 600;
+}
+
+.setup-import-item {
+  display: grid;
+  gap: 0.25rem;
+  overflow-wrap: anywhere;
+}
+
+.setup-import-name {
+  flex-wrap: wrap;
+}
+
+ul {
+  list-style: none;
+  padding-inline-start: 1rem;
+}
+
+li + li {
+  margin-block-start: 0.25rem;
+}
+
+.setup-import-name span, li, p {
+  font-size: 0.875rem;
+}

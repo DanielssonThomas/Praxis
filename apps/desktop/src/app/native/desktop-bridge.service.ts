@@ -11,7 +11,8 @@ export type {
   ManagerFrame, ManagerMessage, ManagerResource, ManagerTurnRequest, ManagerWorkspaceInit,
   ManagerWorkflowRequest_Deserialize, ManagerWorkflowView_Serialize, WorkflowConcern, WorkflowProposal, WorkflowReviewState, WorkflowSource,
   OperatorDecision, OverviewPane, OverviewProjection, SessionControl, SessionControlRequest,
-  SetupCodexStatus, SetupEffort, SetupEnvironment, SetupInventory, SetupModelChoice, SetupProviderKind,
+  SetupAgentImportChoice, SetupAgentImportPreview, SetupAgentImportSource, SetupCodexStatus, SetupEffort,
+  SetupEnvironment, SetupInventory, SetupModelChoice, SetupProviderKind,
   SetupProgress, SetupProviderPage, UsageMeasurement, WorkflowError,
 } from "../../generated/desktop-ipc";
 
