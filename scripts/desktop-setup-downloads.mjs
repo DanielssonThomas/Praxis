@@ -104,14 +104,28 @@ export async function bundleDesktopAxiom(workspace, destination) {
   }
 }
 
+const hermesSourceArtifact = {
+  url: new URL(hermesRelease.revision, "https://codeload.github.com/NousResearch/hermes-agent/tar.gz/").href,
+  sha256: hermesRelease.sha256,
+};
+
+export async function bundleDesktopImportPython(workspace, destination) {
+  const tar = await tarExecutable();
+  const archive = join(workspace, "hermes-import-source.tar.gz");
+  await download(hermesSourceArtifact, archive, 128 * 1024 * 1024);
+  const { stdout } = await run(tar, ["-xOf", archive, join(hermesSourceDirectory(hermesRelease.revision), "pm", "lock.json").replaceAll("\\", "/")],
+    { timeout: 15_000, windowsHide: true });
+  const { packages } = JSON.parse(stdout);
+  const artifact = packages.python.artifacts[process.platform + "-" + process.arch];
+  if (!artifact) throw new Error("No pinned Hermes import preview runtime covers this platform.");
+  await unpack(artifact, join(workspace, "hermes-import-python.tar.gz"), destination, tar, 128 * 1024 * 1024);
+}
+
 export async function downloadHermes(directory, progress = () => {}) {
   const tar = await tarExecutable();
   const sourceRoot = join(directory, "source");
   progress("downloadingHermes");
-  await unpack({
-    url: `https://codeload.github.com/NousResearch/hermes-agent/tar.gz/${hermesRelease.revision}`,
-    sha256: hermesRelease.sha256,
-  }, join(directory, "hermes.tar.gz"), sourceRoot, tar, 128 * 1024 * 1024);
+  await unpack(hermesSourceArtifact, join(directory, "hermes.tar.gz"), sourceRoot, tar, 128 * 1024 * 1024);
   const source = join(sourceRoot, hermesSourceDirectory(hermesRelease.revision));
   const { packages } = JSON.parse(await readFile(join(source, "pm", "lock.json"), "utf8"));
   const platform = `${process.platform}-${process.arch}`;

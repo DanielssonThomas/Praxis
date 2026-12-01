@@ -40,6 +40,8 @@ function installFixture(options = {}) {
   let unlocks = 0;
   let settings = { manager: { profile: "praxis-manager", runtime: "hermes", model: null }, display: { autoPresent: true } };
   let inventory = options.inventory;
+  const savedImport = options.persistAgentImport && sessionStorage.getItem("setupAgentImportFixture");
+  if (savedImport) inventory = { ...inventory, agentImport: { ...inventory.agentImport, choice: JSON.parse(savedImport) } };
   let setupRequest = null;
   const setupProgress = [];
   let finishSetup;
@@ -100,6 +102,9 @@ function installFixture(options = {}) {
           throw new Error("Fixture uses manual setup");
         case "apply_setup":
           setupRequest = args.request;
+          if (options.persistAgentImport && setupRequest.agentImport) {
+            sessionStorage.setItem("setupAgentImportFixture", JSON.stringify(setupRequest.agentImport));
+          }
           setupProgress.push(args.progress);
           if (!inventory.hermesReady) args.progress?.onmessage("downloadingHermes");
           if (options.deferSetup) await new Promise((resolve) => { finishSetup = resolve; });
@@ -423,7 +428,7 @@ test("first run explains detected requirements and provisions only after approva
   await page.getByRole("status").getByText("Installing Python dependencies…").waitFor();
   await capture(page, "setup-install-progress");
   assert.deepEqual(await page.evaluate(() => window.setupFixture.setupRequest()), {
-    approved: true, provider: {
+    approved: true, agentImport: null, provider: {
       kind: "existingHermes", managerModel: "saved-model", workerModel: "saved-model", managerEffort: null, workerEffort: null, apiKey: null,
     },
   });
@@ -592,7 +597,7 @@ test("Setup shows a saved Codex sign-in alongside the separately selected model"
   await page.getByRole("button", { name: "Approve and set up" }).click();
   await page.getByRole("button", { name: "Go to workspace" }).waitFor();
   assert.deepEqual(await page.evaluate(() => window.setupFixture.setupRequest()), {
-    approved: true, provider: {
+    approved: true, agentImport: null, provider: {
       kind: "hermesCodex", managerModel: "gpt-6.2-sol", workerModel: "gpt-6.1-terra",
       managerEffort: "high", workerEffort: "medium", apiKey: null,
     },
@@ -642,7 +647,7 @@ test("first-run Codex install and existing Hermes sign-in both wait for consent 
     await page.getByRole("button", { name: "Approve and set up" }).click();
     await page.getByRole("dialog", { name: install ? "Download and setup complete" : "Setup complete" })
       .getByRole("button", { name: "Go to workspace" }).waitFor();
-    assert.deepEqual(await page.evaluate(() => window.setupFixture.setupRequest()), { approved: true, provider: {
+    assert.deepEqual(await page.evaluate(() => window.setupFixture.setupRequest()), { approved: true, agentImport: null, provider: {
       kind: "hermesCodex", managerModel: "gpt-6-luna", workerModel: "gpt-6-luna", managerEffort: "xhigh", workerEffort: "low", apiKey: null,
     } });
   }
@@ -695,7 +700,7 @@ test("Setup supports approved API keys, profile defaults and detected local mode
   await page.getByRole("button", { name: "Go to workspace" }).waitFor();
   assert.equal(await key.count(), 0);
   assert.deepEqual(await page.evaluate(() => window.setupFixture.setupRequest()), {
-    approved: true, provider: {
+    approved: true, agentImport: null, provider: {
       kind: "openai", managerModel: "gpt-6.2-sol", workerModel: "gpt-6.1-terra",
       managerEffort: "high", workerEffort: "high", apiKey: "fixture-key-for-checking-the-full-value",
     },
@@ -966,3 +971,49 @@ for (const viewport of [wide, narrow]) {
     assert.deepEqual(await page.evaluate(() => window.setupFixture.requests()), { retries: 1, unlocks: 0 });
   });
 }
+
+test("Setup reviews and clears imports before ordinary approval", async (t) => {
+  const agentImport = { id: "fixture-preview", choice: null, problem: null, sources: [
+    { id: "codex", items: [
+      { id: "writing", kind: "skill", name: "writing", targets: [{ id: "writing-manager", role: "manager", profile: "praxis-manager", status: "eligible", reason: null }] },
+      { id: "notes", kind: "mcp", name: "notes", targets: [{ id: "notes-manager", role: "manager", profile: "praxis-manager", status: "eligible", reason: null }] },
+    ] },
+    { id: "claudeCode", items: [{ id: "shell", kind: "settings", name: "Command permissions", targets: [
+      { id: "shell-manager", role: "manager", profile: "praxis-manager", status: "unsupported", reason: "Praxis manages command permissions." },
+    ] }] },
+  ] };
+  const page = await open(t, wide, "setup-import-preview", "#/setup", {
+    initialize: installFixture, workspaceConnected: false, initializeArg: {
+      inventory: { ...onboardingInventory, agentImport }, host: "ready", deferSetup: true, persistAgentImport: true,
+    },
+  });
+  const enable = page.getByRole("checkbox", { name: "Import existing agent setup" });
+  const source = page.getByRole("checkbox", { name: "Codex CLI", exact: true });
+  const writing = page.getByRole("checkbox", { name: "writing for praxis-manager" });
+  const notes = page.getByRole("checkbox", { name: "notes for praxis-manager" });
+  await enable.waitFor();
+  assert.equal(await enable.isChecked(), true);
+  assert.equal(await source.isChecked(), true);
+  assert.equal(await writing.isChecked(), true);
+  assert.equal(await notes.isChecked(), true);
+  await page.getByText("Praxis manages command permissions.").waitFor();
+  await writing.uncheck();
+  assert.equal(await notes.isChecked(), true);
+  await source.locator("..").locator("input:indeterminate").waitFor();
+  await source.check();
+  await page.locator('input[aria-label="writing for praxis-manager"]:checked').waitFor();
+  await source.uncheck();
+  await page.locator('input[aria-label="writing for praxis-manager"]:not(:checked)').waitFor();
+  assert.equal(await notes.isChecked(), false);
+  await enable.uncheck();
+  await page.getByRole("button", { name: "Approve and set up" }).click();
+  assert.deepEqual(await page.evaluate(() => window.setupFixture.setupRequest().agentImport),
+    { id: "fixture-preview", enabled: false, selectedIds: [] });
+  assert.equal(await page.evaluate(() => window.setupFixture.setupCount), 1);
+  await page.evaluate(() => window.setupFixture.finishSetup());
+  await page.reload();
+  await page.getByText("You chose to continue without importing.").waitFor();
+  assert.equal(await enable.isChecked(), false);
+  assert.equal(await enable.isDisabled(), true);
+  assert.equal(await page.evaluate(() => window.setupFixture.setupCount), 0);
+});

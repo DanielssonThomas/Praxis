@@ -1,0 +1,4 @@
+Agent Importers 1.2.2
+https://github.com/NousResearch/hermes-official-plugins/tree/610da681bc9d1ce86b7ce600ace33d3e614d09c9/agent-importers
+Hermes Agent 0.23.5 catalog pin at a428f5344f777ccafe389c79d5b09384abef1437.
+importer.py and sync.py are the unmodified upstream files. The MIT license accompanies them.

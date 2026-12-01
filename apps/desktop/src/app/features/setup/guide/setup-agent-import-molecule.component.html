@@ -1,0 +1,53 @@
+<section aria-labelledby="setup-agent-import-title">
+  <h2 id="setup-agent-import-title">Agent setup import</h2>
+  <label class="setup-import-toggle">
+    <input #toggle type="checkbox" [checked]="active()" [disabled]="locked()" (change)="enabled.set(toggle.checked)" />
+    Import existing agent setup
+  </label>
+  @if (preview().choice; as saved) {
+    <p>{{ saved.enabled ? 'Your selection was saved when you approved Setup.' : 'You chose to continue without importing.' }}</p>
+  }
+  @if (preview().problem; as problem) {
+    <p role="status">{{ problem }}</p>
+  }
+  @for (source of preview().sources; track source.id) {
+    <fieldset>
+      <legend>
+        <label>
+          <input #sourceToggle type="checkbox" [checked]="sourceChecked(source)" [indeterminate]="sourcePartial(source)"
+            [disabled]="locked() || !active() || !sourceHasEligible(source)" (change)="chooseSource(source, sourceToggle.checked)" />
+          {{ sourceLabels[source.id] }}
+        </label>
+      </legend>
+      @if (source.items.length === 0) {
+        <p>No compatible setup found in this source.</p>
+      }
+      @for (item of source.items; track item.id) {
+        <div class="setup-import-item">
+          <div class="setup-import-name">
+            <strong>{{ item.name }}</strong>
+            <span>{{ kindLabels[item.kind] }}</span>
+          </div>
+          <ul>
+            @for (target of item.targets; track target.id) {
+              <li>
+                @if (target.status === 'eligible') {
+                  <label>
+                    <input #targetToggle type="checkbox" [checked]="checked(target.id)" [disabled]="locked() || !active()"
+                      [attr.aria-label]="item.name + ' for ' + target.profile" (change)="choose([target.id], targetToggle.checked)" />
+                    {{ target.profile }}
+                  </label>
+                } @else {
+                  <span>{{ target.profile }}</span>
+                }
+                @if (target.reason) {
+                  <p>{{ target.reason }}</p>
+                }
+              </li>
+            }
+          </ul>
+        </div>
+      }
+    </fieldset>
+  }
+</section>
