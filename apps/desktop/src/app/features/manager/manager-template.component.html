@@ -7,6 +7,9 @@
     <button praxisButton type="button" id="manager-lock" (click)="manager.lock()">Lock manager</button>
   }
 </header>
+<aside aria-label="Today"><a id="manager-daily-plan" routerLink="/today" [queryParams]="{from: 'manager'}">Today · Daily plan</a>
+  <p>Review today’s worker lanes, decisions and outstanding inputs.</p>
+</aside>
 
 <div class="workspace">
   <div class="connection">

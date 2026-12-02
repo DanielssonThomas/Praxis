@@ -1,0 +1,1 @@
+export { DailyPlanTemplate } from './daily-plan-template.component';

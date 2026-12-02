@@ -2,11 +2,12 @@ import { Component, DestroyRef, inject } from "@angular/core";
 import { ButtonAtom } from "../../ui/button/button-atom.component";
 import { OperatorUnlockMolecule } from "../../ui/operator-unlock/operator-unlock-molecule.component";
 import { OverviewService } from "./overview.service";
+import { RouterLink } from '@angular/router';
 import { OverviewWorkerOrganism } from "./worker/overview-worker-organism.component";
 
 @Component({
   selector: "praxis-overview",
-  imports: [ButtonAtom, OperatorUnlockMolecule, OverviewWorkerOrganism],
+  imports: [ButtonAtom, RouterLink, OperatorUnlockMolecule, OverviewWorkerOrganism],
   templateUrl: "./overview-template.component.html",
   styleUrl: "./overview-template.component.css",
 })

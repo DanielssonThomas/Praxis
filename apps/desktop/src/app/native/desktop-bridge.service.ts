@@ -38,6 +38,7 @@ export class DesktopBridge {
   readonly lockOverview = commands.lockOverview;
   readonly readOverview = (page?: number) => commands.readOverview(page === undefined ? null : { page });
   readonly controlSession = commands.controlSession;
+  readonly readDailyPlan = commands.readDailyPlan;
   readonly unlockActivity = commands.unlockActivity;
   readonly lockActivity = commands.lockActivity;
   readonly readActivity = commands.readActivity;

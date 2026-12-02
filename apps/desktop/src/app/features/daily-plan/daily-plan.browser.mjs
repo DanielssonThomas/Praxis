@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { desktopBrowserSuite } from '../../shell/desktop-browser-fixture.mjs';
+import { installManagerFixture } from '../manager/manager-browser-fixture.mjs';
+import { previewDay } from '../../../../../../packages/shell/dist/daily-plan-view.js';
+
+const suite = desktopBrowserSuite();
+const estimate = high => ({ ranges: { elapsedMinutes: { low: high, high } }, cost: { kind: 'local' } });
+// PAX-32 topology with real issue labels; all durations, workers and decisions here are fixtures.
+const tickets = ['PAX-17','PAX-26','PAX-32','PAX-33'].map((id,i) => ({ id, repo:'Praxis', priority:10-i,
+  scope:{ paths:[`src/${i}`], contracts:i === 0 || i === 2 ? ['forecast-v1'] : [] }, approved:true, requires:[], dependencies:[], forecast:estimate([60,20,10,15][i]) }));
+const view = previewDay('Fixture workspace', Date.parse('2026-12-02T22:10:00Z'), 'Europe/Helsinki', {
+  now:-5, open:0, close:480, workers:['w1','w2'].map(id => ({id,available:0,capabilities:[]})), budget:{currency:'USD',remaining:5}, verified:[], tickets,
+}, new Map([['PAX-26',estimate(35)]]));
+function install(view) {
+  const native = window.__TAURI_INTERNALS__, prior = native.invoke.bind(native);
+  window.planCalls = [];
+  native.invoke = async (command,args) => {
+    window.planCalls.push(command);
+    if (command === 'read_daily_plan') return view;
+    if (command === 'read_overview' || command === 'unlock_overview') return {panes:[],page:{number:1,count:1},association:{available:true}};
+    return prior(command,args);
+  };
+}
+for (const origin of ['manager','overview']) test(`${origin}: keyboard Daily plan preview, revised local lanes and return focus`, async t => {
+  const initialize = `(${installManagerFixture})({deviceOperator:true,workspaceInit:{workspaceId:'workspace_local',state:'ready'}});(${install})(${JSON.stringify(view)});`;
+  const page = await suite.open(t,{width:1280,height:800},`daily-plan-${origin}`,`#/${origin}`,{initialize});
+  const entry = page.locator(`#${origin}-daily-plan`);
+  await entry.focus(); await page.evaluate(() => window.planCalls.length = 0); await entry.press('Enter');
+  const plan = page.locator('praxis-daily-plan');
+  await plan.getByRole('button',{name:'PAX-32'}).waitFor();
+  assert.equal(await plan.locator('li').count(),4);
+  assert.match(await plan.innerText(),/3 Dec 2026.*00:10.*Europe\/Helsinki/);
+  assert.match(await plan.innerText(),/USD 5/);
+  for (const [id,lane,start,finish] of [['PAX-17','w1','00:10','01:10'],['PAX-26','w2','00:10','00:45'],['PAX-33','w2','00:45','01:00']]) {
+    const group = plan.locator('section').filter({has:page.getByRole('heading',{name:lane,exact:true})});
+    const row = group.locator('li').filter({hasText:id}); assert.match(await row.innerText(),new RegExp(`${start}.*${finish}`));
+  }
+  await plan.getByRole('button',{name:'PAX-26'}).press('Enter');
+  const detail = plan.getByRole('region',{name:'Selected ticket detail'});
+  assert.match(await detail.innerText(),/20–20.*00:30/s); assert.match(await detail.innerText(),/35–35/);
+  await plan.getByRole('button',{name:'PAX-32'}).press('Enter');
+  assert.match(await detail.innerText(),/Blocker\s+PAX-17/); assert.match(await detail.innerText(),/contract verification.*next working day/s);
+  await suite.capture(page,`daily-plan-${origin}-blocked`);
+  const calls = await page.evaluate(() => window.planCalls);
+  assert.equal(calls.filter(c=>c==='read_daily_plan').length,1);
+  assert.deepEqual(calls.filter(c=>!['read_daily_plan','host_status','read_overview','read_activity','unlock_overview','manager_catalog','plugin:window|is_maximized'].includes(c)),[]);
+  await plan.getByRole('link',{name:/Back to/}).press('Enter');
+  await page.waitForFunction(id => document.activeElement?.id === id, `${origin}-daily-plan`);
+});

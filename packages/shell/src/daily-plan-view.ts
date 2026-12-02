@@ -18,7 +18,7 @@ function forecast(value: PlanTicket['forecast']) {
   return [...parts, cost.kind === 'priced' ? `${cost.currency} ${cost.range.low}–${cost.range.high}` : cost.kind].join(' · ');
 }
 const reasons: Record<Reason['code'], string> = {
-  ready: 'Inputs support starting now.', 'working-hours': 'Work must fit within local working hours.', capacity: 'Wait for a free worker lane.',
+  ready: 'Inputs support starting when the assigned lane is available.', 'working-hours': 'Work must fit within local working hours.', capacity: 'Wait for a free worker lane.',
   capability: 'No matching worker capability.', approval: 'Approval required.', dependency: 'Wait for the prerequisite to finish.',
   cycle: 'Dependencies form a cycle.', integration: 'Integration evidence required.', 'missing-scope': 'Approved scope missing.',
   'missing-duration': 'Duration estimate missing.', unpriced: 'No supported price.', budget: 'Insufficient remaining budget.',
@@ -31,9 +31,10 @@ export function previewDay(workspace: string, origin: number, zone: string, day:
   revisions: ReadonlyMap<string, NonNullable<PlanTicket['forecast']>> = new Map()): DailyPlanView {
   const original = new Map(day.tickets.map(t => [t.id, t]));
   const time = (minute: number | null) => minute === null ? null : clock(origin + minute * 60_000, zone);
+  const baseline = new Map(planDay(day).map(r => [r.ticketId, r]));
   const rows = planDay({ ...day, tickets: day.tickets.map(t => revisions.has(t.id) ? { ...t, forecast: revisions.get(t.id)! } : t) });
   return { workspace, day: clock(origin + day.open * 60_000, zone), zone, budget: `${day.budget.currency} ${day.budget.remaining}`, tickets: rows.map(r => ({
-    id: r.ticketId, title: r.ticketId, lane: r.workerId ?? 'Unassigned', baseline: forecast(original.get(r.ticketId)?.forecast),
+    id: r.ticketId, title: r.ticketId, lane: r.workerId ?? 'Unassigned', baseline: `${forecast(original.get(r.ticketId)?.forecast)} · ${baseline.get(r.ticketId)?.workerId ?? 'Unassigned'} · finish ${time(baseline.get(r.ticketId)?.finish ?? null) ?? 'not established'}`,
     revised: forecast(revisions.get(r.ticketId)), start: time(r.earliestStart), finish: time(r.finish), decision: r.finish === null ? 'Wait' : 'Projected start',
     blocker: r.reason.blocker ?? null, reason: [reasons[r.reason.code], r.reason.resource, r.finishBasis].filter(Boolean).join(' · '),
     carry: r.finish === null ? 'Reassess next working day; no start reserved.' : 'None projected.',

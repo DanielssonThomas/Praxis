@@ -31,6 +31,7 @@ export const commands = {
 	unlockOverview: (token: string, options?: InvokeOptions) => typedError<OverviewProjection_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_overview", { token }, options)),
 	lockOverview: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_overview", undefined, options),
 	readOverview: (request: OverviewPageRequest | null, options?: InvokeOptions) => typedError<OverviewProjection_Serialize, WorkflowError>(__TAURI_INVOKE("read_overview", { request }, options)),
+	readDailyPlan: (fromManager: boolean, options?: InvokeOptions) => typedError<DailyPlanView_Serialize, WorkflowError>(__TAURI_INVOKE("read_daily_plan", { fromManager }, options)),
 	controlSession: (request: SessionControlRequest, options?: InvokeOptions) => typedError<SessionControl_Serialize, WorkflowError>(__TAURI_INVOKE("control_session", { request }, options)),
 	unlockActivity: (token: string, options?: InvokeOptions) => typedError<ActivityCard[], WorkflowError>(__TAURI_INVOKE("unlock_activity", { token }, options)),
 	lockActivity: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_activity", undefined, options),
@@ -226,6 +227,54 @@ export type CreateWorkspace = {
 	kind: WorkspaceKind,
 	mode: WorkspaceMode,
 	root: string,
+};
+
+export type DailyPlanView = DailyPlanView_Serialize | DailyPlanView_Deserialize;
+
+export type DailyPlanView_Deserialize = {
+	workspace: string,
+	day: string,
+	zone: string,
+	budget: string,
+	tickets: DailyTicketView_Deserialize[],
+};
+
+export type DailyPlanView_Serialize = {
+	workspace: string,
+	day: string,
+	zone: string,
+	budget: string,
+	tickets: DailyTicketView_Serialize[],
+};
+
+export type DailyTicketView = DailyTicketView_Serialize | DailyTicketView_Deserialize;
+
+export type DailyTicketView_Deserialize = {
+	id: string,
+	title: string,
+	lane: string,
+	baseline: string,
+	revised: string,
+	start?: string | null,
+	finish?: string | null,
+	decision: string,
+	blocker?: string | null,
+	reason: string,
+	carry: string,
+};
+
+export type DailyTicketView_Serialize = {
+	id: string,
+	title: string,
+	lane: string,
+	baseline: string,
+	revised: string,
+	start: string | null,
+	finish: string | null,
+	decision: string,
+	blocker: string | null,
+	reason: string,
+	carry: string,
 };
 
 export type DecideActivityRequest = {

@@ -2,6 +2,7 @@ import { inject } from "@angular/core";
 import type { CanDeactivateFn, CanMatchFn, Routes } from "@angular/router";
 import { ManagerTemplate } from "../features/manager";
 import { OverviewTemplate } from "../features/overview";
+import { DailyPlanTemplate } from "../features/daily-plan";
 import { KanbanTemplate } from "../features/kanban";
 import { ReportsTemplate } from "../features/reports";
 import { SetupActivity, SetupGuideOrganism } from "../features/setup";
@@ -12,6 +13,7 @@ import { WorkspaceAccessService } from "./workspace-access.service";
 const pages = {
   manager: ManagerTemplate,
   overview: OverviewTemplate,
+  today: DailyPlanTemplate,
   kanban: KanbanTemplate,
   reports: ReportsTemplate,
   setup: SetupGuideOrganism,
