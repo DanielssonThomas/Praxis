@@ -8,6 +8,7 @@ import { contractVersion, sessionIdSchema, taskIdSchema, workspaceIdSchema } fro
 import type { RuntimeSessionSnapshot, SessionId, TaskId } from "@praxis/contracts";
 import { HermesKanban } from "@praxis/kanban";
 import { mcpAuthoritySchema } from "@praxis/mcp";
+import { observeWorkerScope } from "./worker-scope.js";
 import { parseSettings, readSettings, settingsPath, type ProjectPreparationMode, type Settings } from "@praxis/settings";
 import { ManagerCollaborationError, OperationalStore, WorkspaceRegistryError } from "@praxis/state";
 import type { CollaborationAttemptScope, CollaborationEntry, CollaborationHandoff, ManagedDelegation } from "@praxis/state";
@@ -47,6 +48,7 @@ type NativeEvidence = Awaited<ReturnType<HermesKanban["observePreparedWorktree"]
 const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const invalidated = () => new ApprovalError("invalidated", "The approved Hermes worktree scope changed. A new request is required.");
 const uncertain = () => new Error("The transferred Hermes task could not be verified. See Overview for its retained worktree.");
+
 function mayBeAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; }
   catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
@@ -271,7 +273,6 @@ export class HermesWorktreeService implements TaskDelegation {
   async execute(request: Request, expected: string): Promise<RuntimeSessionSnapshot> {
     const plan = await this.plan(request).catch(() => { throw invalidated(); });
     if (plan.scopeDigest !== expected) throw invalidated();
-    this.approval(request, expected);
     const record: Allocation = {
       schemaVersion: 1, id: plan.id, requestId: request.requestId, taskId: plan.task.id, sessionId: plan.session.id,
       source: plan.source, scopeDigest: expected, board: plan.board, assignee: plan.enrollment.assignee,
@@ -279,6 +280,18 @@ export class HermesWorktreeService implements TaskDelegation {
       ownerPid: process.pid, preparation: "preparing", dispatch: "unsubmitted", retention: "active",
     };
     const collaborative = plan.admission.managed?.collaboration;
+    const reporting = (managed: ManagedDelegation, recover: boolean) => observeWorkerScope(managed, this.workers, this.lifecycle,
+      () => this.readGrants(readFileSync(this.authorityFile, "utf8")), this.operatorDigest, recover);
+    const prior = this.lifecycle.findRequest(request.requestId)?.record;
+    if (plan.admission.managed && prior?.dispatch === "queued" && prior.native && prior.scopeDigest === expected) {
+      const confirm = await reporting(plan.admission.managed, true);
+      const observed = await this.board.observePreparedWorktree(scope(prior));
+      if (observed?.taskId !== prior.native.taskId) throw uncertain();
+      confirm();
+      if (!this.authorizesLocal(request)) throw invalidated();
+      return snapshot(prior, observed);
+    }
+    this.approval(request, expected);
     try {
       const reserved = collaborative ? this.store.reserveCollaborativeWorktree(record, () => {
         if (fingerprint(this.finalAdmission(request, record.taskId)) !== fingerprint(plan.admission)) throw invalidated();
@@ -355,7 +368,13 @@ export class HermesWorktreeService implements TaskDelegation {
       } else if (collaborative) {
         await workerApplicationGitState(state.record, "pre_assignment", true).catch(() => { throw invalidated(); });
       } else await verifyWorkerPreparation(state.record);
+      const confirmReporting = plan.admission.managed && await reporting(plan.admission.managed, false);
+      let reportingFailure: ApprovalError | undefined;
       const authorizeClaim = () => {
+        try { confirmReporting?.(); } catch {
+          reportingFailure = new ApprovalError("invalidated", "The reporting credential or grant changed. Verify the worker connector and request approval again.");
+          throw reportingFailure;
+        }
         if (fingerprint(this.finalAdmission(request, record.taskId)) !== fingerprint(plan.admission)) throw invalidated();
         this.approval(request, expected);
         if (collaborative) this.store.managerCollaborations.requireCapacity(record.source.workspaceId,
@@ -383,7 +402,7 @@ export class HermesWorktreeService implements TaskDelegation {
           authorizeClaim();
           submitting = this.lifecycle.advance(state, { dispatch: "submitting" });
         }
-      } catch { throw invalidated(); }
+      } catch { throw reportingFailure ?? invalidated(); }
       if (!submitting) throw invalidated();
       state = submitting;
       const receipt = await this.board.submitPreparedWorktree(scope(record), plan.task.title, brief);
@@ -395,6 +414,7 @@ export class HermesWorktreeService implements TaskDelegation {
         this.lifecycle.advance(state, { dispatch: "uncertain", retention: "unverified" });
         throw uncertain();
       }
+      this.lifecycle.releaseReporting(record.requestId);
       const projectReadiness = state.record.projectReadiness;
       const stopped = this.lifecycle.advance(state, { preparation: "interrupted", retention: "unverified",
         ...(projectReadiness?.status === "preparing"
@@ -665,6 +685,7 @@ export class HermesWorktreeService implements TaskDelegation {
     }
     if (record.dispatch === "unsubmitted") {
       if (record.preparation === "interrupted" || !mayBeAlive(record.ownerPid)) {
+        this.lifecycle.releaseReporting(record.requestId);
         save({ retention: "unverified" });
         if (collaborative && state.record.dispatch === "unsubmitted") this.reconcilePreparationReservation(state.record);
       }
@@ -683,6 +704,7 @@ export class HermesWorktreeService implements TaskDelegation {
     const retention = native.status === "review" ? "review"
       : !settled ? "active" : (record.retention === "active" || record.retention === "unverified") ? "review" : record.retention;
     if (!save({ native, dispatch: settled ? "settled" : "queued", retention })) return state;
+    if (settled && workerSettled) this.lifecycle.releaseReporting(record.requestId);
     if (settledFailure) {
       this.store.managerCollaborations.settle(record.requestId, "failed", "The exact native worker settled without a successful handoff. Request a new approved attempt.");
       return state;

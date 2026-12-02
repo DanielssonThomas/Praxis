@@ -16,7 +16,7 @@ import { run } from "./desktop-setup-downloads.mjs";
 import { disableManagedAutoDecomposition, installWorkspaceInitSkill, prepareManagerProfile } from "./desktop-setup-manager-profile.mjs";
 import { installedPolicyDirectory, policyInstalled } from "./desktop-setup-policy.mjs";
 import { hermesEnvironment } from "./hermes-profile-setup.mjs";
-import { readLocalFile, workerProfile, writeLocalFile } from "./desktop-setup-profiles.mjs";
+import { installedWorkerReporting, readLocalFile, workerProfile, writeLocalFile } from "./desktop-setup-profiles.mjs";
 import { ownsSharedCodexProfile, sharedCodexProfileDirectory } from "./desktop-setup-shared-codex.mjs";
 
 const managerPrincipal = "principal_praxis_manager";
@@ -200,7 +200,7 @@ async function startGateway(binary, home, profile, credential, multiplex, kanban
   });
 }
 
-function workerProfileAuthority(binary, releaseRoot, runtimeHome, dispatcherHome, excluded, gatewayHomes) {
+function workerProfileAuthority(binary, releaseRoot, runtimeHome, dispatcherHome, excluded, gatewayHomes, endpoint) {
   const script = fileURLToPath(new URL("./hermes-worker-qualification.py", import.meta.url));
   const profileDirectory = (name) => {
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 64 || excluded.includes(name)) throw Error("Invalid worker profile.");
@@ -233,6 +233,14 @@ function workerProfileAuthority(binary, releaseRoot, runtimeHome, dispatcherHome
   }
   return {
     matches(profile) { return identity(profile.name) === profile.identity; },
+    reporting(profile) {
+      try {
+        if (!profile.identity || identity(profile.name) !== profile.identity) return;
+        const directory = profileDirectory(profile.name);
+        const credential = installedWorkerReporting(directory, realpathSync.native(runtimeHome), [...gatewayHomes, dispatcherHome], endpoint);
+        if (identity(profile.name) === profile.identity) return credential;
+      } catch { /* Missing, ambiguous and redirected installations cannot publish reporting authority. */ }
+    },
     async qualify(name) {
       const before = identity(name);
       if (!before) return;
@@ -283,7 +291,7 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
     if (!await mcpAvailable(state)) {
       const cli = fileURLToPath(new URL("./cli.js", import.meta.resolve("@praxis/mcp")));
       launch(process.execPath, [cli], {
-        ...hermesEnvironment(managerHome(root)), ...access, PRAXIS_MANAGED_HOME: root, PRAXIS_MCP_PORT: String(state.mcpPort),
+        ...hermesEnvironment(managerHome(root)), ...access, PRAXIS_MANAGED_HOME: root, PRAXIS_MCP_PORT: String(state.mcpPort), PRAXIS_MANAGED_REPORTING: '1',
       });
     }
     const home = (profile, dedicated) => sharedCodex ? sharedCodexProfileDirectory(state, profile) : dedicated;
@@ -326,7 +334,7 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
     enrollWorkspace: state.enrollWorkspace === true,
     ready: () => mcpAvailable(state),
     workers: guarded ? workerProfileAuthority(binary, releaseRoot, runtimeHome, sharedCodex ? profileHome : runtimeHome,
-      ["default", state.managerProfile, workerProfile], gatewayHomes) : undefined,
+      ["default", state.managerProfile, workerProfile], gatewayHomes, mcpEndpoint(state)) : undefined,
     async readManagerContext(sessionId) {
       const python = await hermesPython(runtimeHome, [binary]);
       if (!python) return;

@@ -12,6 +12,10 @@ import { ApprovalService } from "@praxis/approvals";
 import { investigationContext, investigationSource } from "@praxis/contracts";
 import { GitHubIssueProvider } from "@praxis/kanban";
 import { OperationalStore } from "@praxis/state";
+import { createPraxisMcpServer } from '@praxis/mcp';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { delegationRequest } from '../packages/shell/dist/task-approval.js';
 import { readGitLayout } from "../packages/shell/dist/git-layout.js";
 import { HermesWorktreeService } from "../packages/shell/dist/hermes-worktrees.js";
 import { localDelegationActor, managerDelegationRoutesFromEnv } from "../packages/shell/dist/manager-delegation.js";
@@ -22,7 +26,7 @@ import { until } from "./runtime/hermes-fixture.mjs";
 const execute = promisify(execFile);
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 
-async function fixture(t, { legacy = false, protectedWorkflow = false, application = false } = {}) {
+async function fixture(t, { legacy = false, protectedWorkflow = false, application = false, reporting = true, liveReader = true } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-manager-delegation-")));
   const database = join(root, "operations.sqlite");
   const authority = join(root, "authority.json");
@@ -47,8 +51,10 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
   let identity = "a".repeat(64);
   let terminalGit = true;
   const profile = { name: "fixture-file-worker", provider: "custom", model: "fixture-model", identity };
-  const workers = { qualify: async (name) => name === profile.name ? { ...profile, identity, terminalGit } : undefined,
-    matches: (selection) => selection.identity === identity };
+  const second = { ...profile, name: 'another-file-worker', identity: 'c'.repeat(64) };
+  const selected = (name) => name === profile.name ? { ...profile, identity, terminalGit } : name === second.name ? { ...second, terminalGit } : undefined;
+  const tokenFor = (name) => hash('synthetic-reporting-fixture:' + name);
+  const workers = { qualify: async (name) => selected(name), matches: (profile) => selected(profile.name)?.identity === profile.identity };
   const restore = new Map();
   for (const [key, value] of Object.entries({ PRAXIS_MCP_CONFIG_FILE: authority, PRAXIS_OPERATOR_TOKEN_DIGEST: digest,
     PRAXIS_CONFIG_FILE: join(root, "missing-settings.json"),
@@ -65,6 +71,11 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
       ...(protectedWorkflow && { skills: { directory: join(root, "skills"), curatorPrincipalId: "principal_fixture_curator" } }) }));
   };
   await configure();
+  const mcp = createPraxisMcpServer({ store, grants, managedReporting: liveReader });
+  mcp.listen(0, '127.0.0.1');
+  await once(mcp, 'listening');
+  const mcpUrl = `http://127.0.0.1:${mcp.address().port}/mcp`;
+  if (reporting) workers.reporting = (profile) => ({ token: tokenFor(profile.name), endpoint: mcpUrl });
   const workflows = protectedWorkflow ? new ManagerWorkflow(authority, digest, {
     loadValidator: async () => () => {}, refreshEvidence: async () => {},
   }) : undefined;
@@ -79,6 +90,8 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
   const listening = once(server, "listening");
   t.after(async () => {
     server.closeAllConnections();
+    mcp.closeAllConnections();
+    await new Promise((resolve) => mcp.close(resolve));
     await new Promise((resolve) => server.close(resolve));
     manager.close();
     workflows?.close();
@@ -143,7 +156,7 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
   const payload = { kind: "create", workspaceId, submissionId: randomUUID(), repositoryId, checkoutId,
     base: "refs/heads/trunk", objective: "Change the fixture marker", acceptance: ["Keep the marker one line."],
     ownedPaths: ["marker.txt"], dependencies: ["Local fixture checkout."], uncertainties: [] };
-  return { store, request, approvals, board, workspaceId, addWorkspace, profile, payload, configure, enrollment, runtime, database, workflows, git,
+  return { store, request, approvals, board, workspaceId, addWorkspace, profile, second, tokenFor, mcpUrl, mcp, authority, workers, digest, payload, configure, enrollment, runtime, database, workflows, git,
     excludeTerminal() { terminalGit = false; },
     changeProfile() { identity = "b".repeat(64); } };
 }
@@ -205,6 +218,87 @@ async function approveFixtureRequest(f, requestId) {
   const review = await f.approvals.inspect(requestId);
   return f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
 }
+
+test("managed approval rejects a worker without reporting authority before native submission", { timeout: 20_000 }, async (t) => {
+  const f = await fixture(t, { reporting: false });
+  assert.equal((await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name })).status, 200);
+  const created = await f.request(f.payload);
+  assert.equal(created.status, 200);
+  const result = await approveFixtureRequest(f, created.body.created.requestId);
+  assert.notEqual(result.state, "resolved", "a profile without a bound report grant must not dispatch");
+  assert.equal(f.board.submissions.length, 0, "rejected scope must not queue a native card");
+});
+
+test('a static MCP server cannot acknowledge pending publication', async (t) => {
+  const f = await fixture(t, { liveReader: false });
+  await f.request({ kind: 'select_profile', workspaceId: f.workspaceId, profile: f.profile.name });
+  const { body: { created } } = await f.request(f.payload);
+  const result = await approveFixtureRequest(f, created.requestId);
+  assert.equal(result.state, 'invalidated');
+  assert.match(result.reason, /MCP/);
+  assert.equal(f.store.workerWorktrees.reporting(hash(f.tokenFor(f.profile.name))), undefined);
+  assert.equal(f.board.submissions.length, 0);
+});
+
+test('a changed installed credential after live observation invalidates the final claim and releases only its reservation', async (t) => {
+  const f = await fixture(t);
+  await f.request({ kind: 'select_profile', workspaceId: f.workspaceId, profile: f.profile.name });
+  const { body: { created } } = await f.request(f.payload);
+  f.mcp.once('request', () => { f.workers.reporting = () => undefined; });
+  const result = await approveFixtureRequest(f, created.requestId);
+  assert.equal(result.state, 'invalidated');
+  assert.match(result.reason, /reporting credential/);
+  assert.equal(f.store.workerWorktrees.reporting(hash(f.tokenFor(f.profile.name))), undefined);
+  assert.equal(f.board.submissions.length, 0);
+});
+
+test('competing approvals reserve one bearer; restarted managed service observes the original exact pair and card', { timeout: 30_000 }, async (t) => {
+  const f = await fixture(t);
+  await f.request({ kind: 'select_profile', workspaceId: f.workspaceId, profile: f.profile.name });
+  const attempts = await Promise.all([f.payload, { ...f.payload, submissionId: randomUUID() }].map(async (input) => (await f.request(input)).body.created));
+  const decisions = await Promise.all(attempts.map(({ requestId }) => approveFixtureRequest(f, requestId)));
+  assert.deepEqual(decisions.map(d => d.state).sort(), ['invalidated', 'resolved']);
+  assert.match(decisions.find(d => d.state === 'invalidated').reason, /another qualified worker/);
+  const approved = attempts[decisions.findIndex(d => d.state === 'resolved')];
+  const other = attempts.find(a => a !== approved);
+  const record = f.store.workerWorktrees.findRequest(approved.requestId).record;
+  f.board.observed = record.native;
+  f.mcp.closeAllConnections();
+  await new Promise(resolve => f.mcp.close(resolve));
+  const child = spawn(process.execPath, ['packages/mcp/dist/cli.js'], { windowsHide: true,
+    stdio: ['ignore', 'pipe', 'ignore'], env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+      PRAXIS_MCP_CONFIG_FILE: f.authority, PRAXIS_MANAGED_REPORTING: '1', PRAXIS_MCP_PORT: new URL(f.mcpUrl).port } });
+  try {
+    await Promise.race([once(child.stdout, 'data'), once(child, 'exit').then(() => { throw Error('MCP failed to start'); })]);
+    const restarted = new HermesWorktreeService(undefined, f.authority, f.database, f.digest, f.board, f.workers);
+    const reopenedStore = new OperationalStore(f.database);
+    try {
+      const activity = new ApprovalService({ store: reopenedStore, loadGrants: async () => JSON.parse(await readFile(f.authority, 'utf8')).grants, runtime: {}, taskDelegation: restarted });
+      assert.equal((await activity.inspect(approved.requestId)).state, 'resolved');
+      const decision = reopenedStore.eventsOfKind('action.decision').find(({ details }) => details.requestId === approved.requestId);
+      await assert.rejects(activity.decide({ requestId: approved.requestId, approvalId: decision.details.transition.value.approvalId,
+        decision: 'approve' }), { code: 'already_decided' });
+      const request = delegationRequest(f.store, approved.requestId);
+      assert.equal((await restarted.execute(request, record.scopeDigest)).sessionId, approved.sessionId);
+      assert.equal(f.board.submissions.length, 1);
+    } finally { restarted.close(); reopenedStore.close(); }
+    const connect = (client, profile) => client.connect(new StreamableHTTPClientTransport(new URL(f.mcpUrl), {
+      requestInit: { headers: { authorization: 'Bearer ' + f.tokenFor(profile.name) } } }));
+    const client = new Client({ name: 'worker-fixture', version: '1' });
+    const outsider = new Client({ name: 'other-fixture', version: '1' });
+    try {
+      await connect(client, f.profile);
+      await assert.rejects(connect(outsider, f.second), /valid Praxis MCP credential is required/);
+      const call = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent;
+      assert.equal((await call('inspect_task', { taskId: approved.taskId })).task.id, approved.taskId);
+      assert.equal((await call('inspect_worker', { sessionId: approved.sessionId })).session.taskId, approved.taskId);
+      const report = { submissionId: 'event_proof', occurredAt: '2026-07-28T10:30:00Z', phase: 'progress', message: 'Fixture progress.' };
+      assert.equal((await call('report_worker', { ...report, sessionId: approved.sessionId })).write, 'inserted');
+      assert.equal((await call('inspect_task', { taskId: other.taskId })).code, 'forbidden');
+      assert.equal((await call('report_worker', { ...report, sessionId: other.sessionId })).code, 'forbidden');
+    } finally { await client.close(); await outsider.close(); }
+  } finally { const closed = once(child, 'close'); child.kill(); await closed; }
+});
 
 test("the worker hands off before Praxis starts owned application verification", { timeout: 30_000 }, async (t) => {
   const f = await fixture(t, { application: true });
@@ -276,6 +370,7 @@ test("the final board snapshot refuses a coordinator's changed input even when t
   const plan = await selectCollaboration(f, 3);
   const allocations = [];
   for (const role of plan.workers) {
+    if (allocations.length) await f.request({ kind: 'select_profile', workspaceId: f.workspaceId, profile: f.second.name });
     const attempt = await requestRole(f, plan, role);
     const { requestId } = attempt.body.created;
     assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
@@ -507,7 +602,9 @@ test("Manager records two isolated handoffs and verifies only the coordinator's 
     assert.equal(approved.state, "resolved", JSON.stringify(approved));
     return f.store.workerWorktrees.findRequest(requestId).record;
   };
-  const [left, right] = await Promise.all(plan.workers.map(start));
+  const left = await start(plan.workers[0]);
+  await f.request({ kind: 'select_profile', workspaceId, profile: f.second.name });
+  const right = await start(plan.workers[1]);
   const gitEnvironment = [
     "Git command environment",
     "GIT_CONFIG_NOSYSTEM=1",

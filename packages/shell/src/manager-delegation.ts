@@ -24,6 +24,7 @@ export const localDelegationActor = "principal_praxis_local_delegation";
 export type WorkerProfileAuthority = {
   qualify(name: string): Promise<PreparedWorkerProfile | undefined>;
   matches(profile: PreparedWorkerProfile): boolean;
+  reporting?(profile: PreparedWorkerProfile): { token: string; endpoint: string } | undefined;
 };
 type DelegationDependencies = {
   workers?: WorkerProfileAuthority;

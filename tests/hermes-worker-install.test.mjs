@@ -9,6 +9,29 @@ import { fileURLToPath } from "node:url";
 const installer = fileURLToPath(new URL("../scripts/install-hermes-worker.mjs", import.meta.url));
 const linux = { skip: process.platform !== "linux" || process.arch !== "x64" };
 
+test("managed reporting requires one installed token, one physical owner and the expected worker connector", async (t) => {
+  const { installedWorkerReporting } = await import('../scripts/desktop-setup-profiles.mjs');
+  const { home, profileHome } = await fixture(t);
+  const sibling = join(home, 'profiles', 'another');
+  await Promise.all([profileHome, sibling].map(path => mkdir(path, { recursive: true })));
+  const endpoint = 'http://127.0.0.1:3211/mcp';
+  await writeFile(join(profileHome, 'config.yaml'), JSON.stringify({ mcp_servers: { praxis: {
+    url: endpoint, headers: { Authorization: 'Bearer ${PRAXIS_MCP_TOKEN}' }, tools: { include: ['inspect_task', 'inspect_worker', 'report_worker'] },
+  } } }));
+  const read = () => installedWorkerReporting(profileHome, home, [], endpoint);
+  const assignment = 'PRAXIS_MCP_TOKEN=synthetic-fixture-token-with-thirty-two-characters\n';
+  assert.equal(read(), undefined);
+  await writeFile(join(profileHome, '.env'), assignment);
+  assert.equal(read()?.endpoint, endpoint);
+  assert.equal(installedWorkerReporting(profileHome, home, [], endpoint + '-stale'), undefined);
+  await writeFile(join(sibling, '.env'), assignment);
+  assert.equal(read(), undefined);
+  await writeFile(join(sibling, '.env'), assignment.replace('synthetic', 'different'));
+  assert.equal(read()?.endpoint, endpoint);
+  await writeFile(join(profileHome, '.env'), assignment.repeat(2));
+  assert.throws(read, /Ambiguous/);
+});
+
 test("the installer advertises the named Linux worker setup command", () => {
   const result = spawnSync(process.execPath, [installer, "--help"], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);

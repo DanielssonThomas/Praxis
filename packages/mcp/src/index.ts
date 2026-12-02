@@ -88,6 +88,7 @@ export const mcpAuthoritySchema = z.strictObject({
 );
 
 interface Options {
+  managedReporting?: boolean;
   store: OperationalStore;
   grants: unknown;
   runtime?: Pick<HermesRuntime, "inspectAssignment">;
@@ -370,6 +371,16 @@ function validLocalRequest(request: IncomingMessage): boolean {
     && (request.headers.origin === undefined || request.headers.origin === localOrigin.origin);
 }
 
+export function reportingProof(identity: string, taskId: TaskId, sessionId: SessionId) {
+  return tokenDigest(JSON.stringify([identity, taskId, sessionId]));
+}
+
+export function conflictsWithReporting(grants: Iterable<McpGrant>, digest: string, identity: string, taskId: TaskId, sessionId: SessionId) {
+  for (const grant of grants) if (grant.tokenDigest === digest || grant.principalId === `principal_managed_${identity}` ||
+      grant.taskIds.includes(taskId) || grant.sessions.some((access) => access.sessionId === sessionId)) return true;
+  return false;
+}
+
 export function createPraxisMcpServer(options: Options) {
   const grants = new Map(mcpGrantsSchema.parse(options.grants).map((grant) => [grant.tokenDigest, grant]));
   const curator = [...grants.values()].find(({ principalId }) => principalId === options.skills?.curatorPrincipalId);
@@ -386,7 +397,24 @@ export function createPraxisMcpServer(options: Options) {
     }
 
     const token = /^Bearer ([A-Za-z0-9._~-]{32,256})$/i.exec(request.headers.authorization ?? "")?.[1];
-    const grant = token === undefined ? undefined : grants.get(tokenDigest(token));
+    const digest = token && tokenDigest(token);
+    let grant = digest ? grants.get(digest) : undefined;
+    const binding = options.managedReporting && digest && options.store.workerWorktrees.reporting(digest);
+    if (binding && digest) {
+      const principalId = principalIdSchema.parse(`principal_managed_${binding.identity}`);
+      if (conflictsWithReporting(grants.values(), digest, binding.identity, binding.taskId, binding.sessionId)) {
+        reject(response, 403, "The reporting credential conflicts with existing authority.");
+        return;
+      }
+      // Observe the pending reservation without authorizing any tools before the native claim commits.
+      if (request.method === "HEAD") {
+        response.writeHead(204, { "cache-control": "no-store", "x-praxis-reporting-proof":
+          reportingProof(binding.identity, binding.taskId, binding.sessionId) }).end();
+        return;
+      }
+      if (binding.dispatch !== 'unsubmitted') grant = { principalId, tokenDigest: digest, taskIds: [binding.taskId],
+        sessions: [{ sessionId: binding.sessionId, canReport: true }], actionKinds: [] };
+    }
     if (grant === undefined) {
       response.setHeader("WWW-Authenticate", "Bearer");
       reject(response, 401, "A valid Praxis MCP credential is required.");
