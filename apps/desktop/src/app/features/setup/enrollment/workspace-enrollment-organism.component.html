@@ -7,7 +7,7 @@
       @if (current.selected; as workspace) {
         <p>{{ workspace.name }} · {{ workspace.root }}</p>
         <praxis-project-preparation [parentBusy]="preparationBlocked" />
-        <praxis-repository-discovery [workspaceId]="workspace.id" [parentBusy]="enrollmentBusy" (settled)="continue()" />
+        <praxis-repository-discovery [workspaceId]="workspace.id" [initialRoot]="workspace.root" [parentBusy]="enrollmentBusy" (settled)="continue()" />
         <button praxisButton type="button" [disabled]="enrollmentBusy() || discoveryBusy()" (click)="defer(workspace.id)">Defer discovery</button>
       }
     } @else {

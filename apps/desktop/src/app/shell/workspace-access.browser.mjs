@@ -218,8 +218,8 @@ test("losing verified managed access removes already rendered protected content"
   await form(page, "Activity").getByLabel("Operator token").waitFor();
 });
 
-for (const reopenBeforeGo of [false, true]) test(
-  "fresh Setup enters explicit working folder enrollment " + (reopenBeforeGo ? "after restarting before Go to workspace" : "before Manager"),
+for (const reopenBeforeGo of [false, true, "scan"]) test(
+  "fresh Setup enters explicit working folder enrollment " + (reopenBeforeGo === "scan" ? "and scans the selected workspace" : reopenBeforeGo ? "after restarting before Go to workspace" : "before Manager"),
   async (t) => {
   const installPending = `(${installWorkspaceAccess})(${JSON.stringify({ connection: "unconfigured", managed: false, acceptManaged: true, disposableToken })});
     const shellInvoke = window.__TAURI_INTERNALS__.invoke.bind(window.__TAURI_INTERNALS__);
@@ -230,7 +230,7 @@ for (const reopenBeforeGo of [false, true]) test(
     let holdDefer = false;
     let releasePreference;
     let savedPreference;
-    window.discoveryFixture = { deferred: 0, scanned: 0, preferenceSaves: 0, releaseScan() { reportScan(); },
+    window.discoveryFixture = { deferred: 0, scanned: 0, roots: [], scanIds: [], registrations: [], preferenceSaves: 0, releaseScan() { reportScan(); },
       holdDefer() { holdDefer = true; }, releaseDefer() { releaseDefer(); }, releasePreference() { releasePreference(); } };
     if (pending) window.workspaceFixture.restoreManagerConnection();
     const registry = () => ({ defaultRoot: "C:/fixture/workspace", workspaces: mode ? [{ id: "workspace_fixture", name: "Local workspace", kind: "personal" }] : [],
@@ -270,9 +270,16 @@ for (const reopenBeforeGo of [false, true]) test(
       if (command === "workspace_repository_discovery" && args.request.action === "read") return { stage: "registry", data: { repositories: [] } };
       if (command === "workspace_repository_discovery" && args.request.action === "scan") {
         window.discoveryFixture.scanned += 1;
+        window.discoveryFixture.roots.push(args.request.data.roots);
+        window.discoveryFixture.scanIds.push(args.request.data.scanId);
         await new Promise((resolve) => { reportScan = resolve; });
-        return { stage: "report", data: { scannedRoots: args.request.data.roots, scannedDirectories: 1, excluded: [], excludedCount: 0,
-          failures: [], failureCount: 0, limited: false, partial: false, cancelled: false, candidates: [] } };
+        const replacement = args.request.data.roots[0] === "C:/fixture/edited";
+        return { stage: "report", data: { scannedRoots: args.request.data.roots, scannedDirectories: 1, excluded: [{ path: "C:/fixture/node_modules", reason: "generated" }], excludedCount: 1,
+          failures: [], failureCount: 0, limited: false, partial: false, cancelled: false, candidates: [{ key: replacement ? "edited-candidate" : "candidate", group: "group", label: "Project", path: replacement ? "C:/fixture/edited/project" : "C:/fixture/workspace/project", linked: false, parent: null, remoteLabel: null, alias: null }] } };
+      }
+      if (command === "workspace_repository_discovery" && args.request.action === "register") {
+        window.discoveryFixture.registrations.push(args.request.data);
+        return { stage: "registry", data: { repositories: [] } };
       }
       if (command === "workspace_repository_discovery" && args.request.action === "cancel") {
         throw { code: "unavailable", message: "Fixture cancellation could not be confirmed." };
@@ -283,7 +290,7 @@ for (const reopenBeforeGo of [false, true]) test(
   const page = await open(t, viewport, "workspace-enrollment-first-run-" + reopenBeforeGo, "", { workspaceConnected: false, initialize: { content: installPending } });
   await page.getByRole("button", { name: "Approve and set up", exact: true }).click();
   const complete = page.getByRole("dialog", { name: "Setup complete", exact: true });
-  if (reopenBeforeGo) {
+  if (reopenBeforeGo === true) {
     await complete.waitFor();
     await page.reload();
   } else {
@@ -301,6 +308,39 @@ for (const reopenBeforeGo of [false, true]) test(
   await enrollment.getByRole("heading", { name: "Discover repositories" }).waitFor();
   assert.equal(await page.evaluate(() => sessionStorage.getItem("fixture-enrollment-mode")), "new");
   assert.equal(await page.evaluate(() => window.discoveryFixture.scanned), 0);
+  assert.equal(await enrollment.getByRole("textbox", { name: "Search folder 1" }).inputValue(), "C:/fixture/workspace");
+  if (reopenBeforeGo === "scan") {
+    const root = enrollment.getByRole("textbox", { name: "Search folder 1" });
+    const scan = enrollment.getByRole("button", { name: "Scan selected folders" });
+    await scan.click();
+    await enrollment.getByText("Scanning the selected folders…").waitFor();
+    assert.deepEqual(await page.evaluate(() => window.discoveryFixture.roots), [["C:/fixture/workspace"]]);
+    assert.equal(await scan.isDisabled(), true, "a pending scan disables another scan");
+    await enrollment.getByRole("form", { name: "Select repository folders" }).dispatchEvent("submit");
+    assert.equal(await page.evaluate(() => window.discoveryFixture.scanned), 1, "a pending scan ignores another submission");
+    assert.deepEqual(await page.evaluate(() => window.discoveryFixture.roots), [["C:/fixture/workspace"]]);
+    await page.evaluate(() => window.discoveryFixture.releaseScan());
+    await enrollment.getByText("1 folders inspected. 1 exclusions. 0 failures.").waitFor();
+    await enrollment.getByText("Project", { exact: false }).first().waitFor();
+    await enrollment.getByText("Excluded paths").click();
+    await enrollment.getByText("C:/fixture/node_modules · Generated folder").waitFor();
+    await root.fill("");
+    await scan.click();
+    await enrollment.getByText("Enter or choose a folder to scan, or defer discovery to continue later.").waitFor();
+    assert.equal(await page.evaluate(() => window.discoveryFixture.scanned), 1);
+    await root.fill("C:/fixture/edited");
+    await scan.click();
+    assert.deepEqual(await page.evaluate(() => window.discoveryFixture.roots), [["C:/fixture/workspace"], ["C:/fixture/edited"]]);
+    await page.evaluate(() => window.discoveryFixture.releaseScan());
+    await enrollment.getByText("C:/fixture/edited/project", { exact: true }).waitFor();
+    await enrollment.getByRole("checkbox", { name: /Project/ }).check();
+    await enrollment.getByRole("button", { name: "Register selected checkouts" }).click();
+    await page.waitForFunction(() => window.discoveryFixture.registrations.length === 1);
+    assert.deepEqual(await page.evaluate(() => window.discoveryFixture.registrations[0].entries), [{ candidate: "edited-candidate", alias: "Project" }]);
+    assert.equal(await page.evaluate(() => window.discoveryFixture.registrations[0].scanId),
+      await page.evaluate(() => window.discoveryFixture.scanIds[1]), "registration uses the replacement scan report");
+    return;
+  }
   if (!reopenBeforeGo) {
     const defer = enrollment.getByRole("button", { name: "Defer discovery" });
     const scan = enrollment.getByRole("button", { name: "Scan selected folders" });
