@@ -72,6 +72,26 @@ impl<'a> KanbanService<'a> {
         }
     }
 
+    pub(crate) async fn post_intake<T: serde::Serialize, R: serde::de::DeserializeOwned>(
+        &self,
+        authorization: Option<HeaderValue>,
+        path: &'static str,
+        payload: T,
+        limit: usize,
+    ) -> Result<R, KanbanError> {
+        let authorization = authorization.ok_or(KanbanError::OperatorRequired)?;
+        let response = self.request(Method::POST, path, Some(authorization))?
+            .json(&payload).send().await.map_err(transport_error)?;
+        match response.status() {
+            StatusCode::OK | StatusCode::ACCEPTED => Ok(read_json(response, limit).await?),
+            StatusCode::UNAUTHORIZED => Err(KanbanError::OperatorRequired),
+            StatusCode::FORBIDDEN => Err(KanbanError::ScopeUnavailable),
+            StatusCode::BAD_REQUEST => Err(KanbanError::InvalidIssue),
+            StatusCode::NOT_FOUND => Err(KanbanError::IssueNotFound),
+            _ => Err(KanbanError::BoardUnavailable),
+        }
+    }
+
     pub(crate) async fn verified_url(
         &self,
         authorization: Option<HeaderValue>,
