@@ -1,0 +1,88 @@
+// Fixed Windows prepared-worker check path. No caller-supplied output path or shell commands.
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
+
+const source = process.cwd(), revision = process.argv[2];
+const system = process.env.SystemRoot ?? 'C:\\Windows';
+const programFiles = process.env.ProgramFiles ?? resolve(system, '..', 'Program Files');
+const gitDir = join(programFiles, 'Git', 'cmd');
+const env = { SystemRoot: system, ComSpec: join(system,'System32','cmd.exe'), ProgramFiles: programFiles,
+  PATH: [dirname(process.execPath), gitDir, join(system,'System32'), system, join(system,'System32','WindowsPowerShell','v1.0')].join(';') };
+const git = (...args) => execFileSync(join(gitDir,'git.exe'), ['--no-replace-objects',...args], {cwd:source, windowsHide:true,
+  env:{...env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'NUL'}, encoding:'utf8'}).trimEnd();
+function directory(path) {
+  assert.equal(relative(path,realpathSync.native(path)), '', 'Redirected directory');
+  for (let p = path; dirname(p) !== p; p = dirname(p)) assert.ok(lstatSync(p).isDirectory(), 'Not a plain directory');
+}
+function head() {
+  assert.equal(git('rev-parse','HEAD'),revision,'Revision must be the current local commit');
+  assert.equal(git('symbolic-ref','--short','HEAD'),'praxis/worker/'+basename(source).slice(7));
+}
+
+// Read Git's length-framed blob archive rather than extracting tar paths or applying checkout filters.
+// This also preserves files marked export-ignore/export-subst. Only ordinary portable files are supported.
+function materialize(build) {
+  const tree = git('ls-tree','-rz','--full-tree',revision);
+  assert.ok(tree.endsWith('\0'));
+  const files = tree.slice(0,-1).split('\0').map(row => {
+    const entry = /^(100644|100755) blob ([a-f0-9]{40})\t([^\r\n]+)$/.exec(row);
+    assert.ok(entry,'Unsupported archive entry');
+    const [, , id, path] = entry;
+    for (const part of path.split('/')) assert.ok(/^[A-Za-z0-9_.@+ -]+$/.test(part) && !/[. ]$/.test(part) &&
+      !/^(?:\.git|con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(part), 'Unsafe archive path');
+    return {id,path};
+  });
+  const data = execFileSync(join(gitDir,'git.exe'),['--no-replace-objects','cat-file','--batch'],{cwd:source,
+    env:{...env,GIT_CONFIG_GLOBAL:'NUL',GIT_CONFIG_NOSYSTEM:'1'},windowsHide:true,input:files.map(x=>x.id+'\n').join(''),maxBuffer:64*1024*1024});
+  let pos = 0;
+  for (const {id,path} of files) {
+    const end = data.indexOf(10,pos); assert.ok(end>=pos);
+    const match = /^([a-f0-9]{40}) blob (\d+)$/.exec(data.toString('ascii',pos,end));
+    assert.equal(match?.[1],id); const size = Number(match[2]);
+    const blob = data.subarray(end+1,end+1+size); pos = end+1+size;
+    assert.equal(data[pos++],10);
+    assert.equal(createHash('sha1').update(`blob ${size}\0`).update(blob).digest('hex'),id);
+    const dest = join(build,path); mkdirSync(dirname(dest),{recursive:true}); writeFileSync(dest,blob,{flag:'wx'});
+  }
+  assert.equal(pos,data.length);
+}
+
+function run() {
+  assert.ok(process.platform==='win32' && /^[A-Z]:\\/i.test(source), 'Use a prepared local Windows worktree');
+  assert.equal(process.argv.length,3); assert.match(revision,/^[0-9a-f]{40}$/);
+  directory(source); assert.match(basename(source),/^worker_[0-9a-f]{64}$/);
+  const parent = dirname(source), managed = dirname(parent);
+  assert.equal(basename(parent),'worktrees'); assert.equal(basename(managed),'praxis');
+  assert.ok(lstatSync(join(source,'.git')).isFile()); assert.equal(relative(source,git('rev-parse','--show-toplevel')),'');
+  const admin = git('rev-parse','--absolute-git-dir'); directory(admin);
+  assert.equal(relative(join(source,'.git'),readFileSync(join(admin,'gitdir'),'utf8').trim()),'','Mismatched worktree registration');
+  head();
+  const root = join(managed,'artifacts'); directory(root);
+  assert.equal(lstatSync(root,{bigint:true}).dev,lstatSync(source,{bigint:true}).dev,'Artifacts must share the worktree volume');
+  const run = mkdtempSync(join(root,'checks-')); directory(run);
+  const identity = lstatSync(run,{bigint:true});
+  const owned = () => { directory(run); const current=lstatSync(run,{bigint:true}); assert.ok(identity.ino && current.ino===identity.ino && current.dev===identity.dev,'Validation directory replaced'); };
+  const build = join(run,'src'), tmp = join(run,'tmp'), receiptPath = join(run,'receipt.json');
+  const receipt = { revision, status:'failed', checks:[] };
+  try {
+    mkdirSync(build); mkdirSync(tmp); materialize(build);
+    assert.equal(readFileSync(join(build,'.node-version'),'utf8').trim(),process.versions.node,'Use the pinned Node release');
+    assert.equal(JSON.parse(readFileSync(join(build,'package.json'),'utf8')).name,'praxis');
+    const npm = resolve(dirname(process.execPath),'node_modules/npm/bin/npm-cli.js');
+    const childEnv = {...env, CI:'true', HOME:tmp, USERPROFILE:tmp, LOCALAPPDATA:tmp, APPDATA:tmp, TEMP:tmp,TMP:tmp,TMPDIR:tmp,
+      npm_config_cache:join(run,'npm-cache'),npm_config_userconfig:join(tmp,'user.npmrc'),npm_config_globalconfig:join(tmp,'global.npmrc')};
+    for (const args of [['ci'],['test'],['run','typecheck'],['run','build']]) {
+      owned(); directory(build); directory(tmp); head(); const log = join(run,args.at(-1)+'.log'), fd = openSync(log,'wx');
+      let result;
+      try { result=spawnSync(process.execPath,[npm,...args],{cwd:build,env:childEnv,stdio:['ignore',fd,fd],windowsHide:true}); }
+      finally { closeSync(fd); }
+      receipt.checks.push({command:['npm',...args].join(' '),exitCode:result.status,log});
+      assert.equal(result.status,0,`Check failed; see ${log}`);
+    }
+    head(); receipt.status='passed';
+  } finally { owned(); writeFileSync(receiptPath,JSON.stringify(receipt,null,2)+'\n',{flag:'wx'}); console.log(receiptPath); }
+}
+try { run(); } catch(error) { console.error(error.message); process.exitCode=1; }

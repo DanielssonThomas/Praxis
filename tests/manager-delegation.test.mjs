@@ -18,6 +18,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { delegationRequest } from '../packages/shell/dist/task-approval.js';
 import { readGitLayout } from "../packages/shell/dist/git-layout.js";
 import { HermesWorktreeService } from "../packages/shell/dist/hermes-worktrees.js";
+import { workerApplicationSource } from "../packages/shell/dist/worker-worktree-git.js";
 import { localDelegationActor, managerDelegationRoutesFromEnv } from "../packages/shell/dist/manager-delegation.js";
 import { ManagerWorkflow } from "../packages/shell/dist/manager-workflow.js";
 import { observeGitHubWorkflow } from "../packages/shell/dist/workflow-evidence.js";
@@ -26,7 +27,7 @@ import { until } from "./runtime/hermes-fixture.mjs";
 const execute = promisify(execFile);
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 
-async function fixture(t, { legacy = false, protectedWorkflow = false, application = false, reporting = true, liveReader = true } = {}) {
+async function fixture(t, { legacy = false, protectedWorkflow = false, application = false, workspaceChecks = false, reporting = true, liveReader = true } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-manager-delegation-")));
   const database = join(root, "operations.sqlite");
   const authority = join(root, "authority.json");
@@ -117,6 +118,12 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
   await git("init", "--initial-branch=trunk");
   await writeFile(join(repository, "AGENTS.md"), "Keep the fixture marker one line.\n");
   await writeFile(join(repository, "marker.txt"), "Before\n");
+  if (workspaceChecks) {
+    await mkdir(join(repository, 'scripts'));
+    await writeFile(join(repository, 'scripts/praxis-worker-checks.mjs'), '// Fixture capability marker');
+    await writeFile(join(repository, '.gitignore'), 'dist/\n');
+    await writeFile(join(repository, 'build.cjs'), "require('fs').mkdirSync('dist'); require('fs').writeFileSync('dist/out.js','fixture');");
+  }
   if (application) {
     await writeFile(process.env.PRAXIS_CONFIG_FILE, JSON.stringify({
       schemaVersion: 1, policy: { axiomEnabled: true, profiles: [] },
@@ -125,8 +132,8 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
       memory: { enabled: true }, display: { autoPresent: true }, projectPreparation: "compatible_downloads",
     }));
     await writeFile(join(repository, "package.json"), JSON.stringify({
-      name: "prepared-handoff-fixture", version: "1.0.0", packageManager: "npm@11.19.1",
-      scripts: { start: "node -e \"\"", verify: "node -e \"\"" },
+      name: workspaceChecks ? "praxis" : "prepared-handoff-fixture", version: "1.0.0", packageManager: "npm@11.19.1",
+      scripts: { start: "node -e \"\"", verify: "node -e \"\"", ...(workspaceChecks && { build: 'node build.cjs' }) },
       praxisPreparation: { application: { start: "start", readyPath: "/health" }, verify: "verify" },
     }));
     await writeFile(join(repository, "package-lock.json"), JSON.stringify({
@@ -140,6 +147,7 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
     const selected = { name, root: join(root, name), kind: "personal", mode: "existing" };
     await mkdir(join(selected.root, "praxis", "worktrees"), { recursive: true });
     if (application) await mkdir(join(selected.root, "praxis", "cache"));
+    if (workspaceChecks) await mkdir(join(selected.root, 'praxis', 'artifacts'));
     const id = "workspace_" + randomUUID();
     store.workspaces.register(store.workspaces.beginPreparation(selected), {
       ...selected, id, schemaVersion: 1, onboarding: { discovery: "ready", managerInit: "skipped" },
@@ -312,9 +320,23 @@ test("the worker hands off before Praxis starts owned application verification",
   assert.ok(record.projectReadiness.application, record.projectReadiness.detail);
   const [{ brief }] = f.board.submissions;
   assert.match(brief, /complete the Hermes handoff first/i);
+  assert.doesNotMatch(brief, /praxis-worker-checks/);
   assert.match(brief, /after the worker exits, Praxis can start/i);
   assert.doesNotMatch(brief, /use the verification URL/i);
   assert.doesNotMatch(brief, /https?:\/\/127\.0\.0\.1/);
+});
+
+test('prepared Praxis guidance returns workspace check command and evidence paths', {skip: process.platform !== 'win32'}, async t => {
+  const f = await fixture(t, { application: true, workspaceChecks: true });
+  await f.request({ kind: 'select_profile', workspaceId: f.workspaceId, profile: f.profile.name });
+  const created = await f.request(f.payload);
+  assert.equal((await approveFixtureRequest(f, created.body.created.requestId)).state, 'resolved');
+  assert.match(f.board.submissions[0].brief, /node scripts\/praxis-worker-checks\.mjs <full-local-HEAD>.*receipt path and check log paths/);
+  const record = f.store.workerWorktrees.findRequest(created.body.created.requestId).record;
+  await workerApplicationSource(record, 'post_work');
+  await execute(process.execPath, [join(process.execPath, '..', 'node_modules/npm/bin/npm-cli.js'), 'run', 'build'], {cwd:record.path});
+  await assert.rejects(workerApplicationSource(record, 'post_work'), /stage or commit/i);
+  assert.equal(await readFile(join(record.path, 'dist/out.js'), 'utf8'), 'fixture');
 });
 
 test("collaboration requires an effective local Git terminal and preserves an ordinary file-only worker", { timeout: 20_000 }, async (t) => {
