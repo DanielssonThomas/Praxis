@@ -94,6 +94,54 @@ function workers(page) {
   return page.getByRole("region", { name: "Session panes" }).getByRole("article");
 }
 
+for (const motion of ["no-preference", "reduce"]) {
+  test(`keyboard Manager–Overview worker round trip with ${motion} motion`, async (t) => {
+    const initialize = `(${installFixture})(${JSON.stringify({ initial: projection(3), readOnly })})`;
+    const page = await open(t, { width: 1280, height: 800 }, `overview-keyboard-${motion}`, "#/manager", { initialize });
+    await page.emulateMedia({ reducedMotion: motion });
+    await page.getByRole("heading", { level: 1, name: "Manager" }).waitFor();
+    const menu = page.getByRole("button", { name: "Menu", exact: true });
+    assert.equal(await menu.getAttribute("aria-expanded"), "false");
+    await page.keyboard.press("Tab");
+    assert.equal(await menu.evaluate((node) => node === document.activeElement), true);
+    await page.keyboard.press("Enter");
+    await page.getByRole("navigation", { name: "Main navigation" }).waitFor();
+    await menu.press("ArrowDown");
+    assert.equal(await page.getByRole("link", { name: "Manager", exact: true }).evaluate((node) => node === document.activeElement), true);
+    await page.keyboard.press("Tab");
+    assert.equal(await page.getByRole("link", { name: "Overview", exact: true }).evaluate((node) => node === document.activeElement), true);
+    await page.keyboard.press("Enter");
+    await page.getByRole("heading", { level: 1, name: "Overview" }).waitFor();
+    assert.equal(await menu.evaluate((node) => node === document.activeElement), true);
+    const pane = workers(page).first();
+    const toggle = pane.getByRole("button", { expanded: false });
+    await toggle.waitFor();
+    for (let i = 0; i < 30 && !(await toggle.evaluate((node) => node === document.activeElement)); i++) {
+      await page.keyboard.press("Tab");
+    }
+    assert.equal(await toggle.evaluate((node) => node === document.activeElement), true);
+    await page.keyboard.press("Enter");
+    assert.equal(await pane.getByRole("button", { expanded: true }).evaluate((node) => node === document.activeElement), true);
+    await pane.getByRole("button", { name: "Take over" }).waitFor();
+    assert.equal(await page.getByRole("form", { name: "Command bar" }).isVisible(), true);
+    if (motion === "reduce") {
+      assert.equal(await pane.evaluate((node) => getComputedStyle(node.closest("praxis-overview-worker")).transitionDuration), "0s");
+      assert.equal(await page.locator("praxis-overview").evaluate((node) => getComputedStyle(node).animationName), "none");
+    }
+    for (let i = 0; i < 40 && !(await menu.evaluate((node) => node === document.activeElement)); i++) {
+      await page.keyboard.press("Tab");
+    }
+    assert.equal(await menu.evaluate((node) => node === document.activeElement), true);
+    await page.keyboard.press("Enter");
+    await page.getByRole("navigation", { name: "Main navigation" }).waitFor();
+    await menu.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await page.getByRole("heading", { level: 1, name: "Manager" }).waitFor();
+    assert.equal(await menu.evaluate((node) => node === document.activeElement), true);
+    assert.equal(await page.locator('[role="status"], [aria-live]').filter({ hasText: /^Manager$/ }).count(), 1);
+  });
+}
+
 async function updateProjection(page, next) {
   await page.evaluate((next) => { window.overviewFixture.projection = next; }, next);
 }

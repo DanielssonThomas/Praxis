@@ -483,6 +483,23 @@ test("the routed Overview respects reduced motion", async (t) => {
   assert.equal(await animation(), "none");
 });
 
+test("keyboard navigation announces the destination once while retaining focus", async (t) => {
+  const page = await open(t, { width: 960, height: 720 }, "navigation-announcement");
+  await heading(page, "Manager");
+  const menu = page.getByRole("button", { name: "Menu", exact: true });
+  await menu.press("Enter");
+  await page.getByRole("link", { name: "Overview", exact: true }).press("Enter");
+  await heading(page, "Overview");
+  assert.equal(await menu.evaluate((node) => node === document.activeElement), true);
+  const announcements = page.locator('[role="status"], [aria-live]');
+  assert.equal(await announcements.filter({ hasText: /^Overview$/ }).count(), 1);
+  await menu.press("Enter");
+  await page.getByRole("link", { name: "Manager", exact: true }).press("Enter");
+  await heading(page, "Manager");
+  assert.equal(await menu.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await announcements.filter({ hasText: /^Manager$/ }).count(), 1);
+});
+
 test("the workspace zooms out from Manager and back from Overview", async (t) => {
   const page = await open(t, { width: 960, height: 720 }, "manager-overview-zoom", "#/manager");
   const field = commandField(page);
