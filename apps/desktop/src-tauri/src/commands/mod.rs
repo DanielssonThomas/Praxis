@@ -17,6 +17,7 @@ pub(crate) fn registry() -> Builder<Wry> {
     Builder::new()
         .commands(collect_commands![
             host::host_status,
+            host::host_diagnostics,
             host::retry_host,
             host::setup_environment,
             host::inspect_setup,

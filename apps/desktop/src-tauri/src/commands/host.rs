@@ -1,3 +1,4 @@
+use crate::models::host_diagnostics::HostFailureRecord;
 use crate::models::host_status::{HostStatus, SetupEnvironment};
 use crate::models::ipc_error::{IpcError, IpcErrorCode};
 use crate::models::setup::{
@@ -31,6 +32,12 @@ pub(crate) async fn host_status(
     client: State<'_, HostClient>,
 ) -> Result<HostStatus, IpcError> {
     client.status(&host).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn host_diagnostics(host: State<'_, ManagedHost>) -> Option<HostFailureRecord> {
+    host.last_failure()
 }
 
 #[tauri::command]

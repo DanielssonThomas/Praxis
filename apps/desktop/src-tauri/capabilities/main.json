@@ -7,7 +7,7 @@
     "core:app:allow-version", "core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize",
     "core:window:allow-is-maximized", "core:window:allow-toggle-maximize",
     "core:window:allow-minimize", "core:window:allow-close",
-    "allow-host-status", "allow-retry-host", "allow-setup-environment",
+    "allow-host-status", "allow-host-diagnostics", "allow-retry-host", "allow-setup-environment",
     "allow-inspect-setup", "allow-apply-setup", "allow-open-setup-provider-page",
     "allow-setup-model-catalog", "allow-setup-codex-sign-in",
     "allow-unlock-manager", "allow-manager-catalog", "allow-manager-workflow", "allow-manager-delegation", "allow-lock-manager", "allow-manager-turn", "allow-reset-manager",

@@ -1,10 +1,26 @@
-@if (host.native) {
+@if (host.native && !historyOnly()) {
   <p role="status" [attr.title]="host.runtimeVersion() ? 'Node.js ' + host.runtimeVersion() : null">
     {{ host.status() ?? "Local Praxis host ready." }}
   </p>
   @if (host.canRetry()) {
-    <button praxisButton type="button" [disabled]="host.retrying()" (click)="host.retry()">
-      Retry local host
-    </button>
+    <button praxisButton type="button" [disabled]="host.retrying()" (click)="host.retry()">Retry local host</button>
   }
+}
+@if (failure(); as record) {
+  <details>
+    <summary>Last local host failure</summary>
+    <p>{{ record.unixSeconds * 1000 | date:'medium' }} · {{ record.phase === 'startup' ? 'During startup' : 'After startup' }}</p>
+    <p>@switch (record.cause.kind) {
+      @case ('exitCode') { Host exited with code {{ record.cause.value }}. }
+      @case ('terminated') { Host terminated without an exit code. }
+      @case ('resourcesMissing') { Packaged host files were missing. }
+      @case ('runtimePreparation') { The local runtime could not be prepared. }
+      @case ('spawn') { The host process could not start. }
+      @case ('monitor') { The desktop could not monitor the host process. }
+      @case ('readiness') { The host did not report readiness. }
+      @case ('timeout') { Host startup timed out. }
+    }</p>
+    <p>Manager, task updates and reports require the local host.</p>
+    <p>{{ host.canRetry() ? 'Retry the local host. If it fails again, check the desktop installation.' : host.status() ? 'Wait for the host to finish starting.' : 'The host is ready. Resume your work.' }}</p>
+  </details>
 }
