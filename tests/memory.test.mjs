@@ -186,11 +186,23 @@ test("two MCP processes serialize valid writes and keep retries idempotent", { t
   const changed = await tool(secondClient, "record_memory", { ...decision, body: "A conflicting update" });
   assert.equal(changed.code, "identity_conflict");
   assert.equal((await tool(firstClient, "retrieve_memory", { projectId })).notes.length, 14);
+});
+
+test("memory refuses to read or overwrite an external file through a file symlink", { timeout: 10_000 }, async (t) => {
+  const fixture = await setup(t);
+  const client = await (await fixture.start()).connect();
+  assert.equal((await tool(client, "record_memory", decision)).write, "inserted");
   const candidate = join(fixture.root, "owner-file");
   await writeFile(candidate, "Private external file");
-  await symlink(candidate, join(fixture.vault, projectId, "linked.md"));
-  assert.equal((await tool(firstClient, "retrieve_memory", { projectId, noteId: "linked" })).error, true);
-  assert.equal((await tool(firstClient, "record_memory", { ...decision, noteId: "linked" })).error, true);
+  try {
+    await symlink(candidate, join(fixture.vault, projectId, "linked.md"));
+  } catch (error) {
+    if (process.platform !== "win32" || error?.code !== "EPERM") throw error;
+    t.skip("This Windows account cannot create a file symlink");
+    return;
+  }
+  assert.equal((await tool(client, "retrieve_memory", { projectId, noteId: "linked" })).error, true);
+  assert.equal((await tool(client, "record_memory", { ...decision, noteId: "linked" })).error, true);
   assert.equal(await readFile(candidate, "utf8"), "Private external file");
 });
 
