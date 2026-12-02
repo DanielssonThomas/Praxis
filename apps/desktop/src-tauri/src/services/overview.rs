@@ -18,17 +18,31 @@ pub(crate) async fn daily_plan(
     sessions: &OperatorSessions,
     from_manager: bool,
 ) -> Result<DailyPlanView, WorkflowError> {
-    let scope = if from_manager { super::manager::SCOPE } else { SCOPE };
-    let header = sessions.get(scope).ok_or_else(|| WorkflowError::new(
-        WorkflowErrorCode::Locked, "Unlock the originating workspace view to read the Daily plan.",
-    ))?;
-    let response = client.request(host, Method::GET, "/api/overview/daily-plan")?
+    let scope = if from_manager {
+        super::manager::SCOPE
+    } else {
+        SCOPE
+    };
+    let header = sessions.get(scope).ok_or_else(|| {
+        WorkflowError::new(
+            WorkflowErrorCode::Locked,
+            "Unlock the originating workspace view to read the Daily plan.",
+        )
+    })?;
+    let response = client
+        .request(host, Method::GET, "/api/overview/daily-plan")?
         .header(AUTHORIZATION, header)
-        .timeout(Duration::from_secs(15)).send().await.map_err(transport_error)?;
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(transport_error)?;
     match response.status() {
         StatusCode::OK => Ok(read_json(response, 1024 * 1024).await?),
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(denied()),
-        _ => Err(WorkflowError::new(WorkflowErrorCode::Unavailable, "Daily plan observations unavailable.")),
+        _ => Err(WorkflowError::new(
+            WorkflowErrorCode::Unavailable,
+            "Daily plan observations unavailable.",
+        )),
     }
 }
 
