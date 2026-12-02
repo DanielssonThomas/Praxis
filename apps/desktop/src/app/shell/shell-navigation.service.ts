@@ -15,6 +15,7 @@ export class ShellNavigationService {
   private readonly drafts = new Map<string, string>();
   private readonly current = signal<ShellView>(managerView);
   private readonly arrival = signal<ReturnType<typeof workspaceDirection>>(null);
+  readonly announcement = signal("");
   private arrivalTimer?: ReturnType<typeof setTimeout>;
   private routed = false;
 
@@ -41,6 +42,7 @@ export class ShellNavigationService {
       if (this.command.value) this.drafts.set(previous, this.command.value);
       else this.drafts.delete(previous);
       this.current.set(next);
+      this.announcement.set(next.label);
       this.command.setValue(this.drafts.get(next.id) ?? "");
     });
   }
