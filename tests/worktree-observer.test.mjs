@@ -30,6 +30,19 @@ test("Windows observer distinguishes a recycled live PID from its recorded owner
       event.run("spawned", JSON.stringify(launcher));
     }
   };
+  db.exec(`UPDATE tasks SET status='running',current_run_id=1,claim_lock='claim';
+    UPDATE task_runs SET status='running',ended_at=NULL,outcome=NULL`);
+  const exact = { ...scope, taskId: 't_abcd1234' };
+  assert.equal((await inspectNativeWorktree(home, 'default', exact)).activeRunId, '1');
+  for (const mismatch of [{ taskId: 't_eeeeeeee' }, { key: 'other' }, { path: 'other' }, { assignee: 'other' }]) {
+    assert.equal(await inspectNativeWorktree(home, 'default', { ...exact, ...mismatch }), undefined);
+  }
+  db.exec('UPDATE tasks SET current_run_id=2');
+  assert.equal((await inspectNativeWorktree(home, 'default', exact)).activeRunId, undefined, 'historical run is not current');
+  db.exec('DELETE FROM task_runs');
+  assert.equal((await inspectNativeWorktree(home, 'default', exact)).activeRunId, undefined, 'missing run is not inferred');
+  db.exec(`UPDATE tasks SET status='done',current_run_id=NULL,claim_lock=NULL;
+    INSERT INTO task_runs VALUES (1,'t_abcd1234','done','completed',1,NULL,'claim')`);
   const settled = async () => (await inspectNativeWorktree(home, "default", scope)).workerSettled;
   publish(process.pid, "|" + stamp);
   assert.equal(await settled(), false, "same birth is still alive");

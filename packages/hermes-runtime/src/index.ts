@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+export * from "./worktree-observer.js";
+export { differentWindowsProcessBirth } from "./windows-process-identity.js";
 import { homedir } from "node:os";
 import {
   contractVersion,

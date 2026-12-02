@@ -291,7 +291,8 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
     if (!await mcpAvailable(state)) {
       const cli = fileURLToPath(new URL("./cli.js", import.meta.resolve("@praxis/mcp")));
       launch(process.execPath, [cli], {
-        ...hermesEnvironment(managerHome(root)), ...access, PRAXIS_MANAGED_HOME: root, PRAXIS_MCP_PORT: String(state.mcpPort), PRAXIS_MANAGED_REPORTING: '1',
+        ...hermesEnvironment(managerHome(root)), ...access, PRAXIS_MANAGED_HOME: root,
+        PRAXIS_KANBAN_HERMES_HOME: managerHome(root), PRAXIS_KANBAN_BOARD: process.env.PRAXIS_KANBAN_BOARD || 'default', PRAXIS_MCP_PORT: String(state.mcpPort), PRAXIS_MANAGED_REPORTING: '1',
       });
     }
     const home = (profile, dedicated) => sharedCodex ? sharedCodexProfileDirectory(state, profile) : dedicated;

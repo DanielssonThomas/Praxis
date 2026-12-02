@@ -17,7 +17,7 @@ import {
   workerReportPhaseSchema,
 } from "@praxis/contracts";
 import type { Action, SessionId, TaskId } from "@praxis/contracts";
-import { hermesAssignmentSchema } from "@praxis/hermes-runtime";
+import { hermesAssignmentSchema, inspectNativeWorktree } from "@praxis/hermes-runtime";
 import type { HermesRuntime } from "@praxis/hermes-runtime";
 import { OperationalStoreError } from "@praxis/state";
 import type { OperationalStore } from "@praxis/state";
@@ -89,6 +89,7 @@ export const mcpAuthoritySchema = z.strictObject({
 
 interface Options {
   managedReporting?: boolean;
+  managedBoard?: { home: string; slug: string };
   store: OperationalStore;
   grants: unknown;
   runtime?: Pick<HermesRuntime, "inspectAssignment">;
@@ -155,10 +156,26 @@ export function inspectScopedTask(store: OperationalStore, grant: McpGrant, task
   return required(store.getTask(taskId));
 }
 
-export async function inspectScopedWorker({ store, runtime }: Pick<Options, "store" | "runtime">, grant: McpGrant, sessionId: SessionId) {
+const cardStatus = z.enum(['triage', 'todo', 'ready', 'running', 'scheduled', 'blocked', 'review', 'done', 'archived']);
+
+export async function inspectScopedWorker({ store, runtime, managedBoard }: Pick<Options, "store" | "runtime" | "managedBoard">, grant: McpGrant, sessionId: SessionId) {
   const { assignment } = permitSession(grant, sessionId);
   const session = required(store.getSession(sessionId));
-  if (assignment === undefined) return { session, runtime: { availability: "unavailable" as const, reason: "No native assignment is bound to this session." } };
+  if (assignment === undefined) {
+    const prepared = store.workerWorktrees.preparedSession(session.id, session.taskId);
+    const unavailable = (reason: string) => ({ session, runtime: { availability: 'unavailable' as const, reason } });
+    if (!prepared) return unavailable('No native assignment is bound to this session.');
+    permitTask(grant, session.taskId);
+    if (prepared.dispatch === 'unsubmitted') return unavailable('Prepared work is unsubmitted; no native card has been created.');
+    const { key, path, assignee, taskId } = prepared;
+    if (!taskId || !/^t_[a-f0-9]{8,64}$/.test(taskId)) return unavailable('No confirmed native card is recorded.');
+    const live = managedBoard && await inspectNativeWorktree(managedBoard.home, managedBoard.slug, { key, path, assignee, taskId });
+    if (!live) return { session, runtime: { availability: 'unavailable' as const, provenance: 'cached', taskId,
+      status: cardStatus.safeParse(prepared.status).data ?? 'unknown', reason: 'No matching live card observation is available.' } };
+    const runId = live.activeRunId ?? (live.workerSettled ? live.runId : undefined);
+    return { session, runtime: { availability: 'observed' as const, provenance: 'observed', taskId,
+      status: cardStatus.safeParse(live.status).data ?? 'unknown', ...(runId ? { runId } : { reason: 'No verified run is available for this card.' }) } };
+  }
   if (runtime === undefined) return { session, runtime: { availability: "unavailable" as const, reason: "No native runtime is configured." } };
   if (assignment.taskId !== session.taskId) throw new ToolError("forbidden", "The native assignment is outside the session's scope.");
   const snapshot = runtimeSessionSnapshotSchema.parse(await runtime.inspectAssignment(assignment));
@@ -168,7 +185,7 @@ export async function inspectScopedWorker({ store, runtime }: Pick<Options, "sto
   return { session, runtime: { availability: "available" as const, snapshot } };
 }
 
-function makeMcp({ store, runtime, memory, skills }: Options, grant: Grant, curator: Grant | undefined): McpServer {
+function makeMcp({ store, runtime, managedBoard, memory, skills }: Options, grant: Grant, curator: Grant | undefined): McpServer {
   const mcp = new McpServer({ name: "praxis", version: "1.0.0" });
   mcp.registerTool("inspect_task", {
     description: "Read a task in the authenticated principal's scope.",
@@ -180,7 +197,7 @@ function makeMcp({ store, runtime, memory, skills }: Options, grant: Grant, cura
     description: "Read a scoped worker session and its native runtime snapshot when available.",
     inputSchema: z.strictObject({ sessionId: sessionIdSchema }),
     annotations: { readOnlyHint: true },
-  }, ({ sessionId }) => answer(() => inspectScopedWorker({ store, runtime }, grant, sessionId)));
+  }, ({ sessionId }) => answer(() => inspectScopedWorker({ store, runtime, managedBoard }, grant, sessionId)));
 
   mcp.registerTool("report_worker", {
     description: "Record progress, a question, a result or a blocker for a worker session authorized to report.",

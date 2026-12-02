@@ -42,8 +42,14 @@ async function serve(): Promise<void> {
     curatorPrincipalId: config.skills.curatorPrincipalId,
   };
   const path = settingsPath();
+  const managedReporting = process.env.PRAXIS_MANAGED_REPORTING === '1';
+  const root = process.env.PRAXIS_MANAGED_HOME;
+  const home = process.env.PRAXIS_KANBAN_HERMES_HOME;
+  const slug = process.env.PRAXIS_KANBAN_BOARD;
+  const managedBoard = managedReporting && root && home === resolve(root, 'hermes-manager') && slug
+    ? { home, slug } : undefined;
   const server = createPraxisMcpServer({
-    store, grants: config.grants, runtime, skills, managedReporting: process.env.PRAXIS_MANAGED_REPORTING === '1',
+    store, grants: config.grants, runtime, skills, managedReporting, managedBoard,
     memory: { service: memory, enabled: async () => (await readSettings(path)).memory.enabled },
   });
   server.once("close", () => {
