@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { activityObservationFields } from "./activity-operations.js";
 import {
   githubIssueNumberSchema, githubRepositorySchema, investigationConsentFields, investigationContextChoiceSchema, investigationIdSchema,
   investigationOperationSchema, investigationResourcesSchema, investigationResourceSchema, investigationSourceSchema,
@@ -27,6 +28,20 @@ export const approvalIdSchema = recordId("approval");
 export const usageIdSchema = recordId("usage");
 export const principalIdSchema = recordId("principal");
 export const workspaceIdSchema = recordId("workspace");
+
+export const operationIdSchema = recordId("operation");
+export const activityObservationSchema = z.strictObject({
+  ...version, operationId: operationIdSchema, workspaceId: workspaceIdSchema,
+  taskId: taskIdSchema.optional(), sessionId: sessionIdSchema.optional(), ...activityObservationFields,
+}).refine(record => (record.kind === "success") === (record.changedState === "completed"),
+  "Completion requires an explicit success outcome");
+export type ActivityObservation = z.infer<typeof activityObservationSchema>;
+export type ActivityRecord = ActivityObservation & { sequence: number };
+export const activityReplaySchema = z.strictObject({
+  workspaceId: workspaceIdSchema, operationId: operationIdSchema.optional(),
+  after: z.int().nonnegative().default(0), limit: z.int().min(1).max(100).default(100),
+});
+export type ActivityReplay = z.input<typeof activityReplaySchema>;
 
 export const ticketIntakeRequestSchema = z.strictObject({
   workspaceId: workspaceIdSchema, requestId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/),
