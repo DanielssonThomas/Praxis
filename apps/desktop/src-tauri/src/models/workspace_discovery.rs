@@ -55,6 +55,9 @@ pub(crate) struct DiscoveryReport {
     excluded_count: u32,
     failures: Vec<DiscoveryIssue>,
     failure_count: u32,
+    skipped_count: Option<u32>,
+    inaccessible_count: Option<u32>,
+    retryable_roots: Option<Vec<String>>,
     limited: bool,
     partial: bool,
     cancelled: bool,
@@ -91,6 +94,7 @@ pub(crate) struct RepositoryCandidate {
     parent: Option<String>,
     remote_label: Option<String>,
     alias: Option<String>,
+    already_registered: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize, Type)]

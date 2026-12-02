@@ -669,6 +669,75 @@ test("repository discovery confines Git metadata, resolves aliases and keeps che
   assert.equal(same.checkouts.find(({ path }) => path === renamed).id, checkout.id);
 });
 
+test("discovery counts later observations independently of retained details", async (t) => {
+  const { root, start } = await workspaceFixture(t);
+  const tree = join(root, "broken metadata");
+  for (let n = 0; n < 100; n++) {
+    const path = join(tree, String(n));
+    await mkdir(path, { recursive: true });
+    await writeFile(join(path, ".git"), "not a pointer");
+  }
+  const host = await start();
+  const { selected } = await (await host.request("/create", { root: join(root, "workspace"), name: "Fixture", kind: "personal", mode: "new" })).json();
+
+  // Requested-root qualification precedes traversal. Use a second tree visited after the first.
+  const laterTree = join(root, "second longer tree");
+  await mkdir(laterTree);
+  const pointer = join(laterTree, ".git");
+  const scan = async () => (await host.request("/discovery/scan", { id: selected.id, scanId: randomUUID(), roots: [tree, laterTree] })).json();
+  await writeFile(pointer, "invalid");
+  const first = await scan();
+  await writeFile(pointer, "gitdir: " + join(laterTree, "missing") + "\n");
+  const second = await scan();
+  assert.equal(first.failures.length, 100);
+  assert.deepEqual(first.failures, second.failures);
+  assert.deepEqual([first.skippedCount, first.inaccessibleCount], [101, 0]);
+  assert.deepEqual([second.skippedCount, second.inaccessibleCount], [100, 1]);
+});
+
+test("enrollment retries one unopened root and keeps completed checkout authority across registration and restart", async (t) => {
+  const { root, start } = await workspaceFixture(t);
+  const host = await start();
+  const workspace = join(root, "workspace"), tree = join(root, "selected"), repair = join(root, "repair");
+  const project = join(tree, "project"), known = join(tree, "known");
+  const checkout = async path => {
+    await mkdir(join(path, ".git", "objects"), { recursive: true });
+    await writeFile(join(path, ".git", "HEAD"), "ref: refs/heads/main\n");
+  };
+  for (const path of [project, known, join(tree, "dist", "excluded"), join(root, "unselected")]) await checkout(path);
+  await mkdir(join(tree, "broken"));
+  await writeFile(join(tree, "broken", ".git"), "invalid");
+  const { selected: { id } } = await (await host.request("/create", { root: workspace, name: "Fixture", kind: "personal", mode: "new" })).json();
+  const scan = async (scanId, roots) => (await host.request("/discovery/scan", { id, scanId, roots })).json();
+  const save = async (scanId, candidate) => (await host.request("/discovery/register", { id, scanId, entries: [{ candidate, alias: "Chosen" }] })).json();
+  const seed = randomUUID(), draft = randomUUID();
+  const first = await scan(seed, [known]);
+  assert.equal(first.candidates[0].alreadyRegistered, false);
+  await host.request("/discovery/register", { id, scanId: seed, entries: [{ candidate: first.candidates[0].key, alias: "Known" }] });
+  const mixed = await scan(draft, [tree, repair]);
+  assert.deepEqual(mixed.candidates.map(c => [c.path, c.alreadyRegistered]).sort(), [[known, true], [project, false]].sort());
+  assert.deepEqual([mixed.skippedCount, mixed.excludedCount, mixed.inaccessibleCount], [1, 1, 1]);
+  assert.deepEqual(mixed.retryableRoots, [repair]);
+  const chosen = mixed.candidates.find(c => c.path === project);
+  await checkout(join(tree, "added-after-scan")); // A wider retry would incorrectly discover this.
+  await checkout(repair);
+  assert.equal((await host.request("/discovery/scan", { id, scanId: draft, roots: [tree] })).status, 409);
+  const repaired = await scan(draft, [repair]);
+  assert.deepEqual(repaired.candidates.map(c => c.path).sort(), [known, project, repair].sort());
+  assert.deepEqual(repaired.candidates.find(c => c.path === project), chosen);
+  assert.deepEqual([repaired.skippedCount, repaired.excludedCount, repaired.inaccessibleCount], [1, 1, 0]);
+  const saved = await save(draft, chosen.key);
+  const repeat = randomUUID(), repeated = await scan(repeat, [project]);
+  assert.equal(repeated.candidates[0].alreadyRegistered, true);
+  assert.deepEqual(await save(repeat, repeated.candidates[0].key), saved);
+  await host.close();
+  const reopened = await start();
+  const durable = await (await reopened.request("/discovery", { id })).json();
+  assert.deepEqual(durable, saved);
+  assert.deepEqual(durable.repositories.find(r => r.alias === "Chosen").checkouts.map(c => c.path), [project]);
+  t.diagnostic(JSON.stringify({ agreed: [tree, repair], outcomes: [1, 1, 1, 1, 1], retried: [repair], original: project, durableSelectedCheckouts: 1 }));
+});
+
 test("selected scan roots never enter a registered workspace's physical Praxis-managed folder", { timeout: 15_000 }, async (t) => {
   const { root, start } = await workspaceFixture(t);
   const workspace = join(root, "Managed workspace");
@@ -683,6 +752,12 @@ test("selected scan roots never enter a registered workspace's physical Praxis-m
   assert.deepEqual(report.scannedRoots, []);
   assert.deepEqual(report.candidates, []);
   assert.deepEqual(report.excluded, [{ path: managed, reason: "managed" }]);
+  const physical = join(root, "managed target");
+  await rename(managed, physical);
+  await symlink(physical, managed, process.platform === "win32" ? "junction" : "dir");
+  const redirected = await (await desktop.request("/discovery/scan", { id: selected.id, scanId: randomUUID(), roots: [physical] })).json();
+  assert.deepEqual(redirected.excluded, [{ path: physical, reason: "managed" }]);
+  assert.deepEqual(redirected.candidates, []);
 });
 
 

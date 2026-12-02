@@ -14,6 +14,7 @@ import { ButtonAtom } from "../button/button-atom.component";
 export class RepositoryDiscoveryMolecule {
   readonly workspaceId = input.required<string>();
   readonly initialRoot = input("");
+  readonly defaultRoot = input("");
   readonly parentBusy = input<Signal<boolean>>();
   readonly settled = output<void>();
   private readonly desktop = inject(DesktopBridge);
@@ -23,11 +24,28 @@ export class RepositoryDiscoveryMolecule {
   private scanWorkspace: string | null = null;
   private scanPending = false;
   protected readonly roots = signal([""]);
+  protected readonly agreed = computed(() => [...new Set(this.roots().filter(path => path.trim()))]);
+  protected readonly suggestions = computed(() => {
+    const workspace = this.initialRoot().replace(/[\\/]+$/, "");
+    const parent = workspace.slice(0, Math.max(0, workspace.lastIndexOf("/"), workspace.lastIndexOf("\\")));
+    const known = this.repositories().flatMap(repo => repo.checkouts.map(checkout => checkout.path));
+    return [...new Set([this.defaultRoot(), parent, ...known])].filter(path => path && !this.agreed().includes(path)
+      && !/^(?:[a-z]:[\\/]*|[\\/]+)$/i.test(path) && !/^[\\/]{2}/.test(path));
+  });
+  protected include(path: string): void {
+    if (!this.disabled() && this.suggestions().includes(path) && this.agreed().length < 4) this.roots.set([...this.agreed(), path]);
+  }
   protected readonly busy = signal<"loading" | "picking" | "scanning" | "cancelling" | "saving" | null>(null);
   readonly working = computed(() => this.busy() !== null);
   protected readonly disabled = computed(() => this.parentBusy()?.() === true || this.working());
   protected readonly notice = signal("");
   protected readonly report = signal<DiscoveryReport | null>(null);
+  protected readonly counts = computed(() => {
+    const candidates = this.report()?.candidates ?? [];
+    if (candidates.some(candidate => candidate.alreadyRegistered == null)) return null;
+    const registered = candidates.filter(candidate => candidate.alreadyRegistered).length;
+    return { found: candidates.length - registered, registered };
+  });
   protected readonly selected = signal(new Set<string>());
   protected readonly aliases = signal(new Map<string, string>());
   protected readonly repositories = signal<RegisteredRepository[]>([]);
@@ -119,7 +137,14 @@ export class RepositoryDiscoveryMolecule {
 
   protected async scan(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    const roots = this.roots().filter((path) => path.trim());
+    await this.runScan(this.agreed());
+  }
+
+  protected async retry(root: string): Promise<void> {
+    if (this.scanId && this.report()?.retryableRoots?.includes(root)) await this.runScan([root], this.scanId);
+  }
+
+  private async runScan(roots: string[], continuation?: string): Promise<void> {
     if (this.disabled()) return;
     if (!roots.length) {
       this.notice.set("Enter or choose a folder to scan, or defer discovery to continue later.");
@@ -127,13 +152,15 @@ export class RepositoryDiscoveryMolecule {
     }
     const attempt = ++this.attempt;
     const id = this.workspaceId();
-    const scanId = crypto.randomUUID();
+    const scanId = continuation ?? crypto.randomUUID();
     this.scanId = scanId;
     this.scanWorkspace = id;
     this.scanPending = true;
-    this.report.set(null);
-    this.selected.set(new Set());
-    this.aliases.set(new Map());
+    if (!continuation) {
+      this.report.set(null);
+      this.selected.set(new Set());
+      this.aliases.set(new Map());
+    }
     this.busy.set("scanning");
     this.notice.set("Scanning the selected folders…");
     try {

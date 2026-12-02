@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { lstat, opendir, realpath } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { GitLayoutError, isWithin, readGitLayout, rejectRedirects, type GitIssue } from "./git-layout.js";
 
 const maxDepth = 16;
 const maxEntries = 20_000;
 const maxCandidates = 160;
-const maxEvidencePaths = 100;
+export const maxEvidencePaths = 100;
 const maxPathBytes = 4_096;
 const ignored = new Set(["node_modules", "bower_components", ".venv", "__pycache__", "target", ".next", "dist"]);
 
@@ -17,22 +17,28 @@ export type DiscoveryCandidate = {
 };
 type Issue = { path: string; reason: GitIssue | "limit" | "generated" | "managed" | "unsupported_path" };
 
-export function startRepositoryScan(requested: readonly string[], managed: readonly string[], signal: AbortSignal) {
+export function startRepositoryScan(requested: readonly string[], managed: readonly string[], signal: AbortSignal,
+  retained?: { scannedRoots: readonly string[]; candidates: readonly DiscoveryCandidate[] }) {
   const approvedRoots: string[] = [];
   const inspected = new Set<string>();
   const excluded: Issue[] = [];
   const failures: Issue[] = [];
   const candidates: DiscoveryCandidate[] = [];
   const repositories = new Map<string, Awaited<ReturnType<typeof readGitLayout>>>();
-  const seen = new Set<string>();
+  const seen = new Set<string>(retained?.scannedRoots);
   let excludedCount = 0;
   let failureCount = 0;
+  let inaccessibleCount = 0;
+  const retryableRoots = new Set<string>();
+  const requestedByPhysical = new Map<string, string>();
   let scannedDirectories = 0;
   let entries = 0;
   let limited = false;
+  const reserved = (path: string) => managed.some(root => isWithin(root, path));
 
   const fail = (path: string, reason: Issue["reason"]) => {
     failureCount += 1;
+    if (reason === "unavailable") inaccessibleCount += 1;
     if (failures.length < maxEvidencePaths) failures.push({ path, reason });
   };
   const exclude = (path: string, reason: Issue["reason"]) => {
@@ -42,7 +48,7 @@ export function startRepositoryScan(requested: readonly string[], managed: reado
 
   function beyondBudget(path: string) {
     if (limited || signal.aborted) return true;
-    if (entries < maxEntries && candidates.length < maxCandidates) return false;
+    if (entries < maxEntries && candidates.length + (retained?.candidates.length ?? 0) < maxCandidates) return false;
     fail(path, "limit");
     limited = true;
     return true;
@@ -59,11 +65,25 @@ export function startRepositoryScan(requested: readonly string[], managed: reado
         exclude(path, "redirected");
         return;
       }
+      // Check list access before collecting observations; a failed explicit root can then
+      // be retried without replacing any completed candidate or subtree.
+      const directory = await opendir(path).catch(error => {
+        const requestedRoot = requestedByPhysical.get(path);
+        if (requestedRoot !== undefined) {
+          retryableRoots.add(requestedRoot);
+          fail(requestedRoot, "unavailable");
+          return null;
+        }
+        throw error;
+      });
+      if (!directory) return;
       // Discover the repository before descending so an initialized submodule can name its owner.
+      let markerPresent = false;
       try {
         await lstat(join(path, ".git"));
+        markerPresent = true;
         const git = await readGitLayout(path, ".git", approvedRoots, signal);
-        if (signal.aborted) return;
+        if (signal.aborted) { await directory.close(); return; }
         const parentGit = parent && repositories.get(parent.key);
         const relation = parentGit && isWithin(join(parentGit.commonDirectory, "modules"), git.commonDirectory) ? parent : null;
         const candidate: DiscoveryCandidate = {
@@ -77,12 +97,10 @@ export function startRepositoryScan(requested: readonly string[], managed: reado
         repositories.set(candidate.key, git);
         parent = candidate;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        if (markerPresent || (error as NodeJS.ErrnoException).code !== "ENOENT") {
           fail(path, error instanceof GitLayoutError ? error.reason : "unavailable");
         }
       }
-      if (signal.aborted) return;
-      const directory = await opendir(path);
       if (signal.aborted) { await directory.close(); return; }
       scannedDirectories += 1;
       inspected.add(path);
@@ -96,7 +114,7 @@ export function startRepositoryScan(requested: readonly string[], managed: reado
         if (entry.isSymbolicLink()) { exclude(child, "redirected"); continue; }
         if (!entry.isDirectory()) continue;
         if (ignored.has(name)) { exclude(child, "generated"); continue; }
-        if (managed.some((root) => isWithin(root, child))) { exclude(child, "managed"); continue; }
+        if (reserved(child)) { exclude(child, "managed"); continue; }
         await visit(child, depth + 1, parent);
       }
     } catch { fail(path, "unavailable"); }
@@ -110,14 +128,22 @@ export function startRepositoryScan(requested: readonly string[], managed: reado
       }
       try {
         const requestedPath = resolve(path);
+        if (requestedPath === dirname(requestedPath)) { fail(path, "unsupported_path"); continue; }
         await rejectRedirects(requestedPath, signal);
         const actual = await realpath(requestedPath);
         if (signal.aborted) break;
         if (Buffer.byteLength(actual) > maxPathBytes) { fail(path, "limit"); continue; }
         if (!(await lstat(actual)).isDirectory()) throw Error();
-        if (managed.some((root) => isWithin(root, actual))) exclude(path, "managed");
-        else if (!approvedRoots.includes(actual)) approvedRoots.push(actual);
-      } catch (error) { fail(path, error instanceof GitLayoutError ? error.reason : "unavailable"); }
+        if (reserved(actual)) exclude(path, "managed");
+        else if (!approvedRoots.includes(actual)) {
+          approvedRoots.push(actual);
+          requestedByPhysical.set(actual, path);
+        }
+      } catch (error) {
+        const reason = error instanceof GitLayoutError ? error.reason : "unavailable";
+        fail(path, reason);
+        if (reason === "unavailable") retryableRoots.add(path);
+      }
     }
     // Visit an enclosing root first, then any explicitly chosen nested root excluded by that walk.
     for (const root of [...approvedRoots].sort((a, b) => a.length - b.length)) await visit(root, 0, null);
@@ -137,6 +163,7 @@ export function startRepositoryScan(requested: readonly string[], managed: reado
       approvedRoots: [...approvedRoots],
       scannedRoots: approvedRoots.filter((root) => inspected.has(root)),
       scannedDirectories, excluded: [...excluded], excludedCount, failures: [...failures], failureCount, limited,
+      skippedCount: failureCount - inaccessibleCount, inaccessibleCount, retryableRoots: [...retryableRoots],
       partial: failureCount > 0 || signal.aborted, cancelled: signal.aborted, candidates: grouped,
     };
   }
