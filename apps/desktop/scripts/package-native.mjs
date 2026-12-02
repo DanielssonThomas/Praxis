@@ -84,7 +84,7 @@ try {
     "desktop-setup-shared-codex.mjs", "desktop-setup-policy.mjs",
     "desktop-setup-import.mjs", "desktop-setup-agent-import-apply.mjs", "hermes-agent-import.py",
     "desktop-jira-mirror.mjs", "desktop-jira-codex.mjs", "desktop-setup-hermes.mjs", "desktop-setup-models.mjs", "hermes-codex-models.py", "hermes-manager-context.py",
-    "hermes-manager-skills.py", "praxis-workspace-init.md", "hermes-worker-qualification.py",
+    "hermes-manager-skills.py", "praxis-workspace-init.md", "hermes-manager-skill-ticket.md", "hermes-worker-qualification.py",
   ]) {
     await cp(join(repository, "scripts", file), join(setup, file));
   }

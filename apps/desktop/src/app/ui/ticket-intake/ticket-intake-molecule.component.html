@@ -1,0 +1,20 @@
+<section aria-label="Held ticket draft">
+  <h2>New held ticket</h2>
+  @if (!request()) {
+    <label>What outcome should this ticket deliver?
+      <textarea #body rows="4" [value]="seed()" placeholder="Describe the change. Include requirements, links or paths to preserve."></textarea>
+    </label>
+    <label [hidden]="projects().length < 2">Project <select #project><option value="">Select project</option>@for (repo of projects(); track repo.id) { <option [value]="repo.id">{{ repo.name }}</option> }</select></label>
+    <button praxisButton type="button" [disabled]="busy()" (click)="review(body.value, project.value)">Preview ticket</button>
+  } @else if (request(); as draft) {
+    <h3>{{ draft.title }}</h3><pre>{{ draft.requirements }}</pre>
+    @if (saved()) {
+      <button praxisButton type="button" [disabled]="busy()" (click)="open()">Open ticket</button>
+    } @else {
+      <button praxisButton type="button" [disabled]="busy()" (click)="confirm()">{{ attempted() ? 'Retry readback' : 'Confirm held ticket' }}</button>
+    }
+  }
+  @if (!attempted() || saved()) { <button praxisButton type="button" [disabled]="busy()" (click)="closed.emit()">Close draft</button> }
+  <p role="status">{{ message() }}</p>
+  @if (task(); as item) { <article aria-label="Saved ticket"><strong>{{ item.task.title }}</strong> · {{ item.nativeId }} · {{ item.status }} · {{ item.assignee || 'Unassigned' }}</article> }
+</section>

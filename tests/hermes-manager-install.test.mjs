@@ -7,6 +7,14 @@ import { test } from "node:test";
 import { ensureProfile } from "../scripts/install-hermes-manager.mjs";
 import * as managerProfile from "../scripts/desktop-setup-manager-profile.mjs";
 
+test("managed Manager skill setup installs /ticket for held intake", async (t) => {
+  const profile = await mkdtemp(join(await realpath(tmpdir()), "praxis-ticket-profile-"));
+  t.after(() => rm(profile, { recursive: true, force: true }));
+  await managerProfile.installWorkspaceInitSkill(profile);
+  const installed = await readFile(join(profile, "skills", "ticket", "SKILL.md"), "utf8");
+  assert.match(installed, /^name: ticket$/m);
+});
+
 test("managed gateways keep the operator in charge of decomposing blocked work", async (t) => {
   const directory = await mkdtemp(join(await realpath(tmpdir()), "praxis-managed-dispatcher-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

@@ -1,5 +1,6 @@
 import { computed, inject, Injectable, signal } from "@angular/core";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
+import { ticketIntent } from "../../ui/ticket-intake/ticket-draft.model";
 import type {
   ManagerCatalogEntry, ManagerContext, ManagerFrame, ManagerMessage, ManagerTurnRequest, ManagerWorkspaceInit, UsageMeasurement, WorkflowError,
 } from "../../native/desktop-bridge.service";
@@ -26,6 +27,7 @@ export class ManagerService {
   private readonly selection = signal<ManagerCardSelection | null>(null);
   readonly supported = this.native.available;
   readonly unlocked = signal(false);
+  readonly ticketSeed = signal<{ workspace: string; text: string } | null>(null);
   readonly active = signal(false);
   readonly unlocking = signal(false);
   readonly reconnectable = computed(() => this.pending() !== null && !this.active());
@@ -256,6 +258,14 @@ export class ManagerService {
     if (!this.supported) return "The desktop Manager connection is unavailable.";
     if (!this.unlocked()) return "Open Manager before sending.";
     if (this.pending()) return this.active() ? "Wait for the current turn." : "Reconnect to continue the current turn.";
+    const text = ticketIntent(prompt);
+    if (text !== undefined) {
+      const workspace = this.verifiedWorkspaceId();
+      if (!workspace) return "Select and verify the workspace before drafting a ticket.";
+      if (this.ticketSeed()?.workspace === workspace) return "Finish the current held ticket first.";
+      this.ticketSeed.set({ workspace, text });
+      return;
+    }
     const request: ManagerTurnRequest = { turnId: crypto.randomUUID(), prompt };
     if (prompt.trim().toLowerCase() === "/init") {
       if (!this.verifiedWorkspaceView()) return "Wait for Manager to verify the selected workspace.";

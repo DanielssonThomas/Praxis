@@ -160,14 +160,19 @@ export async function disableManagedAutoDecomposition(directory) {
 }
 
 export async function installWorkspaceInitSkill(directory) {
-  for (const target of [join(directory, "skills"), join(directory, "skills", "praxis-workspace-init")]) {
+  await installManagedSkill(directory, "praxis-workspace-init", "praxis-workspace-init.md");
+  await installManagedSkill(directory, "ticket", "hermes-manager-skill-ticket.md");
+}
+
+async function installManagedSkill(directory, name, asset) {
+  for (const target of [join(directory, "skills"), join(directory, "skills", name)]) {
     if (!await isPhysicalPath(dirname(target))) return;
     try { await mkdir(target, { mode: 0o700 }); }
     catch (error) { if (error.code !== "EEXIST") throw error; }
     if (!await isPhysicalPath(target)) return;
   }
-  const source = await readFile(new URL("./praxis-workspace-init.md", import.meta.url));
-  const file = join(directory, "skills", "praxis-workspace-init", "SKILL.md");
+  const source = await readFile(new URL(asset, import.meta.url));
+  const file = join(directory, "skills", name, "SKILL.md");
   // An existing local skill with this reserved name is never overwritten.
   try { await writeFile(file, source, { mode: 0o600, flag: "wx" }); }
   catch (error) { if (error.code !== "EEXIST") throw error; }

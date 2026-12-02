@@ -1,0 +1,1 @@
+:host { display: block; min-width: 0; } section { padding: 1rem; border: 1px solid currentColor; border-radius: .5rem; } textarea { display: block; width: 100%; box-sizing: border-box; } pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; } button { margin: .4rem .5rem .3rem 0; }
