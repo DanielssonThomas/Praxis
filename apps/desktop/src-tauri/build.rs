@@ -1,6 +1,7 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let commands = tauri_build::AppManifest::new().commands(&[
         "host_status",
+        "host_diagnostics",
         "retry_host",
         "setup_environment",
         "inspect_setup",

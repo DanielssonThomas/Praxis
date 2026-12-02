@@ -223,6 +223,8 @@ function installSyntheticDesktop() {
     transformCallback: () => 1,
     async invoke(command, args) {
       switch (command) {
+        case "host_diagnostics":
+          return failed ? { phase: "startup", unixSeconds: 1796236980, cause: { kind: "exitCode", value: 37 } } : null;
         case "host_status":
           if (recovered) return { stage: "ready", nodeVersion: "24.22.3" };
           if (failed) throw { code: "host_unavailable", message: "The local Praxis host is offline." };
@@ -358,8 +360,13 @@ test("the permanent composer sends multiline text and retains native status and 
   });
   await page.getByText("Starting the local Praxis host.", { exact: true }).waitFor();
   await page.getByText("The local Praxis host is offline.").waitFor();
+  await page.getByText("Last local host failure").click();
+  await page.getByText("Host exited with code 37.").waitFor();
+  await page.getByText(/Manager, task updates and reports require/).waitFor();
   await page.getByRole("button", { name: "Retry local host" }).click();
   await page.getByText("Local Praxis host ready.").waitFor();
+  await page.getByText("The host is ready. Resume your work.").waitFor();
+  await page.getByText("Host exited with code 37.").waitFor();
   await page.getByRole("button", { name: "Operator access" }).click();
   await page.getByRole("button", { name: "Open workspace", exact: true }).click();
 

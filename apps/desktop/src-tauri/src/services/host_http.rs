@@ -39,8 +39,11 @@ impl HostClient {
         match host.status() {
             LaunchStatus::Starting => return Ok(HostStatus::starting()),
             LaunchStatus::Ready(_) => {}
-            LaunchStatus::Failed(message) => {
-                return Err(IpcError::new(IpcErrorCode::HostUnavailable, message));
+            LaunchStatus::Failed(_, cause) => {
+                return Err(IpcError::new(
+                    IpcErrorCode::HostUnavailable,
+                    cause.message(),
+                ));
             }
         }
         let response = self

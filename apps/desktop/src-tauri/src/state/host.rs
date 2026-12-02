@@ -1,3 +1,5 @@
+use crate::models::host_diagnostics::HostFailureRecord;
+use crate::services::host_diagnostics::HostDiagnostics;
 use crate::services::local_host::{self, HostCommand, LaunchStatus};
 use std::io;
 use std::net::SocketAddrV4;
@@ -7,6 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::{self, JoinHandle};
 
 pub(crate) struct ManagedHost {
+    diagnostics: Arc<HostDiagnostics>,
     commands: SyncSender<HostCommand>,
     status: Arc<RwLock<LaunchStatus>>,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -17,18 +20,30 @@ impl ManagedHost {
         let (commands, receive) = mpsc::sync_channel(1);
         let status = Arc::new(RwLock::new(LaunchStatus::Starting));
         let observed = Arc::clone(&status);
+        let diagnostics = Arc::new(HostDiagnostics::open(
+            setup_data.with_file_name("host-failure.json"),
+        ));
+        let history = Arc::clone(&diagnostics);
         let worker = thread::Builder::new()
             .name("praxis-host-supervisor".into())
             .spawn(move || {
                 local_host::supervise(root, setup_data, receive, |status| {
+                    if let LaunchStatus::Failed(phase, cause) = status {
+                        history.record(phase, cause);
+                    }
                     *observed.write().unwrap_or_else(PoisonError::into_inner) = status;
                 });
             })?;
         Ok(Self {
+            diagnostics,
             commands,
             status,
             worker: Mutex::new(Some(worker)),
         })
+    }
+
+    pub(crate) fn last_failure(&self) -> Option<HostFailureRecord> {
+        self.diagnostics.last()
     }
 
     pub(crate) fn endpoint(&self) -> Option<SocketAddrV4> {

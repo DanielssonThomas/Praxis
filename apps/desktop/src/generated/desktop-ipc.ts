@@ -6,6 +6,7 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 /** Commands */
 export const commands = {
 	hostStatus: (options?: InvokeOptions) => typedError<HostStatus_Serialize, IpcError>(__TAURI_INVOKE("host_status", undefined, options)),
+	hostDiagnostics: (options?: InvokeOptions) => __TAURI_INVOKE<HostFailureRecord | null>("host_diagnostics", undefined, options),
 	retryHost: (options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("retry_host", undefined, options)),
 	setupEnvironment: (options?: InvokeOptions) => typedError<SetupEnvironment, IpcError>(__TAURI_INVOKE("setup_environment", undefined, options)),
 	inspectSetup: (options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("inspect_setup", undefined, options)),
@@ -328,6 +329,16 @@ export type DisplayPreferences = {
 };
 
 export type GuidanceReceipt = "none" | "pending" | "uncertain" | "delivered" | "recorded";
+
+export type HostFailureCause = { kind: "exitCode"; value: number } | { kind: "terminated" } | { kind: "resourcesMissing" } | { kind: "runtimePreparation" } | { kind: "spawn" } | { kind: "monitor" } | { kind: "readiness" } | { kind: "timeout" };
+
+export type HostFailurePhase = "startup" | "running";
+
+export type HostFailureRecord = {
+	unixSeconds: number,
+	phase: HostFailurePhase,
+	cause: HostFailureCause,
+};
 
 export type HostStage = "starting" | "ready";
 

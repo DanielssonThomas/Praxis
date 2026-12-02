@@ -22,6 +22,7 @@ export class DesktopBridge {
   readonly available = isTauri();
   readonly getVersion = getVersion;
   readonly hostStatus = commands.hostStatus;
+  readonly hostDiagnostics = commands.hostDiagnostics;
   readonly retryHost = commands.retryHost;
   readonly setupEnvironment = commands.setupEnvironment;
   readonly inspectSetup = commands.inspectSetup;
