@@ -8,6 +8,7 @@ import {
 import { jiraIssueKeySchema, jiraProjectIdSchema, jiraOperationSchema, jiraResourceSchema, jiraResourcesSchema, jiraSourceSchema } from "./jira-investigation.js";
 import { investigationContextSchema } from "./provider-investigation.js";
 export * from "./ticket-forecast.js";
+import { forecastIdentitySchema } from "./ticket-forecast.js";
 export * from "./jira-investigation.js";
 export * from "./provider-investigation.js";
 
@@ -394,6 +395,16 @@ const reportedUsageSchema = z.strictObject({
 
 export const usageSchema = z.discriminatedUnion("metering", [unknownUsageSchema, reportedUsageSchema]);
 export type Usage = z.infer<typeof usageSchema>;
+
+/** One native execution attempt; absent boundaries or meter fields are not zero. */
+export const completionAttemptSchema = z.strictObject({
+  schemaVersion: z.literal(1), taskId: taskIdSchema, sessionId: sessionIdSchema,
+  runtime: z.enum(["hermes", "codex"]), runId: z.string().min(1).max(160), attemptId: z.string().min(1).max(160),
+  ticket: forecastIdentitySchema.optional(), provider: z.string().min(1).max(160).optional(), model: z.string().min(1).max(160).optional(),
+  profileIdentity: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  startedAt: z.iso.datetime(), endedAt: z.iso.datetime().optional(), usage: usageSchema.optional(),
+}).refine(a => (!a.endedAt || Date.parse(a.endedAt) >= Date.parse(a.startedAt)) && (!a.usage || a.usage.sessionId === a.sessionId));
+export type CompletionAttempt = z.infer<typeof completionAttemptSchema>;
 
 export * from "./workspace-relocation.js";
 export * from "./workflow.js";

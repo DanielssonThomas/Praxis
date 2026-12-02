@@ -19,6 +19,7 @@ import type { ZodType } from "zod";
 import { z } from "zod";
 import { initializeManagement, ManagementQueue } from "./management.js";
 import { initializeTicketForecasts, TicketForecasts } from "./ticket-forecasts.js";
+import { CompletionActuals } from "./completion-actuals.js";
 export { TicketForecasts } from "./ticket-forecasts.js";
 import { initializeWorkspaces, WorkspaceRegistry, WorkspaceRegistryError } from "./workspaces.js";
 import { initializeWorkerWorktrees, WorkerWorktrees } from "./worker-worktrees.js";
@@ -135,6 +136,10 @@ export class OperationalStore {
   #managerDelegations?: ManagerDelegations;
   #managerCollaborations?: ManagerCollaborations;
   #ticketForecasts?: TicketForecasts;
+  #completionActuals?: CompletionActuals;
+  get completionActuals(): CompletionActuals {
+    return this.#completionActuals ??= new CompletionActuals(this.#database, fn => this.#transaction(fn));
+  }
   #ticketIntake?: TicketIntakeLedger;
 
   #activityOperations?: ActivityOperations;

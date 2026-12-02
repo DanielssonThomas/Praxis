@@ -104,6 +104,19 @@ export class HermesWorktreeService implements TaskDelegation {
 
   close() { this.closing = true; this.store.close(); }
 
+  /** Headless accounting only: no dispatch, verification or checkout cleanup. */
+  collectCompletionActuals() {
+    for (const { record } of this.lifecycle.list()) {
+      if (!record.native || record.board !== this.board.worktreeBoard) continue;
+      const observed = this.board.observePreparedWorktrees([scope(record)]).get(record.id);
+      if (!observed?.board || observed.taskId !== record.native.taskId) continue;
+      for (const interval of observed.attempts ?? []) {
+        this.store.completionActuals.observe({ schemaVersion: 1, runtime: "hermes", taskId: record.taskId, sessionId: record.sessionId,
+          ticket: { board: observed.board, cardId: observed.taskId }, attemptId: interval.runId, ...interval });
+      }
+    }
+  }
+
   private parseEnrollment(taskId: TaskId, content: string) {
     return configSchema.parse(JSON.parse(content)).assignments.find((item) => item.taskId === taskId);
   }
@@ -712,7 +725,7 @@ export class HermesWorktreeService implements TaskDelegation {
       save({ retention: "unverified" });
       return state;
     }
-    const { release, workerSettled, summary, collaboration: reported, ...native } = observed;
+    const { release, workerSettled, summary, collaboration: reported, attempts: _intervals, board: _board, ...native } = observed;
     const settledFailure = Boolean(collaborative && workerSettled && native.outcome === "failed");
     const settled = ["done", "archived"].includes(native.status) || settledFailure;
     const retention = native.status === "review" ? "review"

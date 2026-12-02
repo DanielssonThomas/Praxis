@@ -277,6 +277,26 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
   });
   const view = new OverviewService({ store, runtime, loadGrants, loadActivity, loadCodex, loadWorktrees, managerPrincipal, controls });
 
+  // Static Hermes API assignments publish final usage but not canonical native
+  // attempt intervals. Do not invent a start or end from the polling clock.
+  let collecting = false, closed = false;
+  async function collectUsage() {
+    if (collecting || closed) return;
+    collecting = true;
+    try {
+      for (const { assignment } of assignmentsFor(await loadGrants())) {
+        if (closed) break;
+        if (store.getSession(assignment.sessionId)?.taskId !== assignment.taskId) continue;
+        const live = await runtime.inspectLiveAssignment(assignment).catch(() => undefined);
+        if (!live || closed || live.snapshot.taskId !== assignment.taskId || live.snapshot.sessionId !== assignment.sessionId ||
+            live.usage.sessionId !== assignment.sessionId || live.usage.metering !== 'reported' || !settledStatuses.has(live.snapshot.status)) continue;
+        const authorized = assignmentsFor(await loadGrants()).some(({assignment:a}) => a.sessionId === assignment.sessionId &&
+          a.taskId === assignment.taskId && a.runId === assignment.runId);
+        if (authorized && !closed) store.recordUsageObservation(live.usage, new Date().toISOString());
+      }
+    } finally { collecting = false; }
+  }
+
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
     const target = request.url ?? "";
     const queryStart = target.indexOf("?");
@@ -316,5 +336,5 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
     if (!grant) return unavailableManagerResources(references);
     return Promise.all(references.map((reference) => resolveManagerResource(store, runtime, grant, reference)));
   };
-  return { serve, readManagerResources, close: () => store.close() };
+  return { serve, readManagerResources, collectUsage, close: () => { closed = true; store.close(); } };
 }

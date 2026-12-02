@@ -83,6 +83,17 @@ function runDetached(requestId: EventId, fingerprint: string): Promise<RuntimeSe
   });
 }
 
+export function observeCodexAttempt(store: OperationalStore, record: CodexObservationRecord,
+  launchProfile?: { model: string; profileIdentity: string }) {
+  const { taskId, sessionId, runId } = record.assignment;
+  const launch = store.eventsFor(taskId).find(({ details }) => details?.type === "policy_launch" &&
+    details.admissionId === record.admissionId && codexDigest(details.assignment) === codexDigest(record.assignment));
+  if (!launch || record.assignment.runtime !== "codex" || record.observation.usage.id !== `usage_${runId}`) return;
+  store.completionActuals.observe({ schemaVersion: 1, taskId, sessionId, runId, runtime: "codex", attemptId: record.admissionId,
+    startedAt: launch.occurredAt, ...launchProfile, ...(!launchProfile && terminalObservation(record.observation) && {
+      endedAt: record.observedAt, usage: record.observation.usage }) });
+}
+
 export class CodexDelegationService {
   readonly #store: OperationalStore;
 
@@ -117,6 +128,7 @@ export class CodexDelegationService {
     return records.flatMap((record) => {
       if (!this.#matchesRegistration(record, grants)
         || !config.assignments.some(({ taskId, sessionId }) => taskId === record.assignment.taskId && sessionId === record.assignment.sessionId)) return [];
+      if (terminalObservation(record.observation)) observeCodexAttempt(this.#store, record);
       return [{ assignment: record.assignment, observation: visibleCodexObservation(record) }];
     });
   }
@@ -155,13 +167,17 @@ export class CodexDelegationService {
     try {
       await policy.recordLaunch(admission.admissionId, assignment);
       const initial = executor.inspectAssignment(assignment);
-      await observations.save(record(initial));
+      const launch = record(initial);
+      await observations.save(launch);
+      observeCodexAttempt(this.#store, launch, { model: profile.model, profileIdentity });
       await acknowledge(initial.snapshot);
       const completion = executor.waitAssignment(assignment);
       for (;;) {
         const terminal = await Promise.race([completion, delay(observationIntervalMs).then(() => undefined)]);
         if (terminal) {
-          await observations.save(record(terminal));
+          const end = record(terminal);
+          await observations.save(end);
+          observeCodexAttempt(this.#store, end);
           policy.recordSettlement(admission.admissionId, assignment, terminal);
           if (terminal.usage.metering === "reported") this.#store.recordUsageObservation(terminal.usage, new Date().toISOString());
           return;

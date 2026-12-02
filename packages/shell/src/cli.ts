@@ -197,7 +197,16 @@ const server = createServer((request, response) => {
     else response.writeHead(500).end("Praxis is unavailable.");
   });
 });
+// Detached Codex writes at settlement. Replay its journal on startup; Hermes
+// can finish independently at any time, including while this host was down.
+function collectHermes() {
+  void overview?.collectUsage().catch(() => console.warn("Hermes usage is unavailable."));
+  try { hermesWorktrees?.collectCompletionActuals(); }
+  catch { console.warn("Completion accounting is unavailable; native receipts retained for replay."); }
+}
+const accounting = (hermesWorktrees || overview) && setInterval(collectHermes, 5_000).unref();
 server.once("close", () => {
+  clearInterval(accounting);
   void activity?.close();
   kanban?.close();
   overview?.close();
@@ -210,6 +219,8 @@ server.once("close", () => {
   projectKnowledge?.close();
 });
 server.listen(port, "127.0.0.1", () => {
+  collectHermes();
+  void codex?.list().catch(() => console.warn("Codex completion journal is unavailable."));
   void hermesWorktrees?.list().catch(() => {});
   const address = server.address();
   if (address !== null && typeof address !== "string") {

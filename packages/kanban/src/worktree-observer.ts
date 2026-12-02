@@ -27,6 +27,8 @@ const claimedShape = z.object({ lock: z.string().min(1), run_id: z.int().positiv
 const resultShape = z.object({ pid: z.int().positive(), exit_code: z.int(), claim_lock: z.string().min(1) });
 const worktreeReceiptLimit = 326;
 export type NativeWorktreeObservation = {
+  board?: string;
+  attempts?: { runId: string; startedAt: string; endedAt?: string; provider?: string; model?: string }[];
   taskId: string; status: string; runId?: string; outcome?: "completed" | "failed" | "unknown";
   workerSettled: boolean; release: boolean; summary?: string;
   collaboration?: z.infer<typeof collaborationShape>;
@@ -92,7 +94,32 @@ function readNativeWorktree(database: DatabaseSync, scope: NativeWorktreeScope, 
     + `AND run_id IS NOT NULL LIMIT ${worktreeReceiptLimit}`,
   ).all(task.id));
   const latest = runs[0];
+  const overrides = new Map<number, { provider?: string; model?: string }>();
+  if (columns.has("started_at")) {
+    let selected: { provider?: string; model?: string } = {};
+    const label = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/);
+    for (const event of database.prepare(`SELECT kind,run_id,CASE WHEN length(payload)<=16384 THEN payload END AS payload
+      FROM task_events WHERE task_id=? AND kind IN ('created','model_override_set','claimed') ORDER BY rowid`).iterate(task.id)) {
+      if (event.kind === 'claimed') { overrides.set(Number(event.run_id), selected); continue; }
+      const data = z.record(z.string(),z.unknown()).safeParse(parseEvent(typeof event.payload === 'string' ? event.payload : null));
+      const field = (name: string) => label.safeParse(data.success ? data.data[name] : null).data;
+      const provider = field(event.kind === 'created' ? 'provider_override' : 'provider');
+      const model = field(event.kind === 'created' ? 'model_override' : 'model');
+      selected = { ...(provider && {provider}), ...(model && {model}) };
+    }
+  }
+  // Historical receipts are scoped by the verified card, not the latest claim. Never
+  // attribute today's task-level provider override to a previous run.
+  const attempts = columns.has("started_at") ? database.prepare(`SELECT id,started_at,ended_at
+    FROM task_runs WHERE task_id=? ORDER BY id`).all(task.id).flatMap(row => {
+    const iso = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 253402300799
+      ? new Date(value * 1000).toISOString() : undefined;
+    const startedAt = iso(row.started_at), endedAt = iso(row.ended_at);
+    if (!startedAt || (row.ended_at !== null && (!endedAt || endedAt < startedAt))) return [];
+    return [{ runId: String(row.id), startedAt, ...(endedAt && { endedAt }), ...overrides.get(Number(row.id)) }];
+  }) : undefined;
   const observation: NativeWorktreeObservation = {
+    ...(attempts && { attempts }),
     taskId: task.id, status: task.status, runId: latest ? String(latest.id) : undefined,
     outcome: latest?.outcome === "completed" ? "completed" : latest?.ended_at ? "failed" : "unknown",
     workerSettled: false, release: false,
@@ -130,7 +157,7 @@ export function inspectNativeWorktrees(home: string, board: string, scopes: read
       for (const scope of scopes) {
         if (performance.now() >= deadline) break;
         const entry = readNativeWorktree(database, scope, columns, deadline);
-        if (entry) observed.set(scope.key, entry);
+        if (entry) observed.set(scope.key, entry.attempts ? { ...entry, board } : entry);
       }
     } finally { database.close(); }
   } catch { /* An unread or stale card cannot prove settlement. */ }

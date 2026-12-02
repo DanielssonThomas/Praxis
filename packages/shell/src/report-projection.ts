@@ -1,6 +1,36 @@
 import { providerDeliveryEventKindSchema } from "@praxis/contracts";
 import type { ReportDays, ReportMetric, ReportPreferences } from "@praxis/settings";
 import type { OperationalStore } from "@praxis/state";
+import type { ForecastIdentity, ForecastRanges, TaskId, TicketForecast } from "@praxis/contracts";
+
+/** Ticket detail input, separate from daily buckets. Never compare a partial sum to a whole-ticket forecast. */
+export function projectCompletionActuals(store: OperationalStore, identity: ForecastIdentity | TaskId) {
+  const attempts = store.completionActuals.history(identity);
+  const history = typeof identity === "string" ? [] : store.ticketForecasts.history(identity);
+  const pairs = attempts.flatMap(a => a.endedAt ? [{ start: Date.parse(a.startedAt), end: Date.parse(a.endedAt) }] : []);
+  const meters = attempts.flatMap(a => a.endedAt && a.usage?.metering === "reported" ? [a.usage] : []);
+  const metric = (values: number[]) => ({ observed: values.length ? values.reduce((a,b) => a+b, 0) : null,
+    covered: values.length, attempts: attempts.length });
+  const costs = meters.flatMap(m => m.cost ? [m.cost] : []);
+  const span = pairs.length ? Math.max(...pairs.map(p => p.end)) - Math.min(...pairs.map(p => p.start)) : undefined;
+  const actual = { activeMinutes: metric(pairs.map(p => (p.end-p.start)/60_000)),
+    elapsedMinutes: { observed: span === undefined ? null : span/60_000, covered: pairs.length, attempts: attempts.length },
+    inputTokens: metric(meters.flatMap(m => m.inputTokens ?? [])), outputTokens: metric(meters.flatMap(m => m.outputTokens ?? [])) };
+  const byCurrency = [...new Set(costs.map(c => c.currency))].map(currency => ({ currency,
+    ...metric(costs.filter(c => c.currency === currency).map(c => c.amount)) }));
+  const compare = (forecast?: TicketForecast) => {
+    if (!forecast) return null;
+    const position = (value: ReturnType<typeof metric> | undefined, range: { low: number; high: number }) =>
+      !value || value.observed === null || value.covered !== value.attempts ? null :
+        value.observed < range.low ? "below" : value.observed > range.high ? "above" : "within";
+    const cost = forecast.cost;
+    return { revision: forecast.revision, ranges: forecast.ranges, comparison: Object.fromEntries(
+      (Object.keys(forecast.ranges) as (keyof ForecastRanges)[]).map(k => [k, position(actual[k], forecast.ranges[k]!)])),
+      cost: cost.kind === "priced" ? { currency: cost.currency, range: cost.range,
+        comparison: position(byCurrency.find(c => c.currency === cost.currency), cost.range) } : null };
+  };
+  return { attempts, actual, costs: byCurrency, original: compare(history[0]), latest: compare(history.at(-1)) };
+}
 
 const providerMetrics = {
   "provider.pr_opened": "prsOpened",

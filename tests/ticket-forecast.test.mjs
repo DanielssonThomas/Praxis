@@ -13,6 +13,32 @@ const identity = { board: "default", cardId: "t_abcd1234" };
 const dimensions = { repository: "praxis", ticketClass: "feature", executor: "hermes", model: "model-a" };
 const sample = { ...dimensions, activeMinutes: 60, elapsedMinutes: 180, inputTokens: 2000, outputTokens: 500 };
 
+test("Reports compares original and latest minutes, retains partial token and currency coverage", async () => {
+  const { projectCompletionActuals } = await import('../packages/shell/dist/report-projection.js');
+  const store = new OperationalStore(':memory:');
+  try {
+    const forecasts = new TicketForecastService(store.ticketForecasts);
+    const tariff = {executor:'hermes',model:'model-a',currency:'USD',inputPerMillion:1,outputPerMillion:1};
+    for (const minutes of [1,2]) forecasts.revise({ identity, dimensions, samples:[], basis:'fixture', pricing:{kind:'tariff',tariff},
+      baseline:{activeMinutes:{low:minutes,high:minutes},inputTokens:{low:0,high:0},outputTokens:{low:0,high:0}} });
+    const first = { schemaVersion:1,taskId:'task_fixture',sessionId:'session_fixture',ticket:identity,runtime:'hermes',
+      runId:'1',attemptId:'1', startedAt:'2026-12-01T00:00:00Z',endedAt:'2026-12-01T00:01:00Z' };
+    const usage = { schemaVersion:1,id:'usage_first',sessionId:first.sessionId,metering:'reported',inputTokens:0,cost:{amount:0,currency:'EUR'} };
+    store.completionActuals.observe({...first,usage}); store.completionActuals.observe({...first,usage});
+    let report = projectCompletionActuals(store,identity);
+    assert.equal(report.original.comparison.activeMinutes,'within'); assert.equal(report.latest.comparison.activeMinutes,'below');
+    assert.equal(report.original.comparison.inputTokens,'within'); assert.equal(report.latest.cost.comparison,null);
+    assert.equal(report.original.comparison.outputTokens,null);
+    store.completionActuals.observe({...first,runId:'2',attemptId:'2',startedAt:'2026-12-01T00:03:00Z',endedAt:'2026-12-01T00:04:00Z'});
+    report = projectCompletionActuals(store,identity);
+    assert.deepEqual(report.actual.inputTokens,{observed:0,covered:1,attempts:2});
+    assert.equal(report.actual.elapsedMinutes.observed,4); assert.equal(report.latest.comparison.activeMinutes,'within');
+    assert.equal(report.latest.comparison.inputTokens,null); assert.deepEqual(report.costs,[{currency:'EUR',observed:0,covered:1,attempts:2}]);
+    assert.throws(() => store.completionActuals.observe({...first,endedAt:'2026-12-01T00:02:00Z'}), e => /Conflicting/.test(e.cause?.message));
+    assert.deepEqual(projectCompletionActuals(store,identity), report);
+  } finally {store.close();}
+});
+
 test("forecast service retains original and revised ranges by native card identity", () => {
   const store = new OperationalStore(":memory:");
   try {

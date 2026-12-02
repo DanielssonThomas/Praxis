@@ -56,7 +56,7 @@ test("detached Codex launch requires an exact durable and unexpired operator app
 });
 
 test("a reopened native worker journal retains one exact bounded result and usage receipt", async (t) => {
-  const { root } = await fixture(t);
+  const { root, store } = await fixture(t);
   const { CodexObservationJournal, visibleCodexObservation } = await module("-journal");
   const journal = new CodexObservationJournal(join(root, "observations"));
   const assignment = { schemaVersion: 1, taskId, sessionId, runtime: "codex", runId: "worker_fixture_exact" };
@@ -77,6 +77,15 @@ test("a reopened native worker journal retains one exact bounded result and usag
   await journal.save(settled);
   assert.deepEqual(await reopened.list(), [settled]);
   assert.deepEqual(visibleCodexObservation(settled, now + 10_001), settled.observation);
+  const { observeCodexAttempt } = await module("");
+  const launchAt = new Date(now - 1000).toISOString();
+  store.appendEvent({ schemaVersion:1, id:'event_exact_launch', kind:'task.delegation_launched', subject:{kind:'task',id:taskId},
+    occurredAt:launchAt, details:{type:'policy_launch',admissionId,assignment} });
+  observeCodexAttempt(store, record, { model:'fixture', profileIdentity:'b'.repeat(64) });
+  for (const end of [...await reopened.list(), ...await reopened.list()]) observeCodexAttempt(store, end);
+  assert.deepEqual(store.completionActuals.history(taskId), [{ schemaVersion:1, taskId, sessionId, runtime:'codex',
+    runId:assignment.runId, attemptId:admissionId, model:'fixture', profileIdentity:'b'.repeat(64),
+    startedAt:launchAt, endedAt:settled.observedAt, usage }]);
 });
 
 test("authority files stay outside the source and worker roots through both direct paths and symlinks", async (t) => {

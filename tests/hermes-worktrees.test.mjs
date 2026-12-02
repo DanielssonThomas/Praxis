@@ -306,6 +306,37 @@ function publishNativeAttempt(file, ownerPid, status = "archived", { rowPid = nu
   } finally { database.close(); }
 }
 
+test("headless host settles attempts without Overview and replays after restart", { timeout: 40_000 }, async t => {
+  const { host, open, boardDatabase, database } = await prepare(t);
+  assert.equal((await host.request("/api/activity/decision", await approval(host))).body.state, "resolved");
+  const store = new OperationalStore(database);
+  const board = new DatabaseSync(boardDatabase);
+  try {
+    const ticket = { board: 'default', cardId: 't_abcd1234' };
+    board.exec(`ALTER TABLE task_runs ADD COLUMN started_at INTEGER;
+      INSERT INTO task_events VALUES ('created','t_abcd1234',NULL,'{"provider_override":"fixture-a"}'),
+        ('claimed','t_abcd1234',38,NULL);
+      INSERT INTO task_runs VALUES (38,'t_abcd1234','running',NULL,NULL,NULL,'first',100)`);
+    const history = () => store.completionActuals.history(ticket);
+    await until(() => history().length === 1, 'background native start');
+    assert.equal(history()[0].endedAt, undefined);
+    board.exec(`UPDATE task_runs SET status='blocked', outcome='blocked',ended_at=110 WHERE id=38;
+      INSERT INTO task_events VALUES ('model_override_set','t_abcd1234',NULL,'{"provider":"fixture-b"}'),
+        ('claimed','t_abcd1234',41,NULL);
+      INSERT INTO task_runs VALUES (41,'t_abcd1234','done','completed',170,NULL,'retry',140)`);
+    await until(() => history().length === 2, 'background terminal pairs');
+    const { projectCompletionActuals } = await import('../packages/shell/dist/report-projection.js');
+    const report = () => projectCompletionActuals(store, ticket);
+    const before = report();
+    assert.deepEqual(before.attempts.map(a => [a.attemptId,a.provider]), [['38','fixture-a'],['41','fixture-b']]);
+    assert.equal(before.actual.activeMinutes.observed, 40/60);
+    assert.equal(before.actual.elapsedMinutes.observed, 70/60);
+    assert.deepEqual(before.actual.inputTokens, { observed:null, covered:0, attempts:2 });
+    await host.close(); await open();
+    assert.deepEqual(report(), before);
+  } finally { board.close(); store.close(); }
+});
+
 test("worker settlement accepts a departed launcher only when it is tied to the exact interpreter claim", { timeout: 30_000 }, async (t) => {
   const { host, boardDatabase, native } = await prepare(t);
   assert.equal((await host.request("/api/activity/decision", await approval(host))).body.state, "resolved");
