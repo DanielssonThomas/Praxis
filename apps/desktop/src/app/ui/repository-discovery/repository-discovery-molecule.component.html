@@ -13,6 +13,13 @@
         </div>
       }
       <div class="actions">
+        @for (path of suggestions(); track path) {
+          <button praxisButton type="button" [disabled]="agreed().length >= 4" (click)="include(path)">Include suggested folder: {{ path }}</button>
+        }
+      </div>
+      <p>Agreed search roots</p>
+      <ul aria-label="Agreed search roots">@for (path of agreed(); track path) { <li>{{ path }}</li> }</ul>
+      <div class="actions">
         <button praxisButton type="button" (click)="addRoot()" [disabled]="roots().length >= 4">Add folder</button>
         <button praxisButton type="submit">Scan selected folders</button>
       </div>
@@ -25,6 +32,15 @@
   @if (report(); as found) {
     <div class="coverage" aria-label="Scan coverage">
       <p>{{ found.scannedDirectories }} folders inspected. {{ found.excludedCount }} exclusions. {{ found.failureCount }} failures.</p>
+      @if (counts(); as total) {
+        <p>Found: {{ total.found }} · Already registered: {{ total.registered }}</p>
+      } @else { <p>Checkout registration breakdown unavailable for this older report.</p> }
+      @if (found.skippedCount != null && found.inaccessibleCount != null) {
+        <p>Skipped: {{ found.skippedCount }} · Excluded: {{ found.excludedCount }} · Inaccessible: {{ found.inaccessibleCount }}</p>
+      } @else { <p>Exact skipped and inaccessible totals unavailable for this older report.</p> }
+      @for (root of found.retryableRoots; track root) {
+        <button praxisButton type="button" [disabled]="disabled()" (click)="retry(root)">Retry inaccessible root: {{ root }}</button>
+      }
       @if (found.scannedRoots.length) {
         <details>
           <summary>Selected scan roots</summary>
@@ -42,8 +58,8 @@
         <details open>
           <summary>Incomplete coverage</summary>
           @if (found.limited) { <p>Part of the selected scope exceeded the scan limits. Scan smaller folders for fuller coverage.</p> }
-          <ul>@for (issue of found.failures; track $index) { <li>{{ issue.path }} · {{ reasons[issue.reason] }}</li> }</ul>
-          @if (found.failureCount > found.failures.length) { <p>Only the first {{ found.failures.length }} failures are listed.</p> }
+          <ul>@for (issue of found.failures; track $index) { <li>{{ issue.reason === 'unavailable' ? 'Inaccessible' : 'Skipped' }}: {{ issue.path }} · {{ reasons[issue.reason] }}</li> }</ul>
+          @if (found.failureCount > found.failures.length) { <p>Path details retained for {{ found.failures.length }} of {{ found.failureCount }} failures.</p> }
         </details>
       }
     </div>
@@ -59,6 +75,8 @@
                   <span>{{ candidate.label }} <small>{{ candidate.path }}</small></span>
                 </label>
                 <p class="relationship">
+                  @if (candidate.alreadyRegistered === true) { <span>Already registered at this path</span> }
+                  @if (candidate.alreadyRegistered === false) { <span>Found Git checkout</span> }
                   @if (candidate.linked) { <span>Linked worktree</span> }
                   @if (candidate.parent) { <span>Submodule</span> }
                   @if (candidate.remoteLabel) { <span>{{ candidate.remoteLabel }}</span> }

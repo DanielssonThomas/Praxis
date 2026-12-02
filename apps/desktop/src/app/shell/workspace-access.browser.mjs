@@ -273,13 +273,22 @@ for (const reopenBeforeGo of [false, true, "scan"]) test(
         sessionStorage.removeItem("fixture-enrollment-pending");
         return registry();
       }
-      if (command === "workspace_repository_discovery" && args.request.action === "read") return { stage: "registry", data: { repositories: [] } };
+      if (command === "workspace_repository_discovery" && args.request.action === "read") return { stage: "registry", data: { repositories: [{ id: "known", name: "Known", alias: "Known", checkouts: [{ id: "repair", path: "C:/fixture/repair" }, { id: "other", path: "C:/fixture/unselected" }] }] } };
       if (command === "workspace_repository_discovery" && args.request.action === "scan") {
         window.discoveryFixture.scanned += 1;
         window.discoveryFixture.roots.push(args.request.data.roots);
         window.discoveryFixture.scanIds.push(args.request.data.scanId);
         await new Promise((resolve) => { reportScan = resolve; });
-        const replacement = args.request.data.roots[0] === "C:/fixture/edited";
+        const retry = args.request.data.roots[0] === "C:/fixture/repair";
+        const replacement = args.request.data.roots[0] === "C:/fixture/edited" || retry;
+        if (replacement) return { stage: "report", data: {
+          scannedRoots: ["C:/fixture/edited", ...(retry ? ["C:/fixture/repair"] : [])], scannedDirectories: retry ? 2 : 1,
+          excluded: [{ path: "C:/fixture/edited/dist", reason: "generated" }], excludedCount: 1,
+          failures: [{ path: "C:/fixture/edited/broken", reason: "invalid_metadata" }, ...(retry ? [] : [{ path: "C:/fixture/repair", reason: "unavailable" }])],
+          failureCount: retry ? 1 : 2, skippedCount: 1, inaccessibleCount: retry ? 0 : 1, retryableRoots: retry ? [] : ["C:/fixture/repair"],
+          partial: true, limited: false, cancelled: false, candidates: [
+            { key: "edited-candidate", group: "group", label: "Project", path: "C:/fixture/edited/project", alreadyRegistered: false },
+            { key: "known", group: "known", label: "Known", path: "C:/fixture/edited/known", alreadyRegistered: true }] } };
         return { stage: "report", data: { scannedRoots: args.request.data.roots, scannedDirectories: 1, excluded: [{ path: "C:/fixture/node_modules", reason: "generated" }], excludedCount: 1,
           failures: [], failureCount: 0, limited: false, partial: false, cancelled: false, candidates: [{ key: replacement ? "edited-candidate" : "candidate", group: "group", label: "Project", path: replacement ? "C:/fixture/edited/project" : "C:/fixture/workspace/project", linked: false, parent: null, remoteLabel: null, alias: null }] } };
       }
@@ -316,6 +325,7 @@ for (const reopenBeforeGo of [false, true, "scan"]) test(
   assert.equal(await page.evaluate(() => window.discoveryFixture.scanned), 0);
   assert.equal(await enrollment.getByRole("textbox", { name: "Search folder 1" }).inputValue(), "C:/fixture/workspace");
   if (reopenBeforeGo === "scan") {
+    await enrollment.getByRole("list", { name: "Agreed search roots" }).getByText("C:/fixture/workspace").waitFor();
     const root = enrollment.getByRole("textbox", { name: "Search folder 1" });
     const scan = enrollment.getByRole("button", { name: "Scan selected folders" });
     await scan.click();
@@ -335,11 +345,21 @@ for (const reopenBeforeGo of [false, true, "scan"]) test(
     await enrollment.getByText("Enter or choose a folder to scan, or defer discovery to continue later.").waitFor();
     assert.equal(await page.evaluate(() => window.discoveryFixture.scanned), 1);
     await root.fill("C:/fixture/edited");
+    await enrollment.getByRole("button", { name: "Include suggested folder: C:/fixture/repair" }).click();
+    await enrollment.getByRole("list", { name: "Agreed search roots" }).getByText("C:/fixture/repair").waitFor();
+    assert.deepEqual(await enrollment.getByRole("list", { name: "Agreed search roots" }).getByRole("listitem").allTextContents(), ["C:/fixture/edited", "C:/fixture/repair"]);
     await scan.click();
-    assert.deepEqual(await page.evaluate(() => window.discoveryFixture.roots), [["C:/fixture/workspace"], ["C:/fixture/edited"]]);
+    assert.deepEqual(await page.evaluate(() => window.discoveryFixture.roots), [["C:/fixture/workspace"], ["C:/fixture/edited", "C:/fixture/repair"]]);
     await page.evaluate(() => window.discoveryFixture.releaseScan());
     await enrollment.getByText("C:/fixture/edited/project", { exact: true }).waitFor();
     await enrollment.getByRole("checkbox", { name: /Project/ }).check();
+    await enrollment.getByText("Found: 1 · Already registered: 1").waitFor();
+    await enrollment.getByText("Skipped: 1 · Excluded: 1 · Inaccessible: 1").waitFor();
+    await enrollment.getByRole("button", { name: "Retry inaccessible root: C:/fixture/repair" }).click();
+    assert.deepEqual(await page.evaluate(() => window.discoveryFixture.roots.slice(2)), [["C:/fixture/repair"]]);
+    await page.evaluate(() => window.discoveryFixture.releaseScan());
+    await enrollment.getByText("Skipped: 1 · Excluded: 1 · Inaccessible: 0").waitFor();
+    assert.equal(await enrollment.getByRole("checkbox", { name: /Project/ }).isChecked(), true);
     await enrollment.getByRole("button", { name: "Register selected checkouts" }).click();
     await page.waitForFunction(() => window.discoveryFixture.registrations.length === 1);
     assert.deepEqual(await page.evaluate(() => window.discoveryFixture.registrations[0].entries), [{ candidate: "edited-candidate", alias: "Project" }]);

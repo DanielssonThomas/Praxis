@@ -290,6 +290,9 @@ export type DiscoveryReport_Deserialize = {
 	excludedCount: number,
 	failures: DiscoveryIssue[],
 	failureCount: number,
+	skippedCount?: number | null,
+	inaccessibleCount?: number | null,
+	retryableRoots?: string[] | null,
 	limited: boolean,
 	partial: boolean,
 	cancelled: boolean,
@@ -303,6 +306,9 @@ export type DiscoveryReport_Serialize = {
 	excludedCount: number,
 	failures: DiscoveryIssue[],
 	failureCount: number,
+	skippedCount: number | null,
+	inaccessibleCount: number | null,
+	retryableRoots: string[] | null,
 	limited: boolean,
 	partial: boolean,
 	cancelled: boolean,
@@ -1776,6 +1782,7 @@ export type RepositoryCandidate_Deserialize = {
 	parent?: string | null,
 	remoteLabel?: string | null,
 	alias?: string | null,
+	alreadyRegistered?: boolean | null,
 };
 
 export type RepositoryCandidate_Serialize = {
@@ -1787,6 +1794,7 @@ export type RepositoryCandidate_Serialize = {
 	parent: string | null,
 	remoteLabel: string | null,
 	alias: string | null,
+	alreadyRegistered: boolean | null,
 };
 
 export type RepositoryRegistry = {
