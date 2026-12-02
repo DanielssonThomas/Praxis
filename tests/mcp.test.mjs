@@ -72,6 +72,24 @@ async function fixture(t, runtime) {
   };
 }
 
+test("prepared inspection distinguishes an unsubmitted card from a cached receipt", async (t) => {
+  const { connect, store } = await fixture(t);
+  const key = 'fixture-worktree';
+  store.workerWorktrees.reserve({ schemaVersion: 1, id: key, requestId: 'event_prepared', taskId: task.id,
+    sessionId: session.id, path: 'private-path', assignee: 'fixture', preparation: 'ready', dispatch: 'unsubmitted' });
+  const client = await connect(observerToken);
+  const inspect = async () => (await call(client, 'inspect_worker', { sessionId: session.id })).structuredContent.runtime;
+  assert.match((await inspect()).reason, /unsubmitted/i);
+  store.workerWorktrees.advance(store.workerWorktrees.find(key), { dispatch: 'queued', native: {
+    taskId: 't_abcd1234', status: 'ready', runId: 'outdated' } });
+  const cached = await inspect();
+  assert.equal(cached.provenance, 'cached');
+  assert.equal(cached.taskId, 't_abcd1234');
+  assert.equal(cached.status, 'ready');
+  assert.equal(cached.runId, undefined);
+  assert.doesNotMatch(JSON.stringify(cached), /private-path|outdated|fixture-worktree/);
+});
+
 function report(overrides = {}) {
   return {
     submissionId: "event_fixture1",

@@ -115,6 +115,16 @@ export class WorkerWorktrees {
     return row && decode(row);
   }
 
+  preparedSession(session: SessionId, task: TaskId) {
+    // Session and request are unique. Match immutable payload linkage before exposing the lookup scope.
+    return this.database.prepare(`SELECT id AS key, path, json_extract(payload,'$.assignee') AS assignee,
+      json_extract(payload,'$.dispatch') AS dispatch, json_extract(payload,'$.native.taskId') AS taskId,
+      json_extract(payload,'$.native.status') AS status FROM worker_worktree WHERE session_id=? AND task_id=?
+      AND session_id=json_extract(payload,'$.sessionId') AND task_id=json_extract(payload,'$.taskId')
+      AND request_id=json_extract(payload,'$.requestId') AND id=json_extract(payload,'$.id') AND path=json_extract(payload,'$.path')`).get(session, task) as
+      { key: string; path: string; assignee: string; dispatch: Dispatch; taskId: string | null; status: string | null } | undefined;
+  }
+
   findRequest(id: EventId) {
     const row = this.database.prepare("SELECT revision, payload FROM worker_worktree WHERE request_id = ?").get(id) as Stored | undefined;
     return row && decode(row);
