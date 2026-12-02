@@ -752,6 +752,8 @@ test("native done needs exact owner settlement and preserves dirty approved work
   const preflight = await f.request({ kind: "list", workspaceId: f.workspaceId });
   assert.equal(preflight.body.requests[0].result.retryAvailable, true);
   assert.equal(preflight.body.requests[0].result.application, undefined);
+  assert.match(preflight.body.requests[0].result.detail, /untracked files.+move generated files.+retry verification/i);
+  assert.doesNotMatch(preflight.body.requests[0].result.detail, /generated-output\.txt/);
   await rm(generated);
   assert.equal((await f.request(retry)).status, 200);
   const settled = await until(() => {
