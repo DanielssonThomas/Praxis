@@ -2,6 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { planDay } from '../packages/shell/dist/daily-plan.js';
 
+test('Daily plan is a workspace destination from Manager and Overview', async () => {
+  const { resolveCommand } = await import('../apps/desktop/src/app/shell/shell-navigation.ts');
+  for (const origin of ['manager', 'overview']) {
+    const result = resolveCommand('/today', origin);
+    assert.equal(result.kind, 'navigate');
+    assert.equal(result.view.label, 'Daily plan');
+  }
+});
+
 // Minute offsets from the caller's local working-day origin (09:00 here).
 const ticket = (n, duration, extra = {}) => ({
   id: `default:t_0000000${n}`, repo: 'repo-one', priority: 10 - n,
