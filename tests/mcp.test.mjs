@@ -21,7 +21,7 @@ const observerToken = "fixture-observer-token-that-is-long-enough";
 const occurredAt = "2026-07-28T10:30:00Z";
 const digest = (token) => createHash("sha256").update(token).digest("hex");
 
-async function fixture(t, runtime) {
+async function fixture(t, runtime, options = {}) {
   const directory = await mkdtemp(join(tmpdir(), "praxis-mcp-"));
   const database = join(directory, "state.sqlite");
   const store = new OperationalStore(database);
@@ -43,7 +43,7 @@ async function fixture(t, runtime) {
       actionKinds: [],
     },
   ];
-  const server = createPraxisMcpServer({ store, grants, runtime });
+  const server = createPraxisMcpServer({ store, grants, runtime, ...options });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const url = new URL(`http://127.0.0.1:${server.address().port}/mcp`);
@@ -88,6 +88,25 @@ test("prepared inspection distinguishes an unsubmitted card from a cached receip
   assert.equal(cached.status, 'ready');
   assert.equal(cached.runId, undefined);
   assert.doesNotMatch(JSON.stringify(cached), /private-path|outdated|fixture-worktree/);
+});
+
+test('only the queued managed reporter can request its fixed checkpoint', async t => {
+  const {connect,store} = await fixture(t, undefined, {managedReporting:true,managedBoard:{home:'unused',slug:'default'}});
+  const token='managed-checkpoint-credential-for-fixture-only';
+  const record={id:'worker_fixture',requestId:'event_capture',taskId:otherTask.id,sessionId:otherSession.id,path:'fixture-path',preparation:'ready',dispatch:'unsubmitted'};
+  assert(store.workerWorktrees.reserve(record));
+  assert(store.workerWorktrees.reserveReporting(record.requestId,'fixture',digest(token)));
+  store.workerWorktrees.advance(store.workerWorktrees.find(record.id),{dispatch:'queued'});
+  const client=await connect(token), staticClient=await connect();
+  assert(!(await staticClient.listTools()).tools.some(t=>t.name==='capture_checkpoint'));
+  const tool=(await client.listTools()).tools.find(t=>t.name==='capture_checkpoint');
+  assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(),['check','sessionId']);
+  const capture=(input)=>call(client,'capture_checkpoint',input);
+  assert.equal((await capture({sessionId:session.id,check:'workspace'})).structuredContent.code,'forbidden');
+  for(const input of [{check:'npm run custom'}, {check:'workspace',ownedPaths:['other']}, {check:'workspace',command:'custom'}]) {
+    assert.equal((await capture({sessionId:otherSession.id,...input})).isError,true);
+  }
+  assert.equal((await capture({sessionId:otherSession.id,check:'workspace'})).isError,true,'missing retained authority');
 });
 
 function report(overrides = {}) {

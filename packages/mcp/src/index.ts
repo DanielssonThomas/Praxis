@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import assert from "node:assert/strict";
+import { capturePreparedInput } from "./worker-checkpoint.js";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -185,8 +187,51 @@ export async function inspectScopedWorker({ store, runtime, managedBoard }: Pick
   return { session, runtime: { availability: "available" as const, snapshot } };
 }
 
-function makeMcp({ store, runtime, managedBoard, memory, skills }: Options, grant: Grant, curator: Grant | undefined): McpServer {
+async function captureManaged(store: OperationalStore, board: NonNullable<Options['managedBoard']>, grant: Grant, sessionId: SessionId) {
+  permitSession(grant, sessionId);
+  const digest = (v: unknown) => tokenDigest(JSON.stringify(v));
+  const authority = async () => {
+    const binding = required(store.workerWorktrees.reporting(grant.tokenDigest));
+    assert(binding.dispatch === 'queued' && binding.sessionId === sessionId && grant.principalId === `principal_managed_${binding.identity}`);
+    const { taskId, requestId } = binding; permitTask(grant, taskId);
+    const task = required(store.getTask(taskId)), session = required(store.getSession(sessionId));
+    const {record, revision} = required(store.workerWorktrees.findRequest(requestId));
+    const enrolled = required(store.managerDelegations.request(requestId));
+    assert(record.staged && record.preparation === 'ready' && record.retention === 'active' && record.native && record.dispatch === 'queued');
+    assert(record.requestId === requestId && enrolled.requestId === requestId && session.taskId === taskId && record.taskId === taskId && enrolled.taskId === taskId && record.sessionId === sessionId && enrolled.sessionId === sessionId);
+    assert(record.source.workspaceId === enrolled.workspaceId && store.workspaces.requireSelected(enrolled.workspaceId).root === record.source.workspaceRoot);
+    assert(digest(store.workspaces.registeredCheckout(enrolled.workspaceId,enrolled.repositoryId,enrolled.checkoutId)) === enrolled.checkoutIdentity);
+    assert(enrolled.profile.identity === binding.identity && enrolled.profile.name === record.assignee && store.managerDelegations.profile(enrolled.workspaceId)?.identity === binding.identity);
+    const request = required(store.getEvent(requestId)); const details = request.details;
+    assert(request.kind === 'action.requested' && details?.type === 'action_request' && details.actorId === 'principal_praxis_local_delegation');
+    const {action,actorId} = details; assert(action.kind === 'task.delegate' && action.target.kind === 'task' && action.target.id === taskId);
+    const mode=record.projectReadiness?.mode; assert(mode);
+    // Earlier admissions retained the digest and preparation mode, not the numeric capacity.
+    assert([1,2,3,4].some(capacity => digest(store.workerWorktrees.scopeDigestInput({requestId, action, actorId},
+      {...enrolled, assignee:record.assignee},task,session,record.source,record.board,mode,capacity)) === record.scopeDigest));
+    const stages = store.eventsFor(action.id).flatMap(({details:d})=>d?.type === 'action_lifecycle' && d.requestId === requestId && d.actionId === action.id ? [d.transition] : []);
+    const [evaluation,decision,settlement] = stages;
+    assert(stages.length === 3 && evaluation.stage === 'evaluation' && decision.stage === 'decision' && settlement.stage === 'settlement');
+    assert(evaluation.value.mode === 'approval' && decision.value.kind === 'approve' && evaluation.value.approval.actionId === action.id && decision.value.approvalId === evaluation.value.approval.id);
+    assert(evaluation.value.scopeDigest === record.scopeDigest && decision.value.scopeDigest === record.scopeDigest && settlement.value.outcome === 'resolved' && settlement.value.native.sessionId === sessionId && settlement.value.native.taskId === taskId);
+    const live=await inspectNativeWorktree(board.home,board.slug,{key:record.id,path:record.path,assignee:record.assignee,taskId:record.native.taskId});
+    assert(live?.activeRunId && live.status === 'running' && live.taskId === record.native.taskId);
+    return {record, paths:enrolled.ownedPaths, revision, runId:live.activeRunId, approval:evaluation.value.approval.id};
+  };
+  const before=await authority(); const input=capturePreparedInput(before.record,before.paths);
+  assert.deepEqual(await authority(),before);
+  const receipt={ kind:'host_capture', check:'workspace', sessionId, approval:before.approval, scopeDigest:before.record.scopeDigest,
+    runId:before.runId, base:before.record.source.revision, ...input };
+  const id=digest(receipt); assert(store.workerWorktrees.retainCheckpoint(id,before.record.requestId,JSON.stringify(receipt)));
+  return {id,...receipt};
+}
+
+function makeMcp({ store, runtime, managedBoard, memory, skills }: Options, grant: Grant, curator: Grant | undefined, managed = false): McpServer {
   const mcp = new McpServer({ name: "praxis", version: "1.0.0" });
+  if (managed && managedBoard) mcp.registerTool('capture_checkpoint', {
+    description:'Attest the approved changed input of the active prepared Windows worker. Does not execute a check.',
+    inputSchema:z.strictObject({sessionId:sessionIdSchema, check:z.literal('workspace')}),
+  }, ({sessionId}) => answer(()=>captureManaged(store,managedBoard,grant,sessionId)));
   mcp.registerTool("inspect_task", {
     description: "Read a task in the authenticated principal's scope.",
     inputSchema: z.strictObject({ taskId: taskIdSchema }),
@@ -438,7 +483,7 @@ export function createPraxisMcpServer(options: Options) {
       return;
     }
 
-    const mcp = makeMcp(options, grant, curator);
+    const mcp = makeMcp(options, grant, curator, Boolean(binding && binding.dispatch === 'queued'));
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     response.setHeader("Cache-Control", "no-store");
     response.once("close", () => { void mcp.close().catch(() => {}); });
