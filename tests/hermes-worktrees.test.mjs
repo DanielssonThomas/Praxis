@@ -291,7 +291,7 @@ function publishNativeAttempt(file, ownerPid, status = "archived", { rowPid = nu
     database.prepare("UPDATE tasks SET status=?").run(status);
     const run = database.prepare("INSERT INTO task_runs VALUES (?, ?, ?, ?, 1, ?, ?)");
     const event = database.prepare("INSERT INTO task_events VALUES (?, ?, ?, ?)");
-    const fingerprint = process.platform === "win32" ? "|179598754149" : "fixture-boot|1";
+    const fingerprint = process.platform === "win32" ? "|1.5" : "fixture-boot|1";
     for (const id of afterBlocked ? [1, 2] : [1]) {
       const blocked = afterBlocked && id === 1;
       const claim = "fixture-claim-" + id;
