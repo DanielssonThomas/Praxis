@@ -2,6 +2,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
+import { differentWindowsProcessBirth } from "./windows-process-identity.js";
 
 export type NativeWorktreeScope = { key: string; path: string; assignee: string; taskId?: string };
 const nativeId = z.string().regex(/^t_[a-f0-9]{8,64}$/);
@@ -34,9 +35,10 @@ const handoffItems = z.array(z.string().trim().min(1).max(350).refine((value) =>
 const collaborationShape = z.strictObject({ facts: handoffItems, decisions: handoffItems, messages: handoffItems, evidence: handoffItems });
 const collaborationMetadata = z.object({ praxisCollaboration: collaborationShape });
 
-function mayBeAlive(pid: number): boolean {
-  try { process.kill(pid, 0); return true; }
+function mayBeAlive(pid: number, startedAt: string, deadline: number): boolean {
+  try { process.kill(pid, 0); }
   catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+  return process.platform !== "win32" || performance.now() >= deadline || !differentWindowsProcessBirth(pid, startedAt);
 }
 
 function parseEvent(value: string | null) {
@@ -44,7 +46,7 @@ function parseEvent(value: string | null) {
   try { return JSON.parse(value) as unknown; } catch { return; }
 }
 
-function boundWorkerSettled(attempt: z.infer<typeof runShape>, events: z.infer<typeof eventShape>[]) {
+function boundWorkerSettled(attempt: z.infer<typeof runShape>, events: z.infer<typeof eventShape>[], deadline: number) {
   const proof = events.filter(({ run_id }) => run_id === attempt.id);
   const bound = proof.filter(({ kind }) => kind === "worker_bound");
   const result = proof.filter(({ kind }) => kind === "worker_result");
@@ -53,23 +55,23 @@ function boundWorkerSettled(attempt: z.infer<typeof runShape>, events: z.infer<t
   const ended = resultShape.safeParse(parseEvent(result[0].payload));
   if (!owner.success || !ended.success || owner.data.pid !== ended.data.pid ||
     owner.data.claim_lock !== ended.data.claim_lock || owner.data.claim_lock !== attempt.claim_lock ||
-    mayBeAlive(owner.data.pid)) return false;
+    mayBeAlive(owner.data.pid, owner.data.started_at, deadline)) return false;
   const spawned = proof.filter(({ kind }) => kind === "spawned");
   if (spawned.length === 0) return attempt.worker_pid === null || attempt.worker_pid === owner.data.pid;
   if (spawned.length !== 1) return false;
   const launcher = processShape.safeParse(parseEvent(spawned[0].payload));
   if (!launcher.success || (attempt.worker_pid !== null && attempt.worker_pid !== owner.data.pid &&
     attempt.worker_pid !== launcher.data.pid)) return false;
-  if (launcher.data.pid === owner.data.pid) return true;
+  if (launcher.data.pid === owner.data.pid) return launcher.data.started_at === owner.data.started_at;
   // Managed Hermes uses a dispatcher process and a separate bound interpreter on the same claim.
   const claimed = proof.filter(({ kind }) => kind === "claimed");
   if (claimed.length !== 1) return false;
   const claim = claimedShape.safeParse(parseEvent(claimed[0].payload));
   return claim.success && claim.data.run_id === attempt.id && claim.data.lock === attempt.claim_lock &&
-    !mayBeAlive(launcher.data.pid);
+    !mayBeAlive(launcher.data.pid, launcher.data.started_at, deadline);
 }
 
-function readNativeWorktree(database: DatabaseSync, scope: NativeWorktreeScope, columns: Set<unknown>): NativeWorktreeObservation | undefined {
+function readNativeWorktree(database: DatabaseSync, scope: NativeWorktreeScope, columns: Set<unknown>, deadline: number): NativeWorktreeObservation | undefined {
   const tasks = z.array(taskShape).parse(database.prepare(
     "SELECT id,status,assignee,workspace_kind,workspace_path,current_run_id,claim_lock,claim_expires,worker_pid "
     + "FROM tasks WHERE idempotency_key=? LIMIT 2",
@@ -101,7 +103,7 @@ function readNativeWorktree(database: DatabaseSync, scope: NativeWorktreeScope, 
       task.claim_expires !== null || task.worker_pid !== null || !latest ||
       runs.length > 64 || events.length >= worktreeReceiptLimit) return observation;
   observation.workerSettled = runs.every((attempt) => attempt.status !== "running" && attempt.ended_at !== null &&
-    boundWorkerSettled(attempt, events));
+    boundWorkerSettled(attempt, events, deadline));
   observation.release = task.status === "archived" && observation.workerSettled;
   if (observation.workerSettled && latest.summary?.trim()) observation.summary = latest.summary.trim();
   if (observation.workerSettled && observation.outcome === "completed") {
@@ -127,7 +129,7 @@ export function inspectNativeWorktrees(home: string, board: string, scopes: read
       const deadline = performance.now() + 500;
       for (const scope of scopes) {
         if (performance.now() >= deadline) break;
-        const entry = readNativeWorktree(database, scope, columns);
+        const entry = readNativeWorktree(database, scope, columns, deadline);
         if (entry) observed.set(scope.key, entry);
       }
     } finally { database.close(); }
