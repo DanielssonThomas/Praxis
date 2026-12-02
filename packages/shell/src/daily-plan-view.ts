@@ -36,7 +36,8 @@ export function previewDay(workspace: string, origin: number, zone: string, day:
   return { workspace, day: clock(origin + day.open * 60_000, zone), zone, budget: `${day.budget.currency} ${day.budget.remaining}`, tickets: rows.map(r => ({
     id: r.ticketId, title: r.ticketId, lane: r.workerId ?? 'Unassigned', baseline: `${forecast(original.get(r.ticketId)?.forecast)} · ${baseline.get(r.ticketId)?.workerId ?? 'Unassigned'} · finish ${time(baseline.get(r.ticketId)?.finish ?? null) ?? 'not established'}`,
     revised: forecast(revisions.get(r.ticketId)), start: time(r.earliestStart), finish: time(r.finish), decision: r.finish === null ? 'Wait' : 'Projected start',
-    blocker: r.reason.blocker ?? null, reason: [reasons[r.reason.code], r.reason.resource, r.finishBasis].filter(Boolean).join(' · '),
+    blocker: r.reason.blocker ?? null, reason: [r.reason.code === 'working-hours' && r.earliestStart === day.open && day.now < day.open
+      ? `Starts at the configured opening, ${time(day.open)}.` : reasons[r.reason.code], r.reason.resource, r.finishBasis].filter(Boolean).join(' · '),
     carry: r.finish === null ? 'Reassess next working day; no start reserved.' : 'None projected.',
   })) };
 }

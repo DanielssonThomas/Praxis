@@ -32,6 +32,7 @@ for (const origin of ['manager','overview']) test(`${origin}: keyboard Daily pla
   assert.equal(await plan.locator('li').count(),4);
   assert.match(await plan.innerText(),/3 Dec 2026.*00:10.*Europe\/Helsinki/);
   assert.match(await plan.innerText(),/USD 5/);
+  assert.match(await plan.innerText(),/Starts at the configured opening, .*00:10/);
   for (const [id,lane,start,finish] of [['PAX-17','w1','00:10','01:10'],['PAX-26','w2','00:10','00:45'],['PAX-33','w2','00:45','01:00']]) {
     const group = plan.locator('section').filter({has:page.getByRole('heading',{name:lane,exact:true})});
     const row = group.locator('li').filter({hasText:id}); assert.match(await row.innerText(),new RegExp(`${start}.*${finish}`));
