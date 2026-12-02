@@ -12,6 +12,7 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import { withDownloadStore } from "../packages/shell/dist/project-preparation/cache.js";
 import { prepareProject } from "../packages/shell/dist/project-preparation/index.js";
+import { inspectProject } from "../packages/shell/dist/project-preparation/project.js";
 import { findManager, npmArgumentParser, preparationEnvironment, runTool } from "../packages/shell/dist/project-preparation/tools.js";
 
 const execute = promisify(execFile);
@@ -21,6 +22,21 @@ const revision = "1".repeat(40);
 const tarballPath = `/${dependency}/-/${dependency}-${version}.tgz`;
 const pnpmConfig = "nodeLinker: isolated\npackageImportMethod: copy\nenableGlobalVirtualStore: false\n"
   + "sideEffectsCache: false\nallowBuilds:\n  praxis-cache-fixture: true\nmanagePackageManagerVersions: false\nupdateNotifier: false\n";
+
+test("preparation accepts a headless-only Chromium declaration and rejects it without Chromium", async (t) => {
+  const { base, workspace } = await disposable(t);
+  const checkout = join(base, "checkout");
+  await mkdir(checkout);
+  await writeFile(join(checkout, "package-lock.json"), "{}");
+  const manifest = join(checkout, "package.json");
+  const writeBrowsers = (browsers) => writeFile(manifest, JSON.stringify({
+    packageManager: "npm@11.19.1", praxisPreparation: { browsers, headlessChromium: true },
+  }));
+  await writeBrowsers(["chromium"]);
+  assert.equal((await inspectProject(checkout, workspace)).parsed.praxisPreparation.headlessChromium, true);
+  await writeBrowsers(["firefox"]);
+  await assert.rejects(inspectProject(checkout, workspace), /invalid preparation/);
+});
 
 async function disposable(t) {
   const base = await realpath(await mkdtemp(join(tmpdir(), "praxis-preparation-test-")));

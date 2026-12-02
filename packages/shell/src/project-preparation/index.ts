@@ -156,7 +156,7 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
     if (project.browsers.length) {
       const start = performance.now();
       phase("browser", "running", "Checking the declared Playwright browser binaries.");
-      readyBrowser = await prepareBrowsers(checkout, workspaceCache, project.browsers, env, check, budget);
+      readyBrowser = await prepareBrowsers(checkout, workspaceCache, project.browsers, env, check, budget, project.headlessChromium);
       phase("browser", readyBrowser ? "completed" : "failed", readyBrowser
         ? "The declared Playwright browsers launched successfully."
         : "The project's Playwright version or browser prerequisites could not be verified.", elapsed(start));

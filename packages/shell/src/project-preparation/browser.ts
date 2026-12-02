@@ -17,7 +17,7 @@ const playwright = require(modulePath);
   }
 })().catch(() => { process.exitCode = 1; });`;
 
-async function browserPlan(checkout: string, browsers: string[]) {
+async function browserPlan(checkout: string, browsers: string[], headlessChromium: boolean) {
   let cli: string, version: string, manifest: string;
   try {
     const project = createRequire(join(checkout, "package.json"));
@@ -42,12 +42,13 @@ async function browserPlan(checkout: string, browsers: string[]) {
     if (!manifest) return;
   } catch { return; }
   const included = [...browsers].sort();
-  const key = cacheKey(["playwright", 1, version, manifest, process.platform, process.arch, runtimeLibc ?? null, included]);
+  const key = cacheKey(["playwright", 1, version, manifest, process.platform, process.arch, runtimeLibc ?? null, included,
+    ...(headlessChromium ? ["headless-chromium"] : [])]);
   return { cli, key, included };
 }
 
-export async function qualifiedWorkerBrowsers(checkout: string, browsers: string[]) {
-  const plan = await browserPlan(checkout, browsers);
+export async function qualifiedWorkerBrowsers(checkout: string, browsers: string[], headlessChromium = false) {
+  const plan = await browserPlan(checkout, browsers, headlessChromium);
   if (!plan) return;
   try {
     const path = join(checkout, workerBrowserDirectory);
@@ -60,14 +61,14 @@ export async function qualifiedWorkerBrowsers(checkout: string, browsers: string
 }
 
 export async function prepareBrowsers(checkout: string, workspaceCache: string, browsers: string[],
-  environment: NodeJS.ProcessEnv, authorize: () => Promise<void>, budget: (maximum: number) => number) {
-  const plan = await browserPlan(checkout, browsers);
+  environment: NodeJS.ProcessEnv, authorize: () => Promise<void>, budget: (maximum: number) => number, headlessChromium = false) {
+  const plan = await browserPlan(checkout, browsers, headlessChromium);
   if (!plan) return false;
   const { cli, key, included } = plan;
   return withDownloadStore(workspaceCache, key, async (downloads) => {
     const env = { ...environment, PLAYWRIGHT_BROWSERS_PATH: downloads, PLAYWRIGHT_SKIP_BROWSER_GC: "1" };
     await authorize();
-    if (!(await runTool(cli, ["install", ...included], checkout, env, budget(85_000))).ok) return false;
+    if (!(await runTool(cli, ["install", ...(headlessChromium ? ["--only-shell"] : []), ...included], checkout, env, budget(85_000))).ok) return false;
     await authorize();
     if (!(await runTool("-e", [launch, join(dirname(cli), "index.js"), ...included], checkout, env, budget(18_000))).ok) return false;
     // Playwright's link receipts contain the location of the local client package.

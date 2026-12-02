@@ -366,8 +366,10 @@ export class HermesWorktreeService implements TaskDelegation {
         ...(plan.admission.managed ? [
           "Prepared branch: " + record.branch,
           "Preparation: " + readiness.detail,
-          ...(readiness.application?.status === "passed" && readiness.application.endpoint
-            ? ["Praxis verified the original source at " + readiness.application.endpoint + " before assignment. That check closed its resources. A fresh owned URL is supplied for post-work verification."] : []),
+          ...(readiness.application?.status === "passed"
+            ? ["Praxis completed and closed the pre-work application check."] : []),
+          ...(readiness.application && (!collaborative || plan.admission.managed.collaboration?.integration)
+            ? ["Commit the approved work and complete the Hermes handoff first. After the worker exits, Praxis can start a fresh owned application check and show its result in Manager."] : []),
         ] : []),
         ...(readiness.phases.some(({ id, status }) => id === "browser" && status === "completed")
           ? ["For Playwright commands, set PLAYWRIGHT_BROWSERS_PATH to " + join(record.path, workerBrowserDirectory)] : []),
