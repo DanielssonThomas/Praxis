@@ -6,6 +6,23 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
+test('captured input binds approved changed bytes and refuses source drift', {skip: process.platform !== 'win32'}, async t => {
+  const { checkpointInput } = await import('../packages/mcp/src/worker-checkpoint.ts');
+  const root = mkdtempSync(join(tmpdir(), 'checkpoint-'));
+  t.after(() => rmSync(root, {recursive:true, force:true}));
+  const base = new Map(), file = join(root, 'test.js'); writeFileSync(file, 'red');
+  const first = checkpointInput(root, base, ['test.js']);
+  assert.deepEqual(first.paths, ['test.js']);
+  writeFileSync(file, 'green');
+  const second = checkpointInput(root, base, ['test.js']);
+  assert.notEqual(first.digest, second.digest);
+  assert.throws(() => checkpointInput(root, base, ['other.js']));
+  assert.throws(() => checkpointInput(root, base, ['test.js'], () => writeFileSync(file, 'changed during read')));
+  // An unprovisioned build cache is outside this approval, even at checkout root.
+  mkdirSync(join(root, 'node_modules')); writeFileSync(join(root,'node_modules','generated.js'),'unapproved');
+  assert.throws(() => checkpointInput(root,base,['test.js']));
+});
+
 const command = fileURLToPath(new URL('../scripts/praxis-worker-checks.mjs', import.meta.url));
 test('prepared checks build the exact commit outside source and reject invalid authority, refs and archive entries', { skip: process.platform !== 'win32' }, t => {
   const root = mkdtempSync(join(tmpdir(), 'wc-'));

@@ -68,6 +68,9 @@ export function initializeWorkerWorktrees(database: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS worker_reporting (
       token_digest TEXT PRIMARY KEY, profile_identity TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE
       REFERENCES worker_worktree(request_id)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS worker_checkpoint (
+      id TEXT PRIMARY KEY, request_id TEXT NOT NULL REFERENCES worker_worktree(request_id), receipt TEXT NOT NULL
     ) STRICT
   `);
   initializeWorkerApplications(database);
@@ -128,6 +131,16 @@ export class WorkerWorktrees {
   findRequest(id: EventId) {
     const row = this.database.prepare("SELECT revision, payload FROM worker_worktree WHERE request_id = ?").get(id) as Stored | undefined;
     return row && decode(row);
+  }
+
+  // Preserve the original approval digest preimage for admission and later capture checks.
+  scopeDigestInput(request: unknown, enrollment: unknown, task: unknown, session: unknown, source: Source, board: string, mode: string, capacity: number) {
+    return ["hermes-worktree", request, enrollment, task, session, source, board, mode, capacity];
+  }
+
+  retainCheckpoint(id: string, request: EventId, receipt: string) {
+    this.database.prepare('INSERT INTO worker_checkpoint VALUES (?,?,?) ON CONFLICT DO NOTHING').run(id, request, receipt);
+    return this.database.prepare('SELECT 1 FROM worker_checkpoint WHERE id=? AND request_id=? AND receipt=?').get(id, request, receipt) !== undefined;
   }
 
   list() {

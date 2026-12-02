@@ -1,5 +1,6 @@
 // Fixed Windows prepared-worker check path. No caller-supplied output path or shell commands.
 import assert from 'node:assert/strict';
+import { checkpointInput } from '../packages/mcp/src/worker-checkpoint.ts';
 import { runNative } from './praxis-worker-native-checks.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -54,7 +55,10 @@ function materialize(build) {
 function run() {
   assert.ok(process.platform==='win32' && /^[A-Z]:\\/i.test(source), 'Use a prepared local Windows worktree');
   const native = process.argv.length === 4 && process.argv[3] === '--native';
-  assert.ok(native || process.argv.length === 3, 'Expected a full revision and optional --native'); assert.match(revision,/^[0-9a-f]{40}$/);
+  const checkpoint = process.argv.length === 6 && process.argv[3] === '--checkpoint';
+  assert.ok(native || checkpoint || process.argv.length === 3, 'Expected a full revision and optional --native or --checkpoint <capture-id> <input-digest>'); assert.match(revision,/^[0-9a-f]{40}$/);
+  const [captureId, digest] = process.argv.slice(4);
+  if (checkpoint) { assert.match(captureId,/^[0-9a-f]{64}$/); assert.match(digest,/^[0-9a-f]{64}$/); }
   directory(source); assert.match(basename(source),/^worker_[0-9a-f]{64}$/);
   const parent = dirname(source), managed = dirname(parent);
   assert.equal(basename(parent),'worktrees'); assert.equal(basename(managed),'praxis');
@@ -68,9 +72,16 @@ function run() {
   const identity = lstatSync(run,{bigint:true});
   const owned = () => { directory(run); const current=lstatSync(run,{bigint:true}); assert.ok(identity.ino && current.ino===identity.ino && current.dev===identity.dev,'Validation directory replaced'); };
   const build = join(run,'src'), tmp = join(run,'tmp'), receiptPath = join(run,'receipt.json');
-  const receipt = { revision, status:'failed', checks:[] };
+  const receipt = { revision, ...(checkpoint && {kind:'worker_outcome', captureId, digest}), status:'failed', checks:[] };
   try {
-    mkdirSync(build); mkdirSync(tmp); materialize(build);
+    mkdirSync(build); mkdirSync(tmp);
+    if (checkpoint) {
+      const actual=checkpointInput(source,new Map(),undefined,(path,data)=>{
+        const dest=join(build,path); mkdirSync(dirname(dest),{recursive:true}); writeFileSync(dest,data,{flag:'wx'});
+      },['node_modules','.praxis-playwright']);
+      assert.equal(actual.digest,digest,'Worker source differs from the host capture');
+      assert.equal(checkpointInput(build,new Map()).digest,digest,'Sibling input differs from host capture');
+    } else materialize(build);
     assert.equal(readFileSync(join(build,'.node-version'),'utf8').trim(),process.versions.node,'Use the pinned Node release');
     assert.equal(JSON.parse(readFileSync(join(build,'package.json'),'utf8')).name,'praxis');
     const npm = resolve(dirname(process.execPath),'node_modules/npm/bin/npm-cli.js');

@@ -261,8 +261,8 @@ export class HermesWorktreeService implements TaskDelegation {
       workspaceRoot, worktreeRoot: worktreeRoot.path, worktreeRootAnchor: worktreeRoot.anchor,
     };
     const board = this.board.worktreeBoard;
-    const scopeDigest = fingerprint(["hermes-worktree", request, enrollment, task, session, source, board,
-      admission.mode, admission.applicationCapacity]);
+    const scopeDigest = fingerprint(this.lifecycle.scopeDigestInput(request, enrollment, task, session, source, board,
+      admission.mode, admission.applicationCapacity));
     const id = "worker_" + fingerprint([request.requestId, session.id]);
     return { admission, enrollment, task, session, source, board, scopeDigest, id };
   }
