@@ -38,8 +38,10 @@ for (const origin of ['manager','overview']) test(`${origin}: keyboard Daily pla
   }
   await plan.getByRole('button',{name:'PAX-26'}).press('Enter');
   const detail = plan.getByRole('region',{name:'Selected ticket detail'});
+  await detail.getByRole('heading',{name:'PAX-26'}).waitFor();
   assert.match(await detail.innerText(),/20–20.*00:30/s); assert.match(await detail.innerText(),/35–35/);
   await plan.getByRole('button',{name:'PAX-32'}).press('Enter');
+  await detail.getByRole('heading',{name:'PAX-32'}).waitFor();
   assert.match(await detail.innerText(),/Blocker\s+PAX-17/); assert.match(await detail.innerText(),/contract verification.*next working day/s);
   await suite.capture(page,`daily-plan-${origin}-blocked`);
   const calls = await page.evaluate(() => window.planCalls);
