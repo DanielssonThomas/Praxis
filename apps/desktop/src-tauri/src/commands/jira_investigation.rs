@@ -84,3 +84,20 @@ pub(crate) async fn run_jira_investigation(
     )
     .await
 }
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn set_jira_mirror_enabled(
+    enabled: bool,
+    host: State<'_, ManagedHost>,
+    client: State<'_, HostClient>,
+    sessions: State<'_, OperatorSessions>,
+) -> Result<JiraInvestigation, WorkflowError> {
+    provider_investigation::execute_jira(
+        &client,
+        &host,
+        &sessions,
+        JiraInvestigationOperation::SetJiraMirror(enabled),
+    )
+    .await
+}

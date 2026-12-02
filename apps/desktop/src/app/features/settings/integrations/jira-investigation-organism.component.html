@@ -11,12 +11,17 @@
       <div id="jira-investigation" class="content">
         <p class="feedback" role="status">{{ feedback() }}</p>
         @if (current(); as view) {
+          @if (view.mirrorEnabled != null) {
+            <label><input type="checkbox" [checked]="view.mirrorEnabled" [disabled]="!!busy()"
+              (change)="setMirror($any($event.target).checked)"> Sync Hermes Kanban with Jira</label>
+            <p role="status">{{ view.mirrorStatus }}</p>
+          }
           @if (view.workspace; as workspace) {
             <dl class="source">
               <dt>Workspace</dt><dd>{{ workspace.name }}</dd>
               <dt>Site</dt><dd>{{ view.site ?? "Unavailable" }}</dd>
               <dt>Principal</dt><dd>{{ view.principal }}</dd>
-              <dt>Connection</dt><dd>{{ view.connected ? "Configured" : "Unavailable" }}</dd>
+              <dt>Investigation connection</dt><dd>{{ view.connected ? "Configured" : "Unavailable" }}</dd>
             </dl>
             @if (view.consent; as consent) {
               <section class="details" aria-label="Saved Jira decision">

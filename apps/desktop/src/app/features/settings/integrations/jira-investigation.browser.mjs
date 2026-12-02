@@ -26,7 +26,9 @@ function installJiraFixture(adf) {
     requirements: [{ fieldId: "customfield_11008", kind: "explicit", text: "Preserve the existing checkout HEAD." }],
     questions: [{ kind: "ambiguous_field", fields: ["customfield_11009"], text: "How should the numeric field be used?" }],
   };
+  let mirrorEnabled = true;
   const view = () => structuredClone({
+    mirrorEnabled, mirrorStatus: mirrorEnabled ? "Kanban mirror running" : "Kanban mirror paused.",
     ...source, workspace, principal: "Fixture principal", connected: true, context, modelAssisted: "unavailable",
     canInvestigate: consent?.status === "approved", consent, issues, metadata: [], transitions: [], links: [], schemaChanges: [],
   });
@@ -36,6 +38,7 @@ function installJiraFixture(adf) {
       switch (command) {
         case "host_status": return { stage: "ready", nodeVersion: "24.22.3", managerConnection: "connected", deviceOperator: true };
         case "read_settings": throw { code: "unavailable", message: "Settings fixture" };
+        case "set_jira_mirror_enabled": mirrorEnabled = args.enabled; return view();
         case "unlock_jira_investigation":
         case "read_jira_investigation": return view();
         case "decide_jira_investigation":
@@ -70,6 +73,11 @@ test("Jira Settings shows scoped on-device approval, sourced field evidence and 
   await panel.getByText("Controlled Jira workspace", { exact: true }).waitFor();
   await panel.getByText("fixture.atlassian.net", { exact: true }).waitFor();
   await panel.getByText("Fixture principal", { exact: true }).waitFor();
+  const mirror = panel.getByRole("checkbox", { name: "Sync Hermes Kanban with Jira" });
+  await mirror.uncheck();
+  await panel.getByText("Kanban mirror paused.", { exact: true }).waitFor();
+  await mirror.check();
+  await panel.getByText("Kanban mirror running", { exact: true }).waitFor();
   assert.equal(await panel.getByRole("radio", { name: "Manager model" }).isDisabled(), true);
   await panel.getByRole("textbox", { name: "Jira project ID" }).fill("10120");
   await panel.getByRole("textbox", { name: "Jira issue key" }).fill("FIX-4");

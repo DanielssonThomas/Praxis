@@ -56,6 +56,7 @@ export const commands = {
 	revokeProviderInvestigation: (revocation: InvestigationRevoke, options?: InvokeOptions) => typedError<ProviderInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("revoke_provider_investigation", { revocation }, options)),
 	runProviderInvestigation: (run: InvestigationRun, options?: InvokeOptions) => typedError<ProviderInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("run_provider_investigation", { run }, options)),
 	readJiraInvestigation: (options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("read_jira_investigation", undefined, options)),
+	setJiraMirrorEnabled: (enabled: boolean, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("set_jira_mirror_enabled", { enabled }, options)),
 	unlockJiraInvestigation: (credential: string, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_jira_investigation", { credential }, options)),
 	decideJiraInvestigation: (decision: JiraDecision, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("decide_jira_investigation", { decision }, options)),
 	revokeJiraInvestigation: (revocation: InvestigationRevoke, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("revoke_jira_investigation", { revocation }, options)),
@@ -561,6 +562,8 @@ export type JiraFieldSchema_Serialize = {
 export type JiraInvestigation = JiraInvestigation_Serialize | JiraInvestigation_Deserialize;
 
 export type JiraInvestigation_Deserialize = {
+	mirrorStatus?: string | null,
+	mirrorEnabled?: boolean | null,
 	workspace?: InvestigationWorkspace | null,
 	provider: JiraProvider,
 	site?: string | null,
@@ -578,6 +581,8 @@ export type JiraInvestigation_Deserialize = {
 };
 
 export type JiraInvestigation_Serialize = {
+	mirrorStatus: string | null,
+	mirrorEnabled: boolean | null,
 	workspace: InvestigationWorkspace | null,
 	provider: JiraProvider,
 	site: string | null,

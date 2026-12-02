@@ -51,6 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "revoke_provider_investigation",
         "run_provider_investigation",
         "read_jira_investigation",
+        "set_jira_mirror_enabled",
         "unlock_jira_investigation",
         "decide_jira_investigation",
         "revoke_jira_investigation",

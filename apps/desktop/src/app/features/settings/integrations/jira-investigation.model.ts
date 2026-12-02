@@ -1,6 +1,6 @@
 import type { JiraAvailability, JiraOperation, JiraResource } from "../../../../generated/desktop-ipc";
 
-export type JiraAction = "load" | "decision" | "investigate" | "revoke";
+export type JiraAction = "mirror" | "load" | "decision" | "investigate" | "revoke";
 export const jiraOperations: Record<JiraResource["kind"], { code: JiraOperation; label: string }> = {
   jira_issue: { code: "read_jira_issue", label: "Read issue" },
   jira_fields: { code: "read_jira_fields", label: "Read project fields" },

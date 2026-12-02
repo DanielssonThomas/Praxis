@@ -109,6 +109,10 @@ export class JiraInvestigationOrganism {
     }), decision === "approve" ? "Jira approval saved." : "Jira decline saved.");
   }
 
+  protected setMirror(enabled: boolean): void {
+    void this.request("mirror", () => this.bridge.setJiraMirrorEnabled(enabled));
+  }
+
   protected revoke(): void {
     const consent = this.current()?.consent;
     if (!consent || consent.status !== "approved") return;

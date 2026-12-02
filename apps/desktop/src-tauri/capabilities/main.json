@@ -4,7 +4,7 @@
   "description": "Scoped commands for the packaged Praxis features in the primary window.",
   "windows": ["main"],
   "permissions": [
-    "core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize",
+    "core:app:allow-version", "core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize",
     "core:window:allow-is-maximized", "core:window:allow-toggle-maximize",
     "core:window:allow-minimize", "core:window:allow-close",
     "allow-host-status", "allow-retry-host", "allow-setup-environment",
@@ -27,7 +27,7 @@
     "allow-pick-workspace-root",
     "allow-read-provider-investigation", "allow-unlock-provider-investigation",
     "allow-decide-provider-investigation", "allow-revoke-provider-investigation", "allow-run-provider-investigation",
-    "allow-read-jira-investigation", "allow-unlock-jira-investigation", "allow-decide-jira-investigation",
+    "allow-set-jira-mirror-enabled", "allow-read-jira-investigation", "allow-unlock-jira-investigation", "allow-decide-jira-investigation",
     "allow-revoke-jira-investigation", "allow-run-jira-investigation"
   ]
 }

@@ -253,7 +253,7 @@ function workerProfileAuthority(binary, releaseRoot, runtimeHome, dispatcherHome
   };
 }
 
-export async function restoreDesktopConnection(root) {
+export async function restoreDesktopConnection(root, mirrorChanges) {
   if (externalWorkspace()) return;
   const state = await readConnection(root);
   if (!state?.prepared || !state.managerModelReady) return;
@@ -304,6 +304,8 @@ export async function restoreDesktopConnection(root) {
   });
   const profileHome = managerProfileHome(root, state);
   const runtimeHome = state.sharedCodexHome ?? managerHome(root);
+  const { startJiraMirror } = await import("./desktop-jira-mirror.mjs");
+  startJiraMirror(root, mirrorChanges);
   async function managedSkills(request) {
     const python = await hermesPython(runtimeHome, [binary]);
     if (!python) throw new Error("The Hermes skills runtime is unavailable.");
