@@ -117,7 +117,7 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
   try { project = await qualifyProject(await inspectProject(checkout, workspace)); }
   catch { return unavailable("The current checkout's application prerequisites could not be qualified."); }
   if (!project.application || !project.verify) return unavailable("This project has no complete worker application declaration.");
-  const browser = project.browsers.length ? await qualifiedWorkerBrowsers(checkout, project.browsers) : undefined;
+  const browser = project.browsers.length ? await qualifiedWorkerBrowsers(checkout, project.browsers, project.headlessChromium) : undefined;
   if (project.browsers.length && !browser) return unavailable("The current checkout needs its compatible prepared browser binaries.");
   const inputDigest = cacheKey([sourceIdentity, project.inputs, project.manager, project.version,
     process.versions.node, process.platform, process.arch, browser?.key ?? null, worktree.staged]);
@@ -184,7 +184,7 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
     }
     if (port === undefined) throw new ReportedFailure("No independent worker application port was available.");
     if (browser) {
-      const current = await qualifiedWorkerBrowsers(checkout, project.browsers);
+      const current = await qualifiedWorkerBrowsers(checkout, project.browsers, project.headlessChromium);
       if (current?.key !== browser.key || current.path !== browser.path) {
         throw new ReportedFailure("The worker's qualified browser binaries changed.");
       }

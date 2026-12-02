@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -23,29 +23,35 @@ if (action === "start") {
   process.exitCode = result.status ?? 1;
 } else if (action === "verify") {
   const { chromium } = await import("playwright");
-  const { PRAXIS_APPLICATION_URL, PRAXIS_BROWSER_PROFILE, PRAXIS_BROWSER_REPORTS } = process.env;
+  const { PRAXIS_APPLICATION_URL, PRAXIS_BROWSER_REPORTS } = process.env;
   const base = new URL(PRAXIS_APPLICATION_URL ?? "");
   assert.equal(base.href, `http://127.0.0.1:${base.port}/`, "Praxis must supply the owned application URL");
-  assert.ok(PRAXIS_BROWSER_PROFILE && PRAXIS_BROWSER_REPORTS, "Praxis must supply isolated verification paths");
-  let executablePath;
-  if (process.platform === "win32") {
-    const drive = process.env.SystemDrive;
-    assert.match(drive ?? "", /^[a-z]:$/i, "Windows must supply the system drive");
-    executablePath = ["Program Files (x86)", "Program Files"].map((directory) =>
-      join(drive + "\\", directory, "Microsoft", "Edge", "Application", "msedge.exe")).find(existsSync);
-    assert.ok(executablePath, "Install Microsoft Edge to verify the Windows Praxis browser surface");
-  }
-  const context = await chromium.launchPersistentContext(PRAXIS_BROWSER_PROFILE, { headless: true, executablePath });
+  assert.ok(PRAXIS_BROWSER_REPORTS, "Praxis must supply its isolated verification report path");
+  let browser;
+  let phase = "launch";
   try {
-    const page = context.pages()[0] ?? await context.newPage();
+    browser = await chromium.launch({ headless: true, timeout: 12_000 });
+    phase = "open-page";
+    const page = await browser.newPage();
+    phase = "verify-setup";
     const response = await page.goto(base.href, { timeout: 15_000 });
     assert.equal(response?.status(), 200);
     await page.getByRole("heading", { name: "Setup", exact: true }).waitFor({ timeout: 10_000 });
     assert.equal(await page.title(), "Setup — Praxis");
     await page.getByRole("heading", { name: "Check the local Praxis host" }).waitFor({ timeout: 5_000 });
+    phase = "save-screenshot";
     await page.screenshot({ path: join(PRAXIS_BROWSER_REPORTS, "praxis-workstation.png"), timeout: 5_000 });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message.split("\n", 1)[0].slice(0, 240) : "Verification failed.";
+    const processErrors = error instanceof Error ? error.message.split("\n").flatMap((line) => {
+      const observed = /\[err\].*?\b(ERROR|FATAL):([a-z0-9_\\.]+):(\d+)\]/i.exec(line);
+      return observed ? [observed.slice(1).join(":")] : [];
+    }).slice(0, 6) : [];
+    await writeFile(join(PRAXIS_BROWSER_REPORTS, "verification-error.json"), JSON.stringify({ phase, detail, processErrors }) + "\n")
+      .catch(() => undefined);
+    throw error;
   } finally {
-    await context.close();
+    await browser?.close();
   }
 } else {
   throw new Error("Choose start or verify for the owned Praxis application.");

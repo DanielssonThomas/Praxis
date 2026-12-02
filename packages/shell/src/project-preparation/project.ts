@@ -21,11 +21,12 @@ const declaration = z.object({
   praxisPreparation: z.strictObject({
     verify: z.string().regex(scriptName).optional(),
     browsers: z.array(z.enum(["chromium", "firefox", "webkit"])).min(1).max(3).optional(),
+    headlessChromium: z.boolean().optional(),
     application: z.strictObject({
       start: z.string().regex(scriptName),
       readyPath: readyPath.default("/"),
     }).optional(),
-  }).optional(),
+  }).refine(({ headlessChromium, browsers }) => !headlessChromium || browsers?.includes("chromium")).optional(),
 });
 
 export class PreparationUnavailable extends Error {}
@@ -125,7 +126,8 @@ export async function qualifyProject(project: Project) {
   if (application && (!verify || !Object.hasOwn(parsed.scripts ?? {}, application.start) || verify === application.start)) {
     throw new PreparationUnavailable("The application needs distinct declared start and verification scripts.");
   }
-  return { ...project, version, tool, verify, application, browsers: [...new Set(parsed.praxisPreparation?.browsers ?? [])] };
+  return { ...project, version, tool, verify, application, browsers: [...new Set(parsed.praxisPreparation?.browsers ?? [])],
+    headlessChromium: parsed.praxisPreparation?.headlessChromium === true };
 }
 
 export async function projectInputsUnchanged(project: Project) {
