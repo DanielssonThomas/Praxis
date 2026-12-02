@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { ActivityOperations, initializeActivityOperations } from "./activity-operations.js";
 import { initializeIntake, TicketIntakeLedger } from "./ticket-intake.js";
 import {
   actionIdSchema,
@@ -135,6 +136,16 @@ export class OperationalStore {
   #managerCollaborations?: ManagerCollaborations;
   #ticketForecasts?: TicketForecasts;
   #ticketIntake?: TicketIntakeLedger;
+
+  #activityOperations?: ActivityOperations;
+  get activityOperations(): ActivityOperations {
+    if (!this.#activityOperations) {
+      void this.workspaces;
+      this.#transaction(() => initializeActivityOperations(this.#database));
+      this.#activityOperations = new ActivityOperations(this.#database, fn => this.#transaction(fn));
+    }
+    return this.#activityOperations;
+  }
 
   get ticketIntake(): TicketIntakeLedger {
     if (!this.#ticketIntake) {
