@@ -230,7 +230,7 @@ for (const reopenBeforeGo of [false, true, "scan"]) test(
     let holdDefer = false;
     let releasePreference;
     let savedPreference;
-    window.discoveryFixture = { deferred: 0, scanned: 0, roots: [], registrations: [], preferenceSaves: 0, releaseScan() { reportScan(); },
+    window.discoveryFixture = { deferred: 0, scanned: 0, roots: [], scanIds: [], registrations: [], preferenceSaves: 0, releaseScan() { reportScan(); },
       holdDefer() { holdDefer = true; }, releaseDefer() { releaseDefer(); }, releasePreference() { releasePreference(); } };
     if (pending) window.workspaceFixture.restoreManagerConnection();
     const registry = () => ({ defaultRoot: "C:/fixture/workspace", workspaces: mode ? [{ id: "workspace_fixture", name: "Local workspace", kind: "personal" }] : [],
@@ -271,9 +271,11 @@ for (const reopenBeforeGo of [false, true, "scan"]) test(
       if (command === "workspace_repository_discovery" && args.request.action === "scan") {
         window.discoveryFixture.scanned += 1;
         window.discoveryFixture.roots.push(args.request.data.roots);
+        window.discoveryFixture.scanIds.push(args.request.data.scanId);
         await new Promise((resolve) => { reportScan = resolve; });
+        const replacement = args.request.data.roots[0] === "C:/fixture/edited";
         return { stage: "report", data: { scannedRoots: args.request.data.roots, scannedDirectories: 1, excluded: [{ path: "C:/fixture/node_modules", reason: "generated" }], excludedCount: 1,
-          failures: [], failureCount: 0, limited: false, partial: false, cancelled: false, candidates: [{ key: "candidate", group: "group", label: "Project", path: "C:/fixture/workspace/project", linked: false, parent: null, remoteLabel: null, alias: null }] } };
+          failures: [], failureCount: 0, limited: false, partial: false, cancelled: false, candidates: [{ key: replacement ? "edited-candidate" : "candidate", group: "group", label: "Project", path: replacement ? "C:/fixture/edited/project" : "C:/fixture/workspace/project", linked: false, parent: null, remoteLabel: null, alias: null }] } };
       }
       if (command === "workspace_repository_discovery" && args.request.action === "register") {
         window.discoveryFixture.registrations.push(args.request.data);
@@ -313,6 +315,10 @@ for (const reopenBeforeGo of [false, true, "scan"]) test(
     await scan.click();
     await enrollment.getByText("Scanning the selected folders…").waitFor();
     assert.deepEqual(await page.evaluate(() => window.discoveryFixture.roots), [["C:/fixture/workspace"]]);
+    assert.equal(await scan.isDisabled(), true, "a pending scan disables another scan");
+    await enrollment.getByRole("form", { name: "Select repository folders" }).dispatchEvent("submit");
+    assert.equal(await page.evaluate(() => window.discoveryFixture.scanned), 1, "a pending scan ignores another submission");
+    assert.deepEqual(await page.evaluate(() => window.discoveryFixture.roots), [["C:/fixture/workspace"]]);
     await page.evaluate(() => window.discoveryFixture.releaseScan());
     await enrollment.getByText("1 folders inspected. 1 exclusions. 0 failures.").waitFor();
     await enrollment.getByText("Project", { exact: false }).first().waitFor();
@@ -326,10 +332,13 @@ for (const reopenBeforeGo of [false, true, "scan"]) test(
     await scan.click();
     assert.deepEqual(await page.evaluate(() => window.discoveryFixture.roots), [["C:/fixture/workspace"], ["C:/fixture/edited"]]);
     await page.evaluate(() => window.discoveryFixture.releaseScan());
+    await enrollment.getByText("C:/fixture/edited/project", { exact: true }).waitFor();
     await enrollment.getByRole("checkbox", { name: /Project/ }).check();
     await enrollment.getByRole("button", { name: "Register selected checkouts" }).click();
     await page.waitForFunction(() => window.discoveryFixture.registrations.length === 1);
-    assert.deepEqual(await page.evaluate(() => window.discoveryFixture.registrations[0].entries), [{ candidate: "candidate", alias: "Project" }]);
+    assert.deepEqual(await page.evaluate(() => window.discoveryFixture.registrations[0].entries), [{ candidate: "edited-candidate", alias: "Project" }]);
+    assert.equal(await page.evaluate(() => window.discoveryFixture.registrations[0].scanId),
+      await page.evaluate(() => window.discoveryFixture.scanIds[1]), "registration uses the replacement scan report");
     return;
   }
   if (!reopenBeforeGo) {
