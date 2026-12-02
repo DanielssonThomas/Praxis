@@ -13,6 +13,7 @@ import { ButtonAtom } from "../button/button-atom.component";
 })
 export class RepositoryDiscoveryMolecule {
   readonly workspaceId = input.required<string>();
+  readonly initialRoot = input("");
   readonly parentBusy = input<Signal<boolean>>();
   readonly settled = output<void>();
   private readonly desktop = inject(DesktopBridge);
@@ -48,7 +49,7 @@ export class RepositoryDiscoveryMolecule {
         this.attempt += 1;
         this.discardScan();
         this.report.set(null);
-        this.roots.set([""]);
+        this.roots.set([this.initialRoot()]);
         this.repositories.set([]);
         this.selected.set(new Set());
         this.aliases.set(new Map());
@@ -119,7 +120,11 @@ export class RepositoryDiscoveryMolecule {
   protected async scan(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     const roots = this.roots().filter((path) => path.trim());
-    if (this.disabled() || !roots.length) return;
+    if (this.disabled()) return;
+    if (!roots.length) {
+      this.notice.set("Enter or choose a folder to scan, or defer discovery to continue later.");
+      return;
+    }
     const attempt = ++this.attempt;
     const id = this.workspaceId();
     const scanId = crypto.randomUUID();
