@@ -6,6 +6,7 @@ import {
 } from "./provider-investigation.js";
 import { jiraOperationSchema, jiraResourceSchema, jiraResourcesSchema, jiraSourceSchema } from "./jira-investigation.js";
 import { investigationContextSchema } from "./provider-investigation.js";
+export * from "./ticket-forecast.js";
 export * from "./jira-investigation.js";
 export * from "./provider-investigation.js";
 

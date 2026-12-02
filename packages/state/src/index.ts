@@ -16,6 +16,8 @@ import type { Event, Session, Task, Usage } from "@praxis/contracts";
 import type { ZodType } from "zod";
 import { z } from "zod";
 import { initializeManagement, ManagementQueue } from "./management.js";
+import { initializeTicketForecasts, TicketForecasts } from "./ticket-forecasts.js";
+export { TicketForecasts } from "./ticket-forecasts.js";
 import { initializeWorkspaces, WorkspaceRegistry, WorkspaceRegistryError } from "./workspaces.js";
 import { initializeWorkerWorktrees, WorkerWorktrees } from "./worker-worktrees.js";
 export type { ManagedWorkerResult } from "./worker-worktrees.js";
@@ -130,6 +132,7 @@ export class OperationalStore {
   #providerInvestigations?: ProviderInvestigations;
   #managerDelegations?: ManagerDelegations;
   #managerCollaborations?: ManagerCollaborations;
+  #ticketForecasts?: TicketForecasts;
 
   constructor(path: string) {
     this.#database = storage("open", () => new DatabaseSync(path, { timeout: 5_000 }));
@@ -147,6 +150,14 @@ export class OperationalStore {
       recordUsage: (usage) => this.recordUsage(usage),
       appendEvent: (event) => this.appendEvent(event),
     });
+  }
+
+  get ticketForecasts(): TicketForecasts {
+    if (!this.#ticketForecasts) {
+      this.#transaction(() => initializeTicketForecasts(this.#database));
+      this.#ticketForecasts = new TicketForecasts(this.#database, (write) => this.#transaction(write));
+    }
+    return this.#ticketForecasts;
   }
 
   get workspaces(): WorkspaceRegistry {
