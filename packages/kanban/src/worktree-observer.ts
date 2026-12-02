@@ -51,6 +51,7 @@ function boundWorkerSettled(attempt: z.infer<typeof runShape>, events: z.infer<t
   const ended = resultShape.safeParse(parseEvent(result[0].payload));
   return owner.success && ended.success && owner.data.pid === ended.data.pid &&
     owner.data.claim_lock === ended.data.claim_lock && owner.data.claim_lock === attempt.claim_lock &&
+    (attempt.worker_pid === null || attempt.worker_pid === owner.data.pid) &&
     !mayBeAlive(owner.data.pid);
 }
 
@@ -85,7 +86,7 @@ function readNativeWorktree(database: DatabaseSync, scope: NativeWorktreeScope, 
       task.claim_expires !== null || task.worker_pid !== null || !latest ||
       runs.length > 64 || events.length >= 196) return observation;
   observation.workerSettled = runs.every((attempt) => attempt.status !== "running" && attempt.ended_at !== null &&
-    attempt.worker_pid === null && boundWorkerSettled(attempt, events));
+    boundWorkerSettled(attempt, events));
   observation.release = task.status === "archived" && observation.workerSettled;
   if (observation.workerSettled && latest.summary?.trim()) observation.summary = latest.summary.trim();
   if (observation.workerSettled && observation.outcome === "completed") {

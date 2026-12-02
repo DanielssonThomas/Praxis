@@ -283,17 +283,22 @@ async function pane(host) {
   return worker;
 }
 
-function publishNativeAttempt(file, ownerPid, status = "archived") {
+function publishNativeAttempt(file, ownerPid, status = "archived", { rowPid = null, afterBlocked = false } = {}) {
   const database = new DatabaseSync(file);
   try {
     const task = database.prepare("SELECT id FROM tasks").get().id;
     database.exec("DELETE FROM task_runs; DELETE FROM task_events;");
     database.prepare("UPDATE tasks SET status=?").run(status);
-    database.prepare("INSERT INTO task_runs VALUES (1, ?, 'done', 'completed', 1, NULL, 'fixture-claim')").run(task);
-    const event = database.prepare("INSERT INTO task_events VALUES (?, ?, 1, ?)");
+    const run = database.prepare("INSERT INTO task_runs VALUES (?, ?, ?, ?, 1, ?, ?)");
+    const event = database.prepare("INSERT INTO task_events VALUES (?, ?, ?, ?)");
     const fingerprint = process.platform === "win32" ? "|179598754149" : "fixture-boot|1";
-    event.run("worker_bound", task, JSON.stringify({ pid: ownerPid, started_at: fingerprint, claim_lock: "fixture-claim" }));
-    event.run("worker_result", task, JSON.stringify({ pid: ownerPid, exit_code: 0, claim_lock: "fixture-claim" }));
+    for (const id of afterBlocked ? [1, 2] : [1]) {
+      const blocked = afterBlocked && id === 1;
+      const claim = "fixture-claim-" + id;
+      run.run(id, task, blocked ? "blocked" : "done", blocked ? "blocked" : "completed", blocked ? null : rowPid, claim);
+      event.run("worker_bound", task, id, JSON.stringify({ pid: ownerPid, started_at: fingerprint, claim_lock: claim }));
+      event.run("worker_result", task, id, JSON.stringify({ pid: ownerPid, exit_code: 0, claim_lock: claim }));
+    }
   } finally { database.close(); }
 }
 
@@ -478,7 +483,7 @@ for (const kind of ["ignored", "unpublished", "clean"]) {
     const worker = spawn(process.execPath, ["-e", "setInterval(() => {}, 200)"], { stdio: "ignore" });
     const exited = once(worker, "exit");
     try {
-      publishNativeAttempt(boardDatabase, worker.pid);
+      publishNativeAttempt(boardDatabase, worker.pid, "archived", { rowPid: worker.pid });
       assert.equal((await pane(host)).worktree.retention, "review");
       await access(checkout);
     } finally { worker.kill(); await exited; }
@@ -486,7 +491,17 @@ for (const kind of ["ignored", "unpublished", "clean"]) {
     publishNativeAttempt(boardDatabase, worker.pid, "review");
     assert.equal((await pane(host)).worktree.retention, "review");
     await access(checkout);
-    publishNativeAttempt(boardDatabase, worker.pid);
+    if (kind === "clean") {
+      publishNativeAttempt(boardDatabase, worker.pid, "archived", { rowPid: process.pid, afterBlocked: true });
+      assert.equal((await pane(host)).worktree.retention, "review", "an unexpected retained PID does not prove worker exit");
+      publishNativeAttempt(boardDatabase, worker.pid, "archived", { rowPid: worker.pid, afterBlocked: true });
+      const database = new DatabaseSync(boardDatabase);
+      try { database.exec("DELETE FROM task_events WHERE kind='worker_result' AND run_id=2"); }
+      finally { database.close(); }
+      assert.equal((await pane(host)).worktree.retention, "review", "the completed retry still needs its worker-result receipt");
+      await access(checkout);
+    }
+    publishNativeAttempt(boardDatabase, worker.pid, "archived", { rowPid: worker.pid, afterBlocked: kind === "clean" });
     await host.close();
     const restarted = await open();
     const expected = kind === "clean" ? "removed" : kind === "ignored" ? "modified" : "unpublished";
