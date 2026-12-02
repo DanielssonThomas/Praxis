@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -26,7 +27,15 @@ if (action === "start") {
   const base = new URL(PRAXIS_APPLICATION_URL ?? "");
   assert.equal(base.href, `http://127.0.0.1:${base.port}/`, "Praxis must supply the owned application URL");
   assert.ok(PRAXIS_BROWSER_PROFILE && PRAXIS_BROWSER_REPORTS, "Praxis must supply isolated verification paths");
-  const context = await chromium.launchPersistentContext(PRAXIS_BROWSER_PROFILE, { headless: true });
+  let executablePath;
+  if (process.platform === "win32") {
+    const drive = process.env.SystemDrive;
+    assert.match(drive ?? "", /^[a-z]:$/i, "Windows must supply the system drive");
+    executablePath = ["Program Files (x86)", "Program Files"].map((directory) =>
+      join(drive + "\\", directory, "Microsoft", "Edge", "Application", "msedge.exe")).find(existsSync);
+    assert.ok(executablePath, "Install Microsoft Edge to verify the Windows Praxis browser surface");
+  }
+  const context = await chromium.launchPersistentContext(PRAXIS_BROWSER_PROFILE, { headless: true, executablePath });
   try {
     const page = context.pages()[0] ?? await context.newPage();
     const response = await page.goto(base.href, { timeout: 15_000 });

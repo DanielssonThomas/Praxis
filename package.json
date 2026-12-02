@@ -9,8 +9,7 @@
   },
   "praxisPreparation": {
     "application": { "start": "start:worker-app", "readyPath": "/" },
-    "verify": "verify:worker-app",
-    "browsers": ["chromium"]
+    "verify": "verify:worker-app"
   },
   "scripts": {
     "start": "node packages/shell/dist/cli.js",
