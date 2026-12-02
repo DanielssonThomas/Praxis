@@ -25,12 +25,14 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
   };
   let approved = false;
   let statusChecks = 0;
+  let diagnosticsCalls = 0;
   window.workspaceFixture = {
     calls,
     restoreManagerConnection() { connection = "connected"; },
     removeManagedAccess() { managed = false; },
     get approved() { return approved; },
     get statusChecks() { return statusChecks; },
+    get diagnosticsCalls() { return diagnosticsCalls; },
   };
   window.isTauri = true;
   window.__TAURI_INTERNALS__ = {
@@ -49,6 +51,9 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
           models: [{ id: model, efforts: [] }], credentialDetected: true }],
       };
       switch (command) {
+        case "host_diagnostics":
+          diagnosticsCalls += 1;
+          return null;
         case "host_status":
           statusChecks += 1;
           return { stage: "ready", nodeVersion: "24.22.3", managerConnection: connection, deviceOperator: managed, retryAfterMs: 120 };
@@ -174,6 +179,7 @@ test("a direct route waits for its existing managed connection during startup", 
   const page = await start(t, "workspace-reopen-while-starting", route, { connection: "unavailable" });
   await page.getByRole("heading", { level: 1, name: "Setup", exact: true }).waitFor();
   await page.waitForFunction(() => window.workspaceFixture.statusChecks > 1);
+  await page.waitForFunction(() => window.workspaceFixture.diagnosticsCalls > 0);
   assert.equal(await content(page, "Reports").count(), 0);
   assert.equal(await page.evaluate(() => window.workspaceFixture.calls.length), 0);
   await page.evaluate(() => window.workspaceFixture.restoreManagerConnection());
