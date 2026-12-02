@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { parse } from "yaml";
 import { link, lstat, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
@@ -8,6 +10,34 @@ import { ensureProfile, prepareManagerRoot } from "./install-hermes-manager.mjs"
 import { installWorkerProfile } from "./install-hermes-worker.mjs";
 
 export const workerProfile = "praxis-worker";
+
+function installedToken(directory) {
+  const file = join(directory, ".env");
+  try {
+    const info = lstatSync(file);
+    if (!info.isFile() || info.size > 262144 || realpathSync.native(file) !== file) throw Error("Unqualified credential file.");
+    const text = readFileSync(file, "utf8");
+    if ([...text.matchAll(/^\s*(?:export\s+)?PRAXIS_MCP_TOKEN\s*=/gm)].length > 1) throw Error("Ambiguous credential.");
+    return parseEnv(text).PRAXIS_MCP_TOKEN;
+  } catch (error) { if (error.code !== "ENOENT") throw error; }
+}
+
+// Called only for a physically qualified profile. Never use inherited process credentials.
+export function installedWorkerReporting(directory, runtimeHome, gatewayHomes, endpoint) {
+  const settings = parse(readFileSync(join(directory, "config.yaml"), "utf8"), { maxAliasCount: 0, logLevel: "silent" });
+  const connector = settings?.mcp_servers?.praxis;
+  if (connector?.url !== endpoint || connector.headers?.Authorization !== "Bearer ${PRAXIS_MCP_TOKEN}" ||
+      !["inspect_task", "inspect_worker", "report_worker"].every((name) => connector.tools?.include?.includes(name))) return;
+  const token = installedToken(directory);
+  if (!token || !/^[A-Za-z0-9._~-]{32,256}$/.test(token)) return;
+  const profiles = join(runtimeHome, "profiles");
+  const siblings = readdirSync(profiles, { withFileTypes: true });
+  if (siblings.some((item) => item.isSymbolicLink())) return;
+  const homes = new Set([runtimeHome, ...gatewayHomes, ...siblings.filter((item) => item.isDirectory()).map((item) => join(profiles, item.name))]);
+  for (const other of homes) if (other !== directory && installedToken(other) === token) return;
+  return { token, endpoint };
+}
+
 const providerEnvironment = Object.freeze({
   anthropic: "ANTHROPIC_API_KEY", custom: "OPENAI_API_KEY", deepseek: "DEEPSEEK_API_KEY",
   gemini: "GEMINI_API_KEY", groq: "GROQ_API_KEY", kimi: "KIMI_API_KEY", mistral: "MISTRAL_API_KEY",

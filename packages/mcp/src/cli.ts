@@ -43,7 +43,7 @@ async function serve(): Promise<void> {
   };
   const path = settingsPath();
   const server = createPraxisMcpServer({
-    store, grants: config.grants, runtime, skills,
+    store, grants: config.grants, runtime, skills, managedReporting: process.env.PRAXIS_MANAGED_REPORTING === '1',
     memory: { service: memory, enabled: async () => (await readSettings(path)).memory.enabled },
   });
   server.once("close", () => {

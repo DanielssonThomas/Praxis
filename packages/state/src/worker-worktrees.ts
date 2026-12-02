@@ -64,6 +64,10 @@ export function initializeWorkerWorktrees(database: DatabaseSync): void {
       path TEXT NOT NULL UNIQUE,
       revision INTEGER NOT NULL DEFAULT 1,
       payload TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS worker_reporting (
+      token_digest TEXT PRIMARY KEY, profile_identity TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE
+      REFERENCES worker_worktree(request_id)
     ) STRICT
   `);
   initializeWorkerApplications(database);
@@ -85,6 +89,25 @@ export class WorkerWorktrees {
       INSERT INTO worker_worktree (id, request_id, task_id, session_id, path, payload) VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT DO NOTHING
     `).run(entry.id, entry.requestId, entry.taskId, entry.sessionId, entry.path, JSON.stringify(entry)).changes === 1;
+  }
+
+  reserveReporting(request: EventId, identity: string, digest: string) {
+    this.database.prepare(`INSERT INTO worker_reporting(token_digest, profile_identity, request_id)
+      SELECT ?, ?, request_id FROM worker_worktree WHERE request_id = ? AND json_extract(payload,'$.preparation') = 'ready'
+      AND json_extract(payload,'$.dispatch') = 'unsubmitted' ON CONFLICT DO NOTHING`).run(digest, identity, request);
+    const binding = this.reporting(digest);
+    return binding?.requestId === request && binding.identity === identity;
+  }
+
+  reporting(digest: string) {
+    return this.database.prepare(`SELECT profile_identity AS identity, request_id AS requestId, task_id AS taskId,
+      session_id AS sessionId, json_extract(payload,'$.dispatch') AS dispatch
+      FROM worker_reporting JOIN worker_worktree USING(request_id) WHERE token_digest = ?`).get(digest) as
+      { identity: string; requestId: EventId; taskId: TaskId; sessionId: SessionId; dispatch: Dispatch } | undefined;
+  }
+
+  releaseReporting(request: EventId) {
+    this.database.prepare('DELETE FROM worker_reporting WHERE request_id = ?').run(request);
   }
 
   find(id: string) {
