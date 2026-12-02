@@ -17,12 +17,14 @@ const runShape = z.object({
   metadata: z.string().nullable(),
 });
 const eventShape = z.object({ kind: z.string(), run_id: z.int().positive(), payload: z.string().nullable() });
-const boundShape = z.object({
+const processShape = z.object({
   pid: z.int().positive(),
   started_at: z.string().regex(/^[^|]{0,256}\|[0-9]+(?:\.[0-9]+)?$/),
-  claim_lock: z.string().min(1),
 });
+const boundShape = processShape.extend({ claim_lock: z.string().min(1) });
+const claimedShape = z.object({ lock: z.string().min(1), run_id: z.int().positive() });
 const resultShape = z.object({ pid: z.int().positive(), exit_code: z.int(), claim_lock: z.string().min(1) });
+const worktreeReceiptLimit = 326;
 export type NativeWorktreeObservation = {
   taskId: string; status: string; runId?: string; outcome?: "completed" | "failed" | "unknown";
   workerSettled: boolean; release: boolean; summary?: string;
@@ -49,9 +51,22 @@ function boundWorkerSettled(attempt: z.infer<typeof runShape>, events: z.infer<t
   if (bound.length !== 1 || result.length !== 1) return false;
   const owner = boundShape.safeParse(parseEvent(bound[0].payload));
   const ended = resultShape.safeParse(parseEvent(result[0].payload));
-  return owner.success && ended.success && owner.data.pid === ended.data.pid &&
-    owner.data.claim_lock === ended.data.claim_lock && owner.data.claim_lock === attempt.claim_lock &&
-    !mayBeAlive(owner.data.pid);
+  if (!owner.success || !ended.success || owner.data.pid !== ended.data.pid ||
+    owner.data.claim_lock !== ended.data.claim_lock || owner.data.claim_lock !== attempt.claim_lock ||
+    mayBeAlive(owner.data.pid)) return false;
+  const spawned = proof.filter(({ kind }) => kind === "spawned");
+  if (spawned.length === 0) return attempt.worker_pid === null || attempt.worker_pid === owner.data.pid;
+  if (spawned.length !== 1) return false;
+  const launcher = processShape.safeParse(parseEvent(spawned[0].payload));
+  if (!launcher.success || (attempt.worker_pid !== null && attempt.worker_pid !== owner.data.pid &&
+    attempt.worker_pid !== launcher.data.pid)) return false;
+  if (launcher.data.pid === owner.data.pid) return true;
+  // Managed Hermes uses a dispatcher process and a separate bound interpreter on the same claim.
+  const claimed = proof.filter(({ kind }) => kind === "claimed");
+  if (claimed.length !== 1) return false;
+  const claim = claimedShape.safeParse(parseEvent(claimed[0].payload));
+  return claim.success && claim.data.run_id === attempt.id && claim.data.lock === attempt.claim_lock &&
+    !mayBeAlive(launcher.data.pid);
 }
 
 function readNativeWorktree(database: DatabaseSync, scope: NativeWorktreeScope, columns: Set<unknown>): NativeWorktreeObservation | undefined {
@@ -71,7 +86,8 @@ function readNativeWorktree(database: DatabaseSync, scope: NativeWorktreeScope, 
   ).all(task.id));
   const events = z.array(eventShape).parse(database.prepare(
     "SELECT kind,run_id,CASE WHEN length(payload)<=16384 THEN payload ELSE NULL END AS payload "
-    + "FROM task_events WHERE task_id=? AND kind IN ('worker_bound','worker_result','owner_admitted') AND run_id IS NOT NULL LIMIT 196",
+    + "FROM task_events WHERE task_id=? AND kind IN ('worker_bound','worker_result','owner_admitted','claimed','spawned') "
+    + `AND run_id IS NOT NULL LIMIT ${worktreeReceiptLimit}`,
   ).all(task.id));
   const latest = runs[0];
   const observation: NativeWorktreeObservation = {
@@ -83,9 +99,9 @@ function readNativeWorktree(database: DatabaseSync, scope: NativeWorktreeScope, 
   // The gateway-bound worker has its own result/claim and can outlive the submitter.
   if (!["done", "archived", "blocked"].includes(task.status) || task.current_run_id !== null || task.claim_lock !== null ||
       task.claim_expires !== null || task.worker_pid !== null || !latest ||
-      runs.length > 64 || events.length >= 196) return observation;
+      runs.length > 64 || events.length >= worktreeReceiptLimit) return observation;
   observation.workerSettled = runs.every((attempt) => attempt.status !== "running" && attempt.ended_at !== null &&
-    attempt.worker_pid === null && boundWorkerSettled(attempt, events));
+    boundWorkerSettled(attempt, events));
   observation.release = task.status === "archived" && observation.workerSettled;
   if (observation.workerSettled && latest.summary?.trim()) observation.summary = latest.summary.trim();
   if (observation.workerSettled && observation.outcome === "completed") {
