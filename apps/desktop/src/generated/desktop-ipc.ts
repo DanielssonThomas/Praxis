@@ -18,6 +18,8 @@ export const commands = {
 	kanbanUnlock: (credential: string, options?: InvokeOptions) => typedError<KanbanBoard_Serialize, KanbanError>(__TAURI_INVOKE("kanban_unlock", { credential }, options)),
 	kanbanLock: (options?: InvokeOptions) => __TAURI_INVOKE<void>("kanban_lock", undefined, options),
 	kanbanLinkIssue: (target: KanbanIssueTarget, options?: InvokeOptions) => typedError<KanbanLinkReceipt, KanbanError>(__TAURI_INVOKE("kanban_link_issue", { target }, options)),
+	kanbanImportPreview: (target: ImportTarget, options?: InvokeOptions) => typedError<ImportPreview, KanbanError>(__TAURI_INVOKE("kanban_import_preview", { target }, options)),
+	kanbanIntake: (request: HeldIntakeRequest_Deserialize, options?: InvokeOptions) => typedError<HeldReceipt, KanbanError>(__TAURI_INVOKE("kanban_intake", { request }, options)),
 	kanbanOpenIssue: (target: KanbanIssueTarget, options?: InvokeOptions) => typedError<null, KanbanError>(__TAURI_INVOKE("kanban_open_issue", { target }, options)),
 	unlockManager: (token: string, options?: InvokeOptions) => typedError<ManagerHistory_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_manager", { token }, options)),
 	managerCatalog: (kind: ManagerCatalogKind, options?: InvokeOptions) => typedError<ManagerCatalogEntry[], WorkflowError>(__TAURI_INVOKE("manager_catalog", { kind }, options)),
@@ -330,6 +332,34 @@ export type DisplayPreferences = {
 
 export type GuidanceReceipt = "none" | "pending" | "uncertain" | "delivered" | "recorded";
 
+export type HeldIntakeRequest = HeldIntakeRequest_Serialize | HeldIntakeRequest_Deserialize;
+
+export type HeldIntakeRequest_Deserialize = {
+	workspaceId: string,
+	requestId: string,
+	title: string,
+	requirements: string,
+	source?: IntakeSource | null,
+	revision?: string | null,
+};
+
+export type HeldIntakeRequest_Serialize = {
+	workspaceId: string,
+	requestId: string,
+	title: string,
+	requirements: string,
+	source?: IntakeSource,
+	revision?: string,
+};
+
+export type HeldReceipt = { status: "pending"; receiptId: string } | { status: "saved"; receiptId: string; openTicket: HeldTicket };
+
+export type HeldTicket = {
+	board: string,
+	nativeId: string,
+	taskId: string,
+};
+
 export type HostFailureCause = { kind: "exitCode"; value: number } | { kind: "terminated" } | { kind: "resourcesMissing" } | { kind: "runtimePreparation" } | { kind: "spawn" } | { kind: "monitor" } | { kind: "readiness" } | { kind: "timeout" };
 
 export type HostFailurePhase = "startup" | "running";
@@ -362,11 +392,28 @@ export type HostStatus_Serialize = {
 	retryAfterMs?: number,
 };
 
+export type ImportPreview = {
+	url: string,
+	issueId: string,
+	title: string,
+	explicit: string[],
+	inferred: string[],
+	missing: string[],
+	revision: string,
+};
+
+export type ImportTarget = {
+	workspaceId: string,
+	source: IntakeSource,
+};
+
 export type InspectActivityRequest = {
 	requestId: string,
 };
 
 export type InstalledAgentTool = "codex" | "claudeCode";
+
+export type IntakeSource = { provider: "github"; site: string; repository: string; issueNumber: IssueNumber } | { provider: "jira"; site: string; projectId: string; issueKey: string };
 
 export type InvestigationAvailability = "available" | "unavailable";
 

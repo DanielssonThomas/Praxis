@@ -80,8 +80,12 @@ impl<'a> KanbanService<'a> {
         limit: usize,
     ) -> Result<R, KanbanError> {
         let authorization = authorization.ok_or(KanbanError::OperatorRequired)?;
-        let response = self.request(Method::POST, path, Some(authorization))?
-            .json(&payload).send().await.map_err(transport_error)?;
+        let response = self
+            .request(Method::POST, path, Some(authorization))?
+            .json(&payload)
+            .send()
+            .await
+            .map_err(transport_error)?;
         match response.status() {
             StatusCode::OK | StatusCode::ACCEPTED => Ok(read_json(response, limit).await?),
             StatusCode::UNAUTHORIZED => Err(KanbanError::OperatorRequired),

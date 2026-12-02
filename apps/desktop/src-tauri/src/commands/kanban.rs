@@ -17,7 +17,12 @@ pub(crate) async fn kanban_import_preview(
     sessions: State<'_, OperatorSessions>,
 ) -> Result<ImportPreview, KanbanError> {
     KanbanService::new(&client, &host)
-        .post_intake(sessions.get(SCOPE), "/api/kanban/import-preview", target, 2 * 1024 * 1024)
+        .post_intake(
+            sessions.get(SCOPE),
+            "/api/kanban/import-preview",
+            target,
+            2 * 1024 * 1024,
+        )
         .await
 }
 

@@ -107,6 +107,12 @@
               <p>Configure a scoped Jira Cloud connection on the local host.</p>
             }
             @if (view.canInvestigate) { <praxis-jira-evidence [view]="view" /> }
+            @if (view.canInvestigate && view.site) {
+              @for (issue of view.issues; track issue.url) {
+                <praxis-ticket-import [workspaceId]="workspace.id" [label]="issue.key"
+                  [source]="{provider: 'jira', site: view.site, projectId: issue.project.id, issueKey: issue.key}" />
+              }
+            }
           } @else {
             <p>Create or select a workspace before approving Jira reads.</p>
           }

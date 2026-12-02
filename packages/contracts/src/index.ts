@@ -43,14 +43,20 @@ export const activityReplaySchema = z.strictObject({
 });
 export type ActivityReplay = z.input<typeof activityReplaySchema>;
 
+const intakeSourceSchema = z.discriminatedUnion("provider", [
+  z.strictObject({ ...investigationSourceSchema, repository: githubRepositorySchema, issueNumber: githubIssueNumberSchema }),
+  z.strictObject({ ...jiraSourceSchema, projectId: jiraProjectIdSchema, issueKey: jiraIssueKeySchema }),
+]);
+export const importTargetSchema = z.strictObject({ workspaceId: workspaceIdSchema, source: intakeSourceSchema });
+export type ImportTarget = z.infer<typeof importTargetSchema>;
+export type ImportPreview = { issueId: string; url: string; title: string; explicit: string[]; inferred: string[]; missing: string[]; revision: string };
+
 export const ticketIntakeRequestSchema = z.strictObject({
   workspaceId: workspaceIdSchema, requestId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/),
   title: z.string().trim().min(1).max(300),
   requirements: z.string().max(32000).refine(text => text.trim().length > 0),
-  source: z.discriminatedUnion("provider", [
-    z.strictObject({ ...investigationSourceSchema, repository: githubRepositorySchema, issueNumber: githubIssueNumberSchema }),
-    z.strictObject({ ...jiraSourceSchema, projectId: jiraProjectIdSchema, issueKey: jiraIssueKeySchema }),
-  ]).optional(),
+  source: intakeSourceSchema.optional(),
+  revision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 export type TicketIntakeRequest = z.infer<typeof ticketIntakeRequestSchema>;
 export type TicketIntakeReceipt = { receiptId: string } & (

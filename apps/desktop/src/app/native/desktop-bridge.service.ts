@@ -44,6 +44,8 @@ export class DesktopBridge {
   readonly inspectActivity = commands.inspectActivity;
   readonly decideActivity = commands.decideActivity;
   readonly kanbanList = commands.kanbanList;
+  readonly kanbanImportPreview = commands.kanbanImportPreview;
+  readonly kanbanIntake = commands.kanbanIntake;
   readonly kanbanUnlock = commands.kanbanUnlock;
   readonly kanbanLock = commands.kanbanLock;
   readonly kanbanLinkIssue = commands.kanbanLinkIssue;

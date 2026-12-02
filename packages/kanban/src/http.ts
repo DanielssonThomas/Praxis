@@ -5,11 +5,13 @@ import { ApprovalError } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
+import { importTargetSchema } from "@praxis/contracts";
 import { githubIssueProviderFromEnv, HermesKanban, KanbanBoard, KanbanError, TicketIntake } from "./index.js";
 
 const endpoint = "/api/kanban";
 const linkEndpoint = `${endpoint}/link`;
 const intakeEndpoint = `${endpoint}/intake`;
+const previewEndpoint = `${endpoint}/import-preview`;
 
 function send(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -43,7 +45,7 @@ export async function kanbanRoutesFromEnv() {
 
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
     const path = request.url ?? "";
-    if (path !== endpoint && path !== linkEndpoint && path !== intakeEndpoint) return false;
+    if (path !== endpoint && path !== linkEndpoint && path !== intakeEndpoint && path !== previewEndpoint) return false;
     const denied = guard(request);
     if (denied !== undefined) {
       send(response, denied.status, { error: denied.error });
@@ -57,6 +59,12 @@ export async function kanbanRoutesFromEnv() {
         send(response, 403, { error: "The configured local operator scope is unavailable for this board." });
       } else if (path === endpoint && request.method === "GET") {
         send(response, 200, await board.list());
+      } else if (path === previewEndpoint && request.method === "POST") {
+        const target = importTargetSchema.safeParse(await readOperatorJson(request));
+        if (!target.success) throw new KanbanError("invalid_input", "Choose an observed provider issue.");
+        const preview = store.ticketIntake.preview(target.data);
+        if (!preview) throw new KanbanError("unauthorized", "No approved, identified issue observation is available.");
+        send(response, 200, preview);
       } else if (path === intakeEndpoint && request.method === "POST") {
         const receipt = await new TicketIntake(store.ticketIntake, reader).submit(await readOperatorJson(request, 160_000));
         send(response, receipt.status === "pending" ? 202 : 200, receipt);

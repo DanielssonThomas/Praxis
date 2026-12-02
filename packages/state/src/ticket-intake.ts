@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { ticketIntakeRequestSchema, type TicketIntakeRequest } from "@praxis/contracts";
+import { ticketIntakeRequestSchema, type ImportTarget, type ImportPreview, type TicketIntakeRequest } from "@praxis/contracts";
 import type { ProviderInvestigations } from "./provider-investigation.js";
 
 export function initializeIntake(db: DatabaseSync) {
@@ -19,23 +19,74 @@ export class TicketIntakeLedger {
   constructor(private db: DatabaseSync, private transaction: <T>(fn: () => T) => T,
     private investigations: ProviderInvestigations, private selected: () => string | undefined) {}
 
+  private observation({ workspaceId, source }: ImportTarget, inside = false) {
+    if (this.selected() !== workspaceId) return;
+    return this.investigations.withWorkflowSnapshots(workspaceId, [source], ([state]) => {
+      if (state?.consent.status !== 'approved' || !state.consent.resources.some(resource => source.provider === 'github'
+        ? resource.kind === 'issue' && resource.repository === source.repository && resource.issueNumber === source.issueNumber
+        : resource.kind === 'jira_issue' && resource.projectId === source.projectId && resource.issueKey === source.issueKey)) return;
+      let evidence: Omit<ImportPreview, 'revision'> | undefined;
+      let aliases: string[] = [];
+      if (source.provider === 'jira') {
+        const issues = state.profile.jira?.issues ?? [];
+        const issue = issues.find(i => i.key === source.issueKey && i.project.id === source.projectId);
+        if (issue) {
+          const title = issue.fields.find(f => f.id === 'summary' && !f.truncated)?.value;
+          const explicit = issue.requirements.filter(c => c.kind === 'explicit').map(c => c.text);
+          evidence = { issueId: issue.id, url: `https://${source.site}/browse/${issue.key}`,
+            title: typeof title === 'string' && title.trim() && title.length <= 300 ? title.trim() : issue.key,
+            explicit, inferred: issue.requirements.filter(c => c.kind === 'inferred').map(c => c.text),
+            missing: [...issue.questions.map(q => q.text), ...(!explicit.length ? ['No explicit requirements observed'] : []),
+              ...(issue.fieldsOmitted || issue.requirementsOmitted || issue.fields.some(f => f.truncated) ? ['Evidence is incomplete'] : [])] };
+          aliases = issues.filter(i => i.id === issue.id).map(i => JSON.stringify({ ...source, projectId: i.project.id, issueKey: i.key }));
+        }
+      } else {
+        const same = (i: { repository: string; issueNumber: number }) => i.repository === source.repository && i.issueNumber === source.issueNumber;
+        const identity = state.profile.githubIdentities?.find(same);
+        const workflow = state.profile.githubWorkflow?.find(same);
+        if (identity && workflow) {
+          evidence = { issueId: identity.issueId, url: `https://github.com/${source.repository}/issues/${source.issueNumber}`,
+            title: identity.title ?? `${source.repository}#${source.issueNumber}`,
+            explicit: workflow.claims.filter(c => c.classification === 'explicit').map(c => c.text),
+            inferred: workflow.claims.filter(c => c.classification === 'inferred').map(c => c.text), missing: workflow.concerns.map(c => c.kind) };
+          aliases = state.profile.githubIdentities!.filter(i => i.issueId === identity.issueId)
+            .map(i => JSON.stringify({ ...source, repository: i.repository, issueNumber: i.issueNumber }));
+        }
+      }
+      const preview = evidence && { ...evidence, revision: createHash('sha256').update(JSON.stringify([workspaceId, source, state.consent.id, evidence])).digest('hex') };
+      return { preview, aliases };
+    }, inside);
+  }
+
+  preview(target: ImportTarget) { return this.observation(target)?.preview; }
+
   reserve(board: string, request: TicketIntakeRequest) {
     return this.transaction(() => {
       const { workspaceId, requestId, source } = request;
       if (this.selected() !== workspaceId) return;
-      const sourceKey = source ? JSON.stringify(source) : null;
+      const legacyKey = source ? JSON.stringify(source) : null;
+      // A caller supplies only the approved locator; immutable identity comes from the
+      // stored provider observation, never from a client-supplied issue identifier.
+      const observation = source && this.observation({ workspaceId, source }, true);
+      if (source && !observation) return;
+      const preview = observation?.preview;
+      if (request.revision && (!preview || preview.revision !== request.revision || preview.title !== request.title
+        || preview.explicit.join('\n') !== request.requirements)) return;
+      const sourceKey = source && preview ? JSON.stringify({ provider: source.provider, site: source.site, issueId: preview.issueId }) : legacyKey;
       const click = this.db.prepare(`SELECT t.* FROM ticket_intakes t JOIN ticket_intake_requests r
         ON t.id=r.receipt WHERE r.workspace=? AND r.request=?`).get(workspaceId, requestId) as Row | undefined;
-      const imported = this.db.prepare('SELECT * FROM ticket_intakes WHERE workspace=? AND source=?')
-        .get(workspaceId, sourceKey) as Row | undefined;
+      const keys = [...new Set([sourceKey, legacyKey, ...(observation?.aliases ?? [])])];
+      const matches = this.db.prepare(`SELECT * FROM ticket_intakes WHERE workspace=? AND source IN (${keys.map(() => '?').join(',')})`)
+        .all(workspaceId, ...keys) as Row[];
+      if (matches.length > 1 || (click && matches.length && click.id !== matches[0].id)) return;
+      const imported = matches[0];
       const prior = click ?? imported;
-      if (prior && (prior.board !== board || (sourceKey !== null && sourceKey !== prior.source))) return;
+      if (!prior && preview && !request.revision) return;
+      if (prior && (prior.board !== board || (source && !keys.includes(prior.source)))) return;
       const original = prior ? ticketIntakeRequestSchema.parse(JSON.parse(prior.payload)) : request;
       const ref = original.source;
-      if (ref && !this.investigations.withWorkflowSnapshots(workspaceId, [ref], states => states.some(({ consent }) =>
-        consent.status === 'approved' && consent.resources.some(resource =>
-          ref.provider === 'github' ? resource.kind === 'issue' && resource.repository === ref.repository && resource.issueNumber === ref.issueNumber
-            : resource.kind === 'jira_issue' && resource.projectId === ref.projectId && resource.issueKey === ref.issueKey)), true)) return;
+      if (!source && ref && !this.observation({ workspaceId, source: ref }, true)) return;
+      if (prior && preview && sourceKey !== prior.source) this.db.prepare('UPDATE ticket_intakes SET source=? WHERE id=?').run(sourceKey, prior.id);
       const id = prior?.id ?? `intake_${randomUUID()}`;
       if (!prior) this.db.prepare('INSERT INTO ticket_intakes(id,workspace,board,source,payload) VALUES(?,?,?,?,?)')
         .run(id, workspaceId, board, sourceKey, JSON.stringify(request));

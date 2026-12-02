@@ -99,10 +99,23 @@ pub(crate) enum KanbanError {
 }
 
 #[derive(Debug, Deserialize, Serialize, Type)]
-#[serde(tag = "provider", rename_all = "lowercase", rename_all_fields = "camelCase", deny_unknown_fields)]
+#[serde(
+    tag = "provider",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 pub(crate) enum IntakeSource {
-    Github { site: String, repository: String, issue_number: IssueNumber },
-    Jira { site: String, project_id: String, issue_key: String },
+    Github {
+        site: String,
+        repository: String,
+        issue_number: IssueNumber,
+    },
+    Jira {
+        site: String,
+        project_id: String,
+        issue_key: String,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize, Type)]
@@ -146,10 +159,19 @@ pub(crate) struct HeldTicket {
 }
 
 #[derive(Debug, Deserialize, Serialize, Type)]
-#[serde(tag = "status", rename_all = "lowercase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "status",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
 pub(crate) enum HeldReceipt {
-    Pending { receipt_id: String },
-    Saved { receipt_id: String, open_ticket: HeldTicket },
+    Pending {
+        receipt_id: String,
+    },
+    Saved {
+        receipt_id: String,
+        open_ticket: HeldTicket,
+    },
 }
 
 impl From<IpcError> for KanbanError {

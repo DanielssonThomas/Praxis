@@ -55,6 +55,8 @@ const profileSchema = z.strictObject({
   metadata: z.array(investigationMetadataSchema).max(8),
   emptySamples: z.array(githubRepositorySchema).max(8),
   githubWorkflow: z.array(githubWorkflowObservationSchema).max(8).optional(),
+  githubIdentities: z.array(z.strictObject({ repository: githubRepositorySchema, issueNumber: z.int().positive(),
+    issueId: z.string().regex(/^[1-9]\d{0,18}$/), title: z.string().min(1).max(300).optional() })).max(8).optional(),
   jira: jiraProfileSchema.optional(),
 });
 
@@ -159,13 +161,13 @@ export class ProviderInvestigations {
 
   publish(
     request: InvestigationRun, sourceKey: string,
-    findings: { issues: InvestigationEvidence[]; workflow?: GitHubWorkflowObservation } | { metadata: InvestigationMetadata }, expected?: string,
+    findings: { issues: InvestigationEvidence[]; workflow?: GitHubWorkflowObservation; identity?: { issueId: string; title?: string } } | { metadata: InvestigationMetadata }, expected?: string,
   ): void {
     this.transaction(() => {
       const state = this.authorized(request, sourceKey, investigationSource, true);
       requireCurrentObservation(state, request, expected);
       let { issues, metadata, emptySamples } = state.profile;
-      let { githubWorkflow } = state.profile;
+      let { githubWorkflow, githubIdentities } = state.profile;
       if ("issues" in findings) {
         const observations = new Map(issues.map((item) => [`${item.repository}#${item.issueNumber}`, item]));
         for (const item of findings.issues) {
@@ -188,12 +190,16 @@ export class ProviderInvestigations {
           }
           githubWorkflow = [...(githubWorkflow ?? []).filter(({ repository, issueNumber }) =>
             repository !== workflow.repository || issueNumber !== workflow.issueNumber), workflow].slice(-8);
+          githubIdentities = (githubIdentities ?? []).filter(({ repository, issueNumber }) =>
+            repository !== workflow.repository || issueNumber !== workflow.issueNumber);
+          if (findings.identity) githubIdentities.push({ repository: workflow.repository, issueNumber: workflow.issueNumber, ...findings.identity });
+          githubIdentities = githubIdentities.slice(-8);
         }
       } else {
         const current = findings.metadata;
         metadata = [...metadata.filter(({ repository }) => repository !== current.repository), current];
       }
-      const profile = profileSchema.parse({ issues, metadata, emptySamples, githubWorkflow });
+      const profile = profileSchema.parse({ issues, metadata, emptySamples, githubWorkflow, githubIdentities });
       this.database.prepare("UPDATE workspace_provider_investigations SET profile = ? WHERE id = ?")
         .run(JSON.stringify(profile), state.consent.id);
     });

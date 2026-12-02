@@ -123,3 +123,47 @@ test('a manual request without canonical held readback never returns Open ticket
   assert.equal((await service.submit(request)).status,'saved');
   assert.equal(createHeld.mock.callCount(),1);
 });
+
+test('a provider import retains one receipt when an issue display key changes', async t => {
+  const dir = temp();
+  const store = new OperationalStore(join(dir, 'state.db'));
+  t.after(() => { store.close(); rmSync(dir, {recursive:true, force:true}); });
+  const workspaceId = 'workspace_stable';
+  const selected = {name:'Selected',root:dir,kind:'personal',mode:'existing'};
+  store.workspaces.register(store.workspaces.beginPreparation(selected), { ...selected,id:workspaceId,schemaVersion:1,
+    onboarding:{discovery:'ready',managerInit:'skipped'} });
+  store.providerInvestigations.decide({workspaceId,provider:'jira',site:'example.atlassian.net',decision:'approve',
+    resources:[{kind:'jira_issue',projectId:'123',issueKey:'OLD-1'},{kind:'jira_issue',projectId:'123',issueKey:'NEW-1'}]},
+    investigationContext,'fixture');
+  const site = 'example.atlassian.net';
+  const consentId = store.providerInvestigations.snapshot({provider:'jira',site}).state.consent.id;
+  for (const issueKey of ['OLD-1', 'NEW-1']) {
+    const resource = {kind:'jira_issue',projectId:'123',issueKey};
+    const run = {workspaceId,consentId,contextId:investigationContext.id,operation:'read_jira_issue',resource};
+    const expected = store.providerInvestigations.admit(run,'fixture',{provider:'jira',site});
+    store.providerInvestigations.publishJira(run,'fixture',{provider:'jira',site},{issue:{
+      id:'456',key:issueKey,url:`https://${site}/browse/${issueKey}`,observedAt:new Date().toISOString(),
+      project:{id:'123',key:'OLD',name:'Project'},issueType:{id:'1',name:'Task'},status:{id:'1',name:'Open'},
+      fields:[],fieldsOmitted:false,requirements:[{kind:'explicit',fieldId:'description',text:'Must remain held'}],questions:[],
+    }},expected);
+  }
+  const card = {nativeId:'t_aabbcc11',task:{id:'task_stable'},status:'blocked',assignee:null,started:false};
+  const createHeld = t.mock.fn(async () => card.nativeId);
+  const intake = new TicketIntake(store.ticketIntake, {intakeBoard:'fixture',createHeld,readIntake:() => card});
+  const source = {provider:'jira',site,projectId:'123',issueKey:'OLD-1'};
+  await assert.rejects(intake.submit({workspaceId,requestId:'forged',title:'Import',requirements:'Must remain held',
+    source:{...source,issueId:'999'}}), {code:'invalid_input'});
+  assert.equal(createHeld.mock.callCount(),0);
+  const confirm = (requestId,source) => {
+    const p = store.ticketIntake.preview({workspaceId,source});
+    return intake.submit({workspaceId,requestId,title:p.title,requirements:p.explicit.join('\n'),revision:p.revision,source});
+  };
+  const first = await confirm('first',source);
+  // Simulate the pre-upgrade locator key while preserving the original payload, request and receipt.
+  const db = new DatabaseSync(join(dir,'state.db'));
+  try { db.prepare('UPDATE ticket_intakes SET source=? WHERE id=?').run(JSON.stringify(source),first.receiptId); } finally { db.close(); }
+  const second = await confirm('second',{...source,issueKey:'NEW-1'});
+  assert.equal(first.status,'saved');
+  assert.equal(second.receiptId,first.receiptId);
+  assert.equal(createHeld.mock.callCount(),1);
+});
