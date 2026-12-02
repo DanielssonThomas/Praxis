@@ -99,8 +99,11 @@ export async function runTool(cli: string, args: string[], cwd: string, env: Nod
     const result = await execute(process.execPath, [cli, ...args], { cwd, env, windowsHide: true, timeout, maxBuffer: 2 * 1024 * 1024 });
     return { ok: true, stdout: result.stdout };
   } catch (error) {
-    const stopped = error as NodeJS.ErrnoException & { killed?: boolean; signal?: string };
+    const stopped = error as NodeJS.ErrnoException & { killed?: boolean; signal?: string; stderr?: string };
     if (stopped.killed || stopped.signal) throw new PreparationInterrupted("The package tool stopped before its process family could be verified.");
+    if (stopped.code === "ENOSPC" || /(?:\bcode\s+ENOSPC\b|\bERR_PNPM_ENOSPC\b|\bENOSPC:\s*no space left on device\b)/i.test(stopped.stderr ?? "")) {
+      throw Object.assign(new Error("The preparation tool ran out of disk space."), { code: "ENOSPC" });
+    }
     return { ok: false, stdout: "" };
   }
 }

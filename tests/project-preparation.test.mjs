@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import filesystem from "node:fs/promises";
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -305,4 +307,37 @@ test("a timed-out cache tool retains its private staging and never publishes it"
     assert.equal(mode, "cold");
     await assert.rejects(readFile(join(downloads, "partial")), { code: "ENOENT" });
   });
+});
+
+test("preparation distinguishes a full disk from a generic tool failure", async (t) => {
+  const { base, workspace } = await disposable(t);
+  const environment = preparationEnvironment(base, workspace, base);
+  const run = (message) => runTool("-e", [`console.error(${JSON.stringify(message)}); process.exitCode = 1;`],
+    base, environment, 10_000);
+  await assert.rejects(run("npm error code ENOSPC\nnpm error write failed"), { code: "ENOSPC" });
+  await assert.rejects(run('pnpm: {"code":"ERR_PNPM_ENOSPC"}'), { code: "ENOSPC" });
+  assert.deepEqual(await run("A generic installation failure"), { ok: false, stdout: "" });
+});
+
+test("preparation preserves the checkout and reports storage recovery when scratch allocation is full", async (t) => {
+  const { workspace, cache, checkout } = await fixture(t, "npm");
+  const worker = await checkout("disk-full-worker");
+  const scratchPrefix = join(cache, "prepare-env-");
+  const makeTemp = filesystem.mkdtemp;
+  t.mock.method(filesystem, "mkdtemp", async (prefix, ...args) => {
+    if (prefix === scratchPrefix) throw Object.assign(new Error("internal storage detail"), { code: "ENOSPC" });
+    return makeTemp(prefix, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const receipt = await prepareProject({ checkout: worker, workspace, revision, mode: "compatible_downloads" },
+      async () => assert.fail("disk exhaustion cannot reach package installation"), () => {});
+    assert.equal(receipt.status, "failed");
+    assert.match(receipt.detail, /Free space on the workspace volume before retrying/);
+    assert.doesNotMatch(receipt.detail, /internal storage detail/);
+    assert.ok((await stat(worker)).isDirectory());
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
 });
