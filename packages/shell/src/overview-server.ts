@@ -1,3 +1,4 @@
+import { readDailyPlan } from './daily-plan-view.js';
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
@@ -302,7 +303,8 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
     const queryStart = target.indexOf("?");
     const path = queryStart === -1 ? target : target.slice(0, queryStart);
     const controlRoute = target === "/api/overview/control";
-    if (!controlRoute && path !== overviewPath) return false;
+    const daily = target === '/api/overview/daily-plan';
+    if (!controlRoute && !daily && path !== overviewPath) return false;
     const method = controlRoute ? "POST" : "GET";
     const denied = guard(request);
     if (denied !== undefined) send(response, denied.status, { error: denied.error });
@@ -311,7 +313,10 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
       send(response, 405, { error: "This Overview route does not support that method." });
     } else {
       try {
-        if (controlRoute) {
+        if (daily) {
+          await loadGrants(); // Revalidate the configured authority before accessing the selected workspace.
+          send(response, 200, readDailyPlan(store));
+        } else if (controlRoute) {
           send(response, 200, await controls.operate(await readOperatorJson(request)));
         } else {
           const page = readPage(queryStart === -1 ? "" : target.slice(queryStart + 1));
