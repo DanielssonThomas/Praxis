@@ -22,11 +22,12 @@ with redirect_stdout(sys.stderr):
     else:
         key = resolve_skill_command_key(request["name"])
         result = None
-        if key == "/praxis-workspace-init":
+        managed = {"/praxis-workspace-init": "praxis-workspace-init.md", "/ticket": "hermes-manager-skill-ticket.md"}
+        if key in managed:
             from hermes_constants import get_hermes_home
 
-            installed = get_hermes_home() / "skills" / "praxis-workspace-init" / "SKILL.md"
-            asset = Path(__file__).with_name("praxis-workspace-init.md")
+            installed = get_hermes_home() / "skills" / key[1:] / "SKILL.md"
+            asset = Path(__file__).with_name(managed[key])
             selected = get_interactive_skill_commands().get(key, {}).get("skill_md_path")
             if (selected and Path(selected) == installed and installed.resolve() == installed
                     and installed.stat().st_size == asset.stat().st_size

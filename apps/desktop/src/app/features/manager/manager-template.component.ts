@@ -1,5 +1,6 @@
 import { Component, DestroyRef, effect, inject, untracked } from "@angular/core";
 import { HostLaunchService } from "../../native/host-launch.service";
+import { TicketIntakeMolecule } from '../../ui/ticket-intake/ticket-intake-molecule.component';
 import { ButtonAtom } from "../../ui/button/button-atom.component";
 import { OperatorUnlockMolecule } from "../../ui/operator-unlock/operator-unlock-molecule.component";
 import { ManagerConversationOrganism } from "./conversation/manager-conversation-organism.component";
@@ -9,7 +10,7 @@ import { WorkflowOrganism } from "./workflow/workflow-organism.component";
 
 @Component({
   selector: "praxis-manager",
-  imports: [ButtonAtom, OperatorUnlockMolecule, ManagerConversationOrganism, ManagerDelegationOrganism, WorkflowOrganism],
+  imports: [ButtonAtom, OperatorUnlockMolecule, ManagerConversationOrganism, ManagerDelegationOrganism, WorkflowOrganism, TicketIntakeMolecule],
   templateUrl: "./manager-template.component.html",
   styleUrl: "./manager-template.component.css",
 })

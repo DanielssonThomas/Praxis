@@ -28,6 +28,11 @@
         </section>
       }
       @if (manager.verifiedManagerVisit()) {
+        @if (manager.ticketSeed(); as draft) {
+          @if (draft.workspace === manager.verifiedWorkspaceId()) {
+            <praxis-ticket-intake [seed]="draft.text" [workspaceId]="draft.workspace" (closed)="manager.ticketSeed.set(null)" />
+          }
+        }
         <div class="manager-tools">
           <praxis-manager-workflow [workspaceId]="manager.verifiedWorkspaceId()" />
           <praxis-manager-delegation [workspaceId]="manager.verifiedWorkspaceId()" />

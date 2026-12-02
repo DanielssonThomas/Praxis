@@ -2,6 +2,7 @@
   <h1>Kanban</h1>
   @if (kanban.stage() === "ready") {
     <div class="actions">
+      <button praxisButton type="button" [disabled]="drafting()" (click)="drafting.set(true)">New ticket</button>
       <button praxisButton type="button" id="kanban-refresh" [disabled]="kanban.busy()" (click)="kanban.refresh()">
         Refresh board
       </button>
@@ -18,6 +19,7 @@
 
 @if (kanban.stage() === "ready") {
   @if (kanban.columns().length) { <p class="board-help">Select a task to inspect its details and GitHub issues.</p> }
+  @if (drafting()) { <praxis-ticket-intake (closed)="drafting.set(false); kanban.refresh()" /> }
   @if (kanban.providerMessage(); as message) {
     <p id="kanban-provider">{{ message }}</p>
   }
