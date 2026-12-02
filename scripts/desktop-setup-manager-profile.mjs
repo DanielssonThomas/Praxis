@@ -143,6 +143,22 @@ export async function prepareManagerProfile(directory, state, toolVariables) {
   if (JSON.stringify(updated) !== JSON.stringify(previous)) await writeLocalFile(receipt, JSON.stringify(updated) + "\n");
 }
 
+export async function disableManagedAutoDecomposition(directory) {
+  if (!await isPhysicalPath(directory)) throw new Error("The managed Hermes gateway directory changed.");
+  const file = join(directory, "config.yaml");
+  const before = await readLocalFile(file);
+  const document = parseDocument(before ?? "", { logLevel: "silent" });
+  if (document.errors.length || !isMap(document.contents)) throw new Error("The managed gateway configuration is invalid.");
+  const path = ["kanban", "auto_decompose"];
+  if (document.getIn(path) === false) return;
+  document.setIn(path, false);
+  await writeLocalFile(file, document.toString(), { async beforeCommit() {
+    if (!await isPhysicalPath(directory) || await readLocalFile(file) !== before) {
+      throw new Error("The managed gateway configuration changed.");
+    }
+  } });
+}
+
 export async function installWorkspaceInitSkill(directory) {
   for (const target of [join(directory, "skills"), join(directory, "skills", "praxis-workspace-init")]) {
     if (!await isPhysicalPath(dirname(target))) return;
