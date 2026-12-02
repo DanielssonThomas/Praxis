@@ -752,6 +752,12 @@ test("selected scan roots never enter a registered workspace's physical Praxis-m
   assert.deepEqual(report.scannedRoots, []);
   assert.deepEqual(report.candidates, []);
   assert.deepEqual(report.excluded, [{ path: managed, reason: "managed" }]);
+  const physical = join(root, "managed target");
+  await rename(managed, physical);
+  await symlink(physical, managed, process.platform === "win32" ? "junction" : "dir");
+  const redirected = await (await desktop.request("/discovery/scan", { id: selected.id, scanId: randomUUID(), roots: [physical] })).json();
+  assert.deepEqual(redirected.excluded, [{ path: physical, reason: "managed" }]);
+  assert.deepEqual(redirected.candidates, []);
 });
 
 

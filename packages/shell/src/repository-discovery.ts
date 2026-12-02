@@ -34,10 +34,7 @@ export function startRepositoryScan(requested: readonly string[], managed: reado
   let scannedDirectories = 0;
   let entries = 0;
   let limited = false;
-  // Workspace records already contain canonical roots. Never probe an unselected workspace
-  // merely to obtain the on-disk spelling of its reserved Praxis directory.
-  const reserved = (path: string) => managed.some(root => process.platform === "win32"
-    ? isWithin(root.toLowerCase(), path.toLowerCase()) : isWithin(root, path));
+  const reserved = (path: string) => managed.some(root => isWithin(root, path));
 
   const fail = (path: string, reason: Issue["reason"]) => {
     failureCount += 1;

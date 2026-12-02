@@ -1,5 +1,5 @@
 import { join } from "node:path";
-
+import { realpath } from "node:fs/promises";
 import { readGitLayout } from "./git-layout.js";
 import type { WorkspaceId } from "@praxis/contracts";
 import type { OperationalStore } from "@praxis/state";
@@ -61,7 +61,11 @@ export class WorkspaceDiscovery {
         // OS filesystem calls cannot always be interrupted. Limit abandoned walks while allowing a retry.
         this.walking += 1;
         try {
-          const managed = registry.snapshot().records.map(({ root }) => join(root, "praxis"));
+          // Resolve only the registry-owned exclusions. These are never scan roots.
+          const managed = await Promise.all(registry.snapshot().records.map(({ root }) => {
+            const path = join(root, "praxis");
+            return realpath(path).catch(() => path);
+          }));
           if (!signal.aborted) {
             scanner = startRepositoryScan([...new Set(roots)], managed, signal, previous?.report);
             await scanner.completed;
