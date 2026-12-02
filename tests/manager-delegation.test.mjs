@@ -743,7 +743,17 @@ test("native done needs exact owner settlement and preserves dirty approved work
   assert.equal(pending.body.requests[0].stage, "done", "Manager refresh observes the board without opening Overview");
   assert.equal(f.store.workerWorktrees.findRequest(requestId).record.result, undefined);
   f.board.observed.workerSettled = true;
+  const generated = join(allocation.path, "generated-output.txt");
+  await writeFile(generated, "Local build artifact\n");
   await f.request({ kind: "list", workspaceId: f.workspaceId });
+  await until(() => f.store.workerWorktrees.findRequest(requestId).record.result?.status === "review_required",
+    "The source preflight did not report its failure", 5_000);
+  const retry = { kind: "retry_verification", workspaceId: f.workspaceId, requestId, runId: "11" };
+  const preflight = await f.request({ kind: "list", workspaceId: f.workspaceId });
+  assert.equal(preflight.body.requests[0].result.retryAvailable, true);
+  assert.equal(preflight.body.requests[0].result.application, undefined);
+  await rm(generated);
+  assert.equal((await f.request(retry)).status, 200);
   const settled = await until(() => {
     const current = f.store.workerWorktrees.findRequest(requestId).record;
     return current.result && current.result.status !== "verifying" ? current : false;
@@ -757,7 +767,6 @@ test("native done needs exact owner settlement and preserves dirty approved work
   assert.equal(current.body.requests[0].result.runId, "11");
   const retained = f.store.workerWorktrees.findRequest(requestId);
   assert.ok(f.store.workerWorktrees.advance(retained, { result: { ...settled.result, status: "interrupted" } }));
-  const retry = { kind: "retry_verification", workspaceId: f.workspaceId, requestId, runId: "11" };
   assert.equal((await f.request({ ...retry, runId: "12" })).status, 409);
   const observe = f.board.observePreparedWorktree.bind(f.board);
   const checking = Promise.withResolvers();
