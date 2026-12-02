@@ -143,7 +143,8 @@ test("two-way mirror imports once, exports new tasks to their projects, and pres
   assert.equal(issues[0].fields.description, "Remote conflict");
 });
 
-test("prepared status sync reads exact identities and reconciles a lost transition response", async (t) => {
+for (const predecessorStatus of ["done", "archived", "blocked"]) test(`prepared status sync reconciles ${predecessorStatus} replacement`, async (t) => {
+  const failedPredecessor = predecessorStatus === "blocked";
   const root = await mkdtemp(join(tmpdir(), "praxis-prepared-status-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const cloudId = "demo", site = "test.atlassian.net";
@@ -254,16 +255,39 @@ test("prepared status sync reads exact identities and reconciles a lost transiti
   row.taskId = "t_abcdefab";
   assert.equal((await run()).notices.length, 1);
   row.taskId = taskId;
-  row.status = "done";
-  row.outcome = "completed";
-  issue.fields.status.name = "In Review";
+  row.status = predecessorStatus;
+  row.outcome = failedPredecessor ? "failed" : "completed";
+  issue.fields.status.name = failedPredecessor ? "On Hold" : "In Review";
   assert.equal((await run()).matched, 1);
+  if (failedPredecessor) replacement.initialStatus = "On Hold";
   await writeFile(preparedPath, JSON.stringify({ ...prepared, links: [replacement] }));
   assert.equal((await run()).notices.length, 1, "A predecessor still settling cannot be superseded");
   row.workerSettled = true;
+  if (failedPredecessor) {
+    for (const invalid of [{ status: "running" }, { outcome: "unknown" }, { runId: undefined }, { taskId: "t_abcdefab" }]) {
+      const saved = { ...row };
+      Object.assign(row, invalid);
+      assert.equal((await run()).matched, 0, `Reject ambiguous predecessor: ${JSON.stringify(invalid)}`);
+      Object.assign(row, saved);
+    }
+    await writeFile(preparedPath, JSON.stringify({ ...prepared, links: [{ ...replacement, replacesTaskId: "t_abcdefab" }] }));
+    assert.equal((await run()).matched, 0, "Wrong explicit predecessor rejected");
+    await writeFile(preparedPath, JSON.stringify({ ...prepared, links: [replacement] }));
+    issue.fields.status.name = "In Progress";
+    assert.equal((await run()).matched, 0, "Unconfirmed status rejected");
+    issue.fields.status.name = "On Hold";
+  }
   assert.equal((await run()).matched, 1);
   assert.equal(issue.fields.status.name, "In Progress");
   assert.equal((await run()).matched, 1, "The same replacement survives restart without another transition");
+  if (failedPredecessor) {
+    nextRow.status = "blocked";
+    assert.equal((await run()).matched, 1);
+    assert.equal(issue.fields.status.name, "On Hold");
+    nextRow.status = "done";
+    assert.match((await run()).notices[0], /Post a GitHub pull request/);
+    assert.equal(issue.fields.status.name, "On Hold");
+  }
   await writeFile(preparedPath, JSON.stringify(prepared));
   assert.equal((await run()).notices.length, 1, "Restoring the old manifest cannot overwrite the approved replacement");
   await writeFile(preparedPath, JSON.stringify({ ...prepared, enabled: false }));
