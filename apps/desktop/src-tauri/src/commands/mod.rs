@@ -67,6 +67,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             provider_investigation::revoke_provider_investigation,
             provider_investigation::run_provider_investigation,
             jira_investigation::read_jira_investigation,
+            jira_investigation::set_jira_mirror_enabled,
             jira_investigation::unlock_jira_investigation,
             jira_investigation::decide_jira_investigation,
             jira_investigation::revoke_jira_investigation,

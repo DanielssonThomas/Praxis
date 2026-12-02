@@ -27,8 +27,9 @@ impl Provider {
     }
 
     fn path<D, R>(self, operation: &InvestigationAction<D, R>) -> (Method, &'static str) {
-        use InvestigationAction::{Decide, Investigate, Read, Revoke};
+        use InvestigationAction::{Decide, Investigate, Read, Revoke, SetJiraMirror};
         match (self, operation) {
+            (_, SetJiraMirror(_)) => (Method::POST, "/api/provider-investigation/jira/mirror"),
             (Self::GitHub, Read) => (Method::GET, "/api/provider-investigation"),
             (Self::GitHub, Decide(_)) => (Method::POST, "/api/provider-investigation/decision"),
             (Self::GitHub, Revoke(_)) => (Method::POST, "/api/provider-investigation/revoke"),
@@ -56,6 +57,7 @@ pub(crate) enum InvestigationAction<D, R> {
     Read,
     Decide(D),
     Revoke(InvestigationRevoke),
+    SetJiraMirror(bool),
     Investigate(R),
 }
 pub(crate) type InvestigationOperation =
@@ -169,6 +171,7 @@ async fn request<T: DeserializeOwned, D: Serialize, R: Serialize>(
         .timeout(timeout);
     let builder = match operation {
         InvestigationAction::Read => builder,
+        InvestigationAction::SetJiraMirror(enabled) => builder.json(&enabled),
         InvestigationAction::Decide(value) => builder.json(&value),
         InvestigationAction::Revoke(value) => builder.json(&value),
         InvestigationAction::Investigate(value) => builder.json(&value),

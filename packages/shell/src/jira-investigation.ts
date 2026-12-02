@@ -1,3 +1,7 @@
+import { readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { emptyJiraProfile, investigationContext, investigationRevokeSchema, jiraDecisionSchema, jiraRunSchema } from "@praxis/contracts";
 import type { JiraRun } from "@praxis/contracts";
 import type { OperationalStore } from "@praxis/state";
@@ -7,7 +11,8 @@ import { observeIssue } from "./jira-evidence.js";
 import { investigationInput, InvestigationRequestError, verifyContext } from "./provider-investigation-requests.js";
 
 export const jiraRoute = "/api/provider-investigation/jira";
-const paths = [jiraRoute, `${jiraRoute}/decision`, `${jiraRoute}/revoke`, `${jiraRoute}/investigate`] as const;
+export const mirrorChanges = new EventEmitter();
+const paths = [jiraRoute, `${jiraRoute}/mirror`, `${jiraRoute}/decision`, `${jiraRoute}/revoke`, `${jiraRoute}/investigate`] as const;
 export const jiraPaths: ReadonlySet<string> = new Set(paths);
 type Store = OperationalStore["providerInvestigations"];
 
@@ -21,6 +26,8 @@ function view(investigations: Store) {
     (canInvestigate ? state?.profile.jira : undefined) ?? emptyJiraProfile();
   return {
     workspace: workspace && { id: workspace.id, name: workspace.name },
+    mirrorStatus: process.env.PRAXIS_JIRA_MIRROR_STATUS ?? null,
+    mirrorEnabled: process.env.PRAXIS_JIRA_MIRROR_ENABLED ? process.env.PRAXIS_JIRA_MIRROR_ENABLED === "true" : null,
     provider: "jira", site: source?.site ?? null, principal, connected: Boolean(provider), context: investigationContext,
     modelAssisted: "unavailable", canInvestigate, consent, issues, metadata, transitions, links, schemaChanges,
   };
@@ -64,6 +71,22 @@ export async function serveJiraInvestigation(
   path: string, body: unknown, investigations: Store, refreshAuthority: () => Promise<unknown>,
 ) {
   if (path === jiraRoute) return view(investigations);
+  if (path === jiraRoute + "/mirror") {
+    const root = process.env.PRAXIS_MANAGED_HOME;
+    if (typeof body !== "boolean" || !root || !process.env.PRAXIS_JIRA_MIRROR_ENABLED) {
+      throw new InvestigationRequestError(400, "invalid_input", "Configure a Jira mirror before changing its state.");
+    }
+    await refreshAuthority();
+    const path = join(root, "jira-mirror.json");
+    const config = JSON.parse(await readFile(path, "utf8"));
+    const temp = path + "." + randomUUID();
+    await writeFile(temp, JSON.stringify({ ...config, enabled: body }), { flag: "wx" });
+    await rename(temp, path);
+    process.env.PRAXIS_JIRA_MIRROR_ENABLED = String(body);
+    process.env.PRAXIS_JIRA_MIRROR_STATUS = body ? "Checking Jira boards…" : "Kanban mirror paused.";
+    mirrorChanges.emit("change");
+    return view(investigations);
+  }
   const { source, provider, sourceKey } = jiraConnection();
   if (!source) {
     throw new InvestigationRequestError(503, "provider_unavailable", "Configure a local Jira Cloud site.");

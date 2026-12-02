@@ -1,4 +1,5 @@
 import { Injectable } from "@angular/core";
+import { getVersion } from "@tauri-apps/api/app";
 import { Channel, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commands } from "../../generated/desktop-ipc";
@@ -19,6 +20,7 @@ export type {
 @Injectable({ providedIn: "root" })
 export class DesktopBridge {
   readonly available = isTauri();
+  readonly getVersion = getVersion;
   readonly hostStatus = commands.hostStatus;
   readonly retryHost = commands.retryHost;
   readonly setupEnvironment = commands.setupEnvironment;
@@ -61,6 +63,7 @@ export class DesktopBridge {
   readonly decideProviderInvestigation = commands.decideProviderInvestigation;
   readonly revokeProviderInvestigation = commands.revokeProviderInvestigation;
   readonly runProviderInvestigation = commands.runProviderInvestigation;
+  readonly setJiraMirrorEnabled = commands.setJiraMirrorEnabled;
   readonly readJiraInvestigation = commands.readJiraInvestigation;
   readonly unlockJiraInvestigation = commands.unlockJiraInvestigation;
   readonly decideJiraInvestigation = commands.decideJiraInvestigation;

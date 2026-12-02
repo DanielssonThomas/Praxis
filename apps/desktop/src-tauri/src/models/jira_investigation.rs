@@ -275,6 +275,8 @@ pub(crate) struct JiraSchemaChange {
 #[derive(Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct JiraInvestigation {
+    mirror_status: Option<String>,
+    mirror_enabled: Option<bool>,
     workspace: Option<InvestigationWorkspace>,
     provider: JiraProvider,
     site: Option<String>,

@@ -21,6 +21,8 @@ import { workspaceRoutesFromEnv } from "./workspaces.js";
 import { providerInvestigationRoutesFromEnv } from "./provider-investigation.js";
 import { managerKnowledgeBriefing, projectKnowledgeRoutesFromEnv } from "./project-knowledge.js";
 
+import { mirrorChanges } from "./jira-investigation.js";
+
 const desktopLaunch = process.env.PRAXIS_DESKTOP_HOST === "1";
 const desktopConnection: {
   enrollWorkspace?: boolean;
@@ -31,7 +33,7 @@ const desktopConnection: {
   workers?: WorkerProfileAuthority;
 } | undefined = desktopLaunch && process.env.PRAXIS_MANAGED_HOME
   ? await import(new URL("../../setup/desktop-setup-runtime.mjs", import.meta.url).href)
-    .then(({ restoreDesktopConnection }) => restoreDesktopConnection(process.env.PRAXIS_MANAGED_HOME))
+    .then(({ restoreDesktopConnection }) => restoreDesktopConnection(process.env.PRAXIS_MANAGED_HOME, mirrorChanges))
     .catch(() => undefined)
   : undefined;
 const port = Number(process.env.PRAXIS_PORT ?? 3210);

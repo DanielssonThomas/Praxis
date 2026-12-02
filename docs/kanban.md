@@ -36,3 +36,21 @@ GDK_BACKEND=x11 xvfb-run -a dbus-run-session -- node --test tests/runtime/deskto
 ```
 
 The native fixture uses an isolated Hermes board, an authenticated loopback GitHub provider, and a local browser handoff recorder. It checks ready → blocked → ready, missing setup and provider states, operator and provider refusal, one durable link after retry, and keyboard operation at a 390 × 700 viewport.
+
+## Jira board mirror
+
+On a managed desktop, **Settings → Manage Jira investigation → Sync Hermes Kanban with Jira** pauses or resumes a provisioned mirror. Enabling checks the boards immediately. While Praxis is open, it checks again one minute after each pass. Use **Reload Jira investigation** to refresh the sync status and **Refresh board** in Kanban to see newly mirrored cards.
+
+The local host uses the authenticated Codex Atlassian MCP server through the Codex app server. Provision the managed setup directory with a local `jira-mirror.json` containing `enabled`, `site`, `cloudId`, `codex` (the local Codex executable), `hermesBoard`, `boards` (Jira project keys mapped to numeric board IDs), and `defaultProject`. The app uses the configured Jira boards and their backlogs. The separate investigation feature has its own read approvals.
+
+Jira issues appear as `[KEY-123] Summary`. A project prefix such as `AXIOM: Summary` routes a new Hermes card. Unprefixed cards use the configured default project. The mirror carries titles, descriptions, and supported board transitions. Identities and last-agreed fields are stored in the local mirror database. Concurrent edits, ambiguous creations, rich-text conversion risks, and unsupported transitions are listed in `jira-mirror-status.json` in the same directory. Deletion, comments, attachments and assignee identities are outside the mirror.
+
+A local `jira-prepared-status.json` can opt the managed desktop into status-only synchronization. Provide the same `site` and `cloudId` and list the approved `project`, immutable `issueId`, native `taskId`, `worktreeId`, `checkout`, `assignee` and `initialStatus` for each link. The connector reads the exact Jira issue before and after a transition. A verified completion keeps the current Jira status until the integration owner posts and links its GitHub pull request. The integration owner owns In Review and Done.
+
+### Prepared Jira status pilot
+
+To reconcile an approved prepared task with an existing Jira issue, provision `jira-prepared-status.json` in the managed setup directory. Set `enabled`, `site`, and `cloudId`, with the same site and cloud ID as `jira-mirror.json`. Each entry in `links` has `project`, the immutable Jira `issueId`, the Hermes `taskId`, the authorized `worktreeId`, absolute `checkout`, worker `assignee`, and the Jira `initialStatus` seen when approving the link. Verify the Jira issue and prepared task receipts before provisioning. Set `enabled` to `false` in this file to pause this mode.
+
+This mode reconciles the configured links while Praxis is open. Queued and running work map to **In Progress**. Blocked work and cards returned to Triage or To Do after a failed run map to **On Hold**. Native review and completion map to **In Review**. The transition and its readback use the same immutable issue ID. A changed Jira status or an unconfirmed transition appears in `jira-mirror-status.json` for review. Jira Done stays under the review owner's authority. Titles, descriptions, and Hermes cards are outside this mode.
+
+For a separately approved continuation, replace the link's active native identity and set `replacesTaskId` to the previously bound Hermes card. The predecessor must be complete with confirmed worker settlement and a matching Jira status. The ledger keeps the predecessor reserved, so an old configuration cannot restore it as the active association.
