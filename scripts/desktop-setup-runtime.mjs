@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { isAbsolute, join } from "node:path";
@@ -13,7 +13,7 @@ import { readSettings, settingsPath } from "@praxis/settings";
 import { parse } from "yaml";
 import { hermesPackageReleaseRoot, hermesPython, resolveHermesExecutable } from "./desktop-setup-hermes.mjs";
 import { run } from "./desktop-setup-downloads.mjs";
-import { installWorkspaceInitSkill, prepareManagerProfile } from "./desktop-setup-manager-profile.mjs";
+import { disableManagedAutoDecomposition, installWorkspaceInitSkill, prepareManagerProfile } from "./desktop-setup-manager-profile.mjs";
 import { installedPolicyDirectory, policyInstalled } from "./desktop-setup-policy.mjs";
 import { hermesEnvironment } from "./hermes-profile-setup.mjs";
 import { readLocalFile, workerProfile, writeLocalFile } from "./desktop-setup-profiles.mjs";
@@ -200,7 +200,7 @@ async function startGateway(binary, home, profile, credential, multiplex, kanban
   });
 }
 
-function workerProfileAuthority(binary, releaseRoot, runtimeHome, dispatcherHome, excluded) {
+function workerProfileAuthority(binary, releaseRoot, runtimeHome, dispatcherHome, excluded, gatewayHomes) {
   const script = fileURLToPath(new URL("./hermes-worker-qualification.py", import.meta.url));
   const profileDirectory = (name) => {
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 64 || excluded.includes(name)) throw Error("Invalid worker profile.");
@@ -220,6 +220,12 @@ function workerProfileAuthority(binary, releaseRoot, runtimeHome, dispatcherHome
           throw error;
         }
       };
+      for (const home of gatewayHomes) {
+        const path = join(home, "config.yaml");
+        config(path);
+        const settings = parse(readFileSync(path, "utf8"), { maxAliasCount: 0, logLevel: "silent" });
+        if (settings?.kanban?.auto_decompose !== false) return;
+      }
       return digest(JSON.stringify([binary, releaseRoot, dispatcherHome, directory,
         config(join(dispatcherHome, "config.yaml"), true), config(join(directory, "config.yaml")),
         config(join(directory, ".env"), true)]));
@@ -261,6 +267,10 @@ export async function restoreDesktopConnection(root) {
   const releaseRoot = await hermesPackageReleaseRoot(state.binary, binary);
   // Apply defaults to the managed profile without interrupting its running gateway.
   await prepareManagerAccess(root, state, binary).catch(() => {});
+  const gatewayHomes = [sharedCodex ? managerProfileHome(root, state) : managerHome(root)];
+  if (state.installWorker) gatewayHomes.push(sharedCodex ? sharedCodexProfileDirectory(state, workerProfile)
+    : join(workerHome(root), "profiles", workerProfile));
+  const guarded = await Promise.all(gatewayHomes.map(disableManagedAutoDecomposition)).then(() => true, () => false);
   const authority = join(root, "authority.json");
   const access = {
     PRAXIS_MCP_CONFIG_FILE: authority,
@@ -313,8 +323,8 @@ export async function restoreDesktopConnection(root) {
   return {
     enrollWorkspace: state.enrollWorkspace === true,
     ready: () => mcpAvailable(state),
-    workers: workerProfileAuthority(binary, releaseRoot, runtimeHome, sharedCodex ? profileHome : runtimeHome,
-      ["default", state.managerProfile, workerProfile]),
+    workers: guarded ? workerProfileAuthority(binary, releaseRoot, runtimeHome, sharedCodex ? profileHome : runtimeHome,
+      ["default", state.managerProfile, workerProfile], gatewayHomes) : undefined,
     async readManagerContext(sessionId) {
       const python = await hermesPython(runtimeHome, [binary]);
       if (!python) return;
