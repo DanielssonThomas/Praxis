@@ -10,7 +10,7 @@ const source = process.cwd(), revision = process.argv[2];
 const system = process.env.SystemRoot ?? 'C:\\Windows';
 const programFiles = process.env.ProgramFiles ?? resolve(system, '..', 'Program Files');
 const gitDir = join(programFiles, 'Git', 'cmd');
-const env = { SystemRoot: system, ComSpec: join(system,'System32','cmd.exe'), ProgramFiles: programFiles,
+const env = { PATHEXT:'.COM;.EXE;.BAT;.CMD', SystemRoot: system, ComSpec: join(system,'System32','cmd.exe'), ProgramFiles: programFiles,
   PATH: [dirname(process.execPath), gitDir, join(system,'System32'), system, join(system,'System32','WindowsPowerShell','v1.0')].join(';') };
 const git = (...args) => execFileSync(join(gitDir,'git.exe'), ['--no-replace-objects',...args], {cwd:source, windowsHide:true,
   env:{...env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'NUL'}, encoding:'utf8'}).trimEnd();

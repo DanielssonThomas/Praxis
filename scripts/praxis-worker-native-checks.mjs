@@ -50,7 +50,10 @@ export function runNative({ build, run, childEnv, receipt, directory, guard }) {
   }
   writeFileSync(join(run,qualification),JSON.stringify(receipt.toolchain)+'\n',{flag:'wx'});
   const ipc = join(build,'apps/desktop/scripts/ipc-bindings.mjs');
-  for (const [id,exe,args] of [
+  const npm = join(dirname(process.execPath),'node_modules/npm/bin/npm-cli.js');
+  for (const [id,exe,args,cwd = crate] of [
+    ['install',process.execPath,[npm,'ci'],build],
+    ['desktop-build',process.execPath,[npm,'run','build:desktop'],build],
     ['format',cargo,['fmt','--all','--','--check']],
     ['tests',cargo,['test','--locked']],
     ['lint',cargo,['clippy','--locked','--all-targets','--','-D','warnings']],
@@ -60,7 +63,7 @@ export function runNative({ build, run, childEnv, receipt, directory, guard }) {
     guard(); directory(crate);
     const log = `native-${id}.log`, fd = openSync(join(run,log),'wx');
     let result;
-    try { result = spawnSync(exe,args,{cwd:crate,env:nativeEnv,stdio:['ignore',fd,fd],windowsHide:true}); }
+    try { result = spawnSync(exe,args,{cwd,env:nativeEnv,stdio:['ignore',fd,fd],windowsHide:true}); }
     finally { closeSync(fd); }
     receipt.checks.push({id,exitCode:result.status,log});
     if (result.status !== 0) fail(`native-${id}-failed`,`Review ${log} before retrying the fixed native checks.`);

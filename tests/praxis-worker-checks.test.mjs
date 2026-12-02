@@ -15,12 +15,12 @@ test('prepared checks build the exact commit outside source and reject invalid a
   mkdirSync(repo); mkdirSync(artifacts, { recursive: true });
   const git = (cwd, ...args) => execFileSync('git', ['-c','user.name=Fixture','-c','user.email=test@example.invalid',...args], { cwd, encoding:'utf8' }).trim();
   git(repo,'init','-q');
-  const build = `node build.cjs`;
+  const build = `node build.cjs --isolated`;
   writeFileSync(join(repo,'package.json'), JSON.stringify({name:'praxis',version:'1.0.0',scripts:{test:build,typecheck:build,build}}));
   writeFileSync(join(repo,'package-lock.json'), JSON.stringify({name:'praxis',version:'1.0.0',lockfileVersion:3,packages:{'':{name:'praxis',version:'1.0.0'}}}));
   writeFileSync(join(repo,'.gitignore'),'dist/\n');
   writeFileSync(join(repo,'.node-version'),process.versions.node);
-  writeFileSync(join(repo,'build.cjs'),"require('fs').mkdirSync('dist',{recursive:true}); require('fs').writeFileSync('dist/out','built'); console.log('committed build');");
+  writeFileSync(join(repo,'build.cjs'),"if(process.argv.includes('--isolated')) require('assert/strict').equal(process.env.PATHEXT,'.COM;.EXE;.BAT;.CMD'); require('fs').mkdirSync('dist',{recursive:true}); require('fs').writeFileSync('dist/out','built'); console.log('committed build');");
   git(repo,'add','.'); git(repo,'commit','-qm','base'); git(repo,'worktree','add','-qb','praxis/worker/'+id,source);
   const revision = git(source,'rev-parse','HEAD');
   // Reproduce ordinary in-place build contamination in the disposable base checkout.
