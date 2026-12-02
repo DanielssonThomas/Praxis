@@ -78,7 +78,8 @@ function view(investigations: OperationalStore["providerInvestigations"]) {
 async function investigate(provider: GitHubIssueProvider, resource: InvestigationResource) {
   if (resource.kind === "issue") {
     const issue = await provider.readIssue({ provider: "github", repository: resource.repository, number: resource.issueNumber });
-    return { issues: [observe(issue)], workflow: observeGitHubWorkflow(issue) };
+    return { issues: [observe(issue)], workflow: observeGitHubWorkflow(issue),
+      identity: issue.issueId ? { issueId: issue.issueId, title: issue.title } : undefined };
   }
   if (resource.kind === "repository") {
     const examples = await provider.sampleIssues(resource.repository);

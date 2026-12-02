@@ -98,6 +98,82 @@ pub(crate) enum KanbanError {
     BrowserUnavailable,
 }
 
+#[derive(Debug, Deserialize, Serialize, Type)]
+#[serde(
+    tag = "provider",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(crate) enum IntakeSource {
+    Github {
+        site: String,
+        repository: String,
+        issue_number: IssueNumber,
+    },
+    Jira {
+        site: String,
+        project_id: String,
+        issue_key: String,
+    },
+}
+
+#[derive(Debug, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ImportTarget {
+    workspace_id: String,
+    source: IntakeSource,
+}
+
+#[derive(Debug, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ImportPreview {
+    url: String,
+    issue_id: String,
+    title: String,
+    explicit: Vec<String>,
+    inferred: Vec<String>,
+    missing: Vec<String>,
+    revision: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct HeldIntakeRequest {
+    workspace_id: String,
+    request_id: String,
+    title: String,
+    requirements: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<IntakeSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HeldTicket {
+    board: String,
+    native_id: String,
+    task_id: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, Type)]
+#[serde(
+    tag = "status",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum HeldReceipt {
+    Pending {
+        receipt_id: String,
+    },
+    Saved {
+        receipt_id: String,
+        open_ticket: HeldTicket,
+    },
+}
+
 impl From<IpcError> for KanbanError {
     fn from(error: IpcError) -> Self {
         Self::Host(error)

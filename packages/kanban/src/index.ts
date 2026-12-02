@@ -210,6 +210,8 @@ const maxProviderBytes = 2 * 1024 * 1024;
 const sampleLimit = 5;
 
 export type GitHubIssueExample = {
+  issueId?: string;
+  title?: string;
   reference: GitHubIssueReference;
   body?: string;
   labels: string[];
@@ -220,7 +222,7 @@ function issueExample(repository: string, value: unknown): GitHubIssueExample | 
   const receipt = githubReceipt.safeParse(value);
   if (!receipt.success || receipt.data.pull_request !== undefined
     || receipt.data.html_url.toLowerCase() !== `https://github.com/${repository}/issues/${receipt.data.number}`) return;
-  const details = value as { body?: unknown; labels?: unknown; state?: unknown };
+  const details = value as { id?: unknown; title?: unknown; body?: unknown; labels?: unknown; state?: unknown };
   const labels: string[] = [];
   for (const label of (Array.isArray(details.labels) ? details.labels : []).slice(0, 12)) {
     const name = nameFromProvider(typeof label === "string" ? label : (label as { name?: unknown } | null)?.name);
@@ -228,6 +230,8 @@ function issueExample(repository: string, value: unknown): GitHubIssueExample | 
   }
   return {
     reference: { provider: "github", repository, number: receipt.data.number },
+    ...(typeof details.id === "number" && Number.isSafeInteger(details.id) && details.id > 0 ? { issueId: String(details.id) } : {}),
+    ...(typeof details.title === "string" && details.title.trim() && details.title.length <= 300 ? { title: details.title.trim() } : {}),
     body: typeof details.body === "string" ? details.body : undefined,
     labels: [...new Set(labels)],
     state: details.state === "open" || details.state === "closed" ? details.state : null,

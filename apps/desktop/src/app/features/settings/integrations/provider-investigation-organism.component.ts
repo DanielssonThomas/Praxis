@@ -9,12 +9,13 @@ import { ButtonAtom } from "../../../ui/button/button-atom.component";
 import { OperatorUnlockMolecule } from "../../../ui/operator-unlock/operator-unlock-molecule.component";
 
 import type { ProviderInvestigationAction } from "./provider-investigation.model";
+import { TicketImportMolecule } from "./ticket-import-molecule.component";
 
 const scope = "investigation";
 
 @Component({
   selector: "praxis-provider-investigation",
-  imports: [ButtonAtom, OperatorUnlockMolecule],
+  imports: [ButtonAtom, OperatorUnlockMolecule, TicketImportMolecule],
   templateUrl: "./provider-investigation-organism.component.html",
   styleUrl: "./provider-investigation-organism.component.css",
 })

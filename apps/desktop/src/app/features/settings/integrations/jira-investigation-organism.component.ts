@@ -5,6 +5,7 @@ import { WorkspaceOperatorService } from "../../../native/workspace-operator.ser
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
 import { OperatorUnlockMolecule } from "../../../ui/operator-unlock/operator-unlock-molecule.component";
 import { JiraEvidenceMolecule } from "./jira-evidence-molecule.component";
+import { TicketImportMolecule } from "./ticket-import-molecule.component";
 import { hasIssueForRelatedReads, jiraOperations, jiraResourceKey, jiraResourceName } from "./jira-investigation.model";
 import type { JiraAction } from "./jira-investigation.model";
 
@@ -12,7 +13,7 @@ const scope = "jira-investigation";
 
 @Component({
   selector: "praxis-jira-investigation",
-  imports: [ButtonAtom, OperatorUnlockMolecule, JiraEvidenceMolecule],
+  imports: [ButtonAtom, OperatorUnlockMolecule, JiraEvidenceMolecule, TicketImportMolecule],
   templateUrl: "./jira-investigation-organism.component.html",
   styleUrl: "./jira-investigation-organism.component.css",
 })

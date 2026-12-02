@@ -1,0 +1,20 @@
+<button praxisButton type="button" [disabled]="busy()" (click)="review()">Preview import: {{ label() }}</button>
+@if (preview(); as item) {
+  <section aria-label="Import preview">
+    <h4>{{ item.title }}</h4>
+    <p>{{ item.url }} · Provider issue ID: {{ item.issueId }}</p>
+    <h5>Explicit requirements to save</h5>
+    @for (text of item.explicit; track $index) { <pre>{{ text }}</pre> } @empty { <p>No explicit requirements observed.</p> }
+    <h5>Inferred scope (not saved)</h5>
+    @for (text of item.inferred; track $index) { <p>{{ text }}</p> } @empty { <p>None observed.</p> }
+    @for (text of item.missing; track $index) { <p>Missing or uncertain: {{ text }}</p> }
+    @if (item.explicit.join('\n').length > 32000) { <p>Explicit requirements exceed the intake limit. No partial import will be saved.</p> }
+    <button praxisButton type="button" [disabled]="busy() || !item.explicit.length || item.explicit.join('\n').length > 32000" (click)="confirm()">Confirm held ticket</button>
+    <button praxisButton type="button" [disabled]="busy()" (click)="decline()">Decline</button>
+  </section>
+}
+<p role="status">{{ feedback() }}</p>
+@if (saved()) { <button praxisButton type="button" [disabled]="busy()" (click)="open()">Open ticket</button> }
+@if (ticket(); as task) {
+  <article aria-label="Saved native ticket"><h4>{{ task.task.title }}</h4><p>{{ task.nativeId }} · {{ task.status }} · {{ task.assignee ?? 'Unassigned' }}</p></article>
+}

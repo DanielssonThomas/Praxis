@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -7,6 +7,8 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { defaultSettings } from "@praxis/settings";
 
 const example = JSON.parse(await readFile(new URL("./fixtures/jira-project-evidence.json", import.meta.url), "utf8"));
@@ -24,7 +26,7 @@ const links = { kind: "jira_links", projectId, issueKey };
 const ghIssue = { kind: "issue", repository: "fixture/project", issueNumber: 5 };
 const absentConsent = "investigation_00000000-0000-4000-8000-000000000000";
 
-async function fixture(t) {
+async function fixture(t, intake = false) {
   const root = await mkdtemp(join(tmpdir(), "praxis-jira-investigation-"));
   const operations = [];
   const hosts = [];
@@ -45,6 +47,9 @@ async function fixture(t) {
     if (address.pathname === "/rest/api/3/serverInfo") {
       assert.equal(request.headers.authorization, undefined);
       data = { baseUrl: "https://" + controls.reportedSite };
+    } else if (address.pathname === '/repos/fixture/project/issues/5') {
+      data = { id: 501, title: 'Controlled GitHub ticket', number: 5, html_url: 'https://github.com/fixture/project/issues/5',
+        body: '## Requirements\nMust preserve spacing.\n## Notes\nMust review context.', labels: [], state: 'open' };
     } else if (address.pathname === "/rest/api/3/issue/FIX-4") {
       data = structuredClone(example.original);
       data.key = controls.key;
@@ -113,12 +118,16 @@ async function fixture(t) {
   ]);
   async function start({ credential = token, tenant = site, principal = "Fixture principal A" } = {}) {
     const loopback = `http://127.0.0.1:${remote.address().port}`;
-    const processHost = spawn(process.execPath, ["packages/shell/dist/cli.js"], {
+    const processHost = spawn(process.execPath, [fileURLToPath(new URL('../packages/shell/dist/cli.js', import.meta.url))], {
+      cwd: root,
       env: {
         HOME: root, USERPROFILE: root, PRAXIS_CONFIG_FILE: join(root, "settings.json"),
         PRAXIS_MCP_CONFIG_FILE: join(root, "authority.json"),
         PRAXIS_OPERATOR_TOKEN_DIGEST: createHash("sha256").update(operator).digest("hex"),
         PRAXIS_DESKTOP_HOST: "1", PRAXIS_PORT: "0",
+        ...(intake && { PRAXIS_KANBAN_HERMES_HOME: root, PRAXIS_KANBAN_HERMES_BIN: process.env.PRAXIS_TEST_INTAKE_HERMES ?? process.execPath,
+          PRAXIS_KANBAN_HERMES_RUNTIME_HOME: process.env.PRAXIS_TEST_INTAKE_RUNTIME_HOME,
+          PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, LOCALAPPDATA: root, APPDATA: root, TEMP: root, TMP: root }),
         PRAXIS_JIRA_TOKEN: credential, PRAXIS_JIRA_SITE: tenant, PRAXIS_JIRA_CLOUD_ID: cloudId,
         PRAXIS_JIRA_PRINCIPAL_LABEL: principal, PRAXIS_JIRA_API_ORIGIN: loopback,
         PRAXIS_GITHUB_TOKEN: "synthetic-github", PRAXIS_GITHUB_API_ORIGIN: loopback,
@@ -159,8 +168,65 @@ async function fixture(t) {
     t.after(current.gate.resolve);
     return { arrived: current.arrived.promise, release: current.gate.resolve };
   }
-  return { start, operations, controls, holdNext };
+  return { start, operations, controls, holdNext, root };
 }
+
+test('approved provider imports preview, confirm, and reopen one held receipt each', {timeout: 60_000}, async t => {
+  const { start, operations, root } = await fixture(t, true);
+  const real = Boolean(process.env.PRAXIS_TEST_INTAKE_HERMES);
+  if (real) {
+    const runtimeHome = process.env.PRAXIS_TEST_INTAKE_RUNTIME_HOME;
+    execFileSync(process.env.PRAXIS_TEST_INTAKE_HERMES, [...(runtimeHome ? ['-p','default'] : []),'kanban','--board','default','init'], { cwd: root,
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HERMES_HOME:runtimeHome ?? root, HERMES_KANBAN_HOME:root,
+        USERPROFILE:root, HOME:root, LOCALAPPDATA:root, APPDATA:root, TEMP:root, TMP:root, HERMES_DISABLE_LAZY_INSTALLS:'1' } });
+  } else {
+    const db = new DatabaseSync(join(root, 'kanban.db'));
+    db.exec('CREATE TABLE tasks(id TEXT PRIMARY KEY,title TEXT,status TEXT,assignee TEXT,idempotency_key TEXT UNIQUE,body TEXT); CREATE TABLE task_runs(task_id TEXT)'); db.close();
+    await writeFile(join(root, 'kanban'), `const db = new (require('node:sqlite').DatabaseSync)('kanban.db');
+      const a = process.argv.slice(2); const key = a[6], title = a.at(-1), id = 't_'+require('node:crypto').randomBytes(4).toString('hex');
+      require('node:assert/strict').deepEqual(a,['--board','default','create','--initial-status','blocked','--idempotency-key',key,'--project','','--body-file','-','--json','--',title]);
+      db.prepare('INSERT INTO tasks VALUES(?,?,?,?,?,?)').run(id,title,'blocked',null,key,require('node:fs').readFileSync(0,'utf8'));db.close();
+      console.log(JSON.stringify({id,title,status:'blocked',assignee:null}));`);
+  }
+  let host = await start();
+  const workspaceId = await host.workspace('Work');
+  const kanban = { base: '/api/kanban' };
+  const receipts = [];
+  for (const resource of [ghIssue, issue]) {
+    const github = resource === ghIssue;
+    const origin = github ? { provider:'github',site:'github.com' } : { provider:'jira',site };
+    const source = github ? {...origin, repository:resource.repository,issueNumber:resource.issueNumber} : {...origin, projectId,issueKey};
+    const opts = {base: github ? '/api/provider-investigation' : '/api/provider-investigation/jira'};
+    const target = {workspaceId,source};
+    const preview = () => host.request('/import-preview',target,kanban);
+    assert.equal((await preview()).status,403);
+    const decision = await host.request('/decision',propose(workspaceId,[resource],'approve',origin),opts);
+    assert.equal(decision.status,200);
+    const observation = await host.request('/investigate',run(workspaceId,decision.data.consent.id,resource,github ? {operation:'read_issue'} : {}),opts);
+    assert.equal(observation.status,200);
+    const {status,data:p} = await preview(); assert.equal(status,200);
+    assert.equal(p.issueId,github ? '501' : '20004');
+    assert.equal(p.url,github ? 'https://github.com/fixture/project/issues/5' : 'https://fixture.atlassian.net/browse/FIX-4');
+    if (github) { assert.deepEqual(p.explicit,['Must preserve spacing.']); assert.deepEqual(p.inferred,['Must review context.']); }
+    else { assert.deepEqual(p.explicit,observation.data.issues[0].requirements.filter(c=>c.kind==='explicit').map(c=>c.text)); assert.ok(p.missing.length); }
+    const input = {...target,requestId:`confirm-${origin.provider}`,title:p.title,requirements:p.explicit.join('\n'),revision:p.revision};
+    assert.equal((await host.request('/intake',{...input,requirements:'Forged claim'},kanban)).status,403);
+    const ledger = new DatabaseSync(join(root,'operations.sqlite'),{readOnly:true});
+    try { assert.equal(ledger.prepare('SELECT count(*) AS n FROM ticket_intakes').get().n,receipts.length); } finally { ledger.close(); }
+    const first = await host.request('/intake',input,kanban); assert.equal(first.status,200,JSON.stringify(first.data));
+    assert.equal(first.data.status,'saved'); receipts.push(first.data.receiptId);
+    await host.close(); host = await start();
+    assert.deepEqual((await host.request('/intake',{...input,requestId:`again-${origin.provider}`},kanban)).data,first.data);
+  }
+  const board = new DatabaseSync(join(root,'kanban.db'),{readOnly:true});
+  try {
+    const rows = board.prepare('SELECT id,status,assignee,idempotency_key AS receipt FROM tasks ORDER BY rowid').all();
+    assert.deepEqual(rows.map(r=>r.receipt),receipts); assert.ok(rows.every(r=>r.status==='blocked' && r.assignee===null));
+    assert.equal(board.prepare('SELECT count(*) AS n FROM task_runs').get().n,0);
+    t.diagnostic(`${real ? 'Installed Hermes' : 'Controlled native fixture'}: ${rows.map(r=>r.id+' '+r.status).join(', ')}; zero runs`);
+  } finally { board.close(); }
+  assert.ok(operations.every(([method])=>method==='GET'));
+});
 
 function propose(workspaceId, resources, decision = "approve", override = {}) {
   return { workspaceId, decision, resources, provider: "jira", site, contextId, ...override };

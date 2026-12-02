@@ -110,6 +110,10 @@
                           @if (issue.state) { <span> · {{ issue.state }}</span> }
                         </p>
                         <code>{{ issue.url }}</code>
+                        @if (view.canInvestigate) {
+                          <praxis-ticket-import [workspaceId]="workspace.id" [label]="issue.repository + '#' + issue.issueNumber"
+                            [source]="{provider: 'github', site: view.site, repository: issue.repository, issueNumber: issue.issueNumber}" />
+                        }
                         <ul>
                           @for (section of issue.sections; track section) { <li>{{ sectionLabels[section] }}</li> }
                           @if (issue.hasChecklist) { <li>Issue body contains a checklist</li> }
