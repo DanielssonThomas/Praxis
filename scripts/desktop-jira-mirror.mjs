@@ -99,8 +99,11 @@ async function reconcilePreparedStatuses(links, { jira, cloudId, observePrepared
           throw Error("The approved Jira and Hermes association changed.");
         }
         const previous = await observePrepared({ key: state.worktreeId, path: state.checkout, assignee: state.assignee, taskId: state.taskId });
-        if (previous?.taskId !== state.taskId || !previous.workerSettled || previous.outcome !== "completed" ||
-          !["done", "archived"].includes(previous.status)) throw Error("The previous prepared task has not settled.");
+        const terminal = (previous?.outcome === "completed" && ["done", "archived"].includes(previous.status)) ||
+          (previous?.status === "blocked" && previous.outcome === "failed" && previous.runId);
+        if (previous?.taskId !== state.taskId || previous.workerSettled !== true || !terminal) {
+          throw Error("The previous prepared task has not settled.");
+        }
         await requireEnabled();
         state = { ...identity, replacesTaskId };
         save(state);
