@@ -15,12 +15,12 @@ test('prepared checks build the exact commit outside source and reject invalid a
   mkdirSync(repo); mkdirSync(artifacts, { recursive: true });
   const git = (cwd, ...args) => execFileSync('git', ['-c','user.name=Fixture','-c','user.email=test@example.invalid',...args], { cwd, encoding:'utf8' }).trim();
   git(repo,'init','-q');
-  const build = `node build.cjs`;
+  const build = `node build.cjs --isolated`;
   writeFileSync(join(repo,'package.json'), JSON.stringify({name:'praxis',version:'1.0.0',scripts:{test:build,typecheck:build,build}}));
   writeFileSync(join(repo,'package-lock.json'), JSON.stringify({name:'praxis',version:'1.0.0',lockfileVersion:3,packages:{'':{name:'praxis',version:'1.0.0'}}}));
   writeFileSync(join(repo,'.gitignore'),'dist/\n');
   writeFileSync(join(repo,'.node-version'),process.versions.node);
-  writeFileSync(join(repo,'build.cjs'),"require('fs').mkdirSync('dist',{recursive:true}); require('fs').writeFileSync('dist/out','built'); console.log('committed build');");
+  writeFileSync(join(repo,'build.cjs'),"if(process.argv.includes('--isolated')) require('assert/strict').equal(process.env.PATHEXT,'.COM;.EXE;.BAT;.CMD'); require('fs').mkdirSync('dist',{recursive:true}); require('fs').writeFileSync('dist/out','built'); console.log('committed build');");
   git(repo,'add','.'); git(repo,'commit','-qm','base'); git(repo,'worktree','add','-qb','praxis/worker/'+id,source);
   const revision = git(source,'rev-parse','HEAD');
   // Reproduce ordinary in-place build contamination in the disposable base checkout.
@@ -36,9 +36,39 @@ test('prepared checks build the exact commit outside source and reject invalid a
   assert.deepEqual(receipt.checks.map(x=>x.command),['npm ci','npm test','npm run typecheck','npm run build']);
   assert.match(readFileSync(receipt.checks[3].log,'utf8'),/committed build/);
   assert.equal(existsSync(join(source,'dist')),false); assert.equal(readFileSync(join(source,'unexpected.txt'),'utf8'),'retain');
+  // A native request on a JS-only checkout must fail with a retained qualification receipt.
+  const native = spawnSync(process.execPath,[command,revision,'--native'],{cwd:source,encoding:'utf8'});
+  assert.notEqual(native.status,0);
+  assert.ok(native.stdout.trim(), 'native qualification failure must retain a receipt');
+  const nativeReceipt = JSON.parse(readFileSync(native.stdout.trim(),'utf8'));
+  assert.equal(nativeReceipt.revision,revision);
+  assert.equal(nativeReceipt.status,'failed');
+  assert.equal(nativeReceipt.cause,'rust-pin-missing');
+  assert.ok(nativeReceipt.repair);
+  for (const extra of [['--native','C:/other'],['cargo test'],['--output']]) {
+    const invalid = spawnSync(process.execPath,[command,revision,...extra],{cwd:source,encoding:'utf8'});
+    assert.notEqual(invalid.status,0); assert.equal(invalid.stdout,'');
+  }
+  mkdirSync(join(source,'apps/desktop/src-tauri'),{recursive:true});
+
+  const pin = 'apps/desktop/src-tauri/rust-toolchain.toml';
+  writeFileSync(join(source,pin),'[toolchain]\nchannel = "1.100.0"\n');
+  git(source,'add',pin); git(source,'commit','-qm','desktop pin','--',pin);
+  const retryRevision = git(source,'rev-parse','HEAD');
+  const failed = () => spawnSync(process.execPath,[command,retryRevision,'--native'],{
+    cwd:source, encoding:'utf8', env:{...process.env,RUSTUP_HOME:join(root,'not-installed')},
+  });
+  const first = failed(), retry = failed();
+  assert.equal(first.status,1); assert.equal(retry.status,1); assert.notEqual(first.stdout,retry.stdout);
+  for (const attempt of [first,retry]) {
+    const r = JSON.parse(readFileSync(attempt.stdout.trim(),'utf8'));
+    assert.equal(r.revision,retryRevision); assert.equal(r.cause,'rust-toolchain-unavailable');
+    assert.match(r.repair,/Provision Rustup 1\.100\.0/); assert.deepEqual(r.checks,[]);
+    assert.ok(!JSON.stringify(r).includes('not-installed'));
+  }
   assert.notEqual(run('HEAD').status,0); assert.notEqual(run('0'.repeat(40)).status,0);
   renameSync(artifacts, artifacts+'-real'); symlinkSync(artifacts+'-real',artifacts,'junction');
-  assert.notEqual(run(revision).status,0); rmSync(artifacts); renameSync(artifacts+'-real', artifacts);
+  assert.notEqual(run(retryRevision).status,0); rmSync(artifacts); renameSync(artifacts+'-real', artifacts);
   // Git can represent symlinks even when the host cannot create one.
   git(source,'update-index','--add','--cacheinfo',`120000,${git(source,'rev-parse','HEAD:build.cjs')},unsafe`);
   git(source,'commit','-qm','unsupported entry'); assert.notEqual(run(git(source,'rev-parse','HEAD')).status,0);

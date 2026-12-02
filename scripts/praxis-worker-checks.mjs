@@ -1,5 +1,6 @@
 // Fixed Windows prepared-worker check path. No caller-supplied output path or shell commands.
 import assert from 'node:assert/strict';
+import { runNative } from './praxis-worker-native-checks.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -9,7 +10,7 @@ const source = process.cwd(), revision = process.argv[2];
 const system = process.env.SystemRoot ?? 'C:\\Windows';
 const programFiles = process.env.ProgramFiles ?? resolve(system, '..', 'Program Files');
 const gitDir = join(programFiles, 'Git', 'cmd');
-const env = { SystemRoot: system, ComSpec: join(system,'System32','cmd.exe'), ProgramFiles: programFiles,
+const env = { PATHEXT:'.COM;.EXE;.BAT;.CMD', SystemRoot: system, ComSpec: join(system,'System32','cmd.exe'), ProgramFiles: programFiles,
   PATH: [dirname(process.execPath), gitDir, join(system,'System32'), system, join(system,'System32','WindowsPowerShell','v1.0')].join(';') };
 const git = (...args) => execFileSync(join(gitDir,'git.exe'), ['--no-replace-objects',...args], {cwd:source, windowsHide:true,
   env:{...env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'NUL'}, encoding:'utf8'}).trimEnd();
@@ -52,7 +53,8 @@ function materialize(build) {
 
 function run() {
   assert.ok(process.platform==='win32' && /^[A-Z]:\\/i.test(source), 'Use a prepared local Windows worktree');
-  assert.equal(process.argv.length,3); assert.match(revision,/^[0-9a-f]{40}$/);
+  const native = process.argv.length === 4 && process.argv[3] === '--native';
+  assert.ok(native || process.argv.length === 3, 'Expected a full revision and optional --native'); assert.match(revision,/^[0-9a-f]{40}$/);
   directory(source); assert.match(basename(source),/^worker_[0-9a-f]{64}$/);
   const parent = dirname(source), managed = dirname(parent);
   assert.equal(basename(parent),'worktrees'); assert.equal(basename(managed),'praxis');
@@ -74,7 +76,8 @@ function run() {
     const npm = resolve(dirname(process.execPath),'node_modules/npm/bin/npm-cli.js');
     const childEnv = {...env, CI:'true', HOME:tmp, USERPROFILE:tmp, LOCALAPPDATA:tmp, APPDATA:tmp, TEMP:tmp,TMP:tmp,TMPDIR:tmp,
       npm_config_cache:join(run,'npm-cache'),npm_config_userconfig:join(tmp,'user.npmrc'),npm_config_globalconfig:join(tmp,'global.npmrc')};
-    for (const args of [['ci'],['test'],['run','typecheck'],['run','build']]) {
+    if (native) runNative({build, run, childEnv, receipt, directory, guard() { owned(); directory(build); directory(tmp); head(); }});
+    else for (const args of [['ci'],['test'],['run','typecheck'],['run','build']]) {
       owned(); directory(build); directory(tmp); head(); const log = join(run,args.at(-1)+'.log'), fd = openSync(log,'wx');
       let result;
       try { result=spawnSync(process.execPath,[npm,...args],{cwd:build,env:childEnv,stdio:['ignore',fd,fd],windowsHide:true}); }

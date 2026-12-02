@@ -332,6 +332,7 @@ test('prepared Praxis guidance returns workspace check command and evidence path
   const created = await f.request(f.payload);
   assert.equal((await approveFixtureRequest(f, created.body.created.requestId)).state, 'resolved');
   assert.match(f.board.submissions[0].brief, /node scripts\/praxis-worker-checks\.mjs <full-local-HEAD>.*receipt path and check log paths/);
+  assert.match(f.board.submissions[0].brief, /For Rust-backed work.*--native.*cause and repair action/);
   const record = f.store.workerWorktrees.findRequest(created.body.created.requestId).record;
   await workerApplicationSource(record, 'post_work');
   await execute(process.execPath, [join(process.execPath, '..', 'node_modules/npm/bin/npm-cli.js'), 'run', 'build'], {cwd:record.path});

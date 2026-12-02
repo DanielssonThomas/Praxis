@@ -411,7 +411,7 @@ export class HermesWorktreeService implements TaskDelegation {
         ...(plan.admission.managed ? [
           "Prepared branch: " + record.branch,
           "Preparation: " + readiness.detail,
-          ...(await supportsWorkspaceChecks(record) ? ["After committing, run node scripts/praxis-worker-checks.mjs <full-local-HEAD> with the pinned Node. Return the commit, printed receipt path and check log paths. Do not build in the reviewed checkout."] : []),
+          ...(await supportsWorkspaceChecks(record) ? ["After committing, run node scripts/praxis-worker-checks.mjs <full-local-HEAD> with the pinned Node. Return the commit, printed receipt path and check log paths. Do not build in the reviewed checkout. For Rust-backed work, if this revision includes scripts/praxis-worker-native-checks.mjs, also run the same command with --native. Return the native receipt, including any qualification cause and repair action."] : []),
           ...(readiness.application?.status === "passed"
             ? ["Praxis completed and closed the pre-work application check."] : []),
           ...(readiness.application && (!collaborative || plan.admission.managed.collaboration?.integration)
