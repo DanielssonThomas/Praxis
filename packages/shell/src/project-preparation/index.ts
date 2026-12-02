@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { OperationalStore } from "@praxis/state";
 import type { ProjectPreparationMode } from "@praxis/settings";
@@ -184,7 +184,10 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
   } catch (error) {
     if (!authorized) throw error;
     keepScratch = error instanceof PreparationInterrupted;
+    const diskFull = !keepScratch && ((error as NodeJS.ErrnoException | undefined)?.code === "ENOSPC" ||
+      (await statfs(checkout, { bigint: true }).catch(() => undefined))?.bavail === 0n);
     const detail = keepScratch ? "Preparation stopped with process ownership unverified. The checkout and temporary files were retained."
+      : diskFull ? "Worker preparation ran out of disk space. The checkout was retained. Free space on the workspace volume before retrying."
       : "A cache or preparation operation failed. The checkout was retained.";
     update(stoppedReadiness(state, keepScratch ? "interrupted" : "failed",
       detail + " Start a newly authorized worker session for a fresh checkout."));
