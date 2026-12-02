@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { test } from 'node:test';
+import { kanbanRoutesFromEnv } from '@praxis/kanban/http';
+import { HermesKanban, TicketIntake } from '@praxis/kanban';
+import { OperationalStore } from '@praxis/state';
+import { investigationContext } from '@praxis/contracts';
+
+const temp = () => mkdtempSync(join(tmpdir(), 'intake-'));
+test('operator intake rejects dispatch instructions rather than passing the request through', async (t) => {
+  const dir = temp();
+  const token = 'fixture-token-'.repeat(4);
+
+  const env = { ...process.env, PRAXIS_KANBAN_HERMES_HOME: dir, PRAXIS_KANBAN_DATABASE: join(dir, 'state.db'),
+    PRAXIS_OPERATOR_TOKEN_DIGEST: createHash('sha256').update(token).digest('hex') };
+  delete env.PRAXIS_MCP_CONFIG_FILE;
+  const original = process.env;
+  let routes;
+  try { process.env = env; routes = await kanbanRoutesFromEnv(); } finally { process.env = original; }
+  const server = createServer(async (req, res) => { if (!await routes.serve(req,res)) res.writeHead(404).end(); });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); routes.close(); rmSync(dir,{recursive:true,force:true}); });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const post = credential => fetch(origin + '/api/kanban/intake', { method:'POST', headers: { origin, authorization:`Bearer ${credential}`, 'content-type':'application/json' },
+    body:JSON.stringify({ workspaceId:'workspace_local', requestId:'click1', title:'Example', requirements:'Keep held', dispatch:true }) });
+  assert.equal((await post(token)).status,400);
+  assert.equal((await post('invalid')).status,401);
+});
+
+for (const lost of [false, true]) test(`held create, concurrent import and restart (lost response: ${lost})`, async t => {
+  const dir = temp();
+  const previous = process.cwd();
+  process.chdir(dir);
+  const path = join(dir, 'local.db');
+  let store = new OperationalStore(path);
+  const other = new OperationalStore(path);
+  const db = new DatabaseSync(join(dir, 'kanban.db'));
+  t.after(() => { store.close(); other.close(); db.close(); process.chdir(previous); rmSync(dir, {recursive:true,force:true}); });
+  db.exec(`CREATE TABLE tasks(id TEXT PRIMARY KEY,title TEXT,status TEXT,assignee TEXT,idempotency_key TEXT,body TEXT);
+    CREATE TABLE task_runs(task_id TEXT)`);
+  // Node stands in for the native executable: reject any dispatch flag or second invocation.
+  writeFileSync('kanban', `const {DatabaseSync} = require('node:sqlite');
+    const args = process.argv.slice(2), key = args[6];
+    require('node:assert/strict').deepEqual(args, ['--board','default','create','--initial-status','blocked','--idempotency-key',key,
+      '--project','','--body-file','-','--json','--','Original']);
+    const db = new DatabaseSync('kanban.db');
+    db.prepare('INSERT INTO tasks VALUES(?,?,?,?,?,?)').run('t_aabbcc11','Original','blocked',null,key,require('node:fs').readFileSync(0,'utf8'));
+    db.close();
+    if (${lost}) process.exit(1);
+    console.log(JSON.stringify({id:'t_aabbcc11',title:'Original',status:'blocked',assignee:null}));`);
+
+  const workspaceId = 'workspace_local';
+  const selected = {name:'Selected',root:dir,kind:'personal',mode:'existing'};
+  store.workspaces.register(store.workspaces.beginPreparation(selected), { ...selected,id:workspaceId,schemaVersion:1,
+    onboarding:{discovery:'ready',managerInit:'skipped'} });
+  const source = {provider:'github',site:'github.com',repository:'owner/project',issueNumber:7};
+  const request = {workspaceId,requestId:'click1',title:'Original',requirements:'  Explicit\n\n1. Keep held.  ',source};
+  const native = new HermesKanban({home:dir,executable:process.execPath});
+  const gate = Promise.withResolvers();
+  const create = native.createHeld.bind(native);
+  const sends = t.mock.method(native, 'createHeld', async (...args) => { await gate.promise; return create(...args); });
+  const upstream = t.mock.method(globalThis, 'fetch', () => { throw new Error('Intake must not call a provider'); });
+  const first = new TicketIntake(store.ticketIntake,native);
+  await assert.rejects(first.submit(request), {code:'unauthorized'});
+  store.providerInvestigations.decide({workspaceId,provider:'github',site:'github.com',decision:'approve',
+    resources:[{kind:'issue',repository:source.repository,issueNumber:7}]},investigationContext,'fixture');
+  const repeat = {...request, requestId:'import2', title:'Later',requirements:'Changed', source:{...source,repository:'Owner/Project'}};
+  const creating = first.submit(request);
+  const concurrent = await new TicketIntake(other.ticketIntake,native).submit(repeat);
+  gate.resolve();
+  assert.equal(concurrent.status,'pending');
+  const submitted = await creating;
+  assert.equal(submitted.receiptId,concurrent.receiptId);
+  assert.equal(submitted.status,lost ? 'pending' : 'saved');
+  store.close(); store = new OperationalStore(path);
+  const reopened = new TicketIntake(store.ticketIntake,native);
+  const saved = await reopened.submit(repeat);
+  assert.equal(saved.status,'saved');
+  assert.equal(saved.receiptId,submitted.receiptId);
+  assert.equal(saved.openTicket.nativeId,'t_aabbcc11');
+  assert.match(saved.openTicket.taskId,/^task_hermes_/);
+  const rows = db.prepare('SELECT * FROM tasks').all();
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].idempotency_key,saved.receiptId);
+  assert.equal(rows[0].body,request.requirements+'\n\nSource: '+JSON.stringify(source));
+  assert.equal(db.prepare('SELECT count(*) AS n FROM task_runs').get().n,0);
+  db.exec("UPDATE tasks SET status='archived'");
+  assert.deepEqual(await reopened.submit({...repeat,source:undefined}),saved);
+  db.exec("UPDATE tasks SET id='t_00112233'");
+  assert.deepEqual(await reopened.submit(request),concurrent);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM tasks').get().n,1);
+  assert.equal(sends.mock.callCount(),1);
+  assert.equal(upstream.mock.callCount(),0);
+});
+
+test('a manual request without canonical held readback never returns Open ticket or resends', async t => {
+  const dir = temp();
+  const store = new OperationalStore(join(dir,'state.db'));
+  t.after(() => { store.close(); rmSync(dir,{recursive:true,force:true}); });
+  const workspaceId = 'workspace_manual';
+  const selected = {name:'Selected',root:dir,kind:'personal',mode:'existing'};
+  store.workspaces.register(store.workspaces.beginPreparation(selected), { ...selected,id:workspaceId,schemaVersion:1,
+    onboarding:{discovery:'ready',managerInit:'skipped'} });
+  const request = {workspaceId,requestId:'click',title:'Manual',requirements:'Never start'};
+  const card = {nativeId:'t_aabbcc11',task:{id:'task_manual'},status:'blocked',assignee:null,started:false};
+  let visible;
+  const createHeld = t.mock.fn(async () => card.nativeId);
+  const service = new TicketIntake(store.ticketIntake,{ intakeBoard:'fixture', createHeld, readIntake:() => visible });
+  const pending = await service.submit(request);
+  assert.equal(pending.status,'pending');
+  assert.equal('openTicket' in pending,false);
+  for (const invalid of [{nativeId:'t_00112233'},{started:true},{assignee:'worker'},{status:'ready'}]) {
+    visible = {...card,...invalid};
+    assert.deepEqual(await service.submit(request),pending);
+  }
+  visible = card;
+  assert.equal((await service.submit(request)).status,'saved');
+  assert.equal(createHeld.mock.callCount(),1);
+});

@@ -4,7 +4,7 @@ import {
   investigationOperationSchema, investigationResourcesSchema, investigationResourceSchema, investigationSourceSchema,
   investigationStatusSchema,
 } from "./provider-investigation.js";
-import { jiraOperationSchema, jiraResourceSchema, jiraResourcesSchema, jiraSourceSchema } from "./jira-investigation.js";
+import { jiraIssueKeySchema, jiraProjectIdSchema, jiraOperationSchema, jiraResourceSchema, jiraResourcesSchema, jiraSourceSchema } from "./jira-investigation.js";
 import { investigationContextSchema } from "./provider-investigation.js";
 export * from "./ticket-forecast.js";
 export * from "./jira-investigation.js";
@@ -27,6 +27,20 @@ export const approvalIdSchema = recordId("approval");
 export const usageIdSchema = recordId("usage");
 export const principalIdSchema = recordId("principal");
 export const workspaceIdSchema = recordId("workspace");
+
+export const ticketIntakeRequestSchema = z.strictObject({
+  workspaceId: workspaceIdSchema, requestId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/),
+  title: z.string().trim().min(1).max(300),
+  requirements: z.string().max(32000).refine(text => text.trim().length > 0),
+  source: z.discriminatedUnion("provider", [
+    z.strictObject({ ...investigationSourceSchema, repository: githubRepositorySchema, issueNumber: githubIssueNumberSchema }),
+    z.strictObject({ ...jiraSourceSchema, projectId: jiraProjectIdSchema, issueKey: jiraIssueKeySchema }),
+  ]).optional(),
+});
+export type TicketIntakeRequest = z.infer<typeof ticketIntakeRequestSchema>;
+export type TicketIntakeReceipt = { receiptId: string } & (
+  { status: "pending" } | { status: "saved"; openTicket: { board: string; nativeId: string; taskId: TaskId } }
+);
 
 export type TaskId = z.infer<typeof taskIdSchema>;
 export type SessionId = z.infer<typeof sessionIdSchema>;

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { initializeIntake, TicketIntakeLedger } from "./ticket-intake.js";
 import {
   actionIdSchema,
   contractVersion,
@@ -133,6 +134,17 @@ export class OperationalStore {
   #managerDelegations?: ManagerDelegations;
   #managerCollaborations?: ManagerCollaborations;
   #ticketForecasts?: TicketForecasts;
+  #ticketIntake?: TicketIntakeLedger;
+
+  get ticketIntake(): TicketIntakeLedger {
+    if (!this.#ticketIntake) {
+      const investigations = this.providerInvestigations;
+      this.#transaction(() => initializeIntake(this.#database));
+      this.#ticketIntake = new TicketIntakeLedger(this.#database, fn => this.#transaction(fn), investigations,
+        () => this.workspaces.snapshot().selected?.id);
+    }
+    return this.#ticketIntake;
+  }
 
   constructor(path: string) {
     this.#database = storage("open", () => new DatabaseSync(path, { timeout: 5_000 }));

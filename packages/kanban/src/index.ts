@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import {
-  contractVersion, eventSchema, githubIssueReferenceSchema, githubRepositorySchema, taskSchema,
+  contractVersion, eventSchema, githubIssueReferenceSchema, githubRepositorySchema, taskSchema, ticketIntakeRequestSchema,
 } from "@praxis/contracts";
-import type { GitHubIssueReference, Task, TaskId } from "@praxis/contracts";
+import type { GitHubIssueReference, Task, TaskId, TicketIntakeReceipt } from "@praxis/contracts";
 import { hermesEnvironment } from "@praxis/hermes-runtime";
 import { OperationalStoreError } from "@praxis/state";
 import type { OperationalStore } from "@praxis/state";
@@ -80,6 +81,28 @@ export class HermesKanban {
     return this.#task(parsed.data.task);
   }
 
+  get intakeBoard(): string { return hash([this.#home, this.#board]); }
+
+  async createHeld(key: string, title: string, body: string): Promise<string> {
+    const receipt = await this.#read(["create", "--initial-status", "blocked", "--idempotency-key", key,
+      "--project", "", "--body-file", "-", "--json", "--", title], undefined, body);
+    return nativeRowSchema.extend({ status: z.literal("blocked"), assignee: z.null() }).parse(receipt).id;
+  }
+
+  // The CLI's idempotent create excludes archived cards; never use create as a lookup.
+  readIntake(key: string) {
+    const path = this.#board === "default" ? join(this.#home, "kanban.db") : join(this.#home, "kanban", "boards", this.#board, "kanban.db");
+    const db = new DatabaseSync(path, { readOnly: true, timeout: 500 });
+    try {
+      const rows = db.prepare(`SELECT id,title,status,assignee,
+        EXISTS(SELECT 1 FROM task_runs WHERE task_id=tasks.id) AS started
+        FROM tasks WHERE idempotency_key=? LIMIT 2`).all(key);
+      if (rows.length !== 1) return;
+      const row = nativeRowSchema.extend({ assignee: z.string().nullable(), started: z.int() }).parse(rows[0]);
+      return { ...this.#task(row), started: row.started !== 0 };
+    } finally { db.close(); }
+  }
+
   get worktreeBoard(): string {
     return hash([this.#home, this.#board, this.#runtimeHome ?? null, this.#executable, this.#releaseRoot ?? null]);
   }
@@ -147,6 +170,33 @@ export class HermesKanban {
         && error.stderr.trim() === `no such task: ${taskId}`) return undefined;
       throw new KanbanError("unavailable", "Hermes Kanban could not be read from the configured profile.", { cause: error });
     }
+  }
+}
+
+export class TicketIntake {
+  constructor(private ledger: OperationalStore["ticketIntake"], private native: Pick<HermesKanban, "intakeBoard" | "createHeld" | "readIntake">) {}
+
+  async submit(input: unknown): Promise<TicketIntakeReceipt> {
+    const parsed = ticketIntakeRequestSchema.safeParse(input);
+    if (!parsed.success) throw new KanbanError("invalid_input", "Supply a ticket request, not dispatch instructions.");
+    const board = this.native.intakeBoard;
+    const claim = this.ledger.reserve(board, parsed.data);
+    if (!claim) throw new KanbanError("unauthorized", "The workspace, source or board is outside this intake scope.");
+    const pending = { status: "pending", receiptId: claim.id } as const;
+    const { title, requirements, source } = claim.original;
+    const body = source ? `${requirements}\n\nSource: ${JSON.stringify(source)}` : requirements;
+    let expected = claim.nativeId;
+    try {
+      if (claim.create) {
+        expected = await this.native.createHeld(claim.id, title, body);
+        if (!this.ledger.bind(claim.id, expected, false)) return pending;
+      }
+      const card = this.native.readIntake(claim.id);
+      if (!card || (expected && card.nativeId !== expected)) return pending;
+      if (!claim.confirmed && (card.status !== "blocked" || card.assignee !== null || card.started)) return pending;
+      if (!this.ledger.bind(claim.id, card.nativeId, true)) return pending;
+      return { receiptId: claim.id, status: "saved", openTicket: { board, nativeId: card.nativeId, taskId: card.task.id } };
+    } catch { return pending; }
   }
 }
 
