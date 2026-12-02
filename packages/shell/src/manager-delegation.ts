@@ -314,7 +314,9 @@ const inactiveApprovals = new Set(["denied", "expired", "invalidated", "refused"
 
 export function canRetryVerification(result: ManagedWorkerResult | undefined): boolean {
   if (result?.status === "interrupted") return true;
-  return result?.status === "review_required" && result.application?.cleanup === "closed"
+  if (result?.status !== "review_required") return false;
+  if (!result.application) return result.sourceIdentity === undefined;
+  return result.application.cleanup === "closed"
     && (result.application.status === "failed" || result.application.status === "interrupted");
 }
 

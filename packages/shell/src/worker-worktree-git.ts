@@ -17,6 +17,12 @@ export const workerGitEnvironment = Object.freeze({
 });
 const gitStorageTrees = new Set(["refs", "objects", "logs", "worktrees"]);
 
+export class UntrackedWorkerFilesError extends Error {
+  constructor() {
+    super("Stage or commit new source files before verifying this worker's changes.");
+  }
+}
+
 type Record = Parameters<OperationalStore["workerWorktrees"]["reserve"]>[0];
 type Source = Record["source"];
 type ExactCheckout = Pick<Source, "path" | "repositoryAnchor" | "checkoutAnchor" | "checkoutRootAnchor">;
@@ -267,7 +273,7 @@ export async function workerApplicationGitState(record: Record, stage: "pre_assi
   }
   if (await git(record.path, "ls-files", "--others", "-z", ...(stage === "pre_assignment" ? ["--exclude-standard"] : []),
     "--exclude=node_modules/", "--exclude=.praxis-playwright/")) {
-    throw new Error("Stage or commit new source files before verifying this worker's changes.");
+    throw new UntrackedWorkerFilesError();
   }
   if (stage === "post_work") {
     if (!objectId.test(record.source.revision)) throw new Error("The approved Git base is unavailable.");

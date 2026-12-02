@@ -23,7 +23,7 @@ import { workerBrowserDirectory } from "./project-preparation/browser.js";
 import { verifyWorkerApplication } from "./worker-application/index.js";
 import {
   alreadyRemoved, collaborationWorkerChanges, inspectWorktreeRetention, prepareWorkerWorktree, removeWorkerWorktree,
-  resolveWorkerBase, verifyWorkerPreparation, workerApplicationGitState, workerApplicationSource, workerChangedPaths, workerRootFor,
+  resolveWorkerBase, UntrackedWorkerFilesError, verifyWorkerPreparation, workerApplicationGitState, workerApplicationSource, workerChangedPaths, workerRootFor,
 } from "./worker-worktree-git.js";
 
 const checkoutId = z.string().regex(/^checkout_[a-f0-9-]{36}$/);
@@ -572,8 +572,11 @@ export class HermesWorktreeService implements TaskDelegation {
           status: verified ? "complete" : "review_required", application,
           detail: verified ? "The settled worker's approved changes passed owned application verification." : application.detail,
         });
-      } catch {
-        remember({ status: "review_required", detail: "The exact settled source or its ownership could not be verified. The checkout was retained." });
+      } catch (error) {
+        const detail = error instanceof UntrackedWorkerFilesError
+          ? "Untracked files remain in the worker checkout. Commit approved source changes or move generated files to the workspace artifacts folder, then retry verification."
+          : "The exact settled source or its ownership could not be verified. The checkout was retained.";
+        remember({ status: "review_required", detail });
       }
     };
     this.verifying.set(record.id, verify().catch(() => {}).finally(() => { this.verifying.delete(record.id); }));
