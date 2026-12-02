@@ -19,6 +19,8 @@ npm run build
 
 `npm test` builds the workspace before running tests against its public package APIs. The [CI workflow](.github/workflows/ci.yml) runs the same commands on a fresh Linux runner.
 
+In a prepared Praxis worker on Windows, use the [isolated workspace checks](docs/hermes-worker.md#isolated-workspace-checks) instead. They run these four commands against the committed revision without leaving build output in the checkout reviewed by Manager.
+
 Read [contributor instructions](AGENTS.md) before working on an issue. See the [architecture](docs/architecture.md) for the runtime and contract boundaries and the [Hermes feasibility review](docs/hermes-feasibility.md) for native integration candidates and open checks.
 
 ## Desktop development

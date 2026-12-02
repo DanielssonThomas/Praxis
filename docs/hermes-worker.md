@@ -20,6 +20,14 @@ Reinstalls preserve the profile's `SOUL.md` and existing native MCP configuratio
 
 ## Connect and run
 
+### Isolated workspace checks
+
+For a prepared Praxis repository on a local Windows drive with this script, commit the approved changes first. From the prepared worktree root, run `git rev-parse HEAD`, then `node scripts/praxis-worker-checks.mjs <full-local-HEAD>` with the pinned Node and bundled npm. Replace the placeholder with the full hash, not the branch name or the pre-assignment revision.
+
+The command materializes committed files in a fresh `praxis/artifacts/checks-*` directory of the same workspace and runs `npm ci`, `npm test`, `npm run typecheck`, and `npm run build` there. Return the commit, printed `receipt.json` path and the log paths it lists. A nonzero exit is not a pass. If the commit changes, rerun. Do not copy caches into source or clean, hide, or exclude files to force a handoff. The receipt is workspace-check evidence, not the owned post-work application verdict: that still requires the worker to exit and the original source to pass preflight.
+
+### Worker reporting connection
+
 Create a unique high-entropy bearer for each worker and configure its corresponding grant in the [Praxis MCP authority file](mcp.md). Give the worker its own principal, task, and session IDs. Enable reporting for that session and leave `actionKinds` empty. Keep management and curated-library authority with the owner or manager principal.
 
 ```json

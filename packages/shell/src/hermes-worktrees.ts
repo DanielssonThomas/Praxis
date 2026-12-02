@@ -9,6 +9,7 @@ import type { RuntimeSessionSnapshot, SessionId, TaskId } from "@praxis/contract
 import { HermesKanban } from "@praxis/kanban";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { observeWorkerScope } from "./worker-scope.js";
+import { rejectRedirects } from "./git-layout.js";
 import { parseSettings, readSettings, settingsPath, type ProjectPreparationMode, type Settings } from "@praxis/settings";
 import { ManagerCollaborationError, OperationalStore, WorkspaceRegistryError } from "@praxis/state";
 import type { CollaborationAttemptScope, CollaborationEntry, CollaborationHandoff, ManagedDelegation } from "@praxis/state";
@@ -48,6 +49,18 @@ type NativeEvidence = Awaited<ReturnType<HermesKanban["observePreparedWorktree"]
 const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const invalidated = () => new ApprovalError("invalidated", "The approved Hermes worktree scope changed. A new request is required.");
 const uncertain = () => new Error("The transferred Hermes task could not be verified. See Overview for its retained worktree.");
+
+async function supportsWorkspaceChecks(record: Allocation): Promise<boolean> {
+  if (process.platform !== "win32" || !/^[A-Z]:\\/i.test(record.path)) return false;
+  try {
+    await rejectRedirects(join(record.source.workspaceRoot, "praxis", "artifacts"));
+    await rejectRedirects(join(record.path, "scripts"));
+    const manifest = join(record.path, "package.json");
+    const info = await lstat(manifest);
+    return info.isFile() && info.size < 64_000 && JSON.parse(await readFile(manifest, "utf8")).name === "praxis" &&
+      (await lstat(join(record.path, "scripts", "praxis-worker-checks.mjs"))).isFile();
+  } catch { return false; }
+}
 
 function mayBeAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; }
@@ -385,6 +398,7 @@ export class HermesWorktreeService implements TaskDelegation {
         ...(plan.admission.managed ? [
           "Prepared branch: " + record.branch,
           "Preparation: " + readiness.detail,
+          ...(await supportsWorkspaceChecks(record) ? ["After committing, run node scripts/praxis-worker-checks.mjs <full-local-HEAD> with the pinned Node. Return the commit, printed receipt path and check log paths. Do not build in the reviewed checkout."] : []),
           ...(readiness.application?.status === "passed"
             ? ["Praxis completed and closed the pre-work application check."] : []),
           ...(readiness.application && (!collaborative || plan.admission.managed.collaboration?.integration)
