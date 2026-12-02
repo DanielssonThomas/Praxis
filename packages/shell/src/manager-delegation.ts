@@ -190,7 +190,7 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
     "Verification and completion",
     collaborative && !collaborative.scope.integration
       ? "Commit only the approved role paths. Include the role findings and evidence as short string arrays in metadata.praxisCollaboration (facts, decisions, messages and evidence) when calling the native Kanban completion tool."
-      : "Report the observed result for every acceptance criterion, changed paths, commands and evidence. Use the verification URL supplied by the owned application runner. Call the native Kanban completion tool when work and evidence are ready for review.",
+      : "Run focused checks and report the observed result for every acceptance criterion, changed paths, commands and evidence. Call the native Kanban completion tool when work and evidence are ready for review.",
   ].join("\n\n");
   if (await resolveWorkerBase(identity, base) !== revision || !workers?.matches(profile)) {
     throw new DelegationError(409, "scope_changed", "The worker profile or approved Git revision changed. Review the task again.");

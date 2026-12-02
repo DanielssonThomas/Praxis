@@ -22,7 +22,7 @@ import { until } from "./runtime/hermes-fixture.mjs";
 const execute = promisify(execFile);
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 
-async function fixture(t, { legacy = false, protectedWorkflow = false } = {}) {
+async function fixture(t, { legacy = false, protectedWorkflow = false, application = false } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-manager-delegation-")));
   const database = join(root, "operations.sqlite");
   const authority = join(root, "authority.json");
@@ -104,11 +104,29 @@ async function fixture(t, { legacy = false, protectedWorkflow = false } = {}) {
   await git("init", "--initial-branch=trunk");
   await writeFile(join(repository, "AGENTS.md"), "Keep the fixture marker one line.\n");
   await writeFile(join(repository, "marker.txt"), "Before\n");
+  if (application) {
+    await writeFile(process.env.PRAXIS_CONFIG_FILE, JSON.stringify({
+      schemaVersion: 1, policy: { axiomEnabled: true, profiles: [] },
+      manager: { runtime: "hermes", profile: "praxis-manager", model: null },
+      worker: { runtime: "hermes", model: null }, budgets: { maxTaskTokens: null, maxTaskUsd: null },
+      memory: { enabled: true }, display: { autoPresent: true }, projectPreparation: "compatible_downloads",
+    }));
+    await writeFile(join(repository, "package.json"), JSON.stringify({
+      name: "prepared-handoff-fixture", version: "1.0.0", packageManager: "npm@11.19.1",
+      scripts: { start: "node -e \"\"", verify: "node -e \"\"" },
+      praxisPreparation: { application: { start: "start", readyPath: "/health" }, verify: "verify" },
+    }));
+    await writeFile(join(repository, "package-lock.json"), JSON.stringify({
+      name: "prepared-handoff-fixture", version: "1.0.0", lockfileVersion: 3,
+      packages: { "": { name: "prepared-handoff-fixture", version: "1.0.0" } },
+    }));
+  }
   await git("add", "--all");
   await git("commit", "-m", "Fixture base");
   const addWorkspace = async (name) => {
     const selected = { name, root: join(root, name), kind: "personal", mode: "existing" };
     await mkdir(join(selected.root, "praxis", "worktrees"), { recursive: true });
+    if (application) await mkdir(join(selected.root, "praxis", "cache"));
     const id = "workspace_" + randomUUID();
     store.workspaces.register(store.workspaces.beginPreparation(selected), {
       ...selected, id, schemaVersion: 1, onboarding: { discovery: "ready", managerInit: "skipped" },
@@ -187,6 +205,23 @@ async function approveFixtureRequest(f, requestId) {
   const review = await f.approvals.inspect(requestId);
   return f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
 }
+
+test("the worker hands off before Praxis starts owned application verification", { timeout: 30_000 }, async (t) => {
+  const f = await fixture(t, { application: true });
+  assert.equal((await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name })).status, 200);
+  const created = await f.request(f.payload);
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  const requestId = created.body.created.requestId;
+  const approval = await approveFixtureRequest(f, requestId);
+  const record = f.store.workerWorktrees.findRequest(requestId).record;
+  assert.equal(approval.state, "resolved", JSON.stringify(record.projectReadiness));
+  assert.ok(record.projectReadiness.application, record.projectReadiness.detail);
+  const [{ brief }] = f.board.submissions;
+  assert.match(brief, /complete the Hermes handoff first/i);
+  assert.match(brief, /after the worker exits, Praxis can start/i);
+  assert.doesNotMatch(brief, /use the verification URL/i);
+  assert.doesNotMatch(brief, /https?:\/\/127\.0\.0\.1/);
+});
 
 test("collaboration requires an effective local Git terminal and preserves an ordinary file-only worker", { timeout: 20_000 }, async (t) => {
   const f = await fixture(t);
