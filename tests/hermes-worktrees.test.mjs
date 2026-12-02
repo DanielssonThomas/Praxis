@@ -283,7 +283,7 @@ async function pane(host) {
   return worker;
 }
 
-function publishNativeAttempt(file, ownerPid, status = "archived", { rowPid = null, afterBlocked = false } = {}) {
+function publishNativeAttempt(file, ownerPid, status = "archived", { rowPid = null, afterBlocked = false, launcherClaim, launcherPid = rowPid } = {}) {
   const database = new DatabaseSync(file);
   try {
     const task = database.prepare("SELECT id FROM tasks").get().id;
@@ -296,11 +296,33 @@ function publishNativeAttempt(file, ownerPid, status = "archived", { rowPid = nu
       const blocked = afterBlocked && id === 1;
       const claim = "fixture-claim-" + id;
       run.run(id, task, blocked ? "blocked" : "done", blocked ? "blocked" : "completed", blocked ? null : rowPid, claim);
+      if (!blocked && launcherClaim) {
+        event.run("claimed", task, id, JSON.stringify({ lock: launcherClaim === "exact" ? claim : "other-claim", run_id: id }));
+        event.run("spawned", task, id, JSON.stringify({ pid: launcherPid, started_at: fingerprint }));
+      }
       event.run("worker_bound", task, id, JSON.stringify({ pid: ownerPid, started_at: fingerprint, claim_lock: claim }));
       event.run("worker_result", task, id, JSON.stringify({ pid: ownerPid, exit_code: 0, claim_lock: claim }));
     }
   } finally { database.close(); }
 }
+
+test("worker settlement accepts a departed launcher only when it is tied to the exact interpreter claim", { timeout: 30_000 }, async (t) => {
+  const { host, boardDatabase, native } = await prepare(t);
+  assert.equal((await host.request("/api/activity/decision", await approval(host))).body.state, "resolved");
+  const checkout = JSON.parse(await readFile(native, "utf8")).workspace_path;
+  const [interpreter, launcher] = [1, 2].map(() => spawn(process.execPath, ["-e", ""], { stdio: "ignore" }));
+  await Promise.all([once(interpreter, "exit"), once(launcher, "exit")]);
+  assert.notEqual(interpreter.pid, launcher.pid);
+  publishNativeAttempt(boardDatabase, interpreter.pid, "archived", { rowPid: process.pid, launcherClaim: "exact" });
+  assert.equal((await pane(host)).worktree.retention, "review", "a live launcher still holds the checkout");
+  publishNativeAttempt(boardDatabase, interpreter.pid, "archived", { launcherPid: process.pid, launcherClaim: "exact" });
+  assert.equal((await pane(host)).worktree.retention, "review", "a cleared run PID cannot hide a live recorded launcher");
+  publishNativeAttempt(boardDatabase, interpreter.pid, "archived", { rowPid: launcher.pid, launcherClaim: "wrong" });
+  assert.equal((await pane(host)).worktree.retention, "review", "a different claim does not prove the launcher belongs to this run");
+  publishNativeAttempt(boardDatabase, interpreter.pid, "archived", { rowPid: launcher.pid, launcherClaim: "exact" });
+  assert.equal((await pane(host)).worktree.retention, "removed");
+  await assert.rejects(access(checkout), { code: "ENOENT" });
+});
 
 test("Activity approval stages the exact registered non-default base and Overview recovers the queued Hermes worker", { timeout: 30_000 }, async (t) => {
   const { host, open, git, revision, repository, native, selected } = await prepare(t);
