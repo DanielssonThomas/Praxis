@@ -99,4 +99,27 @@ if (process.send) {
       assert.equal(ledger.reserve(input, 5).status, 'reserved');
     } finally { fault.close(); }
   });
+  for (const disposition of ['no-start', 'completed']) test(`verified ${disposition} survives restart and frees only the right claims`, t => {
+    const { path, reopen } = fixture(t), input = request(129);
+    const proof = { disposition, evidenceId: 'event_verified129' };
+    const first = new OperationalStore(path);
+    try {
+      const ledger = first.dailyPlanReservations;
+      ledger.reserve(input, 5); ledger.markUncertain(input.requestId);
+      assert.throws(() => ledger.reconcile(input.requestId, { disposition }));
+      assert.equal(ledger.get(input.requestId).phase, 'uncertain');
+      ledger.reconcile(input.requestId, proof);
+    } finally { first.close(); }
+    const ledger = reopen().dailyPlanReservations, terminal = { request: input, phase: 'reconciled', proof };
+    assert.deepEqual(ledger.get(input.requestId), terminal);
+    assert.deepEqual(ledger.reconcile(input.requestId, proof), terminal);
+    assert.throws(() => ledger.reconcile(input.requestId, { ...proof, evidenceId: 'event_other' }));
+    assert.throws(() => ledger.markUncertain(input.requestId));
+    assert.deepEqual(ledger.reserve(input, 5), { status: 'reconciled', reservation: terminal });
+    assert.equal(ledger.reserve({ ...input, repo: 'changed' }, 5).reason.code, 'identity-conflict');
+    const next = { ...input, ticketId: 'PX-130', requestId: 'event_next' };
+    if (disposition === 'completed') assert.equal(ledger.reserve(next, 5).reason.code, 'budget');
+    assert.equal(ledger.reserve(next, disposition === 'completed' ? 10 : 5).status, 'reserved');
+    t.diagnostic(JSON.stringify({ reopened: terminal, next: ledger.get(next.requestId) }));
+  });
 }

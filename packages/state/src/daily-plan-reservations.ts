@@ -49,13 +49,27 @@ export function planResourceConflict(a: Scope, b: Scope, sameRepo: boolean, acti
 export function initializeDailyPlanReservations(db: DatabaseSync) {
   db.exec(`CREATE TABLE IF NOT EXISTS daily_plan_reservation (
     request_id TEXT PRIMARY KEY, payload TEXT NOT NULL, phase TEXT NOT NULL CHECK(phase IN ('reserved','uncertain'))
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS daily_plan_reconciliation (
+    request_id TEXT PRIMARY KEY REFERENCES daily_plan_reservation(request_id),
+    disposition TEXT NOT NULL CHECK(disposition IN ('no-start','completed')), evidence_id TEXT NOT NULL
   ) STRICT`);
 }
-type Reservation = { request: ReservationRequest; phase: 'reserved' | 'uncertain' };
-type Row = { payload: string; phase: Reservation['phase'] };
-function decode(row: Row): Reservation { return { request: JSON.parse(row.payload), phase: row.phase }; }
+const proofSchema = z.strictObject({ disposition: z.enum(['no-start', 'completed']), evidenceId: eventIdSchema });
+type Proof = z.infer<typeof proofSchema>;
+type Holding = { request: ReservationRequest; phase: 'reserved' | 'uncertain' };
+type Reconciled = { request: ReservationRequest; phase: 'reconciled'; proof: Proof };
+type Reservation = Holding | Reconciled;
+const rows = `SELECT payload, phase, disposition, evidence_id FROM daily_plan_reservation
+  LEFT JOIN daily_plan_reconciliation USING(request_id)`;
+type Row = { payload: string; phase: Holding['phase']; disposition: Proof['disposition'] | null; evidence_id: string | null };
+function decode(row: Row): Reservation {
+  const request: ReservationRequest = JSON.parse(row.payload);
+  return row.disposition ? { request, phase: 'reconciled', proof: { disposition: row.disposition, evidenceId: eventIdSchema.parse(row.evidence_id) } } : { request, phase: row.phase };
+}
 type WaitReason = ResourceReason['code'] | 'capacity' | 'budget' | 'identity-conflict' | 'ticket';
-type Decision = { status: 'reserved'; reservation: Reservation } | { status: 'waiting'; reason: { code: WaitReason; resource: string; blocker?: string } };
+type Decision = { status: 'reserved'; reservation: Holding } | { status: 'reconciled'; reservation: Reconciled }
+  | { status: 'waiting'; reason: { code: WaitReason; resource: string; blocker?: string } };
 const waiting = (code: WaitReason, resource: string, blocker?: string): Decision => ({ status: 'waiting', reason: { code, resource, ...(blocker && { blocker }) } });
 
 /** Host ledger only. A reservation is not approval or a native start. No timeout releases uncertain work. */
@@ -63,7 +77,7 @@ export class DailyPlanReservations {
   constructor(private readonly db: DatabaseSync, private readonly transaction: <T>(fn: () => T) => T) {}
 
   get(requestId: string): Reservation | undefined {
-    const row = this.db.prepare('SELECT payload, phase FROM daily_plan_reservation WHERE request_id=?').get(eventIdSchema.parse(requestId)) as Row | undefined;
+    const row = this.db.prepare(`${rows} WHERE request_id=?`).get(eventIdSchema.parse(requestId)) as Row | undefined;
     return row && decode(row);
   }
 
@@ -75,15 +89,21 @@ export class DailyPlanReservations {
     const limit = BigInt(amount.parse(allowanceMicros));
     return this.transaction(() => {
       const existing = this.get(request.requestId);
-      if (existing) return JSON.stringify(existing.request) === payload ? { status: 'reserved', reservation: existing } : waiting('identity-conflict', request.requestId);
+      if (existing) {
+        if (JSON.stringify(existing.request) !== payload) return waiting('identity-conflict', request.requestId);
+        return existing.phase === 'reconciled' ? { status: 'reconciled', reservation: existing } : { status: 'reserved', reservation: existing };
+      }
       let held = 0n;
-      for (const row of this.db.prepare('SELECT payload, phase FROM daily_plan_reservation ORDER BY request_id').iterate()) {
-        const other = decode(row as Row).request;
+      for (const row of this.db.prepare(`${rows} WHERE disposition IS NULL OR (disposition='completed'
+          AND json_extract(payload,'$.budget.period')=? AND json_extract(payload,'$.budget.currency')=?) ORDER BY request_id`)
+        .iterate(request.budget.period, request.budget.currency)) {
+        const reservation = decode(row as Row), other = reservation.request;
+        if (other.budget.currency === request.budget.currency && other.budget.period === request.budget.period) held += BigInt(other.budget.micros);
+        if (reservation.phase === 'reconciled') continue; // Completed: conservatively debit the full reserved amount.
         if (other.ticketId === request.ticketId) return waiting('ticket', request.ticketId, other.ticketId);
         if (other.workerId === request.workerId) return waiting('capacity', request.workerId, other.ticketId);
         const conflict = planResourceConflict(scope, planResourceScope(other.scope)!, request.repo === other.repo, true);
         if (conflict) return waiting(conflict.code, conflict.resource, other.ticketId);
-        if (other.budget.currency === request.budget.currency && other.budget.period === request.budget.period) held += BigInt(other.budget.micros);
       }
       if (held + BigInt(request.budget.micros) > limit) return waiting('budget', `${request.budget.currency}:${request.budget.period}`);
       // All three claims are the same row: no claim can be published or recovered independently.
@@ -96,8 +116,25 @@ export class DailyPlanReservations {
     return this.transaction(() => {
       const current = this.get(requestId);
       if (!current) throw new Error('Unknown reservation request');
+      if (current.phase === 'reconciled') throw new Error('Reservation is already reconciled');
       this.db.prepare("UPDATE daily_plan_reservation SET phase='uncertain' WHERE request_id=?").run(requestId);
       return { ...current, phase: 'uncertain' };
+    });
+  }
+
+  /** Internal host boundary. The reconciliation owner verifies the external outcome before recording its evidence here. */
+  reconcile(requestId: string, verified: Proof): Reconciled {
+    const proof = proofSchema.parse(verified);
+    return this.transaction(() => {
+      const current = this.get(requestId);
+      if (!current) throw new Error('Unknown reservation request');
+      if (current.phase === 'reconciled') {
+        if (current.proof.disposition === proof.disposition && current.proof.evidenceId === proof.evidenceId) return current;
+        throw new Error('Conflicting terminal reservation evidence');
+      }
+      this.db.prepare('INSERT INTO daily_plan_reconciliation (request_id, disposition, evidence_id) VALUES (?, ?, ?)')
+        .run(requestId, proof.disposition, proof.evidenceId);
+      return { request: current.request, phase: 'reconciled', proof };
     });
   }
 }
