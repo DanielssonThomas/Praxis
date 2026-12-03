@@ -201,3 +201,68 @@ test("admission checks again for competing native bindings after reading Jira", 
   state.beforeRead = () => setCards([card, { ...card, id: "t_87654321" }]);
   assert.equal((await mirror.readJiraAdmission(root, scope, undefined, adapters)).reason, "ambiguous_binding");
 });
+
+test("replayed prepared configuration cannot hide the accepted replacement card", async (t) => {
+  const { root, state, adapters, setCards } = await fixture(t);
+  const replacement = "t_13572468";
+  setCards([{ ...card, idempotency_key: null }, { id: replacement, status: "running" }]);
+  await writeFile(join(root, "jira-prepared-status.json"), JSON.stringify({
+    enabled: false, site, cloudId, links: [{ issueId, taskId: cardId }],
+  }));
+  const db = new DatabaseSync(join(root, "jira-mirror.sqlite"));
+  try {
+    db.exec("CREATE TABLE sync (id TEXT PRIMARY KEY, value TEXT NOT NULL)");
+    const partition = createHash("sha256").update(JSON.stringify([cloudId, root, board])).digest("hex");
+    const insert = db.prepare("INSERT INTO sync VALUES (?, ?)");
+    insert.run(partition + ":prepared-native:" + cardId, JSON.stringify(issueId));
+    insert.run(partition + ":prepared-native:" + replacement, JSON.stringify(issueId));
+    insert.run(partition + ":prepared-status:" + issueId, JSON.stringify({ taskId: replacement, replacesTaskId: cardId }));
+  } finally { db.close(); }
+  const rejected = await mirror.readJiraAdmission(root, scope, undefined, adapters);
+  assert.equal(rejected.reason, "ambiguous_binding");
+  assert.deepEqual(rejected.competingCards, [cardId, replacement]);
+  assert.deepEqual(state.calls, []);
+  await writeFile(join(root, "jira-prepared-status.json"), JSON.stringify({
+    enabled: false, site, cloudId, links: [{ issueId, taskId: replacement, replacesTaskId: cardId }],
+  }));
+  const result = await mirror.previewJiraReconciliation(root, adapters);
+  assert.deepEqual(result.map(({ cardId, reason }) => [cardId, reason]),
+    [[cardId, "historical_binding"], [replacement, "card_not_ready"]]);
+});
+
+test("confirmed Jira intake competes with the legacy mirror and works on its own", async (t) => {
+  const { root, state, adapters, setCards } = await fixture(t);
+  const intakeCard = "t_13572468";
+  const intakeKey = "intake_12345678-4321-4321-4321-123456789abc";
+  const intake = { id: intakeCard, status: "ready", idempotency_key: intakeKey };
+  setCards([card, intake]);
+  const db = new DatabaseSync(join(root, "operations.sqlite"));
+  try {
+    db.exec("CREATE TABLE ticket_intakes(id TEXT PRIMARY KEY, board TEXT, source TEXT, native_id TEXT, confirmed INTEGER)");
+    const boardIdentity = createHash("sha256").update(JSON.stringify([root, board])).digest("hex");
+    db.prepare("INSERT INTO ticket_intakes VALUES (?, ?, ?, ?, 1)").run(
+      intakeKey, boardIdentity, JSON.stringify({ provider: "jira", site, issueId }), intakeCard,
+    );
+  } finally { db.close(); }
+  const result = await mirror.previewJiraReconciliation(root, adapters);
+  assert.deepEqual(result.map(({ cardId, reason }) => [cardId, reason]),
+    [[cardId, "ambiguous_binding"], [intakeCard, "ambiguous_binding"]]);
+  assert.deepEqual(state.calls, []);
+  setCards([intake]);
+  const verified = await mirror.readJiraAdmission(root, { ...scope, cardId: intakeCard }, undefined, adapters);
+  assert.equal(verified.reason, "eligible_for_approval");
+  assert.equal(verified.receipt.scope.issueId, issueId);
+});
+
+test("a newer Jira hold advances the cursor even if the native binding changes during that read", async (t) => {
+  const { root, state, adapters, setCards } = await fixture(t);
+  const prior = state.issue;
+  const { receipt } = await mirror.readJiraAdmission(root, scope, undefined, adapters);
+  state.issue = { ...prior, fields: { status: status("On Hold", "103", "indeterminate"), updated: later } };
+  state.beforeRead = () => setCards([card, { ...card, id: "t_87654321" }]);
+  assert.equal((await mirror.readJiraAdmission(root, scope, receipt, adapters)).reason, "ambiguous_binding");
+  state.beforeRead = undefined;
+  state.issue = prior;
+  setCards([card]);
+  assert.equal((await mirror.readJiraAdmission(root, scope, receipt, adapters)).reason, "jira_stale");
+});
