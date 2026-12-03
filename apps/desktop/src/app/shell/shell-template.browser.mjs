@@ -149,14 +149,23 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
   });
 }
 
-function installWindowFixture(decorated = false) {
+function installWindowFixture({ deferredDecorations = false } = {}) {
+  let deliverDecorations;
+  let rejectDecorations;
+  const decorations = deferredDecorations ? new Promise((resolve, reject) => {
+    deliverDecorations = resolve;
+    rejectDecorations = () => reject(new Error("Window decoration state unavailable"));
+  }) : false;
   window.isTauri = true;
   let maximized = false;
   let hidden = false;
   const actions = [];
   window.windowFixture = {
     actions,
+    deliverDecorations,
+    rejectDecorations,
     checks: 0,
+    decorationReads: 0,
     setHidden(value) {
       hidden = value;
       document.dispatchEvent(new Event("visibilitychange"));
@@ -170,7 +179,10 @@ function installWindowFixture(decorated = false) {
         window.windowFixture.checks += 1;
         return { stage: "ready", nodeVersion: "24.22.3" };
       }
-      if (command === "plugin:window|is_decorated") return decorated;
+      if (command === "plugin:window|is_decorated") {
+        window.windowFixture.decorationReads += 1;
+        return decorations;
+      }
       if (command === "plugin:window|is_maximized") return maximized;
       if (["toggle_maximize", "minimize", "close"].some((action) => command === "plugin:window|" + action)) {
         if (command.endsWith("toggle_maximize")) maximized = !maximized;
@@ -204,15 +216,43 @@ test("the native header has dark, keyboard-accessible window controls at minimum
 test("a decorated native window leaves window controls and dragging to the OS", async (t) => {
   const page = await open(t, { width: 360, height: 620 }, "system-window-controls", "", {
     initialize: installWindowFixture,
-    initializeArg: true,
+    initializeArg: { deferredDecorations: true },
   });
-  await heading(page, "Manager");
   const header = page.getByRole("banner");
-  await header.getByRole("button", { name: "Menu" }).waitFor();
-  assert.equal(await header.getByRole("group", { name: "Window controls" }).count(), 0);
+  const controls = header.getByRole("group", { name: "Window controls" });
+  await heading(page, "Manager");
+  await page.waitForFunction(() => window.windowFixture.decorationReads === 1);
+  assert.equal(await controls.count(), 1, "custom controls work while the window state is pending");
+  await page.evaluate(() => window.windowFixture.deliverDecorations(true));
+  await controls.waitFor({ state: "detached" });
   assert.equal(await header.locator("[data-tauri-drag-region]").count(), 0);
   await assertLayout(page);
 });
+
+for (const { platform, userAgent, customControls } of [
+  { platform: "macOS", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15", customControls: 0 },
+  { platform: "Windows", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", customControls: 1 },
+  { platform: "Linux", userAgent: "Mozilla/5.0 (X11; Linux x86_64)", customControls: 1 },
+]) {
+  test(`window controls use the ${platform} default when decoration state is unavailable`, async (t) => {
+    const page = await open(t, { width: 360, height: 620 }, `window-controls-${platform}`, "", {
+      initialize: installWindowFixture,
+      initializeArg: { deferredDecorations: true },
+      userAgent,
+    });
+    const header = page.getByRole("banner");
+    const controls = header.getByRole("group", { name: "Window controls" });
+    await heading(page, "Manager");
+    await page.waitForFunction(() => window.windowFixture.decorationReads === 1);
+    assert.equal(await controls.count(), customControls, "the platform default applies while the query is pending");
+    await page.evaluate(() => {
+      window.windowFixture.rejectDecorations();
+      return new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+    assert.equal(await controls.count(), customControls, "a rejected query preserves the platform default");
+    assert.equal(await header.locator("[data-tauri-drag-region]").count(), customControls);
+  });
+}
 
 test("the ready host avoids rapid checks and refreshes as soon as the window returns", async (t) => {
   const page = await open(t, { width: 1120, height: 760 }, "host-check-visibility", "", { initialize: installWindowFixture });
