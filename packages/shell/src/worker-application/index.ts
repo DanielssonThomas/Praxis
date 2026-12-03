@@ -22,6 +22,9 @@ type Options = {
   progress: (receipt: Receipt) => void;
 } & ({ stage: "pre_assignment"; sourceIdentity?: string } | { stage: "post_work"; sourceIdentity: string });
 
+// This precise legacy receipt is emitted before reserving capacity or starting an owner.
+export const missingPreparedBrowsers = "The current checkout needs its compatible prepared browser binaries.";
+
 const messages: Record<string, string> = {
   bind_conflict: "The selected loopback port is already in use. Praxis left the other listener alone.",
   application_start_failed: "The declared worker application could not start.",
@@ -118,7 +121,7 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
   catch { return unavailable("The current checkout's application prerequisites could not be qualified."); }
   if (!project.application || !project.verify) return unavailable("This project has no complete worker application declaration.");
   const browser = project.browsers.length ? await qualifiedWorkerBrowsers(checkout, project.browsers, project.headlessChromium) : undefined;
-  if (project.browsers.length && !browser) return unavailable("The current checkout needs its compatible prepared browser binaries.");
+  if (project.browsers.length && !browser) return unavailable(missingPreparedBrowsers);
   const inputDigest = cacheKey([sourceIdentity, project.inputs, project.manager, project.version,
     process.versions.node, process.platform, process.arch, browser?.key ?? null, worktree.staged]);
   const exact = async () => {
