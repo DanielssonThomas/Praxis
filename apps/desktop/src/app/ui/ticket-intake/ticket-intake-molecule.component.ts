@@ -4,7 +4,7 @@ import { DesktopBridge } from '../../native/desktop-bridge.service';
 import { WorkspaceOperatorService } from '../../native/workspace-operator.service';
 import { ButtonAtom } from '../button/button-atom.component';
 import { previewTicket } from './ticket-draft.model';
-import { draftDigest, pendingMarker, reservePending, settlePending } from './pending-intake';
+import { pendingMarker, reservePending, settlePending } from './pending-intake';
 import type { DraftContext } from './ticket-draft.model';
 
 // Keep an uncertain submission immutable across navigation and lock/unlock within this desktop session.
@@ -26,6 +26,7 @@ export class TicketIntakeMolecule {
   protected readonly saved = signal<HeldTicket|null>(null);
   protected readonly task = signal<KanbanTask|null>(null);
   protected readonly attempted = signal(false);
+  protected readonly recoveryWorkspace = signal<string|null>(null);
   protected readonly projects = signal<{id:string;name:string}[]>([]);
 
   ngOnInit() { void this.review(this.seed()); }
@@ -53,7 +54,7 @@ export class TicketIntakeMolecule {
         this.request.set(prior); this.attempted.set(true); this.message.set('Readback pending for the previous request.'); return;
       }
       const marker = pendingMarker(workspace.id);
-      if (marker) this.message.set(`Readback pending for ${marker.id}. Re-enter the original draft to retry; a different request cannot be saved.`);
+      if (marker) { this.recoveryWorkspace.set(workspace.id); this.attempted.set(true); this.message.set(`Save unresolved for ${marker.id}. Check the original request; no new ticket will be created.`); return; }
       if (!text.trim()) return;
       const context: DraftContext = {workspace:workspace.name,conventions:[]};
       const read = (repositoryId?:string) => this.native.workspaceProjectKnowledge({action:'read',data:{workspaceId:workspace.id,repositoryId}});
@@ -75,11 +76,34 @@ export class TicketIntakeMolecule {
       const preview = previewTicket(text,context);
       if (preview.requirements.length > 32000) { this.message.set('Draft exceeds the intake limit. Shorten it before saving.'); return; }
       if ((await this.selected()).id !== workspace.id) throw new Error();
-      const request = {...preview,workspaceId:workspace.id,requestId:marker?.id ?? crypto.randomUUID()};
-      if (marker && await draftDigest(request) !== marker.digest) return;
-      this.attempted.set(Boolean(marker));
-      this.request.set(request); this.message.set(marker ? `Readback pending for ${marker.id}.` : 'Preview only. Confirm to save without assigning a worker.');
+      const request = {...preview,workspaceId:workspace.id,requestId:crypto.randomUUID()};
+      this.attempted.set(false);
+      this.request.set(request); this.message.set('Preview only. Confirm to save without assigning a worker.');
     } catch { this.message.set('Open the selected workspace and verify its scope before drafting.'); }
+    finally { this.busy.set(false); }
+  }
+  protected async recover() {
+    const workspaceId = this.recoveryWorkspace();
+    if (!workspaceId || this.busy()) return;
+    this.busy.set(true);
+    try {
+      if ((await this.selected()).id !== workspaceId || !this.access.canRead('kanban')) throw new Error();
+      const marker = pendingMarker(workspaceId);
+      if (!marker) throw new Error();
+      let result = await this.native.kanbanIntake({action:'recover',workspaceId,requestId:marker.id,digest:marker.digest});
+      if (result.status === 'error' && result.error.kind === 'operator_required' && this.access.managedReady() && this.access.canRead('kanban') && !this.life.destroyed) {
+        this.access.beginUnlock('kanban','');
+        const unlocked = await this.native.kanbanUnlock('');
+        if (unlocked.status !== 'ok' || !this.access.canRead('kanban') || !this.access.acceptUnlock('kanban','') || (await this.selected()).id !== workspaceId) throw new Error();
+        result = await this.native.kanbanIntake({action:'recover',workspaceId,requestId:marker.id,digest:marker.digest});
+      }
+      if (this.life.destroyed || !this.access.canRead('kanban') || (await this.selected()).id !== workspaceId || result.status !== 'ok') throw new Error();
+      if (result.data.status === 'pending') { this.message.set('Save unresolved. Check the original request again.'); return; }
+      await settlePending({workspaceId,requestId:marker.id});
+      this.pending.requests.delete(workspaceId);
+      this.saved.set(result.data.openTicket);
+      this.message.set(`Saved held ticket ${result.data.openTicket.nativeId}.`);
+    } catch { this.message.set('Save unresolved. Verify workspace and Kanban access, then check the original request again.'); }
     finally { this.busy.set(false); }
   }
   protected async confirm() {
@@ -110,7 +134,7 @@ export class TicketIntakeMolecule {
     const saved = this.saved(); if (!saved || this.busy()) return;
     this.busy.set(true);
     try {
-      if ((await this.selected()).id !== this.request()?.workspaceId || !this.access.canRead('kanban')) throw new Error();
+      if ((await this.selected()).id !== (this.request()?.workspaceId ?? this.recoveryWorkspace()) || !this.access.canRead('kanban')) throw new Error();
       const board = await this.native.kanbanList();
       const task = board.status === 'ok' && board.data.tasks.find(t => t.nativeId === saved.nativeId && t.task.id === saved.taskId);
       if (!task || !this.access.canRead('kanban') || this.life.destroyed) throw new Error();

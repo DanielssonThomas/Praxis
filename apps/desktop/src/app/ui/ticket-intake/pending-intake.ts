@@ -23,7 +23,7 @@ export async function reservePending(draft: HeldIntakeRequest_Deserialize) {
     return true;
   });
 }
-export async function settlePending(draft: HeldIntakeRequest_Deserialize) {
+export async function settlePending(draft: Pick<HeldIntakeRequest_Deserialize, 'workspaceId' | 'requestId'>) {
   await navigator.locks.request(key(draft.workspaceId), () => {
     if (pendingMarker(draft.workspaceId)?.id === draft.requestId) localStorage.removeItem(key(draft.workspaceId));
   });

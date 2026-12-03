@@ -177,6 +177,19 @@ export class HermesKanban {
 export class TicketIntake {
   constructor(private ledger: OperationalStore["ticketIntake"], private native: Pick<HermesKanban, "intakeBoard" | "createHeld" | "readIntake">) {}
 
+  async recover(input: { workspaceId: string; requestId: string; digest: string }): Promise<TicketIntakeReceipt> {
+    const claim = this.ledger.recover(this.native.intakeBoard, input.workspaceId, input.requestId, input.digest);
+    if (!claim) throw new KanbanError("unauthorized", "The pending request cannot be verified in this workspace and board.");
+    const pending = {status:'pending',receiptId:claim.id} as const;
+    try {
+      const card = this.native.readIntake(claim.id);
+      if (!card || (claim.nativeId && card.nativeId !== claim.nativeId)) return pending;
+      if (!claim.confirmed && (card.status !== 'blocked' || card.assignee !== null || card.started)) return pending;
+      if (!this.ledger.bind(claim.id,card.nativeId,true)) return pending;
+      return {status:'saved',receiptId:claim.id,openTicket:{board:this.native.intakeBoard,nativeId:card.nativeId,taskId:card.task.id}};
+    } catch { return pending; }
+  }
+
   async submit(input: unknown): Promise<TicketIntakeReceipt> {
     const parsed = ticketIntakeRequestSchema.safeParse(input);
     if (!parsed.success) throw new KanbanError("invalid_input", "Supply a ticket request, not dispatch instructions.");

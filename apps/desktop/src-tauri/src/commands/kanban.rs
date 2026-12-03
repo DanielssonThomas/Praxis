@@ -6,7 +6,7 @@ use tauri::State;
 
 const SCOPE: &str = "kanban";
 
-use crate::models::kanban::{HeldIntakeRequest, HeldReceipt, ImportPreview, ImportTarget};
+use crate::models::kanban::{HeldIntakeOperation, HeldReceipt, ImportPreview, ImportTarget};
 
 #[tauri::command]
 #[specta::specta]
@@ -29,13 +29,17 @@ pub(crate) async fn kanban_import_preview(
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn kanban_intake(
-    request: HeldIntakeRequest,
+    request: HeldIntakeOperation,
     host: State<'_, ManagedHost>,
     client: State<'_, HostClient>,
     sessions: State<'_, OperatorSessions>,
 ) -> Result<HeldReceipt, KanbanError> {
+    let path = match &request {
+        HeldIntakeOperation::Recovery(_) => "/api/kanban/intake-recovery",
+        HeldIntakeOperation::Submit(_) => "/api/kanban/intake",
+    };
     KanbanService::new(&client, &host)
-        .post_intake(sessions.get(SCOPE), "/api/kanban/intake", request, 2048)
+        .post_intake(sessions.get(SCOPE), path, request, 2048)
         .await
 }
 

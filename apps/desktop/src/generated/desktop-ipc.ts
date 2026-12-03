@@ -19,7 +19,7 @@ export const commands = {
 	kanbanLock: (options?: InvokeOptions) => __TAURI_INVOKE<void>("kanban_lock", undefined, options),
 	kanbanLinkIssue: (target: KanbanIssueTarget, options?: InvokeOptions) => typedError<KanbanLinkReceipt, KanbanError>(__TAURI_INVOKE("kanban_link_issue", { target }, options)),
 	kanbanImportPreview: (target: ImportTarget, options?: InvokeOptions) => typedError<ImportPreview, KanbanError>(__TAURI_INVOKE("kanban_import_preview", { target }, options)),
-	kanbanIntake: (request: HeldIntakeRequest_Deserialize, options?: InvokeOptions) => typedError<HeldReceipt, KanbanError>(__TAURI_INVOKE("kanban_intake", { request }, options)),
+	kanbanIntake: (request: HeldIntakeOperation_Deserialize, options?: InvokeOptions) => typedError<HeldReceipt, KanbanError>(__TAURI_INVOKE("kanban_intake", { request }, options)),
 	kanbanOpenIssue: (target: KanbanIssueTarget, options?: InvokeOptions) => typedError<null, KanbanError>(__TAURI_INVOKE("kanban_open_issue", { target }, options)),
 	unlockManager: (token: string, options?: InvokeOptions) => typedError<ManagerHistory_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_manager", { token }, options)),
 	managerCatalog: (kind: ManagerCatalogKind, options?: InvokeOptions) => typedError<ManagerCatalogEntry[], WorkflowError>(__TAURI_INVOKE("manager_catalog", { kind }, options)),
@@ -388,6 +388,12 @@ export type DisplayPreferences = {
 
 export type GuidanceReceipt = "none" | "pending" | "uncertain" | "delivered" | "recorded";
 
+export type HeldIntakeOperation = HeldIntakeOperation_Serialize | HeldIntakeOperation_Deserialize;
+
+export type HeldIntakeOperation_Deserialize = HeldRecoveryRequest | HeldIntakeRequest_Deserialize;
+
+export type HeldIntakeOperation_Serialize = HeldRecoveryRequest | HeldIntakeRequest_Serialize;
+
 export type HeldIntakeRequest = HeldIntakeRequest_Serialize | HeldIntakeRequest_Deserialize;
 
 export type HeldIntakeRequest_Deserialize = {
@@ -409,6 +415,15 @@ export type HeldIntakeRequest_Serialize = {
 };
 
 export type HeldReceipt = { status: "pending"; receiptId: string } | { status: "saved"; receiptId: string; openTicket: HeldTicket };
+
+export type HeldRecoveryAction = "recover";
+
+export type HeldRecoveryRequest = {
+	action: HeldRecoveryAction,
+	workspaceId: string,
+	requestId: string,
+	digest: string,
+};
 
 export type HeldTicket = {
 	board: string,

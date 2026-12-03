@@ -1,6 +1,9 @@
 <section aria-label="Held ticket draft">
   <h2>New held ticket</h2>
-  @if (!request()) {
+  @if (recoveryWorkspace()) {
+    @if (saved()) { <button praxisButton type="button" [disabled]="busy()" (click)="open()">Open ticket</button> }
+    @else { <button praxisButton type="button" [disabled]="busy()" (click)="recover()">Check original request</button> }
+  } @else if (!request()) {
     <label>What outcome should this ticket deliver?
       <textarea #body rows="4" [value]="seed()" placeholder="Describe the change. Include requirements, links or paths to preserve."></textarea>
     </label>
