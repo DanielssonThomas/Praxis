@@ -176,8 +176,9 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
         const record = recorder(t, observation, viewport, reducedMotion, true);
         const button = page.getByRole("button", { name: panel.name, exact: true });
         const content = page.getByRole(panel.role, { name: panel.label, exact: true });
+        const closed = () => page.locator(panel.selector).waitFor({ state: "hidden" });
         await ready(page, "Kanban");
-        await content.waitFor({ state: "hidden" });
+        await closed();
         record("first opening after direct-route launch", await sample(page, panel.selector, {}, () => button.press("Enter")));
         assert.equal(await button.getAttribute("aria-expanded"), "true");
         if (panel.name === "Menu") {
@@ -188,14 +189,14 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
           assert.ok(await button.evaluate((element) => element === document.activeElement));
           await navigate(page, "Settings");
         }
-        await content.waitFor({ state: "hidden" });
+        await closed();
         record("pointer opening after alternate navigation", await sample(page, panel.selector, {}, () => button.click()));
         if (panel.name === "Activity") {
-          await content.getByRole("button", { name: "Close activity", exact: true }).click();
+          await content.getByRole("button", { name: "Close activity", exact: true }).press("Enter");
         } else {
           await button.press("Enter");
         }
-        await content.waitFor({ state: "hidden" });
+        await closed();
         const triggerFocus = panel.name === "Menu" ? /^Menu$/ : /^activity-toggle$/;
         const openFocus = panel.name === "Menu" ? triggerFocus : /^activity-title$/;
         record("rapid open close reopen", await sample(page, panel.selector, { activations: 3 }, () => rapidToggle(button)),
