@@ -5,7 +5,8 @@ import { ApprovalError } from "@praxis/approvals";
 import type { TaskDelegation } from "@praxis/approvals";
 import { approvalRoutesFromEnv } from "@praxis/approvals/http";
 import { kanbanRoutesFromEnv } from "@praxis/kanban/http";
-import { settingsPath } from "@praxis/settings";
+import { readTicketEstimate } from "./ticket-forecast-queue.js";
+import { readSettings, settingsPath } from "@praxis/settings";
 import { serveSettings } from "@praxis/settings/http";
 import { CodexDelegationError, codexDelegationFromEnv } from "./codex-delegation.js";
 import { hermesWorktreesFromEnv } from "./hermes-worktrees.js";
@@ -72,7 +73,7 @@ const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
     }
   },
 });
-const kanban = await kanbanRoutesFromEnv();
+const kanban = await kanbanRoutesFromEnv(async () => readTicketEstimate(await readSettings(config).then(s => s.budgets).catch(() => undefined)));
 const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => codex.list()), hermesWorktrees && (() => hermesWorktrees.list()));
 const workspaces = workspaceRoutesFromEnv();
 const managerDelegation = managerDelegationRoutesFromEnv({

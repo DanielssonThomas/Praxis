@@ -18,7 +18,11 @@ function send(response: ServerResponse, status: number, value: unknown): void {
   response.end(JSON.stringify(value));
 }
 
-export async function kanbanRoutesFromEnv() {
+export type EstimateSection = { heading: string; rows: { label: string; value: string }[] };
+export type EstimateReader = (store: OperationalStore, identity: { board: string; cardId: string }, bound: boolean,
+  comparableCards: () => string[]) => EstimateSection[];
+
+export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<EstimateReader>) {
   const home = process.env.PRAXIS_KANBAN_HERMES_HOME;
   if (home === undefined) return;
   const digest = process.env.PRAXIS_OPERATOR_TOKEN_DIGEST;
@@ -43,6 +47,20 @@ export async function kanbanRoutesFromEnv() {
   const store = new OperationalStore(database);
   const board = new KanbanBoard({ reader, store, provider });
 
+  function enroll(cardId: string, selected: string | undefined) {
+    const ownership = store.ticketIntake.forecastScope(reader.intakeBoard, reader.worktreeBoard, cardId, selected);
+    if (ownership === 'outside') return;
+    const identity = { board: reader.forecastBoard, cardId };
+    const bound = ownership === 'selected';
+    store.ticketForecasts.enqueue(identity);
+    if (!store.ticketForecasts.history(identity).length) store.ticketForecasts.appendRevision({
+      schemaVersion: 1, identity, dimensions: null, ranges: {}, comparableCount: 0, confidence: 'provisional',
+      basis: bound ? 'No comparable measurements or supplied baseline.' : 'Workspace unbound; no supplied baseline.',
+      createdAt: new Date().toISOString(), cost: { kind: 'unknown_rate' },
+    }, 0);
+    return { identity, bound };
+  }
+
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
     const path = request.url ?? "";
     if (path !== endpoint && path !== linkEndpoint && path !== intakeEndpoint && path !== previewEndpoint) return false;
@@ -58,7 +76,15 @@ export async function kanbanRoutesFromEnv() {
         || currentAuthority.grants.some(({ tokenDigest }) => tokenDigest === digest))) {
         send(response, 403, { error: "The configured local operator scope is unavailable for this board." });
       } else if (path === endpoint && request.method === "GET") {
-        send(response, 200, await board.list());
+        const view = await board.list();
+        const readEstimate = await estimateReader?.();
+        const selected = store.workspaces.snapshot().selected?.id;
+        const scoped = view.tasks.map(task => enroll(task.nativeId, selected));
+        const completed = view.tasks.filter((task,i) => task.status === 'done' && scoped[i]?.bound).map(task => task.nativeId);
+        send(response, 200, { ...view, tasks: view.tasks.map((task,i) => {
+          const entry = scoped[i];
+          return entry && readEstimate ? { ...task, estimate: readEstimate(store, entry.identity, entry.bound, () => completed) } : task;
+        }) });
       } else if (path === previewEndpoint && request.method === "POST") {
         const target = importTargetSchema.safeParse(await readOperatorJson(request));
         if (!target.success) throw new KanbanError("invalid_input", "Choose an observed provider issue.");
@@ -67,6 +93,7 @@ export async function kanbanRoutesFromEnv() {
         send(response, 200, preview);
       } else if (path === intakeEndpoint && request.method === "POST") {
         const receipt = await new TicketIntake(store.ticketIntake, reader).submit(await readOperatorJson(request, 160_000));
+        if (receipt.status === 'saved') enroll(receipt.openTicket.nativeId, store.workspaces.snapshot().selected?.id);
         send(response, receipt.status === "pending" ? 202 : 200, receipt);
       } else if (path === linkEndpoint && request.method === "POST") {
         send(response, 200, await board.linkIssue(await readOperatorJson(request)));

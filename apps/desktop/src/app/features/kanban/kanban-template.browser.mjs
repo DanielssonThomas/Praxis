@@ -48,6 +48,24 @@ const release = {
   links: [],
 };
 const verifiedIssue = { provider: "github", repository: "fixture/project", number: 42 };
+
+test('ticket detail keeps forecast revisions, configured caps and actual coverage separate', async t => {
+  const estimate = [
+    {heading:'Original estimate', rows:[{label:'Input tokens',value:'100–300'}]},
+    {heading:'Revised estimate', rows:[{label:'Input tokens',value:'0–0 · actual within range'}, {label:'Marginal cost',value:'Unavailable — no applicable tariff'}]},
+    {heading:'Configured per-task caps',rows:[{label:'Spending limit',value:'0 USD'}]},
+    {heading:'Actual usage',rows:[{label:'Input tokens',value:'0 (1/1 attempts)'},{label:'Active time (minutes)',value:'Unavailable — not measured'}]},
+  ];
+  const page = await openKanban(t,wide,'kanban-ticket-estimates',{tasks:[{...release,estimate}]});
+  await unlock(page);
+  await page.getByRole('button',{name:release.task.title,exact:true}).click();
+  const detail = page.getByRole('dialog',{name:release.task.title});
+  for (const {heading,rows} of estimate) {
+    const section = detail.getByRole('region',{name:heading,exact:true});
+    for (const {value} of rows) await section.getByText(value,{exact:true}).waitFor();
+  }
+  await capture(page,'kanban-ticket-estimates');
+});
 const lanes = [release,
   { ...release, nativeId: "t_ab02", task: { id: "task_fixture_followup", title: "Review fixture follow-up" }, links: [verifiedIssue] },
   { ...release, nativeId: "t_ab03", task: { id: "task_fixture_running", title: "Compile fixture artifacts" }, status: "running" },

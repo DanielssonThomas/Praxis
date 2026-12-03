@@ -82,6 +82,7 @@ export class HermesKanban {
   }
 
   get intakeBoard(): string { return hash([this.#home, this.#board]); }
+  get forecastBoard(): string { return this.#board; }
 
   async createHeld(key: string, title: string, body: string): Promise<string> {
     const receipt = await this.#read(["create", "--initial-status", "blocked", "--idempotency-key", key,
