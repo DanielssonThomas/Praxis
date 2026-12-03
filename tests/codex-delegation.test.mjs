@@ -82,7 +82,10 @@ test("direct Codex approval names the exactly enrolled session and retains the s
     store, loadGrants: async () => grants, runtime: {},
     taskDelegation: {
       sessionForDisplay: (request) => codex.sessionForDisplay?.(request),
-      preview: async () => scopeDigest,
+      async preview(request) {
+        const sessionId = await codex.sessionForDisplay?.(request);
+        if (sessionId) return { scopeDigest, sessionId };
+      },
       execute: async () => ({ schemaVersion: 1, taskId, sessionId, status: "running",
         output: { availability: "unavailable", reason: "Synthetic executor fixture." } }),
     },
@@ -92,12 +95,31 @@ test("direct Codex approval names the exactly enrolled session and retains the s
   assert.equal(review.targetName, sessionName);
   assert.deepEqual(review.action.target, action.target);
   assert.equal(await codex.sessionForDisplay({ requestId, action, actorId: "principal_unrelated" }), undefined);
+  await enroll(alternateId);
+  const [pending] = await service.list();
+  assert.equal(pending.state, "attention");
+  assert.equal(pending.targetName, sessionName, "an existing approval retains its evaluated session after re-enrollment");
+  assert.equal(pending.approval.id, review.approval.id);
+  await enroll(sessionId);
   const settled = await service.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
   assert.equal(settled.native.sessionId, sessionId);
   await enroll(alternateId);
   const [reopened] = await service.list();
   assert.equal(reopened.targetName, sessionName);
   assert.equal(reopened.native.sessionId, sessionId);
+
+  const secondRequestId = "event_codex_second_scope";
+  store.appendEvent({ schemaVersion: 1, id: secondRequestId, kind: "action.requested", subject: action.target,
+    occurredAt: new Date().toISOString(), details: { type: "action_request", actorId, action: { ...action, id: "action_codex_second" } },
+  });
+  const second = await service.inspect(secondRequestId);
+  assert.equal(second.targetName, "Rebuild catalog metadata");
+  await enroll(sessionId);
+  await assert.rejects(service.decide({ requestId: secondRequestId, approvalId: second.approval.id, decision: "approve" }),
+    { code: "invalidated" });
+  const invalidated = (await service.list()).find((item) => item.requestId === secondRequestId);
+  assert.equal(invalidated.state, "invalidated");
+  assert.equal(invalidated.targetName, second.targetName);
 });
 
 test("a reopened native worker journal retains one exact bounded result and usage receipt", async (t) => {

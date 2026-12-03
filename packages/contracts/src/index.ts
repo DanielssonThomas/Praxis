@@ -195,6 +195,7 @@ const actionEvaluation = z.discriminatedUnion("mode", [
     scopeDigest,
     approval: approvalSchema,
     expiresAt: z.iso.datetime(),
+    sessionId: sessionIdSchema.optional(),
   }),
   z.strictObject({ mode: z.literal("refused"), reason: nonblankText }),
 ]);

@@ -116,8 +116,11 @@ export class CodexDelegationService {
     catch { return undefined; }
   }
 
-  async preview(request: ApprovedRequest): Promise<string | undefined> {
-    try { return (await this.#prepare(request)).fingerprint; } catch { return undefined; }
+  async preview(request: ApprovedRequest) {
+    try {
+      const { enrollment, fingerprint } = await this.#prepare(request);
+      return { scopeDigest: fingerprint, sessionId: enrollment.sessionId };
+    } catch { return undefined; }
   }
 
   async execute(request: ApprovedRequest, scopeDigest: string): Promise<RuntimeSessionSnapshot> {
