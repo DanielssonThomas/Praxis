@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { DailyPlanReservations, initializeDailyPlanReservations } from './daily-plan-reservations.js';
+export { planResourceScope, planResourceConflict } from './daily-plan-reservations.js';
+export type { PlanResourceScope, ReservationRequest } from './daily-plan-reservations.js';
 import { ActivityOperations, initializeActivityOperations } from "./activity-operations.js";
 import { initializeIntake, TicketIntakeLedger } from "./ticket-intake.js";
 import {
@@ -130,6 +133,14 @@ function initialize(database: DatabaseSync): void {
 export class OperationalStore {
   readonly #database: DatabaseSync;
   readonly management: ManagementQueue;
+  #dailyPlanReservations?: DailyPlanReservations;
+  get dailyPlanReservations(): DailyPlanReservations {
+    if (!this.#dailyPlanReservations) {
+      this.#transaction(() => initializeDailyPlanReservations(this.#database));
+      this.#dailyPlanReservations = new DailyPlanReservations(this.#database, fn => this.#transaction(fn));
+    }
+    return this.#dailyPlanReservations;
+  }
   #workspaces?: WorkspaceRegistry;
   #workerWorktrees?: WorkerWorktrees;
   #providerInvestigations?: ProviderInvestigations;
