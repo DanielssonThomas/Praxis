@@ -38,7 +38,8 @@
   </header>
 }
 @if (navigationAvailable()) {
-  <div class="navigation-slot" [class.open]="open()" [attr.inert]="open() ? null : ''">
+  <div class="navigation-slot" [class.open]="open()" [attr.inert]="open() ? null : ''"
+    [attr.aria-hidden]="open() ? null : 'true'">
     <nav id="main-navigation" aria-label="Main navigation">
       <div class="brand">
         <span class="mark" aria-hidden="true"></span>

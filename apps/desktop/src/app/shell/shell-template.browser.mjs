@@ -491,6 +491,30 @@ test("the routed Overview respects reduced motion", async (t) => {
   assert.equal(await animation(), "none");
 });
 
+test("the closing menu leaves navigation role queries while it is still painted", async (t) => {
+  const page = await open(t, { width: 960, height: 720 }, "closing-menu-semantics");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const menu = page.getByRole("button", { name: "Menu", exact: true });
+  const nav = page.getByRole("navigation", { name: "Main navigation", exact: true });
+  await menu.press("Enter");
+  await nav.evaluate((node) => Promise.all(node.parentElement.getAnimations().map(({ finished }) => finished)));
+  await menu.press("Escape");
+  await page.locator("#main-navigation").locator("..").and(page.locator("[inert]")).waitFor({ state: "attached" });
+  const closing = await page.locator("#main-navigation").evaluate((node) => {
+    const slot = node.parentElement;
+    for (const transition of slot.getAnimations()) {
+      transition.pause();
+      transition.currentTime = 50;
+    }
+    return {
+      inert: slot.inert,
+      visible: getComputedStyle(slot).visibility === "visible" && Number(getComputedStyle(slot).opacity) > 0,
+    };
+  });
+  assert.deepEqual(closing, { inert: true, visible: true });
+  assert.equal(await nav.count(), 0, "a painted closing link cannot be located for keyboard navigation");
+});
+
 test("keyboard navigation announces the destination once while retaining focus", async (t) => {
   const page = await open(t, { width: 960, height: 720 }, "navigation-announcement");
   await heading(page, "Manager");
