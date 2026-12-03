@@ -1,5 +1,11 @@
 <fieldset [disabled]="busy()">
   <legend>Worker project preparation</legend>
+  @if (loading()) { <p role="status">Reading preparation preferences…</p> }
+  @else if (failure()) {
+    <p role="status">Preparation preferences unavailable. Local settings could not be read. No changes were written.</p>
+    <details><summary>Preference read details</summary>{{ failure() }}</details>
+    <button praxisButton type="button" (click)="load()">Retry preferences</button>
+  } @else {
   <label>
     Default for workspace workers
     <select #choice [value]="mode()" (change)="choose(choice.value)">
@@ -17,4 +23,5 @@
   <p>Preparation only runs in an approved worker checkout. Migration evaluation leaves dependency files unchanged.</p>
   <button praxisButton type="button" [disabled]="!canSave()" (click)="save()">Save preparation default</button>
   @if (notice()) { <p role="status">{{ notice() }}</p> }
+  }
 </fieldset>

@@ -2,6 +2,31 @@ use crate::models::presentation::SessionSnapshot;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReadFeature {
+    ManagerSkills,
+    PreparationPreference,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReadPhase {
+    Begin,
+    Success,
+    Unavailable,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ReadObservation {
+    pub feature: ReadFeature,
+    operation_id: String,
+    workspace_id: Option<String>,
+    attempt: u32,
+    phase: ReadPhase,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ActivityRecord {

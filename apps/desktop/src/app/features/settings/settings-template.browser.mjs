@@ -82,6 +82,116 @@ function installWorkspaceRegistryFixture() {
   };
 }
 
+test("PAX-20 rejected preference does not present On demand as saved", async t => {
+  const page = await open(t, { width: 800, height: 700 }, 'preference-read', '#/settings', {
+    initialize: `(${installSettingsFixture})(); (${installWorkspaceRegistryFixture})();`,
+  });
+  await page.getByRole('button', {name:'Manage workspaces'}).click();
+  await page.getByRole('textbox',{name:'Workspace name'}).fill('Test');
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__; const invoke = bridge.invoke.bind(bridge);
+    window.preferenceReads = 0; window.preferenceWrites = 0;
+    window.settingsFixture.projectPreparation = 'evaluate_migration'; window.settingsFixture.workerApplicationCapacity = 3;
+    bridge.invoke = async (command,args) => {
+      if (command === 'save_settings') ++window.preferenceWrites;
+      if (command === 'observe_read') { (window.attempts ??= []).push(args.observation); return 'workspace_1'; }
+      if (command === 'read_settings' && ++window.preferenceReads === 1) throw {code:'unavailable',message:'PRIVATE-FIXTURE'};
+      return invoke(command,args);
+    };
+  });
+  await page.getByRole('button',{name:'Create workspace',exact:true}).click();
+  await page.waitForFunction(() => window.preferenceReads === 1);
+  const panel = page.locator('praxis-project-preparation');
+  await capture(page,'preference-rejected');
+  await panel.getByRole('status').filter({hasText:/unavailable/i}).waitFor();
+  assert.equal(await panel.getByRole('combobox').count(),0);
+  await panel.getByText('Preference read details').click();
+  await panel.getByText(/Activity attempt 1: unavailable/).waitFor();
+  assert.doesNotMatch(await panel.innerText(),/PRIVATE-FIXTURE/);
+  await panel.getByRole('button',{name:/retry/i}).press('Enter');
+  await page.waitForFunction(() => document.querySelector('praxis-project-preparation select')?.value === 'evaluate_migration');
+  assert.equal(await panel.getByRole('spinbutton').inputValue(),'3');
+  assert.equal(await page.evaluate(() => window.preferenceWrites),0);
+  const attempts = await page.evaluate(() => window.attempts);
+  assert.equal(new Set(attempts.map(row => row.operationId)).size,1);
+  assert.deepEqual(attempts.map(row => [row.attempt,row.phase]),[[1,'begin'],[1,'unavailable'],[2,'begin'],[2,'success']]);
+  await panel.getByRole('status').filter({hasText:/restored/i}).waitFor();
+  await capture(page,'preference-recovered');
+});
+
+test('PAX-20 restarting preferences continues the failed operation and restores saved On demand', async t => {
+  function persistedFixture() {
+    const bridge = window.__TAURI_INTERNALS__; const invoke = bridge.invoke.bind(bridge);
+    window.settingsFixture.projectPreparation = 'on_demand';
+    window.settingsFixture.workerApplicationCapacity = 4;
+    bridge.invoke = async (cmd,args) => {
+      if (cmd === 'observe_read') {
+        const history = JSON.parse(sessionStorage.getItem('observations') ?? '[]');
+        history.push(args.observation); sessionStorage.setItem('observations',JSON.stringify(history));
+        return 'workspace_1';
+      }
+      if (cmd === 'read_settings' && sessionStorage.getItem('fault') === 'yes') {
+        sessionStorage.removeItem('fault'); throw {code:'unavailable'};
+      }
+      return invoke(cmd,args);
+    };
+  }
+  const page = await open(t,{width:800,height:700},'preference-restart','#/settings',{
+    initialize:`(${installSettingsFixture})(); (${installWorkspaceRegistryFixture})(); (${persistedFixture})();`,
+  });
+  const manage = page.getByRole('button',{name:'Manage workspaces'});
+  await manage.click();
+  await page.getByRole('textbox',{name:'Workspace name'}).fill('Test');
+  await page.evaluate(() => sessionStorage.setItem('fault','yes'));
+  await page.getByRole('button',{name:'Create workspace',exact:true}).click();
+  await page.getByRole('button',{name:'Retry preferences'}).waitFor();
+  await page.reload();
+  await manage.click();
+  const panel = page.locator('praxis-project-preparation');
+  await panel.getByRole('combobox').waitFor();
+  assert.equal(await panel.getByRole('combobox').inputValue(),'on_demand');
+  assert.equal(await panel.getByRole('spinbutton').inputValue(),'4');
+  assert.equal(await panel.getByRole('button',{name:'Save preparation default'}).isDisabled(),true);
+  const rows = await page.evaluate(() => JSON.parse(sessionStorage.getItem('observations')));
+  assert.equal(new Set(rows.map(r => r.operationId)).size,1);
+  assert.deepEqual(rows.map(r => [r.attempt,r.phase]),[[1,'begin'],[1,'unavailable'],[2,'begin'],[2,'success']]);
+  await capture(page,'preference-saved-on-demand');
+});
+
+test('PAX-20 Setup enrollment keeps working when the preference or workspace history is unavailable', async t => {
+  function enrollment() {
+    const bridge = window.__TAURI_INTERNALS__; const invoke = bridge.invoke.bind(bridge);
+    window.writes = 0;
+    bridge.invoke = async (cmd,args) => {
+      if (cmd === 'host_status') return {stage:'ready',nodeVersion:'24.22.3',managerConnection:'connected',deviceOperator:true,workspaceEnrollmentPending:true};
+      if (cmd === 'observe_read') throw {code:'unavailable'};
+      if (cmd === 'read_settings' && window.rejectPreference) { window.rejectPreference = false; throw {code:'unavailable'}; }
+      if (cmd === 'save_settings') ++window.writes;
+      return invoke(cmd,args);
+    };
+    window.settingsFixture.projectPreparation = 'compatible_downloads';
+  }
+  const page = await open(t,{width:800,height:700},'setup-preference','',{
+    initialize:`(${installSettingsFixture})(); (${installWorkspaceRegistryFixture})(); (${enrollment})();`,
+  });
+  const setup = page.getByRole('region',{name:'Workspace enrollment'});
+  await setup.getByRole('textbox',{name:'Workspace name'}).fill('Test');
+  await page.evaluate(() => {window.rejectPreference = true;});
+  await setup.getByRole('button',{name:'Create workspace'}).click();
+  const panel = setup.locator('praxis-project-preparation');
+  await panel.getByRole('status').filter({hasText:/unavailable/i}).waitFor();
+  assert.equal(await setup.getByRole('button',{name:'Defer discovery'}).isEnabled(),true);
+  await panel.getByText('Preference read details').click();
+  await panel.getByText('Workspace Activity history unavailable.').waitFor();
+  await capture(page,'setup-preference-rejected');
+  await panel.getByRole('button',{name:'Retry preferences'}).press('Enter');
+  await panel.getByRole('status').filter({hasText:/restored/i}).waitFor();
+  assert.equal(await panel.getByRole('combobox').inputValue(),'compatible_downloads');
+  assert.equal(await panel.getByRole('spinbutton').count(),0);
+  assert.equal(await page.evaluate(() => window.writes),0);
+  await capture(page,'setup-preference-recovered');
+});
+
 function installWorkspaceAuthorizationFixture() {
   let managed = true;
   const native = window.__TAURI_INTERNALS__;

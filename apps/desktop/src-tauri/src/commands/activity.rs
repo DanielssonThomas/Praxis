@@ -6,6 +6,17 @@ use tauri::State;
 
 #[tauri::command]
 #[specta::specta]
+pub(crate) async fn observe_read(
+    client: State<'_, HostClient>,
+    host: State<'_, ManagedHost>,
+    sessions: State<'_, OperatorSessions>,
+    observation: crate::models::activity::ReadObservation,
+) -> Result<Option<String>, WorkflowError> {
+    activity::observe_read(&client, &host, &sessions, &observation).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub(crate) async fn unlock_activity(
     client: State<'_, HostClient>,
     host: State<'_, ManagedHost>,

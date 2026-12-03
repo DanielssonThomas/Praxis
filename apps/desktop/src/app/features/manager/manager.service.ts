@@ -1,5 +1,6 @@
 import { computed, inject, Injectable, signal } from "@angular/core";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
+
 import { ticketIntent } from "../../ui/ticket-intake/ticket-draft.model";
 import type {
   ManagerCatalogEntry, ManagerContext, ManagerFrame, ManagerMessage, ManagerTurnRequest, ManagerWorkspaceInit, UsageMeasurement, WorkflowError,
@@ -22,6 +23,8 @@ export class ManagerService {
   private resetting = false;
   private catalogRequest = 0;
   private skillRequest = 0;
+  private skillRead = this.native.observedRead("manager_skills");
+  private readonly skillFailure = signal("");
   private refreshingSkills = false;
   private readonly pending = signal<ManagerTurnRequest | null>(null);
   private readonly selection = signal<ManagerCardSelection | null>(null);
@@ -66,7 +69,7 @@ export class ManagerService {
   readonly selectedCard = this.selection.asReadonly();
   private readonly usage = signal<UsageMeasurement | null>(null);
   private readonly context = signal<ManagerContext | null>(null);
-  readonly composerContext = computed(() => this.unlocked() ? { context: this.context(), usage: this.usage() } : null);
+  readonly composerContext = computed(() => this.unlocked() ? { context: this.context(), usage: this.usage(), skillFailure: this.skillFailure() } : null);
   readonly progress = signal<ManagerProgress | null>(null);
   readonly status = signal(this.supported ? "" : "The desktop Manager connection is unavailable.");
 
@@ -163,6 +166,8 @@ export class ManagerService {
     this.unlocked.set(false);
     this.closeToolsets();
     this.skillRequest++;
+    this.skillRead = this.native.observedRead("manager_skills");
+    this.skillFailure.set("");
     this.refreshingSkills = false;
     this.skillCommands.set([]);
     this.generation++;
@@ -191,12 +196,16 @@ export class ManagerService {
     this.refreshingSkills = true;
     const request = ++this.skillRequest;
     try {
-      const result = await this.native.managerCatalog("skills");
+      const { result, details } = await this.skillRead.run(() => this.native.managerCatalog("skills"));
       if (request === this.skillRequest && this.unlocked()) {
         this.skillCommands.set(result.status === "ok" ? result.data : []);
+        this.skillFailure.set(result.status === "ok" ? "" : details);
       }
     } catch {
-      if (request === this.skillRequest) this.skillCommands.set([]);
+      if (request === this.skillRequest) {
+        this.skillCommands.set([]);
+        this.skillFailure.set("Workspace Activity history unavailable.");
+      }
     } finally {
       if (request === this.skillRequest) this.refreshingSkills = false;
     }

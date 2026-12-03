@@ -47,6 +47,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             activity::unlock_activity,
             activity::lock_activity,
             activity::read_activity,
+            activity::observe_read,
             activity::inspect_activity,
             activity::decide_activity,
             reports::unlock_reports,

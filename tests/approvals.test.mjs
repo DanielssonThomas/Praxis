@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { approvalRoutesFromEnv } from "@praxis/approvals/http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -87,6 +91,36 @@ function fixture(t, settings = {}) {
 function decision(activity, value = "approve") {
   return { requestId: activity.requestId, approvalId: activity.approval.id, decision: value };
 }
+
+test("read observation rejects an operator now listed as a scoped grant", async t => {
+  const { database, directory, grants, open } = fixture(t);
+  const token = 'pax20-temporary-local-operator-token';
+  const digest = createHash('sha256').update(token).digest('hex');
+  const file = join(directory,'authority.json');
+  const config = {schemaVersion:1,database,grants};
+  writeFileSync(file,JSON.stringify(config));
+  const environment = {PRAXIS_OPERATOR_TOKEN_DIGEST:digest,PRAXIS_MCP_CONFIG_FILE:file,
+    PRAXIS_HERMES_ORIGIN:'http://127.0.0.1:9/p/praxis-manager',PRAXIS_HERMES_API_KEY:'synthetic-fixture-key'};
+  const before = Object.fromEntries(Object.keys(environment).map(key => [key,process.env[key]]));
+  let routes;
+  try { Object.assign(process.env,environment); routes = await approvalRoutesFromEnv(); }
+  finally { for (const [key,value] of Object.entries(before)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
+  const server = createServer(routes.serve).listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const request = {name:'Test',root:directory,kind:'work',mode:'existing'};
+  const registry = open().workspaces;
+  registry.register(registry.beginPreparation(request),{...request,schemaVersion:1,id:'workspace_test',onboarding:{discovery:'ready',managerInit:'ready'}});
+  const observe = () => fetch(`${origin}/api/activity/observe-read`,{method:'POST',headers:{origin,authorization:`Bearer ${token}`,'content-type':'application/json'},
+    body:JSON.stringify({feature:'manager_skills',operationId:'operation_manager_skills_test',workspaceId:null,attempt:1,phase:'begin'})});
+  try {
+    writeFileSync(file,JSON.stringify({...config,grants:[{...grants[0],tokenDigest:digest}]}));
+    assert.equal((await observe()).status,503);
+    assert.deepEqual(open().activityOperations.replay({workspaceId:'workspace_test'}),[]);
+    writeFileSync(file,JSON.stringify(config));
+    assert.equal((await observe()).status,200);
+  } finally { await routes.close(); await new Promise(resolve => server.close(resolve)); }
+});
 
 test("a restricted card retains its request identity from processing to attention and invokes one exact action", async (t) => {
   const { service, request, calls, time } = fixture(t);

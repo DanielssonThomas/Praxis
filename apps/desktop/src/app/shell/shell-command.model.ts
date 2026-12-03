@@ -3,6 +3,7 @@ import type { ManagerCatalogEntry, ManagerContext, UsageMeasurement } from "../n
 import type { ShellView } from "./shell-view.model";
 
 export interface ManagerComposerContext {
+  readonly skillFailure: string;
   readonly context: ManagerContext | null;
   readonly usage: UsageMeasurement | null;
 }
