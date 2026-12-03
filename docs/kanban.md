@@ -57,7 +57,7 @@ For a separately approved continuation, replace the link's active native identit
 
 ### Read-only Jira reconciliation preview
 
-Run `node scripts/desktop-jira-mirror.mjs --preview <managed-state-directory>` with `PRAXIS_KANBAN_HERMES_HOME` set to the absolute native board home. Set `PRAXIS_KANBAN_BOARD` for a board other than `default`. The command uses the selected Jira cloud and site from `jira-mirror.json` and reads the native board and mirror receipts in read-only mode. It can run with synchronization paused.
+Run `node scripts/desktop-jira-mirror.mjs --preview <managed-state-directory>` with `PRAXIS_KANBAN_HERMES_HOME` set to the absolute native board home. Set `PRAXIS_KANBAN_BOARD` for a board other than `default`. The command uses the selected Jira cloud and site from `jira-mirror.json` and reads the native board and mirror receipts in read-only mode. It can run with synchronization paused. When the environment declares an operational database or MCP authority, it must resolve to the managed state directory’s `operations.sqlite`.
 
 The preview reports Ready cards and explicitly linked cards, including archived competitors. It recognizes exact native import identities, confirmed Jira intake receipts, configured prepared links, and durable prepared status receipts. The preview retains a verified predecessor as history when the durable receipt and native reservation agree on its replacement. Jira display keys and Hermes titles are display data. Replay of a link leaves one candidate. Competing candidates require operator review. Only a verified Ready card with Jira **To Do** or **Ready** in the To Do status category can be eligible for normal approval.
 

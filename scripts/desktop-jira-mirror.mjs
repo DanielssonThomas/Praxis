@@ -598,10 +598,24 @@ async function optionalRead(path, read) {
   }
 }
 
+async function verifyManagedOperationalDatabase(root, env) {
+  const managed = resolve(root, "operations.sqlite");
+  if (env.PRAXIS_KANBAN_DATABASE && resolve(env.PRAXIS_KANBAN_DATABASE) !== managed) {
+    throw Error("The selected Kanban database is outside the managed state directory.");
+  }
+  if (env.PRAXIS_MCP_CONFIG_FILE) {
+    const { database } = JSON.parse(await readFile(env.PRAXIS_MCP_CONFIG_FILE, "utf8"));
+    if (typeof database !== "string" || !isAbsolute(database) || resolve(database) !== managed) {
+      throw Error("The selected operational authority is outside the managed state directory.");
+    }
+  }
+}
+
 async function reconciliationInputs(root, env) {
   const configPath = join(root, "jira-mirror.json");
   const linksPath = join(root, "jira-prepared-status.json");
   const readText = (path) => readFile(path, "utf8");
+  await verifyManagedOperationalDatabase(root, env);
   const [configSource, linksSource] = await Promise.all([readText(configPath), optionalRead(linksPath, readText)]);
   const config = JSON.parse(configSource);
   const links = linksSource === null ? null : JSON.parse(linksSource);
@@ -624,6 +638,11 @@ async function reconciliationInputs(root, env) {
     async unchanged() {
       return configSource === await readText(configPath) && linksSource === await optionalRead(linksPath, readText);
     },
+    async sameJiraConnection() {
+      const current = JSON.parse(await readText(configPath));
+      return current.cloudId === cloudId && current.site === site && current.codex === config.codex;
+    },
+    verifyOperationalDatabase: () => verifyManagedOperationalDatabase(root, env),
   };
 }
 
@@ -829,7 +848,8 @@ async function readReconciliation(root, { env = process.env, jira: connect = con
       }
       const scope = { ...base, issueId, cardId };
       const jiraState = connectionRefusal ? { reason: connectionRefusal } : await observeJira(jira, scope);
-      if (!await inputs.unchanged()) return unavailable();
+      const unchanged = await inputs.unchanged();
+      if (!unchanged && (jiraState.reason || !await inputs.sameJiraConnection())) return unavailable();
       if (jiraState.reason) {
         results.push(decision(cardId, jiraState.reason));
         continue;
@@ -841,11 +861,12 @@ async function readReconciliation(root, { env = process.env, jira: connect = con
       }
       let blocked, fresh;
       try {
-        if (request) fresh = resolveCanonical(await observeCardBindings(root, inputs), cardId, issueId);
+        if (request && unchanged) fresh = resolveCanonical(await observeCardBindings(root, inputs), cardId, issueId);
       } finally {
         // Preserve the verified Jira revision even when the independent native read refuses admission.
         blocked = advanceJiraCursor(db, scope, version, status);
       }
+      if (!unchanged) return unavailable();
       if (fresh && (fresh.reason || fresh.nativeStatus !== nativeStatus)) {
         results.push(decision(cardId, fresh.reason ?? "card_unverified",
           fresh.competingCards && { competingCards: fresh.competingCards }));
@@ -862,6 +883,7 @@ async function readReconciliation(root, { env = process.env, jira: connect = con
       results.push(decision(cardId, denial ?? "eligible_for_approval",
         denial ? { jiraStatus } : { jiraStatus, receipt }));
     }
+    await inputs.verifyOperationalDatabase();
     return await inputs.unchanged() ? results : unavailable();
   } catch { return unavailable(); }
   finally {

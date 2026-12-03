@@ -267,3 +267,25 @@ test("a newer Jira hold advances the cursor even if the native binding changes d
   setCards([card]);
   assert.equal((await mirror.readJiraAdmission(root, scope, receipt, adapters)).reason, "jira_stale");
 });
+
+test("prepared configuration churn refuses admission without losing a verified newer hold", async (t) => {
+  const { root, state, adapters } = await fixture(t);
+  const linksPath = join(root, "jira-prepared-status.json");
+  const links = JSON.stringify({ enabled: false, site, cloudId, links: [{ issueId, taskId: cardId }] });
+  await writeFile(linksPath, links);
+  const prior = state.issue;
+  const { receipt } = await mirror.readJiraAdmission(root, scope, undefined, adapters);
+  state.issue = { ...prior, fields: { status: status("On Hold", "103", "indeterminate"), updated: later } };
+  state.beforeRead = () => writeFile(linksPath, links + "\n");
+  assert.equal((await mirror.readJiraAdmission(root, scope, receipt, adapters)).reason, "reconciliation_unavailable");
+  state.beforeRead = undefined;
+  state.issue = prior;
+  assert.equal((await mirror.readJiraAdmission(root, scope, receipt, adapters)).reason, "jira_stale");
+});
+
+test("managed preview refuses certainty when an explicit operational authority points elsewhere", async (t) => {
+  const { root, state, adapters } = await fixture(t);
+  adapters.env.PRAXIS_KANBAN_DATABASE = join(root, "other-operations.sqlite");
+  assert.equal((await mirror.readJiraAdmission(root, scope, undefined, adapters)).reason, "reconciliation_unavailable");
+  assert.deepEqual(state.calls, []);
+});
