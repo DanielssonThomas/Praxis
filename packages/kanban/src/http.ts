@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
+import { z } from "zod";
 import { ApprovalError } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { mcpAuthoritySchema } from "@praxis/mcp";
@@ -12,6 +13,8 @@ const endpoint = "/api/kanban";
 const linkEndpoint = `${endpoint}/link`;
 const intakeEndpoint = `${endpoint}/intake`;
 const previewEndpoint = `${endpoint}/import-preview`;
+const recoveryEndpoint = `${endpoint}/intake-recovery`;
+const recoverySchema = z.strictObject({action:z.literal('recover'), workspaceId:z.string().min(1).max(128), requestId:z.string().uuid(), digest:z.string().regex(/^[a-f0-9]{64}$/)});
 
 function send(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -89,7 +92,7 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
 
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
     const path = request.url ?? "";
-    if (path !== endpoint && path !== linkEndpoint && path !== intakeEndpoint && path !== previewEndpoint) return false;
+    if (path !== endpoint && path !== linkEndpoint && path !== intakeEndpoint && path !== previewEndpoint && path !== recoveryEndpoint) return false;
     const denied = guard(request);
     if (denied !== undefined) {
       send(response, denied.status, { error: denied.error });
@@ -117,6 +120,11 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
         const preview = store.ticketIntake.preview(target.data);
         if (!preview) throw new KanbanError("unauthorized", "No approved, identified issue observation is available.");
         send(response, 200, preview);
+      } else if (path === recoveryEndpoint && request.method === "POST") {
+        const identity = recoverySchema.safeParse(await readOperatorJson(request));
+        if (!identity.success) throw new KanbanError('invalid_input','Supply the approved pending identity.');
+        const receipt = await new TicketIntake(store.ticketIntake, reader).recover(identity.data);
+        send(response, receipt.status === 'pending' ? 202 : 200, receipt);
       } else if (path === intakeEndpoint && request.method === "POST") {
         const receipt = await new TicketIntake(store.ticketIntake, reader).submit(await readOperatorJson(request, 160_000));
         if (receipt.status === 'saved') enroll(receipt.openTicket.nativeId, store.workspaces.snapshot().selected?.id);

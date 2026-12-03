@@ -13,11 +13,16 @@ function installIntakeFixture() {
   const requests = window.ticketRequests = [];
   window.__TAURI_INTERNALS__.invoke = async (command,args) => {
     switch(command) {
-      case 'read_workspace_registry': return {selected:workspace};
+      case 'read_workspace_registry': return {selected:{...workspace,name:sessionStorage.getItem('fixture-host-request-id') ? 'Renamed workspace' : workspace.name}};
       case 'workspace_project_knowledge': return {workspace,repositories:[repo],inspection:{fresh:true,repositoryId:repo.id,commit:'abc123'},facts:[{category:'convention',status:'observed',summary:'Use keyboard tests'}]};
       case 'kanban_list': case 'kanban_unlock': return board;
       case 'kanban_intake':
         requests.push(args.request);
+        if (args.request.action === 'recover') {
+          if (sessionStorage.getItem('fixture-no-ledger')) throw new Error('Unconfirmed pending identity');
+          if (sessionStorage.getItem('fixture-host-request-id') !== args.request.requestId) throw new Error('Unexpected request identity');
+          return {status:'saved',receiptId:'fixture',openTicket:{nativeId:task.nativeId,taskId:task.task.id,board:'default'}};
+        }
         if (!sessionStorage.getItem('fixture-host-request-id')) {
           sessionStorage.setItem('fixture-host-request-id', args.request.requestId);
           if (location.hash.includes('kanban')) throw new Error('Fixture lost first response');
@@ -59,19 +64,41 @@ for (const path of ['plain','slash','kanban']) test(`${path} reviews a held draf
     await draft.getByText(firstRequest.requestId,{exact:false}).waitFor();
     const storage = await page.evaluate(()=>JSON.stringify(localStorage));
     assert.ok(!storage.includes('keyboard')); assert.ok(!storage.includes('example.invalid'));
-    const body = page.getByLabel('What outcome should this ticket deliver?');
-    await body.fill('Different draft'); await draft.getByRole('button',{name:'Preview ticket'}).click();
     assert.equal(await draft.getByRole('button',{name:'Confirm held ticket'}).count(),0);
-    await body.fill(text); await draft.getByRole('button',{name:'Preview ticket'}).click();
     assert.equal(await page.evaluate(()=>window.ticketRequests.length),0);
   }
-  await draft.getByRole('button',{name:'Retry readback'}).click();
+  await draft.getByRole('button',{name:path === 'kanban' ? 'Check original request' : 'Retry readback'}).click();
   await draft.getByRole('button',{name:'Open ticket'}).click();
   await draft.getByRole('article',{name:'Saved ticket'}).getByText(/Unassigned/).waitFor();
   const requests = await page.evaluate(()=>window.ticketRequests);
-  assert.equal(requests.length,path === 'kanban' ? 1 : 2); assert.deepEqual(firstRequest,requests.at(-1));
+  assert.equal(requests.length,path === 'kanban' ? 1 : 2);
+  if (path === 'kanban') { assert.equal(requests[0].requestId,firstRequest.requestId); assert.equal(requests[0].action,'recover'); }
+  else assert.deepEqual(firstRequest,requests.at(-1));
   assert.equal(await page.evaluate(()=>Object.keys(localStorage).some(k=>k.startsWith('praxis.held-intake.'))),false);
-  assert.deepEqual(Object.keys(requests[0]).sort(),['requestId','requirements','title','workspaceId']);
-  assert.ok(requests[0].requirements.includes(text));
+  if (path !== 'kanban') { assert.deepEqual(Object.keys(requests[0]).sort(),['requestId','requirements','title','workspaceId']); assert.ok(requests[0].requirements.includes(text)); }
   await capture(page,`held-${path}-opened`);
+});
+test('a write absent from the ledger stays unresolved with only the checked readback action', async t => {
+  const options = {deviceOperator:true,workspaceInit:{workspaceId:'workspace_local',state:'ready'},skills:[]};
+  const initialize = `(${installManagerFixture})(${JSON.stringify(options)});(${installIntakeFixture})();`;
+  const page = await open(t,{width:1280,height:800},'held-no-ledger','#/kanban',{initialize});
+  await page.evaluate(() => sessionStorage.setItem('fixture-no-ledger','1'));
+  await page.getByRole('button',{name:'New ticket',exact:true}).click();
+  const draft = page.getByRole('region',{name:'Held ticket draft'});
+  await page.getByLabel('What outcome should this ticket deliver?').fill('Sensitive example draft');
+  await draft.getByRole('button',{name:'Preview ticket'}).click();
+  await draft.getByRole('button',{name:'Confirm held ticket'}).click();
+  await draft.getByText(/Save not confirmed/).waitFor();
+  const marker = await page.evaluate(() => JSON.stringify(localStorage));
+  assert.ok(!marker.includes('Sensitive example draft'));
+  await page.reload();
+  await page.getByRole('button',{name:'New ticket',exact:true}).click();
+  await draft.getByRole('button',{name:'Check original request'}).click();
+  await draft.getByText('Save unresolved. Verify workspace and Kanban access, then check the original request again.').waitFor();
+  assert.equal(await draft.getByRole('button',{name:'Confirm held ticket'}).count(),0);
+  assert.equal(await draft.getByRole('button',{name:'Open ticket'}).count(),0);
+  assert.equal(await page.evaluate(() => JSON.stringify(localStorage)),marker);
+  const requests = await page.evaluate(() => window.ticketRequests);
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].action,'recover');
 });

@@ -165,6 +165,28 @@ pub(crate) struct HeldIntakeRequest {
 }
 
 #[derive(Debug, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct HeldRecoveryRequest {
+    action: HeldRecoveryAction,
+    workspace_id: String,
+    request_id: String,
+    digest: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum HeldRecoveryAction {
+    Recover,
+}
+
+#[derive(Debug, Deserialize, Serialize, Type)]
+#[serde(untagged)]
+pub(crate) enum HeldIntakeOperation {
+    Recovery(HeldRecoveryRequest),
+    Submit(HeldIntakeRequest),
+}
+
+#[derive(Debug, Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HeldTicket {
     board: String,

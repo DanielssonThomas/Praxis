@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
@@ -9,10 +10,61 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import { kanbanRoutesFromEnv } from '@praxis/kanban/http';
 import { HermesKanban, TicketIntake } from '@praxis/kanban';
+import { hermesEnvironment } from '@praxis/hermes-runtime';
 import { OperationalStore } from '@praxis/state';
 import { investigationContext } from '@praxis/contracts';
 
 const temp = () => mkdtempSync(join(tmpdir(), 'intake-'));
+test('pending identity recovers the original held card without reconstructing the draft', async t => {
+  const dir = temp();
+  const store = new OperationalStore(join(dir, 'state.db'));
+  t.after(() => { store.close(); rmSync(dir, {recursive:true,force:true}); });
+  const workspaceId = 'workspace_recovery';
+  const selected = {name:'Before',root:dir,kind:'personal',mode:'existing'};
+  store.workspaces.register(store.workspaces.beginPreparation(selected), { ...selected,id:workspaceId,schemaVersion:1,
+    onboarding:{discovery:'ready',managerInit:'skipped'} });
+  const request = {workspaceId,requestId:'88d9927a-18b5-485a-ae06-25b8c5577ef4',title:'Original',requirements:'Observed workspace: Before'};
+  const digest = createHash('sha256').update(JSON.stringify([workspaceId,request.requestId,request.title,request.requirements])).digest('hex');
+  const card = {nativeId:'t_aabbcc11',task:{id:'task_manual'},status:'blocked',assignee:null,started:false};
+  const createHeld = t.mock.fn(async () => card.nativeId);
+  const service = new TicketIntake(store.ticketIntake,{ intakeBoard:'fixture', createHeld, readIntake:() => card });
+  const original = await service.submit(request);
+  assert.deepEqual(await service.recover({workspaceId,requestId:request.requestId,digest}), original);
+  await assert.rejects(service.recover({workspaceId,requestId:request.requestId,digest:'0'.repeat(64)}));
+  await assert.rejects(service.recover({workspaceId:'workspace_other',requestId:request.requestId,digest}));
+  await assert.rejects(service.recover({workspaceId,requestId:'88d9927a-18b5-485a-ae06-25b8c5577ef5',digest}));
+  await assert.rejects(new TicketIntake(store.ticketIntake,{intakeBoard:'different-board',createHeld,readIntake:() => card})
+    .recover({workspaceId,requestId:request.requestId,digest}));
+  assert.equal(createHeld.mock.callCount(),1);
+});
+test('disposable Hermes board retains one held card during recovery', {skip:!process.env.PRAXIS_HERMES_BIN, timeout:90000}, async t => {
+  const dir = temp();
+  const executable = process.env.PRAXIS_HERMES_BIN;
+  const runtimeHome = process.env.PRAXIS_HERMES_RUNTIME_HOME;
+  assert.ok(runtimeHome);
+  const env = {...hermesEnvironment(runtimeHome),HERMES_KANBAN_HOME:dir};
+  execFileSync(executable,['-p','default','kanban','--board','default','init'],{env,stdio:'pipe'});
+  let store = new OperationalStore(join(dir,'state.db'));
+  t.after(() => { store.close(); rmSync(dir,{recursive:true,force:true}); });
+  const workspaceId = 'workspace_native';
+  const selected = {name:'Before',root:dir,kind:'personal',mode:'existing'};
+  store.workspaces.register(store.workspaces.beginPreparation(selected), {...selected,id:workspaceId,schemaVersion:1,
+    onboarding:{discovery:'ready',managerInit:'skipped'}});
+  const request = {workspaceId,requestId:'88d9927a-18b5-485a-ae06-25b8c5577ef4',title:'Disposable held recovery',requirements:'Observed workspace: Before'};
+  const digest = createHash('sha256').update(JSON.stringify([workspaceId,request.requestId,request.title,request.requirements])).digest('hex');
+  const native = new HermesKanban({home:dir,executable,runtimeHome});
+  const first = await new TicketIntake(store.ticketIntake,native).submit(request);
+  assert.equal(first.status,'saved');
+  store.close(); store = new OperationalStore(join(dir,'state.db'));
+  const recovered = await new TicketIntake(store.ticketIntake,native).recover({workspaceId,requestId:request.requestId,digest});
+  assert.deepEqual(recovered,first);
+  const db = new DatabaseSync(join(dir,'kanban.db'),{readOnly:true});
+  try {
+    assert.equal(db.prepare('SELECT count(*) n FROM tasks').get().n,1);
+    assert.equal(db.prepare('SELECT count(*) n FROM task_runs').get().n,0);
+    assert.equal(db.prepare('SELECT status FROM tasks').get().status,'blocked');
+  } finally { db.close(); }
+});
 test('operator intake rejects dispatch instructions rather than passing the request through', async (t) => {
   const dir = temp();
   const token = 'fixture-token-'.repeat(4);
@@ -31,6 +83,12 @@ test('operator intake rejects dispatch instructions rather than passing the requ
     body:JSON.stringify({ workspaceId:'workspace_local', requestId:'click1', title:'Example', requirements:'Keep held', dispatch:true }) });
   assert.equal((await post(token)).status,400);
   assert.equal((await post('invalid')).status,401);
+  const recovery = (credential, body) => fetch(origin + '/api/kanban/intake-recovery', {method:'POST',
+    headers:{origin,authorization:`Bearer ${credential}`,'content-type':'application/json'},body:JSON.stringify(body)});
+  const identity = {action:'recover',workspaceId:'workspace_local',requestId:'88d9927a-18b5-485a-ae06-25b8c5577ef4',digest:'0'.repeat(64)};
+  assert.equal((await recovery('invalid',identity)).status,401);
+  assert.equal((await recovery(token,{...identity,dispatch:true})).status,400);
+  assert.equal((await recovery(token,identity)).status,403);
 });
 
 for (const lost of [false, true]) test(`held create, concurrent import and restart (lost response: ${lost})`, async t => {

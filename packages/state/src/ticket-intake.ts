@@ -60,6 +60,18 @@ export class TicketIntakeLedger {
 
   preview(target: ImportTarget) { return this.observation(target)?.preview; }
 
+  recover(board: string, workspaceId: string, requestId: string, digest: string) {
+    if (this.selected() !== workspaceId) return;
+    const row = this.db.prepare(`SELECT t.* FROM ticket_intakes t JOIN ticket_intake_requests r
+      ON t.id=r.receipt WHERE r.workspace=? AND r.request=? AND t.workspace=? AND t.board=?`)
+      .get(workspaceId, requestId, workspaceId, board) as Row | undefined;
+    if (!row) return;
+    const original = ticketIntakeRequestSchema.parse(JSON.parse(row.payload));
+    const fingerprint = createHash('sha256').update(JSON.stringify([original.workspaceId,original.requestId,original.title,original.requirements])).digest('hex');
+    if (original.requestId !== requestId || fingerprint !== digest) return;
+    return { id:row.id, nativeId:row.native_id, confirmed:row.confirmed === 1 };
+  }
+
   confirmedSource(board: string, nativeId: string, workspaceId: string) {
     if (this.selected() !== workspaceId) return;
     const rows = this.db.prepare('SELECT payload FROM ticket_intakes WHERE board=? AND native_id=? AND workspace=? AND confirmed=1')
