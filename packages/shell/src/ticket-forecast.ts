@@ -57,7 +57,8 @@ export class TicketForecastService {
       confidence: (["activeMinutes", "elapsedMinutes", "inputTokens", "outputTokens"] as const)
         .some((key) => samples.filter((sample) => sample[key] !== undefined).length < 3)
         ? "provisional" as const : samples.length < 6 ? "low" as const : "medium" as const,
-      basis, comparableCount: samples.length, cost };
+      basis, comparableCount: samples.length, cost,
+      ...(observedRevision?.dimensionBasis && {dimensionBasis:observedRevision.dimensionBasis}) };
     if (observedRevision && observedRevision.basis === basis && observedRevision.comparableCount === samples.length
         && observedRevision.confidence === draft.confidence && JSON.stringify(observedRevision.ranges) === JSON.stringify(ranges)
         && JSON.stringify(observedRevision.cost) === JSON.stringify(cost)) return observedRevision;

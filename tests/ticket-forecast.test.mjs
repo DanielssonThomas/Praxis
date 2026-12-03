@@ -28,6 +28,31 @@ test("native observation enrolls the same board/card once across reopen, indepen
 const dimensions = { repository: "praxis", ticketClass: "feature", executor: "hermes", model: "model-a" };
 const sample = { ...dimensions, activeMinutes: 60, elapsedMinutes: 180, inputTokens: 2000, outputTokens: 500 };
 
+test('confirmed intake and prepared workspace profile produce numeric estimates without seeding a forecast', async t => {
+  const { enrollNativeForecast } = await import('@praxis/kanban/http');
+  const { readTicketEstimate } = await import('../packages/shell/dist/ticket-forecast-queue.js');
+  const store = new OperationalStore(':memory:'); t.after(() => store.close());
+  const workspaceId = 'workspace_native', workspace = {name:'Native',root:process.cwd(),kind:'personal',mode:'existing'};
+  store.workspaces.register(store.workspaces.beginPreparation(workspace),{...workspace,id:workspaceId,schemaVersion:1,onboarding:{discovery:'ready',managerInit:'skipped'}});
+  store.workspaces.registerRepositories(workspaceId,[{path:process.cwd(),label:'Example',alias:'Example',repositoryAnchor:null,checkoutAnchor:null,checkoutRootAnchor:'fixture',remoteKey:null}]);
+  store.managerDelegations.selectProfile(workspaceId,{name:'worker',provider:'fixture',model:'observed-model',identity:'a'.repeat(64)});
+  const reader = {intakeBoard:'fixture',worktreeBoard:'managed',forecastBoard:identity.board};
+  const prior = 't_41414141', mismatch = 't_31313131';
+  for (const cardId of [prior, mismatch, identity.cardId]) {
+    const receipt = store.ticketIntake.reserve(reader.intakeBoard,{workspaceId,requestId:cardId,title:'Held work',requirements:'Fixture'});
+    store.ticketIntake.bind(receipt.id,cardId,true);
+    enrollNativeForecast(store,reader,cardId,workspaceId);
+  }
+  store.completionActuals.observe({schemaVersion:1,taskId:'task_prior',sessionId:'session_prior',ticket:{...identity,cardId:prior},
+    runtime:'hermes',model:'observed-model',attemptId:'1',runId:'1',startedAt:'2026-12-01T10:00:00Z',endedAt:'2026-12-01T10:04:00Z',
+    usage:{schemaVersion:1,id:'usage_prior',sessionId:'session_prior',metering:'reported',inputTokens:40,outputTokens:0}});
+  store.completionActuals.observe({schemaVersion:1,taskId:'task_mismatch',sessionId:'session_mismatch',ticket:{...identity,cardId:mismatch},
+    runtime:'hermes',model:'other-model',attemptId:'1',runId:'1',startedAt:'2026-12-01T10:00:00Z',endedAt:'2026-12-01T11:00:00Z'});
+  const view = readTicketEstimate()(store,identity,true,() => [mismatch,prior]);
+  assert.equal(view[1].heading,'Revised estimate');
+  assert.deepEqual(store.ticketForecasts.history(identity).at(-1).ranges,{elapsedMinutes:{low:2,high:6},inputTokens:{low:20,high:60},outputTokens:{low:0,high:0}});
+});
+
 test('card projection preserves prior receipts, compares like units and never queries workspace history for an unbound card', async t => {
   const { readTicketEstimate } = await import('../packages/shell/dist/ticket-forecast-queue.js');
   const project = readTicketEstimate({maxTaskTokens: 500, maxTaskUsd: 0});

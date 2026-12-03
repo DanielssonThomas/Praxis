@@ -5,7 +5,7 @@ import { ApprovalError } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
-import { importTargetSchema } from "@praxis/contracts";
+import { importTargetSchema, type WorkspaceId } from "@praxis/contracts";
 import { githubIssueProviderFromEnv, HermesKanban, KanbanBoard, KanbanError, TicketIntake } from "./index.js";
 
 const endpoint = "/api/kanban";
@@ -21,6 +21,43 @@ function send(response: ServerResponse, status: number, value: unknown): void {
 export type EstimateSection = { heading: string; rows: { label: string; value: string }[] };
 export type EstimateReader = (store: OperationalStore, identity: { board: string; cardId: string }, bound: boolean,
   comparableCards: () => string[]) => EstimateSection[];
+
+type BoardKeys = Pick<HermesKanban, 'intakeBoard' | 'worktreeBoard' | 'forecastBoard'>;
+
+function nativeDimensions(store: OperationalStore, reader: BoardKeys, cardId: string, selected: WorkspaceId) {
+  const intake = store.ticketIntake.confirmedSource(reader.intakeBoard, cardId, selected);
+  if (intake) {
+    const profile = store.managerDelegations.profile(selected);
+    const repositories = store.workspaces.repositoriesFor(selected);
+    const repository = intake.source?.provider === 'github' ? intake.source.repository : repositories.length === 1 ? repositories[0].id : undefined;
+    if (!profile || !repository) return;
+    return {dimensionBasis:'workspace_profile' as const, dimensions:{repository, ticketClass:intake.source?.provider ?? 'manual',
+      executor:'hermes', model:profile.model}, basis:'Confirmed intake; repository from source or sole workspace registration. Selected Hermes profile is a planning assumption.'};
+  }
+  const records = store.workerWorktrees.list().map(r => r.record).filter(r => r.board === reader.worktreeBoard &&
+    r.native?.taskId === cardId && r.source.workspaceId === selected);
+  if (records.length !== 1) return;
+  const record = records[0], delegation = store.managerDelegations.request(record.requestId);
+  if (!delegation || delegation.workspaceId !== selected || delegation.repositoryId !== record.source.repositoryId ||
+      delegation.taskId !== record.taskId || delegation.sessionId !== record.sessionId) return;
+  return {dimensionBasis:'managed_delegation' as const, dimensions:{repository:delegation.repositoryId, ticketClass:'managed-worktree',
+    executor:'hermes', model:delegation.profile.model}, basis:'Prepared Hermes delegation: registered repository and assigned worker model.'};
+}
+
+export function enrollNativeForecast(store: OperationalStore, reader: BoardKeys, cardId: string, selected?: WorkspaceId) {
+  const ownership = store.ticketIntake.forecastScope(reader.intakeBoard, reader.worktreeBoard, cardId, selected);
+  if (ownership === 'outside') return;
+  const identity = { board: reader.forecastBoard, cardId }, bound = ownership === 'selected';
+  store.ticketForecasts.enqueue(identity);
+  const prior = store.ticketForecasts.history(identity).at(-1);
+  if (!prior?.dimensions) {
+    const inputs = bound && selected ? nativeDimensions(store,reader,cardId,selected) : undefined;
+    if (!prior || inputs) store.ticketForecasts.appendRevision({schemaVersion:1,identity,dimensions:null,ranges:{},comparableCount:0,
+      confidence:'provisional', basis:bound ? 'No comparable measurements or supplied baseline.' : 'Workspace unbound; no supplied baseline.',
+      createdAt:new Date().toISOString(), cost:{kind:'unknown_rate'}, ...inputs},prior?.revision ?? 0);
+  }
+  return { identity, bound };
+}
 
 export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<EstimateReader>) {
   const home = process.env.PRAXIS_KANBAN_HERMES_HOME;
@@ -41,25 +78,14 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
     executable: process.env.PRAXIS_KANBAN_HERMES_BIN ?? "hermes",
     home,
     runtimeHome: process.env.PRAXIS_KANBAN_HERMES_RUNTIME_HOME,
+    releaseRoot: process.env.PRAXIS_KANBAN_HERMES_RELEASE_ROOT,
     board: process.env.PRAXIS_KANBAN_BOARD,
   });
   const provider = githubIssueProviderFromEnv();
   const store = new OperationalStore(database);
   const board = new KanbanBoard({ reader, store, provider });
 
-  function enroll(cardId: string, selected: string | undefined) {
-    const ownership = store.ticketIntake.forecastScope(reader.intakeBoard, reader.worktreeBoard, cardId, selected);
-    if (ownership === 'outside') return;
-    const identity = { board: reader.forecastBoard, cardId };
-    const bound = ownership === 'selected';
-    store.ticketForecasts.enqueue(identity);
-    if (!store.ticketForecasts.history(identity).length) store.ticketForecasts.appendRevision({
-      schemaVersion: 1, identity, dimensions: null, ranges: {}, comparableCount: 0, confidence: 'provisional',
-      basis: bound ? 'No comparable measurements or supplied baseline.' : 'Workspace unbound; no supplied baseline.',
-      createdAt: new Date().toISOString(), cost: { kind: 'unknown_rate' },
-    }, 0);
-    return { identity, bound };
-  }
+  const enroll = (cardId: string, selected?: WorkspaceId) => enrollNativeForecast(store,reader,cardId,selected);
 
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
     const path = request.url ?? "";

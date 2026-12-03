@@ -33,11 +33,13 @@ export const readTicketEstimate = (caps?: Settings['budgets']): EstimateReader =
     for (const cardId of comparableCards()) {
       if (cardId === identity.cardId) continue;
       const candidate = {...identity, cardId};
-      const source = service.history(candidate).at(-1)?.dimensions;
+      const historical = service.history(candidate).at(-1);
+      const source = historical?.dimensions;
       if (!source || source.repository !== dimensions.repository || source.ticketClass !== dimensions.ticketClass ||
           source.model !== dimensions.model || source.executor !== dimensions.executor) continue;
       const {actual, attempts} = projectCompletionActuals(store, candidate);
-      if (!attempts.length || attempts.some(a => !a.endedAt || a.runtime !== source.executor || (a.model && a.model !== source.model))) continue;
+      if (!attempts.length || attempts.some(a => !a.endedAt || a.runtime !== source.executor ||
+          (historical?.dimensionBasis === 'workspace_profile' ? a.model !== source.model : a.model && a.model !== source.model))) continue;
       const sample: ForecastSample = {...source};
       for (const key of ['elapsedMinutes','inputTokens','outputTokens'] as const) {
         const metric = actual[key];

@@ -60,6 +60,13 @@ export class TicketIntakeLedger {
 
   preview(target: ImportTarget) { return this.observation(target)?.preview; }
 
+  confirmedSource(board: string, nativeId: string, workspaceId: string) {
+    if (this.selected() !== workspaceId) return;
+    const rows = this.db.prepare('SELECT payload FROM ticket_intakes WHERE board=? AND native_id=? AND workspace=? AND confirmed=1')
+      .all(board, nativeId, workspaceId);
+    return rows.length === 1 ? ticketIntakeRequestSchema.parse(JSON.parse(String(rows[0].payload))) : undefined;
+  }
+
   /** Resolve ownership only; do not read another workspace's intake payload. */
   forecastScope(intakeBoard: string, worktreeBoard: string, cardId: string, selected: string | undefined) {
     const receipts = this.db.prepare('SELECT workspace, confirmed FROM ticket_intakes WHERE board=? AND native_id=?').all(intakeBoard, cardId);
