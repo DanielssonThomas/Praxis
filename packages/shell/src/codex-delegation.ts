@@ -111,6 +111,11 @@ export class CodexDelegationService {
     return (await readCodexDelegation(this.configFile)).assignments.some((assignment) => assignment.taskId === taskId);
   }
 
+  async sessionForDisplay(request: ApprovedRequest) {
+    try { return (await this.#authorizedEnrollment(request)).enrollment.sessionId; }
+    catch { return undefined; }
+  }
+
   async preview(request: ApprovedRequest): Promise<string | undefined> {
     try { return (await this.#prepare(request)).fingerprint; } catch { return undefined; }
   }
@@ -257,7 +262,7 @@ export class CodexDelegationService {
     return { executorOptions, enrollment, policy, profile, profileIdentity, policyFingerprint: plan.fingerprint, fingerprint };
   }
 
-  async #resources(request: ApprovedRequest, requireClean: boolean): Promise<ResolvedEnrollment> {
+  async #authorizedEnrollment(request: ApprovedRequest) {
     const recorded = delegationRequest(this.#store, request.requestId);
     if (!recorded || codexDigest(recorded) !== codexDigest(request)) throw invalidated();
     const [config, grants] = await Promise.all([readCodexDelegation(this.configFile), this.#loadGrants()]);
@@ -267,6 +272,11 @@ export class CodexDelegationService {
       || grants.some(({ sessions }) => sessions.some(({ sessionId, assignment }) => sessionId === enrollment.sessionId && assignment !== undefined))) {
       throw invalidated();
     }
+    return { config, enrollment };
+  }
+
+  async #resources(request: ApprovedRequest, requireClean: boolean): Promise<ResolvedEnrollment> {
+    const { config, enrollment } = await this.#authorizedEnrollment(request);
     const resources = await resolveCodexEnrollment(config, enrollment);
     await requireExternalCodexControls([resources.enrollment.authority.root, resources.workerRoot],
       [this.configFile, this.mcpFile, this.database]);

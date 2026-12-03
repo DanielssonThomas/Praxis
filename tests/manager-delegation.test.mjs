@@ -729,6 +729,29 @@ test("Manager records two isolated handoffs and verifies only the coordinator's 
     planId: plan.id, entryKind: "fact", text: "Foreign plan write" })).status, 409);
 });
 
+test("collaboration session names distinguish roles with the same objective", async (t) => {
+  const f = await fixture(t);
+  const { workspaceId } = f;
+  assert.equal((await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name })).status, 200);
+  assert.equal((await f.request({ kind: "select_collaboration", workspaceId, enabled: true, capacity: 2 })).status, 200);
+  const request = collaborationPlan(f);
+  const objective = "Verify the shared release checklist";
+  request.workers = request.workers.map((worker) => ({ ...worker, objective }));
+  const started = await f.request(request);
+  assert.equal(started.status, 200);
+  const [plan] = started.body.collaborations;
+  for (const role of plan.workers) {
+    const result = await requestRole(f, plan, role);
+    assert.equal(result.status, 200);
+    const { requestId, sessionId } = result.body.created;
+    const name = `${role.name} · ${objective}`;
+    assert.equal(f.store.getSession(sessionId).name, name);
+    const review = await f.approvals.inspect(requestId);
+    assert.equal(review.state, "attention");
+    assert.equal(review.targetName, name);
+  }
+});
+
 test("Manager delegation persists the readable session name and exposes it on the pending approval after reopen", async (t) => {
   const f = await fixture(t);
   assert.equal((await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name })).status, 200);
