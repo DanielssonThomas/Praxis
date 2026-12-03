@@ -11,13 +11,14 @@ struct Window {
     let frame: CGRect
 }
 
-func visibleWindow(of pid: pid_t) -> Window? {
+func visibleWindow(of pid: pid_t, matching expectedID: CGWindowID? = nil) -> Window? {
     let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
         as? [[String: Any]] ?? []
     return windows.compactMap { info -> Window? in
         guard (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
               (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
               let id = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+              expectedID == nil || id == expectedID,
               let bounds = info[kCGWindowBounds as String] as? NSDictionary,
               let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary)
         else { return nil }
@@ -35,7 +36,7 @@ func waitFor<T>(_ description: String, timeout: TimeInterval = 10, result: () ->
 }
 
 func capture(_ window: Window, _ state: String, _ directory: URL) throws {
-    print("\(state) frame=\(window.frame)")
+    print("\(state) window=\(window.id) frame=\(window.frame)")
     guard CGPreflightScreenCaptureAccess() else {
         print("Screenshot unavailable: screen capture permission was denied.")
         return
@@ -68,7 +69,7 @@ func drag(from start: CGPoint, to end: CGPoint, on screen: CGRect) throws {
     }
 }
 
-func run() throws {
+func run() throws -> Bool {
     guard CommandLine.arguments.count == 4 else {
         throw SmokeFailure("Pass the installed Praxis.app, disposable home, and evidence directory.")
     }
@@ -81,7 +82,7 @@ func run() throws {
     print("Graphical session=\(sessionAvailable) post events=\(canPost) accessibility=\(AXIsProcessTrusted()) screen capture=\(CGPreflightScreenCaptureAccess())")
     guard sessionAvailable, canPost else {
         print("::warning::macOS window gesture smoke blocked by the runner's graphical session or mouse-event permission.")
-        return
+        return false
     }
 
     var environment = ProcessInfo.processInfo.environment
@@ -116,7 +117,7 @@ func run() throws {
     let titlePoint = CGPoint(x: max(origin.x + 180, display.minX + 30), y: origin.y + 14)
     try drag(from: titlePoint, to: CGPoint(x: titlePoint.x + 50, y: titlePoint.y + 45), on: display)
     let moved = try waitFor("The native titlebar drag did not move the window.") {
-        guard let window = visibleWindow(of: pid), window.frame.size == fresh.frame.size,
+        guard let window = visibleWindow(of: pid, matching: fresh.id), window.frame.size == fresh.frame.size,
               abs(window.frame.minX - origin.x) + abs(window.frame.minY - origin.y) >= 30 else { return nil as Window? }
         return window
     }
@@ -127,16 +128,19 @@ func run() throws {
     let inward = edge.x < moved.frame.midX ? 80.0 : -80.0
     try drag(from: edge, to: CGPoint(x: edge.x + inward, y: edge.y), on: display)
     let resized = try waitFor("The native frame drag did not narrow the window.") {
-        guard let window = visibleWindow(of: pid), window.frame.width <= moved.frame.width - 30 else { return nil as Window? }
+        guard let window = visibleWindow(of: pid, matching: fresh.id), window.frame.width <= moved.frame.width - 30 else { return nil as Window? }
         return window
     }
     try capture(resized, "resized", evidence)
     print("Native titlebar drag and independent edge resize passed.")
+    return true
 }
 
 do {
-    try run()
+    let passed = try run()
+    print(passed ? "result=passed" : "result=blocked")
 } catch {
+    print("result=failed")
     FileHandle.standardError.write(Data("macOS window smoke failed: \(error)\n".utf8))
     exit(1)
 }

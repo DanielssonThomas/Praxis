@@ -109,7 +109,7 @@ jobs:
           sudo apt-get install --no-install-recommends -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
       - run: npm ci
       - run: npm run package:native --workspace @praxis/desktop -- --release
-      - run: node --test tests/desktop-host.test.mjs tests/hermes-manager-install.test.mjs
+      - run: node --test tests/desktop-host.test.mjs tests/hermes-manager-install.test.mjs tests/desktop-window-config.test.mjs
       - name: Verify the macOS image and retain signing inputs
         if: runner.os == 'macOS'
         run: bash apps/desktop/scripts/verify-macos-release.sh
