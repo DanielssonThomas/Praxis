@@ -136,6 +136,10 @@ export class DesktopBridge {
     return getCurrentWindow()[action]();
   }
 
+  windowIsDecorated(): Promise<boolean> {
+    return getCurrentWindow().isDecorated();
+  }
+
   windowIsMaximized(): Promise<boolean> {
     return getCurrentWindow().isMaximized();
   }

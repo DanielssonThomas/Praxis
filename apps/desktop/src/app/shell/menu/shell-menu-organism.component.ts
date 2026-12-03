@@ -20,7 +20,9 @@ export class ShellMenuOrganism {
   readonly activityOpened = input(false);
   readonly activityAttentionCount = input(0);
   readonly activityToggled = output<void>();
-  protected readonly native = inject(DesktopBridge).available;
+  private readonly desktop = inject(DesktopBridge);
+  protected readonly native = this.desktop.available;
+  protected readonly customChrome = signal(false);
   protected readonly open = signal(false);
   protected readonly sections = computed(() => [
     { id: "workspace", label: "Workspace", views: this.views().filter(({ section }) => section === "workspace") },
@@ -31,6 +33,11 @@ export class ShellMenuOrganism {
   private readonly destinations = viewChildren<ElementRef<HTMLAnchorElement>>("destination");
 
   constructor() {
+    if (this.native) {
+      void this.desktop.windowIsDecorated()
+        .then((decorated) => this.customChrome.set(!decorated))
+        .catch(() => this.customChrome.set(true));
+    }
     effect(() => {
       if (!this.navigationAvailable()) this.open.set(false);
     });

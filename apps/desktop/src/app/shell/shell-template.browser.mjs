@@ -149,7 +149,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
   });
 }
 
-function installWindowFixture() {
+function installWindowFixture(decorated = false) {
   window.isTauri = true;
   let maximized = false;
   let hidden = false;
@@ -170,6 +170,7 @@ function installWindowFixture() {
         window.windowFixture.checks += 1;
         return { stage: "ready", nodeVersion: "24.22.3" };
       }
+      if (command === "plugin:window|is_decorated") return decorated;
       if (command === "plugin:window|is_maximized") return maximized;
       if (["toggle_maximize", "minimize", "close"].some((action) => command === "plugin:window|" + action)) {
         if (command.endsWith("toggle_maximize")) maximized = !maximized;
@@ -198,6 +199,19 @@ test("the native header has dark, keyboard-accessible window controls at minimum
     "toggle_maximize", "toggle_maximize", "minimize", "close",
   ].map((action) => ({ command: "plugin:window|" + action, label: "main" })));
   await capture(page, "native-dark-window-controls");
+});
+
+test("a decorated native window leaves window controls and dragging to the OS", async (t) => {
+  const page = await open(t, { width: 360, height: 620 }, "system-window-controls", "", {
+    initialize: installWindowFixture,
+    initializeArg: true,
+  });
+  await heading(page, "Manager");
+  const header = page.getByRole("banner");
+  await header.getByRole("button", { name: "Menu" }).waitFor();
+  assert.equal(await header.getByRole("group", { name: "Window controls" }).count(), 0);
+  assert.equal(await header.locator("[data-tauri-drag-region]").count(), 0);
+  await assertLayout(page);
 });
 
 test("the ready host avoids rapid checks and refreshes as soon as the window returns", async (t) => {
