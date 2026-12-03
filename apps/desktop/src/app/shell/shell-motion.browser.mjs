@@ -22,36 +22,70 @@ async function unlockManager(page) {
   await page.getByRole("button", { name: "Lock manager" }).waitFor();
 }
 
-async function sample(page, selector, { event = "click", opening = 1 } = {}, action) {
-  await page.evaluate(({ selector, event, opening }) => {
+async function sample(page, selector, { event = "click", activations = 1 } = {}, action) {
+  await page.evaluate(({ selector, event, activations }) => {
     window.panelMotion = new Promise((resolve) => {
-      let observed = 0;
+      const frames = [];
+      const events = [];
+      let start;
+      let scheduled;
+
       function recordAfterEvent() {
-        if (++observed !== opening) return;
-        document.removeEventListener(event, recordAfterEvent, true);
-        const start = performance.now();
-        const frames = [];
-        function frame(time) {
-          const element = document.querySelector(selector);
-          let opacity = null;
-          let bounds = null;
-          if (element && !element.closest("[hidden], [inert]")) {
-            opacity = 1;
-            for (let ancestor = element; ancestor; ancestor = ancestor.parentElement) {
-              opacity *= Number(getComputedStyle(ancestor).opacity);
-            }
-            const { x, y, width, height } = element.getBoundingClientRect();
-            bounds = [x, y, width, height];
-          }
-          frames.push({ ms: Math.round(time - start), opacity, bounds });
-          if (time - start < 300) requestAnimationFrame(frame);
-          else resolve(frames);
+        const now = performance.now();
+        if (start === undefined) {
+          start = now;
+          scheduled = requestAnimationFrame(frame);
         }
-        requestAnimationFrame(frame);
+        events.push(now - start);
       }
+
+      function finish() {
+        clearTimeout(timeout);
+        cancelAnimationFrame(scheduled);
+        document.removeEventListener(event, recordAfterEvent, true);
+        resolve(frames);
+      }
+
+      function frame() {
+        const ms = performance.now() - start;
+        const element = document.querySelector(selector);
+        const focused = document.activeElement;
+        const focus = focused?.id || focused?.getAttribute("aria-label") || focused?.tagName;
+        const bounds = element?.getBoundingClientRect();
+        const inactive = !element || Boolean(element.closest("[hidden], [inert]"));
+        let opacity = element ? 1 : 0;
+        const visibility = element && getComputedStyle(element).visibility;
+        let clip;
+        if (bounds) {
+          let { left, right, top, bottom } = bounds;
+          for (let ancestor = element; ancestor; ancestor = ancestor.parentElement) {
+            const style = getComputedStyle(ancestor);
+            opacity *= style.display === "none" ? 0 : Number(style.opacity);
+            if (ancestor === element || (style.overflowX === "visible" && style.overflowY === "visible")) continue;
+            const outside = ancestor.getBoundingClientRect();
+            if (style.overflowX !== "visible") {
+              left = Math.max(left, outside.left);
+              right = Math.min(right, outside.right);
+            }
+            if (style.overflowY !== "visible") {
+              top = Math.max(top, outside.top);
+              bottom = Math.min(bottom, outside.bottom);
+            }
+          }
+          clip = [Math.max(0, right - left), Math.max(0, bottom - top)];
+        }
+        frames.push({
+          ms: Math.round(ms), activation: events.length, focus, inactive, opacity, visibility, clip,
+          bounds: bounds && [bounds.x, bounds.y, bounds.width, bounds.height],
+        });
+        if (events.length === activations && ms - events.at(-1) >= 300) finish();
+        else scheduled = requestAnimationFrame(frame);
+      }
+
+      const timeout = setTimeout(finish, 2000);
       document.addEventListener(event, recordAfterEvent, true);
     });
-  }, { selector, event, opening });
+  }, { selector, event, activations });
   await action();
   return page.evaluate(() => window.panelMotion);
 }
@@ -59,26 +93,61 @@ async function sample(page, selector, { event = "click", opening = 1 } = {}, act
 async function rapidToggle(button) {
   await button.evaluate(async (element) => {
     const frame = () => new Promise(requestAnimationFrame);
-    element.click();
-    for (let count = 0; count < 4; count++) await frame();
-    element.click();
-    for (let count = 0; count < 2; count++) await frame();
-    element.click();
+    for (const frames of [4, 3, 0]) {
+      element.focus();
+      element.click();
+      for (let count = 0; count < frames; count++) await frame();
+    }
   });
 }
 
-function assertOpening(frames, name, reducedMotion) {
-  const visible = frames.filter(({ opacity }) => opacity !== null);
-  assert.equal(visible.at(-1)?.opacity, 1, name + " settles open");
-  assert.ok(visible.at(-1)?.bounds[2] > 0 && visible.at(-1)?.bounds[3] > 0, name + " takes visible space");
+const visibleFrame = ({ inactive, visibility }) => !inactive && visibility === "visible";
+
+function assertOpening(frames, name, reducedMotion, dock) {
+  const visible = frames.filter(visibleFrame);
+  const final = visible.at(-1);
+  assert.equal(final?.opacity, 1, name + " settles open");
+  assert.ok(final.clip[0] > 0 && final.clip[1] > 0, name + " takes visible space");
+  const delta = ({ clip, bounds }) => dock
+    ? Math.max(...clip.map((value, dimension) => Math.abs(final.clip[dimension] - value)))
+    : Math.abs(final.bounds[1] - bounds[1]);
   if (reducedMotion) {
     assert.ok(visible.every(({ opacity }) => opacity === 1), name + " opens immediately with reduced motion");
+    assert.ok(visible.every((entry) => delta(entry) < 1), name + " has no geometric motion with reduced motion");
   } else {
     assert.ok(visible.some(({ opacity }) => opacity > 0 && opacity < 0.98), name + " renders a partially opened frame");
+    assert.ok(visible.some((entry) => delta(entry) > 2), name + " moves through intermediate geometry");
   }
 }
 
-function recorder(t, observation, viewport, reducedMotion) {
+function assertReversal(frames, name, reducedMotion, focusOpen, focusClosed, dock) {
+  const first = frames.filter((entry) => entry.activation === 1 && visibleFrame(entry));
+  const closed = frames.filter((entry) => entry.activation === 2 && entry.inactive);
+  const reopened = frames.filter((entry) => entry.activation === 3);
+  assert.ok(first.some(({ focus }) => focusOpen.test(focus)), name + " gives focus to the expected control when open");
+  assert.ok(closed.some(({ focus }) => focusClosed.test(focus)), name + " closes access and gives focus to the expected control");
+  assert.ok(reopened.some((entry) => visibleFrame(entry) && focusOpen.test(entry.focus)), name + " preserves opening focus on reversal");
+  if (reducedMotion) {
+    assert.ok(first.every(({ opacity }) => opacity === 1), name + " starts fully visible with reduced motion");
+    assert.ok(closed.every(({ opacity }) => opacity === 0), name + " closes immediately with reduced motion");
+    if (dock) {
+      assert.ok(first.every(({ clip }) => clip.every((size, dimension) => Math.abs(reopened.at(-1).clip[dimension] - size) < 1)),
+        name + " reaches its fully open layout immediately with reduced motion");
+      assert.ok(closed.every(({ clip }) => clip?.includes(0)), name + " closes its layout immediately with reduced motion");
+    }
+  } else {
+    assert.ok(first.some(({ opacity }) => opacity > 0 && opacity < 0.98), name + " starts opening before reversal");
+    if (dock) {
+      const lastOpenFrame = first.at(-1);
+      assert.ok(closed.some(({ opacity, clip }) => opacity > 0 && opacity < lastOpenFrame.opacity
+        && clip.every((size) => size > 0) && clip.some((size, dimension) => lastOpenFrame.clip[dimension] - size > 2)),
+      name + " fades and contracts while content is inert");
+    }
+  }
+  assertOpening(reopened, name, reducedMotion, dock);
+}
+
+function recorder(t, observation, viewport, reducedMotion, dock = false) {
   const entries = {};
   const directory = process.env.PRAXIS_UI_EVIDENCE_DIR;
   if (directory) {
@@ -86,9 +155,10 @@ function recorder(t, observation, viewport, reducedMotion) {
       viewport, reducedMotion, revision: process.env.PRAXIS_TEST_REVISION, entries,
     }, null, 2) + "\n"));
   }
-  return (name, frames) => {
+  return (name, frames, reversalFocus) => {
     entries[name] = frames;
-    assertOpening(frames, name, reducedMotion);
+    if (reversalFocus) assertReversal(frames, name, reducedMotion, ...reversalFocus, dock);
+    else assertOpening(frames, name, reducedMotion, dock);
   };
 }
 
@@ -103,7 +173,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
         const observation = `${panel.name.toLowerCase()}-motion-${viewport.width}-${mode}`;
         const page = await open(t, viewport, observation, "#/kanban");
         await page.emulateMedia({ reducedMotion: mode });
-        const record = recorder(t, observation, viewport, reducedMotion);
+        const record = recorder(t, observation, viewport, reducedMotion, true);
         const button = page.getByRole("button", { name: panel.name, exact: true });
         const content = page.getByRole(panel.role, { name: panel.label, exact: true });
         await ready(page, "Kanban");
@@ -126,7 +196,10 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
           await button.press("Enter");
         }
         await content.waitFor({ state: "hidden" });
-        record("rapid open close reopen", await sample(page, panel.selector, { opening: 3 }, () => rapidToggle(button)));
+        const triggerFocus = panel.name === "Menu" ? /^Menu$/ : /^activity-toggle$/;
+        const openFocus = panel.name === "Menu" ? triggerFocus : /^activity-title$/;
+        record("rapid open close reopen", await sample(page, panel.selector, { activations: 3 }, () => rapidToggle(button)),
+          [openFocus, triggerFocus]);
         assert.equal(await button.getAttribute("aria-expanded"), "true");
         await content.waitFor();
       });
@@ -150,15 +223,15 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
       record("typing slash after command navigation", await sample(page, selector, { event: "input" }, () => input.fill("/k")));
       await input.press("Escape");
       await listbox.waitFor({ state: "hidden" });
-      record("rapid clearing and retyping", await sample(page, selector, { event: "input", opening: 3 }, () =>
+      record("rapid clearing and retyping", await sample(page, selector, { event: "input", activations: 3 }, () =>
         input.evaluate(async (element) => {
           const frame = () => new Promise(requestAnimationFrame);
-          for (const value of ["/", "", "/k"]) {
+          for (const [value, frames] of [["/", 4], ["", 3], ["/k", 0]]) {
             element.value = value;
             element.dispatchEvent(new Event("input", { bubbles: true }));
-            await frame();
+            for (let count = 0; count < frames; count++) await frame();
           }
-        })));
+        })), [/^Command$/, /^Command$/]);
       await navigate(page, "Manager");
       await unlockManager(page);
       await page.evaluate(() => window.managerFixture.addSkill({
@@ -186,7 +259,8 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
       record("pointer opening after returning to Manager", await sample(page, selector, {}, () => button.click()));
       await page.getByRole("button", { name: "Menu", exact: true }).focus();
       await region.waitFor({ state: "hidden" });
-      record("rapid open close reopen", await sample(page, selector, { opening: 3 }, () => rapidToggle(button)));
+      record("rapid open close reopen", await sample(page, selector, { activations: 3 }, () => rapidToggle(button)),
+        [/^Manager context/, /^Manager context/]);
       assert.equal(await button.getAttribute("aria-expanded"), "true");
     });
   }
