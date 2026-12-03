@@ -60,6 +60,26 @@ export class TicketIntakeLedger {
 
   preview(target: ImportTarget) { return this.observation(target)?.preview; }
 
+  confirmedSource(board: string, nativeId: string, workspaceId: string) {
+    if (this.selected() !== workspaceId) return;
+    const rows = this.db.prepare('SELECT payload FROM ticket_intakes WHERE board=? AND native_id=? AND workspace=? AND confirmed=1')
+      .all(board, nativeId, workspaceId);
+    return rows.length === 1 ? ticketIntakeRequestSchema.parse(JSON.parse(String(rows[0].payload))) : undefined;
+  }
+
+  /** Resolve ownership only; do not read another workspace's intake payload. */
+  forecastScope(intakeBoard: string, worktreeBoard: string, cardId: string, selected: string | undefined) {
+    const receipts = this.db.prepare('SELECT workspace, confirmed FROM ticket_intakes WHERE board=? AND native_id=?').all(intakeBoard, cardId);
+    if (receipts.some(r => r.confirmed !== 1)) return 'outside';
+    // Managed worktree storage is initialized lazily and older intake databases may not contain it.
+    const managed = this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='worker_worktree'").get()
+      ? this.db.prepare(`SELECT json_extract(payload,'$.source.workspaceId') AS workspace FROM worker_worktree
+        WHERE json_extract(payload,'$.board')=? AND json_extract(payload,'$.native.taskId')=?`).all(worktreeBoard, cardId) : [];
+    const owners = new Set([...receipts, ...managed].map(row => row.workspace));
+    if (!owners.size) return 'unbound';
+    return selected && owners.size === 1 && owners.has(selected) ? 'selected' : 'outside';
+  }
+
   reserve(board: string, request: TicketIntakeRequest) {
     return this.transaction(() => {
       const { workspaceId, requestId, source } = request;

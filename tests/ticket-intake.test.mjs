@@ -85,6 +85,10 @@ for (const lost of [false, true]) test(`held create, concurrent import and resta
   assert.equal(saved.receiptId,submitted.receiptId);
   assert.equal(saved.openTicket.nativeId,'t_aabbcc11');
   assert.match(saved.openTicket.taskId,/^task_hermes_/);
+  const scope = (workspace, id = saved.openTicket.nativeId) => store.ticketIntake.forecastScope(native.intakeBoard, native.worktreeBoard, id, workspace);
+  assert.equal(scope(workspaceId), 'selected');
+  assert.equal(scope('workspace_other'), 'outside');
+  assert.equal(scope(workspaceId, 't_01234567'), 'unbound');
   const rows = db.prepare('SELECT * FROM tasks').all();
   assert.equal(rows.length,1);
   assert.equal(rows[0].idempotency_key,saved.receiptId);

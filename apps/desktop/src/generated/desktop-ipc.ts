@@ -943,6 +943,16 @@ export type KanbanBoard_Serialize = {
 
 export type KanbanError = { kind: "host"; details: IpcError } | { kind: "setup_required" } | { kind: "operator_required" } | { kind: "scope_unavailable" } | { kind: "invalid_issue" } | { kind: "issue_not_found" } | { kind: "provider_denied" } | { kind: "board_unavailable" } | { kind: "browser_unavailable" };
 
+export type KanbanEstimateRow = {
+	label: string,
+	value: string,
+};
+
+export type KanbanEstimateSection = {
+	heading: string,
+	rows: KanbanEstimateRow[],
+};
+
 export type KanbanIssue = {
 	provider: IssueProvider,
 	repository: string,
@@ -985,6 +995,7 @@ export type KanbanTask_Deserialize = {
 	status: string,
 	assignee?: string | null,
 	links: KanbanIssue[],
+	estimate?: KanbanEstimateSection[],
 };
 
 export type KanbanTask_Serialize = {
@@ -993,6 +1004,7 @@ export type KanbanTask_Serialize = {
 	status: string,
 	assignee: string | null,
 	links: KanbanIssue[],
+	estimate: KanbanEstimateSection[],
 };
 
 export type KnowledgeConfirmation = {

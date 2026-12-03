@@ -38,8 +38,9 @@ export const forecastCostSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("priced"), currency: z.string().regex(/^[A-Z]{3}$/), range: forecastRangeSchema, tariff: forecastTariffSchema }),
 ]);
 export const ticketForecastDraftSchema = z.strictObject({
-  schemaVersion: z.literal(1), identity: forecastIdentitySchema, dimensions: forecastDimensionsSchema,
+  schemaVersion: z.literal(1), identity: forecastIdentitySchema, dimensions: forecastDimensionsSchema.nullable(),
   createdAt: z.iso.datetime(), ranges: forecastRangesSchema,
+  dimensionBasis: z.enum(['workspace_profile','managed_delegation']).optional(),
   confidence: z.enum(["provisional", "low", "medium", "high"]),
   basis: z.string().trim().min(1), comparableCount: z.int().nonnegative(), cost: forecastCostSchema,
 });

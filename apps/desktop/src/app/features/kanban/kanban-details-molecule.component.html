@@ -12,6 +12,13 @@
       @if (item.assignee; as assignee) { <dt>Assignee</dt><dd>{{ assignee }}</dd> }
     </dl>
 
+    @for (section of item.estimate; track section.heading) {
+      <section [attr.aria-label]="section.heading">
+        <h3>{{ section.heading }}</h3>
+        <dl>@for (row of section.rows; track $index) { <dt>{{ row.label }}</dt><dd>{{ row.value }}</dd> }</dl>
+      </section>
+    }
+
     @if (item.links.length || canLink() || providerMessage()) {
       <section aria-labelledby="kanban-issues-title">
         <h3 id="kanban-issues-title">GitHub issues</h3>

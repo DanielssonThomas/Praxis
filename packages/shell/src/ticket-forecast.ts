@@ -18,7 +18,7 @@ export interface ForecastRequest {
 export class TicketForecastService {
   constructor(private readonly forecasts: TicketForecasts) {}
 
-  revise(input: ForecastRequest): TicketForecast {
+  revise(input: ForecastRequest, observedRevision?: TicketForecast): TicketForecast {
     const identity = forecastIdentitySchema.parse(input.identity);
     const dimensions = forecastDimensionsSchema.parse(input.dimensions);
     const samples = input.samples.map((sample) => forecastSampleSchema.parse(sample)).filter((sample) =>
@@ -53,11 +53,16 @@ export class TicketForecastService {
         high: (ranges.inputTokens.high * tariff.inputPerMillion + ranges.outputTokens.high * tariff.outputPerMillion) / 1_000_000,
       } };
     } else cost = pricing;
-    return this.forecasts.append({ schemaVersion: 1, identity, dimensions, createdAt: new Date().toISOString(), ranges,
+    const draft = { schemaVersion: 1 as const, identity, dimensions, createdAt: new Date().toISOString(), ranges,
       confidence: (["activeMinutes", "elapsedMinutes", "inputTokens", "outputTokens"] as const)
         .some((key) => samples.filter((sample) => sample[key] !== undefined).length < 3)
-        ? "provisional" : samples.length < 6 ? "low" : "medium",
-      basis, comparableCount: samples.length, cost });
+        ? "provisional" as const : samples.length < 6 ? "low" as const : "medium" as const,
+      basis, comparableCount: samples.length, cost,
+      ...(observedRevision?.dimensionBasis && {dimensionBasis:observedRevision.dimensionBasis}) };
+    if (observedRevision && observedRevision.basis === basis && observedRevision.comparableCount === samples.length
+        && observedRevision.confidence === draft.confidence && JSON.stringify(observedRevision.ranges) === JSON.stringify(ranges)
+        && JSON.stringify(observedRevision.cost) === JSON.stringify(cost)) return observedRevision;
+    return this.forecasts.appendRevision(draft, observedRevision?.revision);
   }
 
   history(identity: ForecastIdentity): TicketForecast[] { return this.forecasts.history(identity); }

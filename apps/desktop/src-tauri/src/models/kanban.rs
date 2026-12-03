@@ -70,6 +70,20 @@ pub(crate) struct KanbanTask {
     pub(crate) status: String,
     pub(crate) assignee: Option<String>,
     pub(crate) links: Vec<KanbanIssue>,
+    #[serde(default)]
+    pub(crate) estimate: Vec<KanbanEstimateSection>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Type)]
+pub(crate) struct KanbanEstimateSection {
+    pub(crate) heading: String,
+    pub(crate) rows: Vec<KanbanEstimateRow>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Type)]
+pub(crate) struct KanbanEstimateRow {
+    pub(crate) label: String,
+    pub(crate) value: String,
 }
 
 #[derive(Debug, Deserialize, Serialize, Type)]

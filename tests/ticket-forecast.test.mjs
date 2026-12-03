@@ -10,8 +10,79 @@ import { OperationalStore } from "@praxis/state";
 import { TicketForecastService } from "../packages/shell/dist/ticket-forecast.js";
 
 const identity = { board: "default", cardId: "t_abcd1234" };
+test("native observation enrolls the same board/card once across reopen, independent of forecast revisions", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'praxis-native-enrollment-'));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const file = join(dir, 'state.sqlite');
+  for (const expected of [true, false]) {
+    const store = new OperationalStore(file);
+    try {
+      assert.equal(store.ticketForecasts.enqueue(identity), expected);
+      assert.equal(store.ticketForecasts.enqueue({...identity, board:'other'}), expected);
+      assert.equal(store.ticketForecasts.enqueue(identity), false);
+      assert.deepEqual(store.ticketForecasts.history(identity), []);
+    } finally {store.close();}
+  }
+});
+
 const dimensions = { repository: "praxis", ticketClass: "feature", executor: "hermes", model: "model-a" };
 const sample = { ...dimensions, activeMinutes: 60, elapsedMinutes: 180, inputTokens: 2000, outputTokens: 500 };
+
+test('confirmed intake and prepared workspace profile produce numeric estimates without seeding a forecast', async t => {
+  const { enrollNativeForecast } = await import('@praxis/kanban/http');
+  const { readTicketEstimate } = await import('../packages/shell/dist/ticket-forecast-queue.js');
+  const store = new OperationalStore(':memory:'); t.after(() => store.close());
+  const workspaceId = 'workspace_native', workspace = {name:'Native',root:process.cwd(),kind:'personal',mode:'existing'};
+  store.workspaces.register(store.workspaces.beginPreparation(workspace),{...workspace,id:workspaceId,schemaVersion:1,onboarding:{discovery:'ready',managerInit:'skipped'}});
+  store.workspaces.registerRepositories(workspaceId,[{path:process.cwd(),label:'Example',alias:'Example',repositoryAnchor:null,checkoutAnchor:null,checkoutRootAnchor:'fixture',remoteKey:null}]);
+  store.managerDelegations.selectProfile(workspaceId,{name:'worker',provider:'fixture',model:'observed-model',identity:'a'.repeat(64)});
+  const reader = {intakeBoard:'fixture',worktreeBoard:'managed',forecastBoard:identity.board};
+  const prior = 't_41414141', mismatch = 't_31313131';
+  for (const cardId of [prior, mismatch, identity.cardId]) {
+    const receipt = store.ticketIntake.reserve(reader.intakeBoard,{workspaceId,requestId:cardId,title:'Held work',requirements:'Fixture'});
+    store.ticketIntake.bind(receipt.id,cardId,true);
+    enrollNativeForecast(store,reader,cardId,workspaceId);
+  }
+  store.completionActuals.observe({schemaVersion:1,taskId:'task_prior',sessionId:'session_prior',ticket:{...identity,cardId:prior},
+    runtime:'hermes',model:'observed-model',attemptId:'1',runId:'1',startedAt:'2026-12-01T10:00:00Z',endedAt:'2026-12-01T10:04:00Z',
+    usage:{schemaVersion:1,id:'usage_prior',sessionId:'session_prior',metering:'reported',inputTokens:40,outputTokens:0}});
+  store.completionActuals.observe({schemaVersion:1,taskId:'task_mismatch',sessionId:'session_mismatch',ticket:{...identity,cardId:mismatch},
+    runtime:'hermes',model:'other-model',attemptId:'1',runId:'1',startedAt:'2026-12-01T10:00:00Z',endedAt:'2026-12-01T11:00:00Z'});
+  const view = readTicketEstimate()(store,identity,true,() => [mismatch,prior]);
+  assert.equal(view[1].heading,'Revised estimate');
+  assert.deepEqual(store.ticketForecasts.history(identity).at(-1).ranges,{elapsedMinutes:{low:2,high:6},inputTokens:{low:20,high:60},outputTokens:{low:0,high:0}});
+});
+
+test('card projection preserves prior receipts, compares like units and never queries workspace history for an unbound card', async t => {
+  const { readTicketEstimate } = await import('../packages/shell/dist/ticket-forecast-queue.js');
+  const project = readTicketEstimate({maxTaskTokens: 500, maxTaskUsd: 0});
+  const store = new OperationalStore(':memory:');
+  t.after(() => store.close());
+  const service = new TicketForecastService(store.ticketForecasts);
+  const completed = {...identity, cardId:'t_22223333'};
+  for (const ticket of [identity, completed]) {
+    service.revise({identity:ticket,dimensions,basis:'Supplied fixture baseline',samples:[sample]});
+    const sessionId = `session_${ticket.cardId}`;
+    store.completionActuals.observe({schemaVersion:1, taskId:`task_${ticket.cardId}`,sessionId,ticket,runtime:'hermes',
+      runId:'1',attemptId:'1',startedAt:'2026-12-01T10:00:00Z',endedAt:'2026-12-01T10:04:00Z',
+      usage:{schemaVersion:1,id:`usage_${ticket.cardId}`,sessionId,metering:'reported',inputTokens:0,outputTokens:20}});
+  }
+  const denied = project(store,identity,false,() => assert.fail('unbound history lookup'));
+  assert.match(JSON.stringify(denied.at(-1)),/workspace unbound/);
+  assert.match(JSON.stringify(denied.at(-1)),/0 \(1\/1 attempts\)/);
+  const view = project(store,identity,true,() => [identity.cardId, completed.cardId]);
+  assert.deepEqual(view.map(x=>x.heading),['Original estimate','Revised estimate','Configured per-task caps','Actual usage']);
+  assert.match(JSON.stringify(view[1]),/0–0 · actual within range/);
+  assert.match(JSON.stringify(view[1]),/no applicable tariff/);
+  assert.match(JSON.stringify(view[2]),/0 USD/);
+  const actual = Object.fromEntries(view[3].rows.map(r=>[r.label,r.value]));
+  assert.equal(actual['Active time (minutes)'],'Unavailable — not measured');
+  assert.equal(actual['Elapsed time (minutes)'],'4 (1/1 attempts)');
+  assert.equal(actual['Input tokens'],'0 (1/1 attempts)');
+  assert.match(actual['Attempt interval'],/10:00:00Z → .*10:04:00Z/);
+  assert.deepEqual(project(store,identity,true,() => [completed.cardId]),view);
+  assert.equal(service.history(identity).length,2);
+});
 
 test("Reports compares original and latest minutes, retains partial token and currency coverage", async () => {
   const { projectCompletionActuals } = await import('../packages/shell/dist/report-projection.js');
