@@ -17,6 +17,7 @@ export class OverviewWorkerOrganism {
 
   private readonly injector = inject(Injector);
 
+  protected readonly sessionName = computed(() => this.pane().sessionName ?? this.pane().task.title);
   protected readonly status = computed(() => {
     const runtime = this.pane().runtime;
     return runtime.availability === "available" ? runtime.snapshot.status : "unavailable";

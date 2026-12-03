@@ -25,6 +25,7 @@ type LoadWorktrees = () => Promise<readonly WorktreeRegistration[]>;
 export interface OverviewPane {
   task: Task;
   session: Session;
+  sessionName: string;
   ticket: string;
   highlighted: boolean;
   runtime: PaneRuntime;
@@ -171,9 +172,7 @@ export class OverviewService {
 
     const panes = await Promise.all(registered.map(async (pane): Promise<OverviewPane> => {
       const { session, task } = pane;
-      const links = store.eventsFor(task.id).flatMap(({ details }) => details?.type === "issue_link" ? [details.issue] : []);
-      const issue = links.at(-1);
-      const ticket = issue === undefined ? task.id : `${issue.repository}#${issue.number}`;
+      const ticket = store.linkedTaskIssue(task.id) ?? task.id;
       let observed: PaneRuntime;
       let control: OverviewPane["control"];
       let worker: OverviewPane["worker"];
@@ -211,7 +210,8 @@ export class OverviewService {
         }
       }
       return {
-        task, session, ticket, runtime: observed, usageNotice, highlighted: session.id === highlighted,
+        task, session, sessionName: store.workerName(task, session), ticket, runtime: observed, usageNotice,
+        highlighted: session.id === highlighted,
         control, worker, ...(pane.kind === "worktree" ? { worktree: pane.worktree } : {}),
       };
     }));

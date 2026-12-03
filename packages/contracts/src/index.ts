@@ -102,6 +102,7 @@ export const sessionSchema = z.strictObject({
   ...version,
   id: sessionIdSchema,
   taskId: taskIdSchema,
+  name: nonblankText.optional(),
 });
 export type Session = z.infer<typeof sessionSchema>;
 

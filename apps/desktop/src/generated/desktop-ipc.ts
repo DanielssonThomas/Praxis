@@ -33,12 +33,12 @@ export const commands = {
 	readOverview: (request: OverviewPageRequest | null, options?: InvokeOptions) => typedError<OverviewProjection_Serialize, WorkflowError>(__TAURI_INVOKE("read_overview", { request }, options)),
 	readDailyPlan: (fromManager: boolean, options?: InvokeOptions) => typedError<DailyPlanView_Serialize, WorkflowError>(__TAURI_INVOKE("read_daily_plan", { fromManager }, options)),
 	controlSession: (request: SessionControlRequest, options?: InvokeOptions) => typedError<SessionControl_Serialize, WorkflowError>(__TAURI_INVOKE("control_session", { request }, options)),
-	unlockActivity: (token: string, options?: InvokeOptions) => typedError<ActivityCard[], WorkflowError>(__TAURI_INVOKE("unlock_activity", { token }, options)),
+	unlockActivity: (token: string, options?: InvokeOptions) => typedError<ActivityCard_Serialize[], WorkflowError>(__TAURI_INVOKE("unlock_activity", { token }, options)),
 	lockActivity: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_activity", undefined, options),
-	readActivity: (options?: InvokeOptions) => typedError<ActivityCard[], WorkflowError>(__TAURI_INVOKE("read_activity", undefined, options)),
+	readActivity: (options?: InvokeOptions) => typedError<ActivityCard_Serialize[], WorkflowError>(__TAURI_INVOKE("read_activity", undefined, options)),
 	observeRead: (observation: ReadObservation_Deserialize, options?: InvokeOptions) => typedError<string | null, WorkflowError>(__TAURI_INVOKE("observe_read", { observation }, options)),
-	inspectActivity: (request: InspectActivityRequest, options?: InvokeOptions) => typedError<ActivityCard, WorkflowError>(__TAURI_INVOKE("inspect_activity", { request }, options)),
-	decideActivity: (request: DecideActivityRequest, options?: InvokeOptions) => typedError<ActivityCard, WorkflowError>(__TAURI_INVOKE("decide_activity", { request }, options)),
+	inspectActivity: (request: InspectActivityRequest, options?: InvokeOptions) => typedError<ActivityCard_Serialize, WorkflowError>(__TAURI_INVOKE("inspect_activity", { request }, options)),
+	decideActivity: (request: DecideActivityRequest, options?: InvokeOptions) => typedError<ActivityCard_Serialize, WorkflowError>(__TAURI_INVOKE("decide_activity", { request }, options)),
 	unlockReports: (request: ReportUnlock, options?: InvokeOptions) => typedError<ReportResult_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_reports", { request }, options)),
 	lockReports: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_reports", undefined, options),
 	readReports: (days: number, options?: InvokeOptions) => typedError<ReportResult_Serialize, WorkflowError>(__TAURI_INVOKE("read_reports", { days }, options)),
@@ -75,10 +75,21 @@ export type ActivityAction = {
 	target: ActivityTarget,
 };
 
-export type ActivityCard = {
+export type ActivityCard = ActivityCard_Serialize | ActivityCard_Deserialize;
+
+export type ActivityCard_Deserialize = {
 	requestId: string,
 	actorId: string,
 	action: ActivityAction,
+	targetName?: string | null,
+	phase: ActivityPhase,
+};
+
+export type ActivityCard_Serialize = {
+	requestId: string,
+	actorId: string,
+	action: ActivityAction,
+	targetName?: string,
 	phase: ActivityPhase,
 };
 
@@ -1403,6 +1414,7 @@ export type OverviewPane = OverviewPane_Serialize | OverviewPane_Deserialize;
 export type OverviewPane_Deserialize = {
 	task: TaskSummary,
 	session: SessionSummary,
+	sessionName?: string | null,
 	ticket: string,
 	highlighted: boolean,
 	runtime: OverviewRuntime_Deserialize,
@@ -1415,6 +1427,7 @@ export type OverviewPane_Deserialize = {
 export type OverviewPane_Serialize = {
 	task: TaskSummary,
 	session: SessionSummary,
+	sessionName?: string,
 	ticket: string,
 	highlighted: boolean,
 	runtime: OverviewRuntime_Serialize,

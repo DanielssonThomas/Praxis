@@ -18,7 +18,7 @@
     </div>
     <div>
       <dt>Target</dt>
-      <dd>{{ reviewed().action.target.kind }} <code>{{ reviewed().action.target.id }}</code></dd>
+      <dd>{{ reviewed().targetName ?? reviewed().action.target.id }}</dd>
     </div>
     <div>
       <dt>Requester</dt>

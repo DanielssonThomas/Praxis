@@ -175,11 +175,13 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
   }
   const taskId = taskIdSchema.parse(`task_${key}`);
   const sessionId = sessionIdSchema.parse(`session_${key}`);
+  const task: Task = { schemaVersion: contractVersion, id: taskId, title: objective };
+  const session: Session = { schemaVersion: contractVersion, id: sessionId, taskId, name: objective };
   const brief = [
     "Objective", objective,
     listLines("Explicit acceptance criteria", request.acceptance),
     `Repository ${identity.alias} · Approved ref ${base} · Commit ${revision}`,
-    `Prepared session ${sessionId} · Worker profile ${profile.name} · Model ${profile.model}`,
+    `Prepared session ${session.name} (${session.id}) · Worker profile ${profile.name} · Model ${profile.model}`,
     ...(collaborative ? collaborationBrief(collaborative.plan, collaborative.role, collaborative.scope) : []),
     listLines("Allowed repository-relative paths", request.ownedPaths),
     listLines("Interfaces and dependencies", request.dependencies.length ? request.dependencies : ["Inspect the declared interfaces and locked dependencies in the approved checkout."]),
@@ -197,8 +199,6 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
   if (await resolveWorkerBase(identity, base) !== revision || !workers?.matches(profile)) {
     throw new DelegationError(409, "scope_changed", "The worker profile or approved Git revision changed. Review the task again.");
   }
-  const task: Task = { schemaVersion: contractVersion, id: taskId, title: objective };
-  const session: Session = { schemaVersion: contractVersion, id: sessionId, taskId };
   const target = { kind: "task" as const, id: taskId };
   const event = eventSchema.parse({
     schemaVersion: contractVersion, id: requestId, occurredAt: new Date().toISOString(), subject: target, kind: "action.requested",

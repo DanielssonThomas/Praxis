@@ -47,6 +47,13 @@ export { WorkspaceRelocationConflict };
 
 type StoredRecord = Task | Session | Event | Usage;
 type WriteResult = "inserted" | "duplicate";
+const workerIdentifier = /^(?:(?:task|session|run|worker|t)_[a-z0-9._-]+|[a-f0-9]{16,}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|\d+)$/i;
+
+function readableWorkerLabel(value?: string): string | undefined {
+  const label = value?.trim();
+  return label && !workerIdentifier.test(label) ? label : undefined;
+}
+
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const controlStateSchema = z.discriminatedUnion("mode", [
   z.strictObject({ mode: z.literal("automated_write"), revision: z.uuid(), actionId: actionIdSchema }),
@@ -439,6 +446,19 @@ export class OperationalStore {
 
   getSession(id: string): Session | undefined {
     return this.#read(parseInput(sessionIdSchema, id), sessionSchema);
+  }
+
+  linkedTaskIssue(id: Task["id"]) {
+    const event = this.eventsFor(id).reverse().find(({ details }) => details?.type === "issue_link");
+    if (event?.details?.type === "issue_link") {
+      const { repository, number } = event.details.issue;
+      return `${repository}#${number}`;
+    }
+  }
+
+  workerName(task: Task, session?: Session): string {
+    return readableWorkerLabel(session?.name) ?? readableWorkerLabel(task.title)
+      ?? this.linkedTaskIssue(task.id) ?? (session ? "Worker session" : "Delegated task");
   }
 
   getEvent(id: string): Event | undefined {

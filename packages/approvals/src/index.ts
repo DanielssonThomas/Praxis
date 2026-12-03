@@ -35,7 +35,7 @@ export interface TaskDelegation {
   execute(request: ActionRequest, scopeDigest: string): Promise<RuntimeSessionSnapshot>;
 }
 
-export type ApprovalActivity = ActionRequest & (
+export type ApprovalActivity = ActionRequest & { targetName?: string } & (
   | { state: "processing" }
   | { state: "attention"; approval: Approval; expiresAt: string }
   | { state: "resolved"; native: RuntimeSessionSnapshot }
@@ -366,25 +366,42 @@ export class ApprovalService {
     }
   }
 
+  #targetName({ action, requestId }: ActionRequest): string | undefined {
+    const target = action.target;
+    if (target.kind === "session") {
+      const session = this.#store.getSession(target.id);
+      const task = session && this.#store.getTask(session.taskId);
+      if (task) return this.#store.workerName(task, session);
+    } else if (action.kind === "task.delegate") {
+      const task = this.#store.getTask(target.id);
+      if (!task) return;
+      const delegation = this.#store.managerDelegations.request(requestId);
+      const session = delegation?.taskId === task.id ? this.#store.getSession(delegation.sessionId) : undefined;
+      return this.#store.workerName(task, session?.taskId === task.id ? session : undefined);
+    }
+  }
+
   #activity(request: ActionRequest, grants: McpGrant[]): ApprovalActivity {
+    const targetName = this.#targetName(request);
+    const presented = targetName === undefined ? request : { ...request, targetName };
     const settlement = this.#readStage(request, "settlement");
-    if (settlement?.outcome === "resolved") return { ...request, state: "resolved", native: settlement.native };
-    if (settlement !== undefined) return { ...request, state: settlement.outcome, reason: settlement.reason };
+    if (settlement?.outcome === "resolved") return { ...presented, state: "resolved", native: settlement.native };
+    if (settlement !== undefined) return { ...presented, state: settlement.outcome, reason: settlement.reason };
 
     const decision = this.#readStage(request, "decision");
-    if (decision?.kind === "deny") return { ...request, state: "denied" };
+    if (decision?.kind === "deny") return { ...presented, state: "denied" };
     if (decision?.kind === "expired" || decision?.kind === "invalidated") {
-      return { ...request, state: decision.kind, reason: decision.reason };
+      return { ...presented, state: decision.kind, reason: decision.reason };
     }
     if (decision !== undefined && !this.#inFlight.has(request.action.id)) {
-      return { ...request, state: "uncertain", reason: "A durable claim exists without a native receipt. The action cannot be retried." };
+      return { ...presented, state: "uncertain", reason: "A durable claim exists without a native receipt. The action cannot be retried." };
     }
 
     const evaluation = this.#readStage(request, "evaluation");
     if (decision !== undefined || evaluation === undefined || evaluation.mode === "routine") {
-      return { ...request, state: "processing" };
+      return { ...presented, state: "processing" };
     }
-    if (evaluation.mode === "refused") return { ...request, state: "refused", reason: evaluation.reason };
+    if (evaluation.mode === "refused") return { ...presented, state: "refused", reason: evaluation.reason };
 
     try {
       if (isTaskDelegation(request)) {
@@ -402,7 +419,7 @@ export class ApprovalService {
       }
       throw error;
     }
-    return { ...request, state: "attention", approval: evaluation.approval, expiresAt: evaluation.expiresAt };
+    return { ...presented, state: "attention", approval: evaluation.approval, expiresAt: evaluation.expiresAt };
   }
 
   #readStage<S extends Stage>(request: ActionRequest, stage: S): StageValue<S> | undefined {
