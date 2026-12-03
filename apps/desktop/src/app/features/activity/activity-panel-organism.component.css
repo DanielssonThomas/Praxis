@@ -5,7 +5,7 @@
 
 aside {
   box-sizing: border-box;
-  inline-size: var(--activity-panel-inline-size, clamp(17rem, 29vw, 25rem));
+  inline-size: var(--activity-panel-inline-size);
   block-size: var(--activity-panel-block-size, 100%);
   max-block-size: var(--activity-panel-max-block-size, none);
   overflow: auto;

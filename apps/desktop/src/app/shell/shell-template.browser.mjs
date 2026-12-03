@@ -94,6 +94,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
     assert.ok((await menu.boundingBox()).x < 40, "the compact Menu sits at the top left");
     await page.keyboard.press("Enter");
     await nav.waitFor();
+    await nav.evaluate((node) => Promise.all(node.parentElement.getAnimations().map(({ finished }) => finished)));
     assert.equal(await menu.getAttribute("aria-expanded"), "true");
     await assertLayout(page);
     assert.ok(await nav.getByRole("group", { name: "Workspace" }).getByRole("link", { name: "Manager" }).isVisible());

@@ -38,25 +38,27 @@
   </header>
 }
 @if (navigationAvailable()) {
-  <nav id="main-navigation" aria-label="Main navigation" [hidden]="!open()">
-    <div class="brand">
-      <span class="mark" aria-hidden="true"></span>
-      <span>Praxis</span>
-    </div>
-    @for (section of sections(); track section.id) {
-      <div class="section" role="group" [attr.aria-labelledby]="'nav-' + section.id">
-        <h2 [id]="'nav-' + section.id">{{ section.label }}</h2>
-        <div class="destinations">
-          @for (view of section.views; track view.id) {
-            <a
-              #destination
-              [routerLink]="['/', view.id]"
-              [attr.aria-current]="activeView() === view.id ? 'page' : null"
-              (click)="close($event)"
-            >{{ view.label }}</a>
-          }
-        </div>
+  <div class="navigation-slot" [class.open]="open()" [attr.inert]="open() ? null : ''">
+    <nav id="main-navigation" aria-label="Main navigation">
+      <div class="brand">
+        <span class="mark" aria-hidden="true"></span>
+        <span>Praxis</span>
       </div>
-    }
-  </nav>
+      @for (section of sections(); track section.id) {
+        <div class="section" role="group" [attr.aria-labelledby]="'nav-' + section.id">
+          <h2 [id]="'nav-' + section.id">{{ section.label }}</h2>
+          <div class="destinations">
+            @for (view of section.views; track view.id) {
+              <a
+                #destination
+                [routerLink]="['/', view.id]"
+                [attr.aria-current]="activeView() === view.id ? 'page' : null"
+                (click)="close($event)"
+              >{{ view.label }}</a>
+            }
+          </div>
+        </div>
+      }
+    </nav>
+  </div>
 }

@@ -169,6 +169,16 @@ textarea::placeholder { color: var(--muted); text-overflow: ellipsis; }
   background: var(--panel);
 }
 
+.context-panel, .suggestions { animation: command-popup-open 160ms ease-out; }
+
+@keyframes command-popup-open {
+  from { opacity: 0; translate: 0 0.4rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .context-panel, .suggestions { animation: none; }
+}
+
 .suggestion-header {
   display: flex;
   flex-wrap: wrap;

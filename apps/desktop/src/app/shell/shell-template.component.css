@@ -20,6 +20,7 @@
 }
 
 .workspace {
+  --activity-panel-inline-size: clamp(17rem, 29vw, 25rem);
   grid-area: main;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -27,6 +28,16 @@
   min-inline-size: 0;
   container-type: size;
 }
+
+praxis-activity-panel {
+  display: grid;
+  inline-size: 0;
+  overflow: clip;
+  opacity: 0;
+  visibility: hidden;
+}
+
+praxis-activity-panel.open { inline-size: var(--activity-panel-inline-size); opacity: 1; visibility: visible; }
 
 main {
   display: flex;
@@ -69,6 +80,10 @@ praxis-command-bar { grid-area: composer; }
     --activity-panel-block-size: auto;
     --activity-panel-max-block-size: min(14rem, 45cqh);
   }
+
+  praxis-activity-panel, praxis-activity-panel.open { inline-size: auto; }
+  praxis-activity-panel { grid-template-rows: minmax(0, 0fr); }
+  praxis-activity-panel.open { grid-template-rows: minmax(0, 1fr); }
 }
 
 @media (max-width: 42rem) {
@@ -77,4 +92,12 @@ praxis-command-bar { grid-area: composer; }
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto auto minmax(0, 1fr) auto;
   }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  praxis-activity-panel {
+    transition: inline-size 180ms ease-out, grid-template-rows 180ms ease-out, opacity 150ms ease-out, visibility 0s 180ms;
+  }
+
+  praxis-activity-panel.open { transition-delay: 0s; }
 }

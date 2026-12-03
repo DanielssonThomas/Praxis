@@ -20,7 +20,8 @@
     </div>
   </main>
   @if (access.open() && activity.supported) {
-    <praxis-activity-panel [hidden]="!activity.opened()" [attr.inert]="setupBusy() ? '' : null"
+    <praxis-activity-panel [class.open]="activity.opened()"
+      [attr.inert]="activity.opened() && !setupBusy() ? null : ''"
       (dismissed)="menu.focusActivity()" />
   }
 </div>
