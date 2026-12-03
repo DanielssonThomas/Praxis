@@ -75,7 +75,9 @@ if (process.send) {
     } finally { first.close(); }
     const second = reopen();
     const ledger = second.dailyPlanReservations;
-    assert.equal(ledger.reserve(a, allowance).reservation.phase, 'uncertain');
+    const replay = ledger.reserve(a, allowance);
+    assert.deepEqual(replay, { status: 'uncertain', reservation: { request: a, phase: 'uncertain' } });
+    assert.deepEqual(ledger.get(a.requestId), replay.reservation);
     const c = request(131);
     for (const [change, code] of [[{workerId:a.workerId}, 'capacity'], [{scope:a.scope}, 'path'], [{}, 'budget']]) {
       assert.equal(ledger.reserve({ ...c, ...change }, allowance).reason.code, code);

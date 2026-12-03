@@ -68,7 +68,7 @@ function decode(row: Row): Reservation {
   return row.disposition ? { request, phase: 'reconciled', proof: { disposition: row.disposition, evidenceId: eventIdSchema.parse(row.evidence_id) } } : { request, phase: row.phase };
 }
 type WaitReason = ResourceReason['code'] | 'capacity' | 'budget' | 'identity-conflict' | 'ticket';
-type Decision = { status: 'reserved'; reservation: Holding } | { status: 'reconciled'; reservation: Reconciled }
+type Decision = { status: 'reserved' | 'uncertain'; reservation: Holding } | { status: 'reconciled'; reservation: Reconciled }
   | { status: 'waiting'; reason: { code: WaitReason; resource: string; blocker?: string } };
 const waiting = (code: WaitReason, resource: string, blocker?: string): Decision => ({ status: 'waiting', reason: { code, resource, ...(blocker && { blocker }) } });
 
@@ -91,7 +91,7 @@ export class DailyPlanReservations {
       const existing = this.get(request.requestId);
       if (existing) {
         if (JSON.stringify(existing.request) !== payload) return waiting('identity-conflict', request.requestId);
-        return existing.phase === 'reconciled' ? { status: 'reconciled', reservation: existing } : { status: 'reserved', reservation: existing };
+        return existing.phase === 'reconciled' ? { status: 'reconciled', reservation: existing } : { status: existing.phase, reservation: existing };
       }
       let held = 0n;
       for (const row of this.db.prepare(`${rows} WHERE disposition IS NULL OR (disposition='completed'
