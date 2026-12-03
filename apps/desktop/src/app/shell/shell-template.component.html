@@ -20,7 +20,9 @@
     </div>
   </main>
   @if (access.open() && activity.supported) {
-    <praxis-activity-panel [hidden]="!activity.opened()" [attr.inert]="setupBusy() ? '' : null"
+    @let interactive = activity.opened() && !setupBusy();
+    <praxis-activity-panel [class.open]="activity.opened()"
+      [attr.inert]="interactive ? null : ''" [attr.aria-hidden]="interactive ? null : 'true'"
       (dismissed)="menu.focusActivity()" />
   }
 </div>

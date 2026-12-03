@@ -75,11 +75,23 @@ header.native {
   clip-path: inset(50%);
 }
 
-nav {
+.navigation-slot {
+  --navigation-inline-size: 16.5rem;
   grid-area: navigation;
+  display: grid;
+  min-block-size: 0;
+  inline-size: 0;
+  overflow: clip;
+  opacity: 0;
+  visibility: hidden;
+}
+
+.navigation-slot.open { inline-size: var(--navigation-inline-size); opacity: 1; visibility: visible; }
+
+nav {
   overflow: auto;
   box-sizing: border-box;
-  inline-size: 16.5rem;
+  inline-size: var(--navigation-inline-size);
   padding: 1rem 0.85rem;
   background: var(--panel);
   border-inline-end: 1px solid var(--border);
@@ -144,6 +156,10 @@ a:hover, a[aria-current="page"] {
 a[aria-current="page"] { box-shadow: inset 2px 0 var(--accent); }
 
 @media (max-width: 42rem) {
+  .navigation-slot, .navigation-slot.open { inline-size: auto; }
+  .navigation-slot { grid-template-rows: minmax(0, 0fr); }
+  .navigation-slot.open { grid-template-rows: minmax(0, 1fr); }
+
   nav {
     display: grid;
     grid-template-columns: minmax(0, 1.75fr) minmax(7.5rem, 1fr);
@@ -161,4 +177,12 @@ a[aria-current="page"] { box-shadow: inset 2px 0 var(--accent); }
   #nav-workspace + .destinations { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   h2 { margin-inline: 0.55rem; letter-spacing: 0.12em; }
   a { padding-inline: 0.55rem; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .navigation-slot {
+    transition: inline-size 180ms ease-out, grid-template-rows 180ms ease-out, opacity 150ms ease-out, visibility 0s 180ms;
+  }
+
+  .navigation-slot.open { transition-delay: 0s; }
 }
