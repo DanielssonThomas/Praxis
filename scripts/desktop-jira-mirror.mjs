@@ -888,7 +888,8 @@ export function planJiraTransition(expected, current, native, allowlist, seen = 
       !issueIdentity.test(current.statusId) || !Number.isFinite(Date.parse(current.updatedAt)) ||
       native?.verified !== true || !["running", "blocked"].includes(native.status) ||
       typeof native.runId !== "string" || !issueIdentity.test(native.runId) ||
-      native.board !== current.scope.board || native.cardId !== current.scope.cardId) return;
+      native.boardIdentity !== current.boardIdentity || native.board !== current.scope.board ||
+      native.cardId !== current.scope.cardId) return;
   const choices = allowlist.filter((mapping) =>
     mapping.fromStatusId === current.statusId && mapping.nativeStatus === native.status);
   if (choices.length !== 1) return;

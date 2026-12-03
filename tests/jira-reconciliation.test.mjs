@@ -150,7 +150,7 @@ test("a changed Jira version and a conflicting version require a new verified de
 test("transition proposal needs exact verified run and Jira evidence, an explicit mapping and a fresh precondition", async (t) => {
   const { root, state, adapters } = await fixture(t);
   const { receipt } = await mirror.readJiraAdmission(root, scope, undefined, adapters);
-  const native = { board, cardId, runId: "4", status: "running", verified: true };
+  const native = { board, boardIdentity: receipt.boardIdentity, cardId, runId: "4", status: "running", verified: true };
   const mapping = { fromStatusId: "101", nativeStatus: "running", transitionId: "15", toStatusId: "104" };
   const plan = (current, fact = native, mappings = [mapping], seen = []) =>
     mirror.planJiraTransition(receipt, current, fact, mappings, seen);
@@ -162,6 +162,7 @@ test("transition proposal needs exact verified run and Jira evidence, an explici
   assert.equal(plan(receipt, { ...native, verified: false }), undefined);
   assert.equal(plan(receipt, { ...native, status: "done" }), undefined);
   assert.equal(plan(receipt, { ...native, cardId: "t_87654321" }), undefined);
+  assert.equal(plan(receipt, { ...native, boardIdentity: "another-board" }), undefined);
   assert.equal(plan(receipt, native, []), undefined);
   assert.equal(plan(receipt, native, [mapping, { ...mapping, transitionId: "16" }]), undefined);
   assert.equal(plan(receipt, native, [mapping], [proposal.id]), undefined);
