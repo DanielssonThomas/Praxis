@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { defaultSettings } from "@praxis/settings";
+import { OperationalStore } from "@praxis/state";
 
 async function startOwnedHost(t, environment = {}, initialProfile) {
   const home = await mkdtemp(join(tmpdir(), "praxis-desktop-host-"));
@@ -44,8 +45,69 @@ async function startOwnedHost(t, environment = {}, initialProfile) {
   assert.match(ready, /^Praxis at http:\/\/127\.0\.0\.1:\d+\//);
   const origin = ready.trim().slice("Praxis at ".length);
   const probe = () => fetch(new URL("/api/desktop/status", origin), { signal: AbortSignal.timeout(2_000) });
-  return { host, exit, probe, settings };
+  return { host, exit, probe, settings, origin, home, authority };
 }
+
+test("PAX-20 real host reads retain redacted failure and recovery in reopened Activity", async t => {
+  let skills = null;
+  const gateway = createServer((req, res) => {
+    const data = req.url.endsWith('/toolsets') ? [{name:'skills',enabled:true,configured:true}] : skills;
+    res.writeHead(data ? 200 : 503, {'content-type':'application/json'}).end(JSON.stringify({data}));
+  }).listen(0,'127.0.0.1');
+  await once(gateway,'listening');
+  t.after(() => gateway.close());
+  const token = 'isolated-pax20-operator-fixture-only';
+  const digest = createHash('sha256').update(token).digest('hex');
+  const {host, exit, origin, settings, home, authority} = await startOwnedHost(t, {
+    PRAXIS_OPERATOR_TOKEN_DIGEST:digest, PRAXIS_HERMES_ORIGIN:`http://127.0.0.1:${gateway.address().port}/p/praxis-manager`,
+    PRAXIS_HERMES_API_KEY:'synthetic-fixture-key',
+  }, 'praxis-manager');
+  const headers = {authorization:`Bearer ${token}`,origin:new URL(origin).origin,'content-type':'application/json'};
+  const observe = data => fetch(new URL('/api/activity/observe-read',origin),{method:'POST',headers,body:JSON.stringify(data)});
+  const get = path => fetch(new URL(path,origin),{headers});
+  const workspaceId = 'workspace_read';
+  const db = join(home,'state.sqlite');
+  const request = {name:'Test',root:home,kind:'work',mode:'existing'};
+  const input = feature => ({feature,operationId:`operation_${feature}_test`,phase:'begin',attempt:1,workspaceId:null});
+  assert.equal(await (await observe(input('manager_skills'))).json(),null);
+  let store = new OperationalStore(db);
+  store.workspaces.register(store.workspaces.beginPreparation(request),{...request,schemaVersion:1,id:workspaceId,onboarding:{discovery:'ready',managerInit:'ready'}});
+  store.close();
+  const authorityConfig = JSON.parse(await readFile(authority,'utf8'));
+  await writeFile(authority,JSON.stringify({...authorityConfig,database:join(home,'changed.sqlite')}));
+  assert.equal((await observe(input('manager_skills'))).status,503);
+  await writeFile(authority,JSON.stringify(authorityConfig));
+  for (const feature of ['manager_skills','preparation_preference']) {
+    const start = input(feature);
+    assert.equal(await (await observe(start)).json(),workspaceId);
+    const catalog = feature === 'manager_skills';
+    const path = catalog ? '/api/manager/catalog/skills' : '/api/settings';
+    if (!catalog) await writeFile(settings,'INVALID-SETTINGS');
+    const failed = await get(path);
+    assert.equal(failed.ok,false);
+    assert.equal(await (await observe({...start,workspaceId,phase:'unavailable'})).json(),workspaceId);
+    const retry = {...start,workspaceId,attempt:2};
+    assert.equal((await observe({...retry,workspaceId:'workspace_other'})).status,409);
+    assert.equal(await (await observe(retry)).json(),workspaceId);
+    if (catalog) skills = [{name:'restored'}];
+    else await writeFile(settings,JSON.stringify({...defaultSettings(),projectPreparation:'on_demand',workerApplicationCapacity:3}));
+    const recovered = await get(path);
+    assert.equal(recovered.status,200);
+    const data = await recovered.json();
+    if (catalog) assert.deepEqual(data,[{name:'restored',description:'',available:true}]);
+    else assert.deepEqual([data.projectPreparation,data.workerApplicationCapacity],['on_demand',3]);
+    assert.equal(await (await observe({...retry,phase:'success'})).json(),workspaceId);
+  }
+  host.stdin.end(); await exit;
+  store = new OperationalStore(db);
+  try {
+    for (const feature of ['manager_skills','preparation_preference']) {
+      const records = store.activityOperations.replay({workspaceId,operationId:input(feature).operationId});
+      assert.deepEqual(records.map(r => [r.attempt,r.kind,r.details]),[[1,'start',undefined],[1,'failure',{reason:'unavailable'}],[2,'recovery',undefined],[2,'success',undefined]]);
+      assert.doesNotMatch(JSON.stringify(records),/INVALID-SETTINGS|on_demand|restored|fixture-key/);
+    }
+  } finally { store.close(); }
+});
 
 test("Manager delegation has a local operator entry and reports missing workspace prerequisites", { timeout: 10_000 }, async (t) => {
   const operator = "synthetic-manager-delegation-operator";

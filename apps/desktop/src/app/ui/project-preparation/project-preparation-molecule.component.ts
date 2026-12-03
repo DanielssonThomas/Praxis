@@ -3,6 +3,7 @@ import type { ProjectPreparationMode } from "../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
 import { ButtonAtom } from "../button/button-atom.component";
 
+
 @Component({
   selector: "praxis-project-preparation",
   imports: [ButtonAtom],
@@ -13,7 +14,9 @@ export class ProjectPreparationMolecule {
   readonly showCapacity = input(false);
   readonly parentBusy = input<Signal<boolean>>();
   private readonly desktop = inject(DesktopBridge);
-  private readonly loading = signal(true);
+  protected readonly loading = signal(false);
+  protected readonly failure = signal("");
+  private readonly read = this.desktop.observedRead("preparation_preference");
   private readonly writing = signal(false);
   readonly saving = this.writing.asReadonly();
   protected readonly busy = computed(() => this.loading() || this.saving() || Boolean(this.parentBusy()?.()));
@@ -41,7 +44,7 @@ export class ProjectPreparationMolecule {
 
   protected canSave(): boolean {
     const capacity = this.capacity();
-    return !this.busy() && (this.saved() !== this.mode() || (this.showCapacity() && this.savedCapacity() !== capacity))
+    return !this.failure() && !this.busy() && (this.saved() !== this.mode() || (this.showCapacity() && this.savedCapacity() !== capacity))
       && (!this.showCapacity() || (Number.isInteger(capacity) && capacity >= 1 && capacity <= 4));
   }
 
@@ -52,7 +55,7 @@ export class ProjectPreparationMolecule {
     this.writing.set(true);
     try {
       const settings = await this.desktop.readSettings();
-      if (settings.status === "error") { this.notice.set(settings.error.message); return; }
+      if (settings.status === "error") { this.failure.set("Settings could not be read before saving. No changes were written."); return; }
       const result = await this.desktop.saveSettings({ ...settings.data, projectPreparation: mode,
         ...(capacity === undefined ? {} : { workerApplicationCapacity: capacity }) });
       if (result.status === "error") { this.notice.set(result.error.message); return; }
@@ -64,15 +67,20 @@ export class ProjectPreparationMolecule {
     } finally { this.writing.set(false); }
   }
 
-  private async load(): Promise<void> {
+  protected async load(): Promise<void> {
+    if (this.loading()) return;
+    const retry = Boolean(this.failure());
+    this.loading.set(true);
     try {
-      const result = await this.desktop.readSettings();
-      if (result.status === "error") return;
+      const {result, details, historyUnavailable} = await this.read.run(() => this.desktop.readSettings());
+      if (result.status === "error") { this.failure.set(details); return; }
+      this.failure.set("");
       this.saved.set(result.data.projectPreparation ?? "on_demand");
       this.mode.set(this.saved());
       this.savedCapacity.set(result.data.workerApplicationCapacity ?? 2);
       this.capacity.set(this.savedCapacity());
-    } catch { /* The optional preference does not block Setup or Workspaces. */ }
+      this.notice.set([retry ? "Saved preparation preferences restored." : "", historyUnavailable ? details : ""].filter(Boolean).join(" "));
+    } catch { this.failure.set("Workspace Activity history unavailable."); }
     finally { this.loading.set(false); }
   }
 }

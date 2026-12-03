@@ -15,6 +15,32 @@ const LIMIT_BYTES: usize = 2 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(25);
 const DECISION_TIMEOUT: Duration = Duration::from_secs(270);
 
+pub(crate) async fn observe_read(
+    client: &HostClient,
+    host: &ManagedHost,
+    sessions: &OperatorSessions,
+    input: &crate::models::activity::ReadObservation,
+) -> Result<Option<String>, WorkflowError> {
+    use crate::models::activity::ReadFeature;
+    use crate::services::{manager, workspaces};
+    let credential = match input.feature {
+        ReadFeature::ManagerSkills => sessions.get(manager::SCOPE),
+        ReadFeature::PreparationPreference => sessions
+            .get(workspaces::SCOPE)
+            .or_else(|| sessions.resolve("")),
+    }
+    .ok_or_else(denied)?;
+    let response = client
+        .request(host, Method::POST, "/api/activity/observe-read")?
+        .header(AUTHORIZATION, credential)
+        .timeout(TIMEOUT)
+        .json(input)
+        .send()
+        .await
+        .map_err(transport_error)?;
+    Ok(read_json(accepted(response).await?, 256).await?)
+}
+
 #[derive(Deserialize)]
 struct ApprovalErrorCode {
     code: String,

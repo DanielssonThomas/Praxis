@@ -1,17 +1,42 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { eventIdSchema } from "@praxis/contracts";
+import { eventIdSchema, operationIdSchema, workspaceIdSchema } from "@praxis/contracts";
 import { HermesRuntime } from "@praxis/hermes-runtime";
 import { mcpAuthoritySchema } from "@praxis/mcp";
-import { OperationalStore } from "@praxis/state";
+import { OperationalStore, OperationalStoreError } from "@praxis/state";
 import { z } from "zod";
 import { ApprovalError, ApprovalService } from "./index.js";
 import type { TaskDelegation } from "./index.js";
 
 const inspectInput = z.strictObject({ requestId: eventIdSchema });
 const route = "/api/activity";
-const routes = new Set([route, `${route}/inspect`, `${route}/decision`]);
+const readRoute = `${route}/observe-read`;
+const routes = new Set([route, `${route}/inspect`, `${route}/decision`, readRoute]);
+const readInput = z.strictObject({ feature: z.enum(["manager_skills", "preparation_preference"]),
+  operationId: operationIdSchema, workspaceId: workspaceIdSchema.nullable(), attempt: z.int().positive(),
+  phase: z.enum(["begin", "success", "unavailable"]) });
+
+function observeRead(store: OperationalStore, value: unknown) {
+  const parsed = readInput.safeParse(value);
+  if (!parsed.success) throw new ApprovalError("invalid_input", "Invalid read observation.");
+  const { feature, operationId, attempt, phase, workspaceId } = parsed.data;
+  if (!operationId.startsWith(`operation_${feature}_`)) throw new ApprovalError("invalid_input", "Invalid read identity.");
+  const selected = store.workspaces.snapshot().selected?.id ?? null;
+  const first = phase === "begin" && attempt === 1;
+  if (first ? workspaceId !== null : !workspaceId || workspaceId !== selected) {
+    throw new ApprovalError("invalidated", "The workspace selection changed.");
+  }
+  if (selected === null) return null;
+  const kind = phase === "begin" ? (first ? "start" : "recovery") : phase === "success" ? "success" : "failure";
+  store.activityOperations.append({ schemaVersion: 1, workspaceId: selected, operationId, attempt,
+    occurredAt: new Date().toISOString(), kind, stage: feature === "manager_skills" ? "discovery" : "preparation",
+    changedState: kind === "success" ? "completed" : kind === "failure" ? "unchanged" : "running",
+    impact: kind === "failure" ? "work_delayed" : kind === "success" ? "result_available" : "informational",
+    nextAction: kind === "failure" ? "retry" : kind === "success" ? "none" : "wait",
+    ...(kind === "failure" ? { details: { reason: "unavailable" } } : {}) });
+  return selected;
+}
 
 function send(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -101,6 +126,10 @@ export async function approvalRoutesFromEnv(taskDelegation?: TaskDelegation) {
     try {
       if (path === route && request.method === "GET") {
         send(response, 200, await service.list());
+      } else if (path === readRoute && request.method === "POST") {
+        const value = await readOperatorJson(request);
+        await loadGrants();
+        send(response, 200, observeRead(store, value));
       } else if (path === `${route}/inspect` && request.method === "POST") {
         const input = inspectInput.safeParse(await readOperatorJson(request));
         if (!input.success) throw new ApprovalError("invalid_input", "Supply an exact action request ID.");
@@ -112,7 +141,9 @@ export async function approvalRoutesFromEnv(taskDelegation?: TaskDelegation) {
         send(response, 405, { error: "This activity route does not support that method." });
       }
     } catch (error) {
-      if (error instanceof ApprovalError) {
+      if (path === readRoute && error instanceof OperationalStoreError && error.code === "identity_conflict") {
+        send(response, 409, { error: "Read attempt no longer current." });
+      } else if (error instanceof ApprovalError) {
         const status = error.code === "invalid_input" ? 400 : error.code === "not_found" ? 404 : 409;
         send(response, status, { error: error.message, code: error.code });
       } else {

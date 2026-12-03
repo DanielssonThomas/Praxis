@@ -1,6 +1,11 @@
 <footer>
   <form aria-label="Command bar" autocomplete="off" (submit)="send(command().value, $event)">
     <div class="feedback" role="status">{{ feedback() }}</div>
+    @if (managerContext()?.skillFailure; as diagnostic) {
+      <p role="status">Manager could not read the skill catalog. Skill suggestions are unavailable.</p>
+      <details><summary>Skill lookup details</summary>{{ diagnostic }}</details>
+      <button praxisButton type="button" (click)="focus(); skillCommandsRequested.emit()">Retry skills</button>
+    }
     @if (matches().length) {
       <div class="suggestions">
         <div class="suggestion-header">

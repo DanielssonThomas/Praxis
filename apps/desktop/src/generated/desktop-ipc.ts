@@ -36,6 +36,7 @@ export const commands = {
 	unlockActivity: (token: string, options?: InvokeOptions) => typedError<ActivityCard[], WorkflowError>(__TAURI_INVOKE("unlock_activity", { token }, options)),
 	lockActivity: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_activity", undefined, options),
 	readActivity: (options?: InvokeOptions) => typedError<ActivityCard[], WorkflowError>(__TAURI_INVOKE("read_activity", undefined, options)),
+	observeRead: (observation: ReadObservation_Deserialize, options?: InvokeOptions) => typedError<string | null, WorkflowError>(__TAURI_INVOKE("observe_read", { observation }, options)),
 	inspectActivity: (request: InspectActivityRequest, options?: InvokeOptions) => typedError<ActivityCard, WorkflowError>(__TAURI_INVOKE("inspect_activity", { request }, options)),
 	decideActivity: (request: DecideActivityRequest, options?: InvokeOptions) => typedError<ActivityCard, WorkflowError>(__TAURI_INVOKE("decide_activity", { request }, options)),
 	unlockReports: (request: ReportUnlock, options?: InvokeOptions) => typedError<ReportResult_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_reports", { request }, options)),
@@ -1586,6 +1587,28 @@ export type ProviderInvestigation_Serialize = {
 };
 
 export type ProviderSetup = "ready" | "choose";
+
+export type ReadFeature = "manager_skills" | "preparation_preference";
+
+export type ReadObservation = ReadObservation_Serialize | ReadObservation_Deserialize;
+
+export type ReadObservation_Deserialize = {
+	feature: ReadFeature,
+	operationId: string,
+	workspaceId?: string | null,
+	attempt: number,
+	phase: ReadPhase,
+};
+
+export type ReadObservation_Serialize = {
+	feature: ReadFeature,
+	operationId: string,
+	workspaceId: string | null,
+	attempt: number,
+	phase: ReadPhase,
+};
+
+export type ReadPhase = "begin" | "success" | "unavailable";
 
 export type ReadProjectKnowledge = ReadProjectKnowledge_Serialize | ReadProjectKnowledge_Deserialize;
 

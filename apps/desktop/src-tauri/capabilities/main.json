@@ -14,6 +14,7 @@
     "allow-unlock-overview", "allow-lock-overview", "allow-read-overview", "allow-read-daily-plan", "allow-control-session",
     "allow-unlock-activity", "allow-lock-activity", "allow-read-activity",
     "allow-inspect-activity", "allow-decide-activity",
+    "allow-observe-read",
     "allow-kanban-list", "allow-kanban-unlock", "allow-kanban-lock",
     "allow-kanban-link-issue", "allow-kanban-open-issue",
     "allow-kanban-import-preview", "allow-kanban-intake",

@@ -3,6 +3,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { Channel, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commands } from "../../generated/desktop-ipc";
+import type { ReadFeature, ReadPhase } from "../../generated/desktop-ipc";
 import type {
   DesktopUpdateProgress, ManagerFrame, ManagerTurnRequest, SetupCodexRequest, SetupProgress, SetupRequest,
 } from "../../generated/desktop-ipc";
@@ -17,8 +18,64 @@ export type {
   SetupProgress, SetupProviderPage, UsageMeasurement, WorkflowError,
 } from "../../generated/desktop-ipc";
 
+// Keep read outcomes independent from the availability of their workspace history.
+class ObservedRead {
+  private retry?: { operationId: string; workspaceId: string; attempt: number };
+  constructor(private readonly desktop: DesktopBridge, private readonly feature: ReadFeature) {}
+
+  private get key() { return `praxis.read-retry.${this.feature}`; }
+  private receipt() {
+    try {
+      const raw = localStorage.getItem(this.key);
+      if (!raw || raw.length > 512) return this.retry;
+      const value = JSON.parse(raw);
+      if (typeof value?.operationId === "string" && value.operationId.startsWith(`operation_${this.feature}_`)
+          && /^operation_[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value.operationId)
+          && typeof value.workspaceId === "string" && /^workspace_[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value.workspaceId)
+          && Number.isSafeInteger(value.attempt) && value.attempt > 0) {
+        return { operationId: String(value.operationId), workspaceId: String(value.workspaceId), attempt: Number(value.attempt) };
+      }
+    } catch { /* Storage is optional; the host checks every continuation. */ }
+    return this.retry;
+  }
+
+  async run<T>(read: () => Promise<{status: "ok"; data: T} | {status: "error"}>) {
+    const previous = this.receipt();
+    const freshId = () => `operation_${this.feature}_${crypto.randomUUID()}`;
+    let operationId = previous?.operationId ?? freshId();
+    let attempt = previous ? previous.attempt + 1 : 1;
+    const observe = async (phase: ReadPhase, workspaceId: string | null) => {
+      try {
+        const record = await this.desktop.observeRead({feature: this.feature, operationId, workspaceId, attempt, phase});
+        return record.status === "ok" ? record.data : record.error.code === "conflict" ? false : undefined;
+      } catch { return undefined; }
+    };
+    let workspaceId = await observe("begin", previous?.workspaceId ?? null);
+    if (previous && workspaceId === false) {
+      // The host rejected this continuation (e.g. workspace switched); start separately.
+      operationId = freshId();
+      attempt = 1;
+      workspaceId = await observe("begin", null);
+    }
+    const result = await read().catch(() => ({status: "error" as const}));
+    let details = workspaceId === null ? "No workspace selected. This attempt is local." : "Workspace Activity history unavailable.";
+    let historyUnavailable = workspaceId !== null;
+    if (typeof workspaceId === "string" && await observe(result.status === "ok" ? "success" : "unavailable", workspaceId) === workspaceId) {
+      details = `Activity attempt ${attempt}: ${result.status === "ok" ? "completed" : "unavailable"}.`;
+      historyUnavailable = false;
+      this.retry = result.status === "error" ? {operationId, workspaceId, attempt} : undefined;
+      try {
+        if (this.retry) localStorage.setItem(this.key, JSON.stringify(this.retry));
+        else if (this.receipt()?.operationId === operationId) localStorage.removeItem(this.key);
+      } catch { /* In-memory retry remains available. */ }
+    }
+    return {result, details, historyUnavailable};
+  }
+}
+
 @Injectable({ providedIn: "root" })
 export class DesktopBridge {
+  observedRead(feature: ReadFeature) { return new ObservedRead(this, feature); }
   readonly available = isTauri();
   readonly getVersion = getVersion;
   readonly hostStatus = commands.hostStatus;
@@ -42,6 +99,7 @@ export class DesktopBridge {
   readonly unlockActivity = commands.unlockActivity;
   readonly lockActivity = commands.lockActivity;
   readonly readActivity = commands.readActivity;
+  readonly observeRead = commands.observeRead;
   readonly inspectActivity = commands.inspectActivity;
   readonly decideActivity = commands.decideActivity;
   readonly kanbanList = commands.kanbanList;
