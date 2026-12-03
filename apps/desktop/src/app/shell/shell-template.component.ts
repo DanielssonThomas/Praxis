@@ -1,6 +1,8 @@
 import { afterNextRender, Component, computed, effect, inject, Injector, signal, viewChild } from "@angular/core";
 import { Title } from "@angular/platform-browser";
-import { RouterOutlet } from "@angular/router";
+import { NavigationEnd, Router, RouterOutlet } from "@angular/router";
+import { DOCUMENT } from '@angular/common';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivityPanelOrganism, ActivityService } from "../features/activity";
 import { SetupActivity, SetupGuideOrganism, WorkspaceEnrollmentOrganism } from "../features/setup";
 import { DesktopBridge } from "../native/desktop-bridge.service";
@@ -35,6 +37,15 @@ export class ShellTemplate {
   private updating = false;
 
   constructor() {
+    const router = inject(Router), document = inject(DOCUMENT);
+    router.events.pipe(takeUntilDestroyed()).subscribe(event => {
+      if (!(event instanceof NavigationEnd)) return;
+      const previous = router.currentNavigation()?.previousNavigation?.finalUrl;
+      const origin = previous?.queryParams['from'];
+      if (previous?.root.children['primary']?.segments[0]?.path === 'today' && (origin === 'overview' || origin === 'manager') && event.urlAfterRedirects === '/' + origin) {
+        afterNextRender(() => document.getElementById(origin + '-daily-plan')?.focus(), { injector: this.injector });
+      }
+    });
     effect(() => {
       if (!this.access.open()) {
         this.activity.close();

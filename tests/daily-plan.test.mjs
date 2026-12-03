@@ -1,6 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { planDay } from '../packages/shell/dist/daily-plan.js';
+import { readDailyPlan } from '../packages/shell/dist/daily-plan-view.js';
+
+test('durable preview uses only selected-workspace observations; missing approvals and deadlines stay missing', () => {
+  const reads = [];
+  // Deliberately no dispatch, reservation, approval, branch or runtime adapter on this boundary.
+  const store = {
+    workspaces: { snapshot: () => ({selected:{id:'workspace_fixture',name:'Fixture'}}) },
+    managerDelegations: { forWorkspace: id => { reads.push(id); return [{taskId:'task_fixture',requestId:'event_fixture',sessionId:'session_fixture',title:'PAX-33',profile:{name:'lane-a'}}]; } },
+    workerWorktrees: { findRequest: () => undefined }, completionActuals:{history: () => []},
+  };
+  const one = readDailyPlan(store, 0), two = readDailyPlan(store, 0);
+  assert.deepEqual(one,two); assert.deepEqual(reads,['workspace_fixture','workspace_fixture']);
+  assert.equal(one.budget,'Not supplied'); assert.equal(one.tickets[0].title,'PAX-33');
+  assert.equal(one.tickets[0].finish,null); assert.equal(one.tickets[0].baseline,'Not supplied');
+  assert.match(one.tickets[0].reason,/approval not established.*dependencies/);
+});
+
+test('Daily plan is a workspace destination from Manager and Overview', async () => {
+  const { resolveCommand } = await import('../apps/desktop/src/app/shell/shell-navigation.ts');
+  for (const origin of ['manager', 'overview']) {
+    const result = resolveCommand('/today', origin);
+    assert.equal(result.kind, 'navigate');
+    assert.equal(result.view.label, 'Daily plan');
+  }
+});
 
 // Minute offsets from the caller's local working-day origin (09:00 here).
 const ticket = (n, duration, extra = {}) => ({

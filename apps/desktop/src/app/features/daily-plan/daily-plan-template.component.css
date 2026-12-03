@@ -1,0 +1,5 @@
+:host { display:block; padding: 1rem; }
+header { display:flex; align-items:center; justify-content:space-between; gap:1rem; }
+section { border-top:1px solid currentColor; margin-top:1rem; }
+ol { padding-inline-start:1.75rem; } li { padding-block:.35rem; }
+button { margin-inline-end:.65rem; cursor:pointer; } dt { font-weight:600; } dd { margin:0 0 .65rem; }

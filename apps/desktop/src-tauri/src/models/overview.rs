@@ -6,6 +6,30 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 #[derive(Deserialize, Serialize, Type)]
+pub(crate) struct DailyPlanView {
+    workspace: String,
+    day: String,
+    zone: String,
+    budget: String,
+    tickets: Vec<DailyTicketView>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+pub(crate) struct DailyTicketView {
+    id: String,
+    title: String,
+    lane: String,
+    baseline: String,
+    revised: String,
+    start: Option<String>,
+    finish: Option<String>,
+    decision: String,
+    blocker: Option<String>,
+    reason: String,
+    carry: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct OverviewPageRequest {
     pub(crate) page: u32,

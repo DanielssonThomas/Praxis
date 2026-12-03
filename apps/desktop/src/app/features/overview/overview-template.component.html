@@ -1,6 +1,7 @@
 @let projection = overview.projection();
 <header>
   <h1>Overview</h1>
+  <a id="overview-daily-plan" routerLink="/today" [queryParams]="{from: 'overview'}">Daily plan</a>
   @if (overview.unlocked()) {
     <button praxisButton type="button" (click)="overview.lock()">Lock overview</button>
   }

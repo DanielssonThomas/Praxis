@@ -42,6 +42,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             overview::unlock_overview,
             overview::lock_overview,
             overview::read_overview,
+            overview::read_daily_plan,
             overview::control_session,
             activity::unlock_activity,
             activity::lock_activity,

@@ -1,4 +1,4 @@
-use crate::models::overview::{OverviewPageRequest, OverviewProjection};
+use crate::models::overview::{DailyPlanView, OverviewPageRequest, OverviewProjection};
 use crate::models::workflow_error::{WorkflowError, WorkflowErrorCode};
 use crate::services::host_http::{HostClient, read_json, transport_error};
 use crate::state::host::ManagedHost;
@@ -11,6 +11,40 @@ use std::time::Duration;
 
 pub(crate) const SCOPE: &str = "overview";
 const PATH: &str = "/api/overview";
+
+pub(crate) async fn daily_plan(
+    client: &HostClient,
+    host: &ManagedHost,
+    sessions: &OperatorSessions,
+    from_manager: bool,
+) -> Result<DailyPlanView, WorkflowError> {
+    let scope = if from_manager {
+        super::manager::SCOPE
+    } else {
+        SCOPE
+    };
+    let header = sessions.get(scope).ok_or_else(|| {
+        WorkflowError::new(
+            WorkflowErrorCode::Locked,
+            "Unlock the originating workspace view to read the Daily plan.",
+        )
+    })?;
+    let response = client
+        .request(host, Method::GET, "/api/overview/daily-plan")?
+        .header(AUTHORIZATION, header)
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(transport_error)?;
+    match response.status() {
+        StatusCode::OK => Ok(read_json(response, 1024 * 1024).await?),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(denied()),
+        _ => Err(WorkflowError::new(
+            WorkflowErrorCode::Unavailable,
+            "Daily plan observations unavailable.",
+        )),
+    }
+}
 
 pub(crate) async fn unlock(
     client: &HostClient,

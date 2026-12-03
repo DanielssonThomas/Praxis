@@ -172,6 +172,14 @@ test("Overview paging authenticates before exposing page metadata or validation 
   assert.equal((await locked.json()).page, undefined);
 
   const explicit = await get("?page=1");
+  assert.equal((await get('/daily-plan', 'incorrect')).status, 401);
+  const daily = await get('/daily-plan');
+  assert.equal(daily.status, 200);
+  assert.deepEqual((await daily.json()).tickets, []);
+  const deniedWrite = await fetch(new URL('/api/overview/daily-plan', shell.origin), {
+    method: 'POST', headers: { Authorization: 'Bearer ' + operator, Origin: new URL(shell.origin).origin },
+  });
+  assert.equal(deniedWrite.status, 405);
   assert.equal(explicit.status, 200);
   assert.deepEqual((await explicit.json()).page, { number: 1, count: 1 });
   assert.deepEqual((await (await get()).json()).page, { number: 1, count: 1 });

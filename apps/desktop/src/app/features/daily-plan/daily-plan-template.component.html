@@ -1,0 +1,21 @@
+<header><h1 #heading tabindex="-1">Daily plan</h1><a [routerLink]="['/', origin]">Back to {{ origin === 'manager' ? 'Manager' : 'Overview' }}</a></header>
+<p>Read-only preview. Opening a ticket does not reserve a lane or start work.</p>
+@if (plan(); as view) {
+  <p>{{ view.workspace }} · {{ view.day }} ({{ view.zone }}) · Remaining budget: {{ view.budget }}</p>
+  @for (lane of lanes(); track lane[0]) {
+    <section><h2>{{ lane[0] }}</h2><ol>
+    @for (ticket of lane[1]; track ticket.id) {
+      <li><button type="button" [attr.aria-pressed]="selected() === ticket.id" (click)="selected.set(ticket.id)">{{ ticket.title }}</button>
+      <strong>{{ ticket.decision }}</strong> · {{ ticket.start ?? 'Start not established' }} → {{ ticket.finish ?? 'Finish not established' }}
+      <p>{{ ticket.reason }}</p></li>
+    }</ol></section>
+  } @empty { <p>No bound planning tickets observed in this workspace.</p> }
+  <section aria-live="polite" aria-label="Selected ticket detail">
+    @if (detail(); as ticket) {
+      <h2>{{ ticket.title }}</h2><p>{{ ticket.id }} · {{ ticket.lane }}</p>
+      <dl><dt>Baseline forecast</dt><dd>{{ ticket.baseline }}</dd><dt>Revised forecast</dt><dd>{{ ticket.revised }}</dd>
+      <dt>Expected finish</dt><dd>{{ ticket.finish ?? 'Not established' }}</dd><dt>Blocker</dt><dd>{{ ticket.blocker ?? 'No identified blocker' }}</dd>
+      <dt>Decision</dt><dd>{{ ticket.decision }} · {{ ticket.reason }}</dd><dt>Next-day carry-over</dt><dd>{{ ticket.carry }}</dd></dl>
+    } @else { <p>Select a ticket for its forecast and decision.</p> }
+  </section>
+} @else { <p role="status">{{ status() }}</p> }

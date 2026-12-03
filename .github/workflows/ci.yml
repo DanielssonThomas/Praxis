@@ -53,7 +53,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - run: npm ci
-      - run: npm run build:desktop
+      - run: npm run build
       - run: npm run check:desktop-composition
       - run: npm run check:desktop-rust
       - run: npm exec -- playwright install chromium

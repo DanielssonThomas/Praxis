@@ -26,6 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "unlock_overview",
         "lock_overview",
         "read_overview",
+        "read_daily_plan",
         "control_session",
         "unlock_activity",
         "lock_activity",

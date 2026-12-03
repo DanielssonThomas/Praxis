@@ -1,9 +1,20 @@
-use crate::models::overview::{OverviewPageRequest, OverviewProjection};
+use crate::models::overview::{DailyPlanView, OverviewPageRequest, OverviewProjection};
 use crate::models::session_control::{SessionControl, SessionControlRequest};
 use crate::models::workflow_error::WorkflowError;
 use crate::services::{host_http::HostClient, overview, session_control};
 use crate::state::{host::ManagedHost, operator::OperatorSessions};
 use tauri::State;
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn read_daily_plan(
+    client: State<'_, HostClient>,
+    host: State<'_, ManagedHost>,
+    sessions: State<'_, OperatorSessions>,
+    from_manager: bool,
+) -> Result<DailyPlanView, WorkflowError> {
+    overview::daily_plan(&client, &host, &sessions, from_manager).await
+}
 
 #[tauri::command]
 #[specta::specta]
