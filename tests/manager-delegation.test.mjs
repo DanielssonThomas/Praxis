@@ -922,6 +922,40 @@ test("native done needs exact owner settlement and preserves dirty approved work
   assert.equal(settled.retention, "review");
   const current = await f.request({ kind: "list", workspaceId: f.workspaceId });
   assert.equal(current.body.requests[0].result.runId, "11");
+  // An existing pre-launch receipt has no cleanup field: the browser prerequisite
+  // was rejected before a capacity lease or native owner could be created.
+  const browserFailure = { stage: "post_work", status: "unavailable", sourceIdentity: settled.result.sourceIdentity,
+    detail: "The current checkout needs its compatible prepared browser binaries." };
+  for (const application of [
+    { ...browserFailure, cleanup: "unverified" },
+    { ...browserFailure, detail: "A different prerequisite is unavailable." },
+    { ...browserFailure, sourceIdentity: "f".repeat(64) },
+  ]) {
+    const state = f.store.workerWorktrees.findRequest(requestId);
+    assert.ok(f.store.workerWorktrees.advance(state, { result: { ...settled.result, application } }));
+    assert.equal((await f.request({ kind: "list", workspaceId: f.workspaceId })).body.requests[0].result.retryAvailable, false);
+    assert.equal((await f.request(retry)).status, 409);
+  }
+  assert.ok(f.store.workerWorktrees.advance(f.store.workerWorktrees.findRequest(requestId), { result: { ...settled.result, application: browserFailure } }));
+  assert.equal((await f.request({ kind: "list", workspaceId: f.workspaceId })).body.requests[0].result.retryAvailable, true);
+  assert.equal((await f.request({ ...retry, runId: "12" })).status, 409);
+  const otherWorkspace = await f.addWorkspace("Wrong retry workspace");
+  assert.equal((await f.request({ ...retry, workspaceId: otherWorkspace })).status, 409);
+  f.store.workspaces.select(f.workspaceId);
+  await writeFile(join(allocation.path, "marker.txt"), "Different source after review\n");
+  assert.equal((await f.request(retry)).status, 200);
+  const changedSource = await until(() => {
+    const result = f.store.workerWorktrees.findRequest(requestId).record.result;
+    return result?.status === "review_required" ? result : false;
+  }, "The changed source was not fenced", 5_000);
+  assert.match(changedSource.detail, /source or its ownership could not be verified/i);
+  assert.equal(changedSource.application, undefined);
+  await writeFile(join(allocation.path, "marker.txt"), "Changed by controlled worker\n");
+  assert.ok(f.store.workerWorktrees.advance(f.store.workerWorktrees.findRequest(requestId), { result: { ...settled.result, application: browserFailure } }));
+  const outcomes = await Promise.all([f.request(retry), f.request(retry)]);
+  assert.deepEqual(outcomes.map(({ status }) => status).sort(), [200, 409]);
+  await until(() => f.store.workerWorktrees.findRequest(requestId).record.result.status === "review_required",
+    "The existing pre-launch result did not resume", 5_000);
   const retained = f.store.workerWorktrees.findRequest(requestId);
   assert.ok(f.store.workerWorktrees.advance(retained, { result: { ...settled.result, status: "interrupted" } }));
   assert.equal((await f.request({ ...retry, runId: "12" })).status, 409);

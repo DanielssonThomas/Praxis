@@ -19,6 +19,7 @@ import type { ManagerWorkflow } from "./manager-workflow.js";
 import { readManagerInitSettings } from "./manager-onboarding.js";
 import { settingsPath } from "@praxis/settings";
 import { workerKnowledgeFacts } from "./project-knowledge.js";
+import { missingPreparedBrowsers } from "./worker-application/index.js";
 
 export const localDelegationActor = "principal_praxis_local_delegation";
 export type WorkerProfileAuthority = {
@@ -317,6 +318,9 @@ export function canRetryVerification(result: ManagedWorkerResult | undefined): b
   if (result?.status === "interrupted") return true;
   if (result?.status !== "review_required") return false;
   if (!result.application) return result.sourceIdentity === undefined;
+  if (result.application.status === "unavailable" && result.application.stage === "post_work" &&
+      result.application.cleanup === undefined && result.application.detail === missingPreparedBrowsers &&
+      result.sourceIdentity !== undefined && result.application.sourceIdentity === result.sourceIdentity) return true;
   return result.application.cleanup === "closed"
     && (result.application.status === "failed" || result.application.status === "interrupted");
 }
