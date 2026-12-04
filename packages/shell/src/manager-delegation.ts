@@ -232,6 +232,7 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
   });
   const lifecycle = heldCard && store.workerWorktrees;
   const heldIntakes = heldCard && store.ticketIntake;
+  const planReservations = heldCard && store.dailyPlanReservations;
   verify();
   return store.recordManagerDelegation({
     workspaceId, taskId, sessionId, requestId, inputDigest, title: objective, repositoryId: repo, checkoutId: checkout, base,
@@ -250,6 +251,8 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
       const prior = store.managerDelegations.latestHeld(workspaceId, heldCard.board, heldCard.card);
       if (prior) {
         const worker = lifecycle && lifecycle.findRequest(prior.requestId)?.record;
+        const reservation = prior.dailyPlan && planReservations?.get(prior.requestId);
+        const provenNoStart = reservation?.phase === "reconciled" && reservation.proof.disposition === "no-start";
         const details = store.getEvent(prior.requestId)?.details;
         const terminal = details?.type === "action_request" && store.eventsFor(details.action.id).some(({ details: entry }) => {
           if (entry?.type !== "action_lifecycle" || entry.requestId !== prior.requestId) return false;
@@ -258,7 +261,7 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
             || (stage === "decision" && ["deny", "invalidated", "expired"].includes(value.kind))
             || (stage === "settlement" && value.outcome === "invalidated");
         });
-        if (!terminal || (worker && worker.dispatch !== "unsubmitted")) {
+        if ((!terminal && !provenNoStart) || (worker && worker.dispatch !== "unsubmitted")) {
           throw new OperationalStoreError("identity_conflict", "This ticket already has an approval or a prepared worker.");
         }
       }

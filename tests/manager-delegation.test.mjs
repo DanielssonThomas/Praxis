@@ -1101,6 +1101,27 @@ test("Daily plan approval holds one native dispatch through loss and restart", {
   assert.deepEqual(f.board.submissions, []);
   assert.equal(releases, 0);
 
+  const nativeRefusal = await submit(randomUUID());
+  const nativeReview = await f.approvals.inspect(nativeRefusal.requestId);
+  f.board.adoptPreparedWorktree = async () => ({ denied: "qualifying native refusal fixture" });
+  const settlementFault = new DatabaseSync(f.database);
+  try {
+    settlementFault.exec(`CREATE TRIGGER interrupt_no_start BEFORE INSERT ON daily_plan_reconciliation
+      BEGIN SELECT RAISE(ABORT,'interrupted native settlement'); END`);
+    const result = await f.approvals.decide({ requestId: nativeRefusal.requestId, approvalId: nativeReview.approval.id, decision: "approve" });
+    assert.equal(result.state, "uncertain");
+  } finally {
+    settlementFault.exec("DROP TRIGGER interrupt_no_start");
+    settlementFault.close();
+  }
+  const unsettled = f.store.workerWorktrees.findRequest(nativeRefusal.requestId);
+  assert.equal(unsettled.record.adoption.card, nativeId);
+  assert.equal(f.store.dailyPlanReservations.get(nativeRefusal.requestId).phase, "uncertain");
+  assert.ok(f.store.workerWorktrees.advance(unsettled, { ownerPid: 2147483647 }));
+  await f.runtime.refreshDailyDispatch();
+  assert.equal(f.store.workerWorktrees.findRequest(nativeRefusal.requestId).record.dispatch, "unsubmitted");
+  assert.equal(f.store.dailyPlanReservations.get(nativeRefusal.requestId).proof.disposition, "no-start");
+
   const submissionId = randomUUID();
   const pending = await submit(submissionId);
   assert.equal((await submit(submissionId)).requestId, pending.requestId);
@@ -1146,6 +1167,9 @@ test("Daily plan approval holds one native dispatch through loss and restart", {
     await restart.refreshDailyDispatch();
     assert.equal(f.store.workerWorktrees.findRequest(pending.requestId).record.native.runId, "7");
     assert.equal(f.store.dailyPlanReservations.get(pending.requestId).phase, "uncertain");
+    const inspected = await f.approvals.inspect(pending.requestId);
+    assert.equal(inspected.state, "resolved");
+    assert.equal(inspected.native.status, "running");
     nativeStatus = "done";
     await restart.refreshDailyDispatch();
     const saved = f.store.workerWorktrees.findRequest(pending.requestId);

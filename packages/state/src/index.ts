@@ -372,6 +372,23 @@ export class OperationalStore {
     });
   }
 
+  settleDeclinedDailyPlanDispatch(current: Parameters<WorkerWorktrees["advance"]>[0], evidenceId: ReturnType<typeof eventIdSchema.parse>) {
+    const reservations = this.dailyPlanReservations;
+    const lifecycle = this.workerWorktrees;
+    const { requestId, dispatch, adoption } = current.record;
+    if (!adoption || (dispatch !== "submitting" && dispatch !== "uncertain")) return;
+    return this.#transaction(() => {
+      if (reservations.get(requestId)?.phase !== "uncertain") return;
+      const stopped = lifecycle.advance(current, {
+        dispatch: "unsubmitted", adoption: undefined, preparation: "interrupted", retention: "unverified",
+      });
+      if (!stopped) return;
+      reservations.reconcileCurrent(requestId, { disposition: "no-start", evidenceId });
+      lifecycle.releaseReporting(requestId);
+      return stopped;
+    });
+  }
+
   close(): void {
     if (this.#database.isOpen) storage("close", () => this.#database.close());
   }

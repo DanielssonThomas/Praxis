@@ -692,6 +692,13 @@ export class HermesWorktreeService implements TaskDelegation {
       if (!resolved) throw uncertain();
       return resolved;
     }
+    const recorded = this.reconcileDailyDispatch(request, expected);
+    if (recorded) {
+      await this.grants();
+      const current = this.reconcileDailyDispatch(request, expected);
+      if (current) return current;
+      throw invalidated();
+    }
     const plan = await this.plan(request).catch(() => { throw invalidated(); });
     if (plan.scopeDigest !== expected) throw invalidated();
     const record: Allocation = {
@@ -852,12 +859,10 @@ export class HermesWorktreeService implements TaskDelegation {
       if (adoption) {
         const adopted = await this.board.adoptPreparedWorktree(adoption);
         if ("denied" in adopted && managed?.dailyPlan && held && intake && this.matchesHeldCard(held, intake)) {
-          const refused = this.lifecycle.advance(state, {
-            dispatch: "unsubmitted", adoption: undefined, preparation: "interrupted", retention: "unverified",
-          });
+          const refused = this.store.settleDeclinedDailyPlanDispatch(state,
+            eventIdSchema.parse(`event_${fingerprint([record.requestId, adoption.operation, adoption.digest, adopted.denied])}`));
           if (!refused) throw uncertain();
           state = refused;
-          this.reconcileDailyPlan(managed, "no-start", [adoption.operation, adoption.digest, adopted.denied]);
           throw invalidated();
         }
         if (!("released" in adopted)) throw uncertain();
@@ -887,6 +892,23 @@ export class HermesWorktreeService implements TaskDelegation {
 
   dailyDispatchPreview() {
     return previewDailyDispatch(this.store, this.database, this.board);
+  }
+
+  reconcileDailyDispatch(request: Request, expected?: string): RuntimeSessionSnapshot | undefined {
+    const managed = this.managed(request);
+    if (!managed?.dailyPlan || !this.authorizesLocal(request)) return;
+    const { heldCard } = managed;
+    const worker = this.lifecycle.findRequest(managed.requestId)?.record;
+    const reservation = this.store.dailyPlanReservations.get(managed.requestId);
+    if (!heldCard || !worker?.adoption || !reservation || (expected && worker.scopeDigest !== expected) ||
+        worker.board !== this.board.worktreeBoard || worker.source.workspaceId !== managed.workspaceId ||
+        worker.adoption.card !== heldCard.card || worker.adoption.intakeKey !== heldCard.intakeKey || !this.heldIntake(managed)) return;
+    if (reservation.phase === "reconciled") {
+      const native = reservation.proof.native;
+      if (native?.card === heldCard.card && native.workerId === worker.id) return { ...snapshot(worker), status: "completed" };
+    } else if (worker.native?.taskId === heldCard.card) {
+      return snapshot(worker);
+    }
   }
 
   async refreshDailyDispatch() {
@@ -920,10 +942,6 @@ export class HermesWorktreeService implements TaskDelegation {
       if (!intake || !this.matchesHeldCard(held, intake)) return;
       const plan = await this.plan(request);
       if (plan.scopeDigest !== record.scopeDigest || plan.board !== record.board) return;
-      const observedCheckout = await verifyWorkerPreparation(record);
-      if (!record.staged || !record.staged.ownerIdentity ||
-          fingerprint({ ...observedCheckout, ownerIdentity: record.staged.ownerIdentity }) !== fingerprint(record.staged) ||
-          await inspectWorktreeRetention(record) !== "clean") return;
       const confirmReporting = await observeWorkerScope(managed, this.workers, this.lifecycle,
         () => this.readGrants(readFileSync(this.authorityFile, "utf8")), this.operatorDigest, true);
       const descriptor = await this.board.prepareHeldCardAdoption(adoption.operation, {
@@ -933,6 +951,10 @@ export class HermesWorktreeService implements TaskDelegation {
       });
       if (descriptor.operation !== adoption.operation || descriptor.digest !== adoption.digest) return;
       if (await this.board.observePreparedWorktree(scope(record))) return; // A late owner receipt gets read back without replay.
+      const observedCheckout = await verifyWorkerPreparation(record);
+      if (!record.staged || !record.staged.ownerIdentity ||
+          fingerprint({ ...observedCheckout, ownerIdentity: record.staged.ownerIdentity }) !== fingerprint(record.staged) ||
+          await inspectWorktreeRetention(record) !== "clean") return;
       requireScope();
       const fresh = this.finalAdmission(request, record.taskId);
       if (fingerprint(fresh) !== fingerprint(plan.admission) || !approved() || !this.matchesHeldCard(held, intake)) return;
@@ -943,23 +965,20 @@ export class HermesWorktreeService implements TaskDelegation {
       const reply = await this.board.adoptPreparedWorktree(descriptor);
       if ("released" in reply) this.lifecycle.advance(claimed, { dispatch: "queued", native: { taskId: reply.card, status: reply.released } });
       if ("denied" in reply && this.matchesHeldCard(held, intake)) {
-        const stopped = this.lifecycle.advance(claimed, { dispatch: "unsubmitted", adoption: undefined, preparation: "interrupted", retention: "unverified" });
-        if (stopped) {
-          this.reconcileDailyPlan(managed, "no-start", [adoption.operation, adoption.digest, reply.denied]);
-          this.lifecycle.releaseReporting(record.requestId);
-        }
+        this.store.settleDeclinedDailyPlanDispatch(claimed,
+          eventIdSchema.parse(`event_${fingerprint([record.requestId, adoption.operation, adoption.digest, reply.denied])}`));
       }
     } catch { /* The same exact approval remains held when recovery is inconclusive. */ }
   }
 
-  private reconcileDailyPlan(managed: ManagedDelegation, disposition: "no-start" | "completed", proof: unknown,
-    native?: { card: string; runId: string; workerId: string }) {
+  private reconcileDailyPlan(managed: ManagedDelegation, proof: NonNullable<Allocation["adoption"]>,
+    native: { card: string; runId: string; workerId: string }) {
     if (!managed.dailyPlan) return;
     const ledger = this.store.dailyPlanReservations;
     const reservation = ledger.get(managed.requestId);
     if (!reservation || reservation.phase === "reconciled") return;
-    ledger.reconcile(managed.requestId, { disposition, ...(native && { native }),
-      evidenceId: eventIdSchema.parse(`event_${fingerprint([managed.requestId, disposition, proof])}`) });
+    ledger.reconcile(managed.requestId, { disposition: "completed", native,
+      evidenceId: eventIdSchema.parse(`event_${fingerprint([managed.requestId, proof, native])}`) });
   }
 
   list() {
@@ -1245,7 +1264,7 @@ export class HermesWorktreeService implements TaskDelegation {
     if (settled && workerSettled) this.lifecycle.releaseReporting(record.requestId);
     if (managed?.dailyPlan && settled && workerSettled && native.outcome === "completed" &&
         record.adoption?.card === native.taskId && native.runId) {
-      this.reconcileDailyPlan(managed, "completed", record.adoption,
+      this.reconcileDailyPlan(managed, record.adoption,
         { card: native.taskId, runId: native.runId, workerId: record.id });
     }
     if (settledFailure) {

@@ -119,22 +119,22 @@ export class DailyPlanReservations {
     const scope = planResourceScope(request.scope);
     if (!scope) throw new RangeError('Invalid repository-relative reservation scope');
     const limit = BigInt(amount.parse(allowanceMicros));
-      const existing = this.get(request.requestId);
-      if (existing) {
-        if (JSON.stringify(existing.request) !== payload) return waiting('identity-conflict', request.requestId);
-        return existing.phase === 'reconciled' ? { status: 'reconciled', reservation: existing } : { status: existing.phase, reservation: existing };
-      }
-      const { active, spent } = this.occupancy(request.budget.period, request.budget.currency);
-      for (const other of active) {
-        if (other.ticketId === request.ticketId) return waiting('ticket', request.ticketId, other.ticketId);
-        if (other.workerId === request.workerId) return waiting('capacity', request.workerId, other.ticketId);
-        const conflict = planResourceConflict(scope, planResourceScope(other.scope)!, request.repo === other.repo, true);
-        if (conflict) return waiting(conflict.code, conflict.resource, other.ticketId);
-      }
-      if (spent + BigInt(request.budget.micros) > limit) return waiting('budget', `${request.budget.currency}:${request.budget.period}`);
-      // All three claims are the same row: no claim can be published or recovered independently.
-      this.db.prepare("INSERT INTO daily_plan_reservation VALUES (?, ?, 'reserved')").run(request.requestId, payload);
-      return { status: 'reserved', reservation: { request, phase: 'reserved' } };
+    const existing = this.get(request.requestId);
+    if (existing) {
+      if (JSON.stringify(existing.request) !== payload) return waiting('identity-conflict', request.requestId);
+      return existing.phase === 'reconciled' ? { status: 'reconciled', reservation: existing } : { status: existing.phase, reservation: existing };
+    }
+    const { active, spent } = this.occupancy(request.budget.period, request.budget.currency);
+    for (const other of active) {
+      if (other.ticketId === request.ticketId) return waiting('ticket', request.ticketId, other.ticketId);
+      if (other.workerId === request.workerId) return waiting('capacity', request.workerId, other.ticketId);
+      const conflict = planResourceConflict(scope, planResourceScope(other.scope)!, request.repo === other.repo, true);
+      if (conflict) return waiting(conflict.code, conflict.resource, other.ticketId);
+    }
+    if (spent + BigInt(request.budget.micros) > limit) return waiting('budget', `${request.budget.currency}:${request.budget.period}`);
+    // All three claims are the same row: no claim can be published or recovered independently.
+    this.db.prepare("INSERT INTO daily_plan_reservation VALUES (?, ?, 'reserved')").run(request.requestId, payload);
+    return { status: 'reserved', reservation: { request, phase: 'reserved' } };
   }
 
   markUncertain(requestId: string): Reservation {
@@ -149,19 +149,22 @@ export class DailyPlanReservations {
 
   /** Internal host boundary. The reconciliation owner verifies the external outcome before recording its evidence here. */
   reconcile(requestId: string, verified: Proof): Reconciled {
+    return this.transaction(() => this.reconcileCurrent(requestId, verified));
+  }
+
+  /** Called by the host inside an existing worktree transaction. */
+  reconcileCurrent(requestId: string, verified: Proof): Reconciled {
     const proof = proofSchema.parse(verified);
-    return this.transaction(() => {
-      const current = this.get(requestId);
-      if (!current) throw new Error('Unknown reservation request');
-      if (current.phase === 'reconciled') {
-        if (JSON.stringify(current.proof) === JSON.stringify(proof)) return current;
-        throw new Error('Conflicting terminal reservation evidence');
-      }
-      this.db.prepare('INSERT INTO daily_plan_reconciliation (request_id, disposition, evidence_id) VALUES (?, ?, ?)')
-        .run(requestId, proof.disposition, proof.evidenceId);
-      if (proof.native) this.db.prepare('INSERT INTO daily_plan_native_result VALUES (?, ?)')
-        .run(requestId, JSON.stringify(proof.native));
-      return { request: current.request, phase: 'reconciled', proof };
-    });
+    const current = this.get(requestId);
+    if (!current) throw new Error('Unknown reservation request');
+    if (current.phase === 'reconciled') {
+      if (JSON.stringify(current.proof) === JSON.stringify(proof)) return current;
+      throw new Error('Conflicting terminal reservation evidence');
+    }
+    this.db.prepare('INSERT INTO daily_plan_reconciliation (request_id, disposition, evidence_id) VALUES (?, ?, ?)')
+      .run(requestId, proof.disposition, proof.evidenceId);
+    if (proof.native) this.db.prepare('INSERT INTO daily_plan_native_result VALUES (?, ?)')
+      .run(requestId, JSON.stringify(proof.native));
+    return { request: current.request, phase: 'reconciled', proof };
   }
 }

@@ -34,6 +34,7 @@ export interface TaskDelegation {
   localVisibility?(request: ActionRequest): boolean | undefined;
   sessionForDisplay?(request: ActionRequest): Promise<SessionId | undefined>;
   reconcileReviewedArchive?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
+  reconcileDailyDispatch?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
   preview(request: ActionRequest): Promise<string | DelegationScope | undefined>;
   execute(request: ActionRequest, scopeDigest: string): Promise<RuntimeSessionSnapshot>;
 }
@@ -437,6 +438,11 @@ export class ApprovalService {
     if (request.action.kind === "task.archive" && (settlement?.outcome === "uncertain" ||
         (!settlement && this.#readStage(request, "decision")?.kind === "approve"))) {
       const native = this.#taskDelegation?.reconcileReviewedArchive?.(request);
+      if (native) return { ...request, state: "resolved", native };
+    }
+    if (request.action.kind === "task.delegate" && (settlement?.outcome === "uncertain" ||
+        (!settlement && this.#readStage(request, "decision")?.kind === "approve"))) {
+      const native = this.#taskDelegation?.reconcileDailyDispatch?.(request);
       if (native) return { ...request, state: "resolved", native };
     }
     if (settlement !== undefined) return { ...request, state: settlement.outcome, reason: settlement.reason };
