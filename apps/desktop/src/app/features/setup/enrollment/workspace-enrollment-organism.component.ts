@@ -4,10 +4,10 @@ import { DesktopBridge } from "../../../native/desktop-bridge.service";
 import { WorkspaceOperatorService } from "../../../native/workspace-operator.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
 import { OperatorUnlockMolecule } from "../../../ui/operator-unlock/operator-unlock-molecule.component";
+import { GuidedWorkerMolecule } from "../../../ui/prepared-worker/guided-worker-molecule.component";
 import { ProjectPreparationMolecule } from "../../../ui/project-preparation/project-preparation-molecule.component";
 import { RepositoryDiscoveryMolecule } from "../../../ui/repository-discovery/repository-discovery-molecule.component";
 import { FirstTicketIntent } from "../../../ui/ticket-intake/first-ticket-intent.service";
-import { GuidedWorkerMolecule } from "./guided-worker-molecule.component";
 
 @Component({
   selector: "praxis-workspace-enrollment",

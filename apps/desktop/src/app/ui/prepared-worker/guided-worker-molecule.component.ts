@@ -1,7 +1,7 @@
 import { Component, DestroyRef, computed, inject, input, signal } from "@angular/core";
-import type { GuidedWorkerReview } from "../../../../generated/desktop-ipc";
-import { DesktopBridge } from "../../../native/desktop-bridge.service";
-import { ButtonAtom } from "../../../ui/button/button-atom.component";
+import type { GuidedWorkerReview } from "../../../generated/desktop-ipc";
+import { DesktopBridge } from "../../native/desktop-bridge.service";
+import { ButtonAtom } from "../button/button-atom.component";
 
 @Component({
   selector: "praxis-guided-worker",

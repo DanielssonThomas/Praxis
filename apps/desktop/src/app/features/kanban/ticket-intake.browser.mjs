@@ -86,6 +86,66 @@ test('resumed guide opens only the verified result attached to the original firs
   assert.equal(await page.getByRole('dialog', { name: 'Different completed ticket' }).count(), 0);
 });
 
+function installDeferredWorkerFixture() {
+  const invoke = window.__TAURI_INTERNALS__.invoke;
+  const worker = { name: 'praxis-guided-fixture', provider: 'custom', model: 'fixture-model',
+    reviewId: 'approved-scope', problem: null };
+  const ownIdentity = 'e'.repeat(64);
+  const inspect = () => ({ ...worker,
+    ...(sessionStorage.getItem('prepared-guided-worker')
+      ? { status: 'ready', identity: ownIdentity } : { status: 'available', identity: null }) });
+  window.firstTicketWorkerCalls = [];
+  window.__TAURI_INTERNALS__.invoke = (command, args) => {
+    if (command === 'inspect_setup') return { guidedWorker: inspect() };
+    if (command === 'apply_setup') {
+      window.firstTicketWorkerCalls.push(args.request);
+      sessionStorage.setItem('prepared-guided-worker', '1');
+      return { guidedWorker: inspect() };
+    }
+    if (command === 'manager_delegation' && ['read_profile', 'select_profile'].includes(args.request.kind)) {
+      if (args.request.kind === 'select_profile') {
+        window.firstTicketWorkerCalls.push(args.request);
+        sessionStorage.setItem('selected-guided-worker', '1');
+      }
+      const selected = sessionStorage.getItem('selected-guided-worker');
+      return { workspaceId: args.request.workspaceId, profile: selected ? worker : null,
+        availability: selected ? 'ready' : 'profile_required' };
+    }
+    if (command === 'kanban_intake') window.firstTicketWorkerCalls.push({ intake: args.request.action });
+    return invoke(command, args);
+  };
+}
+
+test('a deferred Worker can be set up from the original first ticket after registration', async t => {
+  const options = { deviceOperator: true, workspaceInit: { workspaceId: 'workspace_local', state: 'ready' }, skills: [] };
+  const initialize = `(${installManagerFixture})(${JSON.stringify(options)});(${installFirstTicketFixture})();(${installDeferredWorkerFixture})();`;
+  const page = await open(t, { width: 1280, height: 800 }, 'first-ticket-deferred-worker', '#/kanban', { initialize });
+  const guide = page.getByRole('region', { name: 'First ticket' });
+  const recovery = guide.getByText('Set up a dedicated Worker', { exact: true });
+  await guide.getByText('First ticket saved').waitFor();
+  await recovery.click();
+  const worker = guide.getByRole('region', { name: 'Dedicated Worker' });
+  await worker.getByRole('button', { name: 'Review dedicated Worker' }).click();
+  await worker.getByText('fixture-model', { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.firstTicketWorkerCalls), []);
+  await worker.getByRole('button', { name: 'Approve dedicated Worker' }).click();
+  await worker.getByRole('button', { name: 'Use this Worker' }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.firstTicketWorkerCalls), [
+    { approved: true, provider: null, agentImport: null, guidedWorker: 'approved-scope' },
+  ]);
+  await page.reload();
+  await recovery.click();
+  await worker.getByRole('button', { name: 'Review dedicated Worker' }).click();
+  await worker.getByRole('button', { name: 'Use this Worker' }).click();
+  await worker.getByText('Prepared Worker selected', { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.firstTicketWorkerCalls), [{
+    kind: 'select_profile', workspaceId: 'workspace_local', profile: 'praxis-guided-fixture',
+    preserveExisting: true, expectedIdentity: 'e'.repeat(64),
+  }]);
+  await guide.getByRole('button', { name: 'Open first ticket' }).click();
+  await page.getByRole('dialog', { name: 'Original first ticket' }).getByText('t_aabbccdd', { exact: true }).waitFor();
+});
+
 test('Manager offers the first-ticket entry only in its verified original workspace', async t => {
   const initialize = `
     localStorage.setItem('praxis.first-ticket-workspace.v1', 'workspace_local');

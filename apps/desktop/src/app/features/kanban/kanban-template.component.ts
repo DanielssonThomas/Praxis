@@ -3,12 +3,13 @@ import { FirstTicketIntent } from "../../ui/ticket-intake/first-ticket-intent.se
 import { TicketIntakeMolecule } from '../../ui/ticket-intake/ticket-intake-molecule.component';
 import { ButtonAtom } from "../../ui/button/button-atom.component";
 import { OperatorUnlockMolecule } from "../../ui/operator-unlock/operator-unlock-molecule.component";
+import { GuidedWorkerMolecule } from "../../ui/prepared-worker/guided-worker-molecule.component";
 import { KanbanBoardOrganism } from "./kanban-board-organism.component";
 import { KanbanService } from "./kanban.service";
 
 @Component({
   selector: "praxis-kanban",
-  imports: [ButtonAtom, OperatorUnlockMolecule, KanbanBoardOrganism, TicketIntakeMolecule],
+  imports: [ButtonAtom, OperatorUnlockMolecule, KanbanBoardOrganism, TicketIntakeMolecule, GuidedWorkerMolecule],
   providers: [KanbanService],
   templateUrl: "./kanban-template.component.html",
   styleUrl: "./kanban-template.component.css",
@@ -19,6 +20,9 @@ export class KanbanTemplate {
   protected readonly kanban = inject(KanbanService);
   private readonly intent = inject(FirstTicketIntent);
   private readonly board = viewChild(KanbanBoardOrganism);
+  private readonly workerSetup = viewChild(GuidedWorkerMolecule);
+  protected readonly workerSetupBusy = computed(() => this.workerSetup()?.busy() === true);
+  protected readonly workerSetupBlocked = computed(() => this.kanban.busy() || this.drafting() || this.guiding());
   protected readonly firstRunWorkspace = computed(() => {
     const workspaceId = this.kanban.selectedWorkspaceId();
     return workspaceId && (this.intent.workspaceId() === workspaceId || this.kanban.firstTicket()) ? workspaceId : null;
@@ -28,6 +32,7 @@ export class KanbanTemplate {
     return execution && execution.workspaceId === this.firstRunWorkspace() && execution.board === this.kanban.firstTicket()?.board
       ? execution.worker : undefined;
   });
+  protected readonly canSetUpFirstWorker = computed(() => !this.firstWorker());
   protected readonly firstResult = computed(() => {
     const task = this.kanban.firstTicketTask();
     const worker = this.firstWorker();
@@ -53,7 +58,7 @@ export class KanbanTemplate {
 
   protected openFirstTicket(verified = false): void {
     const ticket = verified ? this.firstResult() : this.kanban.firstTicketTask();
-    if (ticket && !this.kanban.busy() && this.firstRunWorkspace()) this.board()?.open(ticket.nativeId);
+    if (ticket && !this.kanban.busy() && !this.workerSetupBusy() && this.firstRunWorkspace()) this.board()?.open(ticket.nativeId);
   }
 
   protected closeDraft(): void {
