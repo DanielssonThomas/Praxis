@@ -447,6 +447,21 @@ async function approveFixtureRequest(f, requestId) {
   return f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
 }
 
+test("guided Worker selection preserves a previously selected profile", async (t) => {
+  const f = await fixture(t);
+  const select = (profile, preserveExisting) => f.request({ kind: "select_profile", workspaceId: f.workspaceId,
+    profile, ...(preserveExisting && { preserveExisting }) });
+  const stale = await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name,
+    preserveExisting: true, expectedIdentity: "f".repeat(64) });
+  assert.equal(stale.status, 409, "a different physical profile cannot take the reviewed selection");
+  assert.equal((await select(f.profile.name, true)).status, 200);
+  assert.equal((await select(f.profile.name, true)).status, 200, "replay recognizes the same qualified selection");
+  assert.equal((await select(f.second.name, true)).status, 409);
+  const saved = await f.request({ kind: "read_profile", workspaceId: f.workspaceId });
+  assert.equal(saved.body.profile.name, f.profile.name);
+  assert.equal((await select(f.second.name, false)).status, 200, "ordinary Settings retains explicit profile replacement");
+});
+
 test("managed approval rejects a worker without reporting authority before native submission", { timeout: 20_000 }, async (t) => {
   const f = await fixture(t, { reporting: false });
   assert.equal((await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name })).status, 200);

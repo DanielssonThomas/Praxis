@@ -20,6 +20,10 @@ pub(crate) enum ManagerDelegationRequest {
     SelectProfile {
         workspace_id: String,
         profile: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preserve_existing: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_identity: Option<String>,
     },
     RetryVerification {
         workspace_id: String,

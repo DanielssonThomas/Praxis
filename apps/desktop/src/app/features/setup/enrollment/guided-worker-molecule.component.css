@@ -1,0 +1,4 @@
+:host { display: block; min-inline-size: 0; }
+section { display: grid; gap: 0.6rem; }
+h2, p { margin: 0; overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }

@@ -83,7 +83,8 @@ const requestAttempt = z.strictObject({
 const input = z.union([
   z.strictObject({ kind: z.literal("list"), workspaceId: workspaceIdSchema.optional() }),
   z.strictObject({ kind: z.literal("read_profile"), workspaceId: workspaceIdSchema }),
-  z.strictObject({ kind: z.literal("select_profile"), workspaceId: workspaceIdSchema, profile: profileName.nullable() }),
+  z.strictObject({ kind: z.literal("select_profile"), workspaceId: workspaceIdSchema, profile: profileName.nullable(),
+    preserveExisting: z.boolean().optional(), expectedIdentity: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
   z.strictObject({ kind: z.literal("retry_verification"), workspaceId: workspaceIdSchema, requestId: eventIdSchema,
     runId: z.string().regex(/^[1-9][0-9]{0,15}$/) }),
   z.strictObject({ kind: z.literal("select_collaboration"), workspaceId: workspaceIdSchema,
@@ -544,8 +545,10 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
             throw new DelegationError(409, "profile_required", "Choose a separate file-capable Hermes 0.23.5 profile on the managed dispatcher.");
           }
           verify();
-          if (profile && !workers?.matches(profile)) throw new DelegationError(409, "scope_changed", "The native worker profile changed. Verify it again.");
-          store.selectPreparedWorker(data.workspaceId, profile);
+          if ((data.expectedIdentity && profile?.identity !== data.expectedIdentity) || (profile && !workers?.matches(profile))) {
+            throw new DelegationError(409, "scope_changed", "The native worker profile changed. Verify it again.");
+          }
+          store.selectPreparedWorker(data.workspaceId, profile, data.preserveExisting);
         }
         if (data.kind === "retry_verification") {
           if (!retryVerification) throw new DelegationError(503, "unavailable", "The local prepared worker is unavailable.");
