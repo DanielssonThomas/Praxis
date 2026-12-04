@@ -1,0 +1,54 @@
+name: Windows preview operator update verification
+
+on:
+  push:
+    branches: [codex/windows-preview-ui-update-338786b2]
+
+permissions:
+  contents: read
+
+jobs:
+  authentic-in-place-upgrade:
+    runs-on: windows-2025
+    timeout-minutes: 22
+    env:
+      EXPECTED_SOURCE: 338786b2e8791a5bf9652eef0bfbe4eca4a069e4
+      EXPECTED_TREE: 240bcf331f001f4e2524b1e0d8da9426ca0c4544
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: npm ci
+      - name: Build the existing private provider fixture dependencies
+        shell: pwsh
+        run: |
+          node node_modules/typescript/bin/tsc --project packages/contracts/tsconfig.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node node_modules/typescript/bin/tsc --project packages/hermes-runtime/tsconfig.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Confirm exact source and disposable runner
+        shell: pwsh
+        run: |
+          if ((git rev-parse 'HEAD^') -ne $env:EXPECTED_SOURCE -or (git rev-parse 'HEAD^^{tree}') -ne $env:EXPECTED_TREE) { throw 'Unexpected validation source' }
+          $changed = @(git diff --name-only $env:EXPECTED_SOURCE HEAD)
+          if ($changed.Count -ne 8 -or @($changed | Where-Object { $_ -ne '.github/workflows/windows-preview-upgrade-verification.yml' -and $_ -notlike 'tests/runtime/windows-preview-upgrade/*' }).Count) { throw 'This branch must change only the upgrade qualification harness' }
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'A disposable hosted Windows machine is required' }
+      - name: Install authentic .6.1 and upgrade its existing installation
+        shell: pwsh
+        run: |
+          ./tests/runtime/windows-preview-upgrade/run-upgrade.ps1 -ExpectedSource $env:EXPECTED_SOURCE -Evidence (Join-Path $env:RUNNER_TEMP 'windows-preview-upgrade') -OperatorUi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: windows-preview-operator-update-338786b2-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/windows-preview-upgrade/**/*.json
+            ${{ runner.temp }}/windows-preview-upgrade/**/*.png
+            ${{ runner.temp }}/windows-preview-upgrade/provider-stderr.txt
+          if-no-files-found: warn
+          retention-days: 7
