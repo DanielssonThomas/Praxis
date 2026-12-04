@@ -111,9 +111,10 @@ function existingModel(config) {
     api_key: model.api_key ?? custom.api_key, api_mode: model.api_mode ?? custom.api_mode ?? custom.transport };
 }
 
-async function existingHermesModel(homes = existingHermesHomes()) {
+async function existingHermesModel(homes = existingHermesHomes(), managed = false) {
   for (const source of homes) {
     try {
+      if (managed && !await isPhysicalPath(source)) continue;
       const configText = await readLocalFile(join(source, "config.yaml"));
       if (!configText) continue;
       const config = parse(configText, { maxAliasCount: 0, logLevel: "silent" });
@@ -122,8 +123,11 @@ async function existingHermesModel(homes = existingHermesHomes()) {
       if (!model || model.provider === "openai-codex") continue;
       const environment = parseEnv(await readLocalFile(join(source, ".env")) ?? "");
       // A custom endpoint can reuse its own configured key. Environment keys for a hosted API stay bound to that API.
-      const key = modelKey(original, environment) ?? (localModel(model) ? undefined : directKeyForModel(model, process.env));
-      if ((!key && !localModel(model)) || model.default === key) continue;
+      const local = localModel(model);
+      const key = modelKey(original, environment) ?? (managed || local ? undefined : directKeyForModel(model, process.env));
+      const repairable = managed && Object.values(hosted).some((preset) =>
+        preset.provider === model.provider && officialEndpoint(model.base_url, preset.origin));
+      if ((!key && !local && !repairable) || model.default === key) continue;
       const effort = config.agent?.reasoning_effort;
       return { model, key, effort: setupEfforts.includes(effort) ? effort : null };
     } catch {
@@ -135,7 +139,7 @@ async function existingHermesModel(homes = existingHermesHomes()) {
 async function existingProfileChoices(homes, prepared) {
   if (prepared) {
     const [manager, worker] = await Promise.all([
-      existingHermesModel([prepared.manager]), existingHermesModel([prepared.worker]),
+      existingHermesModel([prepared.manager], true), existingHermesModel([prepared.worker], true),
     ]);
     return manager && worker ? { manager, worker } : undefined;
   }
@@ -274,6 +278,7 @@ async function probeExistingHermes(existing, apiKey, request) {
   const supported = Object.keys(hosted).find((provider) => hosted[provider].provider === model.provider &&
     officialEndpoint(model.base_url, hosted[provider].origin));
   if (supported) {
+    if (!key) return { status: "needsCredential", models: [], message: "Enter a replacement API key to test the saved models." };
     await verifyHostedModels(hosted[supported], [model.default], key, request);
   } else if (localModel(model)) {
     const catalog = new URL(model.base_url);

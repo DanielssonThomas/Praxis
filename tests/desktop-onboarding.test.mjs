@@ -125,6 +125,37 @@ test("repair retains distinct Manager and worker model and effort settings", asy
   await assert.rejects(selectedSetupProfiles(selection, request, undefined, { prepared: managed }), /different connections/);
 });
 
+test("a missing managed hosted credential keeps the two model selections available for repair", async (t) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "praxis-managed-key-repair-")));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
+  const prepared = { manager: join(home, "manager"), worker: join(home, "worker") };
+  for (const [role, directory] of Object.entries(prepared)) {
+    await mkdir(directory);
+    await writeFile(join(directory, "config.yaml"), JSON.stringify({
+      model: { provider: "openai-api", default: role + "-fixture-model", base_url: "https://api.openai.com/v1",
+        api_key: "${PRAXIS_MISSING_KEY_FIXTURE}" },
+    }));
+    await writeFile(join(directory, ".env"), role === "manager" ? "PRAXIS_MISSING_KEY_FIXTURE=fixture-existing\n" : "");
+  }
+  const checked = [];
+  const request = async (value, { headers }) => {
+    if (!value.startsWith("https://api.openai.com/")) return Response.json([]);
+    assert.ok(headers.authorization === "Bearer fixture-existing" || headers.authorization === "Bearer fixture-replacement");
+    checked.push(new URL(value).pathname);
+    return new Response("", { status: 200 });
+  };
+  const options = { prepared, requireLive: true };
+  const existing = (await setupProviderOptions(request, undefined, options)).find(({ kind }) => kind === "existingHermes");
+  assert.deepEqual([existing?.managerModel, existing?.workerModel], ["manager-fixture-model", "worker-fixture-model"]);
+  const failed = await setupProviders.testSetupProviderConnection({ kind: "existingHermes" }, request, undefined, options);
+  assert.equal(failed.status, "needsCredential");
+  assert.deepEqual(checked, ["/v1/models/manager-fixture-model"]);
+  const next = await selectedSetupProfiles({ kind: "existingHermes", managerModel: existing.managerModel,
+    workerModel: existing.workerModel, apiKey: "fixture-replacement" }, request, undefined, options);
+  assert.equal(next.worker.model.default, "worker-fixture-model");
+  assert.ok(checked.includes("/v1/models/worker-fixture-model"));
+});
+
 test("approved Setup recovers an empty marker left before an interrupted owner publication", async (t) => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "praxis-setup-interrupted-")));
   t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 3 }));

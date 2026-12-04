@@ -524,7 +524,11 @@ test("Setup displays a connection error when the prepared Manager does not start
 test("Setup and Settings test connections and retry an expired credential in the same control", async (t) => {
   for (const [location, connected] of [["setup", false], ["settings", true]]) {
     const inventory = { ...onboardingInventory, hermesReady: true, hermesVersion: "0.23.5",
-      managerModelReady: true, workerModelReady: false };
+      managerModelReady: true, workerModelReady: false,
+      providers: onboardingInventory.providers.map((provider) => provider.kind !== "existingHermes" ? provider : {
+        ...provider, managerModel: "saved-manager", workerModel: "saved-worker",
+        models: [{ id: "saved-manager", efforts: [] }, { id: "saved-worker", efforts: [] }],
+      }) };
     const settings = { schemaVersion: 1, policy: { axiomEnabled: true, profiles: [] },
       manager: { profile: "praxis-manager", runtime: "hermes", model: null }, worker: { runtime: "hermes", model: null },
       budgets: { maxTaskTokens: null, maxTaskUsd: null }, memory: { enabled: true }, display: { autoPresent: true } };
@@ -534,6 +538,8 @@ test("Setup and Settings test connections and retry an expired credential in the
     });
     const section = page.getByRole("region", { name: "Model connections" });
     const picker = section.getByRole("combobox", { name: "Provider for both profiles" });
+    await picker.selectOption("existingHermes");
+    await section.getByText("Manager uses saved-manager. Worker uses saved-worker.").waitFor();
     await picker.selectOption("ollama");
     await section.getByRole("button", { name: "Test connection" }).click();
     await section.getByText("Ollama connection verified.").waitFor();
