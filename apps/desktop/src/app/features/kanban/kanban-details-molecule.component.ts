@@ -1,6 +1,6 @@
 import { Component, ElementRef, afterRenderEffect, inject, input, output, signal, viewChild } from "@angular/core";
 import { RouterLink } from "@angular/router";
-import type { KanbanForecastRequest, KanbanIssue, KanbanIssueTarget, KanbanTask } from "../../../generated/desktop-ipc";
+import type { KanbanExecutionRequest, KanbanForecastRequest, KanbanIssue, KanbanIssueTarget, KanbanTask } from "../../../generated/desktop-ipc";
 import { ButtonAtom } from "../../ui/button/button-atom.component";
 import { nativeStatusLabel, parseIssueTarget } from "./kanban.model";
 import { KanbanService } from "./kanban.service";
@@ -31,7 +31,9 @@ export class KanbanDetailsMolecule {
   ] as const;
   protected readonly forecastError = signal<string | null>(null);
   protected readonly preview = signal<{ run: string; attempt: number; image: string } | null>(null);
+  protected readonly interactivePreview = signal<Extract<KanbanExecutionRequest, { kind: "close_preview" }> | null>(null);
   private forecastRequest?: { key: string; id: string };
+  private archiveRequest?: { key: string; id: string };
   readonly openIssue = output<KanbanIssueTarget>();
   readonly invalidIssue = output<string>();
   protected readonly nativeStatusLabel = nativeStatusLabel;
@@ -61,10 +63,27 @@ export class KanbanDetailsMolecule {
     if (!execution) return;
     this.preview.set(null);
     const { workspaceId, board } = execution;
-    const image = await this.kanban.ticketExecution({ kind: "preview", workspaceId, board, nativeId: task.nativeId, runId, attempt });
+    const receipt = await this.kanban.ticketExecution({ kind: "preview", workspaceId, board, nativeId: task.nativeId, runId, attempt });
     const current = this.task();
-    if (image && current?.nativeId === task.nativeId && current.execution?.workspaceId === workspaceId &&
-        current.execution.board === board) this.preview.set({ image, run: runId, attempt });
+    if (receipt?.kind === "preview" && current?.nativeId === task.nativeId && current.execution?.workspaceId === workspaceId &&
+        current.execution.board === board) this.preview.set({ image: "data:image/png;base64," + receipt.pngBase64, run: runId, attempt });
+  }
+
+  protected async startInteractivePreview(task: KanbanTask, runId: string): Promise<void> {
+    const execution = task.execution;
+    if (!execution) return;
+    const { workspaceId, board } = execution, nativeId = task.nativeId;
+    const scope = { workspaceId, board, nativeId, runId };
+    const receipt = await this.kanban.ticketExecution({ ...scope, kind: "open_preview" });
+    if (receipt?.kind !== "open_preview") return;
+    const close = { ...scope, kind: "close_preview" as const, previewId: receipt.previewId };
+    if (this.task()?.nativeId === nativeId && this.task()?.execution?.workspaceId === workspaceId) this.interactivePreview.set(close);
+    else await this.kanban.ticketExecution(close);
+  }
+
+  protected async stopInteractivePreview(): Promise<void> {
+    const close = this.interactivePreview();
+    if (close && (await this.kanban.ticketExecution(close))?.kind === "close_preview") this.interactivePreview.set(null);
   }
 
   protected retry(task: KanbanTask, runId: string): void {
@@ -72,6 +91,17 @@ export class KanbanDetailsMolecule {
     if (execution) void this.kanban.ticketExecution({
       kind: "retry", workspaceId: execution.workspaceId, board: execution.board, nativeId: task.nativeId, runId,
     });
+  }
+
+  protected async archive(task: KanbanTask, runId: string): Promise<void> {
+    const execution = task.execution;
+    if (!execution) return;
+    const scope = { workspaceId: execution.workspaceId, board: execution.board, nativeId: task.nativeId, runId };
+    const key = JSON.stringify(scope);
+    if (this.archiveRequest?.key !== key) this.archiveRequest = { key, id: crypto.randomUUID() };
+    if ((await this.kanban.ticketExecution({ ...scope, kind: "archive", submissionId: this.archiveRequest.id }))?.kind === "archive") {
+      this.archiveRequest = undefined;
+    }
   }
 
   protected submit(event: SubmitEvent, task: KanbanTask, input: HTMLInputElement): void {

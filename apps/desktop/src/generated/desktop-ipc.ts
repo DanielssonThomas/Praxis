@@ -86,7 +86,7 @@ export type ActivityCard_Deserialize = {
 	actorId: string,
 	action: ActivityAction,
 	targetName?: string | null,
-	heldTicket?: ActivityHeldTicketReview | null,
+	heldTicket?: ActivityHeldTicketReview_Deserialize | null,
 	phase: ActivityPhase,
 };
 
@@ -95,16 +95,30 @@ export type ActivityCard_Serialize = {
 	actorId: string,
 	action: ActivityAction,
 	targetName?: string,
-	heldTicket?: ActivityHeldTicketReview,
+	heldTicket?: ActivityHeldTicketReview_Serialize,
 	phase: ActivityPhase,
 };
 
-export type ActivityHeldTicketReview = {
+export type ActivityHeldTicketReview = ActivityHeldTicketReview_Serialize | ActivityHeldTicketReview_Deserialize;
+
+export type ActivityHeldTicketReview_Deserialize = {
 	nativeId: string,
 	title: string,
 	refName: string,
 	revision: string,
 	allowedPaths: string[],
+	archiveRunId?: string | null,
+	verifiedSource?: string | null,
+};
+
+export type ActivityHeldTicketReview_Serialize = {
+	nativeId: string,
+	title: string,
+	refName: string,
+	revision: string,
+	allowedPaths: string[],
+	archiveRunId?: string,
+	verifiedSource?: string,
 };
 
 export type ActivityPhase = { state: "processing" } | { state: "attention"; approval: ApprovalReference; expiresAt: string } | { state: "resolved"; native: SessionSnapshot } | { state: "denied" } | { state: "expired"; reason: string } | { state: "invalidated"; reason: string } | { state: "refused"; reason: string } | { state: "uncertain"; reason: string } | { state: "escalated"; reason: string };
@@ -997,6 +1011,13 @@ export type JiraTransition_Serialize = {
 	fields: JiraMetadataField_Serialize[],
 };
 
+export type KanbanArchiveReceipt = {
+	operation: string,
+	digest: string,
+	card: string,
+	run: number,
+};
+
 export type KanbanBoard = KanbanBoard_Serialize | KanbanBoard_Deserialize;
 
 export type KanbanBoard_Deserialize = {
@@ -1009,7 +1030,7 @@ export type KanbanBoard_Serialize = {
 	provider: KanbanProvider_Serialize,
 };
 
-export type KanbanError = { kind: "host"; details: IpcError } | { kind: "setup_required" } | { kind: "operator_required" } | { kind: "scope_unavailable" } | { kind: "invalid_issue" } | { kind: "invalid_forecast" } | { kind: "forecast_stale" } | { kind: "issue_not_found" } | { kind: "provider_denied" } | { kind: "board_unavailable" } | { kind: "browser_unavailable" };
+export type KanbanError = { kind: "host"; details: IpcError } | { kind: "setup_required" } | { kind: "operator_required" } | { kind: "scope_unavailable" } | { kind: "invalid_issue" } | { kind: "invalid_forecast" } | { kind: "forecast_stale" } | { kind: "issue_not_found" } | { kind: "provider_denied" } | { kind: "board_unavailable" } | { kind: "browser_unavailable" } | { kind: "ticket_execution_unavailable" } | { kind: "preview_browser_unavailable" };
 
 export type KanbanEstimateRow = {
 	label: string,
@@ -1021,9 +1042,9 @@ export type KanbanEstimateSection = {
 	rows: KanbanEstimateRow[],
 };
 
-export type KanbanExecutionReceipt = { kind: "preview"; pngBase64: string } | { kind: "retry" };
+export type KanbanExecutionReceipt = { kind: "preview"; pngBase64: string } | { kind: "retry" } | { kind: "open_preview"; previewId: string } | { kind: "close_preview" } | { kind: "archive"; requestId: string };
 
-export type KanbanExecutionRequest = { kind: "preview"; workspaceId: string; board: string; nativeId: string; runId: string; attempt: number } | { kind: "retry"; workspaceId: string; board: string; nativeId: string; runId: string };
+export type KanbanExecutionRequest = { kind: "preview"; workspaceId: string; board: string; nativeId: string; runId: string; attempt: number } | { kind: "retry"; workspaceId: string; board: string; nativeId: string; runId: string } | { kind: "open_preview"; workspaceId: string; board: string; nativeId: string; runId: string } | { kind: "close_preview"; workspaceId: string; board: string; nativeId: string; runId: string; previewId: string } | { kind: "archive"; workspaceId: string; board: string; nativeId: string; runId: string; submissionId: string };
 
 export type KanbanForecastEdit = {
 	workspaceId: string,
@@ -1188,6 +1209,11 @@ export type KanbanTicketWorker_Deserialize = {
 	retentionReason?: string | null,
 	verification: KanbanTicketVerification_Deserialize[],
 	retryRunId?: string | null,
+	interactivePreviewRunId?: string | null,
+	archiveRunId?: string | null,
+	archiveRequestId?: string | null,
+	archiveState?: string | null,
+	archiveReceipt?: KanbanArchiveReceipt | null,
 };
 
 export type KanbanTicketWorker_Serialize = {
@@ -1199,6 +1225,11 @@ export type KanbanTicketWorker_Serialize = {
 	retentionReason: string | null,
 	verification: KanbanTicketVerification_Serialize[],
 	retryRunId: string | null,
+	interactivePreviewRunId: string | null,
+	archiveRunId: string | null,
+	archiveRequestId: string | null,
+	archiveState: string | null,
+	archiveReceipt: KanbanArchiveReceipt | null,
 };
 
 export type KnowledgeConfirmation = {

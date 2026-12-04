@@ -1,6 +1,6 @@
 use crate::models::kanban::{
-    KanbanBoard, KanbanError, KanbanForecastReceipt, KanbanForecastRequest, KanbanIssueTarget,
-    KanbanLinkReceipt,
+    KanbanBoard, KanbanError, KanbanExecutionReceipt, KanbanExecutionRequest,
+    KanbanForecastReceipt, KanbanForecastRequest, KanbanIssueTarget, KanbanLinkReceipt,
 };
 use crate::services::browser;
 use crate::services::host_http::{HostClient, read_json, transport_error};
@@ -15,6 +15,7 @@ use std::time::Duration;
 const BOARD_PATH: &str = "/api/kanban";
 const LINK_PATH: &str = "/api/kanban/link";
 const FORECAST_PATH: &str = "/api/kanban/forecast";
+const EXECUTION_PATH: &str = "/api/kanban/execution";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const BOARD_LIMIT: usize = 16 * 1024 * 1024;
 const LINK_LIMIT: usize = 2 * 1024;
@@ -123,6 +124,85 @@ impl<'a> KanbanService<'a> {
         }
     }
 
+    pub(crate) async fn ticket_execution(
+        &self,
+        authorization: Option<HeaderValue>,
+        request: KanbanExecutionRequest,
+    ) -> Result<KanbanExecutionReceipt, KanbanError> {
+        let reply = self
+            .post_intake(
+                authorization.clone(),
+                EXECUTION_PATH,
+                &request,
+                3 * 1024 * 1024,
+            )
+            .await
+            .map_err(|error| match error {
+                KanbanError::InvalidIssue
+                | KanbanError::IssueNotFound
+                | KanbanError::BoardUnavailable => KanbanError::TicketExecutionUnavailable,
+                other => other,
+            })?;
+        match (request, reply) {
+            (
+                KanbanExecutionRequest::Preview { .. },
+                HostExecutionReply::Preview { png_base64 },
+            ) => Ok(KanbanExecutionReceipt::Preview { png_base64 }),
+            (KanbanExecutionRequest::Retry { .. }, HostExecutionReply::Retry) => {
+                Ok(KanbanExecutionReceipt::Retry)
+            }
+            (KanbanExecutionRequest::ClosePreview { .. }, HostExecutionReply::ClosePreview) => {
+                Ok(KanbanExecutionReceipt::ClosePreview)
+            }
+            (
+                KanbanExecutionRequest::Archive { .. },
+                HostExecutionReply::Archive { request_id },
+            ) => Ok(KanbanExecutionReceipt::Archive { request_id }),
+            (
+                KanbanExecutionRequest::OpenPreview {
+                    workspace_id,
+                    board,
+                    native_id,
+                    run_id,
+                },
+                HostExecutionReply::OpenPreview {
+                    preview_id,
+                    endpoint,
+                },
+            ) => {
+                let opened = match owned_preview_url(&endpoint) {
+                    Some(url) => {
+                        tauri::async_runtime::spawn_blocking(move || browser::open(url.as_str()))
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                            .is_some()
+                    }
+                    None => false,
+                };
+                if opened {
+                    return Ok(KanbanExecutionReceipt::OpenPreview { preview_id });
+                }
+                let _ = self
+                    .post_intake::<_, HostExecutionReply>(
+                        authorization,
+                        EXECUTION_PATH,
+                        KanbanExecutionRequest::ClosePreview {
+                            workspace_id,
+                            board,
+                            native_id,
+                            run_id,
+                            preview_id,
+                        },
+                        LINK_LIMIT,
+                    )
+                    .await;
+                Err(KanbanError::PreviewBrowserUnavailable)
+            }
+            _ => Err(KanbanError::BoardUnavailable),
+        }
+    }
+
     pub(crate) async fn verified_url(
         &self,
         authorization: Option<HeaderValue>,
@@ -138,15 +218,50 @@ impl<'a> KanbanService<'a> {
         path: &'static str,
         authorization: Option<HeaderValue>,
     ) -> Result<RequestBuilder, KanbanError> {
-        let request = self
-            .client
-            .request(self.host, method, path)?
-            .timeout(REQUEST_TIMEOUT);
+        let request =
+            self.client
+                .request(self.host, method, path)?
+                .timeout(if path == EXECUTION_PATH {
+                    Duration::from_secs(100)
+                } else {
+                    REQUEST_TIMEOUT
+                });
         Ok(match authorization {
             Some(authorization) => request.header(AUTHORIZATION, authorization),
             None => request,
         })
     }
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+enum HostExecutionReply {
+    Preview {
+        png_base64: String,
+    },
+    Retry,
+    OpenPreview {
+        preview_id: String,
+        endpoint: String,
+    },
+    ClosePreview,
+    Archive {
+        request_id: String,
+    },
+}
+
+fn owned_preview_url(endpoint: &str) -> Option<Url> {
+    let url = Url::parse(endpoint).ok()?;
+    let port = url.port()?;
+    (port >= 1024
+        && endpoint == format!("http://127.0.0.1:{port}")
+        && url.scheme() == "http"
+        && url.host_str() == Some("127.0.0.1"))
+    .then_some(url)
 }
 
 #[derive(Deserialize)]
@@ -204,6 +319,22 @@ pub(crate) fn open_issue_in_browser(url: Url) -> Result<(), KanbanError> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn preview_open_accepts_only_the_owned_http_loopback_origin() {
+        assert!(owned_preview_url("http://127.0.0.1:61002").is_some());
+        for endpoint in [
+            "http://127.0.0.1:61002/foreign",
+            "http://127.0.0.1:61002?other",
+            "http://user@127.0.0.1:61002",
+            "https://127.0.0.1:61002",
+            "http://localhost:61002",
+            "http://127.0.0.1:80",
+            "http://192.0.2.10:61002",
+        ] {
+            assert!(owned_preview_url(endpoint).is_none());
+        }
+    }
 
     #[test]
     fn opens_only_the_exact_issue_already_present_on_the_selected_task() {

@@ -33,6 +33,12 @@
         <dt>Approved checkout revision</dt>
         <dd>{{ ticket.refName }} <code>{{ ticket.revision }}</code></dd>
       </div>
+      @if (ticket.archiveRunId) {
+        <div>
+          <dt>Verified run to archive</dt>
+          <dd><code>{{ ticket.archiveRunId }}</code> · <code>{{ ticket.verifiedSource }}</code></dd>
+        </div>
+      }
       <div>
         <dt>Allowed paths</dt>
         <dd><ul>@for (path of ticket.allowedPaths; track path) { <li><code>{{ path }}</code></li> }</ul></dd>

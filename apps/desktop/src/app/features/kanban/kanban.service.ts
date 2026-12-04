@@ -1,5 +1,5 @@
 import { Injectable, computed, inject, signal } from "@angular/core";
-import type { KanbanBoard, KanbanError, KanbanExecutionRequest, KanbanForecastRequest, KanbanIssueTarget, KanbanLinkReceipt } from "../../../generated/desktop-ipc";
+import type { KanbanBoard, KanbanError, KanbanExecutionReceipt, KanbanExecutionRequest, KanbanForecastRequest, KanbanIssueTarget, KanbanLinkReceipt } from "../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
 import { WorkspaceOperatorService } from "../../native/workspace-operator.service";
 import { groupByNativeStatus } from "./kanban.model";
@@ -7,6 +7,13 @@ import type { KanbanStage, KanbanTaskFeedback } from "./kanban.model";
 
 const unavailableMessage = "The desktop task board is unavailable.";
 const operatorMessage = "An operator credential is required.";
+const executionMessages: Record<KanbanExecutionRequest["kind"], string> = {
+  preview: "Opening the verification screenshot.",
+  retry: "Requesting verification retry.",
+  open_preview: "Starting the verified worker application.",
+  close_preview: "Closing the owned preview application.",
+  archive: "Requesting review of the exact settled run.",
+};
 
 @Injectable()
 export class KanbanService {
@@ -114,10 +121,10 @@ export class KanbanService {
     }
   }
 
-  async ticketExecution(request: KanbanExecutionRequest): Promise<string | undefined> {
+  async ticketExecution(request: KanbanExecutionRequest): Promise<KanbanExecutionReceipt | undefined> {
     if (this.busy() || !this.access.canRead("kanban")) return;
     this.busy.set(true);
-    this.showTaskFeedback(request.nativeId, request.kind === "preview" ? "Opening retained preview." : "Requesting verification retry.");
+    this.showTaskFeedback(request.nativeId, executionMessages[request.kind]);
     try {
       const result = await this.bridge.kanbanTicketExecution(request);
       if (!this.access.canRead("kanban")) return;
@@ -125,9 +132,11 @@ export class KanbanService {
         this.showActionFailure(request.nativeId, result.error);
         return;
       }
-      if (result.data.kind === "preview") {
-        this.showTaskFeedback(request.nativeId, "");
-        return "data:image/png;base64," + result.data.pngBase64;
+      if (result.data.kind !== "retry") {
+        this.showTaskFeedback(request.nativeId, result.data.kind === "open_preview" ? "Interactive preview opened in your browser."
+          : result.data.kind === "close_preview" ? "Interactive preview closed."
+            : result.data.kind === "archive" ? "Archive requested. Review the exact ticket and run in Activity." : "");
+        return result.data;
       }
       const board = await this.bridge.kanbanList();
       if (!this.access.canRead("kanban")) return;
@@ -135,6 +144,7 @@ export class KanbanService {
         this.board.set(board.data);
         this.showTaskFeedback(request.nativeId, "Checking the retained result again. Refresh for the latest verification.");
       } else this.showActionFailure(request.nativeId, board.error);
+      return result.data;
     } catch {
       this.showTaskFeedback(request.nativeId, "The retained worker result is unavailable.");
     } finally {
@@ -246,6 +256,8 @@ function errorMessage(error: KanbanError | undefined): string {
     case "issue_not_found": return "The task or GitHub issue is unavailable.";
     case "provider_denied": return "GitHub did not authorize access to this issue.";
     case "browser_unavailable": return "The GitHub issue could not open in the browser.";
+    case "ticket_execution_unavailable": return "The ticket action could not be verified. Refresh the board and review the current result.";
+    case "preview_browser_unavailable": return "The interactive preview could not open in the browser.";
     default: return unavailableMessage;
   }
 }

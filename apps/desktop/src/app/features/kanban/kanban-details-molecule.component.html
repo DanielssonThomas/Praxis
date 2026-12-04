@@ -26,8 +26,26 @@
             @if (worker.branch) { <dt>Prepared branch</dt><dd><code>{{ worker.branch }}</code></dd> }
             @if (worker.retentionReason) { <dt>Checkout retention</dt><dd>{{ worker.retentionReason }}</dd> }
           </dl>
+          @if (interactivePreview()?.nativeId === item.nativeId) {
+            <button praxisButton type="button" [disabled]="busy()" (click)="stopInteractivePreview()">Close interactive preview</button>
+          } @else if (worker.interactivePreviewRunId; as run) {
+            <button praxisButton type="button" [disabled]="busy()" (click)="startInteractivePreview(item, run)">Open interactive preview</button>
+          }
           @if (worker.retryRunId; as run) {
             <button praxisButton type="button" [disabled]="busy()" (click)="retry(item, run)">Retry verification</button>
+          }
+          @if (worker.archiveRunId; as run) {
+            <button praxisButton type="button" [disabled]="busy()" (click)="archive(item, run)">Request archive review</button>
+          }
+          @if (worker.archiveReceipt; as receipt) {
+            <details>
+              <summary>Open archive receipt</summary>
+              <p>Archived card <code>{{ receipt.card }}</code> · Run <code>{{ receipt.run }}</code></p>
+              <p>Operation <code>{{ receipt.operation }}</code></p>
+              <p>Approved scope fingerprint <code>{{ receipt.digest }}</code></p>
+            </details>
+          } @else if (worker.archiveState) {
+            <p>Archive review: {{ worker.archiveState.replaceAll('_', ' ') }}</p>
           }
           @if (worker.verification.length) {
             <h4>Verification history</h4>
@@ -43,7 +61,7 @@
                     @if (attempt.sourceIdentity) { <p>Verified source <code>{{ attempt.sourceIdentity }}</code></p> }
                   </details>
                   @if (attempt.previewAvailable) {
-                    <button praxisButton type="button" [disabled]="busy()" (click)="openPreview(item, attempt.runId, attempt.attempt)">Open preview</button>
+                    <button praxisButton type="button" [disabled]="busy()" (click)="openPreview(item, attempt.runId, attempt.attempt)">Open verification screenshot</button>
                   }
                 </li>
               }

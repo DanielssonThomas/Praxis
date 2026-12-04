@@ -12,6 +12,7 @@ import { promisify } from "node:util";
 import { ApprovalService } from "@praxis/approvals";
 import { investigationContext, investigationSource } from "@praxis/contracts";
 import { GitHubIssueProvider } from "@praxis/kanban";
+import { digestArchiveAdmission } from "@praxis/hermes-runtime";
 import { OperationalStore } from "@praxis/state";
 import { createPraxisMcpServer } from '@praxis/mcp';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -936,7 +937,7 @@ test("the approved held-card dispatch retains its exact adoption when the native
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==", "base64");
     await writeFile(screenshot, png);
     const ownerPid = process.pid, runId = "22";
-    const sourceIdentity = "d".repeat(64);
+    const sourceIdentity = (await workerApplicationSource(recovered, "post_work")).fingerprint;
     const first = f.store.workerWorktrees.advance(f.store.workerWorktrees.findRequest(requestId), {
       result: { runId, attempt: 1, ownerPid, status: "review_required", detail: "Fixture first attempt failed." },
     });
@@ -961,6 +962,40 @@ test("the approved held-card dispatch retains its exact adoption when the native
       await assert.rejects(reopened.ticketExecutionAction({ ...input, nativeId: "t_1122aa99" }), { code: "not_found" });
       await writeFile(screenshot, Buffer.concat([png, Buffer.from("changed")]));
       await assert.rejects(reopened.ticketExecutionAction(input), { code: "not_found" });
+      const databasePath = join(root, "fixture-native-board.sqlite");
+      await writeFile(databasePath, "Fixture board identity");
+      f.board.prepareReviewedArchive = async (operation, requested) => {
+        const scope = { ...requested, board: databasePath };
+        return { operation, scope, digest: digestArchiveAdmission(scope) };
+      };
+      let nativeStatus = "done", archiveReceipt;
+      f.board.observePreparedWorktree = async () => ({ taskId: card, status: nativeStatus, runId,
+        outcome: "completed", workerSettled: true, release: nativeStatus === "archived" });
+      f.board.observeReviewedArchive = (admission) => archiveReceipt?.operation === admission.operation &&
+        archiveReceipt?.digest === admission.digest ? archiveReceipt : undefined;
+      f.board.archiveReviewedRun = async ({ operation, digest, scope }) => {
+        assert.equal(nativeStatus, "done");
+        nativeStatus = "archived";
+        archiveReceipt = { operation, digest, approval: scope.approval, card, run: scope.run, archived: "archived" };
+        return { uncertain: "Fixture lost the response after archive." };
+      };
+      const archive = () => reopened.ticketExecutionAction({ kind: "archive", workspaceId, board, nativeId: card, runId, submissionId: randomUUID() });
+      const denied = await f.approvals.inspect((await archive()).requestId);
+      assert.equal(denied.heldTicket.archiveRunId, runId);
+      assert.equal((await f.approvals.decide({ requestId: denied.requestId, approvalId: denied.approval.id, decision: "deny" })).state, "denied");
+      assert.equal(nativeStatus, "done");
+      const stale = await f.approvals.inspect((await archive()).requestId);
+      nativeStatus = "running";
+      await assert.rejects(f.approvals.decide({ requestId: stale.requestId, approvalId: stale.approval.id, decision: "approve" }),
+        { code: "invalidated" });
+      assert.equal(archiveReceipt, undefined);
+      nativeStatus = "done";
+      const approved = await f.approvals.inspect((await archive()).requestId);
+      assert.equal((await f.approvals.decide({ requestId: approved.requestId, approvalId: approved.approval.id, decision: "approve" })).state, "resolved");
+      assert.equal(nativeStatus, "archived");
+      assert.equal((await f.approvals.inspect(approved.requestId)).state, "resolved");
+      assert.deepEqual(reopened.ticketExecution(workspaceId, [ticket], await f.approvals.list()).get(card).worker.archiveReceipt, archiveReceipt);
+      assert.equal((await readFile(join(recovered.path, "marker.txt"), "utf8")).trim(), "Before");
     } finally { reopened.close(); }
   } finally { resumed.close(); }
 });

@@ -33,12 +33,14 @@ export interface TaskDelegation {
   authorizesLocal?(request: ActionRequest): boolean;
   localVisibility?(request: ActionRequest): boolean | undefined;
   sessionForDisplay?(request: ActionRequest): Promise<SessionId | undefined>;
+  reconcileReviewedArchive?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
   preview(request: ActionRequest): Promise<string | DelegationScope | undefined>;
   execute(request: ActionRequest, scopeDigest: string): Promise<RuntimeSessionSnapshot>;
 }
 
 export type ApprovalActivity = ActionRequest & { targetName?: string; heldTicket?: {
   nativeId: string; title: string; refName: string; revision: string; allowedPaths: string[];
+  archiveRunId?: string; verifiedSource?: string;
 } } & (
   | { state: "processing" }
   | { state: "attention"; approval: Approval; expiresAt: string }
@@ -80,7 +82,7 @@ function readRequest(event: Event | undefined): ActionRequest {
 }
 
 function isTaskDelegation({ action }: ActionRequest): boolean {
-  return action.kind === "task.delegate" && action.target.kind === "task";
+  return (action.kind === "task.delegate" || action.kind === "task.archive") && action.target.kind === "task";
 }
 
 function isConflict(error: unknown): boolean {
@@ -203,7 +205,8 @@ export class ApprovalService {
   }
 
   #visible(request: ActionRequest): boolean {
-    return this.#taskDelegation?.localVisibility?.(request) !== false;
+    const visibility = this.#taskDelegation?.localVisibility?.(request);
+    return request.action.kind === "task.archive" ? visibility === true : visibility !== false;
   }
 
   #requireVisible(request: ActionRequest): void {
@@ -227,7 +230,7 @@ export class ApprovalService {
     const { target } = action;
     return this.#taskDelegation !== undefined && target.kind === "task"
       && (this.#taskDelegation.authorizesLocal?.(request) === true
-        || grants.some((grant) => grant.principalId === actorId && grant.actionKinds.includes(action.kind)
+        || action.kind === "task.delegate" && grants.some((grant) => grant.principalId === actorId && grant.actionKinds.includes(action.kind)
           && grant.taskIds.includes(target.id)));
   }
 
@@ -407,13 +410,16 @@ export class ApprovalService {
 
   async #present(request: ActionRequest, activity: ApprovalActivity): Promise<ApprovalActivity> {
     const targetName = await this.#targetName(request, activity.state === "resolved" ? activity.native : undefined);
-    const managed = isTaskDelegation(request) && this.#store.managerDelegations.request(request.requestId);
+    const archive = request.action.kind === "task.archive" ? this.#store.workerWorktrees.archiveRequest(request.requestId) : undefined;
+    const record = archive && this.#store.workerWorktrees.find(archive.workerId)?.record;
+    const managed = isTaskDelegation(request) && this.#store.managerDelegations.request(record?.requestId ?? request.requestId);
     const held = managed && managed.heldCard;
     const confirmed = held && this.#store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId);
     return { ...activity, ...(targetName !== undefined && { targetName }),
       ...(managed && held && confirmed && confirmed.intakeKey === held.intakeKey && { heldTicket: {
         nativeId: held.card, title: confirmed.original.title, refName: managed.base,
         revision: managed.revision, allowedPaths: managed.ownedPaths,
+        ...(archive && { archiveRunId: String(archive.run), verifiedSource: archive.sourceIdentity }),
       } }),
     };
   }
@@ -421,6 +427,11 @@ export class ApprovalService {
   #activity(request: ActionRequest, grants: McpGrant[]): ApprovalActivity {
     const settlement = this.#readStage(request, "settlement");
     if (settlement?.outcome === "resolved") return { ...request, state: "resolved", native: settlement.native };
+    if (request.action.kind === "task.archive" && (settlement?.outcome === "uncertain" ||
+        (!settlement && this.#readStage(request, "decision")?.kind === "approve"))) {
+      const native = this.#taskDelegation?.reconcileReviewedArchive?.(request);
+      if (native) return { ...request, state: "resolved", native };
+    }
     if (settlement !== undefined) return { ...request, state: settlement.outcome, reason: settlement.reason };
 
     const decision = this.#readStage(request, "decision");

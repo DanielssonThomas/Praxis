@@ -45,6 +45,12 @@ export type WorkerCardAdoption = {
   operation: string; digest: string; approval: string; card: string; intakeKey: string; branch: string; checkoutIdentity: string;
 };
 
+export type WorkerArchiveRequest = {
+  requestId: EventId; workspaceId: WorkspaceId; workerId: string; card: string; run: number;
+  board: string; boardIdentity: string; sourceIdentity: string; scopeDigest: string;
+  admission: { operation: string; digest: string; scope: { approval: string; board: string; card: string; run: number } };
+};
+
 export type WorkerWorktreeRecord = {
   schemaVersion: 1; id: string; requestId: EventId; taskId: TaskId; sessionId: SessionId;
   source: Source; scopeDigest: string; board: string; assignee: string;
@@ -90,6 +96,11 @@ export function initializeWorkerWorktrees(database: DatabaseSync): void {
       attempt INTEGER NOT NULL, payload TEXT NOT NULL,
       PRIMARY KEY(worker_id, run_id, attempt)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS worker_archive_request (
+      request_id TEXT PRIMARY KEY, worker_id TEXT NOT NULL REFERENCES worker_worktree(id),
+      run_id INTEGER NOT NULL, payload TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS worker_archive_run ON worker_archive_request(worker_id,run_id);
     CREATE TRIGGER IF NOT EXISTS worker_verification_settled AFTER UPDATE OF payload ON worker_worktree
     WHEN json_extract(NEW.payload,'$.result.status') IN ('complete','review_required','interrupted')
     BEGIN
@@ -178,6 +189,22 @@ export class WorkerWorktrees {
   verificationHistory(workerId: string): ManagedWorkerResult[] {
     return this.database.prepare(`SELECT payload FROM worker_verification_history WHERE worker_id=?
       ORDER BY rowid DESC LIMIT 20`).all(workerId).map(({ payload }) => JSON.parse(String(payload)) as ManagedWorkerResult);
+  }
+
+  archiveRequest(requestId: EventId): WorkerArchiveRequest | undefined {
+    const row = this.database.prepare("SELECT payload FROM worker_archive_request WHERE request_id=?").get(requestId);
+    if (row) return JSON.parse(String(row.payload)) as WorkerArchiveRequest;
+  }
+
+  latestArchive(workerId: string, run: number): WorkerArchiveRequest | undefined {
+    const row = this.database.prepare(`SELECT payload FROM worker_archive_request
+      WHERE worker_id=? AND run_id=? ORDER BY rowid DESC LIMIT 1`).get(workerId, run);
+    if (row) return JSON.parse(String(row.payload)) as WorkerArchiveRequest;
+  }
+
+  reserveArchive(request: WorkerArchiveRequest): boolean {
+    return this.database.prepare(`INSERT INTO worker_archive_request VALUES(?,?,?,?) ON CONFLICT DO NOTHING`)
+      .run(request.requestId, request.workerId, request.run, JSON.stringify(request)).changes === 1;
   }
 
   list() {

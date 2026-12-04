@@ -99,6 +99,11 @@ pub(crate) struct KanbanTicketWorker {
     retention_reason: Option<String>,
     verification: Vec<KanbanTicketVerification>,
     retry_run_id: Option<String>,
+    interactive_preview_run_id: Option<String>,
+    archive_run_id: Option<String>,
+    archive_request_id: Option<String>,
+    archive_state: Option<String>,
+    archive_receipt: Option<KanbanArchiveReceipt>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Type)]
@@ -111,6 +116,16 @@ pub(crate) struct KanbanTicketVerification {
     cleanup: Option<String>,
     source_identity: Option<String>,
     preview_available: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KanbanArchiveReceipt {
+    operation: String,
+    digest: String,
+    card: String,
+    #[specta(type = specta_typescript::Number)]
+    run: u64,
 }
 
 #[derive(Debug, Deserialize, Serialize, Type)]
@@ -134,6 +149,26 @@ pub(crate) enum KanbanExecutionRequest {
         native_id: String,
         run_id: String,
     },
+    OpenPreview {
+        workspace_id: String,
+        board: String,
+        native_id: String,
+        run_id: String,
+    },
+    ClosePreview {
+        workspace_id: String,
+        board: String,
+        native_id: String,
+        run_id: String,
+        preview_id: String,
+    },
+    Archive {
+        workspace_id: String,
+        board: String,
+        native_id: String,
+        run_id: String,
+        submission_id: String,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize, Type)]
@@ -145,6 +180,9 @@ pub(crate) enum KanbanExecutionRequest {
 pub(crate) enum KanbanExecutionReceipt {
     Preview { png_base64: String },
     Retry,
+    OpenPreview { preview_id: String },
+    ClosePreview,
+    Archive { request_id: String },
 }
 
 #[derive(Debug, Serialize, Deserialize, Type)]
@@ -230,6 +268,8 @@ pub(crate) enum KanbanError {
     ProviderDenied,
     BoardUnavailable,
     BrowserUnavailable,
+    TicketExecutionUnavailable,
+    PreviewBrowserUnavailable,
 }
 
 #[derive(Debug, Deserialize, Serialize, Type)]

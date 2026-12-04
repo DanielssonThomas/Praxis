@@ -68,12 +68,7 @@ pub(crate) async fn kanban_ticket_execution(
     sessions: State<'_, OperatorSessions>,
 ) -> Result<KanbanExecutionReceipt, KanbanError> {
     KanbanService::new(&client, &host)
-        .post_intake(
-            sessions.get(SCOPE),
-            "/api/kanban/execution",
-            request,
-            3 * 1024 * 1024,
-        )
+        .ticket_execution(sessions.get(SCOPE), request)
         .await
 }
 
