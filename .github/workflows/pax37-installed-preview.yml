@@ -16,7 +16,7 @@ jobs:
       matrix:
         operation: [direct]
     env:
-      PRAXIS_EXPECTED_RELEASE_SOURCE: '8c31db2614a37e3f407bbc2afaf0bf88854b3090'
+      PRAXIS_EXPECTED_RELEASE_SOURCE: '338786b2e8791a5bf9652eef0bfbe4eca4a069e4'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
