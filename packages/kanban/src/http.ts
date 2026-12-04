@@ -27,6 +27,7 @@ const executionSchema = z.discriminatedUnion("kind", [
 ]);
 export type TicketExecutionRequest = z.infer<typeof executionSchema>;
 const recoverySchema = z.strictObject({action:z.literal('recover'), workspaceId:z.string().min(1).max(128), requestId:z.string().uuid(), digest:z.string().regex(/^[a-f0-9]{64}$/)});
+const firstTicketRecoverySchema = z.strictObject({ action: z.literal("resume_first_ticket"), workspaceId: workspaceIdSchema });
 
 function send(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -101,6 +102,7 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
   const provider = githubIssueProviderFromEnv();
   const store = new OperationalStore(database);
   const board = new KanbanBoard({ reader, store, provider });
+  const intake = new TicketIntake(store.ticketIntake, reader);
   const operatorScopeAvailable = async () => {
     const current = await loadAuthority();
     return current === undefined || (resolve(current.database) === database &&
@@ -130,7 +132,9 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
         const tasks = execution?.tasks ?? view.tasks;
         const scoped = tasks.map(task => enroll(task.nativeId, selected));
         const completed = tasks.filter((task,i) => (task.status === 'done' || task.status === 'archived') && scoped[i]?.bound).map(task => task.nativeId);
-        send(response, 200, { ...view, tasks: tasks.map((task,i) => {
+        const selectedWorkspaceId = store.workspaces.snapshot().selected?.id;
+        const firstTicket = selectedWorkspaceId && intake.firstTicket(selectedWorkspaceId);
+        send(response, 200, { ...view, selectedWorkspaceId, ...(firstTicket && { firstTicket }), tasks: tasks.map((task,i) => {
           const entry = scoped[i];
           const currentExecution = execution?.views.get(task.nativeId);
           const displayed = { ...task, ...(currentExecution && { execution: currentExecution }) };
@@ -167,12 +171,13 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
         if (!preview) throw new KanbanError("unauthorized", "No approved, identified issue observation is available.");
         send(response, 200, preview);
       } else if (path === recoveryEndpoint && request.method === "POST") {
-        const identity = recoverySchema.safeParse(await readOperatorJson(request));
+        const identity = z.discriminatedUnion("action", [recoverySchema, firstTicketRecoverySchema]).safeParse(await readOperatorJson(request));
         if (!identity.success) throw new KanbanError('invalid_input','Supply the approved pending identity.');
-        const receipt = await new TicketIntake(store.ticketIntake, reader).recover(identity.data);
+        const receipt = identity.data.action === "resume_first_ticket"
+          ? await intake.resumeFirstTicket(identity.data.workspaceId) : await intake.recover(identity.data);
         send(response, receipt.status === 'pending' ? 202 : 200, receipt);
       } else if (path === intakeEndpoint && request.method === "POST") {
-        const receipt = await new TicketIntake(store.ticketIntake, reader).submit(await readOperatorJson(request, 160_000));
+        const receipt = await intake.submit(await readOperatorJson(request, 160_000));
         if (receipt.status === 'saved') enroll(receipt.openTicket.nativeId, store.workspaces.snapshot().selected?.id);
         send(response, receipt.status === "pending" ? 202 : 200, receipt);
       } else if (path === linkEndpoint && request.method === "POST") {

@@ -38,7 +38,9 @@ pub(crate) async fn kanban_intake(
     sessions: State<'_, OperatorSessions>,
 ) -> Result<HeldReceipt, KanbanError> {
     let path = match &request {
-        HeldIntakeOperation::Recovery(_) => "/api/kanban/intake-recovery",
+        HeldIntakeOperation::Recovery(_) | HeldIntakeOperation::FirstTicketRecovery(_) => {
+            "/api/kanban/intake-recovery"
+        }
         HeldIntakeOperation::Submit(_) => "/api/kanban/intake",
     };
     KanbanService::new(&client, &host)

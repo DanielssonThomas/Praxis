@@ -3,6 +3,9 @@
   <aside aria-label="Today"><a id="manager-daily-plan" routerLink="/today" [queryParams]="{from: 'manager'}"
     title="Review today’s worker lanes and decisions">Today · Daily plan</a></aside>
   @if (manager.unlocked()) {
+    @if (canContinueFirstTicket()) {
+      <a praxisButton routerLink="/kanban">Continue first ticket</a>
+    }
     @if (manager.workspaceInitStatus(); as initialization) {
       <p role="status">{{ initialization }}</p>
     }

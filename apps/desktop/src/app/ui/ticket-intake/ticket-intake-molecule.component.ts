@@ -15,6 +15,7 @@ class PendingIntake { readonly requests = new Map<string,HeldIntakeRequest_Deser
 export class TicketIntakeMolecule {
   readonly seed = input('');
   readonly workspaceId = input<string>();
+  readonly firstRun = input(false);
   readonly closed = output<void>();
   private readonly native = inject(DesktopBridge);
   private readonly access = inject(WorkspaceOperatorService);
@@ -32,14 +33,7 @@ export class TicketIntakeMolecule {
   ngOnInit() { void this.review(this.seed()); }
 
   private async selected() {
-    if (!this.access.canRead('workspaces')) throw new Error();
-    let registry = await this.native.readWorkspaceRegistry();
-    if (registry.status === 'error' && registry.error.code === 'locked' && this.access.managedReady() && this.access.canRead('workspaces')) {
-      this.access.beginUnlock('workspaces','');
-      registry = await this.native.unlockWorkspaceRegistry('');
-      if (registry.status !== 'ok' || !this.access.canRead('workspaces') || !this.access.acceptUnlock('workspaces','')) throw new Error();
-    }
-    const selected = registry.status === 'ok' && registry.data.selected;
+    const selected = await this.access.readSelectedWorkspace();
     if (!selected || (this.workspaceId() && this.workspaceId() !== selected.id) || !this.access.canRead('workspaces') || this.life.destroyed) throw new Error();
     return selected;
   }
@@ -51,6 +45,9 @@ export class TicketIntakeMolecule {
       const workspace = await this.selected();
       const prior = this.pending.requests.get(workspace.id);
       if (prior) {
+        if (this.firstRun() !== (prior.firstRun === true)) {
+          this.message.set('Check the existing pending ticket before starting another draft.'); return;
+        }
         this.request.set(prior); this.attempted.set(true); this.message.set('Readback pending for the previous request.'); return;
       }
       const marker = pendingMarker(workspace.id);
@@ -76,7 +73,7 @@ export class TicketIntakeMolecule {
       const preview = previewTicket(text,context);
       if (preview.requirements.length > 32000) { this.message.set('Draft exceeds the intake limit. Shorten it before saving.'); return; }
       if ((await this.selected()).id !== workspace.id) throw new Error();
-      const request = {...preview,workspaceId:workspace.id,requestId:crypto.randomUUID()};
+      const request = {...preview, workspaceId:workspace.id, requestId:crypto.randomUUID(), ...(this.firstRun() && {firstRun:true})};
       this.attempted.set(false);
       this.request.set(request); this.message.set('Preview only. Confirm to save without assigning a worker.');
     } catch { this.message.set('Open the selected workspace and verify its scope before drafting.'); }

@@ -1,6 +1,7 @@
 import { Component, DestroyRef, computed, effect, inject, untracked } from "@angular/core";
 import { toSignal } from "@angular/core/rxjs-interop";
 import { HostLaunchService } from "../../native/host-launch.service";
+import { FirstTicketIntent } from "../../ui/ticket-intake/first-ticket-intent.service";
 import { TicketIntakeMolecule } from '../../ui/ticket-intake/ticket-intake-molecule.component';
 import { ButtonAtom } from "../../ui/button/button-atom.component";
 import { OperatorUnlockMolecule } from "../../ui/operator-unlock/operator-unlock-molecule.component";
@@ -18,6 +19,11 @@ import { WorkflowOrganism } from "./workflow/workflow-organism.component";
 })
 export class ManagerTemplate {
   protected readonly manager = inject(ManagerService);
+  private readonly firstTicket = inject(FirstTicketIntent);
+  protected readonly canContinueFirstTicket = computed(() => {
+    const workspaceId = this.manager.verifiedWorkspaceId();
+    return !!workspaceId && this.firstTicket.workspaceId() === workspaceId;
+  });
   private readonly query = toSignal(inject(ActivatedRoute).queryParamMap);
   protected readonly heldTicket = computed(() => {
     const query = this.query();

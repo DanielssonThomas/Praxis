@@ -7,8 +7,21 @@ use std::sync::{Mutex, PoisonError};
 
 #[derive(Default)]
 pub(crate) struct OperatorSessions {
-    credentials: Mutex<HashMap<&'static str, HeaderValue>>,
+    credentials: Mutex<HashMap<&'static str, ScopedCredential>>,
     device: Option<PathBuf>,
+}
+
+#[derive(Default)]
+struct ScopedCredential {
+    revision: u64,
+    authorization: Option<HeaderValue>,
+}
+
+impl ScopedCredential {
+    fn replace(&mut self, authorization: Option<HeaderValue>) {
+        self.revision += 1;
+        self.authorization = authorization;
+    }
 }
 
 #[derive(Deserialize)]
@@ -63,21 +76,51 @@ impl OperatorSessions {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(scope)
-            .cloned()
+            .and_then(|current| current.authorization.clone())
     }
 
     pub(crate) fn remember(&self, scope: &'static str, authorization: HeaderValue) {
         self.credentials
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(scope, authorization);
+            .entry(scope)
+            .or_default()
+            .replace(Some(authorization));
+    }
+
+    pub(crate) fn revision(&self, scope: &'static str) -> u64 {
+        self.credentials
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(scope)
+            .map_or(0, |current| current.revision)
+    }
+
+    pub(crate) fn remember_if_current(
+        &self,
+        scope: &'static str,
+        revision: u64,
+        authorization: HeaderValue,
+    ) -> bool {
+        let mut credentials = self
+            .credentials
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let current = credentials.entry(scope).or_default();
+        if current.revision != revision {
+            return false;
+        }
+        current.replace(Some(authorization));
+        true
     }
 
     pub(crate) fn clear(&self, scope: &'static str) {
         self.credentials
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(scope);
+            .entry(scope)
+            .or_default()
+            .replace(None);
     }
 }
 
@@ -98,5 +141,24 @@ mod tests {
         assert!(sessions.get("other").is_none());
         sessions.clear("fixture");
         assert!(sessions.get("fixture").is_none());
+    }
+
+    #[test]
+    fn late_automatic_workspace_result_preserves_a_new_explicit_credential() {
+        let sessions = OperatorSessions::default();
+        let automatic = OperatorSessions::authorization(&"a".repeat(32)).unwrap();
+        let explicit = OperatorSessions::authorization(&"b".repeat(32)).unwrap();
+        let earlier = sessions.revision("workspaces");
+        sessions.remember("workspaces", explicit.clone());
+        assert!(!sessions.remember_if_current("workspaces", earlier, automatic.clone()));
+        assert_eq!(sessions.get("workspaces"), Some(explicit));
+        sessions.clear("workspaces");
+        assert!(!sessions.remember_if_current("workspaces", earlier, automatic.clone()));
+        assert!(sessions.get("workspaces").is_none());
+        assert!(sessions.remember_if_current(
+            "workspaces",
+            sessions.revision("workspaces"),
+            automatic
+        ));
     }
 }

@@ -4,9 +4,10 @@ import { DesktopBridge } from "../../../native/desktop-bridge.service";
 import { WorkspaceOperatorService } from "../../../native/workspace-operator.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
 import { OperatorUnlockMolecule } from "../../../ui/operator-unlock/operator-unlock-molecule.component";
+import { GuidedWorkerMolecule } from "../../../ui/prepared-worker/guided-worker-molecule.component";
 import { ProjectPreparationMolecule } from "../../../ui/project-preparation/project-preparation-molecule.component";
 import { RepositoryDiscoveryMolecule } from "../../../ui/repository-discovery/repository-discovery-molecule.component";
-import { GuidedWorkerMolecule } from "./guided-worker-molecule.component";
+import { FirstTicketIntent } from "../../../ui/ticket-intake/first-ticket-intent.service";
 
 @Component({
   selector: "praxis-workspace-enrollment",
@@ -18,6 +19,7 @@ export class WorkspaceEnrollmentOrganism {
   readonly finished = output<void>();
   private readonly desktop = inject(DesktopBridge);
   private readonly operator = inject(WorkspaceOperatorService);
+  private readonly firstTicket = inject(FirstTicketIntent);
   private attempt = 0;
   protected readonly registry = signal<WorkspaceRegistry | null>(null);
   protected readonly busy = signal(false);
@@ -73,6 +75,8 @@ export class WorkspaceEnrollmentOrganism {
       if (credential !== undefined && !this.operator.acceptUnlock("workspaces", credential)) return false;
       if (!this.root()) this.root.set(result.data.defaultRoot);
       this.registry.set(result.data);
+      const workspace = result.data.selected;
+      if (workspace?.mode === "new" && workspace.onboarding?.discovery !== "skipped") this.firstTicket.begin(workspace.id);
       return true;
     } catch {
       if (this.attempt === attempt) this.notice.set("Workspace enrollment is unavailable. Try again.");
@@ -108,7 +112,11 @@ export class WorkspaceEnrollmentOrganism {
 
   protected async defer(id: string): Promise<void> {
     if (this.discoveryBusy() || this.preparationSaving() || this.workerBusy()) return;
-    if (await this.load(() => this.desktop.chooseWorkspaceOnboarding({ id, decision: "defer" }))) this.continue();
+    if (await this.load(() => this.desktop.chooseWorkspaceOnboarding({ id, decision: "defer" }))) {
+      this.firstTicket.clear(id);
+      this.discovery()?.forgetAgreement();
+      this.continue();
+    }
   }
 
   protected continue(): void {

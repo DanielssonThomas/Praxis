@@ -14,6 +14,20 @@ header {
 
 .actions button { font-size: 0.83rem; }
 
+.first-ticket {
+  display: grid;
+  justify-items: start;
+  gap: 0.55rem;
+  margin-block: 0.75rem;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+.first-ticket :is(h2, p) { margin: 0; }
+.first-ticket praxis-ticket-intake { inline-size: 100%; }
+.first-worker-setup summary { cursor: pointer; }
+.first-worker-setup praxis-guided-worker { margin-block-start: 0.6rem; }
+
 .board-help,
 #kanban-status,
 #kanban-provider {

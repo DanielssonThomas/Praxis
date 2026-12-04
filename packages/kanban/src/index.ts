@@ -283,13 +283,36 @@ export function ticketIntakeBody({ requirements, source }: TicketIntakeRequest) 
 export class TicketIntake {
   constructor(private ledger: OperationalStore["ticketIntake"], private native: Pick<HermesKanban, "intakeBoard" | "createHeld" | "readIntake">) {}
 
+  firstTicket(workspaceId: string) {
+    const claim = this.ledger.firstTicket(this.native.intakeBoard, workspaceId);
+    if (!claim) return;
+    let nativeId: string | undefined;
+    try {
+      if (claim.confirmed && claim.nativeId && this.native.readIntake(claim.id)?.nativeId === claim.nativeId) nativeId = claim.nativeId;
+    } catch { /* The guide retains the receipt when the original native card is unavailable. */ }
+    return { workspaceId, board: this.native.intakeBoard, receiptId: claim.id, requestId: claim.original.requestId, nativeId };
+  }
+
+  async resumeFirstTicket(workspaceId: string): Promise<TicketIntakeReceipt> {
+    const claim = this.ledger.firstTicket(this.native.intakeBoard, workspaceId);
+    if (!claim) throw new KanbanError("unauthorized", "The first ticket cannot be verified in this workspace and board.");
+    return this.confirm(claim);
+  }
+
   async recover(input: { workspaceId: string; requestId: string; digest: string }): Promise<TicketIntakeReceipt> {
     const claim = this.ledger.recover(this.native.intakeBoard, input.workspaceId, input.requestId, input.digest);
     if (!claim) throw new KanbanError("unauthorized", "The pending request cannot be verified in this workspace and board.");
+    return this.confirm(claim);
+  }
+
+  private confirm(claim: { id: string; nativeId: string | null; confirmed: boolean; original: TicketIntakeRequest }): TicketIntakeReceipt {
     const pending = {status:'pending',receiptId:claim.id} as const;
     try {
-      const card = this.native.readIntake(claim.id);
+      const expected = claim.original.firstRun && !claim.confirmed
+        ? { title: claim.original.title, body: ticketIntakeBody(claim.original) } : undefined;
+      const card = this.native.readIntake(claim.id, expected);
       if (!card || (claim.nativeId && card.nativeId !== claim.nativeId)) return pending;
+      if (expected && !card.contentMatches) return pending;
       if (!claim.confirmed && (card.status !== 'blocked' || card.assignee !== null || card.started)) return pending;
       if (!this.ledger.bind(claim.id,card.nativeId,true)) return pending;
       return {status:'saved',receiptId:claim.id,openTicket:{board:this.native.intakeBoard,nativeId:card.nativeId,taskId:card.task.id}};
@@ -311,11 +334,7 @@ export class TicketIntake {
         expected = await this.native.createHeld(claim.id, title, body);
         if (!this.ledger.bind(claim.id, expected, false)) return pending;
       }
-      const card = this.native.readIntake(claim.id);
-      if (!card || (expected && card.nativeId !== expected)) return pending;
-      if (!claim.confirmed && (card.status !== "blocked" || card.assignee !== null || card.started)) return pending;
-      if (!this.ledger.bind(claim.id, card.nativeId, true)) return pending;
-      return { receiptId: claim.id, status: "saved", openTicket: { board, nativeId: card.nativeId, taskId: card.task.id } };
+      return this.confirm({ ...claim, nativeId: expected });
     } catch { return pending; }
   }
 }

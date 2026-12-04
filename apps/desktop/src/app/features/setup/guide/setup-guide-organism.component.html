@@ -80,7 +80,8 @@
     <p>Check or repair the model connection used by the Manager and worker.</p>
   } @else {
     <h1 #setupTitle tabindex="-1">Setup</h1>
-    <p>Prepare this device and connect a Hermes Manager to open the workspace.</p>
+    <p>Connect and test Hermes, register an existing project, then follow one ticket through verification.</p>
+    <p>The Manager helps clarify work and asks for approval. A worker runs the approved task in its own checkout.</p>
   }
 </header>
 @if (!inventory() && setupStatus()) {
@@ -221,6 +222,12 @@
                             <option [value]="model.id" [selected]="model.id === roleModels[role]()">{{ model.id }}</option>
                           }
                         </select>
+                      }
+                    </div>
+                    <details [open]="connectionSettings()">
+                      <summary>Advanced model tuning</summary>
+                      <div class="profile-models">
+                      @for (role of roles; track role) {
                         <label [for]="'setup-effort-' + role">{{ role }} effort</label>
                         <select [id]="'setup-effort-' + role" [value]="roleEfforts[role]() ?? ''"
                           [disabled]="busy() || !effortsFor(role).length"
@@ -232,7 +239,8 @@
                           }
                         </select>
                       }
-                    </div>
+                      </div>
+                    </details>
                     @if (codexProvider() || hostedProvider()) {
                       <div class="provider-links">
                         <button type="button" [disabled]="busy() || (!selected.credentialDetected && !apiKey().trim())"

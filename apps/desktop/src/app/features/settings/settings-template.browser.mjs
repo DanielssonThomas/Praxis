@@ -178,6 +178,7 @@ test('PAX-20 Setup enrollment keeps working when the preference or workspace his
   await setup.getByRole('textbox',{name:'Workspace name'}).fill('Test');
   await page.evaluate(() => {window.rejectPreference = true;});
   await setup.getByRole('button',{name:'Create workspace'}).click();
+  await setup.getByText('Advanced project preparation', {exact:true}).click();
   const panel = setup.locator('praxis-project-preparation');
   await panel.getByRole('status').filter({hasText:/unavailable/i}).waitFor();
   assert.equal(await setup.getByRole('button',{name:'Defer discovery'}).isEnabled(),true);

@@ -11,8 +11,8 @@
       (cancel)="dismiss($event)" (keydown.escape)="$event.stopPropagation()">
       <h1 id="setup-result-title">
         @if (current.kind === 'error') { Setup failed }
-        @else if (current.downloaded) { Download and setup complete }
-        @else { Setup complete }
+        @else if (current.downloaded) { Hermes installed and connected }
+        @else { Connection ready }
       </h1>
       <praxis-operation-status [value]="status()" />
       @if (current.kind === 'error') {

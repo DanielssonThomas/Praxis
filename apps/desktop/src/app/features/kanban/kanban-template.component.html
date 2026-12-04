@@ -2,11 +2,11 @@
   <h1>Kanban</h1>
   @if (kanban.stage() === "ready") {
     <div class="actions">
-      <button praxisButton type="button" [disabled]="drafting()" (click)="drafting.set(true)">New ticket</button>
-      <button praxisButton type="button" id="kanban-refresh" [disabled]="kanban.busy()" (click)="kanban.refresh()">
+      <button praxisButton type="button" [disabled]="drafting() || guiding() || kanban.busy() || workerSetupBusy()" (click)="drafting.set(true)">New ticket</button>
+      <button praxisButton type="button" id="kanban-refresh" [disabled]="kanban.busy() || guiding() || workerSetupBusy()" (click)="kanban.refresh()">
         Refresh board
       </button>
-      <button praxisButton type="button" [disabled]="kanban.busy()" (click)="kanban.lock()">Lock board</button>
+      <button praxisButton type="button" [disabled]="kanban.busy() || guiding() || workerSetupBusy()" (click)="kanban.lock()">Lock board</button>
     </div>
   }
 </header>
@@ -18,12 +18,41 @@
 }
 
 @if (kanban.stage() === "ready") {
+  @if (firstRunWorkspace(); as workspaceId) {
+    <section class="first-ticket" aria-labelledby="first-ticket-heading">
+      <h2 id="first-ticket-heading">First ticket</h2>
+      @if (canSetUpFirstWorker() && !guiding()) {
+        <details class="first-worker-setup">
+          <summary>Set up a dedicated Worker</summary>
+          <praxis-guided-worker [workspaceId]="workspaceId" [parentBusy]="workerSetupBlocked" />
+        </details>
+      }
+      @if (guiding()) {
+        <praxis-ticket-intake [firstRun]="true" [workspaceId]="workspaceId" (closed)="closeDraft()" />
+      } @else if (firstResult(); as result) {
+        <p>First ticket verified · Run {{ result.runId }}</p>
+        <button praxisButton type="button" [disabled]="kanban.busy()" (click)="openFirstTicket(true)">Open verified result</button>
+      } @else if (kanban.firstTicket(); as first) {
+        @if (first.nativeId) {
+          <p>First ticket saved</p>
+          <p>{{ firstTicketNextStep() }}</p>
+          <button praxisButton type="button" [disabled]="kanban.busy() || workerSetupBusy() || !kanban.firstTicketTask()" (click)="openFirstTicket()">Open first ticket</button>
+        } @else {
+          <p>The first ticket save is awaiting readback.</p>
+          <button praxisButton type="button" [disabled]="kanban.busy() || workerSetupBusy()" (click)="kanban.recoverFirstTicket()">Check original first ticket</button>
+        }
+      } @else {
+        <p>Your project is registered. Choose a first task to review and save for approval.</p>
+        <button praxisButton type="button" [disabled]="drafting() || kanban.busy() || workerSetupBusy()" (click)="guiding.set(true)">Create first ticket</button>
+      }
+    </section>
+  }
   @if (kanban.columns().length) { <p class="board-help">Select a task to inspect its details and GitHub issues.</p> }
-  @if (drafting()) { <praxis-ticket-intake (closed)="drafting.set(false); kanban.refresh()" /> }
+  @if (drafting()) { <praxis-ticket-intake (closed)="closeDraft()" /> }
   @if (kanban.providerMessage(); as message) {
     <p id="kanban-provider">{{ message }}</p>
   }
-  <praxis-kanban-board [columns]="kanban.columns()" [canLink]="kanban.canLink()" [busy]="kanban.busy()"
+  <praxis-kanban-board [columns]="kanban.columns()" [canLink]="kanban.canLink()" [busy]="kanban.busy() || guiding() || workerSetupBusy()"
     [boardStatus]="kanban.status()" [providerMessage]="kanban.providerMessage()" [taskFeedback]="kanban.taskFeedback()"
     (refreshRequested)="kanban.refresh()"
     (saveForecast)="kanban.saveForecast($event)" (linkIssue)="kanban.link($event)" (openIssue)="kanban.open($event)" (invalidIssue)="kanban.invalidIssue($event)" />

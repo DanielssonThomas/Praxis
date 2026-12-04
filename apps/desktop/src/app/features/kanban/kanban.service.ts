@@ -2,6 +2,7 @@ import { Injectable, computed, inject, signal } from "@angular/core";
 import type { KanbanBoard, KanbanError, KanbanExecutionReceipt, KanbanExecutionRequest, KanbanForecastRequest, KanbanIssueTarget, KanbanLinkReceipt } from "../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
 import { WorkspaceOperatorService } from "../../native/workspace-operator.service";
+import { settlePending } from "../../ui/ticket-intake/pending-intake";
 import { groupByNativeStatus } from "./kanban.model";
 import type { KanbanStage, KanbanTaskFeedback } from "./kanban.model";
 
@@ -25,6 +26,15 @@ export class KanbanService {
   readonly status = signal("Loading the native task board.");
   readonly taskFeedback = signal<KanbanTaskFeedback | null>(null);
   readonly columns = computed(() => groupByNativeStatus(this.board()?.tasks ?? []));
+  readonly selectedWorkspaceId = computed(() => this.board()?.selectedWorkspaceId);
+  readonly firstTicket = computed(() => {
+    const ticket = this.board()?.firstTicket;
+    return ticket?.workspaceId === this.selectedWorkspaceId() ? ticket : undefined;
+  });
+  readonly firstTicketTask = computed(() => {
+    const nativeId = this.firstTicket()?.nativeId;
+    return nativeId ? this.board()?.tasks.find((task) => task.nativeId === nativeId) : undefined;
+  });
   readonly canLink = computed(() => this.board()?.provider.available === true);
   readonly providerMessage = computed(() => {
     const provider = this.board()?.provider;
@@ -58,6 +68,26 @@ export class KanbanService {
 
   refresh(): Promise<void> {
     return this.load(() => this.bridge.kanbanList());
+  }
+
+  async recoverFirstTicket(): Promise<void> {
+    const ticket = this.firstTicket();
+    if (!ticket || ticket.nativeId || this.busy() || !this.access.canRead("kanban")) return;
+    this.busy.set(true);
+    this.status.set("Checking the original first-ticket receipt.");
+    try {
+      const result = await this.bridge.kanbanIntake({ action: "resume_first_ticket", workspaceId: ticket.workspaceId });
+      if (!this.access.canRead("kanban")) return;
+      if (result.status === "error") { this.status.set("The first-ticket receipt is unavailable. Reopen this workspace and retry."); return; }
+      if (result.data.receiptId !== ticket.receiptId || result.data.status !== "saved" || result.data.openTicket.board !== ticket.board) {
+        this.status.set("The original ticket save is unresolved. Retry the check to recover the same ticket."); return;
+      }
+      await settlePending(ticket);
+    } catch {
+      this.status.set("The first-ticket receipt check failed. Retry the check for the original ticket.");
+      return;
+    } finally { this.busy.set(false); }
+    await this.refresh();
   }
 
   unlock(credential: string): Promise<void> {
@@ -191,6 +221,10 @@ export class KanbanService {
           ? this.access.canRead("kanban") : this.access.acceptUnlock("kanban", credential);
         if (!authorized) return;
         this.board.set(result.data);
+        const first = result.data.firstTicket;
+        if (first?.nativeId && first.workspaceId === result.data.selectedWorkspaceId) {
+          void settlePending(first).catch(() => undefined);
+        }
         this.stage.set("ready");
         this.status.set(result.data.tasks.length ? "" : "No tasks on the selected Hermes board.");
       } else if (result.error?.kind === "operator_required") {
