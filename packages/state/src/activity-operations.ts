@@ -1,5 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
-import { activityObservationSchema, activityReplaySchema, type ActivityObservation, type ActivityRecord, type ActivityReplay } from "@praxis/contracts";
+import {
+  activityObservationSchema, activityReplaySchema, type ActivityObservation, type ActivityRecord, type ActivityReplay,
+  type WorkspaceId,
+} from "@praxis/contracts";
 import { OperationalStoreError } from "./index.js";
 
 export function initializeActivityOperations(db: DatabaseSync): void {
@@ -51,5 +54,15 @@ export class ActivityOperations {
     return this.db.prepare(`SELECT sequence,payload FROM activity_history WHERE workspace_id=? ${filter}
       AND sequence>? ORDER BY sequence LIMIT ?`).all(workspaceId, ...(operationId ? [operationId] : []), after, limit)
       .map(row => ({ sequence: Number(row.sequence), ...decode(row.payload) }));
+  }
+
+  recent(workspaceId: WorkspaceId, operationId?: ActivityObservation["operationId"]): ActivityRecord[] {
+    const rows = operationId
+      ? this.db.prepare(`SELECT sequence,payload FROM activity_history WHERE workspace_id=? AND operation_id=?
+          ORDER BY sequence DESC LIMIT 50`).all(workspaceId, operationId)
+      : this.db.prepare(`SELECT sequence,payload FROM activity_history WHERE sequence IN
+          (SELECT MAX(sequence) FROM activity_history WHERE workspace_id=? GROUP BY operation_id)
+          ORDER BY sequence DESC LIMIT 50`).all(workspaceId);
+    return rows.map(({ sequence, payload }) => ({ sequence: Number(sequence), ...decode(payload) }));
   }
 }

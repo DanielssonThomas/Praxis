@@ -1,0 +1,12 @@
+<article>
+  <h3>{{ title() }}</h3>
+  <div role="status" aria-atomic="true"><praxis-operation-status [value]="status()" /></div>
+  <p>Attempt {{ observation().attempt }} · <time [attr.datetime]="observation().occurredAt">{{ observation().occurredAt }}</time></p>
+  <details>
+    <summary>Operation details</summary>
+    <p>Operation <code>{{ observation().operationId }}</code></p>
+    @if (observation().taskId; as task) { <p>Task <code>{{ task }}</code></p> }
+    @if (observation().sessionId; as session) { <p>Session <code>{{ session }}</code></p> }
+    @if (observation().details?.exitCode !== undefined) { <p>Exit code {{ observation().details?.exitCode }}</p> }
+  </details>
+</article>

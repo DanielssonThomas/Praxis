@@ -12,6 +12,7 @@ function installActivityFixture() {
     unlocked: false,
     decisions: [],
     feed: [],
+    operations: [],
   };
   window.__TAURI_INTERNALS__ = {
     async invoke(command, args) {
@@ -27,6 +28,14 @@ function installActivityFixture() {
         case "read_activity":
           if (fixture.unlocked) return structuredClone(fixture.feed);
           throw { code: "locked", message: "Unlock activity first." };
+        case "read_activity_operations":
+          if (!fixture.unlocked) throw { code: "locked", message: "Unlock activity first." };
+          return {
+            workspaceId: "workspace_fixture",
+            operations: structuredClone((args.operationId
+              ? fixture.operations.filter(({ operationId }) => operationId === args.operationId)
+              : [...new Map(fixture.operations.map((entry) => [entry.operationId, entry])).values()]).toReversed()),
+          };
         case "decide_activity": {
           const { request } = args;
           fixture.decisions.push(structuredClone(request));
@@ -103,6 +112,80 @@ test("Activity identifies delegated Codex work in review and after approval", as
   await dialog.getByRole("button", { name: "Approve once" }).click();
   await dialog.getByText("Codex reported the run as running.", { exact: true }).waitFor();
   assert.deepEqual(await decisions(page), [{ requestId, approvalId, decision: "approve" }]);
+});
+
+test("operation review shows the exact scope and who can decide when price is unknown", async (t) => {
+  const page = await openActivity(t, { width: 1120, height: 760 }, "operation-review-unknown-price");
+  const card = { ...pending(), targetName: "Restore catalog search", scope: {
+    workspace: "workspace_fixture", repository: "repository_fixture", checkout: "checkout_fixture",
+    base: "main", revision: "a".repeat(40), profile: "reviewed-worker",
+    provider: "custom", model: "fixture-model", ownedPaths: ["src/index.ts"],
+  } };
+  await setFeed(page, card);
+  await unlock(page);
+  await inbox(page).getByRole("button", { name: "Review", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Review request", exact: true });
+  await dialog.getByText("Estimated spend", { exact: true }).waitFor();
+  await dialog.getByText("Unknown price", { exact: true }).waitFor();
+  await dialog.getByText("Local operator", { exact: true }).waitFor();
+  await dialog.getByText(card.action.target.id, { exact: true }).waitFor();
+  await dialog.getByText(card.scope.revision, { exact: true }).waitFor();
+  await dialog.getByText("Operation details", { exact: true }).click();
+  await dialog.getByText(card.scope.checkout, { exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "Close review" }).focus();
+  await setFeed(page, { ...card, ticket: {
+    nativeId: "t_11223344", estimate: { currency: "USD", low: 0.1, high: 0.2, revision: 3 },
+  } });
+  await dialog.getByText(/Forecast revision 3/).waitFor();
+  await assertFocus(dialog.getByRole("button", { name: "Close review" }));
+  await dialog.getByRole("button", { name: "Deny", exact: true }).click();
+  await dialog.getByText("Denied", { exact: true }).waitFor();
+  assert.deepEqual(await decisions(page), [{ requestId, approvalId, decision: "deny" }]);
+});
+
+test("operation history retains the same identity and announces recovery without moving focus", async (t) => {
+  const page = await openActivity(t, { width: 1120, height: 760 }, "operation-history-recovery");
+  const id = "operation_manager_skills_fixture";
+  await page.evaluate((operationId) => {
+    window.activityFixture.operations = [{
+      operationId, sequence: "1", attempt: 1, occurredAt: "2026-12-04T10:00:00Z", kind: "failure", stage: "discovery",
+      details: { reason: "unavailable" }, nextAction: "retry",
+    }];
+  }, id);
+  await unlock(page);
+  const history = inbox(page).getByRole("region", { name: "Operation history", exact: true });
+  await history.getByText("Failed", { exact: true }).waitFor();
+  await history.getByRole("button", { name: "Open operation history" }).press("Enter");
+  const heading = history.getByRole("heading", { name: "Operation history", exact: true });
+  await assertFocus(heading);
+  const details = history.getByText("Operation details", { exact: true }).first();
+  await details.click();
+  await history.getByText(id, { exact: true }).waitFor();
+  const button = history.getByRole("button", { name: "Show recent operations" });
+  await details.focus();
+  await page.evaluate(() => {
+    const prior = window.activityFixture.operations[0];
+    window.activityFixture.operations.push({ ...prior, sequence: "2", attempt: 2, kind: "recovery",
+      occurredAt: "2026-12-04T10:00:01Z", nextAction: "wait", details: undefined });
+  });
+  await history.getByText("Retry started", { exact: true }).waitFor();
+  const original = history.getByRole("article").filter({ hasText: "Failed" });
+  await assertFocus(original.getByText("Operation details", { exact: true }));
+  await original.getByText(id, { exact: true }).waitFor();
+  await button.press("Enter");
+  await history.getByRole("button", { name: "Open operation history" }).waitFor();
+  await assertFocus(heading);
+  const recent = history.getByRole("article").filter({ hasText: "Retry started" });
+  await recent.getByText("Operation details", { exact: true }).click();
+  await page.evaluate(() => {
+    const [prior] = window.activityFixture.operations;
+    window.activityFixture.operations.push({ ...prior, operationId: "operation_preparation_preference_other",
+      sequence: "3", attempt: 1, kind: "success", nextAction: "none", details: undefined });
+  });
+  await history.getByText("Preparation preferences", { exact: true }).waitFor();
+  await assertFocus(recent.getByText("Operation details", { exact: true }));
+  await inbox(page).getByRole("button", { name: "Lock activity" }).click();
+  await history.waitFor({ state: "hidden" });
 });
 
 test("closed Activity announces newly pending approvals across routes and clears them on lock", async (t) => {

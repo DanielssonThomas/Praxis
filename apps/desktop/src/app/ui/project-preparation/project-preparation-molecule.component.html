@@ -24,4 +24,7 @@
   <button praxisButton type="button" [disabled]="!canSave()" (click)="save()">Save preparation default</button>
   @if (notice()) { <p role="status">{{ notice() }}</p> }
   }
+  @if (operationId(); as id) {
+    <button praxisButton type="button" (click)="activity.open('operation', id)">Open preparation history in Activity</button>
+  }
 </fieldset>

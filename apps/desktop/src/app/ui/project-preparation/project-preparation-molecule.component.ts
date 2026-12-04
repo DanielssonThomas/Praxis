@@ -1,5 +1,6 @@
 import { Component, computed, inject, input, signal, type Signal } from "@angular/core";
 import type { ProjectPreparationMode } from "../../../generated/desktop-ipc";
+import { ActivityNavigation } from "../../native/activity-navigation.service";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
 import { ButtonAtom } from "../button/button-atom.component";
 
@@ -14,6 +15,8 @@ export class ProjectPreparationMolecule {
   readonly showCapacity = input(false);
   readonly parentBusy = input<Signal<boolean>>();
   private readonly desktop = inject(DesktopBridge);
+  protected readonly activity = inject(ActivityNavigation);
+  protected readonly operationId = signal<string | undefined>(undefined);
   protected readonly loading = signal(false);
   protected readonly failure = signal("");
   private readonly read = this.desktop.observedRead("preparation_preference");
@@ -72,7 +75,8 @@ export class ProjectPreparationMolecule {
     const retry = Boolean(this.failure());
     this.loading.set(true);
     try {
-      const {result, details, historyUnavailable} = await this.read.run(() => this.desktop.readSettings());
+      const {result, details, historyUnavailable, operationId} = await this.read.run(() => this.desktop.readSettings());
+      this.operationId.set(operationId);
       if (result.status === "error") { this.failure.set(details); return; }
       this.failure.set("");
       this.saved.set(result.data.projectPreparation ?? "on_demand");

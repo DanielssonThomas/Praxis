@@ -6,8 +6,7 @@
     </button>
   </header>
   <div class="lifecycle" role="status">
-    <strong>{{ label() }}</strong>
-    @if (detail()) { <p>{{ detail() }}</p> }
+    <praxis-operation-status [value]="operation()" />
     @if (notice()) { <p>{{ notice() }}</p> }
     @if (status()) { <p>{{ status() }}</p> }
   </div>
@@ -18,7 +17,10 @@
     </div>
     <div>
       <dt>Target</dt>
-      <dd>{{ reviewed().targetName ?? reviewed().action.target.id }}</dd>
+      <dd>
+        @if (reviewed().targetName; as target) { <span>{{ target }}</span> }
+        <code>{{ reviewed().action.target.id }}</code>
+      </dd>
     </div>
     <div>
       <dt>Requester</dt>
@@ -52,6 +54,24 @@
         <dd><ul>@for (path of ticket.allowedPaths; track path) { <li><code>{{ path }}</code></li> }</ul></dd>
       </div>
     }
+    @if (reviewed().scope; as scope) {
+      <div>
+        <dt>Worker</dt>
+        <dd>{{ scope.profile }} · {{ scope.provider }} · {{ scope.model }}</dd>
+      </div>
+      <div>
+        <dt>Git scope</dt>
+        <dd><code>{{ scope.base }}</code> · <code>{{ scope.revision }}</code></dd>
+      </div>
+    }
+    <div>
+      <dt>Decision authority</dt>
+      <dd>Local operator</dd>
+    </div>
+    <div>
+      <dt>Estimated spend</dt>
+      <dd>{{ spend() }}</dd>
+    </div>
     <div>
       <dt>Expires</dt>
       <dd><time [attr.datetime]="reviewed().phase.expiresAt">{{ expiry() }}</time></dd>
@@ -63,4 +83,17 @@
     <button praxisButton type="button" data-action="deny" [disabled]="!enabled()"
       (click)="decided.emit('deny')">Deny</button>
   </footer>
+  <details>
+    <summary>Operation details</summary>
+    <dl>
+      <div><dt>Request</dt><dd><code>{{ reviewed().requestId }}</code></dd></div>
+      <div><dt>Approval</dt><dd><code>{{ reviewed().phase.approval.id }}</code></dd></div>
+      @if (reviewed().scope; as scope) {
+        <div><dt>Workspace</dt><dd><code>{{ scope.workspace }}</code></dd></div>
+        <div><dt>Repository</dt><dd><code>{{ scope.repository }}</code></dd></div>
+        <div><dt>Checkout</dt><dd><code>{{ scope.checkout }}</code></dd></div>
+        <div><dt>Allowed paths</dt><dd><code>{{ scope.ownedPaths.join(", ") }}</code></dd></div>
+      }
+    </dl>
+  </details>
 </dialog>

@@ -35,15 +35,26 @@ export interface TaskDelegation {
   sessionForDisplay?(request: ActionRequest): Promise<SessionId | undefined>;
   reconcileReviewedArchive?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
   reconcileDailyDispatch?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
+  managedForDisplay?(request: ActionRequest): ManagedActivityScope | undefined;
   preview(request: ActionRequest): Promise<string | DelegationScope | undefined>;
   execute(request: ActionRequest, scopeDigest: string): Promise<RuntimeSessionSnapshot>;
 }
+
+type ActivityTicket = { nativeId: string; estimate?: { currency: string; low: number; high: number; revision: number } };
+
+type ManagedActivityScope = {
+  scope: {
+    workspace: string; repository: string; checkout: string; base: string; revision: string;
+    profile: string; provider: string; model: string; ownedPaths: string[];
+  };
+  ticket?: ActivityTicket;
+};
 
 export type ApprovalActivity = ActionRequest & { targetName?: string; heldTicket?: {
   nativeId: string; title: string; refName: string; revision: string; allowedPaths: string[];
   archiveRunId?: string; verifiedSource?: string;
   plan?: { lane: string; ceiling: string; resources: string[] };
-} } & (
+} } & Partial<ManagedActivityScope> & (
   | { state: "processing" }
   | { state: "attention"; approval: Approval; expiresAt: string }
   | { state: "resolved"; native: RuntimeSessionSnapshot }
@@ -417,7 +428,7 @@ export class ApprovalService {
     const managed = isTaskDelegation(request) && this.#store.managerDelegations.request(record?.requestId ?? request.requestId);
     const held = managed && managed.heldCard;
     const confirmed = held && this.#store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId);
-    return { ...activity, ...(targetName !== undefined && { targetName }),
+    return { ...activity, ...this.#taskDelegation?.managedForDisplay?.(request), ...(targetName !== undefined && { targetName }),
       ...(managed && held && confirmed && confirmed.intakeKey === held.intakeKey && { heldTicket: {
         nativeId: held.card, title: confirmed.original.title, refName: managed.base,
         revision: managed.revision, allowedPaths: managed.ownedPaths,

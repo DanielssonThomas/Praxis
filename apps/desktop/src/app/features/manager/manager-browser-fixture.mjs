@@ -1,7 +1,7 @@
 export function installManagerFixture({
   history = [], context = null, setupRequired = false, skills = [], tools = [], refusedPrompts = [],
   deviceOperator = false, workspaceInit = null, workspaceHistory = [], failFirstWorkspaceInit = false,
-  workflowResponses = {}, delegationResponses = {},
+  workflowResponses = {}, delegationResponses = {}, activityCards = [],
 } = {}) {
   const callbacks = new Map();
   const streams = [];
@@ -40,6 +40,9 @@ export function installManagerFixture({
         case "manager_delegation":
           delegationRequests.push(args.request);
             return { collaboration: null, collaborations: [], ...delegationResponses[args.request.kind] };
+        case "unlock_activity":
+        case "read_activity":
+          return structuredClone(activityCards);
         case "reset_manager":
           history = [];
           context = null;

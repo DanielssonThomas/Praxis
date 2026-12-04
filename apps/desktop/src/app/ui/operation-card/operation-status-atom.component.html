@@ -1,0 +1,9 @@
+@let status = value();
+@let indicator = indicators[status.severity];
+<div class="status" [attr.data-severity]="status.severity">
+  <span class="indicator" aria-hidden="true">{{ indicator.mark }}</span>
+  <span class="severity">{{ indicator.name }}</span>
+  <strong>{{ status.label }}</strong>
+</div>
+@if (status.detail) { <p>{{ status.detail }}</p> }
+@if (status.nextAction) { <p class="next">{{ status.nextAction }}</p> }

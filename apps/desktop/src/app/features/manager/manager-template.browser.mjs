@@ -115,6 +115,32 @@ test("Manager locally inspects classified workflow evidence, requests review, an
   await screenshot(page, "manager-workflow-review");
 });
 
+test("Manager shows shared severity and the next step for a prepared approval", async (t) => {
+  const workspaceId = "workspace_manager_fixture";
+  const request = { requestId: "event_prepared_review", title: "Keep one original task", stage: "pending_approval",
+    base: "refs/heads/maintenance", revision: "a".repeat(40) };
+  const unsettled = { ...request, requestId: "event_native_unverified", title: "Check worker ownership", stage: "unverified" };
+  const page = await open(t, wide, "manager-prepared-status", {
+    deviceOperator: true, workspaceInit: { workspaceId, state: "ready", canRefresh: true },
+    delegationResponses: { list: { workspaceId, availability: "ready", workflows: [], checkouts: [],
+      requests: [request, unsettled] } },
+    activityCards: [{ requestId: unsettled.requestId, actorId: "principal_fixture",
+      action: { kind: "task.delegate", target: { kind: "task", id: "task_fixture" } },
+      phase: { state: "resolved", native: { status: "running" } } }],
+  });
+  await page.getByRole("button", { name: "Delegate a task", exact: true }).click();
+  const cards = page.getByRole("article", { name: "Prepared task" });
+  const card = cards.filter({ hasText: request.title });
+  await card.getByText("Warning", { exact: true }).waitFor({ timeout: 5000 });
+  await card.getByText("Pending Activity approval", { exact: true }).waitFor();
+  await card.getByText("Open the exact Activity request to review.", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Activity", exact: true }).click();
+  await page.getByRole("complementary", { name: "Activity", exact: true }).getByText("Decision resolved", { exact: true }).waitFor();
+  const nativeStatus = cards.filter({ hasText: unsettled.title });
+  await nativeStatus.getByText("Native worker ownership needs verification", { exact: true }).waitFor({ timeout: 5000 });
+  await nativeStatus.getByText("Warning", { exact: true }).waitFor();
+});
+
 test("prepared Manager intake requires the operator to choose the registered non-main Git ref", async (t) => {
   const workspaceId = "workspace_manager_fixture";
   const checkoutId = "checkout_fixture";
