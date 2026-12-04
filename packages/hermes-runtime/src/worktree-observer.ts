@@ -35,7 +35,8 @@ export type NativeWorktreeObservation = {
   taskId: string; status: string; runId?: string; outcome?: "completed" | "failed" | "unknown";
   workerSettled: boolean; release: boolean; summary?: string;
   blockLoop?: true;
-  triage?: { boardPath: string; title: string; body: string; reason: string; blockKind: "needs_input" | "transient" };
+  triage?: { boardPath: string; title: string; body: string; reason: string; blockKind: "needs_input" | "transient";
+    maxRetries: 1 | null };
   collaboration?: z.infer<typeof collaborationShape>;
 };
 const handoffItems = z.array(z.string().trim().min(1).max(350).refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value))).max(8).optional();
@@ -47,10 +48,10 @@ const recoveryBlockKind = z.enum(["needs_input", "transient"]);
 function readTriage(database: DatabaseSync, card: string, run: z.infer<typeof runShape>, boardPath: string) {
   try {
     const snapshot = z.object({ title: z.string().min(1).max(4000), body: z.string().max(64_000),
-      block_kind: recoveryBlockKind, block_recurrences: z.int().positive() })
-      .safeParse(database.prepare(`SELECT title,body,block_kind,block_recurrences FROM tasks WHERE id=?
+      block_kind: recoveryBlockKind, block_recurrences: z.int().positive(), max_retries: z.union([z.literal(1), z.null()]) })
+      .safeParse(database.prepare(`SELECT title,body,block_kind,block_recurrences,max_retries FROM tasks WHERE id=?
         AND model_override IS NULL AND provider_override IS NULL AND reasoning_effort IS NULL AND skills IS NULL
-        AND goal_mode=0 AND goal_max_turns IS NULL AND max_runtime_seconds IS NULL AND max_retries IS NULL
+        AND goal_mode=0 AND goal_max_turns IS NULL AND max_runtime_seconds IS NULL
         AND workflow_template_id IS NULL AND current_step_key IS NULL AND completion_contract='local-only'`).get(card));
     const reported = database.prepare("SELECT CASE WHEN length(payload)<=16384 THEN payload END AS payload FROM task_events "
       + "WHERE task_id=? AND run_id=? AND kind='block_loop_detected' ORDER BY rowid DESC LIMIT 1").get(card, run.id);
@@ -60,7 +61,8 @@ function readTriage(database: DatabaseSync, card: string, run: z.infer<typeof ru
     if (snapshot.success && event.success && run.summary === event.data.reason && snapshot.data.block_kind === event.data.kind &&
         (event.data.kind !== "transient" || event.data.source_status === "ready") &&
         snapshot.data.block_recurrences === event.data.recurrences && event.data.recurrences >= event.data.limit) {
-      return { boardPath, title: snapshot.data.title, body: snapshot.data.body, reason: event.data.reason, blockKind: event.data.kind };
+      return { boardPath, title: snapshot.data.title, body: snapshot.data.body, reason: event.data.reason,
+        blockKind: event.data.kind, maxRetries: snapshot.data.max_retries };
     }
   } catch { /* Older native boards may have no recovery evidence. */ }
 }

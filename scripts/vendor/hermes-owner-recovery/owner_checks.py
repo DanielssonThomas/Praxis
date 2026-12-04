@@ -87,6 +87,13 @@ with connect() as connection:
         connection.execute("UPDATE tasks SET model_override=? WHERE id=?", ("fixture-stale-model", override['scope']['card']))
     assert owner.resume_admitted_triage(connection, override) == {'denied': 'execution'}
     assert owner.get_task(connection, override['scope']['card']).status == 'triage'
+    by_manager = prepare(connection, block_kind='transient')
+    with owner.write_txn(connection):
+        connection.execute("UPDATE tasks SET max_retries=1 WHERE id=?", (by_manager['scope']['card'],))
+    assert owner.resume_admitted_triage(connection, by_manager) == {'denied': 'execution'}
+    manager_scope = {**by_manager['scope'], 'maxRetries': 1}
+    assert owner.resume_admitted_triage(connection, dict(by_manager, scope=manager_scope,
+                                                       digest=digest(manager_scope)))['released'] == 'todo'
     assert owner.list_runs(connection, card) == previous_runs
     owner.recompute_ready(connection)
     assert owner.claim_task(connection, card, expect_assignee='fixture').current_run_id != scope['prior']

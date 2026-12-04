@@ -1,12 +1,13 @@
 from hermes_cli.praxis_owner_checkout import lock_checkout as lock_triage_checkout
 
 _PREPARED_EXECUTION_OVERRIDES = ('model_override', 'provider_override', 'reasoning_effort', 'skills',
-                                'goal_max_turns', 'max_runtime_seconds', 'max_retries',
+                                'goal_max_turns', 'max_runtime_seconds',
                                 'workflow_template_id', 'current_step_key')
 
 
-def _uses_prepared_execution_defaults(task):
+def _uses_prepared_execution_defaults(task, max_retries=None):
     return (task['goal_mode'] == 0 and task['completion_contract'] == 'local-only'
+            and task['max_retries'] == max_retries
             and all(task[key] is None for key in _PREPARED_EXECUTION_OVERRIDES))
 
 
@@ -18,12 +19,15 @@ def validate_triage_admission(request):
     operation, scope = request['operation'], request['scope']
     keys = {'board', 'card', 'prior', 'title', 'body', 'receiver', 'checkout', 'checkoutIdentity', 'reason', 'guidance'}
     if (not isinstance(operation, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,96}', operation)
-            or not isinstance(scope, dict) or set(scope) not in (keys, keys | {'blockKind'})
+            or not isinstance(scope, dict) or set(scope) not in (keys, keys | {'blockKind'}, keys | {'blockKind', 'maxRetries'})
             or type(scope['prior']) is not int or scope['prior'] < 1
             or any(not isinstance(scope[k], str) for k in keys - {'prior'})):
         return {'denied': 'descriptor'}
     if scope.get('blockKind', 'needs_input') not in ('needs_input', 'transient'):
         return {'denied': 'block-kind'}
+    max_retries = scope.get('maxRetries')
+    if max_retries is not None and (type(max_retries) is not int or max_retries != 1):
+        return {'denied': 'execution'}
     if not re.fullmatch('[a-f0-9]{16}:[a-f0-9]{32}', scope['checkoutIdentity']):
         return {'denied': 'checkout-identity'}
     if not isinstance(request['digest'], str) or not re.fullmatch('[a-f0-9]{64}', request['digest']):
@@ -75,7 +79,7 @@ def resume_admitted_triage(conn, request):
             return {'denied': 'state'}
         if scope['receiver'] != row['assignee'] or not scope['receiver']:
             return {'denied': 'receiver'}
-        if not _uses_prepared_execution_defaults(row):
+        if not _uses_prepared_execution_defaults(row, scope.get('maxRetries')):
             return {'denied': 'execution'}
         if (row['title'], row['body']) != (scope['title'], scope['body']):
             return {'denied': 'scope'}

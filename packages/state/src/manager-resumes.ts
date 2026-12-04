@@ -5,6 +5,7 @@ type ResumeScope = {
   board: string; card: string; prior: number; title: string; body: string;
   receiver: string; checkout: string; checkoutIdentity: string; reason: string; guidance: string;
   blockKind?: "needs_input" | "transient";
+  maxRetries?: 1 | null;
 };
 
 export type ManagerResume = {

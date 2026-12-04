@@ -95,10 +95,12 @@ export class ManagerResumeService {
     const { worker, original, jira } = this.requireScope(input.requestId, input.workspaceId);
     const expected = originalResumeCard(this.store, worker, original, this.board.intakeBoard);
     if (!expected) throw invalidated();
+    const maxRetries = expected.adoption ? null : 1;
     const native = await this.board.observePreparedWorktree(workerDispatchScope(worker));
     if (native?.taskId !== worker.native?.taskId || !native?.triage || !native.workerSettled || !native.blockLoop ||
         native.status !== "triage" || native.runId !== input.runId ||
-        native.triage.title !== expected.title || native.triage.body !== expected.body) throw invalidated();
+        native.triage.title !== expected.title || native.triage.body !== expected.body ||
+        native.triage.maxRetries !== maxRetries) throw invalidated();
     const owner = this.board.triageOwner;
     const capability = await owner.capability();
     const blockKind = native.triage.blockKind;
@@ -112,7 +114,7 @@ export class ManagerResumeService {
       board: native.triage.boardPath, card: native.taskId, prior: Number(input.runId), title: native.triage.title,
       body: native.triage.body, receiver: worker.assignee, checkout: worker.path, checkoutIdentity,
       reason: native.triage.reason, guidance: input.guidance,
-      blockKind,
+      blockKind, maxRetries,
     };
     const digest = fingerprint(Object.fromEntries((Object.keys(scope) as (keyof OwnerScope)[]).sort().map(key => [key, scope[key]])));
     const scopeDigest = fingerprint([worker.id, worker.scopeDigest, worker.source, original.ownedPaths, recoverySource,

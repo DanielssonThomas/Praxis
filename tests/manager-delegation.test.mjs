@@ -203,7 +203,7 @@ async function heldResumeFixture(t, blockKind = "needs_input") {
   const boardPath = join(dirname(f.database), "fixture-board.sqlite");
   const reason = "Controlled checkout guidance required";
   const held = { taskId: worker.native.taskId, status: "triage", runId: "2", outcome: "failed",
-    release: false, workerSettled: true, summary: reason, blockLoop: true, triage: { boardPath, title, body, reason, blockKind } };
+    release: false, workerSettled: true, summary: reason, blockLoop: true, triage: { boardPath, title, body, reason, blockKind, maxRetries: 1 } };
   f.board.observed = held;
   const calls = [];
   let identity = "a".repeat(16) + ":" + "b".repeat(32);
@@ -248,7 +248,7 @@ test("exact resume review opens fresh Activity and repeats the original approved
   assert.equal(f.board.submissions.length, 1);
   assert.deepEqual(f.calls[0].scope, { board: f.boardPath, card: f.worker.native.taskId, prior: 2,
     title: f.held.triage.title, body: f.worker.preparedBrief, receiver: f.worker.assignee, checkout: f.worker.path,
-    checkoutIdentity: "a".repeat(16) + ":" + "b".repeat(32), reason: f.held.summary, blockKind: "transient", guidance: f.input.guidance });
+    checkoutIdentity: "a".repeat(16) + ":" + "b".repeat(32), reason: f.held.summary, blockKind: "transient", maxRetries: 1, guidance: f.input.guidance });
 });
 
 test("resume refuses wrong, active, changed, denied and expired scope before the owner can mutate", async (t) => {
@@ -1098,7 +1098,7 @@ test("the approved held-card dispatch retains its exact adoption when the native
     assert.deepEqual(f.board.submissions, []);
     const reason = "The adopted ticket needs its retained checkout repaired.";
     const triage = { boardPath: join(dirname(f.database), "fixture-board.sqlite"), title, body: requirements, reason,
-      blockKind: "needs_input" };
+      blockKind: "needs_input", maxRetries: null };
     const held = { taskId: card, status: "triage", runId: "22", outcome: "failed", release: false, workerSettled: true,
       blockLoop: true, summary: reason, triage };
     let observed = { ...held, triage: { ...triage, body: recovered.preparedBrief } };
@@ -1114,7 +1114,7 @@ test("the approved held-card dispatch retains its exact adoption when the native
       releaseAdmitted: async (admission) => {
         releases += 1;
         assert.deepEqual(admission.scope, { board: triage.boardPath, card, prior: 22, title, body: requirements,
-          receiver: recovered.assignee, checkout: recovered.path, checkoutIdentity, reason, blockKind: "needs_input",
+          receiver: recovered.assignee, checkout: recovered.path, checkoutIdentity, reason, blockKind: "needs_input", maxRetries: null,
           guidance: "Keep the approved original scope." });
         return { operation: admission.operation, digest: admission.digest, card, prior: 22, released: "todo" };
       },
