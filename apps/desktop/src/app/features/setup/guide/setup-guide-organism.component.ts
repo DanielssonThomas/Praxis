@@ -86,12 +86,12 @@ export class SetupGuideOrganism {
     lmstudio: "LM Studio or compatible local server",
   };
   protected readonly providerOption = computed(() =>
-    this.inventory()?.providers.find(({ kind }) => kind === this.providerKind()) ?? null);
+    this.inventory()?.providers?.find(({ kind }) => kind === this.providerKind()) ?? null);
   protected readonly providerOptions = computed(() => {
     const inventory = this.inventory();
     return inventory?.managerReady && inventory.useLinkedAgentImport
-      ? inventory.providers.filter(({ kind }) => kind === "hermesCodex")
-      : inventory?.providers ?? [];
+      ? providers.filter(({ kind }) => kind === "hermesCodex")
+      : providers;
   });
   protected readonly showProviderSelection = computed(() =>
     this.connectionSettings() || this.changingProvider() || this.inventory()?.provider !== "ready");
@@ -109,7 +109,7 @@ export class SetupGuideOrganism {
   protected readonly repairsCodex = computed(() =>
     Boolean(this.inventory()?.managerReady && this.inventory()?.useLinkedAgentImport));
   protected readonly installedTools = computed(() => this.inventory()?.installedTools
-    .map((tool) => tool === "codex" ? "Codex CLI" : "Claude Code").join(" and ") ?? "");
+    ?.map((tool) => tool === "codex" ? "Codex CLI" : "Claude Code").join(" and ") ?? "");
   protected readonly hostedProvider = computed(() => {
     switch (this.providerKind()) {
       case "openai": return { keys: "openAiKeys", credits: "openAiCredits", name: "OpenAI", plan: "ChatGPT Pro and Business" } as const;
@@ -555,7 +555,7 @@ export class SetupGuideOrganism {
       }
       if (!this.current(attempt)) return;
       if (resuming && this.inventory()?.provider !== "ready") {
-        this.setProvider(this.inventory()?.providers.find(({ kind }) => kind === "hermesCodex"));
+        this.setProvider(this.inventory()?.providers?.find(({ kind }) => kind === "hermesCodex"));
         this.codexStatus.set(status);
       }
       if (verifying && this.inventory()?.provider !== "ready") {
