@@ -277,6 +277,11 @@ export class HermesWorktreeService implements TaskDelegation {
       const canReapply = !request || Boolean(decision && ["denied", "expired", "invalidated", "refused"].includes(decision) &&
         (!record || record.dispatch === "unsubmitted"));
       const jira = confirmed.original.source?.provider === "jira";
+      let canPrepare = false;
+      if (canReapply && !jira && task.status === "blocked" && task.assignee === null) {
+        try { canPrepare = this.matchesHeldCard({ board, card, intakeKey: confirmed.intakeKey }, confirmed.original) === true; }
+        catch { /* An unreadable native board cannot confirm eligibility. */ }
+      }
       const worker = request && (decision || record) && {
         requestId: request.requestId,
         stage: record?.native?.status ?? decision ?? record?.dispatch,
@@ -289,9 +294,10 @@ export class HermesWorktreeService implements TaskDelegation {
           record && !["removing", "removed", "unverified"].includes(record.retention) ? record.result?.runId : undefined,
       };
       views.set(card, {
-        workspaceId, board, canPrepare: Boolean(canReapply && !jira && task.status === "blocked" && task.assignee === null),
+        workspaceId, board, canPrepare,
         admissionStatus: jira ? "Jira admission needs current verified source evidence."
-          : canReapply && task.status === "blocked" ? "Original held Hermes ticket." : "Review the existing prepared request and result.",
+          : canPrepare ? "Original held Hermes ticket."
+            : request ? "Review the existing prepared request and result." : "The original held state could not be verified.",
         ...(worker && { worker }),
       });
     }

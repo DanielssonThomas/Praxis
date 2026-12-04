@@ -37,6 +37,7 @@ function installFixture(initial) {
           executionRequests.push(args.request);
           if (args.request.kind === "preview") return { kind: "preview",
             pngBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==" };
+          if (args.request.kind === "archive") return { kind: "archive", requestId: "event_archive_fixture" };
           return { kind: "retry" };
         case "kanban_unlock":
           unlocked = true;
@@ -101,6 +102,25 @@ test("the original Kanban ticket opens the retained preview and keeps its retry 
     { kind: "retry", runId: "22", workspaceId, board, nativeId },
   ]);
   await capture(page, "kanban-original-held-lifecycle");
+});
+
+test("the verified original ticket requests a separate archive review", async (t) => {
+  const workspaceId = "workspace_" + "01234567-89ab-cdef-0123-456789abcdef";
+  const board = "b".repeat(64), nativeId = "t_aabb1234";
+  const ticket = { ...release, nativeId, status: "done", execution: {
+    workspaceId, board, canPrepare: false, admissionStatus: "Original ticket verified.",
+    worker: { requestId: "event_held_fixture", runId: "22", stage: "done", branch: "praxis/example",
+      retention: "review", retentionReason: "Retained for review.", archiveRunId: "22", verification: [] },
+  } };
+  const page = await openKanban(t, wide, "kanban-request-archive", { tasks: [ticket] });
+  await unlock(page);
+  await page.getByRole("button", { name: ticket.task.title, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: ticket.task.title });
+  await dialog.getByRole("button", { name: "Request archive review" }).click({ timeout: 1_000 });
+  await dialog.getByText("Archive requested. Review the exact ticket and run in Activity.").waitFor();
+  const [request] = await page.evaluate(() => window.kanbanFixture.executionRequests);
+  assert.deepEqual({ ...request, submissionId: undefined }, { kind: "archive", runId: "22", workspaceId, board, nativeId, submissionId: undefined });
+  assert.match(request.submissionId, /^[a-f0-9-]{36}$/);
 });
 
 test('ticket detail keeps forecast revisions, configured caps and actual coverage separate', async t => {
