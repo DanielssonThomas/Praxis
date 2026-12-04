@@ -1508,6 +1508,7 @@ export type OperationObservation = OperationObservation_Serialize | OperationObs
 export type OperationObservationKind = "start" | "progress" | "success" | "warning" | "failure" | "decision" | "recovery";
 
 export type OperationObservation_Deserialize = {
+	sequence: string,
 	operationId: string,
 	taskId?: string | null,
 	sessionId?: string | null,
@@ -1520,6 +1521,7 @@ export type OperationObservation_Deserialize = {
 };
 
 export type OperationObservation_Serialize = {
+	sequence: string,
 	operationId: string,
 	taskId?: string,
 	sessionId?: string,

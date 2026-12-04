@@ -32,9 +32,9 @@ function installActivityFixture() {
           if (!fixture.unlocked) throw { code: "locked", message: "Unlock activity first." };
           return {
             workspaceId: "workspace_fixture",
-            operations: structuredClone(args.operationId
+            operations: structuredClone((args.operationId
               ? fixture.operations.filter(({ operationId }) => operationId === args.operationId)
-              : fixture.operations.slice(0, 1)),
+              : [...new Map(fixture.operations.map((entry) => [entry.operationId, entry])).values()]).toReversed()),
           };
         case "decide_activity": {
           const { request } = args;
@@ -148,7 +148,7 @@ test("operation history retains the same identity and announces recovery without
   const id = "operation_manager_skills_fixture";
   await page.evaluate((operationId) => {
     window.activityFixture.operations = [{
-      operationId, attempt: 1, occurredAt: "2026-12-04T10:00:00Z", kind: "failure", stage: "discovery",
+      operationId, sequence: "1", attempt: 1, occurredAt: "2026-12-04T10:00:00Z", kind: "failure", stage: "discovery",
       details: { reason: "unavailable" }, nextAction: "retry",
     }];
   }, id);
@@ -158,20 +158,32 @@ test("operation history retains the same identity and announces recovery without
   await history.getByRole("button", { name: "Open operation history" }).press("Enter");
   const heading = history.getByRole("heading", { name: "Operation history", exact: true });
   await assertFocus(heading);
-  await history.getByText("Operation details", { exact: true }).click();
+  const details = history.getByText("Operation details", { exact: true }).first();
+  await details.click();
   await history.getByText(id, { exact: true }).waitFor();
   const button = history.getByRole("button", { name: "Show recent operations" });
-  await button.focus();
+  await details.focus();
   await page.evaluate(() => {
     const prior = window.activityFixture.operations[0];
-    window.activityFixture.operations.push({ ...prior, attempt: 2, kind: "recovery",
+    window.activityFixture.operations.push({ ...prior, sequence: "2", attempt: 2, kind: "recovery",
       occurredAt: "2026-12-04T10:00:01Z", nextAction: "wait", details: undefined });
   });
   await history.getByText("Retry started", { exact: true }).waitFor();
-  await assertFocus(button);
+  const original = history.getByRole("article").filter({ hasText: "Failed" });
+  await assertFocus(original.getByText("Operation details", { exact: true }));
+  await original.getByText(id, { exact: true }).waitFor();
   await button.press("Enter");
   await history.getByRole("button", { name: "Open operation history" }).waitFor();
   await assertFocus(heading);
+  const recent = history.getByRole("article").filter({ hasText: "Retry started" });
+  await recent.getByText("Operation details", { exact: true }).click();
+  await page.evaluate(() => {
+    const [prior] = window.activityFixture.operations;
+    window.activityFixture.operations.push({ ...prior, operationId: "operation_preparation_preference_other",
+      sequence: "3", attempt: 1, kind: "success", nextAction: "none", details: undefined });
+  });
+  await history.getByText("Preparation preferences", { exact: true }).waitFor();
+  await assertFocus(recent.getByText("Operation details", { exact: true }));
   await inbox(page).getByRole("button", { name: "Lock activity" }).click();
   await history.waitFor({ state: "hidden" });
 });

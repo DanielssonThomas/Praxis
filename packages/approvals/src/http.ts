@@ -137,7 +137,10 @@ export async function approvalRoutesFromEnv(taskDelegation?: TaskDelegation) {
         if (!input.success) throw new ApprovalError("invalid_input", "Supply a valid operation ID.");
         await loadGrants();
         const workspaceId = store.workspaces.snapshot().selected?.id ?? null;
-        const operations = workspaceId ? store.activityOperations.recent(workspaceId, input.data.operationId ?? undefined) : [];
+        const operations = workspaceId
+          ? store.activityOperations.recent(workspaceId, input.data.operationId ?? undefined)
+            .map(({ sequence, ...record }) => ({ ...record, sequence: String(sequence) }))
+          : [];
         send(response, 200, { workspaceId, operations });
       } else if (path === `${route}/inspect` && request.method === "POST") {
         const input = inspectInput.safeParse(await readOperatorJson(request));

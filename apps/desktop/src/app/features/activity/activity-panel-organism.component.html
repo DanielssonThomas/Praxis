@@ -37,7 +37,7 @@
         <button praxisButton type="button" (click)="showHistory()">Show recent operations</button>
       }
       @if (feed?.operations?.length) {
-        @for (observation of feed?.operations; track observation.operationId + '/' + observation.attempt + '/' + observation.kind + '/' + $index) {
+        @for (observation of feed?.operations; track activity.selectedOperation() ? observation.sequence : observation.operationId) {
           <praxis-operation-observation [observation]="observation" />
           @if (!activity.selectedOperation()) {
             <button praxisButton type="button" (click)="showHistory(observation.operationId)">Open operation history</button>

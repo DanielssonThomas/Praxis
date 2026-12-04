@@ -84,6 +84,7 @@ pub(crate) struct OperationDetails {
 #[derive(Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OperationObservation {
+    sequence: String,
     operation_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     task_id: Option<String>,
