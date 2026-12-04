@@ -164,6 +164,19 @@ p { margin: 0 0 0.65rem; color: var(--muted); font-size: 0.87rem; overflow-wrap:
 }
 .provider-details { display: grid; gap: 0.55rem; animation: show-provider 170ms ease-out; }
 .provider-details p { margin: 0; }
+.connection-tests, .connection-readiness {
+  display: grid;
+  gap: 0.3rem;
+  margin: 0.65rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.setup-rows .connection-tests > li, .setup-rows .connection-readiness > li {
+  display: block;
+  padding: 0;
+  border: 0;
+}
+.connection-readiness { color: var(--muted); font-size: 0.86rem; }
 @keyframes show-provider {
   from { opacity: 0; transform: translateY(-0.24rem); }
   to { opacity: 1; transform: translateY(0); }

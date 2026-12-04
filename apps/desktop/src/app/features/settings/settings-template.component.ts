@@ -6,10 +6,11 @@ import { SettingsFormOrganism } from "./form/settings-form-organism.component";
 import { JiraInvestigationOrganism } from "./integrations/jira-investigation-organism.component";
 import { ProviderInvestigationOrganism } from "./integrations/provider-investigation-organism.component";
 import { WorkspacePreferencesOrganism } from "./workspaces/workspace-preferences-organism.component";
+import { SetupGuideOrganism } from "../setup/guide/setup-guide-organism.component";
 
 @Component({
   selector: "praxis-settings",
-  imports: [SettingsFormOrganism, WorkspacePreferencesOrganism, ProviderInvestigationOrganism, JiraInvestigationOrganism],
+  imports: [SettingsFormOrganism, WorkspacePreferencesOrganism, ProviderInvestigationOrganism, JiraInvestigationOrganism, SetupGuideOrganism],
   templateUrl: "./settings-template.component.html",
   styleUrl: "./settings-template.component.css",
 })

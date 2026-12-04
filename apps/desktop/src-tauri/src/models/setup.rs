@@ -7,6 +7,8 @@ pub(crate) struct SetupRequest {
     pub(crate) approved: bool,
     pub(crate) provider: Option<SetupProviderSelection>,
     pub(crate) agent_import: Option<SetupAgentImportChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) connection_update: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize, Type)]
@@ -191,6 +193,23 @@ pub(crate) struct SetupModelCatalog {
     problem: Option<String>,
 }
 
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SetupConnectionStatus {
+    Usable,
+    NeedsCredential,
+    NeedsSignIn,
+    Unavailable,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SetupConnectionTest {
+    status: SetupConnectionStatus,
+    models: Vec<SetupModelChoice>,
+    message: Option<String>,
+}
+
 #[derive(Deserialize, Type)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum SetupCodexRequest {
@@ -198,6 +217,9 @@ pub(crate) enum SetupCodexRequest {
         approved: bool,
         #[serde(rename = "installHermes")]
         install_hermes: bool,
+    },
+    Repair {
+        approved: bool,
     },
     Status {
         attempt: u32,
@@ -282,8 +304,11 @@ pub(crate) struct SetupInventory {
     axiom_ready: bool,
     manager_profile: String,
     manager_ready: bool,
+    manager_model_ready: bool,
     worker_profile: String,
     worker_ready: bool,
+    worker_model_ready: bool,
+    likely_projects: u32,
     local_access_ready: bool,
     provider: ProviderSetup,
     installed_tools: Vec<InstalledAgentTool>,

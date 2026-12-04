@@ -41,14 +41,14 @@ async function removeStage(path, parent) {
   }
 }
 
-export async function provisionSharedCodexProfile(root, state, binary, profile, role, mcpOrigin, useAxiom, provider) {
+export async function provisionSharedCodexProfile(root, state, binary, profile, role, mcpOrigin, useAxiom, provider, connectionUpdate) {
   const profiles = profileRoot(state);
   const directory = sharedCodexProfileDirectory(state, profile);
   if (await present(directory)) {
     if (!await ownsSharedCodexProfile(state, profile)) throw new Error("The named Hermes profile already exists.");
     const native = hermesCommand(binary, directory);
     if (useAxiom) await activatePolicy(native, directory, profile);
-    if (provider && !state.prepared) await configureProfileModel(native, profile, provider);
+    if (provider && (!state.prepared || connectionUpdate)) await configureProfileModel(native, profile, provider);
     return;
   }
   if (!provider) throw new Error("The shared Hermes profile is missing.");

@@ -12,10 +12,74 @@ import { parse } from "yaml";
 import { defaultSettings } from "@praxis/settings";
 import { hermesPython, resolveHermesExecutable } from "../scripts/desktop-setup-hermes.mjs";
 import { detectHermesCodexSignIn, hostedModelCatalog, selectedSetupProfiles, setupProviderOptions } from "../scripts/desktop-setup-providers.mjs";
+import * as setupProviders from "../scripts/desktop-setup-providers.mjs";
 import { prepareManagerAccess } from "../scripts/desktop-setup-runtime.mjs";
 import { approveAgentImport, inspectAgentImport, withApprovedAgentImport } from "../scripts/desktop-setup-import.mjs";
 
 const execute = promisify(execFile);
+
+test("testing one connection reports expired credentials and preserves other usable model results", async () => {
+  const componentKey = "fixture-test-key";
+  let expired = true;
+  const request = async (value, options) => {
+    const url = new URL(value);
+    if (url.origin === "http://127.0.0.1:11434") {
+      assert.equal(options.headers, undefined);
+      return Response.json({ models: [{ name: "local-fixture" }, { name: "skip:cloud" }] });
+    }
+    assert.equal(url.origin, "https://api.openai.com");
+    assert.equal(url.pathname, "/v1/models");
+    assert.equal(options.headers.authorization, "Bearer " + componentKey);
+    return expired ? new Response("", { status: 401 }) : Response.json({ data: [{ id: "gpt-5.4" }] });
+  };
+  const probe = (kind, apiKey) => setupProviders.testSetupProviderConnection({ kind, apiKey }, request);
+  const local = await probe("ollama");
+  assert.equal(local.status, "usable");
+  assert.deepEqual(local.models.map(({ id }) => id), ["local-fixture"]);
+  const denied = await probe("openai", componentKey);
+  assert.equal(denied.status, "needsCredential");
+  assert.deepEqual(denied.models, []);
+  assert.ok(!JSON.stringify(denied).includes(componentKey));
+  assert.deepEqual(await probe("ollama"), local);
+  expired = false;
+  const retried = await probe("openai", componentKey);
+  assert.equal(retried.status, "usable");
+  assert.deepEqual(retried.models.map(({ id }) => id), ["gpt-5.4"]);
+});
+
+test("Setup counts likely projects in the default workspace without exposing their paths", async (t) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "praxis-provider-projects-")));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
+  const workspace = join(home, "workspace");
+  await mkdir(join(workspace, "local-project", ".git"), { recursive: true });
+  await mkdir(join(workspace, "other-folder", "nested", ".git"), { recursive: true });
+  const count = await setupProviders.likelyWorkspaceProjects(workspace);
+  assert.equal(count, 1);
+});
+
+test("the approved local repair verifies a replacement key before offering it to the owned profiles", async (t) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "praxis-provider-repair-")));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
+  const dotenv = join(home, ".env");
+  await writeFile(dotenv, "FIXTURE_KEY=fixture-expired\n");
+  await writeFile(join(home, "config.yaml"), JSON.stringify({
+    model: { provider: "custom", default: "repair-model", base_url: "http://127.0.0.1:18805/v1", api_key: "${FIXTURE_KEY}" },
+  }));
+  const request = async (value, options) => {
+    assert.equal(value, "http://127.0.0.1:18805/v1/models");
+    return options.headers.authorization === "Bearer fixture-replacement"
+      ? Response.json({ data: [{ id: "repair-model" }] }) : new Response("", { status: 401 });
+  };
+  assert.equal((await setupProviders.testSetupProviderConnection({ kind: "existingHermes" }, request, undefined, [home])).status,
+    "needsCredential");
+  const selection = { kind: "existingHermes", managerModel: "repair-model", workerModel: "repair-model" };
+  await assert.rejects(selectedSetupProfiles({ ...selection, apiKey: "fixture-rejected" }, request, undefined, [home]),
+    /rejected the API key/i);
+  const repair = await selectedSetupProfiles({ ...selection, apiKey: "fixture-replacement" }, request, undefined, [home]);
+  assert.equal(repair.manager.model.api_key, "${PRAXIS_MODEL_KEY}");
+  assert.equal(repair.worker.key.value, "fixture-replacement");
+  assert.equal(await readFile(dotenv, "utf8"), "FIXTURE_KEY=fixture-expired\n");
+});
 
 test("approved Setup recovers an empty marker left before an interrupted owner publication", async (t) => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "praxis-setup-interrupted-")));

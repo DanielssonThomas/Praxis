@@ -1,7 +1,7 @@
 import { Component, DestroyRef, ElementRef, Injector, afterNextRender, computed, effect, inject, input, output, signal, untracked, viewChild } from "@angular/core";
 import { NgTemplateOutlet } from "@angular/common";
 import {
-  DesktopBridge, type SetupCodexStatus, type SetupEffort, type SetupEnvironment, type SetupInventory, type SetupModelChoice,
+  DesktopBridge, type SetupCodexStatus, type SetupConnectionTest, type SetupEffort, type SetupEnvironment, type SetupInventory, type SetupModelChoice,
   type SetupProgress, type SetupProviderKind, type SetupProviderPage,
 } from "../../../native/desktop-bridge.service";
 import { HostLaunchService } from "../../../native/host-launch.service";
@@ -22,6 +22,7 @@ import type { SetupOperation } from "./setup-operation.model";
 })
 export class SetupGuideOrganism {
   readonly workspaceEntry = input(false);
+  readonly connectionSettings = input(false);
   readonly workspaceRequested = output<void>();
   private readonly injector = inject(Injector);
   private readonly destroyRef = inject(DestroyRef);
@@ -50,6 +51,7 @@ export class SetupGuideOrganism {
   protected readonly operation = signal<SetupOperation | null>(null);
   private downloadedForSignIn = false;
   protected readonly providerKind = signal<SetupProviderKind | null>(null);
+  protected readonly changingProvider = signal(false);
   private readonly importSelection = viewChild(SetupAgentImportMolecule);
   protected readonly importPreview = computed(() => {
     const inventory = this.inventory();
@@ -85,6 +87,27 @@ export class SetupGuideOrganism {
   };
   protected readonly providerOption = computed(() =>
     this.inventory()?.providers.find(({ kind }) => kind === this.providerKind()) ?? null);
+  protected readonly providerOptions = computed(() => {
+    const inventory = this.inventory();
+    return inventory?.managerReady && inventory.useLinkedAgentImport
+      ? inventory.providers.filter(({ kind }) => kind === "hermesCodex")
+      : inventory?.providers ?? [];
+  });
+  protected readonly showProviderSelection = computed(() =>
+    this.connectionSettings() || this.changingProvider() || this.inventory()?.provider !== "ready");
+  protected readonly testingConnection = signal(false);
+  private readonly connectionTests = signal<Partial<Record<SetupProviderKind, SetupConnectionTest>>>({});
+  protected readonly testedConnections = computed(() => this.providerOptions().flatMap(({ kind }) => {
+    const test = this.connectionTests()[kind];
+    return test ? [{ kind, test }] : [];
+  }));
+  protected readonly canRetryTest = computed(() => {
+    const kind = this.providerKind();
+    const test = kind ? this.connectionTests()[kind] : undefined;
+    return Boolean(test && test.status !== "usable");
+  });
+  protected readonly repairsCodex = computed(() =>
+    Boolean(this.inventory()?.managerReady && this.inventory()?.useLinkedAgentImport));
   protected readonly installedTools = computed(() => this.inventory()?.installedTools
     .map((tool) => tool === "codex" ? "Codex CLI" : "Claude Code").join(" and ") ?? "");
   protected readonly hostedProvider = computed(() => {
@@ -119,7 +142,7 @@ export class SetupGuideOrganism {
   protected readonly apiKey = signal("");
   protected readonly revealKey = signal(false);
   protected readonly providerReady = computed(() => {
-    if (this.inventory()?.provider === "ready") return true;
+    if (this.inventory()?.provider === "ready" && !this.changingProvider()) return true;
     const selected = this.providerOption();
     if (!selected) return false;
     return (!this.codexProvider() || selected.credentialDetected) && this.roles.every((role) =>
@@ -130,6 +153,7 @@ export class SetupGuideOrganism {
     const inventory = this.checklist();
     if (!inventory || this.operation() || this.busy() ||
       (inventory.axiomRequired && !inventory.axiomReady)) return false;
+    if (this.connectionSettings() && inventory.provider === "ready" && !this.changingProvider()) return false;
     return this.providerReady();
   });
   protected readonly operatorHelpOpen = signal(false);
@@ -260,16 +284,19 @@ export class SetupGuideOrganism {
     this.revealKey.set(false);
     try {
       const providerKind = this.providerKind();
+      const updating = Boolean(providerKind && this.inventory()?.managerReady &&
+        (this.connectionSettings() || this.changingProvider()));
       const result = await this.bridge.applySetup({
         approved: true,
-        agentImport: this.importSelection()?.choice() ?? null,
-        provider: providerKind && this.inventory()?.provider !== "ready" ? {
+        agentImport: this.connectionSettings() || updating ? null : this.importSelection()?.choice() ?? null,
+        ...(updating && { connectionUpdate: true }),
+        provider: providerKind && (this.inventory()?.provider !== "ready" || this.changingProvider()) ? {
           kind: providerKind,
           managerModel: this.roleModels.Manager(),
           workerModel: this.roleModels.Worker(),
           managerEffort: this.roleEfforts.Manager(),
           workerEffort: this.roleEfforts.Worker(),
-          apiKey: this.hostedProvider() ? this.apiKey().trim() || null : null,
+          apiKey: this.hostedProvider() || providerKind === "existingHermes" ? this.apiKey().trim() || null : null,
         } : null,
       }, (stage) => {
         if (!this.current(attempt)) return;
@@ -282,13 +309,21 @@ export class SetupGuideOrganism {
         return;
       }
       this.inventory.set(result.data);
-      if (result.data.provider === "ready") this.apiKey.set("");
+      if (result.data.provider === "ready") {
+        this.apiKey.set("");
+        this.changingProvider.set(false);
+      }
       if (result.data.problem || !result.data.localAccessReady || !result.data.workerReady || result.data.provider !== "ready") {
         this.operation.set({ kind: "error", problem: result.data.problem ?? "Praxis could not finish setting up this device." });
         return;
       }
       this.host.confirmSetupConnection();
-      this.operation.set({ kind: "complete", downloaded });
+      if (this.connectionSettings()) {
+        this.operation.set(null);
+        this.setupStatus.set("Connection updated.");
+      } else {
+        this.operation.set({ kind: "complete", downloaded });
+      }
     } catch {
       if (this.current(attempt)) {
         this.operation.set({ kind: "error", problem: "Praxis could not finish setting up this device." });
@@ -318,7 +353,9 @@ export class SetupGuideOrganism {
   protected selectProvider(value: string): void {
     if (this.busy()) return;
     this.providerSelectedByUser = true;
-    this.setProvider(this.inventory()?.providers.find(({ kind }) => kind === value));
+    const option = this.providerOptions().find(({ kind }) => kind === value);
+    if (this.inventory()?.provider === "ready") this.changingProvider.set(Boolean(option));
+    this.setProvider(option);
     if (this.providerOption()?.credentialDetected && (this.hostedProvider() || this.codexProvider())) void this.loadModels();
   }
 
@@ -328,7 +365,7 @@ export class SetupGuideOrganism {
     if (selected?.kind === "existingHermes") {
       this.syncRoleSelections();
     } else if (!selected) {
-      const detected = this.providerSelectedByUser ? undefined : inventory.providers.find(
+      const detected = this.providerSelectedByUser ? undefined : this.providerOptions().find(
         ({ kind, credentialDetected }) => kind === "existingHermes" || credentialDetected || kind === "ollama" || kind === "lmstudio",
       );
       this.setProvider(detected);
@@ -383,6 +420,10 @@ export class SetupGuideOrganism {
   protected setApiKey(value: string): void {
     if (this.busy()) return;
     this.apiKey.set(value);
+    const kind = this.providerKind();
+    if (kind && this.connectionTests()[kind]?.status === "usable") {
+      this.connectionTests.update((previous) => ({ ...previous, [kind]: undefined }));
+    }
     if (!this.catalogLoading() && !this.catalogModels() && !this.catalogProblem()) return;
     this.clearCatalog();
     this.syncRoleSelections();
@@ -394,6 +435,38 @@ export class SetupGuideOrganism {
     try {
       await this.loadCatalog(attempt);
     } finally {
+      this.end(attempt);
+    }
+  }
+
+  protected changeProvider(): void {
+    if (this.busy()) return;
+    this.changingProvider.set(true);
+    if (!this.providerOption() && this.providerOptions().length === 1) this.setProvider(this.providerOptions()[0]);
+  }
+
+  protected async testConnection(): Promise<void> {
+    const provider = this.providerOption();
+    if (!provider) return;
+    const attempt = this.begin("check");
+    if (!attempt) return;
+    this.testingConnection.set(true);
+    try {
+      const result = await this.bridge.testSetupConnection({ kind: provider.kind, apiKey: this.apiKey().trim() || null });
+      if (!this.current(attempt)) return;
+      const test: SetupConnectionTest = result.status === "ok" ? result.data
+        : { status: "unavailable", models: [], message: "Praxis could not test this connection. Retry the check." };
+      this.connectionTests.update((previous) => ({ ...previous, [provider.kind]: test }));
+      if (test.status === "usable") {
+        this.catalogModels.set(test.models);
+        this.syncRoleSelections();
+      }
+    } catch {
+      if (this.current(attempt)) this.connectionTests.update((previous) => ({
+        ...previous, [provider.kind]: { status: "unavailable", models: [], message: "Praxis could not test this connection. Retry the check." },
+      }));
+    } finally {
+      if (this.current(attempt)) this.testingConnection.set(false);
       this.end(attempt);
     }
   }
@@ -422,7 +495,7 @@ export class SetupGuideOrganism {
   }
 
   protected async startCodexSignIn(): Promise<void> {
-    if (this.codexBusy() || (this.codexNeedsInstall() && !this.allowHermesInstall())) return;
+    if (this.codexBusy() || (!this.repairsCodex() && this.codexNeedsInstall() && !this.allowHermesInstall())) return;
     const attempt = this.begin("signIn");
     if (!attempt) return;
     const installing = this.allowHermesInstall() && !this.inventory()?.hermesReady;
@@ -431,8 +504,9 @@ export class SetupGuideOrganism {
     this.codexStatus.set(null);
     if (installing) this.operation.set({ kind: "working", stage: "checkingHermes" });
     try {
-      const result = await this.bridge.setupCodexSignIn({ action: "start", approved: true,
-        installHermes: this.allowHermesInstall() }, (stage) => {
+      const result = await this.bridge.setupCodexSignIn(this.repairsCodex()
+        ? { action: "repair", approved: true }
+        : { action: "start", approved: true, installHermes: this.allowHermesInstall() }, (stage) => {
           if (!this.current(attempt)) return;
           if (stage === "verifyingHermes") downloaded = true;
           this.updateProgress(attempt, stage);
