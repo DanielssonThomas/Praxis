@@ -65,6 +65,9 @@ type InteractivePreview = {
 
 const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const invalidated = () => new ApprovalError("invalidated", "The approved Hermes worktree scope changed. A new request is required.");
+function refuseChangedPlan(error: unknown): never {
+  throw error instanceof HeldJiraRefusal ? error : invalidated();
+}
 const uncertain = () => new Error("The transferred Hermes task could not be verified. See Overview for its retained worktree.");
 const archiveActor = "principal_praxis_local_archive";
 const retentionExplanation: Record<Allocation["retention"], string> = {
@@ -747,7 +750,7 @@ export class HermesWorktreeService implements TaskDelegation {
       if (!resolved) throw uncertain();
       return resolved;
     }
-    const plan = await this.plan(request).catch(() => { throw invalidated(); });
+    const plan = await this.plan(request).catch(refuseChangedPlan);
     if (plan.scopeDigest !== expected) throw invalidated();
     const record: Allocation = {
       schemaVersion: 1, id: plan.id, requestId: request.requestId, taskId: plan.task.id, sessionId: plan.session.id,
@@ -823,33 +826,38 @@ export class HermesWorktreeService implements TaskDelegation {
       const prepared = this.lifecycle.advance(state, { preparation: "ready" });
       if (!prepared) throw uncertain();
       state = prepared;
-      const current = await this.plan(request).catch(() => { throw invalidated(); });
+      const current = await this.plan(request).catch(refuseChangedPlan);
       if (current.scopeDigest !== expected) throw invalidated();
       await reauthorize();
       if (plan.admission.managed?.collaboration?.integration) {
         await this.verifyCollaborationInputs(plan.admission.managed).catch(() => { throw invalidated(); });
       }
-      const application = readiness.application;
-      if (application) {
-        try {
-          if (application.status === "passed") {
-            const latest = await workerApplicationSource(state.record, "pre_assignment", Boolean(collaborative));
-            if (latest.fingerprint !== application.sourceIdentity) throw invalidated();
-          } else {
-            await workerApplicationGitState(state.record, "pre_assignment", Boolean(collaborative));
+      const jira = plan.admission.managed?.heldCard?.jira;
+      const requireCommitted = Boolean(collaborative || jira);
+      const verifyFinalSource = async (ready: Stored) => {
+        const application = readiness.application;
+        if (application) {
+          try {
+            if (application.status === "passed") {
+              const latest = await workerApplicationSource(ready.record, "pre_assignment", requireCommitted);
+              if (latest.fingerprint !== application.sourceIdentity) throw invalidated();
+            } else {
+              await workerApplicationGitState(ready.record, "pre_assignment", requireCommitted);
+            }
+          } catch {
+            const detail = "The approved worker source changed before dispatch. The checkout and prior evidence were preserved.";
+            const interrupted = this.lifecycle.advance(ready, { projectReadiness: {
+              ...readiness, status: "interrupted", detail, application: { ...application, status: "interrupted", detail },
+              phases: readiness.phases.map((phase) => phase.id === "verification" ? { ...phase, status: "failed", detail } : phase),
+            } });
+            if (interrupted) state = interrupted;
+            throw invalidated();
           }
-        } catch {
-          const detail = "The approved worker source changed before dispatch. The checkout and prior evidence were preserved.";
-          const interrupted = this.lifecycle.advance(state, { projectReadiness: {
-            ...readiness, status: "interrupted", detail, application: { ...application, status: "interrupted", detail },
-            phases: readiness.phases.map((phase) => phase.id === "verification" ? { ...phase, status: "failed", detail } : phase),
-          } });
-          if (interrupted) state = interrupted;
-          throw invalidated();
-        }
-      } else if (collaborative) {
-        await workerApplicationGitState(state.record, "pre_assignment", true).catch(() => { throw invalidated(); });
-      } else await verifyWorkerPreparation(state.record);
+        } else if (requireCommitted) {
+          await workerApplicationGitState(ready.record, "pre_assignment", true).catch(() => { throw invalidated(); });
+        } else await verifyWorkerPreparation(ready.record);
+      };
+      if (!jira) await verifyFinalSource(state);
       const confirmReporting = plan.admission.managed && await reporting(plan.admission.managed, false);
       let reportingFailure: ApprovalError | undefined;
       const authorizeClaim = () => {
@@ -893,7 +901,11 @@ export class HermesWorktreeService implements TaskDelegation {
         operation: adoption.operation, digest: adoption.digest, approval: expected, card: adoption.scope.card,
         intakeKey: adoption.scope.intakeKey, branch: record.branch, checkoutIdentity: adoption.scope.checkoutIdentity,
       };
-      if (adoption) await this.verifyHeldJira(managed);
+      if (jira) {
+        if (!adoption) throw invalidated();
+        await this.verifyHeldJira(managed);
+        await verifyFinalSource(state);
+      }
       let submitting;
       try {
         if (managed) submitting = this.store.claimPreparedManagerDispatch(state, brief, authorizeClaim, reconciliation);
