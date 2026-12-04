@@ -1184,6 +1184,14 @@ test("Daily plan approval holds one native dispatch through loss and restart", {
     assert.equal(displayed.lane, f.profile.name);
     assert.equal(displayed.blocker, null);
     assert.match(displayed.reason, /Hermes confirmed the exact settled run/);
+    const receipts = new DatabaseSync(f.database);
+    try {
+      receipts.prepare("DELETE FROM daily_plan_native_result WHERE request_id=?").run(pending.requestId);
+    } finally { receipts.close(); }
+    const historical = restart.dailyDispatchPreview().view.tickets.find(ticket => ticket.title === title);
+    assert.equal(historical.dispatch, undefined);
+    assert.equal(historical.dispatchReceipt.runId, undefined);
+    assert.match(historical.reason, /exact native run is unavailable/);
     assert.equal(releases, 1);
     assert.deepEqual(f.board.submissions, []);
   } finally { restart.close(); }

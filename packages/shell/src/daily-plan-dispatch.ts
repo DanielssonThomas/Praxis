@@ -101,11 +101,12 @@ function dispatchReceipt(store: OperationalStore, workspaceId: ManagedDelegation
   const nativeRun = savedNative?.card === bound.card && savedNative.workerId === worker?.id ? savedNative.runId :
     reservation?.phase !== "reconciled" && worker?.native?.taskId === bound.card ? worker.native.runId : undefined;
   const settled = reservation?.phase === "reconciled" && reservation.proof.disposition === "completed";
-  const state = settled ? "Native worker settled"
+  const state = settled ? (nativeRun ? "Native worker settled" : "Settlement recorded")
     : nativeRun ? "Native attempt observed; reservation held"
     : reservation ? "Reconciling native dispatch; reservation held"
     : "Review request recorded in Activity";
-  const reason = settled ? "Hermes confirmed the exact settled run. The reserved amount was applied to the configured period."
+  const reason = settled ? (nativeRun ? "Hermes confirmed the exact settled run. The reserved amount was applied to the configured period."
+    : "The reservation is settled. Its exact native run is unavailable.")
     : reservation ? "Praxis will keep the lane and budget reserved until it verifies the native outcome."
     : "Review the original held ticket in Activity before the worker can start.";
   return { lane: saved.dailyPlan.hold.workerId, reason, carry: settled ? "None." : "Follow the existing request in Activity.",
