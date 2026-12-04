@@ -1,7 +1,8 @@
 use crate::models::ipc_error::{IpcError, IpcErrorCode};
 use crate::models::setup::{
-    SetupCatalogRequest, SetupCodexRequest, SetupCodexStatus, SetupConnectionTest, SetupInventory,
-    SetupModelCatalog, SetupProgress, SetupProviderPage, SetupRequest,
+    HermesRecoveryStatus, SetupCatalogRequest, SetupCodexRequest, SetupCodexStatus,
+    SetupConnectionTest, SetupInventory, SetupModelCatalog, SetupProgress, SetupProviderPage,
+    SetupRequest,
 };
 use crate::services::browser;
 use crate::services::setup_codex::{CodexLoginPlan, CodexSignIn};
@@ -79,6 +80,16 @@ impl DesktopSetup {
     pub(crate) fn inspect(&self) -> Result<SetupInventory, IpcError> {
         let _lease = self.reserve()?;
         self.run(&["inspect"], None, |_| {})
+    }
+
+    pub(crate) fn hermes_recovery(&self, approved: bool) -> Result<HermesRecoveryStatus, IpcError> {
+        let _lease = self.reserve()?;
+        let args: &[&str] = if approved {
+            &["recovery", "--approved"]
+        } else {
+            &["recovery"]
+        };
+        self.run(args, None, |_| {})
     }
 
     pub(crate) fn reserve(&self) -> Result<SetupLease, IpcError> {

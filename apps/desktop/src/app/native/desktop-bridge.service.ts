@@ -89,6 +89,7 @@ export class DesktopBridge {
   readonly retryHost = commands.retryHost;
   readonly setupEnvironment = commands.setupEnvironment;
   readonly inspectSetup = commands.inspectSetup;
+  readonly hermesRecovery = commands.hermesRecovery;
   readonly setupModelCatalog = commands.setupModelCatalog;
   readonly testSetupConnection = commands.testSetupConnection;
   readonly openSetupProviderPage = commands.openSetupProviderPage;

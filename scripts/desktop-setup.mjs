@@ -26,6 +26,7 @@ import {
   checkSharedCodexTargets, ownsSharedCodexProfile, provisionSharedCodexProfile, sharedCodexProfileDirectory, sharedCodexProfileReady,
 } from "./desktop-setup-shared-codex.mjs";
 import { prepareManagerRoot } from "./install-hermes-manager.mjs";
+import { desktopRecovery } from "./desktop-setup-recovery.mjs";
 import { AgentImportError, approveAgentImport, inspectAgentImport } from "./desktop-setup-import.mjs";
 import { GuidedWorkerError, inspectGuidedWorker, prepareGuidedWorker } from "./desktop-setup-guided-worker.mjs";
 import {
@@ -467,6 +468,9 @@ try {
   if (action === "inspect" && !flags.length) console.log(JSON.stringify(await inspect()));
   else if (action === "models" && !flags.length) console.log(JSON.stringify(await readModels(await readSelection())));
   else if (action === "test-connection" && !flags.length) console.log(JSON.stringify(await testConnection(await readSelection())));
+  else if (action === "recovery" && (!flags.length || (flags.length === 1 && flags[0] === "--approved"))) {
+    console.log(JSON.stringify(await desktopRecovery(root, flags.length === 1, qualifiedConnectionProfiles)));
+  }
   else if (action === "prepare-codex" && options[0] === "--approved" &&
     (options.length === 1 || (options.length === 2 && ["--install", "--repair"].includes(options[1])))) {
     console.log(JSON.stringify(await prepareCodexLogin(options.includes("--install"), progress, options.includes("--repair"))));

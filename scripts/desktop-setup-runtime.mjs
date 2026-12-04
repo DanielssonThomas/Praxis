@@ -320,6 +320,7 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
     PRAXIS_KANBAN_HERMES_BIN: binary,
     PRAXIS_KANBAN_HERMES_HOME: managerHome(root),
     PRAXIS_KANBAN_HERMES_RUNTIME_HOME: state.sharedCodexHome ?? managerHome(root),
+    PRAXIS_KANBAN_HERMES_RECOVERY_ROOT: root,
     ...(releaseRoot ? { PRAXIS_KANBAN_HERMES_RELEASE_ROOT: releaseRoot } : {}),
   });
   const profileHome = managerProfileHome(root, state);
