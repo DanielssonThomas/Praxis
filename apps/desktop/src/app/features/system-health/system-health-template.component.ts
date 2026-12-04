@@ -6,6 +6,7 @@ import { HostLaunchService } from "../../native/host-launch.service";
 import { ButtonAtom } from "../../ui/button/button-atom.component";
 
 import { features, states, type Health } from "./system-health.model";
+import type { HermesRecoveryStatus } from "../../../generated/desktop-ipc";
 
 @Component({
   selector: "praxis-system-health",
@@ -20,6 +21,8 @@ export class SystemHealthTemplate {
   protected readonly checking = signal(false);
   protected readonly exporting = signal(false);
   protected readonly result = signal("");
+  protected readonly recovery = signal<HermesRecoveryStatus>("unavailable");
+  protected readonly recoveryBusy = signal(false);
   protected readonly rows = computed(() => this.snapshot()?.checks.map(check => ({
     ...check, ...features[check.id], status: states[check.state],
   })) ?? []);
@@ -55,7 +58,10 @@ export class SystemHealthTemplate {
       if (response.status === "error") throw new Error("Unavailable diagnostic");
       const report = response.data;
       if (this.destroyed) return;
-      if (report.checks[0]?.state === "ready") await this.observeSetup(report);
+      if (report.checks[0]?.state === "ready") {
+        await this.checkRecovery();
+        await this.observeSetup(report);
+      }
       if (this.destroyed) return;
       this.snapshot.set(report);
       const changes = before && report.checks.flatMap(check => {
@@ -69,6 +75,21 @@ export class SystemHealthTemplate {
       if (!this.destroyed) this.result.set("The desktop could not read system health. Run checks again.");
     } finally {
       if (!this.destroyed) this.checking.set(false);
+    }
+  }
+
+  protected async checkRecovery(approved = false): Promise<void> {
+    if (this.recoveryBusy()) return;
+    this.recoveryBusy.set(true);
+    try {
+      const response = await this.desktop.hermesRecovery(approved);
+      if (!this.destroyed && response.status === "ok") {
+        this.recovery.set(approved && response.data !== "ready" ? "failed" : response.data);
+      } else if (approved && !this.destroyed) this.recovery.set("failed");
+    } catch {
+      if (approved && !this.destroyed) this.recovery.set("failed");
+    } finally {
+      if (!this.destroyed) this.recoveryBusy.set(false);
     }
   }
 

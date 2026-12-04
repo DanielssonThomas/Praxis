@@ -2,6 +2,15 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 #[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum HermesRecoveryStatus {
+    Unavailable,
+    Available,
+    Ready,
+    Failed,
+}
+
+#[derive(Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SetupRequest {
     pub(crate) approved: bool,
