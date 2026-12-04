@@ -47,11 +47,11 @@ async function browserPlan(checkout: string, browsers: string[], headlessChromiu
   return { cli, key, included };
 }
 
-export async function qualifiedWorkerBrowsers(checkout: string, browsers: string[], headlessChromium = false) {
+export async function qualifiedWorkerBrowsers(checkout: string, browsers: string[], headlessChromium = false,
+  path = join(checkout, workerBrowserDirectory)) {
   const plan = await browserPlan(checkout, browsers, headlessChromium);
   if (!plan) return;
   try {
-    const path = join(checkout, workerBrowserDirectory);
     await rejectRedirects(path);
     if (await realpath(path) !== path ||
         await readGitMetadata(join(path, browserReceipt), 128) !== plan.key) return;

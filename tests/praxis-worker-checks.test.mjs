@@ -38,6 +38,9 @@ test('prepared checks build the exact commit outside source and reject invalid a
   writeFileSync(join(repo,'.gitignore'),'dist/\n');
   writeFileSync(join(repo,'.node-version'),process.versions.node);
   writeFileSync(join(repo,'build.cjs'),"if(process.argv.includes('--isolated')) require('assert/strict').equal(process.env.PATHEXT,'.COM;.EXE;.BAT;.CMD'); require('fs').mkdirSync('dist',{recursive:true}); require('fs').writeFileSync('dist/out','built'); console.log('committed build');");
+  const browserTest = 'apps/desktop/src/app/shell/fixture.browser.mjs';
+  mkdirSync(join(repo, 'apps/desktop/src/app/shell'), { recursive: true });
+  writeFileSync(join(repo, browserTest), 'throw Error("unqualified browser executed");\n');
   git(repo,'add','.'); git(repo,'commit','-qm','base'); git(repo,'worktree','add','-qb','praxis/worker/'+id,source);
   const revision = git(source,'rev-parse','HEAD');
   // Reproduce ordinary in-place build contamination in the disposable base checkout.
@@ -62,6 +65,16 @@ test('prepared checks build the exact commit outside source and reject invalid a
   assert.equal(nativeReceipt.status,'failed');
   assert.equal(nativeReceipt.cause,'rust-pin-missing');
   assert.ok(nativeReceipt.repair);
+  const browser = spawnSync(process.execPath,[command,revision,'--browser',browserTest],{cwd:source,encoding:'utf8'});
+  assert.equal(browser.status,1);
+  assert.ok(browser.stdout.trim(), 'a missing qualified browser must retain a receipt');
+  const browserReceipt = JSON.parse(readFileSync(browser.stdout.trim(),'utf8'));
+  assert.equal(browserReceipt.revision,revision);
+  assert.equal(browserReceipt.cause,'browser-cache-unavailable');
+  assert.deepEqual(browserReceipt.checks,[]);
+  const unapproved = spawnSync(process.execPath,[command,revision,'--browser','tests/fixture.browser.mjs'],{cwd:source,encoding:'utf8'});
+  assert.notEqual(unapproved.status,0);
+  assert.equal(unapproved.stdout,'');
   for (const extra of [['--native','C:/other'],['cargo test'],['--output']]) {
     const invalid = spawnSync(process.execPath,[command,revision,...extra],{cwd:source,encoding:'utf8'});
     assert.notEqual(invalid.status,0); assert.equal(invalid.stdout,'');
