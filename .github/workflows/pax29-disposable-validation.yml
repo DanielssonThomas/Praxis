@@ -1,0 +1,72 @@
+name: PAX-29 disposable Windows package
+
+on:
+  push:
+    branches: [codex/pax-29-windows-validation]
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-2025
+    env:
+      PRAXIS_VALIDATION_SOURCE: 8989df8d91a302f70f82538dbb7428062528c37b
+      PRAXIS_VALIDATION_TREE: 40afd03eecbb2f4e2d52bf58336eb185694c6af1
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.PRAXIS_VALIDATION_SOURCE }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: npm ci
+      - name: Verify the exact source and configure an isolated installer
+        shell: pwsh
+        run: |
+          $head = git rev-parse HEAD
+          $tree = git rev-parse 'HEAD^{tree}'
+          if ($head -ne $env:PRAXIS_VALIDATION_SOURCE -or $tree -ne $env:PRAXIS_VALIDATION_TREE) { throw 'Incorrect validation source' }
+          if (git status --porcelain --untracked-files=no) { throw 'Validation checkout is not clean' }
+          $configuration = 'apps/desktop/src-tauri/tauri.conf.json'
+          $value = Get-Content -LiteralPath $configuration -Raw | ConvertFrom-Json -AsHashtable
+          $value.productName = 'Praxis PAX29 Fresh QA'
+          $value.identifier = 'app.praxis.pax29fresh'
+          $value.mainBinaryName = 'praxis-pax29-fresh'
+          $value.app.appDirectoriesOverride = '../app-data'
+          $value.bundle.windows = @{ nsis = @{ installMode = 'currentUser' } }
+          $value | ConvertTo-Json -Depth 40 | Set-Content -LiteralPath $configuration -Encoding utf8NoBOM
+          $output = Join-Path $env:RUNNER_TEMP 'pax29-disposable-package'
+          New-Item -ItemType Directory -Force $output | Out-Null
+          $output | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'pax29-output.txt')
+          git diff -- $configuration | Set-Content -LiteralPath (Join-Path $output 'disposable-tauri-config.diff')
+          if (@(git diff --name-only).Count -ne 1 -or (git diff --name-only) -ne $configuration) { throw 'Unexpected validation packaging input' }
+      - name: Build unsigned isolated NSIS installer
+        shell: pwsh
+        run: |
+          $output = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'pax29-output.txt')
+          npm.cmd run package:native --workspace @praxis/desktop -- --release 2>&1 | Tee-Object -FilePath (Join-Path $output 'build.log')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $candidates = @(Get-ChildItem 'apps/desktop/src-tauri/target/release/bundle/nsis' -Filter '*setup.exe' -File)
+          if ($candidates.Count -ne 1) { throw 'Expected one validation installer' }
+          $installer = Join-Path $output $candidates[0].Name
+          Copy-Item -LiteralPath $candidates[0].FullName -Destination $installer
+          [ordered]@{
+            source = $env:PRAXIS_VALIDATION_SOURCE
+            tree = $env:PRAXIS_VALIDATION_TREE
+            hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+            installer = $candidates[0].Name
+            os = [Environment]::OSVersion.Version.ToString()
+            node = (node --version)
+            identifier = 'app.praxis.pax29fresh'
+            installerMode = 'currentUser'
+          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'manifest.json')
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: pax29-disposable-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pax29-disposable-package
+          if-no-files-found: error
+          retention-days: 7
