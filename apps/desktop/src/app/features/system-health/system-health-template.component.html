@@ -14,6 +14,18 @@
     <a routerLink="/setup">Open Setup</a>
   </div>
   <p role="status" aria-atomic="true">{{ result() }}</p>
+  @if (recovery() !== 'unavailable') {
+    <section class="failure" aria-labelledby="health-hermes-recovery" [attr.aria-busy]="recoveryBusy()">
+      <h2 id="health-hermes-recovery">Hermes recovery</h2>
+      <p role="status">{{ recovery() === 'ready' ? 'The recovery upgrade is ready.' : recovery() === 'failed'
+        ? 'Praxis could not qualify the recovery upgrade. Run checks or retry.' : 'Install the recovery upgrade for this managed Hermes installation.' }}</p>
+      @if (recovery() !== 'ready') {
+        <button praxisButton type="button" [disabled]="checking() || recoveryBusy()" (click)="checkRecovery(true)">
+          {{ recovery() === 'failed' ? 'Retry recovery upgrade' : 'Install recovery upgrade' }}
+        </button>
+      }
+    </section>
+  }
   @if (snapshot()?.lastHostFailure; as failure) {
     <section class="failure" aria-labelledby="health-host-failure">
       <h2 id="health-host-failure">Last local host failure</h2>

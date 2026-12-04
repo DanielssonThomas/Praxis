@@ -12,6 +12,7 @@ export const commands = {
 	retryHost: (options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("retry_host", undefined, options)),
 	setupEnvironment: (options?: InvokeOptions) => typedError<SetupEnvironment, IpcError>(__TAURI_INVOKE("setup_environment", undefined, options)),
 	inspectSetup: (options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("inspect_setup", undefined, options)),
+	hermesRecovery: (approved: boolean, options?: InvokeOptions) => typedError<HermesRecoveryStatus, IpcError>(__TAURI_INVOKE("hermes_recovery", { approved }, options)),
 	applySetup: (request: SetupRequest_Deserialize, progress: Channel<SetupProgress>, options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("apply_setup", { request, progress }, options)),
 	setupModelCatalog: (request: SetupCatalogRequest_Deserialize, options?: InvokeOptions) => typedError<SetupModelCatalog_Serialize, IpcError>(__TAURI_INVOKE("setup_model_catalog", { request }, options)),
 	testSetupConnection: (request: SetupCatalogRequest_Deserialize, options?: InvokeOptions) => typedError<SetupConnectionTest_Serialize, IpcError>(__TAURI_INVOKE("test_setup_connection", { request }, options)),
@@ -576,6 +577,8 @@ export type HeldTicketSelection = {
 	board: string,
 	nativeId: string,
 };
+
+export type HermesRecoveryStatus = "unavailable" | "available" | "ready" | "failed";
 
 export type HostFailureCause = { kind: "exitCode"; value: number } | { kind: "terminated" } | { kind: "resourcesMissing" } | { kind: "runtimePreparation" } | { kind: "spawn" } | { kind: "monitor" } | { kind: "readiness" } | { kind: "timeout" };
 
