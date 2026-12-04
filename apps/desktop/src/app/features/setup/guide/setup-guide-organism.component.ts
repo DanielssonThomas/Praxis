@@ -89,6 +89,7 @@ export class SetupGuideOrganism {
     this.inventory()?.providers?.find(({ kind }) => kind === this.providerKind()) ?? null);
   protected readonly providerOptions = computed(() => {
     const inventory = this.inventory();
+    const providers = inventory?.providers ?? [];
     return inventory?.managerReady && inventory.useLinkedAgentImport
       ? providers.filter(({ kind }) => kind === "hermesCodex")
       : providers;
