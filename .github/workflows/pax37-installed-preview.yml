@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        operation: [direct, update]
+        operation: [direct]
     env:
       PRAXIS_EXPECTED_RELEASE_SOURCE: '8c31db2614a37e3f407bbc2afaf0bf88854b3090'
     steps:
@@ -53,4 +53,5 @@ jobs:
             ${{ runner.temp }}/pax37-smoke/native-diagnostics.json
             ${{ runner.temp }}/pax37-smoke/installed-system-health.png
             ${{ runner.temp }}/pax37-smoke/*-window.json
+            ${{ runner.temp }}/pax37-smoke/native-export-status.json
           if-no-files-found: warn

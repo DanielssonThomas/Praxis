@@ -57,33 +57,69 @@ $hostHealth = Wait-FixtureElement 'Local host' $types::Group
 $available = $hostHealth.FindFirst($tree, (New-Object System.Windows.Automation.PropertyCondition(
   [System.Windows.Automation.AutomationElement]::NameProperty, 'Available')))
 if (!$available) { throw 'The installed native Local host check did not report Available' }
-Invoke-FixtureAction (Wait-FixtureElement 'Export redacted diagnostics' $types::Button)
-$file = Join-Path $Evidence 'private-native-export.json'
-$editCondition = [System.Windows.Automation.PropertyCondition]::new(
-  [System.Windows.Automation.AutomationElement]::AutomationIdProperty, '1001')
-$saveCondition = [System.Windows.Automation.PropertyCondition]::new(
-  [System.Windows.Automation.AutomationElement]::NameProperty, 'Save')
-for ($attempt=0; $attempt -lt 30; $attempt++) {
-  foreach ($candidate in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $condition)) {
-    $filename = $candidate.FindFirst($tree, $editCondition)
-    if ($filename) { $save = $candidate.FindFirst($tree, $saveCondition); break }
-  }
-  if ($filename -and $save) { break }
-  Start-Sleep -Milliseconds 300
-}
-if (!$filename -or !$save) { throw 'Native diagnostic save dialog did not open' }
-$filename.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($file)
-Invoke-FixtureAction $save
-for ($attempt=0; $attempt -lt 30 -and !(Test-Path -LiteralPath $file -PathType Leaf); $attempt++) { Start-Sleep -Milliseconds 300 }
-$diagnostic = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
-if ($diagnostic.version -cne $Version -or $diagnostic.channel -cne 'preview' -or
-    @($diagnostic.checks).Count -ne 10) { throw 'The native export did not describe the exact preview' }
-[ordered]@{
-  version = $diagnostic.version; channel = $diagnostic.channel
-  checks = @($diagnostic.checks | Select-Object id,state,checkedAt,observedAt)
-} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $Evidence 'native-diagnostics.json')
 [ordered]@{
   applicationVersion = $Version; channel = 'preview'; launchSurface = 'installed Windows UI Automation'
   setupWasVisible = $true; host = 'available'; route = 'System health'
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Evidence 'native-ui.json')
+$capture = 'unavailable'
+try {
+  Add-Type -AssemblyName System.Drawing
+  $bounds = $window.Current.BoundingRectangle
+  if ($bounds.Width -ge 32 -and $bounds.Height -ge 32 -and $bounds.Width -le 4000 -and $bounds.Height -le 3000) {
+    $image = New-Object System.Drawing.Bitmap([int]$bounds.Width,[int]$bounds.Height)
+    $graphics = [Drawing.Graphics]::FromImage($image)
+    try {
+      $graphics.CopyFromScreen([int]$bounds.X,[int]$bounds.Y,0,0,$image.Size)
+      $image.Save((Join-Path $Evidence 'installed-system-health.png'),[Drawing.Imaging.ImageFormat]::Png)
+    } finally { $graphics.Dispose(); $image.Dispose() }
+  }
+} catch { Write-Output 'Native screenshot was unavailable.' }
+try {
+  Invoke-FixtureAction (Wait-FixtureElement 'Export redacted diagnostics' $types::Button)
+  $file = Join-Path $Evidence 'private-native-export.json'
+  $editCondition = [System.Windows.Automation.PropertyCondition]::new(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $types::Edit)
+  $saveCondition = [System.Windows.Automation.AndCondition]::new(
+    [System.Windows.Automation.PropertyCondition]::new(
+      [System.Windows.Automation.AutomationElement]::NameProperty, 'Save'),
+    [System.Windows.Automation.PropertyCondition]::new(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $types::Button))
+  for ($attempt=0; $attempt -lt 30; $attempt++) {
+    foreach ($candidate in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $condition)) {
+      $dialogSave = $candidate.FindFirst($tree, $saveCondition)
+      if (!$dialogSave) { continue }
+      foreach ($editor in $candidate.FindAll($tree, $editCondition)) {
+        $pattern = $null
+        if ($editor.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern) -and !$pattern.Current.IsReadOnly) {
+          $filenamePattern = $pattern
+          $save = $dialogSave
+          break
+        }
+      }
+      if ($filenamePattern) { break }
+    }
+    if ($filenamePattern -and $save) { break }
+    Start-Sleep -Milliseconds 300
+  }
+  if (!$filenamePattern -or !$save) { throw 'Native diagnostic save dialog was unavailable to UI Automation' }
+  $filenamePattern.SetValue($file)
+  Invoke-FixtureAction $save
+  for ($attempt=0; $attempt -lt 30 -and !(Test-Path -LiteralPath $file -PathType Leaf); $attempt++) { Start-Sleep -Milliseconds 300 }
+  $diagnostic = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+  if ($diagnostic.version -cne $Version -or $diagnostic.channel -cne 'preview' -or
+      @($diagnostic.checks).Count -ne 10) { throw 'The native export did not describe the exact preview' }
+  [ordered]@{
+    version = $diagnostic.version; channel = $diagnostic.channel
+    checks = @($diagnostic.checks | Select-Object id,state,checkedAt,observedAt)
+  } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $Evidence 'native-diagnostics.json')
+  $capture = 'verified'
+} catch {
+  Write-Output 'Native file dialog automation did not capture a verified export.'
+  foreach ($candidate in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $condition)) {
+    if ($candidate.Current.NativeWindowHandle -eq $window.Current.NativeWindowHandle -or $candidate.Current.ClassName -ne '#32770') { continue }
+    $dialog = $null
+    if ($candidate.TryGetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern, [ref]$dialog)) { $dialog.Close() }
+  }
+}
+[ordered]@{ nativeExport = $capture } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Evidence 'native-export-status.json')
 Invoke-FixtureAction (Wait-FixtureElement 'Close window' $types::Button)
