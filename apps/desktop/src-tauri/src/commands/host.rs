@@ -131,6 +131,7 @@ pub(crate) async fn apply_setup(
 ) -> Result<SetupInventory, IpcError> {
     let setup = setup.inner().clone();
     let setup_progress = progress.clone();
+    let reconnect = request.guided_worker.is_none();
     let (result, lease) = tauri::async_runtime::spawn_blocking(move || {
         setup.apply(request, |stage| {
             let _ = setup_progress.send(stage);
@@ -138,7 +139,7 @@ pub(crate) async fn apply_setup(
     })
     .await
     .map_err(setup_failed)??;
-    if result.can_connect() {
+    if reconnect && result.can_connect() {
         let _ = progress.send(SetupProgress::Connecting);
         let starting = host
             .reload()

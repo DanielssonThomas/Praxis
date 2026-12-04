@@ -364,6 +364,7 @@ mod tests {
             provider: None,
             agent_import: None,
             connection_update: None,
+            guided_worker: None,
         };
         assert!(
             matches!(setup.apply(approve(), |_| {}), Err(error) if error.code == IpcErrorCode::SetupBusy)
@@ -396,6 +397,7 @@ mod tests {
                     provider: None,
                     agent_import: None,
                     connection_update: None,
+                    guided_worker: None,
                 },
                 |_| {},
             );

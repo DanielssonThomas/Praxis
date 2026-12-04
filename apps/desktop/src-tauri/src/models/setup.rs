@@ -9,6 +9,8 @@ pub(crate) struct SetupRequest {
     pub(crate) agent_import: Option<SetupAgentImportChoice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) connection_update: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) guided_worker: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Type)]
@@ -291,6 +293,26 @@ pub(crate) enum ProviderSetup {
 }
 
 #[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum GuidedWorkerStatus {
+    Available,
+    Ready,
+    Unavailable,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct GuidedWorkerReview {
+    name: String,
+    review_id: Option<String>,
+    model: Option<String>,
+    provider: Option<String>,
+    status: GuidedWorkerStatus,
+    problem: Option<String>,
+    identity: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SetupInventory {
     node_version: String,
@@ -317,6 +339,7 @@ pub(crate) struct SetupInventory {
     linked_agent_import: Option<SetupAgentImportPreview>,
     use_linked_agent_import: bool,
     agent_import_receipt: Option<SetupAgentImportReceipt>,
+    guided_worker: Option<GuidedWorkerReview>,
     manual: bool,
     problem: Option<String>,
 }

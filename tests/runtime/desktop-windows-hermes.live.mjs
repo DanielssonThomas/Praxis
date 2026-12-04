@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { access, mkdir, mkdtemp, readFile, realpath, rm, rmdir, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { defaultSettings } from "@praxis/settings";
+import { disableManagedAutoDecomposition } from "../../scripts/desktop-setup-manager-profile.mjs";
 
 const setupScript = fileURLToPath(new URL("../../scripts/desktop-setup.mjs", import.meta.url));
 
@@ -21,9 +23,16 @@ test("Windows Setup verifies Hermes 0.23.5 and reuses it for both profiles", {
   const config = join(directory, "settings.json");
   const settings = defaultSettings();
   const model = "praxis-fixture-model";
+  let modelAvailable = true;
+  const provider = createServer((request, response) => {
+    if (!modelAvailable || request.url !== "/v1/models") return response.writeHead(404).end();
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: [{ id: model }] }));
+  });
+  await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
+  t.after(() => provider.close());
   await mkdir(home);
   await writeFile(config, JSON.stringify({ ...settings, policy: { ...settings.policy, axiomEnabled: false } }));
-  await writeFile(join(home, "config.yaml"), `model:\n  default: ${model}\n  provider: custom\n  base_url: http://127.0.0.1:65535/v1\n`);
+  await writeFile(join(home, "config.yaml"), `model:\n  default: ${model}\n  provider: custom\n  base_url: http://127.0.0.1:${provider.address().port}/v1\n`);
   const { SystemRoot } = process.env;
   const env = {
     SystemRoot, PATH: join(SystemRoot, "System32"), TEMP: directory, TMP: directory,
@@ -75,4 +84,43 @@ test("Windows Setup verifies Hermes 0.23.5 and reuses it for both profiles", {
     await access(join(managed, `hermes-${role}`, "profiles", profile, "config.yaml"));
   }
   t.diagnostic("The approved setup reused the verified launcher and resumed verified profiles after the interrupted local-access step.");
+
+  // Match the guarded gateway configuration written by ordinary managed host startup.
+  await disableManagedAutoDecomposition(join(managed, "hermes-manager"));
+  await disableManagedAutoDecomposition(join(managed, "hermes-worker", "profiles", "praxis-worker"));
+  const unchanged = [authority, join(managed, "connection.json"),
+    join(managed, "hermes-manager", "profiles", "praxis-manager", "config.yaml"),
+    join(managed, "hermes-worker", "profiles", "praxis-worker", "config.yaml"),
+    join(managed, "hermes-worker", "profiles", "praxis-worker", ".env")];
+  const prior = await Promise.all(unchanged.map((file) => readFile(file, "utf8")));
+  const preview = (JSON.parse(await setup(["inspect"]))).guidedWorker;
+  assert.ok(preview?.reviewId, "Setup offers explicit review for a separate file-capable Worker");
+  assert.equal(preview.status, "available");
+  assert.equal(preview.model, model);
+  assert.equal(preview.provider, "custom");
+  assert.notEqual(preview.name, "praxis-worker");
+  const dedicated = join(managed, "hermes-manager", "profiles", preview.name);
+  await assert.rejects(access(dedicated), { code: "ENOENT" });
+  const stale = JSON.parse(await setup(["apply", "--approved"], { provider: null, guidedWorker: "stale-review" }));
+  assert.match(stale.guidedWorker?.problem ?? stale.problem, /changed|review/i);
+  await assert.rejects(access(dedicated), { code: "ENOENT" });
+  const approved = { provider: null, guidedWorker: preview.reviewId };
+  modelAvailable = false;
+  const unavailable = (JSON.parse(await setup(["apply", "--approved"], approved))).guidedWorker;
+  assert.equal(unavailable.status, "available");
+  assert.match(unavailable.problem, /connection/i);
+  await assert.rejects(access(dedicated), { code: "ENOENT" });
+  modelAvailable = true;
+  const qualified = (JSON.parse(await setup(["apply", "--approved"], approved))).guidedWorker;
+  assert.equal(qualified.status, "ready", qualified.problem ?? "The original reviewed Worker is ready");
+  assert.match(qualified.identity, /^[a-f0-9]{64}$/);
+  const restart = (JSON.parse(await setup(["inspect"]))).guidedWorker;
+  assert.deepEqual(restart, qualified);
+  const credential = await readFile(join(dedicated, ".env"), "utf8");
+  assert.match(credential, /^PRAXIS_MCP_TOKEN=/m);
+  assert.doesNotMatch(JSON.stringify(qualified), /PRAXIS_MCP_TOKEN|Bearer/);
+  assert.deepEqual((JSON.parse(await setup(["apply", "--approved"], approved))).guidedWorker, qualified);
+  assert.equal(await readFile(join(dedicated, ".env"), "utf8"), credential, "retry reuses the same reporting binding");
+  assert.deepEqual(await Promise.all(unchanged.map((file) => readFile(file, "utf8"))), prior,
+    "the original connections, profiles and grants are unchanged");
 });

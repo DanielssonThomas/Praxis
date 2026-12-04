@@ -237,6 +237,10 @@ for (const reopenBeforeGo of [false, true, "scan"]) test(
     let holdDefer = false;
     let releasePreference;
     let savedPreference;
+    const worker = { name: "praxis-guided-fixture", model: "fixture-model", provider: "custom", reviewId: "review", problem: null };
+    const preparedWorker = () => sessionStorage.getItem("fixture-worker-ready")
+      ? { ...worker, status: "ready", identity: "a".repeat(64) }
+      : { ...worker, status: "available", identity: null };
     window.discoveryFixture = { deferred: 0, scanned: 0, roots: [], scanIds: [], registrations: [], preferenceSaves: 0, releaseScan() { reportScan(); },
       holdDefer() { holdDefer = true; }, releaseDefer() { releaseDefer(); }, releasePreference() { releasePreference(); } };
     if (pending) window.workspaceFixture.restoreManagerConnection();
@@ -252,6 +256,20 @@ for (const reopenBeforeGo of [false, true, "scan"]) test(
         return savedPreference;
       }
       if (command === "host_status") return { ...await shellInvoke(command, args), deviceOperator: pending || Boolean(mode) || window.workspaceFixture.approved, workspaceEnrollmentPending: pending };
+      if (command === "inspect_setup" && pending) return { ...await shellInvoke(command, args), guidedWorker: preparedWorker() };
+      if (command === "apply_setup" && args.request.guidedWorker) {
+        window.discoveryFixture.guidedApproval = args.request;
+        sessionStorage.setItem("fixture-worker-ready", "1");
+        return { guidedWorker: preparedWorker() };
+      }
+      if (command === "manager_delegation" && args.request.kind === "read_profile") {
+        return { workspaceId: "workspace_fixture", profile: sessionStorage.getItem("fixture-worker-selected") ? worker : null, availability: "ready" };
+      }
+      if (command === "manager_delegation" && args.request.kind === "select_profile") {
+        window.discoveryFixture.guidedSelection = args.request;
+        sessionStorage.setItem("fixture-worker-selected", "1");
+        return { workspaceId: "workspace_fixture", profile: worker, availability: "ready" };
+      }
       if (command === "apply_setup") {
         const result = await shellInvoke(command, args);
         pending = true;
@@ -325,6 +343,29 @@ for (const reopenBeforeGo of [false, true, "scan"]) test(
   assert.equal(await page.evaluate(() => sessionStorage.getItem("fixture-enrollment-mode")), "new");
   assert.equal(await page.evaluate(() => window.discoveryFixture.scanned), 0);
   assert.equal(await enrollment.getByRole("textbox", { name: "Search folder 1" }).inputValue(), "C:/fixture/workspace");
+  if (reopenBeforeGo === false) {
+    const guided = enrollment.getByRole("region", { name: "Dedicated Worker" });
+    await guided.getByRole("button", { name: "Review dedicated Worker" }).click();
+    await guided.getByText("fixture-model", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.discoveryFixture.guidedApproval), undefined);
+    await guided.getByRole("button", { name: "Cancel review" }).click();
+    assert.equal(await page.evaluate(() => sessionStorage.getItem("fixture-worker-ready")), null);
+    await guided.getByRole("button", { name: "Review dedicated Worker" }).click();
+    await guided.getByRole("button", { name: "Approve dedicated Worker" }).click();
+    await guided.getByRole("button", { name: "Use this Worker" }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.discoveryFixture.guidedApproval), {
+      approved: true, provider: null, agentImport: null, guidedWorker: "review",
+    });
+    await page.reload();
+    await guided.getByRole("button", { name: "Review dedicated Worker" }).click();
+    await guided.getByRole("button", { name: "Use this Worker" }).click();
+    await guided.getByText("Prepared Worker selected", { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.discoveryFixture.guidedSelection), {
+      kind: "select_profile", workspaceId: "workspace_fixture", profile: "praxis-guided-fixture", preserveExisting: true,
+      expectedIdentity: "a".repeat(64),
+    });
+    assert.equal(await page.evaluate(() => window.discoveryFixture.registrations.length), 0);
+  }
   if (reopenBeforeGo === "scan") {
     await enrollment.getByRole("list", { name: "Agreed search roots" }).getByText("C:/fixture/workspace").waitFor();
     const root = enrollment.getByRole("textbox", { name: "Search folder 1" });

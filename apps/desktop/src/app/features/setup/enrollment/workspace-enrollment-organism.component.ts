@@ -6,10 +6,11 @@ import { ButtonAtom } from "../../../ui/button/button-atom.component";
 import { OperatorUnlockMolecule } from "../../../ui/operator-unlock/operator-unlock-molecule.component";
 import { ProjectPreparationMolecule } from "../../../ui/project-preparation/project-preparation-molecule.component";
 import { RepositoryDiscoveryMolecule } from "../../../ui/repository-discovery/repository-discovery-molecule.component";
+import { GuidedWorkerMolecule } from "./guided-worker-molecule.component";
 
 @Component({
   selector: "praxis-workspace-enrollment",
-  imports: [ButtonAtom, OperatorUnlockMolecule, RepositoryDiscoveryMolecule, ProjectPreparationMolecule],
+  imports: [ButtonAtom, OperatorUnlockMolecule, RepositoryDiscoveryMolecule, ProjectPreparationMolecule, GuidedWorkerMolecule],
   templateUrl: "./workspace-enrollment-organism.component.html",
   styleUrl: "./workspace-enrollment-organism.component.css",
 })
@@ -22,10 +23,13 @@ export class WorkspaceEnrollmentOrganism {
   protected readonly busy = signal(false);
   private readonly discovery = viewChild(RepositoryDiscoveryMolecule);
   private readonly preparation = viewChild(ProjectPreparationMolecule);
+  private readonly guidedWorker = viewChild(GuidedWorkerMolecule);
   protected readonly discoveryBusy = computed(() => this.discovery()?.working() === true);
   private readonly preparationSaving = computed(() => this.preparation()?.saving() === true);
-  protected readonly enrollmentBusy = computed(() => this.busy() || this.preparationSaving());
-  protected readonly preparationBlocked = computed(() => this.busy() || this.discoveryBusy());
+  private readonly workerBusy = computed(() => this.guidedWorker()?.busy() === true);
+  protected readonly enrollmentBusy = computed(() => this.busy() || this.preparationSaving() || this.workerBusy());
+  protected readonly preparationBlocked = computed(() => this.busy() || this.discoveryBusy() || this.workerBusy());
+  protected readonly workerBlocked = computed(() => this.busy() || this.discoveryBusy() || this.preparationSaving());
   protected readonly notice = signal("");
   protected readonly name = signal("");
   protected readonly root = signal("");
@@ -103,12 +107,12 @@ export class WorkspaceEnrollmentOrganism {
   }
 
   protected async defer(id: string): Promise<void> {
-    if (this.discoveryBusy() || this.preparationSaving()) return;
+    if (this.discoveryBusy() || this.preparationSaving() || this.workerBusy()) return;
     if (await this.load(() => this.desktop.chooseWorkspaceOnboarding({ id, decision: "defer" }))) this.continue();
   }
 
   protected continue(): void {
-    if (this.preparationSaving()) return;
+    if (this.preparationSaving() || this.workerBusy()) return;
     this.finishedDiscovery.set(true);
     this.finished.emit();
   }

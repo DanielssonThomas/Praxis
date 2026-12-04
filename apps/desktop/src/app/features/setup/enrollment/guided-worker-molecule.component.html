@@ -1,0 +1,27 @@
+<section aria-label="Dedicated Worker">
+  <h2>Dedicated Worker</h2>
+  @if (selected()) {
+    <p role="status">Prepared Worker selected</p>
+  } @else if (review(); as worker) {
+    @if (worker.provider && worker.model) {
+      <p><strong>{{ worker.name }}</strong> uses <code>{{ worker.model }}</code> from {{ worker.provider }}.</p>
+      <p>It can work with files in a prepared checkout and report only on its assigned task. You still approve each task separately.</p>
+    }
+    @if (worker.status === "available") {
+      <button praxisButton type="button" class="primary" [disabled]="disabled()" (click)="approveWorker()">Approve dedicated Worker</button>
+    } @else if (worker.status === "ready") {
+      <button praxisButton type="button" class="primary" [disabled]="disabled()" (click)="selectWorker()">Use this Worker</button>
+    } @else {
+      <button praxisButton type="button" [disabled]="disabled()" (click)="reviewWorker()">Check Worker again</button>
+    }
+    <button praxisButton type="button" [disabled]="disabled()" (click)="cancelReview()">Cancel review</button>
+  } @else {
+    <p>Prepare a Worker for your first ticket.</p>
+    <button praxisButton type="button" [disabled]="disabled()" (click)="reviewWorker()">Review dedicated Worker</button>
+  }
+  @if (busy()) {
+    <p role="status">Checking the dedicated Worker…</p>
+  } @else if (notice() || review()?.problem) {
+    <p role="status">{{ notice() || review()?.problem }}</p>
+  }
+</section>
