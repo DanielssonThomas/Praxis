@@ -34,6 +34,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "unlock_activity",
         "lock_activity",
         "read_activity",
+        "read_activity_operations",
         "observe_read",
         "inspect_activity",
         "decide_activity",

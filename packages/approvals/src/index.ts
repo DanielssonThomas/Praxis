@@ -33,11 +33,14 @@ export interface TaskDelegation {
   authorizesLocal?(request: ActionRequest): boolean;
   localVisibility?(request: ActionRequest): boolean | undefined;
   sessionForDisplay?(request: ActionRequest): Promise<SessionId | undefined>;
+  ticketForDisplay?(request: ActionRequest): ActivityTicket | undefined;
   preview(request: ActionRequest): Promise<string | DelegationScope | undefined>;
   execute(request: ActionRequest, scopeDigest: string): Promise<RuntimeSessionSnapshot>;
 }
 
-export type ApprovalActivity = ActionRequest & { targetName?: string } & (
+type ActivityTicket = { nativeId: string; estimate?: { currency: string; low: number; high: number; revision: number } };
+
+export type ApprovalActivity = ActionRequest & { targetName?: string; ticket?: ActivityTicket } & (
   | { state: "processing" }
   | { state: "attention"; approval: Approval; expiresAt: string }
   | { state: "resolved"; native: RuntimeSessionSnapshot }
@@ -405,7 +408,8 @@ export class ApprovalService {
 
   async #present(request: ActionRequest, activity: ApprovalActivity): Promise<ApprovalActivity> {
     const targetName = await this.#targetName(request, activity.state === "resolved" ? activity.native : undefined);
-    return targetName === undefined ? activity : { ...activity, targetName };
+    const ticket = this.#taskDelegation?.ticketForDisplay?.(request);
+    return { ...activity, ...(targetName !== undefined && { targetName }), ...(ticket && { ticket }) };
   }
 
   #activity(request: ActionRequest, grants: McpGrant[]): ApprovalActivity {

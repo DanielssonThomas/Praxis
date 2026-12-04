@@ -6,8 +6,7 @@
     </button>
   </header>
   <div class="lifecycle" role="status">
-    <strong>{{ label() }}</strong>
-    @if (detail()) { <p>{{ detail() }}</p> }
+    <praxis-operation-status [value]="operation()" />
     @if (notice()) { <p>{{ notice() }}</p> }
     @if (status()) { <p>{{ status() }}</p> }
   </div>
@@ -18,11 +17,22 @@
     </div>
     <div>
       <dt>Target</dt>
-      <dd>{{ reviewed().targetName ?? reviewed().action.target.id }}</dd>
+      <dd>
+        @if (reviewed().targetName; as target) { <span>{{ target }}</span> }
+        <code>{{ reviewed().action.target.id }}</code>
+      </dd>
     </div>
     <div>
       <dt>Requester</dt>
       <dd><code>{{ reviewed().actorId }}</code></dd>
+    </div>
+    <div>
+      <dt>Decision authority</dt>
+      <dd>Local operator</dd>
+    </div>
+    <div>
+      <dt>Estimated spend</dt>
+      <dd>{{ spend() }}</dd>
     </div>
     <div>
       <dt>Expires</dt>
@@ -35,4 +45,11 @@
     <button praxisButton type="button" data-action="deny" [disabled]="!enabled()"
       (click)="decided.emit('deny')">Deny</button>
   </footer>
+  <details>
+    <summary>Operation details</summary>
+    <dl>
+      <div><dt>Request</dt><dd><code>{{ reviewed().requestId }}</code></dd></div>
+      <div><dt>Approval</dt><dd><code>{{ reviewed().phase.approval.id }}</code></dd></div>
+    </dl>
+  </details>
 </dialog>

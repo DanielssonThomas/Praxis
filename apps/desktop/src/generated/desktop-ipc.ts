@@ -39,6 +39,7 @@ export const commands = {
 	unlockActivity: (token: string, options?: InvokeOptions) => typedError<ActivityCard_Serialize[], WorkflowError>(__TAURI_INVOKE("unlock_activity", { token }, options)),
 	lockActivity: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_activity", undefined, options),
 	readActivity: (options?: InvokeOptions) => typedError<ActivityCard_Serialize[], WorkflowError>(__TAURI_INVOKE("read_activity", undefined, options)),
+	readActivityOperations: (operationId: string | null, options?: InvokeOptions) => typedError<OperationFeed_Serialize, WorkflowError>(__TAURI_INVOKE("read_activity_operations", { operationId }, options)),
 	observeRead: (observation: ReadObservation_Deserialize, options?: InvokeOptions) => typedError<string | null, WorkflowError>(__TAURI_INVOKE("observe_read", { observation }, options)),
 	inspectActivity: (request: InspectActivityRequest, options?: InvokeOptions) => typedError<ActivityCard_Serialize, WorkflowError>(__TAURI_INVOKE("inspect_activity", { request }, options)),
 	decideActivity: (request: DecideActivityRequest, options?: InvokeOptions) => typedError<ActivityCard_Serialize, WorkflowError>(__TAURI_INVOKE("decide_activity", { request }, options)),
@@ -85,6 +86,7 @@ export type ActivityCard_Deserialize = {
 	actorId: string,
 	action: ActivityAction,
 	targetName?: string | null,
+	ticket?: ActivityTicket_Deserialize | null,
 	phase: ActivityPhase,
 };
 
@@ -93,7 +95,15 @@ export type ActivityCard_Serialize = {
 	actorId: string,
 	action: ActivityAction,
 	targetName?: string,
+	ticket?: ActivityTicket_Serialize,
 	phase: ActivityPhase,
+};
+
+export type ActivityEstimate = {
+	currency: string,
+	low: number | null,
+	high: number | null,
+	revision: number,
 };
 
 export type ActivityPhase = { state: "processing" } | { state: "attention"; approval: ApprovalReference; expiresAt: string } | { state: "resolved"; native: SessionSnapshot } | { state: "denied" } | { state: "expired"; reason: string } | { state: "invalidated"; reason: string } | { state: "refused"; reason: string } | { state: "uncertain"; reason: string } | { state: "escalated"; reason: string };
@@ -104,6 +114,18 @@ export type ActivityTarget = {
 };
 
 export type ActivityTargetKind = "session" | "task";
+
+export type ActivityTicket = ActivityTicket_Serialize | ActivityTicket_Deserialize;
+
+export type ActivityTicket_Deserialize = {
+	nativeId: string,
+	estimate?: ActivityEstimate | null,
+};
+
+export type ActivityTicket_Serialize = {
+	nativeId: string,
+	estimate?: ActivityEstimate,
+};
 
 export type ApprovalReference = {
 	id: string,
@@ -1440,6 +1462,64 @@ export type MemoryPreferences = {
 };
 
 export type MoveChoice = "leave_in_place" | "move";
+
+export type OperationDetails = OperationDetails_Serialize | OperationDetails_Deserialize;
+
+export type OperationDetails_Deserialize = {
+	reason?: OperationReason | null,
+	exitCode?: number | null,
+};
+
+export type OperationDetails_Serialize = {
+	reason?: OperationReason,
+	exitCode?: number,
+};
+
+export type OperationFeed = OperationFeed_Serialize | OperationFeed_Deserialize;
+
+export type OperationFeed_Deserialize = {
+	workspaceId?: string | null,
+	operations: OperationObservation_Deserialize[],
+};
+
+export type OperationFeed_Serialize = {
+	workspaceId: string | null,
+	operations: OperationObservation_Serialize[],
+};
+
+export type OperationNextAction = "wait" | "inspect" | "retry" | "approve" | "none";
+
+export type OperationObservation = OperationObservation_Serialize | OperationObservation_Deserialize;
+
+export type OperationObservationKind = "start" | "progress" | "success" | "warning" | "failure" | "decision" | "recovery";
+
+export type OperationObservation_Deserialize = {
+	operationId: string,
+	taskId?: string | null,
+	sessionId?: string | null,
+	attempt: number,
+	occurredAt: string,
+	kind: OperationObservationKind,
+	stage: OperationStage,
+	nextAction: OperationNextAction,
+	details?: OperationDetails_Deserialize | null,
+};
+
+export type OperationObservation_Serialize = {
+	operationId: string,
+	taskId?: string,
+	sessionId?: string,
+	attempt: number,
+	occurredAt: string,
+	kind: OperationObservationKind,
+	stage: OperationStage,
+	nextAction: OperationNextAction,
+	details?: OperationDetails_Serialize,
+};
+
+export type OperationReason = "unavailable" | "timeout" | "invalid_input" | "access_denied" | "cancelled" | "conflict";
+
+export type OperationStage = "preparation" | "discovery" | "ticket_intake" | "approval" | "dispatch" | "background_work" | "verification";
 
 export type OperatorDecision = "approve" | "deny";
 

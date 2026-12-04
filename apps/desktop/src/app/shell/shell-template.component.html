@@ -38,6 +38,7 @@
     [skillCommands]="managerCommands.skillCommands()"
     [placeholder]="navigation.view().id === 'manager' ? 'Message the manager or type /…' : 'Type / for commands…'"
     (skillCommandsRequested)="!setupBusy() && managerCommands.refreshSkillCommands()"
+    (operationRequested)="activity.openOperation($event)"
     (commandSubmitted)="submit($event)"
   />
 }

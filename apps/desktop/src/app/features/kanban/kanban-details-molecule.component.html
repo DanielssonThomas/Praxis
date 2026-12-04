@@ -12,6 +12,19 @@
       @if (item.assignee; as assignee) { <dt>Assignee</dt><dd>{{ assignee }}</dd> }
     </dl>
 
+    @if (taskRequests().length) {
+      <section aria-label="Task operations">
+        <h3>Task operations</h3>
+        @for (request of taskRequests(); track request.requestId) {
+          <article>
+            <h4>{{ actionLabel(request.action.kind) }}</h4>
+            <praxis-operation-status [value]="operationStatus(request)" />
+            <button praxisButton type="button" (click)="openRequest(request.requestId)">Open request in Activity</button>
+          </article>
+        }
+      </section>
+    }
+
     @for (section of item.estimate; track section.heading) {
       <section [attr.aria-label]="section.heading">
         <h3>{{ section.heading }}</h3>

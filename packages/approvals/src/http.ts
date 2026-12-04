@@ -12,7 +12,9 @@ import type { TaskDelegation } from "./index.js";
 const inspectInput = z.strictObject({ requestId: eventIdSchema });
 const route = "/api/activity";
 const readRoute = `${route}/observe-read`;
-const routes = new Set([route, `${route}/inspect`, `${route}/decision`, readRoute]);
+const operationsRoute = `${route}/operations`;
+const routes = new Set([route, `${route}/inspect`, `${route}/decision`, readRoute, operationsRoute]);
+const operationsInput = z.strictObject({ operationId: operationIdSchema.nullish() });
 const readInput = z.strictObject({ feature: z.enum(["manager_skills", "preparation_preference"]),
   operationId: operationIdSchema, workspaceId: workspaceIdSchema.nullable(), attempt: z.int().positive(),
   phase: z.enum(["begin", "success", "unavailable"]) });
@@ -130,6 +132,13 @@ export async function approvalRoutesFromEnv(taskDelegation?: TaskDelegation) {
         const value = await readOperatorJson(request);
         await loadGrants();
         send(response, 200, observeRead(store, value));
+      } else if (path === operationsRoute && request.method === "POST") {
+        const input = operationsInput.safeParse(await readOperatorJson(request));
+        if (!input.success) throw new ApprovalError("invalid_input", "Supply a valid operation ID.");
+        await loadGrants();
+        const workspaceId = store.workspaces.snapshot().selected?.id ?? null;
+        const operations = workspaceId ? store.activityOperations.recent(workspaceId, input.data.operationId ?? undefined) : [];
+        send(response, 200, { workspaceId, operations });
       } else if (path === `${route}/inspect` && request.method === "POST") {
         const input = inspectInput.safeParse(await readOperatorJson(request));
         if (!input.success) throw new ApprovalError("invalid_input", "Supply an exact action request ID.");

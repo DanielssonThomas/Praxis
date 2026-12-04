@@ -1,6 +1,7 @@
 import { afterRenderEffect, Component, computed, ElementRef, inject, output, signal, viewChild } from "@angular/core";
 import type { ActivityCard, OperatorDecision } from "../../native/desktop-bridge.service";
 import { ButtonAtom } from "../../ui/button/button-atom.component";
+import { OperationObservationMolecule } from "../../ui/operation-card/operation-observation-molecule.component";
 import { OperatorUnlockMolecule } from "../../ui/operator-unlock/operator-unlock-molecule.component";
 import { ActivityService } from "./activity.service";
 import { approvalIsOpen, isActivityReview, matchesActivityReview } from "./activity-review.model";
@@ -10,7 +11,7 @@ import { ActivityReviewMolecule } from "./review/activity-review-molecule.compon
 
 @Component({
   selector: "praxis-activity-panel",
-  imports: [ButtonAtom, OperatorUnlockMolecule, ActivityCardMolecule, ActivityReviewMolecule],
+  imports: [ButtonAtom, OperatorUnlockMolecule, ActivityCardMolecule, ActivityReviewMolecule, OperationObservationMolecule],
   templateUrl: "./activity-panel-organism.component.html",
   styleUrl: "./activity-panel-organism.component.css",
 })
@@ -45,7 +46,9 @@ export class ActivityPanelOrganism {
       if (this.activity.opened()) this.heading().nativeElement.focus();
     });
     afterRenderEffect(() => {
-      if (!this.activity.unlocked() && this.review()) this.dismissReview();
+      const request = this.activity.selectedRequest();
+      const review = this.review();
+      if (review && (!this.activity.unlocked() || (request && request !== review.requestId))) this.dismissReview();
     });
   }
 

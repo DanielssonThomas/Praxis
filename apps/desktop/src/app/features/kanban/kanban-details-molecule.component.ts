@@ -1,17 +1,30 @@
-import { Component, ElementRef, afterRenderEffect, input, output, signal, viewChild } from "@angular/core";
+import { Component, ElementRef, afterRenderEffect, computed, inject, input, output, signal, viewChild } from "@angular/core";
 import type { KanbanForecastRequest, KanbanIssue, KanbanIssueTarget, KanbanTask } from "../../../generated/desktop-ipc";
 import { ButtonAtom } from "../../ui/button/button-atom.component";
+import { ActivityNavigation } from "../../native/activity-navigation.service";
+import { activityActionLabel, activityOperation } from "../../ui/operation-card/activity-presentation";
+import { OperationStatusAtom } from "../../ui/operation-card/operation-status-atom.component";
 import { nativeStatusLabel, parseIssueTarget } from "./kanban.model";
 
 @Component({
   selector: "praxis-kanban-details",
-  imports: [ButtonAtom],
+  imports: [ButtonAtom, OperationStatusAtom],
   templateUrl: "./kanban-details-molecule.component.html",
   styleUrl: "./kanban-details-molecule.component.css",
 })
 export class KanbanDetailsMolecule {
   private readonly dialog = viewChild.required<ElementRef<HTMLDialogElement>>("dialog");
   readonly task = input.required<KanbanTask | null>();
+  private readonly activity = inject(ActivityNavigation);
+  protected readonly actionLabel = activityActionLabel;
+  protected readonly operationStatus = activityOperation;
+  protected readonly taskRequests = computed(() => {
+    const task = this.task();
+    return task
+      ? this.activity.cards().filter(({ action, ticket }) => ticket?.nativeId === task.nativeId
+        || (action.target.kind === "task" && action.target.id === task.task.id))
+      : [];
+  });
   readonly canLink = input.required<boolean>();
   readonly busy = input.required<boolean>();
   readonly status = input.required<string>();
@@ -48,6 +61,11 @@ export class KanbanDetailsMolecule {
 
   protected close(): void {
     this.dialog().nativeElement.close();
+  }
+
+  protected openRequest(requestId: string): void {
+    this.close();
+    this.activity.open("request", requestId);
   }
 
   protected submit(event: SubmitEvent, task: KanbanTask, input: HTMLInputElement): void {

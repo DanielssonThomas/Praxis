@@ -175,6 +175,29 @@ export class HermesWorktreeService implements TaskDelegation {
     if (managed) return this.store.workspaces.snapshot().selected?.id === managed.workspaceId;
   }
 
+  ticketForDisplay(request: Request): ReturnType<NonNullable<TaskDelegation["ticketForDisplay"]>> {
+    try {
+      const managed = this.managed(request);
+      if (!managed || this.store.workspaces.snapshot().selected?.id !== managed.workspaceId) return;
+      const record = this.lifecycle.findRequest(request.requestId)?.record;
+      const held = managed.heldCard;
+      const nativeId = record?.board === this.board.worktreeBoard && record.taskId === managed.taskId
+        && record.sessionId === managed.sessionId ? record.native?.taskId : undefined;
+      const intake = held?.board === this.board.intakeBoard
+        ? this.store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId) : undefined;
+      const ticket = nativeId ?? (held && intake?.intakeKey === held.intakeKey ? held.card : undefined);
+      if (!ticket || this.store.ticketIntake.forecastScope(this.board.intakeBoard, this.board.worktreeBoard,
+        ticket, managed.workspaceId) !== "selected") return;
+      const forecast = this.store.ticketForecasts.history({ board: this.board.forecastBoard, cardId: ticket }).at(-1);
+      const cost = forecast?.cost;
+      return {
+        nativeId: ticket,
+        ...(forecast && cost?.kind === "priced" && cost.tariff.executor === "hermes" && cost.tariff.model === managed.profile.model &&
+          { estimate: { currency: cost.currency, ...cost.range, revision: forecast.revision } }),
+      };
+    } catch { return; }
+  }
+
   authorizesLocal(request: Request): boolean {
     try {
       const managed = this.managed(request);

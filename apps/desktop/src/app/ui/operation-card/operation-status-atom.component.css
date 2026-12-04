@@ -1,0 +1,22 @@
+:host { display: grid; gap: 0.2rem; }
+
+.status { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
+.status[data-severity="warning"] { color: var(--activity-attention); }
+.status[data-severity="error"] { color: var(--danger, var(--text)); }
+.status[data-severity="success"] { color: var(--accent); }
+
+.indicator {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 1rem;
+  block-size: 1rem;
+  flex: none;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.severity { color: inherit; }
+p { margin: 0; color: var(--muted); }
+.next { font-weight: 550; }

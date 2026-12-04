@@ -56,6 +56,7 @@
           @if (request.branch) { <p>Prepared branch <code>{{ request.branch }}</code></p> }
           @if (request.nativeId) { <p>Hermes task <code>{{ request.nativeId }}</code></p> }
           <p>{{ describeStage(request.stage) }}</p>
+          <button praxisButton type="button" (click)="activity.open('request', request.requestId)">Open request in Activity</button>
           @if (request.approvalReason) { <p>{{ request.approvalReason }}</p> }
           @if (request.stage === "done" && !request.result) { <p>Waiting for native worker ownership to settle.</p> }
           @if (request.workflow; as workflow) {

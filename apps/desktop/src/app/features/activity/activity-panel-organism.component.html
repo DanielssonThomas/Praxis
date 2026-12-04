@@ -16,11 +16,34 @@
   }
   <p class="status" role="status">{{ activity.status() }}</p>
   <div class="cards">
-    @for (card of activity.cards(); track card.requestId) {
+    @if (activity.unlocked() && activity.selectedRequest()) {
+      <button praxisButton type="button" (click)="activity.selectedRequest.set(undefined)">Show all requests</button>
+      @if (activity.visibleCards().length === 0) { <p>This request is unavailable in Activity.</p> }
+    }
+    @for (card of activity.visibleCards(); track card.requestId) {
       <praxis-activity-card [card]="card" [busy]="activity.busy()"
         (inspectRequested)="activity.inspect($event)" (reviewRequested)="startReview(card, $event)" />
     }
   </div>
+  @if (activity.unlocked()) {
+    @if (activity.operations(); as feed) {
+      @if (feed.operations.length || activity.selectedOperation()) {
+        <section class="cards" aria-label="Operation history">
+          <h3>Operation history</h3>
+          @if (activity.selectedOperation()) {
+            <button praxisButton type="button" (click)="activity.selectOperation()">Show recent operations</button>
+            @if (!feed.operations.length) { <p>This operation is unavailable in the selected workspace.</p> }
+          }
+          @for (observation of feed.operations; track observation.operationId + '/' + observation.attempt + '/' + observation.kind + '/' + $index) {
+            <praxis-operation-observation [observation]="observation" />
+            @if (!activity.selectedOperation()) {
+              <button praxisButton type="button" (click)="activity.selectOperation(observation.operationId)">Open operation history</button>
+            }
+          }
+        </section>
+      }
+    }
+  }
 </aside>
 @if (activity.unlocked()) {
   @if (review(); as reviewed) {

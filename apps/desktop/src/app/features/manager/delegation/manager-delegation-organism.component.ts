@@ -2,6 +2,7 @@ import { Component, DestroyRef, computed, inject, input, signal } from "@angular
 import type { ManagerDelegationRequest_Deserialize, ManagerDelegationView_Serialize } from "../../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../../native/desktop-bridge.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
+import { ActivityNavigation } from "../../../native/activity-navigation.service";
 import { ManagerCollaborationMolecule } from "./manager-collaboration-molecule.component";
 
 const availability = {
@@ -31,6 +32,7 @@ const stageMessages: Record<string, string> = {
 })
 export class ManagerDelegationOrganism {
   private readonly bridge = inject(DesktopBridge);
+  protected readonly activity = inject(ActivityNavigation);
   private readonly saved = signal<ManagerDelegationView_Serialize | null>(null);
   private generation = 0;
   private submitted?: { digest: string; key: string };
