@@ -11,8 +11,8 @@ jobs:
   installer:
     runs-on: windows-2025
     env:
-      PRAXIS_VALIDATION_SOURCE: 8989df8d91a302f70f82538dbb7428062528c37b
-      PRAXIS_VALIDATION_TREE: 40afd03eecbb2f4e2d52bf58336eb185694c6af1
+      PRAXIS_VALIDATION_SOURCE: 626eef8073bddff5e38ef02bf7d7c25589272d7d
+      PRAXIS_VALIDATION_TREE: 71e830856f88c52f950c35cec05f98e033701c1c
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:

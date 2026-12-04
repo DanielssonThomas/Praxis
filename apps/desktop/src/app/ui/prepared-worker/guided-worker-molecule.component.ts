@@ -1,6 +1,7 @@
 import { Component, DestroyRef, computed, inject, input, linkedSignal, signal } from "@angular/core";
 import type { GuidedWorkerReview } from "../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
+import { WorkspaceOperatorService } from "../../native/workspace-operator.service";
 import { ButtonAtom } from "../button/button-atom.component";
 
 @Component({
@@ -18,6 +19,7 @@ export class GuidedWorkerMolecule {
   protected readonly notice = linkedSignal({ source: this.workspaceId, computation: () => "" });
   protected readonly review = linkedSignal({ source: this.workspaceId, computation: (): GuidedWorkerReview | null => null });
   private readonly bridge = inject(DesktopBridge);
+  private readonly access = inject(WorkspaceOperatorService);
   private readonly destroyed = inject(DestroyRef);
 
   protected async reviewWorker(): Promise<void> {
@@ -107,6 +109,13 @@ export class GuidedWorkerMolecule {
     this.busy.set(true);
     this.notice.set("");
     try {
+      const workspace = await this.access.readSelectedWorkspace();
+      if (!current()) return;
+      if (workspace?.id !== workspaceId) {
+        this.review.set(null);
+        this.notice.set("Open the selected workspace before checking its dedicated Worker.");
+        return;
+      }
       await operation(current, workspaceId);
     } catch {
       if (current()) this.notice.set("Praxis could not check the dedicated Worker. Try again.");
