@@ -4,10 +4,12 @@ import { readFile, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { archiveAdmission, archiveReceipt, matchesArchiveReceipt, type HermesArchiveAdmission } from "./settled-archive.js";
 
 const run = promisify(execFile);
 const triageManifestSha256 = "3e650f99be8419c95e5bb63342bf546fef79ae09f1b5c0d04e24f2c707e6816e";
 const preparedManifestSha256 = "b60eabee1addf23041d729d857cb6e285d0f7945b30716eb08aea86e54a08c9a";
+const archiveManifestSha256 = "4e942db09246d829cc910e1ab461d8e00660bd2fbed949f64ecf3cf95382b7e3";
 const sha256 = (data: string) => createHash("sha256").update(data).digest("hex");
 const checksum = z.string().regex(/^[a-f0-9]{64}$/);
 const capabilityMetadata = z.object({
@@ -16,11 +18,13 @@ const capabilityMetadata = z.object({
 });
 const triageCapability = capabilityMetadata.extend({ capability: z.literal("conditional-triage-v2") });
 const preparedCapability = capabilityMetadata.extend({ capability: z.literal("conditional-prepared-adoption-v1") });
+const archiveCapability = capabilityMetadata.extend({ capability: z.literal("conditional-settled-archive-v1") });
 const unavailable = {
   available: false as const,
   reason: "The configured Hermes installation does not provide the reviewed Windows triage owner.",
 };
 const preparedUnavailable = "The configured Hermes installation does not provide reviewed held-card adoption.";
+const archiveUnavailable = "The configured Hermes installation does not provide reviewed settled-run archive.";
 const unresolved = { uncertain: "Reconcile the same operation before another admission." };
 const unavailableResults = [
   z.strictObject({ denied: z.string().regex(/^[a-z-]+$/).max(64) }),
@@ -36,6 +40,7 @@ const preparedReceipt = z.strictObject({
   preparedKey: z.string(), branch: z.string(), released: z.enum(["ready", "todo"]),
 });
 const preparedResult = z.union([preparedReceipt, ...unavailableResults]);
+const archiveResult = z.union([archiveReceipt, ...unavailableResults]);
 
 export interface HermesTriageAdmission {
   operation: string;
@@ -111,6 +116,35 @@ export class HermesTriageOwner {
     } catch { /* Missing or nonphysical checkout. */ }
   }
 
+  async archiveCapability() {
+    const owner = await this.#qualifiedPackage();
+    if (owner?.archive) {
+      try {
+        const result = archiveCapability.safeParse(await this.#invoke(owner, ["--archive-capability"]));
+        if (result.success && result.data.revision === owner.pin.upstreamRevision &&
+            result.data.packageRevision === owner.pin.packageRevision &&
+            result.data.ownerSha256 === owner.pin.sourceSha256["kanban_db.py"]) {
+          return { available: true as const, ...result.data };
+        }
+      } catch { /* Missing or unusable Windows owner. */ }
+    }
+    return { available: false as const, reason: archiveUnavailable };
+  }
+
+  async archiveSettled(admission: HermesArchiveAdmission): Promise<z.infer<typeof archiveResult>> {
+    const owner = await this.#qualifiedPackage();
+    if (!owner?.archive) return { unavailable: archiveUnavailable };
+    const validated = archiveAdmission.safeParse(admission);
+    if (!validated.success) return { denied: "descriptor" };
+    const input = JSON.stringify(validated.data);
+    if (Buffer.byteLength(input, "utf8") > 131_072) return { denied: "descriptor" };
+    try {
+      const result = archiveResult.parse(await this.#invoke(owner, ["--archive-settled"], input));
+      if ("archived" in result && !matchesArchiveReceipt(result, validated.data)) return unresolved;
+      return result;
+    } catch { return unresolved; }
+  }
+
   async releaseAdmitted(admission: HermesTriageAdmission): Promise<z.infer<typeof resultSchema>> {
     const owner = await this.#qualifiedPackage();
     if (!owner) return { unavailable: unavailable.reason };
@@ -150,12 +184,14 @@ export class HermesTriageOwner {
       const source = dirname(venv);
       const manifest = (await readFile(join(source, "praxis-hermes-owner.json"), "utf8")).replace(/\r\n/g, "\n");
       const hash = sha256(manifest);
-      if (hash !== triageManifestSha256 && hash !== preparedManifestSha256) return;
+      const archive = hash === archiveManifestSha256;
+      const prepared = archive || hash === preparedManifestSha256;
+      if (!prepared && hash !== triageManifestSha256) return;
       const pin = JSON.parse(manifest);
       if (basename(source) !== `hermes-agent-${pin.upstreamRevision}`) return;
       const helper = join(source, "praxis-hermes-triage-recovery.py");
       if (await realpath(helper) !== helper || sha256(await readFile(helper, "utf8")) !== pin.helperSha256) return;
-      return { python: join(scripts, "python.exe"), helper, pin, prepared: hash === preparedManifestSha256 };
+      return { python: join(scripts, "python.exe"), helper, pin, prepared, archive };
     } catch { /* Regular Hermes installs may lack the managed owner package. */ }
   }
 

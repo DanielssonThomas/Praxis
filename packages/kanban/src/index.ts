@@ -9,13 +9,16 @@ import {
   contractVersion, eventSchema, githubIssueReferenceSchema, githubRepositorySchema, taskSchema, ticketIntakeRequestSchema,
 } from "@praxis/contracts";
 import type { GitHubIssueReference, Task, TaskId, TicketIntakeReceipt, TicketIntakeRequest } from "@praxis/contracts";
-import { digestPreparedAdmission, hermesEnvironment, HermesTriageOwner, type HermesPreparedAdmission } from "@praxis/hermes-runtime";
+import {
+  digestArchiveAdmission, digestPreparedAdmission, hermesEnvironment, HermesTriageOwner,
+  type HermesArchiveAdmission, type HermesPreparedAdmission,
+} from "@praxis/hermes-runtime";
 import { OperationalStoreError } from "@praxis/state";
 import type { OperationalStore } from "@praxis/state";
 import { z } from "zod";
 import { inspectNativeWorktree, inspectNativeWorktrees, type NativeWorktreeScope } from "./worktree-observer.js";
 
-export type { HermesPreparedAdmission } from "@praxis/hermes-runtime";
+export type { HermesArchiveAdmission, HermesPreparedAdmission } from "@praxis/hermes-runtime";
 
 const execute = promisify(execFile);
 const nativeIdSchema = z.string().regex(/^t_[0-9a-f]{8,64}$/);
@@ -185,6 +188,18 @@ export class HermesKanban {
   /** Consume only the exact persisted descriptor. There is no create path for adoption. */
   adoptPreparedWorktree(admission: HermesPreparedAdmission) {
     return this.triageOwner.adoptPrepared(admission);
+  }
+
+  async prepareReviewedArchive(operation: string, requested: Omit<HermesArchiveAdmission["scope"], "board">) {
+    if (!(await this.triageOwner.archiveCapability()).available) {
+      throw new KanbanError("unsupported", "The configured Hermes installation does not provide reviewed settled-run archive.");
+    }
+    const scope = { ...requested, board: await realpath(this.#boardDatabase()) };
+    return { operation, scope, digest: digestArchiveAdmission(scope) };
+  }
+
+  archiveReviewedRun(admission: HermesArchiveAdmission) {
+    return this.triageOwner.archiveSettled(admission);
   }
 
   observePreparedAdoption({ operation, digest, scope }: HermesPreparedAdmission) {

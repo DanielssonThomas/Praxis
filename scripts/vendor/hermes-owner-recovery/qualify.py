@@ -49,8 +49,16 @@ def main(archive):
                               'packageRevision': pin['packageRevision'], 'ownerSha256': pin['sourceSha256']['kanban_db.py']}
         for data in ('{', '{}', 'null'):
             assert probe([], data) == {'denied':'descriptor'}
+            assert probe(['--archive-settled'], data) == {'denied':'descriptor'}
+        assert probe(['--archive-capability']) == {**capability, 'capability': 'conditional-settled-archive-v1'}
         assert not list(Path(env['HERMES_HOME']).rglob('*.db'))
         subprocess.run([sys.executable, '-I', '-B', str(here/'owner_checks.py')], env=env, cwd=tmp, check=True)
+        archive_root = Path(tmp) / 'settled-archive'
+        (archive_root / 'profile').mkdir(parents=True)
+        archive_env = {**env, 'QUALIFICATION_ROOT': str(archive_root),
+                       'HERMES_HOME': str(archive_root / 'profile'), 'HERMES_KANBAN_HOME': str(archive_root / 'profile')}
+        subprocess.run([sys.executable, '-I', '-B', str(here/'archive-checks.py')],
+                       env=archive_env, cwd=archive_root, check=True)
 
 
 if __name__ == '__main__':
