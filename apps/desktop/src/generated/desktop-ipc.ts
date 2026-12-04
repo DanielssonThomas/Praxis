@@ -7,6 +7,8 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 export const commands = {
 	hostStatus: (options?: InvokeOptions) => typedError<HostStatus_Serialize, IpcError>(__TAURI_INVOKE("host_status", undefined, options)),
 	hostDiagnostics: (options?: InvokeOptions) => __TAURI_INVOKE<HostFailureRecord | null>("host_diagnostics", undefined, options),
+	inspectSystemHealth: (options?: InvokeOptions) => typedError<SystemHealth_Serialize, IpcError>(__TAURI_INVOKE("inspect_system_health", undefined, options)),
+	exportSystemHealth: (checks: HealthCheck_Deserialize[], options?: InvokeOptions) => typedError<boolean, WorkflowError>(__TAURI_INVOKE("export_system_health", { checks }, options)),
 	retryHost: (options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("retry_host", undefined, options)),
 	setupEnvironment: (options?: InvokeOptions) => typedError<SetupEnvironment, IpcError>(__TAURI_INVOKE("setup_environment", undefined, options)),
 	inspectSetup: (options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("inspect_setup", undefined, options)),
@@ -323,6 +325,8 @@ export type DelegationWorkflowSkill = {
 	digest: string,
 };
 
+export type DesktopChannel = "development" | "preview" | "release";
+
 export type DesktopOs = "windows" | "linux" | "macos" | "other";
 
 export type DesktopUpdateProgress = { kind: "downloading"; version: string } | { kind: "installing"; version: string };
@@ -398,6 +402,26 @@ export type DisplayPreferences = {
 };
 
 export type GuidanceReceipt = "none" | "pending" | "uncertain" | "delivered" | "recorded";
+
+export type HealthCheck = HealthCheck_Serialize | HealthCheck_Deserialize;
+
+export type HealthCheckId = "host" | "manager" | "workers" | "provider" | "board" | "repositories" | "worktrees" | "approvals" | "metering" | "sync";
+
+export type HealthCheck_Deserialize = {
+	id: HealthCheckId,
+	state: HealthState,
+	checkedAt: number,
+	observedAt?: number | null,
+};
+
+export type HealthCheck_Serialize = {
+	id: HealthCheckId,
+	state: HealthState,
+	checkedAt: number,
+	observedAt?: number,
+};
+
+export type HealthState = "ready" | "starting" | "unavailable" | "unconfigured" | "disabled" | "stale" | "unverified";
 
 export type HeldIntakeOperation = HeldIntakeOperation_Serialize | HeldIntakeOperation_Deserialize;
 
@@ -2260,6 +2284,22 @@ export type SetupRequest_Serialize = {
 export type SupersededKnowledge = {
 	commit: string,
 	inspectedAt: string,
+};
+
+export type SystemHealth = SystemHealth_Serialize | SystemHealth_Deserialize;
+
+export type SystemHealth_Deserialize = {
+	version: string,
+	channel: DesktopChannel,
+	checks: HealthCheck_Deserialize[],
+	lastHostFailure?: HostFailureRecord | null,
+};
+
+export type SystemHealth_Serialize = {
+	version: string,
+	channel: DesktopChannel,
+	checks: HealthCheck_Serialize[],
+	lastHostFailure: HostFailureRecord | null,
 };
 
 export type TaskSummary = {

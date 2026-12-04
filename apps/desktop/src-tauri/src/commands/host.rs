@@ -5,11 +5,16 @@ use crate::models::setup::{
     SetupCatalogRequest, SetupCodexRequest, SetupCodexStatus, SetupInventory, SetupModelCatalog,
     SetupProgress, SetupProviderPage, SetupRequest,
 };
+use crate::models::system_health::{HealthCheck, SystemHealth};
+use crate::models::workflow_error::{WorkflowError, WorkflowErrorCode};
 use crate::services::host_http::HostClient;
 use crate::services::setup::{DesktopSetup, open_provider_page, settle_manager, setup_failed};
+use crate::services::system_health;
 use crate::state::host::ManagedHost;
 use std::time::Duration;
-use tauri::{AppHandle, Manager, State, ipc::Channel};
+use tauri::{AppHandle, Manager, State, WebviewWindow, ipc::Channel};
+use tauri_plugin_dialog::DialogExt;
+use tokio::sync::oneshot;
 
 #[tauri::command]
 #[specta::specta]
@@ -38,6 +43,59 @@ pub(crate) async fn host_status(
 #[specta::specta]
 pub(crate) fn host_diagnostics(host: State<'_, ManagedHost>) -> Option<HostFailureRecord> {
     host.last_failure()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn inspect_system_health(
+    app: AppHandle,
+    host: State<'_, ManagedHost>,
+    client: State<'_, HostClient>,
+) -> Result<SystemHealth, IpcError> {
+    Ok(system_health::inspect(&host, &client, app.package_info().version.to_string()).await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn export_system_health(
+    window: WebviewWindow,
+    host: State<'_, ManagedHost>,
+    checks: Vec<HealthCheck>,
+) -> Result<bool, WorkflowError> {
+    let report =
+        system_health::report_for_export(&host, window.package_info().version.to_string(), checks)
+            .ok_or_else(|| {
+                WorkflowError::new(
+                    WorkflowErrorCode::InvalidInput,
+                    "Run all System health checks before exporting.",
+                )
+            })?;
+    let failed = || {
+        WorkflowError::new(
+            WorkflowErrorCode::Unavailable,
+            "Praxis could not save the export. Choose a new local file name and try again.",
+        )
+    };
+    let (send, receive) = oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Save redacted diagnostic report")
+        .set_file_name("praxis-system-health.json")
+        .add_filter("JSON report", &["json"])
+        .save_file(move |selection| {
+            let _ = send.send(selection);
+        });
+    let Some(selection) = receive.await.map_err(|_| failed())? else {
+        return Ok(false);
+    };
+    let destination = selection.into_path().map_err(|_| failed())?;
+    tauri::async_runtime::spawn_blocking(move || system_health::save_report(&destination, &report))
+        .await
+        .map_err(|_| failed())?
+        .map_err(|_| failed())?;
+    Ok(true)
 }
 
 #[tauri::command]
