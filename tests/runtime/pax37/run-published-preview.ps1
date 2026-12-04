@@ -72,8 +72,19 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=49374 --re
 $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:RUNNER_TEMP 'praxis-pilot-webview'
 $env:HERMES_HOME = Join-Path $env:RUNNER_TEMP 'praxis-pilot-hermes'
 New-Item -ItemType Directory -Path $env:WEBVIEW2_USER_DATA_FOLDER,$env:HERMES_HOME -Force | Out-Null
+$appEnvironment = @{
+  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+  WEBVIEW2_USER_DATA_FOLDER = $env:WEBVIEW2_USER_DATA_FOLDER
+}
+if ($UpgradeObserver -and $env:GITHUB_ACTIONS -ceq 'true') {
+  $appArguments = 'HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+  if (!(Get-ItemProperty -LiteralPath $appArguments -Name 'praxis-desktop.exe' -ErrorAction SilentlyContinue)) {
+    New-Item -Path $appArguments -Force | Out-Null
+    New-ItemProperty -LiteralPath $appArguments -Name 'praxis-desktop.exe' -Value $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS | Out-Null
+  }
+}
 $windowInspector = Join-Path $PSScriptRoot 'inspect-native-window.ps1'
-$application = Start-Process -FilePath $binary -WorkingDirectory $destination -PassThru
+$application = Start-Process -FilePath $binary -WorkingDirectory $destination -Environment $appEnvironment -PassThru
 try {
   if ($UpgradeObserver) {
     $upgrade.previousExecutableSha256 = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -109,9 +120,9 @@ try {
           Stop-Process -Id $owned.Id
           if (!$owned.WaitForExit(10000)) { throw 'The disposable replacement process did not exit' }
         }
-        $application = Start-Process -FilePath $binary -WorkingDirectory $destination -PassThru
+        $application = Start-Process -FilePath $binary -WorkingDirectory $destination -Environment $appEnvironment -PassThru
       }
-    } else { $application = Start-Process -FilePath $binary -WorkingDirectory $destination -PassThru }
+    } else { $application = Start-Process -FilePath $binary -WorkingDirectory $destination -Environment $appEnvironment -PassThru }
   }
   $actual = Get-Process -Id $application.Id
   if ($actual.Path -ne $binary -or $actual.StartTime -ne $application.StartTime) { throw 'Observed process does not identify the installed executable' }
