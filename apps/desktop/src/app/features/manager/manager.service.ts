@@ -25,6 +25,7 @@ export class ManagerService {
   private skillRequest = 0;
   private skillRead = this.native.observedRead("manager_skills");
   private readonly skillFailure = signal("");
+  private readonly skillOperation = signal<string | undefined>(undefined);
   private refreshingSkills = false;
   private readonly pending = signal<ManagerTurnRequest | null>(null);
   private readonly selection = signal<ManagerCardSelection | null>(null);
@@ -69,7 +70,9 @@ export class ManagerService {
   readonly selectedCard = this.selection.asReadonly();
   private readonly usage = signal<UsageMeasurement | null>(null);
   private readonly context = signal<ManagerContext | null>(null);
-  readonly composerContext = computed(() => this.unlocked() ? { context: this.context(), usage: this.usage(), skillFailure: this.skillFailure() } : null);
+  readonly composerContext = computed(() => this.unlocked()
+    ? { context: this.context(), usage: this.usage(), skillFailure: this.skillFailure(), skillOperation: this.skillOperation() }
+    : null);
   readonly progress = signal<ManagerProgress | null>(null);
   readonly status = signal(this.supported ? "" : "The desktop Manager connection is unavailable.");
 
@@ -168,6 +171,7 @@ export class ManagerService {
     this.skillRequest++;
     this.skillRead = this.native.observedRead("manager_skills");
     this.skillFailure.set("");
+    this.skillOperation.set(undefined);
     this.refreshingSkills = false;
     this.skillCommands.set([]);
     this.generation++;
@@ -196,15 +200,17 @@ export class ManagerService {
     this.refreshingSkills = true;
     const request = ++this.skillRequest;
     try {
-      const { result, details } = await this.skillRead.run(() => this.native.managerCatalog("skills"));
+      const { result, details, operationId } = await this.skillRead.run(() => this.native.managerCatalog("skills"));
       if (request === this.skillRequest && this.unlocked()) {
         this.skillCommands.set(result.status === "ok" ? result.data : []);
         this.skillFailure.set(result.status === "ok" ? "" : details);
+        this.skillOperation.set(operationId);
       }
     } catch {
       if (request === this.skillRequest) {
         this.skillCommands.set([]);
         this.skillFailure.set("Workspace Activity history unavailable.");
+        this.skillOperation.set(undefined);
       }
     } finally {
       if (request === this.skillRequest) this.refreshingSkills = false;

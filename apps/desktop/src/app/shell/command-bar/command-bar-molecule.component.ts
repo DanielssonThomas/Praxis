@@ -28,6 +28,7 @@ export class CommandBarMolecule {
   readonly managerContext = input<ManagerComposerContext | null>(null);
   readonly skillCommands = input<readonly ManagerCatalogEntry[]>([]);
   readonly skillCommandsRequested = output<void>();
+  readonly operationRequested = output<string>();
   readonly commandSubmitted = output<string>();
 
   private readonly field = viewChild.required<ElementRef<HTMLTextAreaElement>>("field");

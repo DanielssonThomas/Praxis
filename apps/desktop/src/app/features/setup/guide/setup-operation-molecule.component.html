@@ -3,7 +3,7 @@
     <section class="setup-progress" aria-labelledby="setup-progress-title">
       <span class="spinner" aria-hidden="true"></span>
       <h1 #heading id="setup-progress-title" tabindex="-1">Setting up Praxis</h1>
-      <p role="status" aria-atomic="true"><span>{{ progressLabels[current.stage] }}</span></p>
+      <div role="status" aria-atomic="true"><praxis-operation-status [value]="status()" /></div>
     </section>
   } @else {
     <dialog #dialog aria-labelledby="setup-result-title"
@@ -14,7 +14,10 @@
         @else if (current.downloaded) { Hermes installed and connected }
         @else { Connection ready }
       </h1>
-      @if (current.kind === 'error') { <p id="setup-result-problem">{{ current.problem }}</p> }
+      <praxis-operation-status [value]="status()" />
+      @if (current.kind === 'error') {
+        <p id="setup-result-problem">{{ current.problem }}</p>
+      }
       @else { <ng-content /> }
       <div class="setup-result-actions">
         <button #action praxisButton type="button" class="primary"

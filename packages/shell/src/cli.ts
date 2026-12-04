@@ -57,6 +57,7 @@ const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
   authorizesLocal: (request) => hermesWorktrees?.authorizesLocal(request) ?? false,
   localVisibility: (request) => hermesWorktrees?.localVisibility(request),
   reconcileReviewedArchive: (request) => hermesWorktrees?.reconcileReviewedArchive(request),
+  managedForDisplay: (request) => hermesWorktrees?.managedForDisplay(request),
   async sessionForDisplay(request) {
     try {
       if (codex && await enrolledRuntime(request) === codex) return await codex.sessionForDisplay(request);

@@ -1,11 +1,13 @@
-import { afterRenderEffect, Component, ElementRef, input, output, viewChild } from "@angular/core";
+import { afterRenderEffect, Component, computed, ElementRef, input, output, viewChild } from "@angular/core";
 import type { SetupProgress } from "../../../native/desktop-bridge.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
+import { OperationStatusAtom } from "../../../ui/operation-card/operation-status-atom.component";
+import type { OperationStatus } from "../../../ui/operation-card/operation-card.model";
 import type { SetupOperation } from "./setup-operation.model";
 
 @Component({
   selector: "praxis-setup-operation",
-  imports: [ButtonAtom],
+  imports: [ButtonAtom, OperationStatusAtom],
   templateUrl: "./setup-operation-molecule.component.html",
   styleUrl: "./setup-operation-molecule.component.css",
 })
@@ -34,6 +36,18 @@ export class SetupOperationMolecule {
     preparingSignIn: "Preparing ChatGPT sign-in…",
     connecting: "Connecting to the Hermes Manager…",
   };
+
+  protected readonly status = computed<OperationStatus>(() => {
+    const operation = this.operation();
+    switch (operation.kind) {
+      case "working":
+        return { label: this.progressLabels[operation.stage], severity: "information" };
+      case "error":
+        return { label: "Setup failed", severity: "error", nextAction: "Return to Setup to review the next step." };
+      case "complete":
+        return { label: "Manager and worker connected", severity: "success" };
+    }
+  });
 
   constructor() {
     afterRenderEffect(() => {

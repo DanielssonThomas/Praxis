@@ -1,12 +1,14 @@
 import { afterRenderEffect, Component, computed, ElementRef, input, output, viewChild } from "@angular/core";
 import type { ActivityCard, OperatorDecision } from "../../../native/desktop-bridge.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
-import { activityActionLabel, activityDetail, activityLabels } from "../activity-presentation";
+import { OperationStatusAtom } from "../../../ui/operation-card/operation-status-atom.component";
+import type { OperationStatus } from "../../../ui/operation-card/operation-card.model";
+import { activityActionLabel, activityOperation } from "../../../ui/operation-card/activity-presentation";
 import type { ActivityReview } from "../activity-review.model";
 
 @Component({
   selector: "praxis-activity-review",
-  imports: [ButtonAtom],
+  imports: [ButtonAtom, OperationStatusAtom],
   templateUrl: "./activity-review-molecule.component.html",
   styleUrl: "./activity-review-molecule.component.css",
 })
@@ -23,17 +25,21 @@ export class ActivityReviewMolecule {
   private readonly closeButton = viewChild.required("closeButton", { read: ElementRef<HTMLButtonElement> });
 
   protected readonly title = computed(() => activityActionLabel(this.reviewed().action.kind));
-  protected readonly label = computed(() => {
-    const phase = this.latest()?.phase;
-    return phase ? activityLabels[phase.state] : "Request unavailable";
-  });
-  protected readonly detail = computed(() => {
+  protected readonly operation = computed<OperationStatus>(() => {
     const card = this.latest();
-    return card ? activityDetail(card) : "";
+    return card ? activityOperation(card) : { label: "Request unavailable", severity: "warning" };
   });
   protected readonly expiry = computed(() => new Date(this.reviewed().phase.expiresAt).toLocaleString(undefined, {
     dateStyle: "medium", timeStyle: "long",
   }));
+  protected readonly spend = computed(() => {
+    const estimate = this.latest()?.ticket?.estimate;
+    if (!estimate || estimate.low === null || estimate.high === null) return "Unknown price";
+    const amount = new Intl.NumberFormat(undefined, { style: "currency", currency: estimate.currency, maximumFractionDigits: 4 });
+    const range = estimate.low === estimate.high ? amount.format(estimate.low)
+      : `${amount.format(estimate.low)}–${amount.format(estimate.high)}`;
+    return `${range} · Forecast revision ${estimate.revision}`;
+  });
 
   constructor() {
     afterRenderEffect(() => {
@@ -43,9 +49,6 @@ export class ActivityReviewMolecule {
       if (dialog.open) return;
       dialog.showModal();
       this.closeButton().nativeElement.focus();
-    });
-    afterRenderEffect(() => {
-      if (!this.enabled() && this.dialog().nativeElement.open) this.closeButton().nativeElement.focus();
     });
   }
 

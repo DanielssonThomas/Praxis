@@ -1,4 +1,4 @@
-use crate::models::activity::{ActivityCard, ActivityRecord};
+use crate::models::activity::{ActivityCard, ActivityRecord, OperationFeed};
 use crate::models::workflow_error::{WorkflowError, WorkflowErrorCode};
 use crate::services::host_http::{HostClient, read_json, transport_error};
 use crate::state::{host::ManagedHost, operator::OperatorSessions};
@@ -76,6 +76,24 @@ pub(crate) async fn read(
     }
     let items: Vec<ActivityRecord> = read_json(accepted(response).await?, LIMIT_BYTES).await?;
     Ok(items.into_iter().map(ActivityCard::from).collect())
+}
+
+pub(crate) async fn read_operations(
+    client: &HostClient,
+    host: &ManagedHost,
+    sessions: &OperatorSessions,
+    operation_id: Option<&str>,
+) -> Result<OperationFeed, WorkflowError> {
+    let credential = sessions.get(SCOPE).ok_or_else(denied)?;
+    let response = client
+        .request(host, Method::POST, "/api/activity/operations")?
+        .header(AUTHORIZATION, credential)
+        .timeout(TIMEOUT)
+        .json(&serde_json::json!({ "operationId": operation_id }))
+        .send()
+        .await
+        .map_err(transport_error)?;
+    Ok(read_json(accepted(response).await?, LIMIT_BYTES).await?)
 }
 
 pub(crate) async fn submit<T: Serialize>(
