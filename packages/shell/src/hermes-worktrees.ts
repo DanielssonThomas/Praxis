@@ -327,10 +327,29 @@ export class HermesWorktreeService implements TaskDelegation {
     return views;
   }
 
-  retainedTicketExecution(workspaceId: Allocation["source"]["workspaceId"], live: KanbanTask[], activity: ApprovalActivity[]) {
+  async retainedTicketExecution(workspaceId: Allocation["source"]["workspaceId"], live: KanbanTask[], activity: ApprovalActivity[]) {
     const tasks = [...live];
     if (this.store.workspaces.snapshot().selected?.id !== workspaceId) return { tasks, views: new Map<string, object>() };
     const board = this.board.intakeBoard;
+    const requireScope = () => { this.store.workspaces.requireSelected(workspaceId); };
+    for (const { nativeId, status } of live) {
+      if (status !== "done") continue;
+      const confirmed = this.store.ticketIntake.confirmedAdoption(board, nativeId, workspaceId);
+      const request = this.store.managerDelegations.latestHeld(workspaceId, board, nativeId);
+      if (!confirmed || request?.heldCard?.intakeKey !== confirmed.intakeKey) continue;
+      const state = this.lifecycle.findRequest(request.requestId);
+      const record = state?.record;
+      if (!state || record?.source.workspaceId !== workspaceId || record.board !== this.board.worktreeBoard ||
+          record.adoption?.card !== nativeId || record.adoption.intakeKey !== confirmed.intakeKey) continue;
+      try {
+        requireScope();
+        await this.reconcile(state, requireScope);
+        requireScope();
+      } catch (error) {
+        if (!(error instanceof WorkspaceRegistryError)) throw error;
+        return { tasks, views: new Map<string, object>() };
+      }
+    }
     const seen = new Set(live.map((task) => task.nativeId));
     for (const archive of this.lifecycle.reviewedArchiveHistory(workspaceId)) {
       if (archive.board !== board || seen.has(archive.card)) continue;

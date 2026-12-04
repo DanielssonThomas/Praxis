@@ -928,6 +928,18 @@ test("the approved held-card dispatch retains its exact adoption when the native
     assert.deepEqual(recovered.adoption, adoption);
     assert.equal(submissions, 1);
     assert.deepEqual(f.board.submissions, []);
+    const runId = "22";
+    const ticket = { nativeId: card, task: { id: recovered.taskId, title }, status: "done", assignee: recovered.assignee, links: [] };
+    const untracked = join(recovered.path, "untracked-result.txt");
+    await writeFile(untracked, "The first verification must retain this untracked file.");
+    f.board.observePreparedWorktree = async () => ({ taskId: card, status: "done", runId,
+      outcome: "completed", workerSettled: true, release: false });
+    const boardRefresh = await resumed.retainedTicketExecution(workspaceId, [ticket], await f.approvals.list());
+    assert.equal(boardRefresh.views.get(card).worker.stage, "done");
+    assert.equal(boardRefresh.views.get(card).worker.runId, runId);
+    await until(() => f.store.workerWorktrees.findRequest(requestId)?.record.result?.status === "review_required",
+      "Ticket refresh did not start native result verification.", 6_000);
+    await rm(untracked);
     const root = join(recovered.source.workspaceRoot, "praxis", "artifacts");
     const artifactDirectory = "worker-app/" + randomUUID();
     const artifacts = join(root, artifactDirectory);
@@ -936,12 +948,10 @@ test("the approved held-card dispatch retains its exact adoption when the native
     const screenshot = join(reports, "praxis-workstation.png");
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==", "base64");
     await writeFile(screenshot, png);
-    const ownerPid = process.pid, runId = "22";
+    const ownerPid = process.pid;
     const sourceIdentity = (await workerApplicationSource(recovered, "post_work")).fingerprint;
-    const first = f.store.workerWorktrees.advance(f.store.workerWorktrees.findRequest(requestId), {
-      result: { runId, attempt: 1, ownerPid, status: "review_required", detail: "Fixture first attempt failed." },
-    });
-    assert.ok(first);
+    const first = f.store.workerWorktrees.findRequest(requestId);
+    assert.equal(first.record.result.attempt, 1);
     assert.ok(f.store.workerWorktrees.advance(first, {
       native: { taskId: card, status: "done", runId, outcome: "completed" }, dispatch: "settled", retention: "review",
       result: { runId, attempt: 2, ownerPid, status: "complete", sourceIdentity, detail: "Verified exact retained worker.",
@@ -951,7 +961,6 @@ test("the approved held-card dispatch retains its exact adoption when the native
     }));
     const reopened = new HermesWorktreeService(undefined, f.authority, f.database, f.digest, f.board, f.workers);
     try {
-      const ticket = { nativeId: card, task: { id: recovered.taskId, title }, status: "done", assignee: recovered.assignee, links: [] };
       const result = reopened.ticketExecution(workspaceId, [ticket], await f.approvals.list()).get(card);
       assert.deepEqual(result.worker.verification.map(({ attempt, status, previewAvailable }) => [attempt, status, previewAvailable]),
         [[2, "complete", true], [1, "review_required", false]]);
@@ -996,7 +1005,7 @@ test("the approved held-card dispatch retains its exact adoption when the native
       assert.equal((await f.approvals.inspect(approved.requestId)).state, "resolved");
       assert.deepEqual(reopened.ticketExecution(workspaceId, [ticket], await f.approvals.list()).get(card).worker.archiveReceipt, archiveReceipt);
       f.board.readIntake = () => ({ ...ticket, status: "archived" });
-      const retained = reopened.retainedTicketExecution(workspaceId, [], await f.approvals.list());
+      const retained = await reopened.retainedTicketExecution(workspaceId, [], await f.approvals.list());
       assert.deepEqual(retained.tasks.map(({ nativeId, status }) => [nativeId, status]), [[card, "archived"]]);
       assert.equal(retained.views.get(card).worker.stage, "archived");
       assert.deepEqual(retained.views.get(card).worker.archiveReceipt, archiveReceipt);
