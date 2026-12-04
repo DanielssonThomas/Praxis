@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { parse } from "yaml";
+import { isMap, parse, parseDocument } from "yaml";
 import { link, lstat, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
@@ -144,6 +144,130 @@ export async function providerReady(binary, home, profile) {
   } catch { return false; }
 }
 
+const profileFiles = ["config.yaml", ".env"];
+const modelFields = ["provider", "default", "base_url", "context_length", "api_mode", "api_key"];
+export const profileConnectionReceipt = (root) => join(root, "profile-connection-update.json");
+const fingerprint = (content) => createHash("sha256").update(content).digest("hex");
+
+async function readOwnedProfileFile(path) {
+  if (!await isPhysicalPath(path)) throw new Error("A managed profile file was redirected.");
+  const content = await readLocalFile(path);
+  if (content === undefined) throw new Error("A managed profile file is missing.");
+  return content;
+}
+
+function connectionFiles(profiles) {
+  return profiles.flatMap(({ directory }) => profileFiles.map((name) => join(directory, name)));
+}
+
+function backupFile(path, operation) { return path + ".praxis-connection-" + operation; }
+
+function updateModelConfig(before, provider) {
+  const document = parseDocument(before, { logLevel: "silent" });
+  if (document.errors.length || !isMap(document.contents)) throw new Error("The managed Hermes configuration is invalid.");
+  document.toJS({ maxAliasCount: 0 });
+  if (provider.preserveModel) {
+    if (!provider.key || document.getIn(["model", "api_key"]) === provider.model.api_key) return before;
+    document.setIn(["model", "api_key"], provider.model.api_key);
+  } else {
+    if (!isMap(document.get("model", true))) document.set("model", {});
+    for (const name of modelFields) {
+      if (provider.model[name] === undefined) document.deleteIn(["model", name]);
+      else document.setIn(["model", name], provider.model[name]);
+    }
+    if (provider.effort !== undefined) document.setIn(["agent", "reasoning_effort"], provider.effort);
+  }
+  return document.toString();
+}
+
+function updateModelEnv(before, provider) {
+  const environment = parseEnv(before);
+  const added = provider.key && environment[provider.key.name] !== provider.key.value
+    ? [`${provider.key.name}=${JSON.stringify(provider.key.value)}`] : [];
+  const removed = provider.preserveModel ? [] : managedModelKeys.filter((name) => name !== provider.key?.name && environment[name]);
+  const names = new Set([...removed, ...added.map((line) => line.split("=", 1)[0])]);
+  if (!names.size) return before;
+  const preserved = before.split(/\r?\n/).filter((line) => !names.has(/^\s*(?:export\s+)?([A-Z_]+)\s*=/.exec(line)?.[1]));
+  return [preserved.join("\n").trimEnd(), ...added, ""].join("\n");
+}
+
+// The Setup lock serializes updates. Backups remain in the owned profile/provider folders
+// with their original file permissions. The durable receipt contains hashes, never contents.
+export async function recoverOwnedProfileConnections(root, profiles) {
+  const receiptPath = profileConnectionReceipt(root);
+  const raw = await readLocalFile(receiptPath);
+  if (raw === undefined) return;
+  const files = connectionFiles(profiles);
+  const receipt = JSON.parse(raw);
+  if (!/^[\da-f-]{36}$/.test(receipt?.operation) || !["staging", "applying", "settled"].includes(receipt.phase) ||
+      !Array.isArray(receipt.files) || receipt.files.length !== files.length ||
+      files.some((path, index) => receipt.files[index]?.path !== fingerprint(path))) {
+    throw new Error("The previous profile connection update has a different scope.");
+  }
+
+  if (receipt.phase === "applying") {
+    const restore = await Promise.all(files.map(async (path, index) => {
+      const expected = receipt.files[index];
+      const current = await readOwnedProfileFile(path);
+      if (fingerprint(current) === expected.before) return;
+      const previous = await readOwnedProfileFile(backupFile(path, receipt.operation));
+      if (fingerprint(current) !== expected.after || fingerprint(previous) !== expected.before) {
+        throw new Error("A managed profile changed since the previous connection update.");
+      }
+      return { path, previous, current };
+    }));
+    for (const item of restore.filter(Boolean)) {
+      await writeLocalFile(item.path, item.previous, { beforeCommit: async () => {
+        if (await readOwnedProfileFile(item.path) !== item.current) throw new Error("The managed profile changed during recovery.");
+      } });
+    }
+  }
+
+  for (const path of files) {
+    if (!await isPhysicalPath(path)) throw new Error("A managed profile file was redirected.");
+    await rm(backupFile(path, receipt.operation), { force: true });
+  }
+  await rm(receiptPath);
+}
+
+export async function updateOwnedProfileConnections(root, profiles, verify) {
+  await recoverOwnedProfileConnections(root, profiles);
+  const files = connectionFiles(profiles);
+  const before = await Promise.all(files.map(readOwnedProfileFile));
+  const after = profiles.flatMap(({ provider }, role) => [
+    updateModelConfig(before[role * 2], provider), updateModelEnv(before[role * 2 + 1], provider),
+  ]);
+  const receipt = { operation: randomUUID(), phase: "staging", files: files.map((path, index) => ({
+    path: fingerprint(path), before: fingerprint(before[index]), after: fingerprint(after[index]),
+  })) };
+  const publish = async (phase) => {
+    receipt.phase = phase;
+    await writeLocalFile(profileConnectionReceipt(root), JSON.stringify(receipt));
+  };
+
+  await publish("staging");
+  try {
+    for (const [index, path] of files.entries()) {
+      if (before[index] !== after[index]) {
+        if (await readOwnedProfileFile(path) !== before[index]) throw new Error("The managed profile changed before the update.");
+        await link(path, backupFile(path, receipt.operation));
+      }
+    }
+    await publish("applying");
+    for (const [index, path] of files.entries()) {
+      if (before[index] === after[index]) continue;
+      await writeLocalFile(path, after[index], { beforeCommit: async () => {
+        if (await readOwnedProfileFile(path) !== before[index]) throw new Error("The managed profile changed during the update.");
+      } });
+    }
+    await verify();
+    await publish("settled");
+  } catch (error) {
+    await recoverOwnedProfileConnections(root, profiles);
+    throw error;
+  }
+  await recoverOwnedProfileConnections(root, profiles);
+}
 async function configureCredentials(native, directory, profile, credential, provider) {
   const file = join(directory, ".env");
   const existing = await readLocalFile(file) ?? "";

@@ -16,7 +16,7 @@ import { run } from "./desktop-setup-downloads.mjs";
 import { disableManagedAutoDecomposition, installWorkspaceInitSkill, prepareManagerProfile } from "./desktop-setup-manager-profile.mjs";
 import { installedPolicyDirectory, policyInstalled } from "./desktop-setup-policy.mjs";
 import { hermesEnvironment } from "./hermes-profile-setup.mjs";
-import { installedWorkerReporting, readLocalFile, workerProfile, writeLocalFile } from "./desktop-setup-profiles.mjs";
+import { installedWorkerReporting, profileConnectionReceipt, readLocalFile, workerProfile, writeLocalFile } from "./desktop-setup-profiles.mjs";
 import { ownsSharedCodexProfile, sharedCodexProfileDirectory } from "./desktop-setup-shared-codex.mjs";
 
 const managerPrincipal = "principal_praxis_manager";

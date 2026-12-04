@@ -381,7 +381,7 @@ export async function selectedSetupProfiles(selection, request = fetch, codex, {
       if (observed.status !== "usable") throw new SetupProviderError(observed.message, observed.status);
     }
     const scope = ({ model, effort, key }) => {
-      const profile = { model: { ...model }, effort };
+      const profile = { model: { ...model }, effort, ...(requireLive && { preserveModel: true }) };
       const selectedKey = supplied ?? key;
       if (selectedKey) {
         profile.key = { name: "PRAXIS_MODEL_KEY", value: selectedKey };

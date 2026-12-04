@@ -11,7 +11,7 @@ import {
 import { isPhysicalPath, present } from "./hermes-profile-setup.mjs";
 import { hermesCodexModelCatalog, hermesCodexSignInStatus } from "./desktop-setup-models.mjs";
 import {
-  providerReady, provisionProfile, readLocalFile,
+  profileConnectionReceipt, providerReady, provisionProfile, readLocalFile, recoverOwnedProfileConnections, updateOwnedProfileConnections,
   workerProfile, writeLocalFile,
 } from "./desktop-setup-profiles.mjs";
 import {
@@ -23,7 +23,7 @@ import {
   readConnection, workerHome, writeAuthority,
 } from "./desktop-setup-runtime.mjs";
 import {
-  checkSharedCodexTargets, ownsSharedCodexProfile, provisionSharedCodexProfile, sharedCodexProfileReady,
+  checkSharedCodexTargets, ownsSharedCodexProfile, provisionSharedCodexProfile, sharedCodexProfileDirectory, sharedCodexProfileReady,
 } from "./desktop-setup-shared-codex.mjs";
 import { prepareManagerRoot } from "./install-hermes-manager.mjs";
 import { AgentImportError, approveAgentImport, inspectAgentImport } from "./desktop-setup-import.mjs";
@@ -71,6 +71,16 @@ function providerHomes(state) {
   return { homes: [prepared.manager, ...existing], prepared };
 }
 
+async function qualifiedConnectionProfiles(state) {
+  const dedicated = providerHomes(state).prepared;
+  return Promise.all([["manager", state.managerProfile], ["worker", workerProfile]].map(async ([role, name]) => {
+    const directory = state.sharedCodexHome ? sharedCodexProfileDirectory(state, name) : dedicated[role];
+    const owned = state.sharedCodexHome ? await ownsSharedCodexProfile(state, name)
+      : await isPhysicalPath(directory) && await readLocalFile(join(directory, `.praxis-${role}-seeded`)) === "1\n";
+    if (!owned) throw new SetupProviderError("Praxis could not verify ownership of both managed profiles.");
+    return { role, directory };
+  }));
+}
 function agentImportTargets(profile, sharedHome) {
   if (!validManagerProfile(profile)) return [];
   const paths = sharedHome ? [sharedHome, sharedHome] : [managerHome(root), workerHome(root)];
@@ -115,7 +125,9 @@ async function inspect(problem = null, verifiedProviders = false) {
     workerProfile, workerReady: installed && state.installWorker, localAccessReady: installed && !repairPolicy,
     managerModelReady, workerModelReady, likelyProjects,
     provider, installedTools, providers, agentImport, linkedAgentImport,
-    useLinkedAgentImport: Boolean(state?.sharedCodexHome), agentImportReceipt, manual, problem: problem ?? policyProblem,
+    useLinkedAgentImport: Boolean(state?.sharedCodexHome), agentImportReceipt, manual,
+    problem: problem ?? policyProblem ?? (state && await readLocalFile(profileConnectionReceipt(root))
+      ? "The previous connection update was interrupted. Approve Setup or a connection update to restore it." : null),
   };
 }
 
@@ -278,6 +290,13 @@ async function apply(selection, agentImport, progress, connectionUpdate) {
         problem = "Restore the Manager profile name originally prepared for this device before retrying.";
         throw new Error("Managed profile name changed.");
       }
+      let profiles;
+      if (connectionUpdate || await readLocalFile(profileConnectionReceipt(root))) {
+        problem = "Praxis could not recover the previous managed connection update.";
+        if (!state?.prepared) throw new Error("The recorded update has no prepared profiles.");
+        profiles = await qualifiedConnectionProfiles(state);
+        await recoverOwnedProfileConnections(root, profiles);
+      }
       const codex = selection?.kind === "hermesCodex" ? await detectCodex(state) : undefined;
       const importTargets = agentImportTargets(profile, state?.sharedCodexHome ?? codex?.sharedHome);
       const importApproval = connectionUpdate ? null : await approveAgentImport({ root, targets: importTargets, choice: agentImport });
@@ -299,6 +318,19 @@ async function apply(selection, agentImport, progress, connectionUpdate) {
       const hermes = await inspectHermes(root, state, selectedCodexHome ?? await nativeHermesHome());
       let { launcher, binary } = hermes;
       let portableHermes = hermes.portable ?? false;
+      if (connectionUpdate) {
+        if (!hermes.ready || launcher !== state.binary) {
+          throw new SetupProviderError("Restore the Hermes runtime used by these profiles before updating their connection.");
+        }
+        problem = "Praxis could not update both managed model profiles. Check the connection and try again.";
+        await updateOwnedProfileConnections(root, profiles.map(({ role, directory }) => ({ directory, provider: models[role] })), async () => {
+          progress("verifyingProfiles");
+          if (!(await verifyProviders(state, binary)).every(Boolean)) {
+            throw new SetupProviderError("Hermes could not verify both updated profiles. The previous connections were restored.");
+          }
+        });
+        return inspect(null, true);
+      }
       if (!hermes.ready) {
         problem = "Praxis could not download or prepare Hermes Agent. Check the network connection and try again.";
         binary = await prepareHermesRuntime(root, progress);
@@ -325,15 +357,15 @@ async function apply(selection, agentImport, progress, connectionUpdate) {
         // The task board remains in the app's data even though Hermes owns the sign-in and profile directory.
         progress("preparingManager");
         await prepareManagerRoot(managerHome(root));
-        await provisionSharedCodexProfile(root, state, binary, profile, "manager", mcpEndpoint(state), settings.policy.axiomEnabled, models?.manager, connectionUpdate);
+        await provisionSharedCodexProfile(root, state, binary, profile, "manager", mcpEndpoint(state), settings.policy.axiomEnabled, models?.manager);
         progress("preparingWorker");
-        await provisionSharedCodexProfile(root, state, binary, workerProfile, "worker", mcpEndpoint(state), settings.policy.axiomEnabled, models?.worker, connectionUpdate);
+        await provisionSharedCodexProfile(root, state, binary, workerProfile, "worker", mcpEndpoint(state), settings.policy.axiomEnabled, models?.worker);
       } else {
         for (const [role, name, home, stage] of [["manager", profile, managerHome(root), "preparingManager"],
           ["worker", workerProfile, workerHome(root), "preparingWorker"]]) {
           progress(stage);
           await provisionProfile(binary, home, name, role, mcpEndpoint(state), state[role],
-            settings.policy.axiomEnabled, models?.[role], state.prepared && !connectionUpdate);
+            settings.policy.axiomEnabled, models?.[role], state.prepared);
         }
       }
       progress("verifyingProfiles");

@@ -156,6 +156,66 @@ test("a missing managed hosted credential keeps the two model selections availab
   assert.ok(checked.includes("/v1/models/worker-fixture-model"));
 });
 
+test("an explicit connection update writes both existing profiles or restores the previous pair", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-profile-update-")));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
+  const { recoverOwnedProfileConnections, updateOwnedProfileConnections } = await import("../scripts/desktop-setup-profiles.mjs");
+  const profiles = await Promise.all(["manager", "worker"].map(async (role) => {
+    const directory = join(root, role);
+    await mkdir(directory);
+    const config = "# Preserved comment\nmodel:\n  provider: custom\n  default: " + role +
+      "\n  context_length: 4096\n  api_key: '${PRAXIS_MODEL_KEY}'\nagent:\n  reasoning_effort: low\n  max_turns: 9\n";
+    const env = "PRAXIS_MODEL_KEY=original-" + role + "\nUNRELATED=keep\n";
+    await writeFile(join(directory, "config.yaml"), config);
+    await writeFile(join(directory, ".env"), env);
+    return { directory, role, config, env, provider: {
+      model: { provider: "custom", default: role, api_key: "${PRAXIS_MODEL_KEY}" },
+      key: { name: "PRAXIS_MODEL_KEY", value: "next-" + role }, preserveModel: true,
+    } };
+  }));
+  await assert.rejects(updateOwnedProfileConnections(root, profiles, async () => {
+    for (const { directory, role } of profiles) {
+      assert.match(await readFile(join(directory, ".env"), "utf8"), new RegExp("next-" + role));
+    }
+    throw new Error("fixture verification refused");
+  }), /fixture verification refused/);
+  for (const { directory, config, env } of profiles) {
+    assert.equal(await readFile(join(directory, "config.yaml"), "utf8"), config);
+    assert.equal(await readFile(join(directory, ".env"), "utf8"), env);
+  }
+  const child = "import { updateOwnedProfileConnections } from " +
+    JSON.stringify(new URL("../scripts/desktop-setup-profiles.mjs", import.meta.url).href) + "; " +
+    "await updateOwnedProfileConnections(" + JSON.stringify(root) + ", " + JSON.stringify(profiles) +
+    ", async () => process.exit(83));";
+  await assert.rejects(execute(process.execPath, ["--input-type=module", "--eval", child]), { code: 83 });
+  for (const { directory, role } of profiles) {
+    assert.match(await readFile(join(directory, ".env"), "utf8"), new RegExp("next-" + role));
+  }
+  await recoverOwnedProfileConnections(root, profiles);
+  for (const { directory, config, env } of profiles) {
+    assert.equal(await readFile(join(directory, "config.yaml"), "utf8"), config);
+    assert.equal(await readFile(join(directory, ".env"), "utf8"), env);
+  }
+  await updateOwnedProfileConnections(root, profiles, async () => {});
+  for (const { directory, role, config } of profiles) {
+    assert.equal(await readFile(join(directory, "config.yaml"), "utf8"), config);
+    assert.match(await readFile(join(directory, ".env"), "utf8"), new RegExp("next-" + role));
+    assert.match(await readFile(join(directory, ".env"), "utf8"), /UNRELATED=keep/);
+  }
+  const switchModels = profiles.map(({ directory, role }) => ({ directory, provider: {
+    model: { provider: "custom", default: "selected-" + role, base_url: "http://127.0.0.1:18805/v1" },
+    effort: role === "manager" ? "high" : "medium",
+  } }));
+  await updateOwnedProfileConnections(root, switchModels, async () => {});
+  for (const { directory, provider } of switchModels) {
+    const source = await readFile(join(directory, "config.yaml"), "utf8");
+    const config = parse(source);
+    assert.deepEqual(config.model, provider.model);
+    assert.deepEqual(config.agent, { reasoning_effort: provider.effort, max_turns: 9 });
+    assert.match(source, /Preserved comment/);
+    assert.doesNotMatch(await readFile(join(directory, ".env"), "utf8"), /PRAXIS_MODEL_KEY/);
+  }
+});
 test("approved Setup recovers an empty marker left before an interrupted owner publication", async (t) => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "praxis-setup-interrupted-")));
   t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 3 }));
