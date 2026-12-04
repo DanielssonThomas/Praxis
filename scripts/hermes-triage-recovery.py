@@ -60,8 +60,14 @@ def invoke():
     from hermes_cli import kanban_db as owner
     from hermes_cli.kanban_db_connect import connect_closing
     args = sys.argv[1:]
-    if args in (['--capability'], ['--prepared-capability']):
-        capability = 'conditional-prepared-adoption-v1' if args == ['--prepared-capability'] else 'conditional-triage-v2'
+    capabilities = {('--capability',): 'conditional-triage-v2',
+                    ('--prepared-capability',): 'conditional-prepared-adoption-v1',
+                    ('--archive-capability',): 'conditional-settled-archive-v1'}
+    archive = args in (['--archive-capability'], ['--archive-settled'])
+    if archive:
+        from hermes_cli.praxis_owner_archive import archive_reviewed_run, validate_archive_admission
+    if tuple(args) in capabilities:
+        capability = capabilities[tuple(args)]
         return {'capability': capability, 'revision': pin['upstreamRevision'],
                 'packageRevision': pin['packageRevision'], 'ownerSha256': pin['sourceSha256']['kanban_db.py']}
     data = sys.stdin.buffer.read(131073)
@@ -75,13 +81,15 @@ def invoke():
                 return {'checkoutIdentity': lock_checkout(checkout, handles)}
         except (OSError, ValueError, RecursionError):
             return {'unavailable': 'The physical checkout identity is unavailable'}
-    if len(data) > 131072 or args not in ([], ['--adopt-prepared']):
+    if len(data) > 131072 or args not in ([], ['--adopt-prepared'], ['--archive-settled']):
         return {'denied': 'descriptor'}
     try:
         request = json.loads(data)
     except (ValueError, RecursionError):
         return {'denied': 'descriptor'}
-    if args:
+    if archive:
+        validate, apply = validate_archive_admission, archive_reviewed_run
+    elif args:
         validate, apply = owner.validate_prepared_admission, owner.adopt_admitted_prepared_card
     else:
         validate, apply = owner.validate_triage_admission, owner.resume_admitted_triage
