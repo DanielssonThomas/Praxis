@@ -24,7 +24,7 @@ function send(response: ServerResponse, status: number, value: unknown): void {
 
 export type EstimateSection = { heading: string; rows: { label: string; value: string }[] };
 export type EstimateReader = (store: OperationalStore, identity: { board: string; cardId: string }, bound: boolean,
-  comparableCards: () => string[]) => EstimateSection[];
+  comparableCards: () => string[], attribution?: ReturnType<typeof nativeDimensions>) => EstimateSection[];
 
 type BoardKeys = Pick<HermesKanban, 'intakeBoard' | 'worktreeBoard' | 'forecastBoard'>;
 
@@ -54,13 +54,13 @@ export function enrollNativeForecast(store: OperationalStore, reader: BoardKeys,
   const identity = { board: reader.forecastBoard, cardId }, bound = ownership === 'selected';
   store.ticketForecasts.enqueue(identity);
   const prior = store.ticketForecasts.history(identity).at(-1);
-  if (!prior?.dimensions) {
-    const inputs = bound && selected ? nativeDimensions(store,reader,cardId,selected) : undefined;
-    if (!prior || inputs) store.ticketForecasts.appendRevision({schemaVersion:1,identity,dimensions:null,ranges:{},comparableCount:0,
+  const attribution = !prior?.dimensions && bound && selected ? nativeDimensions(store, reader, cardId, selected) : undefined;
+  if (!prior || (attribution && !prior.operatorEdit)) {
+    store.ticketForecasts.appendRevision({schemaVersion:1,identity,dimensions:null,ranges:{},comparableCount:0,
       confidence:'provisional', basis:bound ? 'No comparable measurements or supplied baseline.' : 'Workspace unbound; no supplied baseline.',
-      createdAt:new Date().toISOString(), cost:{kind:'unknown_rate'}, ...inputs},prior?.revision ?? 0);
+      createdAt:new Date().toISOString(), cost:{kind:'unknown_rate'}, ...attribution},prior?.revision ?? 0);
   }
-  return { identity, bound };
+  return { identity, bound, attribution };
 }
 
 export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<EstimateReader>) {
@@ -118,7 +118,7 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
         send(response, 200, { ...view, tasks: view.tasks.map((task,i) => {
           const entry = scoped[i];
           if (!entry || !readEstimate) return task;
-          const estimate = readEstimate(store, entry.identity, entry.bound, () => completed);
+          const estimate = readEstimate(store, entry.identity, entry.bound, () => completed, entry.attribution);
           const current = entry.bound && selected && task.status !== "archived" ? store.ticketForecasts.history(entry.identity).at(-1) : undefined;
           return { ...task, estimate, ...(current?.comparableCount === 0 && {
             forecastEdit: { workspaceId: selected, board: entry.identity.board, expectedRevision: current.revision },
