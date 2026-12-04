@@ -20,6 +20,15 @@ export type ManagedWorkflowAdoption = {
   inferredCount: number;
 };
 
+export type HeldJiraAdmission = {
+  scope: { cloudId: string; site: string; issueId: string; board: string; cardId: string };
+  boardIdentity: string;
+  held: { workspaceId: string; intakeKey: string; sourceRevision: string };
+  updatedAt: string;
+  statusId: string;
+  statusName: string;
+};
+
 export type ManagedDelegation = {
   workspaceId: WorkspaceId;
   taskId: TaskId;
@@ -35,7 +44,7 @@ export type ManagedDelegation = {
   ownedPaths: string[];
   profile: PreparedWorkerProfile;
   brief: string;
-  heldCard?: { board: string; card: string; intakeKey: string };
+  heldCard?: { board: string; card: string; intakeKey: string; jira?: HeldJiraAdmission };
   knowledgeDigest?: string;
   workflow?: ManagedWorkflowAdoption;
   collaboration?: CollaborationAttemptScope;

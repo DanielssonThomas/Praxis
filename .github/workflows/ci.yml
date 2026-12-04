@@ -108,6 +108,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
       - run: npm ci
+      - name: Verify read-only Jira reconciliation on Windows
+        if: runner.os == 'Windows'
+        run: |
+          Write-Output ("Windows {0} ({1})" -f [System.Environment]::OSVersion.Version, [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)
+          node --version
+          node --test tests/jira-reconciliation.test.mjs tests/jira-mirror.test.mjs
+          exit $LASTEXITCODE
       - run: npm run package:native --workspace @praxis/desktop -- --release
       - run: node --test tests/desktop-host.test.mjs tests/hermes-manager-install.test.mjs tests/desktop-window-config.test.mjs
       - name: Verify the macOS image and retain signing inputs
