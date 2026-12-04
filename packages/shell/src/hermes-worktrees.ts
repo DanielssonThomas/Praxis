@@ -14,7 +14,9 @@ import { observeWorkerScope } from "./worker-scope.js";
 import { rejectRedirects } from "./git-layout.js";
 import { parseSettings, readSettings, settingsPath, type ProjectPreparationMode, type Settings } from "@praxis/settings";
 import { ManagerCollaborationError, OperationalStore, workerDispatchScope as scope, WorkspaceRegistryError } from "@praxis/state";
-import type { CollaborationAttemptScope, CollaborationEntry, CollaborationHandoff, ManagedDelegation, WorkerArchiveRequest } from "@praxis/state";
+import type {
+  CollaborationAttemptScope, CollaborationEntry, CollaborationHandoff, HeldJiraAdmission, ManagedDelegation, WorkerArchiveRequest,
+} from "@praxis/state";
 import { z } from "zod";
 import { confirmedTaskApproval, delegationRequest, taskActionRequest } from "./task-approval.js";
 import type { DelegationRequest } from "./task-approval.js";
@@ -48,6 +50,14 @@ type Grants = z.infer<typeof mcpAuthoritySchema>["grants"];
 type Allocation = Parameters<OperationalStore["workerWorktrees"]["reserve"]>[0];
 type Stored = NonNullable<ReturnType<OperationalStore["workerWorktrees"]["find"]>>;
 type NativeEvidence = Awaited<ReturnType<HermesKanban["observePreparedWorktree"]>>;
+type HeldJiraBinding = HeldJiraAdmission["held"] & Pick<HeldJiraAdmission, "boardIdentity"> &
+  Pick<HeldJiraAdmission["scope"], "site" | "issueId" | "cardId">;
+type HeldJiraAdmissionResult = { receipt: HeldJiraAdmission } | { refusal: string };
+export type ReadHeldJiraAdmission = (binding: HeldJiraBinding, expected?: HeldJiraAdmission) => Promise<HeldJiraAdmissionResult>;
+
+class HeldJiraRefusal extends ApprovalError {
+  constructor(reason: string) { super("invalidated", reason); }
+}
 type InteractivePreview = {
   id: string; run: string; controller: AbortController;
   ready: Promise<string | undefined>; done: Promise<boolean>;
@@ -111,7 +121,7 @@ export class HermesWorktreeService implements TaskDelegation {
 
   constructor(private readonly file: string | undefined, private readonly authorityFile: string, private readonly database: string,
     private readonly operatorDigest: string, private readonly board: HermesKanban, private readonly workers?: WorkerProfileAuthority,
-    private readonly workflows?: ManagerWorkflow) {
+    private readonly workflows?: ManagerWorkflow, private readonly jiraAdmission?: ReadHeldJiraAdmission) {
     this.store = new OperationalStore(database);
     this.lifecycle = this.store.workerWorktrees;
   }
@@ -229,7 +239,7 @@ export class HermesWorktreeService implements TaskDelegation {
       const registered = this.store.workspaces.registeredCheckout(managed.workspaceId, managed.repositoryId, managed.checkoutId);
       if (!registered || fingerprint(registered) !== managed.checkoutIdentity) throw invalidated();
       if (managed.heldCard) {
-        const intake = this.heldIntake(managed);
+        const intake = this.heldIntake(managed, insideClaim);
         const existing = this.lifecycle.findRequest(managed.requestId)?.record;
         if (!intake || ((!existing || existing.dispatch === "unsubmitted") &&
             !this.matchesHeldCard(managed.heldCard, intake))) throw invalidated();
@@ -244,12 +254,46 @@ export class HermesWorktreeService implements TaskDelegation {
       applicationCapacity: settings?.workerApplicationCapacity ?? 2 };
   }
 
-  private heldIntake(managed: ManagedDelegation) {
+  private heldIntake(managed: ManagedDelegation, insideClaim = false) {
     const held = managed.heldCard;
     if (held && held.board === this.board.intakeBoard) {
       const current = this.store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId);
-      if (current?.intakeKey === held.intakeKey && current.original.source?.provider !== "jira") return current.original;
+      if (current?.intakeKey !== held.intakeKey) return;
+      if (current.original.source?.provider !== "jira") return held.jira ? undefined : current.original;
+      const binding = this.heldJiraBinding(managed.workspaceId, held, current, insideClaim);
+      if (held.jira && binding && this.matchesJiraReceipt(binding, held.jira)) return current.original;
     }
+  }
+
+  private heldJiraBinding(
+    workspaceId: ManagedDelegation["workspaceId"],
+    held: NonNullable<ManagedDelegation["heldCard"]>,
+    current: NonNullable<ReturnType<OperationalStore["ticketIntake"]["confirmedAdoption"]>>,
+    insideClaim = false,
+  ): HeldJiraBinding | undefined {
+    const { source, revision } = current.original;
+    if (current.intakeKey !== held.intakeKey || source?.provider !== "jira" || !revision || !current.jiraIssueId) return;
+    const preview = this.store.ticketIntake.preview({ workspaceId, source }, insideClaim);
+    if (preview?.revision !== revision || preview.issueId !== current.jiraIssueId) return;
+    return { workspaceId, intakeKey: held.intakeKey, sourceRevision: revision, boardIdentity: held.board,
+      site: source.site, issueId: current.jiraIssueId, cardId: held.card };
+  }
+
+  private matchesJiraReceipt(binding: HeldJiraBinding, receipt: HeldJiraAdmission): boolean {
+    return receipt.boardIdentity === binding.boardIdentity && receipt.scope.site === binding.site &&
+      receipt.scope.issueId === binding.issueId && receipt.scope.cardId === binding.cardId &&
+      receipt.held.workspaceId === binding.workspaceId && receipt.held.intakeKey === binding.intakeKey &&
+      receipt.held.sourceRevision === binding.sourceRevision;
+  }
+
+  private async verifyHeldJira(managed: ManagedDelegation | undefined): Promise<void> {
+    const held = managed?.heldCard;
+    if (!managed || !held?.jira) return;
+    const current = this.store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId);
+    const binding = current && this.heldJiraBinding(managed.workspaceId, held, current);
+    const observed = binding && await this.jiraAdmission?.(binding, held.jira);
+    if (observed && "refusal" in observed) throw new HeldJiraRefusal(observed.refusal);
+    if (!observed || fingerprint(observed.receipt) !== fingerprint(held.jira)) throw invalidated();
   }
 
   private matchesHeldCard(held: NonNullable<ManagedDelegation["heldCard"]>, original: NonNullable<ReturnType<HermesWorktreeService["heldIntake"]>>) {
@@ -264,14 +308,22 @@ export class HermesWorktreeService implements TaskDelegation {
     if (selection.board !== this.board.intakeBoard) return;
     const confirmed = this.store.ticketIntake.confirmedAdoption(selection.board, selection.nativeId, workspaceId);
     if (!confirmed) return;
-    if (confirmed.original.source?.provider === "jira") {
-      throw new ApprovalError("invalidated", "This Jira ticket requires verified Jira admission before it can request dispatch.");
+    const held = { board: selection.board, card: selection.nativeId, intakeKey: confirmed.intakeKey };
+    const binding = this.heldJiraBinding(workspaceId, held, confirmed);
+    if (confirmed.original.source?.provider === "jira" && (!binding || !this.jiraAdmission)) {
+      throw new ApprovalError("invalidated", "This Jira ticket requires current verified Jira admission before it can request dispatch.");
     }
     if (!(await this.board.triageOwner.preparedCapability()).available) return;
-    const held = { board: selection.board, card: selection.nativeId, intakeKey: confirmed.intakeKey };
     if (!this.matchesHeldCard(held, confirmed.original)) return;
+    const observed = binding && await this.jiraAdmission?.(binding);
+    if (observed && "refusal" in observed) throw new HeldJiraRefusal(observed.refusal);
+    const jira = observed?.receipt;
+    if (confirmed.original.source?.provider === "jira" &&
+        (!binding || !jira || !this.matchesJiraReceipt(binding, jira) || !this.matchesHeldCard(held, confirmed.original))) {
+      throw new ApprovalError("invalidated", "This Jira ticket requires current verified Jira admission before it can request dispatch.");
+    }
     this.store.workspaces.requireSelected(workspaceId);
-    return held;
+    return { ...held, ...(jira && { jira }) };
   }
 
   ticketExecution(workspaceId: Allocation["source"]["workspaceId"], tasks: KanbanTask[], activity: ApprovalActivity[]) {
@@ -295,8 +347,10 @@ export class HermesWorktreeService implements TaskDelegation {
       const canReapply = !request || Boolean(decision && ["denied", "expired", "invalidated", "refused"].includes(decision) &&
         (!record || record.dispatch === "unsubmitted"));
       const jira = confirmed.original.source?.provider === "jira";
+      const jiraReviewable = jira && this.jiraAdmission && this.heldJiraBinding(workspaceId,
+        { board, card, intakeKey: confirmed.intakeKey }, confirmed);
       let canPrepare = false;
-      if (canReapply && !jira && task.status === "blocked" && task.assignee === null) {
+      if (canReapply && (!jira || jiraReviewable) && task.status === "blocked" && task.assignee === null) {
         try { canPrepare = this.matchesHeldCard({ board, card, intakeKey: confirmed.intakeKey }, confirmed.original) === true; }
         catch { /* An unreadable native board cannot confirm eligibility. */ }
       }
@@ -318,8 +372,7 @@ export class HermesWorktreeService implements TaskDelegation {
       };
       views.set(card, {
         workspaceId, board, canPrepare,
-        admissionStatus: jira ? "Jira admission needs current verified source evidence."
-          : canPrepare ? "Original held Hermes ticket."
+        admissionStatus: canPrepare ? (jira ? "Praxis checks current Jira source evidence before requesting approval." : "Original held Hermes ticket.")
             : request ? "Review the existing prepared request and result." : "The original held state could not be verified.",
         ...(worker && { worker }),
       });
@@ -613,6 +666,8 @@ export class HermesWorktreeService implements TaskDelegation {
 
   private async plan(request: Request) {
     const admission = await this.admit(request);
+    const prior = this.lifecycle.findRequest(request.requestId)?.record;
+    if (prior?.dispatch !== "queued") await this.verifyHeldJira(admission.managed);
     const { enrollment, task, session, identity, workspaceRoot } = admission;
     const { workspaceId, repositoryId, checkoutId, base } = enrollment;
     const [revision, worktreeRoot, supported] = await Promise.all([
@@ -636,7 +691,7 @@ export class HermesWorktreeService implements TaskDelegation {
     return { admission, enrollment, task, session, source, board, scopeDigest, id };
   }
 
-  async preview(request: Request): Promise<string | undefined> {
+  async preview(request: Request): Promise<string | { refusal: string } | undefined> {
     if (request.action.kind === "task.archive") {
       try {
         await this.grants();
@@ -647,7 +702,9 @@ export class HermesWorktreeService implements TaskDelegation {
       } catch { return undefined; }
       return;
     }
-    try { return (await this.plan(request)).scopeDigest; } catch { return undefined; }
+    try { return (await this.plan(request)).scopeDigest; } catch (error) {
+      if (error instanceof HeldJiraRefusal) return { refusal: error.message };
+    }
   }
 
   private approval(request: Request, scopeDigest: string) {
@@ -836,6 +893,7 @@ export class HermesWorktreeService implements TaskDelegation {
         operation: adoption.operation, digest: adoption.digest, approval: expected, card: adoption.scope.card,
         intakeKey: adoption.scope.intakeKey, branch: record.branch, checkoutIdentity: adoption.scope.checkoutIdentity,
       };
+      if (adoption) await this.verifyHeldJira(managed);
       let submitting;
       try {
         if (managed) submitting = this.store.claimPreparedManagerDispatch(state, brief, authorizeClaim, reconciliation);
@@ -1210,12 +1268,12 @@ export class HermesWorktreeService implements TaskDelegation {
   }
 }
 
-export async function hermesWorktreesFromEnv(workers?: WorkerProfileAuthority, workflows?: ManagerWorkflow) {
+export async function hermesWorktreesFromEnv(workers?: WorkerProfileAuthority, workflows?: ManagerWorkflow, jiraAdmission?: ReadHeldJiraAdmission) {
   const { PRAXIS_HERMES_WORKTREES_FILE: file, PRAXIS_MCP_CONFIG_FILE: authorityFile, PRAXIS_OPERATOR_TOKEN_DIGEST: operatorDigest,
     PRAXIS_KANBAN_HERMES_HOME: home, PRAXIS_KANBAN_HERMES_RUNTIME_HOME: runtimeHome, PRAXIS_KANBAN_BOARD: board,
     PRAXIS_KANBAN_HERMES_RELEASE_ROOT: releaseRoot } = process.env;
   if ((!file && !workers) || (file && !isAbsolute(file)) || !authorityFile || !operatorDigest || !home) return;
   const { database } = mcpAuthoritySchema.parse(JSON.parse(await readFile(authorityFile, "utf8")));
   const kanban = new HermesKanban({ executable: process.env.PRAXIS_KANBAN_HERMES_BIN ?? "hermes", home, runtimeHome, board, releaseRoot });
-  return new HermesWorktreeService(file ? resolve(file) : undefined, resolve(authorityFile), resolve(database), operatorDigest, kanban, workers, workflows);
+  return new HermesWorktreeService(file ? resolve(file) : undefined, resolve(authorityFile), resolve(database), operatorDigest, kanban, workers, workflows, jiraAdmission);
 }

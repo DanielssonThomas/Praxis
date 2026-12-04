@@ -313,7 +313,7 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
   });
   const profileHome = managerProfileHome(root, state);
   const runtimeHome = state.sharedCodexHome ?? managerHome(root);
-  const { startJiraMirror } = await import("./desktop-jira-mirror.mjs");
+  const { readHeldJiraAdmission, startJiraMirror } = await import("./desktop-jira-mirror.mjs");
   startJiraMirror(root, mirrorChanges);
   async function managedSkills(request) {
     const python = await hermesPython(runtimeHome, [binary]);
@@ -334,6 +334,10 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
   return {
     enrollWorkspace: state.enrollWorkspace === true,
     ready: () => mcpAvailable(state),
+    async jiraAdmission(binding, expected) {
+      const result = await readHeldJiraAdmission(root, binding, expected);
+      return result.eligibleForApproval ? { receipt: result.receipt } : { refusal: result.message };
+    },
     workers: guarded ? workerProfileAuthority(binary, releaseRoot, runtimeHome, sharedCodex ? profileHome : runtimeHome,
       ["default", state.managerProfile, workerProfile], gatewayHomes, mcpEndpoint(state)) : undefined,
     async readManagerContext(sessionId) {

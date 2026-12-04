@@ -42,7 +42,7 @@ async function fixture(t) {
     const db = new DatabaseSync(nativePath);
     try {
       db.exec("DELETE FROM tasks");
-      const insert = db.prepare("INSERT INTO tasks VALUES (?, ?, ?, ?)");
+      const insert = db.prepare("INSERT INTO tasks(id, title, status, idempotency_key) VALUES (?, ?, ?, ?)");
       for (const row of cards) insert.run(row.id, row.title ?? "", row.status, row.idempotency_key ?? null);
       expectedCards = db.prepare("SELECT * FROM tasks ORDER BY id").all();
     } finally { db.close(); }
@@ -253,6 +253,45 @@ test("confirmed Jira intake competes with the legacy mirror and works on its own
   const verified = await mirror.readJiraAdmission(root, { ...scope, cardId: intakeCard }, undefined, adapters);
   assert.equal(verified.reason, "eligible_for_approval");
   assert.equal(verified.receipt.scope.issueId, issueId);
+});
+
+test("held Jira admission requires the exact confirmed scope and rechecks it before reuse", async (t) => {
+  const { root, state, adapters, setCards } = await fixture(t);
+  const heldCard = "t_13572468";
+  const key = "intake_12345678-4321-4321-4321-123456789abc";
+  const held = { id: heldCard, status: "blocked", idempotency_key: key };
+  const boardIdentity = createHash("sha256").update(JSON.stringify([root, board])).digest("hex");
+  const workspaceId = "workspace_held_fixture";
+  const sourceRevision = "a".repeat(64);
+  const binding = { boardIdentity, site, issueId, cardId: heldCard, intakeKey: key, sourceRevision, workspaceId };
+  const original = { workspaceId, revision: sourceRevision, source: { provider: "jira", site, issueKey: "PAX-7" } };
+  const db = new DatabaseSync(join(root, "operations.sqlite"));
+  try {
+    db.exec("CREATE TABLE ticket_intakes(id TEXT PRIMARY KEY, workspace TEXT, board TEXT, source TEXT, payload TEXT, native_id TEXT, confirmed INTEGER)");
+    db.prepare("INSERT INTO ticket_intakes VALUES (?, ?, ?, ?, ?, ?, 1)").run(
+      key, workspaceId, boardIdentity, JSON.stringify({ provider: "jira", site, issueId }),
+      JSON.stringify(original), heldCard,
+    );
+  } finally { db.close(); }
+  const native = new DatabaseSync(join(root, "kanban.db"));
+  try {
+    for (const column of ["assignee TEXT", "claim_lock TEXT", "claim_expires TEXT", "worker_pid INTEGER",
+      "current_run_id INTEGER", "started_at TEXT"]) native.exec("ALTER TABLE tasks ADD COLUMN " + column);
+  } finally { native.close(); }
+  setCards([held]);
+  const first = await mirror.readHeldJiraAdmission(root, binding, undefined, adapters);
+  assert.equal(first.reason, "eligible_for_approval");
+  assert.deepEqual(first.receipt.held, { intakeKey: key, sourceRevision, workspaceId });
+  assert.equal((await mirror.readJiraAdmission(root, { ...scope, cardId: heldCard }, undefined, adapters)).reason, "card_not_ready");
+  assert.equal((await mirror.readHeldJiraAdmission(root, { ...binding, sourceRevision: "b".repeat(64) },
+    first.receipt, adapters)).eligibleForApproval, false);
+  setCards([held, card]);
+  assert.equal((await mirror.readHeldJiraAdmission(root, binding, first.receipt, adapters)).reason, "ambiguous_binding");
+  setCards([held]);
+  state.issue.fields.updated = later;
+  assert.equal((await mirror.readHeldJiraAdmission(root, binding, first.receipt, adapters)).reason, "jira_changed");
+  state.issue.fields.updated = initial;
+  assert.equal((await mirror.readHeldJiraAdmission(root, binding, first.receipt, adapters)).reason, "jira_stale");
 });
 
 test("a newer Jira hold advances the cursor even if the native binding changes during that read", async (t) => {

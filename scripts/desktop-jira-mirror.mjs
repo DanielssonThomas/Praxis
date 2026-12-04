@@ -769,6 +769,36 @@ function resolveCanonical({ cards, issuesByCard, cardsByIssue, historical, unver
   return { issueId, nativeStatus: cards.get(cardId) };
 }
 
+function confirmsHeldIntake(root, inputs, binding) {
+  const { workspaceId, intakeKey, sourceRevision, cardId, boardIdentity, site, issueId } = binding;
+  if (boardIdentity !== inputs.boardIdentity || site !== inputs.scope.site ||
+      typeof workspaceId !== "string" || !/^workspace_[A-Za-z0-9._-]{1,128}$/.test(workspaceId) ||
+      typeof intakeKey !== "string" || !/^intake_[a-f0-9-]{36}$/.test(intakeKey) ||
+      typeof sourceRevision !== "string" || !/^[a-f0-9]{64}$/.test(sourceRevision)) return false;
+  const ledger = new DatabaseSync(join(root, "operations.sqlite"), { readOnly: true, timeout: 500 });
+  try {
+    const records = ledger.prepare("SELECT id,workspace,source,payload,confirmed FROM ticket_intakes WHERE board=? AND native_id=? LIMIT 2")
+      .all(boardIdentity, cardId);
+    if (records.length !== 1) return false;
+    const [record] = records;
+    const source = JSON.parse(record.source);
+    const original = JSON.parse(record.payload);
+    if (record.id !== intakeKey || record.workspace !== workspaceId || record.confirmed !== 1 ||
+        source?.provider !== "jira" || source.site !== site || source.issueId !== issueId ||
+        original?.workspaceId !== workspaceId || original.revision !== sourceRevision ||
+        original.source?.provider !== "jira" || original.source.site !== site) return false;
+  } finally { ledger.close(); }
+  const { home, scope: { board } } = inputs;
+  const boardPath = board === "default" ? join(home, "kanban.db") : join(home, "kanban", "boards", board, "kanban.db");
+  const native = new DatabaseSync(boardPath, { readOnly: true, timeout: 500 });
+  try {
+    return Boolean(native.prepare(`SELECT 1 FROM tasks WHERE id=? AND idempotency_key=? AND status='blocked'
+      AND assignee IS NULL AND claim_lock IS NULL AND claim_expires IS NULL AND worker_pid IS NULL
+      AND current_run_id IS NULL AND started_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM task_runs WHERE task_id=?)`).get(cardId, intakeKey, cardId));
+  } finally { native.close(); }
+}
+
 function sameScope(left, right) {
   return left && right && ["cloudId", "site", "issueId", "board", "cardId"].every((key) => left[key] === right[key]);
 }
@@ -816,20 +846,25 @@ async function observeJira(jira, scope) {
 }
 
 async function readReconciliation(root, { env = process.env, jira: connect = connectJira } = {}, request) {
-  const onlyCard = request?.scope?.cardId;
+  const onlyCard = request?.scope?.cardId ?? request?.held?.cardId;
   const unavailable = () => [decision(onlyCard ?? null, "reconciliation_unavailable")];
   let jira, db;
   try {
     const inputs = await reconciliationInputs(root, env);
     const { config, scope: base, boardIdentity } = inputs;
-    if (request && (!cardIdentity.test(onlyCard) || !issueIdentity.test(request.scope?.issueId) ||
-        !sameScope(request.scope, { ...base, cardId: onlyCard, issueId: request.scope?.issueId }))) {
+    const expectedIssueId = request?.scope?.issueId ?? request?.held?.issueId;
+    if (request && (!cardIdentity.test(onlyCard) || !issueIdentity.test(expectedIssueId) ||
+        (request.scope && !sameScope(request.scope, { ...base, cardId: onlyCard, issueId: expectedIssueId })))) {
       return [decision(onlyCard ?? null, "card_unverified")];
     }
     const observed = await observeCardBindings(root, inputs);
     const cardIds = request ? [onlyCard] : [...new Set([...observed.issuesByCard.keys(),
       ...observed.historical, ...observed.unverified, ...[...observed.cards].filter(([, status]) => status === "ready").map(([id]) => id)])].sort();
-    const canonical = cardIds.map((id) => resolveCanonical(observed, id, request?.scope?.issueId));
+    const canonical = cardIds.map((id) => resolveCanonical(observed, id, expectedIssueId));
+    const held = request?.held;
+    if (held && !canonical[0].reason && !confirmsHeldIntake(root, inputs, held)) {
+      return [decision(onlyCard, "card_unverified")];
+    }
     if (canonical.filter(({ issueId }) => issueId).length > reconciliationLimit) return unavailable();
 
     let connectionRefusal;
@@ -867,19 +902,22 @@ async function readReconciliation(root, { env = process.env, jira: connect = con
         blocked = advanceJiraCursor(db, scope, version, status);
       }
       if (!unchanged) return unavailable();
-      if (fresh && (fresh.reason || fresh.nativeStatus !== nativeStatus)) {
+      if (fresh && (fresh.reason || fresh.nativeStatus !== nativeStatus || (held && !confirmsHeldIntake(root, inputs, held)))) {
         results.push(decision(cardId, fresh.reason ?? "card_unverified",
           fresh.competingCards && { competingCards: fresh.competingCards }));
         continue;
       }
+      const heldReceipt = held && { intakeKey: held.intakeKey, sourceRevision: held.sourceRevision, workspaceId: held.workspaceId };
       const receipt = { scope, boardIdentity, updatedAt: new Date(version).toISOString(),
-        statusId: status.id, statusName: status.name };
+        statusId: status.id, statusName: status.name, ...(heldReceipt && { held: heldReceipt }) };
+      const expected = request?.expected;
       const jiraStatus = { issueId, id: status.id, name: status.name };
       const denial = blocked ?? (status.categoryKey === "done" || category(status.name) === "done" ? "jira_done"
         : category(status.name) === "blocked" ? "jira_on_hold"
-        : request?.expected !== undefined && !sameJiraReceipt(receipt, request.expected) ? "jira_changed"
+        : expected !== undefined && (!sameJiraReceipt(receipt, expected) ||
+          (heldReceipt && Object.keys(heldReceipt).some(key => heldReceipt[key] !== expected.held?.[key]))) ? "jira_changed"
         : status.categoryKey !== "new" || !admissionStatuses.has(status.name) ? "jira_unmapped"
-        : nativeStatus !== "ready" ? "card_not_ready" : undefined);
+        : nativeStatus !== (held ? "blocked" : "ready") ? "card_not_ready" : undefined);
       results.push(decision(cardId, denial ?? "eligible_for_approval",
         denial ? { jiraStatus } : { jiraStatus, receipt }));
     }
@@ -900,6 +938,12 @@ export function previewJiraReconciliation(root, adapters) {
 /** Always reads current providers. Supply the previous receipt when rechecking an approved candidate. */
 export async function readJiraAdmission(root, scope, expected, adapters) {
   const [result] = await readReconciliation(root, adapters, { scope, expected });
+  return result;
+}
+
+/** Qualify an unchanged, never-started held intake for the separately authorised adoption flow. */
+export async function readHeldJiraAdmission(root, binding, expected, adapters) {
+  const [result] = await readReconciliation(root, adapters, { held: binding, expected });
   return result;
 }
 

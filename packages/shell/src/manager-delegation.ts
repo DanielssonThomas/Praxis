@@ -230,7 +230,10 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
     collaborative?.authorize();
     if (heldCard) {
       const current = heldIntakes?.confirmedAdoption(heldCard.board, heldCard.card, workspaceId);
-      if (current?.intakeKey !== heldCard.intakeKey || current.original.source?.provider === "jira") {
+      if (current?.intakeKey !== heldCard.intakeKey ||
+          (current.original.source?.provider === "jira" && (!heldCard.jira ||
+            heldCard.jira.scope.issueId !== current.jiraIssueId || heldCard.jira.scope.site !== current.original.source.site ||
+            heldCard.jira.held.sourceRevision !== current.original.revision))) {
         throw new OperationalStoreError("identity_conflict", "The confirmed held ticket or its admission changed.");
       }
       const prior = store.managerDelegations.latestHeld(workspaceId, heldCard.board, heldCard.card);
