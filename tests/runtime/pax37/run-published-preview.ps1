@@ -145,9 +145,21 @@ try {
   $originalStart = $application.StartTime
   $presentHash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
   $application = Start-Process -FilePath $binary -WorkingDirectory $destination -Environment $appEnvironment -PassThru
-  $reopened = Get-Process -Id $application.Id
-  $reopenedHash = (Get-FileHash -LiteralPath $reopened.Path -Algorithm SHA256).Hash.ToLowerInvariant()
-  if ($reopened.Path -ne $binary -or $reopened.StartTime -le $originalStart -or $reopenedHash -cne $presentHash) {
+  # Start-Process can return before Windows publishes its executable image path.
+  $reopened = $null
+  for ($attempt=0; $attempt -lt 50; $attempt++) {
+    if ($application.HasExited) { throw "The reopened installed process exited before its image path became available (exit $($application.ExitCode))" }
+    $owned = Get-CimInstance Win32_Process -Filter "ProcessId=$($application.Id)"
+    if ($owned.ExecutablePath) {
+      if ($owned.ExecutablePath -ne $binary) { throw 'The reopened process has a different image path' }
+      $reopened = Get-Process -Id $application.Id -ErrorAction SilentlyContinue
+      if ($reopened) { break }
+    }
+    Start-Sleep -Milliseconds 200
+  }
+  if (!$reopened) { throw 'The reopened installed process did not expose its exact image path' }
+  $reopenedHash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($reopened.StartTime -le $originalStart -or $reopenedHash -cne $presentHash) {
     throw 'The normal relaunch did not reopen the same installed executable'
   }
   powershell.exe -NoProfile -File $windowInspector -ApplicationId $reopened.Id -ExpectedBinary $binary -Version $version -Evidence $Evidence -Name 'relaunch' -VerifyHealth -Relaunch
