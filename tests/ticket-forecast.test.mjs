@@ -205,3 +205,39 @@ test("partial history uses supplied baseline for missing units and preserves oth
     assert.deepEqual({ ...database.prepare("SELECT * FROM observed_actuals").get() }, { card_id: "t_abcd1234", units: 77 });
   } finally { database.close(); store.close(); }
 });
+
+test("an operator baseline preserves exact forecast identity and retries atomically across reopen", () => {
+  const dir = mkdtempSync(join(tmpdir(), "praxis-operator-forecast-"));
+  const file = join(dir, "state.sqlite");
+  let store = new OperationalStore(file);
+  try {
+    const request = {
+      ...identity, workspaceId: "workspace_fixture", requestId: "2bffb930-c49d-4ed1-b558-7555d3223634",
+      expectedRevision: 1, basis: "Operator planning assumption",
+      ranges: { activeMinutes: { low: 2, high: 5 }, elapsedMinutes: { low: 10, high: 20 },
+        inputTokens: { low: 100, high: 120 }, outputTokens: { low: 20, high: 30 } },
+    };
+    const original = store.ticketForecasts.append({ schemaVersion: 1, identity, dimensions: null,
+      ranges: {}, comparableCount: 0, confidence: "provisional", basis: "No comparable measurements",
+      createdAt: new Date().toISOString(), cost: { kind: "unknown_rate" } });
+    assert.deepEqual(store.ticketForecasts.saveOperatorBaseline(request, () => false), { status: "unauthorized" });
+    const saved = store.ticketForecasts.saveOperatorBaseline(request, () => true);
+    assert.equal(saved.status, "saved");
+    assert.equal(saved.forecast.revision, 2);
+    assert.deepEqual(saved.forecast.identity, identity);
+    assert.deepEqual(saved.forecast.ranges, request.ranges);
+    assert.equal(saved.forecast.cost.kind, "unknown_rate");
+    assert.equal(saved.forecast.confidence, "provisional");
+    store.close();
+    store = new OperationalStore(file);
+    assert.deepEqual(store.ticketForecasts.saveOperatorBaseline(request, () => true), saved);
+    assert.deepEqual(store.ticketForecasts.saveOperatorBaseline({ ...request, basis: "Changed request" }, () => true), { status: "stale" });
+    assert.deepEqual(store.ticketForecasts.saveOperatorBaseline({ ...request, requestId: "9af33a82-74ac-44e1-9ae3-a5adff7ba32f" }, () => true), { status: "stale" });
+    assert.throws(() => store.ticketForecasts.saveOperatorBaseline({ ...request, ranges: { ...request.ranges,
+      inputTokens: { low: 0.1, high: 2 } } }, () => true));
+    assert.deepEqual(store.ticketForecasts.history(identity), [original, saved.forecast]);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

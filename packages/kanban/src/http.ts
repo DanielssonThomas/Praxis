@@ -6,10 +6,11 @@ import { ApprovalError } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
-import { importTargetSchema, type WorkspaceId } from "@praxis/contracts";
+import { importTargetSchema, operatorForecastEditSchema, type WorkspaceId } from "@praxis/contracts";
 import { githubIssueProviderFromEnv, HermesKanban, KanbanBoard, KanbanError, TicketIntake } from "./index.js";
 
 const endpoint = "/api/kanban";
+const forecastEndpoint = `${endpoint}/forecast`;
 const linkEndpoint = `${endpoint}/link`;
 const intakeEndpoint = `${endpoint}/intake`;
 const previewEndpoint = `${endpoint}/import-preview`;
@@ -87,12 +88,18 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
   const provider = githubIssueProviderFromEnv();
   const store = new OperationalStore(database);
   const board = new KanbanBoard({ reader, store, provider });
+  const operatorScopeAvailable = async () => {
+    const current = await loadAuthority();
+    return current === undefined || (resolve(current.database) === database &&
+      !current.grants.some(({ tokenDigest }) => tokenDigest === digest));
+  };
 
   const enroll = (cardId: string, selected?: WorkspaceId) => enrollNativeForecast(store,reader,cardId,selected);
 
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
     const path = request.url ?? "";
-    if (path !== endpoint && path !== linkEndpoint && path !== intakeEndpoint && path !== previewEndpoint && path !== recoveryEndpoint) return false;
+    if (path !== endpoint && path !== forecastEndpoint && path !== linkEndpoint && path !== intakeEndpoint &&
+        path !== previewEndpoint && path !== recoveryEndpoint) return false;
     const denied = guard(request);
     if (denied !== undefined) {
       send(response, denied.status, { error: denied.error });
@@ -100,9 +107,7 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
     }
 
     try {
-      const currentAuthority = await loadAuthority();
-      if (currentAuthority !== undefined && (resolve(currentAuthority.database) !== database
-        || currentAuthority.grants.some(({ tokenDigest }) => tokenDigest === digest))) {
+      if (!await operatorScopeAvailable()) {
         send(response, 403, { error: "The configured local operator scope is unavailable for this board." });
       } else if (path === endpoint && request.method === "GET") {
         const view = await board.list();
@@ -112,8 +117,27 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
         const completed = view.tasks.filter((task,i) => task.status === 'done' && scoped[i]?.bound).map(task => task.nativeId);
         send(response, 200, { ...view, tasks: view.tasks.map((task,i) => {
           const entry = scoped[i];
-          return entry && readEstimate ? { ...task, estimate: readEstimate(store, entry.identity, entry.bound, () => completed) } : task;
+          if (!entry || !readEstimate) return task;
+          const estimate = readEstimate(store, entry.identity, entry.bound, () => completed);
+          const current = entry.bound && selected && task.status !== "archived" ? store.ticketForecasts.history(entry.identity).at(-1) : undefined;
+          return { ...task, estimate, ...(current?.comparableCount === 0 && {
+            forecastEdit: { workspaceId: selected, board: entry.identity.board, expectedRevision: current.revision },
+          }) };
         }) });
+      } else if (path === forecastEndpoint && request.method === "POST") {
+        const input = operatorForecastEditSchema.safeParse(await readOperatorJson(request));
+        if (!input.success) throw new KanbanError("invalid_input", "Provide ordered minutes and whole token ranges with a basis.");
+        const { board: boardSlug, cardId, workspaceId } = input.data;
+        const canEdit = () => boardSlug === reader.forecastBoard && store.workspaces.snapshot().selected?.id === workspaceId &&
+          store.ticketIntake.forecastScope(reader.intakeBoard, reader.worktreeBoard, cardId, workspaceId) === "selected";
+        if (!canEdit()) throw new KanbanError("unauthorized", "The ticket is outside the selected workspace.");
+        const native = await reader.inspect(cardId);
+        if (!native || native.status === "archived") throw new KanbanError("not_found", "The ticket is unavailable for editing.");
+        if (!await operatorScopeAvailable()) throw new KanbanError("unauthorized", "The configured local operator scope changed.");
+        const result = store.ticketForecasts.saveOperatorBaseline(input.data, canEdit);
+        if (result.status === "unauthorized") throw new KanbanError("unauthorized", "The ticket is outside the selected workspace.");
+        if (result.status === "stale") send(response, 409, { error: "The forecast changed. Refresh the ticket before editing." });
+        else send(response, 200, { nativeId: cardId, revision: result.forecast.revision });
       } else if (path === previewEndpoint && request.method === "POST") {
         const target = importTargetSchema.safeParse(await readOperatorJson(request));
         if (!target.success) throw new KanbanError("invalid_input", "Choose an observed provider issue.");

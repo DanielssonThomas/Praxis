@@ -19,4 +19,4 @@
 <praxis-kanban-details [task]="selected" [canLink]="canLink() && selected?.status !== 'archived'"
   [busy]="busy()" [status]="detailStatus()" [providerMessage]="providerMessage()"
   (closed)="close()" (refreshRequested)="refreshRequested.emit()"
-  (linkIssue)="linkIssue.emit($event)" (openIssue)="openIssue.emit($event)" (invalidIssue)="invalidIssue.emit($event)" />
+  (saveForecast)="saveForecast.emit($event)" (linkIssue)="linkIssue.emit($event)" (openIssue)="openIssue.emit($event)" (invalidIssue)="invalidIssue.emit($event)" />

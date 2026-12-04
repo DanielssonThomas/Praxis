@@ -26,5 +26,5 @@
   <praxis-kanban-board [columns]="kanban.columns()" [canLink]="kanban.canLink()" [busy]="kanban.busy()"
     [boardStatus]="kanban.status()" [providerMessage]="kanban.providerMessage()" [taskFeedback]="kanban.taskFeedback()"
     (refreshRequested)="kanban.refresh()"
-    (linkIssue)="kanban.link($event)" (openIssue)="kanban.open($event)" (invalidIssue)="kanban.invalidIssue($event)" />
+    (saveForecast)="kanban.saveForecast($event)" (linkIssue)="kanban.link($event)" (openIssue)="kanban.open($event)" (invalidIssue)="kanban.invalidIssue($event)" />
 }

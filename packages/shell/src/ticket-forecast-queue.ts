@@ -14,6 +14,7 @@ const costReason = { unknown_rate:'Unavailable — no applicable tariff', missin
 function estimateSection(heading: string, forecast: TicketForecast, comparison: ReturnType<typeof projectCompletionActuals>['original']): EstimateSection {
   const cost = forecast.cost;
   return {heading, rows:[row('Revision', String(forecast.revision)), row('Confidence', forecast.confidence), row('Basis', forecast.basis),
+    ...(forecast.operatorEdit ? [row('Source', 'Operator-supplied baseline')] : []),
     ...units.map(key => {
       const value = forecast.ranges[key];
       const position = key !== 'activeMinutes' && comparison?.comparison[key];

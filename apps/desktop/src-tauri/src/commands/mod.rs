@@ -31,6 +31,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             kanban::kanban_link_issue,
             kanban::kanban_import_preview,
             kanban::kanban_intake,
+            kanban::kanban_save_forecast,
             kanban::kanban_open_issue,
             manager::unlock_manager,
             manager::manager_catalog,
