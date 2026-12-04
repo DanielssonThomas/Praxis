@@ -27,6 +27,7 @@ pub(crate) async fn unlock(
     sessions: &OperatorSessions,
     credential: &str,
 ) -> Result<WorkspaceRegistry, WorkflowError> {
+    let revision = credential.is_empty().then(|| sessions.revision(SCOPE));
     let authorization = sessions
         .resolve(credential)
         .ok_or_else(rejected_credential)?;
@@ -37,7 +38,16 @@ pub(crate) async fn unlock(
         WorkspaceOperation::Read,
     )
     .await?;
-    sessions.remember(SCOPE, authorization);
+    if let Some(revision) = revision {
+        if !sessions.remember_if_current(SCOPE, revision, authorization) {
+            return Err(WorkflowError::new(
+                WorkflowErrorCode::Conflict,
+                "Workspace access changed. Open the selected workspace and try again.",
+            ));
+        }
+    } else {
+        sessions.remember(SCOPE, authorization);
+    }
     Ok(registry)
 }
 
