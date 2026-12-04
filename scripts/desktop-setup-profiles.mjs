@@ -160,7 +160,7 @@ function connectionFiles(profiles) {
   return profiles.flatMap(({ directory }) => profileFiles.map((name) => join(directory, name)));
 }
 
-function backupFile(path, operation) { return path + ".praxis-connection-" + operation; }
+function transactionFile(path, operation, role) { return `${path}.praxis-connection-${operation}.${role}`; }
 
 function updateModelConfig(before, provider) {
   const document = parseDocument(before, { logLevel: "silent" });
@@ -210,22 +210,27 @@ export async function recoverOwnedProfileConnections(root, profiles) {
       const expected = receipt.files[index];
       const current = await readOwnedProfileFile(path);
       if (fingerprint(current) === expected.before) return;
-      const previous = await readOwnedProfileFile(backupFile(path, receipt.operation));
+      const backup = transactionFile(path, receipt.operation, "previous");
+      const previous = await readOwnedProfileFile(backup);
       if (fingerprint(current) !== expected.after || fingerprint(previous) !== expected.before) {
         throw new Error("A managed profile changed since the previous connection update.");
       }
-      return { path, previous, current };
+      return { path, backup, current };
     }));
     for (const item of restore.filter(Boolean)) {
-      await writeLocalFile(item.path, item.previous, { beforeCommit: async () => {
-        if (await readOwnedProfileFile(item.path) !== item.current) throw new Error("The managed profile changed during recovery.");
-      } });
+      const recovery = transactionFile(item.path, receipt.operation, "restore");
+      await rm(recovery, { force: true });
+      await link(item.backup, recovery);
+      if (await readOwnedProfileFile(item.path) !== item.current) throw new Error("The managed profile changed during recovery.");
+      await rename(recovery, item.path);
     }
   }
 
   for (const path of files) {
     if (!await isPhysicalPath(path)) throw new Error("A managed profile file was redirected.");
-    await rm(backupFile(path, receipt.operation), { force: true });
+    for (const role of ["previous", "next", "restore"]) {
+      await rm(transactionFile(path, receipt.operation, role), { force: true });
+    }
   }
   await rm(receiptPath);
 }
@@ -250,15 +255,18 @@ export async function updateOwnedProfileConnections(root, profiles, verify) {
     for (const [index, path] of files.entries()) {
       if (before[index] !== after[index]) {
         if (await readOwnedProfileFile(path) !== before[index]) throw new Error("The managed profile changed before the update.");
-        await link(path, backupFile(path, receipt.operation));
+        await link(path, transactionFile(path, receipt.operation, "previous"));
+        await writeFile(transactionFile(path, receipt.operation, "next"), after[index], { mode: 0o600, flag: "wx" });
       }
     }
     await publish("applying");
     for (const [index, path] of files.entries()) {
       if (before[index] === after[index]) continue;
-      await writeLocalFile(path, after[index], { beforeCommit: async () => {
-        if (await readOwnedProfileFile(path) !== before[index]) throw new Error("The managed profile changed during the update.");
-      } });
+      const staged = transactionFile(path, receipt.operation, "next");
+      if (await readOwnedProfileFile(path) !== before[index] || await readOwnedProfileFile(staged) !== after[index]) {
+        throw new Error("The managed profile changed during the update.");
+      }
+      await rename(staged, path);
     }
     await verify();
     await publish("settled");

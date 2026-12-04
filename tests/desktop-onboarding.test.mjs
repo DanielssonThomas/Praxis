@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { access, chmod, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -182,6 +182,7 @@ test("an explicit connection update writes both existing profiles or restores th
   for (const { directory, config, env } of profiles) {
     assert.equal(await readFile(join(directory, "config.yaml"), "utf8"), config);
     assert.equal(await readFile(join(directory, ".env"), "utf8"), env);
+    assert.deepEqual((await readdir(directory)).sort(), [".env", "config.yaml"]);
   }
   const child = `
     import fs from "node:fs/promises";
@@ -206,6 +207,7 @@ test("an explicit connection update writes both existing profiles or restores th
   for (const { directory, config, env } of profiles) {
     assert.equal(await readFile(join(directory, "config.yaml"), "utf8"), config);
     assert.equal(await readFile(join(directory, ".env"), "utf8"), env);
+    assert.deepEqual((await readdir(directory)).sort(), [".env", "config.yaml"]);
   }
   await updateOwnedProfileConnections(root, profiles, async () => {});
   for (const { directory, role, config } of profiles) {
