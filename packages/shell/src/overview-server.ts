@@ -215,11 +215,11 @@ export class OverviewService {
         control, worker, ...(pane.kind === "worktree" ? { worktree: pane.worktree } : {}),
       };
     }));
-    const selected = registered.some((pane) => pane.kind === "worktree" && pane.collaborationWorkspace)
+    const selected = registered.some((pane) => pane.kind === "worktree" && pane.managedWorkspace)
       ? store.workspaces.snapshot().selected?.id : undefined;
     return { panes: panes.filter((_, index) => {
       const source = registered[index];
-      return source.kind !== "worktree" || !source.collaborationWorkspace || source.collaborationWorkspace === selected;
+      return source.kind !== "worktree" || !source.managedWorkspace || source.managedWorkspace === selected;
     }), association, page };
   }
 

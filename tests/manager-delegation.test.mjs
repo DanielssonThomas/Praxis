@@ -628,6 +628,39 @@ test("Overview cannot publish or reconcile a collaborative role after the worksp
   assert.equal(f.store.workerWorktrees.findRequest(requestId).record.native.status, "ready");
 });
 
+test("Overview keeps ordinary managed verification in its selected workspace", async (t) => {
+  const f = await fixture(t);
+  const { workspaceId } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
+  const state = f.store.workerWorktrees.findRequest(requestId);
+  const runId = "42";
+  const native = { taskId: state.record.native.taskId, status: "done", runId, outcome: "completed" };
+  const verification = { runId, status: "review_required", detail: "Review the prepared application prerequisites." };
+  assert.ok(f.store.workerWorktrees.advance(state, {
+    native, dispatch: "settled", retention: "review",
+    result: { ...verification, ownerPid: process.pid, attempt: 1 },
+  }));
+  const visible = { ...native, release: false, workerSettled: true };
+  f.board.observed = visible;
+  assert.deepEqual((await f.runtime.list())[0].worktree.verification, verification);
+  const checking = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  f.board.observePreparedWorktree = async () => {
+    checking.resolve();
+    await resume.promise;
+    return visible;
+  };
+  const overview = f.runtime.list();
+  await checking.promise;
+  try { await f.addWorkspace("Another selected scope during ordinary Overview"); }
+  finally { resume.resolve(); }
+  assert.deepEqual(await overview, []);
+  f.store.workspaces.select(workspaceId);
+  assert.deepEqual((await f.runtime.list())[0].worktree.verification, verification);
+});
+
 test("Manager bounds UTF-8 collaboration projection while keeping ordinary requests and active older plans", { timeout: 30_000 }, async (t) => {
   const f = await fixture(t);
   const active = await selectCollaboration(f);

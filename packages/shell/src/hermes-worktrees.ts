@@ -722,7 +722,7 @@ export class HermesWorktreeService implements TaskDelegation {
       const attempt = role && this.store.managerCollaborations.attempt(record.requestId);
       const currentResult = currentVerification(record);
       rows.push({ taskId: record.taskId, sessionId: record.sessionId, snapshot: snapshot(record),
-        collaborationWorkspace: collaboration ? prior.source.workspaceId : undefined, worktree: {
+        managedWorkspace: managed ? prior.source.workspaceId : undefined, worktree: {
         preparation: record.preparation, retention: record.retention, revision: record.source.revision, branch: record.branch,
         projectReadiness: record.projectReadiness,
         ...(currentResult && { verification: { runId: currentResult.runId, status: currentResult.status, detail: currentResult.detail } }),
@@ -734,9 +734,9 @@ export class HermesWorktreeService implements TaskDelegation {
         } }),
       } });
     }
-    const selected = rows.some(({ collaborationWorkspace }) => collaborationWorkspace)
+    const selected = rows.some(({ managedWorkspace }) => managedWorkspace)
       ? this.store.workspaces.snapshot().selected?.id : undefined;
-    return rows.filter(({ collaborationWorkspace }) => !collaborationWorkspace || collaborationWorkspace === selected);
+    return rows.filter(({ managedWorkspace }) => !managedWorkspace || managedWorkspace === selected);
   }
 
   private async reconcile(initial: Stored, requireScope?: () => void): Promise<Stored> {
