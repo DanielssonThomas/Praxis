@@ -35,7 +35,7 @@ jobs:
           $value.productName = 'Praxis PAX29 Fresh QA'
           $value.identifier = 'app.praxis.pax29fresh'
           $value.mainBinaryName = 'praxis-pax29-fresh'
-          $value.app.appDirectoriesOverride = '../app-data'
+          $value.app.appDirectoriesOverride = '$TEMP/app-data'
           $value.bundle.windows = @{ nsis = @{ installMode = 'currentUser' } }
           $value | ConvertTo-Json -Depth 40 | Set-Content -LiteralPath $configuration -Encoding utf8NoBOM
           $output = Join-Path $env:RUNNER_TEMP 'pax29-disposable-package'
