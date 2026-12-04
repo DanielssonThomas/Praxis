@@ -103,10 +103,10 @@ export class ManagerDelegationOrganism {
 
   protected operationStatus(request: ManagerDelegationView_Serialize["requests"][number]): OperationStatus {
     const { stage, result } = request;
-    const needsReview = Object.hasOwn(stageMessages, stage);
+    const needsReview = stage !== "unverified" && Object.hasOwn(stageMessages, stage);
     const observed = needsReview && this.activity.cards().find(({ requestId }) => requestId === request.requestId);
     if (observed) return activityOperation(observed);
-    const warns = needsReview || result?.status === "review_required" || result?.status === "interrupted";
+    const warns = needsReview || stage === "unverified" || result?.status === "review_required" || result?.status === "interrupted";
     return {
       label: this.describeStage(stage),
       severity: result?.status === "complete" ? "success" : warns ? "warning" : "information",
