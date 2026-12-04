@@ -1,4 +1,4 @@
-<dialog #dialog id="kanban-task-details" aria-labelledby="kanban-task-title" (close)="closed.emit()">
+<dialog #dialog id="kanban-task-details" aria-labelledby="kanban-task-title" (close)="dialogClosed()">
   @if (task(); as item) {
     <header>
       <h2 id="kanban-task-title">{{ item.task.title }}</h2>
@@ -12,6 +12,70 @@
       @if (item.assignee; as assignee) { <dt>Assignee</dt><dd>{{ assignee }}</dd> }
     </dl>
 
+    @if (item.execution; as execution) {
+      <section aria-labelledby="kanban-lifecycle-title">
+        <h3 id="kanban-lifecycle-title">Ticket execution</h3>
+        <p>{{ execution.admissionStatus }}</p>
+        @if (execution.canPrepare) {
+          <a praxisButton routerLink="/manager" [queryParams]="{ workspaceId: execution.workspaceId, board: execution.board, ticket: item.nativeId }">Prepare this ticket</a>
+        }
+        @if (execution.worker; as worker) {
+          <dl>
+            <dt>Task stage</dt><dd>{{ worker.stage.replaceAll('_', ' ') }}</dd>
+            @if (worker.runId) { <dt>Hermes run</dt><dd><code>{{ worker.runId }}</code></dd> }
+            @if (worker.branch) { <dt>Prepared branch</dt><dd><code>{{ worker.branch }}</code></dd> }
+            @if (worker.retentionReason) { <dt>Checkout retention</dt><dd>{{ worker.retentionReason }}</dd> }
+          </dl>
+          @if (interactivePreview()?.nativeId === item.nativeId) {
+            <button praxisButton type="button" [disabled]="busy()" (click)="stopInteractivePreview()">Close interactive preview</button>
+          } @else if (worker.interactivePreviewRunId; as run) {
+            <button praxisButton type="button" [disabled]="busy()" (click)="startInteractivePreview(item, run)">Open interactive preview</button>
+          }
+          @if (worker.retryRunId; as run) {
+            <button praxisButton type="button" [disabled]="busy()" (click)="retry(item, run)">Retry verification</button>
+          }
+          @if (worker.archiveRunId; as run) {
+            <button praxisButton type="button" [disabled]="busy()" (click)="archive(item, run)">Request archive review</button>
+          }
+          @if (worker.archiveReceipt; as receipt) {
+            <details>
+              <summary>Open archive receipt</summary>
+              <p>Archived card <code>{{ receipt.card }}</code> · Run <code>{{ receipt.run }}</code></p>
+              <p>Operation <code>{{ receipt.operation }}</code></p>
+              <p>Approved scope fingerprint <code>{{ receipt.digest }}</code></p>
+            </details>
+          } @else if (worker.archiveState) {
+            <p>Archive review: {{ worker.archiveState.replaceAll('_', ' ') }}</p>
+          }
+          @if (worker.verification.length) {
+            <h4>Verification history</h4>
+            <ol>
+              @for (attempt of worker.verification; track attempt.runId + ':' + attempt.attempt; let latest = $first) {
+                <li>
+                  <strong>Run {{ attempt.runId }} · Attempt {{ attempt.attempt }} @if (latest) { (latest) }</strong>
+                  <p>{{ attempt.status.replaceAll('_', ' ') }} · {{ attempt.detail }}</p>
+                  <details>
+                    <summary>Open verification evidence</summary>
+                    <p>Original card <code>{{ item.nativeId }}</code> · Run <code>{{ attempt.runId }}</code></p>
+                    @if (attempt.cleanup) { <p>Application closure: {{ attempt.cleanup }}</p> }
+                    @if (attempt.sourceIdentity) { <p>Verified source <code>{{ attempt.sourceIdentity }}</code></p> }
+                  </details>
+                  @if (attempt.previewAvailable) {
+                    <button praxisButton type="button" [disabled]="busy()" (click)="openPreview(item, attempt.runId, attempt.attempt)">Open verification screenshot</button>
+                  }
+                </li>
+              }
+            </ol>
+          }
+          @if (preview(); as opened) {
+            <figure>
+              <img [src]="opened.image" alt="Screenshot from the verified worker application" />
+              <figcaption>Verified preview · Run {{ opened.run }} · Attempt {{ opened.attempt }}</figcaption>
+            </figure>
+          }
+        }
+      </section>
+    }
     @for (section of item.estimate; track section.heading) {
       <section [attr.aria-label]="section.heading">
         <h3>{{ section.heading }}</h3>

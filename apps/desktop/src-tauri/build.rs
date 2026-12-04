@@ -19,6 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "kanban_import_preview",
         "kanban_intake",
         "kanban_save_forecast",
+        "kanban_ticket_execution",
         "kanban_open_issue",
         "unlock_manager",
         "manager_catalog",

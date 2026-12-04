@@ -12,12 +12,13 @@ import { promisify } from "node:util";
 import { ApprovalService } from "@praxis/approvals";
 import { investigationContext, investigationSource } from "@praxis/contracts";
 import { GitHubIssueProvider } from "@praxis/kanban";
+import { digestArchiveAdmission } from "@praxis/hermes-runtime";
 import { OperationalStore } from "@praxis/state";
 import { createPraxisMcpServer } from '@praxis/mcp';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { delegationRequest } from '../packages/shell/dist/task-approval.js';
-import { readGitLayout } from "../packages/shell/dist/git-layout.js";
+import { gitDirectoryAnchor, readGitLayout } from "../packages/shell/dist/git-layout.js";
 import { HermesWorktreeService } from "../packages/shell/dist/hermes-worktrees.js";
 import { workerApplicationSource } from "../packages/shell/dist/worker-worktree-git.js";
 import { localDelegationActor, managerDelegationRoutesFromEnv } from "../packages/shell/dist/manager-delegation.js";
@@ -83,7 +84,8 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
   }) : undefined;
   const runtime = new HermesWorktreeService(legacy ? enrollment : undefined, authority, database, digest, board, legacy ? undefined : workers, workflows);
   const manager = managerDelegationRoutesFromEnv({ workers, workflows, refresh: (workspaceId, planId) => runtime.refreshManaged(workspaceId, planId),
-    activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId) });
+    activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId),
+    reviewHeldTicket: (workspaceId, selection) => runtime.reviewHeldTicket(workspaceId, selection) });
   const approvals = new ApprovalService({ store, loadGrants: async () => grants, runtime: {}, taskDelegation: runtime });
   const server = createServer(async (request, response) => {
     if (!await manager.serve(request, response)) response.writeHead(404).end();
@@ -872,6 +874,8 @@ test("the approved held-card dispatch retains its exact adoption when the native
   const { id: intakeKey } = f.store.ticketIntake.reserve(board, { workspaceId, requestId: "intake-fixture", title, requirements });
   const card = "t_aabb1234";
   assert.ok(f.store.ticketIntake.bind(intakeKey, card, true));
+  f.board.readIntake = (_key, expected) => ({ nativeId: card, status: "blocked", started: false, assignee: null,
+    task: { id: "task_original_held", title }, contentMatches: expected?.title === title && expected.body === requirements });
 
   // Seed the server-owned binding that the separate held-card admission route will record.
   const existing = f.store.managerDelegations.request(requestId);
@@ -924,7 +928,156 @@ test("the approved held-card dispatch retains its exact adoption when the native
     assert.deepEqual(recovered.adoption, adoption);
     assert.equal(submissions, 1);
     assert.deepEqual(f.board.submissions, []);
+    const runId = "22";
+    const ticket = { nativeId: card, task: { id: recovered.taskId, title }, status: "done", assignee: recovered.assignee, links: [] };
+    const untracked = join(recovered.path, "untracked-result.txt");
+    await writeFile(untracked, "The first verification must retain this untracked file.");
+    f.board.observePreparedWorktree = async () => ({ taskId: card, status: "done", runId,
+      outcome: "completed", workerSettled: true, release: false });
+    const boardRefresh = await resumed.retainedTicketExecution(workspaceId, [ticket], await f.approvals.list());
+    assert.equal(boardRefresh.views.get(card).worker.stage, "done");
+    assert.equal(boardRefresh.views.get(card).worker.runId, runId);
+    await until(() => f.store.workerWorktrees.findRequest(requestId)?.record.result?.status === "review_required",
+      "Ticket refresh did not start native result verification.", 6_000);
+    await rm(untracked);
+    const root = join(recovered.source.workspaceRoot, "praxis", "artifacts");
+    const artifactDirectory = "worker-app/" + randomUUID();
+    const artifacts = join(root, artifactDirectory);
+    const reports = join(artifacts, "reports");
+    await mkdir(reports, { recursive: true });
+    const screenshot = join(reports, "praxis-workstation.png");
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==", "base64");
+    await writeFile(screenshot, png);
+    const ownerPid = process.pid;
+    const sourceIdentity = (await workerApplicationSource(recovered, "post_work")).fingerprint;
+    const first = f.store.workerWorktrees.findRequest(requestId);
+    assert.equal(first.record.result.attempt, 1);
+    assert.ok(f.store.workerWorktrees.advance(first, {
+      native: { taskId: card, status: "done", runId, outcome: "completed" }, dispatch: "settled", retention: "review",
+      result: { runId, attempt: 2, ownerPid, status: "complete", sourceIdentity, detail: "Verified exact retained worker.",
+        application: { stage: "post_work", status: "passed", cleanup: "closed", detail: "Owned application verified.",
+          sourceIdentity, artifactDirectory, verifiedPreview: { anchor: await gitDirectoryAnchor(artifacts), sha256: hash(png) },
+          endpoint: "http://127.0.0.1:12345" } },
+    }));
+    const reopened = new HermesWorktreeService(undefined, f.authority, f.database, f.digest, f.board, f.workers);
+    try {
+      const result = reopened.ticketExecution(workspaceId, [ticket], await f.approvals.list()).get(card);
+      assert.deepEqual(result.worker.verification.map(({ attempt, status, previewAvailable }) => [attempt, status, previewAvailable]),
+        [[2, "complete", true], [1, "review_required", false]]);
+      assert.doesNotMatch(JSON.stringify(result), /127\.0\.0\.1|worker-app\/|artifactDirectory/);
+      const input = { kind: "preview", workspaceId, board, nativeId: card, runId, attempt: 2 };
+      assert.deepEqual(await reopened.ticketExecutionAction(input), { kind: "preview", pngBase64: png.toString("base64") });
+      await assert.rejects(reopened.ticketExecutionAction({ ...input, attempt: 1 }), { code: "not_found" });
+      await assert.rejects(reopened.ticketExecutionAction({ ...input, nativeId: "t_1122aa99" }), { code: "not_found" });
+      await writeFile(screenshot, Buffer.concat([png, Buffer.from("changed")]));
+      await assert.rejects(reopened.ticketExecutionAction(input), { code: "not_found" });
+      const databasePath = join(root, "fixture-native-board.sqlite");
+      await writeFile(databasePath, "Fixture board identity");
+      f.board.prepareReviewedArchive = async (operation, requested) => {
+        const scope = { ...requested, board: databasePath };
+        return { operation, scope, digest: digestArchiveAdmission(scope) };
+      };
+      let nativeStatus = "done", archiveReceipt;
+      f.board.observePreparedWorktree = async () => ({ taskId: card, status: nativeStatus, runId,
+        outcome: "completed", workerSettled: true, release: nativeStatus === "archived" });
+      f.board.observeReviewedArchive = (admission) => archiveReceipt?.operation === admission.operation &&
+        archiveReceipt?.digest === admission.digest ? archiveReceipt : undefined;
+      f.board.archiveReviewedRun = async ({ operation, digest, scope }) => {
+        assert.equal(nativeStatus, "done");
+        nativeStatus = "archived";
+        archiveReceipt = { operation, digest, approval: scope.approval, card, run: scope.run, archived: "archived" };
+        return { uncertain: "Fixture lost the response after archive." };
+      };
+      const archive = () => reopened.ticketExecutionAction({ kind: "archive", workspaceId, board, nativeId: card, runId, submissionId: randomUUID() });
+      const denied = await f.approvals.inspect((await archive()).requestId);
+      assert.equal(denied.heldTicket.archiveRunId, runId);
+      assert.equal((await f.approvals.decide({ requestId: denied.requestId, approvalId: denied.approval.id, decision: "deny" })).state, "denied");
+      assert.equal(nativeStatus, "done");
+      const stale = await f.approvals.inspect((await archive()).requestId);
+      nativeStatus = "running";
+      await assert.rejects(f.approvals.decide({ requestId: stale.requestId, approvalId: stale.approval.id, decision: "approve" }),
+        { code: "invalidated" });
+      assert.equal(archiveReceipt, undefined);
+      nativeStatus = "done";
+      const approved = await f.approvals.inspect((await archive()).requestId);
+      assert.equal((await f.approvals.decide({ requestId: approved.requestId, approvalId: approved.approval.id, decision: "approve" })).state, "resolved");
+      assert.equal(nativeStatus, "archived");
+      assert.equal((await f.approvals.inspect(approved.requestId)).state, "resolved");
+      assert.deepEqual(reopened.ticketExecution(workspaceId, [ticket], await f.approvals.list()).get(card).worker.archiveReceipt, archiveReceipt);
+      f.board.readIntake = () => ({ ...ticket, status: "archived" });
+      const retained = await reopened.retainedTicketExecution(workspaceId, [], await f.approvals.list());
+      assert.deepEqual(retained.tasks.map(({ nativeId, status }) => [nativeId, status]), [[card, "archived"]]);
+      assert.equal(retained.views.get(card).worker.stage, "archived");
+      assert.deepEqual(retained.views.get(card).worker.archiveReceipt, archiveReceipt);
+      assert.equal((await readFile(join(recovered.path, "marker.txt"), "utf8")).trim(), "Before");
+    } finally { reopened.close(); }
   } finally { resumed.close(); }
+});
+
+test("the selected original held ticket requests a separate Manager approval without dispatching", async (t) => {
+  const f = await fixture(t);
+  const { workspaceId } = f;
+  assert.equal((await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name })).status, 200);
+  const board = f.board.intakeBoard = "fixture-intake-board";
+  const nativeId = "t_aabb1234";
+  const title = "Original held fixture";
+  const { id: intakeKey } = f.store.ticketIntake.reserve(board,
+    { workspaceId, requestId: "intake-pax28", title, requirements: "Keep one held ticket." });
+  assert.ok(f.store.ticketIntake.bind(intakeKey, nativeId, true));
+  let edited = true;
+  f.board.readIntake = (_key, expected) => ({ nativeId, status: "blocked", started: false, assignee: null,
+    task: { id: "task_original_held", title }, contentMatches: !edited && expected?.title === title && expected.body === "Keep one held ticket." });
+  f.board.triageOwner = { preparedCapability: async () => ({ available: true }) };
+  assert.equal((await f.request({ ...f.payload, heldTicket: { board, nativeId } })).status, 409);
+  edited = false;
+  const result = await f.request({ ...f.payload, heldTicket: { board, nativeId } });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  const { requestId } = result.body.created;
+  const record = f.store.managerDelegations.request(requestId);
+  assert.deepEqual(record.heldCard, { board, card: nativeId, intakeKey });
+  assert.equal((await f.approvals.inspect(requestId)).action.kind, "task.delegate");
+  assert.deepEqual((await f.approvals.inspect(requestId)).heldTicket, {
+    nativeId, title, refName: "refs/heads/trunk", revision: record.revision, allowedPaths: ["marker.txt"],
+  });
+  assert.equal(f.store.workerWorktrees.findRequest(requestId), undefined);
+  assert.deepEqual(f.board.submissions, []);
+  const duplicate = await f.request({ ...f.payload, heldTicket: { board, nativeId } });
+  assert.equal(duplicate.body.created.requestId, requestId);
+  assert.equal((await f.request({ ...f.payload, submissionId: randomUUID(), heldTicket: { board, nativeId } })).status, 409);
+  const approval = await f.approvals.inspect(requestId);
+  assert.equal((await f.approvals.decide({ requestId, approvalId: approval.approval.id, decision: "deny" })).state, "denied");
+  const second = await f.request({ ...f.payload, submissionId: randomUUID(), heldTicket: { board, nativeId } });
+  assert.equal(second.status, 200);
+  const updated = await f.approvals.inspect(second.body.created.requestId);
+  edited = true;
+  await assert.rejects(f.approvals.decide({ requestId: updated.requestId, approvalId: updated.approval.id, decision: "approve" }),
+    { code: "invalidated" });
+  assert.deepEqual(f.board.submissions, []);
+});
+
+test("Jira intake does not admit held native dispatch without verified Jira source authority", async (t) => {
+  const f = await fixture(t);
+  const { workspaceId } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const board = f.board.intakeBoard = "fixture-intake-board";
+  const nativeId = "t_1122aa99";
+  const title = "Jira-backed fixture";
+  // Retained intake from a past approved observation, with no current Jira connection.
+  void f.store.ticketIntake;
+  const source = { provider: "jira", site: "fixture.atlassian.net", projectId: "42", issueKey: "PAX-7" };
+  const intake = { workspaceId, requestId: randomUUID(), title, requirements: "Keep one held ticket.", source };
+  const sqlite = new DatabaseSync(f.database);
+  sqlite.prepare("INSERT INTO ticket_intakes VALUES (?,?,?,?,?,?,1)")
+    .run("intake_fixture_jira", workspaceId, board, JSON.stringify(source), JSON.stringify(intake), nativeId);
+  sqlite.close();
+  f.board.readIntake = () => ({ nativeId, status: "blocked", started: false, assignee: null,
+    task: { id: "task_original_held", title } });
+  f.board.triageOwner = { preparedCapability: async () => ({ available: true }) };
+  const result = await f.request({ ...f.payload, heldTicket: { board, nativeId } });
+  assert.equal(result.status, 409);
+  assert.match(result.body.error, /verified Jira admission/);
+  assert.deepEqual(f.store.managerDelegations.forWorkspace(workspaceId), []);
+  assert.deepEqual(f.board.submissions, []);
 });
 
 test("an Activity request stays pending if its workspace changes during review", { timeout: 15_000 }, async (t) => {

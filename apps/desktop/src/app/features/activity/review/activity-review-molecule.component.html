@@ -24,6 +24,26 @@
       <dt>Requester</dt>
       <dd><code>{{ reviewed().actorId }}</code></dd>
     </div>
+    @if (reviewed().heldTicket; as ticket) {
+      <div>
+        <dt>Original held ticket</dt>
+        <dd>{{ ticket.title }} <code>{{ ticket.nativeId }}</code></dd>
+      </div>
+      <div>
+        <dt>Approved checkout revision</dt>
+        <dd>{{ ticket.refName }} <code>{{ ticket.revision }}</code></dd>
+      </div>
+      @if (ticket.archiveRunId) {
+        <div>
+          <dt>Verified run to archive</dt>
+          <dd><code>{{ ticket.archiveRunId }}</code> · <code>{{ ticket.verifiedSource }}</code></dd>
+        </div>
+      }
+      <div>
+        <dt>Allowed paths</dt>
+        <dd><ul>@for (path of ticket.allowedPaths; track path) { <li><code>{{ path }}</code></li> }</ul></dd>
+      </div>
+    }
     <div>
       <dt>Expires</dt>
       <dd><time [attr.datetime]="reviewed().phase.expiresAt">{{ expiry() }}</time></dd>

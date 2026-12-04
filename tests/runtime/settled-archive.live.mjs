@@ -105,6 +105,9 @@ test("the pinned Windows owner archives and replays one exact settled native run
   assert.deepEqual(receipt, { operation, digest: original.digest, approval: original.scope.approval,
     card, run: Number(active.activeRunId), archived: "archived" });
   const reopened = connect();
+  assert.deepEqual(reopened.observeReviewedArchive(original), receipt);
+  assert.equal(reopened.observeReviewedArchive({ ...original, digest: "d".repeat(64) }), undefined);
+  assert.equal(reopened.observeReviewedArchive(stale), undefined);
   assert.deepEqual(await reopened.archiveReviewedRun(original), receipt);
   const observed = await reopened.observePreparedWorktree(scope);
   assert.equal(observed?.status, "archived");

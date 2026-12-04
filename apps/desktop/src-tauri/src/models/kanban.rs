@@ -74,6 +74,115 @@ pub(crate) struct KanbanTask {
     pub(crate) estimate: Vec<KanbanEstimateSection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) forecast_edit: Option<KanbanForecastEdit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) execution: Option<KanbanTicketExecution>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KanbanTicketExecution {
+    workspace_id: String,
+    board: String,
+    can_prepare: bool,
+    admission_status: String,
+    worker: Option<KanbanTicketWorker>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KanbanTicketWorker {
+    request_id: String,
+    stage: String,
+    run_id: Option<String>,
+    branch: Option<String>,
+    retention: Option<String>,
+    retention_reason: Option<String>,
+    verification: Vec<KanbanTicketVerification>,
+    retry_run_id: Option<String>,
+    interactive_preview_run_id: Option<String>,
+    archive_run_id: Option<String>,
+    archive_request_id: Option<String>,
+    archive_state: Option<String>,
+    archive_receipt: Option<KanbanArchiveReceipt>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KanbanTicketVerification {
+    attempt: u32,
+    run_id: String,
+    status: String,
+    detail: String,
+    cleanup: Option<String>,
+    source_identity: Option<String>,
+    preview_available: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KanbanArchiveReceipt {
+    operation: String,
+    digest: String,
+    card: String,
+    #[specta(type = specta_typescript::Number)]
+    run: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize, Type)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(crate) enum KanbanExecutionRequest {
+    Preview {
+        workspace_id: String,
+        board: String,
+        native_id: String,
+        run_id: String,
+        attempt: u32,
+    },
+    Retry {
+        workspace_id: String,
+        board: String,
+        native_id: String,
+        run_id: String,
+    },
+    OpenPreview {
+        workspace_id: String,
+        board: String,
+        native_id: String,
+        run_id: String,
+    },
+    ClosePreview {
+        workspace_id: String,
+        board: String,
+        native_id: String,
+        run_id: String,
+        preview_id: String,
+    },
+    Archive {
+        workspace_id: String,
+        board: String,
+        native_id: String,
+        run_id: String,
+        submission_id: String,
+    },
+}
+
+#[derive(Debug, Deserialize, Serialize, Type)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum KanbanExecutionReceipt {
+    Preview { png_base64: String },
+    Retry,
+    OpenPreview { preview_id: String },
+    ClosePreview,
+    Archive { request_id: String },
 }
 
 #[derive(Debug, Serialize, Deserialize, Type)]
@@ -159,6 +268,8 @@ pub(crate) enum KanbanError {
     ProviderDenied,
     BoardUnavailable,
     BrowserUnavailable,
+    TicketExecutionUnavailable,
+    PreviewBrowserUnavailable,
 }
 
 #[derive(Debug, Deserialize, Serialize, Type)]

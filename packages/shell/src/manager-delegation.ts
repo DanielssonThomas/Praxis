@@ -33,6 +33,7 @@ type DelegationDependencies = {
   refresh?(workspaceId: WorkspaceId, preferredPlan?: string): Promise<void>;
   activity?(): Promise<ApprovalActivity[]>;
   retryVerification?(requestId: ManagedDelegation["requestId"], workspaceId: WorkspaceId, runId: string): Promise<void>;
+  reviewHeldTicket?(workspaceId: WorkspaceId, ticket: HeldTicketSelection): Promise<ManagedDelegation["heldCard"]>;
 };
 export const hashDelegation = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const profileName = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64);
@@ -42,12 +43,17 @@ const checkoutId = z.string().regex(/^checkout_[a-f0-9-]{36}$/);
 const line = (limit: number) => z.string().trim().min(1).max(limit).refine((value) => !/\p{Cc}|\p{Cf}/u.test(value));
 const path = z.string().max(250).regex(/^[^\u0000-\u001f:\\/]+(?:\/[^\u0000-\u001f:\\/]+)*$/)
   .refine((value) => value.split("/").every((part) => part !== "." && part !== ".." && part.toLowerCase() !== ".git"));
+const heldTicketSelection = z.strictObject({
+  board: z.string().regex(/^[A-Za-z0-9_-]{1,96}$/), nativeId: z.string().regex(/^t_[a-f0-9]{8,64}$/),
+});
+export type HeldTicketSelection = z.infer<typeof heldTicketSelection>;
 const create = z.strictObject({
   kind: z.literal("create"), workspaceId: workspaceIdSchema, submissionId: z.uuid(), repositoryId, checkoutId,
   base: reference, objective: line(450), acceptance: z.array(line(420)).min(1).max(12),
   ownedPaths: z.array(path).min(1).max(24), dependencies: z.array(line(270)).max(8), uncertainties: z.array(line(270)).max(8),
   workflow: z.strictObject({ findingKey: z.string().regex(/^workflow-[a-f0-9]{55}$/), revision: z.int().positive().max(0xffff_ffff),
     skillDigest: z.string().regex(/^[a-f0-9]{64}$/) }).optional(),
+  heldTicket: heldTicketSelection.optional(),
 }).refine(({ ownedPaths }) => new Set(ownedPaths).size === ownedPaths.length);
 const collaborationId = z.string().regex(/^collaboration_[a-f0-9]{64}$/);
 const collaborationRoleId = z.string().regex(/^(?:coordinator|worker-[1-4])$/);
@@ -133,7 +139,7 @@ async function planCollaboration(request: z.infer<typeof createCollaboration>, s
 }
 
 async function createDelegation(request: z.infer<typeof create>, store: OperationalStore, database: string,
-  verify: () => void, { workers, workflows }: DelegationDependencies,
+  verify: () => void, { workers, workflows, reviewHeldTicket }: DelegationDependencies,
   collaborative?: { plan: CollaborationPlan; role: CollaborationRole; scope: CollaborationAttemptScope; authorize: () => void }) {
   const { workspaceId, repositoryId: repo, checkoutId: checkout, objective, base, submissionId } = request;
   store.workspaces.requireSelected(workspaceId);
@@ -144,6 +150,10 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
   if (previous) {
     if (previous.inputDigest !== inputDigest) throw new DelegationError(409, "scope_changed", "This submission already records a different task.");
     return previous;
+  }
+  const heldCard = request.heldTicket && await reviewHeldTicket?.(workspaceId, request.heldTicket);
+  if (request.heldTicket && !heldCard) {
+    throw new DelegationError(409, "scope_changed", "The held ticket is unavailable for prepared review.");
   }
   const profile = store.managerDelegations.profile(workspaceId);
   const qualified = profile && await workers?.qualify(profile.name);
@@ -180,6 +190,7 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
   const session: Session = { schemaVersion: contractVersion, id: sessionId, taskId, name };
   const brief = [
     "Objective", objective,
+    ...(heldCard ? ["Original held Hermes card: " + heldCard.card] : []),
     listLines("Explicit acceptance criteria", request.acceptance),
     `Repository ${identity.alias} · Approved ref ${base} · Commit ${revision}`,
     `Prepared session ${name} (${session.id}) · Worker profile ${profile.name} · Model ${profile.model}`,
@@ -206,15 +217,38 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
     details: { type: "action_request", actorId: localDelegationActor,
       action: actionSchema.parse({ schemaVersion: contractVersion, id: `action_${key}`, kind: "task.delegate", target }) },
   });
+  const lifecycle = heldCard && store.workerWorktrees;
+  const heldIntakes = heldCard && store.ticketIntake;
   verify();
   return store.recordManagerDelegation({
     workspaceId, taskId, sessionId, requestId, inputDigest, title: objective, repositoryId: repo, checkoutId: checkout, base,
     revision, checkoutIdentity: hashDelegation(identity), ownedPaths: request.ownedPaths, profile, brief,
-    ...(workflow && { workflow }), ...(knowledgeDigest && { knowledgeDigest }),
+    ...(workflow && { workflow }), ...(knowledgeDigest && { knowledgeDigest }), ...(heldCard && { heldCard }),
     ...(collaborative && { collaboration: collaborative.scope }),
   }, task, session, event, () => {
     verify();
     collaborative?.authorize();
+    if (heldCard) {
+      const current = heldIntakes?.confirmedAdoption(heldCard.board, heldCard.card, workspaceId);
+      if (current?.intakeKey !== heldCard.intakeKey || current.original.source?.provider === "jira") {
+        throw new OperationalStoreError("identity_conflict", "The confirmed held ticket or its admission changed.");
+      }
+      const prior = store.managerDelegations.latestHeld(workspaceId, heldCard.board, heldCard.card);
+      if (prior) {
+        const worker = lifecycle && lifecycle.findRequest(prior.requestId)?.record;
+        const details = store.getEvent(prior.requestId)?.details;
+        const terminal = details?.type === "action_request" && store.eventsFor(details.action.id).some(({ details: entry }) => {
+          if (entry?.type !== "action_lifecycle" || entry.requestId !== prior.requestId) return false;
+          const { stage, value } = entry.transition;
+          return (stage === "evaluation" && value.mode === "refused")
+            || (stage === "decision" && ["deny", "invalidated", "expired"].includes(value.kind))
+            || (stage === "settlement" && value.outcome === "invalidated");
+        });
+        if (!terminal || (worker && worker.dispatch !== "unsubmitted")) {
+          throw new OperationalStoreError("identity_conflict", "This ticket already has an approval or a prepared worker.");
+        }
+      }
+    }
     if (!workers?.matches(profile) || (knowledgeDigest && hashDelegation(currentFacts()) !== knowledgeDigest)
       || (workflow && !workflows?.confirmAdoption(store, database, workspaceId, workflow, true))) {
       throw new OperationalStoreError("identity_conflict", "The selected worker profile or workflow changed. Review the current scope.");
