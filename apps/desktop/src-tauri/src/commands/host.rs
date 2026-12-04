@@ -2,8 +2,9 @@ use crate::models::host_diagnostics::HostFailureRecord;
 use crate::models::host_status::{HostStatus, SetupEnvironment};
 use crate::models::ipc_error::{IpcError, IpcErrorCode};
 use crate::models::setup::{
-    SetupCatalogRequest, SetupCodexRequest, SetupCodexStatus, SetupConnectionTest, SetupInventory,
-    SetupModelCatalog, SetupProgress, SetupProviderPage, SetupRequest,
+    HermesRecoveryStatus, SetupCatalogRequest, SetupCodexRequest, SetupCodexStatus,
+    SetupConnectionTest, SetupInventory, SetupModelCatalog, SetupProgress, SetupProviderPage,
+    SetupRequest,
 };
 use crate::models::system_health::{HealthCheck, SystemHealth};
 use crate::models::workflow_error::{WorkflowError, WorkflowErrorCode};
@@ -122,6 +123,18 @@ pub(crate) async fn inspect_setup(
 
 #[tauri::command]
 #[specta::specta]
+pub(crate) async fn hermes_recovery(
+    approved: bool,
+    setup: State<'_, DesktopSetup>,
+) -> Result<HermesRecoveryStatus, IpcError> {
+    let setup = setup.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || setup.hermes_recovery(approved))
+        .await
+        .map_err(setup_failed)?
+}
+
+#[tauri::command]
+#[specta::specta]
 pub(crate) async fn apply_setup(
     request: SetupRequest,
     progress: Channel<SetupProgress>,
@@ -131,6 +144,7 @@ pub(crate) async fn apply_setup(
 ) -> Result<SetupInventory, IpcError> {
     let setup = setup.inner().clone();
     let setup_progress = progress.clone();
+    let reconnect = request.guided_worker.is_none();
     let (result, lease) = tauri::async_runtime::spawn_blocking(move || {
         setup.apply(request, |stage| {
             let _ = setup_progress.send(stage);
@@ -138,7 +152,7 @@ pub(crate) async fn apply_setup(
     })
     .await
     .map_err(setup_failed)??;
-    if result.can_connect() {
+    if reconnect && result.can_connect() {
         let _ = progress.send(SetupProgress::Connecting);
         let starting = host
             .reload()

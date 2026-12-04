@@ -7,6 +7,7 @@
     } @else if (current.selected?.mode === "new") {
       @if (current.selected; as workspace) {
         <p>{{ workspace.name }} · {{ workspace.root }}</p>
+        <praxis-guided-worker [workspaceId]="workspace.id" [parentBusy]="workerBlocked" />
         <praxis-repository-discovery [workspaceId]="workspace.id" [initialRoot]="workspace.root" [defaultRoot]="current.defaultRoot"
           [parentBusy]="enrollmentBusy" [rememberAgreement]="true" (settled)="continue()" />
         <details>

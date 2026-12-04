@@ -34,6 +34,7 @@ export interface TaskDelegation {
   localVisibility?(request: ActionRequest): boolean | undefined;
   sessionForDisplay?(request: ActionRequest): Promise<SessionId | undefined>;
   reconcileReviewedArchive?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
+  reconcileDailyDispatch?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
   managedForDisplay?(request: ActionRequest): ManagedActivityScope | undefined;
   preview(request: ActionRequest): Promise<string | DelegationScope | { refusal: string } | undefined>;
   execute(request: ActionRequest, scopeDigest: string): Promise<RuntimeSessionSnapshot>;
@@ -52,6 +53,7 @@ type ManagedActivityScope = {
 export type ApprovalActivity = ActionRequest & { targetName?: string; heldTicket?: {
   nativeId: string; title: string; refName: string; revision: string; allowedPaths: string[];
   archiveRunId?: string; verifiedSource?: string;
+  plan?: { lane: string; ceiling: string; resources: string[] };
 } } & Partial<ManagedActivityScope> & (
   | { state: "processing" }
   | { state: "attention"; approval: Approval; expiresAt: string }
@@ -434,6 +436,12 @@ export class ApprovalService {
       ...(managed && held && confirmed && confirmed.intakeKey === held.intakeKey && { heldTicket: {
         nativeId: held.card, title: confirmed.original.title, refName: managed.base,
         revision: managed.revision, allowedPaths: managed.ownedPaths,
+        ...(managed.dailyPlan && { plan: {
+          lane: managed.dailyPlan.hold.workerId,
+          ceiling: `${managed.dailyPlan.hold.budget.currency} ${(managed.dailyPlan.hold.budget.micros / 1_000_000).toFixed(6)}`,
+          resources: Object.entries(managed.dailyPlan.hold.scope).flatMap(([kind, values]) =>
+            kind === "paths" ? [] : (values ?? []).map((value: string) => `${kind} · ${value}`)),
+        } }),
         ...(archive && { archiveRunId: String(archive.run), verifiedSource: archive.sourceIdentity }),
       } }),
     };
@@ -445,6 +453,11 @@ export class ApprovalService {
     if (request.action.kind === "task.archive" && (settlement?.outcome === "uncertain" ||
         (!settlement && this.#readStage(request, "decision")?.kind === "approve"))) {
       const native = this.#taskDelegation?.reconcileReviewedArchive?.(request);
+      if (native) return { ...request, state: "resolved", native };
+    }
+    if (request.action.kind === "task.delegate" && (settlement?.outcome === "uncertain" ||
+        (!settlement && this.#readStage(request, "decision")?.kind === "approve"))) {
+      const native = this.#taskDelegation?.reconcileDailyDispatch?.(request);
       if (native) return { ...request, state: "resolved", native };
     }
     if (settlement !== undefined) return { ...request, state: settlement.outcome, reason: settlement.reason };

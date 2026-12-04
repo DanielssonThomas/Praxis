@@ -164,6 +164,15 @@ pub(crate) struct ActivityHeldTicketReview {
     archive_run_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     verified_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan: Option<ActivityDailyPlanReview>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+pub(crate) struct ActivityDailyPlanReview {
+    lane: String,
+    ceiling: String,
+    resources: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize, Type)]

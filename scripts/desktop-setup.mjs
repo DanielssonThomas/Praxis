@@ -26,7 +26,9 @@ import {
   checkSharedCodexTargets, ownsSharedCodexProfile, provisionSharedCodexProfile, sharedCodexProfileDirectory, sharedCodexProfileReady,
 } from "./desktop-setup-shared-codex.mjs";
 import { prepareManagerRoot } from "./install-hermes-manager.mjs";
+import { desktopRecovery } from "./desktop-setup-recovery.mjs";
 import { AgentImportError, approveAgentImport, inspectAgentImport } from "./desktop-setup-import.mjs";
+import { GuidedWorkerError, inspectGuidedWorker, prepareGuidedWorker } from "./desktop-setup-guided-worker.mjs";
 import {
   applySetupAgentImport, readAgentImportReceipt,
 } from "./desktop-setup-agent-import-apply.mjs";
@@ -90,7 +92,7 @@ function agentImportTargets(profile, sharedHome) {
   ];
 }
 
-async function inspect(problem = null, verifiedProviders = false) {
+async function inspect(problem = null, verifiedProviders = false, guidedProblem = null) {
   const settings = await readSettings(settingsPath());
   const manual = externalWorkspace();
   const state = manual ? undefined : await readConnection(root);
@@ -112,6 +114,8 @@ async function inspect(problem = null, verifiedProviders = false) {
   const profilesReady = managerModelReady && workerModelReady;
   const provider = profilesReady ? "ready" : "choose";
   const sharedHome = state?.sharedCodexHome ?? (!state?.prepared ? hermesCodex.sharedHome : undefined);
+  const guidedWorker = installed && profilesReady
+    ? await inspectGuidedWorker(root, state, settings.policy.axiomEnabled) : null;
   const [agentImport, linkedAgentImport, agentImportReceipt] = manual ? [null, null, null] : await Promise.all([
     inspectAgentImport({ root, targets: agentImportTargets(managerProfile) }),
     sharedHome ? inspectAgentImport({ root, targets: agentImportTargets(managerProfile, sharedHome) }) : null,
@@ -126,7 +130,8 @@ async function inspect(problem = null, verifiedProviders = false) {
     managerModelReady, workerModelReady, likelyProjects,
     provider, installedTools, providers, agentImport, linkedAgentImport,
     useLinkedAgentImport: Boolean(state?.sharedCodexHome), agentImportReceipt, manual,
-    problem: problem ?? policyProblem ?? (state && await readLocalFile(profileConnectionReceipt(root))
+    guidedWorker: guidedWorker && guidedProblem ? { ...guidedWorker, problem: guidedProblem } : guidedWorker,
+    problem: problem ?? (!guidedWorker ? guidedProblem : null) ?? policyProblem ?? (state && await readLocalFile(profileConnectionReceipt(root))
       ? "The previous connection update was interrupted. Approve Setup or a connection update to restore it." : null),
   };
 }
@@ -412,6 +417,24 @@ async function apply(selection, agentImport, progress, connectionUpdate) {
   }
 }
 
+async function applyGuidedWorker(reviewId, progress) {
+  try {
+    await withSetupLock(async () => {
+      if (externalWorkspace() || await readLocalFile(profileConnectionReceipt(root))) {
+        throw new GuidedWorkerError("Finish the managed connection Setup and review the Worker again.");
+      }
+      const state = await readConnection(root);
+      const { policy } = await readSettings(settingsPath());
+      progress("preparingWorker");
+      await prepareGuidedWorker(root, state, policy.axiomEnabled, reviewId, () => readCodexModels(state.sharedCodexHome, state));
+    });
+    return inspect();
+  } catch (error) {
+    return inspect(null, false, error instanceof GuidedWorkerError || error instanceof SetupProviderError
+      ? error.message : "Praxis could not prepare the dedicated Worker. Retry Setup.");
+  }
+}
+
 async function readSelection(allowImport = false) {
   const chunks = [];
   let bytes = 0;
@@ -425,7 +448,11 @@ async function readSelection(allowImport = false) {
     if (selection.provider !== null && typeof selection.provider?.kind !== "string") {
       throw new Error("The approved setup selection is invalid.");
     }
-    return { provider: selection.provider, agentImport: selection.agentImport, connectionUpdate: selection.connectionUpdate === true };
+    if (selection.guidedWorker != null && (selection.provider !== null || selection.agentImport != null || selection.connectionUpdate)) {
+      throw new Error("The dedicated Worker approval must be separate from connection and import changes.");
+    }
+    return { provider: selection.provider, agentImport: selection.agentImport, connectionUpdate: selection.connectionUpdate === true,
+      guidedWorker: selection.guidedWorker };
   }
   if (selection !== null && (typeof selection !== "object" || typeof selection.kind !== "string")) {
     throw new Error("The approved setup selection is invalid.");
@@ -441,13 +468,17 @@ try {
   if (action === "inspect" && !flags.length) console.log(JSON.stringify(await inspect()));
   else if (action === "models" && !flags.length) console.log(JSON.stringify(await readModels(await readSelection())));
   else if (action === "test-connection" && !flags.length) console.log(JSON.stringify(await testConnection(await readSelection())));
+  else if (action === "recovery" && (!flags.length || (flags.length === 1 && flags[0] === "--approved"))) {
+    console.log(JSON.stringify(await desktopRecovery(root, flags.length === 1, qualifiedConnectionProfiles)));
+  }
   else if (action === "prepare-codex" && options[0] === "--approved" &&
     (options.length === 1 || (options.length === 2 && ["--install", "--repair"].includes(options[1])))) {
     console.log(JSON.stringify(await prepareCodexLogin(options.includes("--install"), progress, options.includes("--repair"))));
   }
   else if (action === "apply" && options.length === 1 && options[0] === "--approved") {
-    const { provider, agentImport, connectionUpdate } = await readSelection(true);
-    console.log(JSON.stringify(await apply(provider, agentImport, progress, connectionUpdate)));
+    const { provider, agentImport, connectionUpdate, guidedWorker } = await readSelection(true);
+    console.log(JSON.stringify(await (guidedWorker != null
+      ? applyGuidedWorker(guidedWorker, progress) : apply(provider, agentImport, progress, connectionUpdate))));
   } else {
     console.error("Praxis setup requires explicit approval before it can install or configure anything.");
     process.exitCode = 1;

@@ -35,6 +35,14 @@
         <dt>Approved checkout revision</dt>
         <dd>{{ ticket.refName }} <code>{{ ticket.revision }}</code></dd>
       </div>
+      @if (ticket.plan; as plan) {
+        <div><dt>Worker lane</dt><dd>{{ plan.lane }}</dd></div>
+        <div><dt>Maximum plan spend</dt><dd>{{ plan.ceiling }}</dd></div>
+        @if (plan.resources.length) {
+          <div><dt>Additional reserved resources</dt>
+            <dd><ul>@for (resource of plan.resources; track $index) { <li>{{ resource }}</li> }</ul></dd></div>
+        }
+      }
       @if (ticket.archiveRunId) {
         <div>
           <dt>Verified run to archive</dt>

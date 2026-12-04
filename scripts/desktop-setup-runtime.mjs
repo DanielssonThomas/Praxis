@@ -261,6 +261,20 @@ function workerProfileAuthority(binary, releaseRoot, runtimeHome, dispatcherHome
   };
 }
 
+function managedGatewayHomes(root, state) {
+  const homes = [state.sharedCodexHome ? managerProfileHome(root, state) : managerHome(root)];
+  if (state.installWorker) homes.push(state.sharedCodexHome ? sharedCodexProfileDirectory(state, workerProfile)
+    : join(workerHome(root), "profiles", workerProfile));
+  return homes;
+}
+
+export function managedWorkerAuthority(root, state, binary, releaseRoot) {
+  const runtimeHome = state.sharedCodexHome ?? managerHome(root);
+  const gatewayHomes = managedGatewayHomes(root, state);
+  return workerProfileAuthority(binary, releaseRoot, runtimeHome, gatewayHomes[0],
+    ["default", state.managerProfile, workerProfile], gatewayHomes, mcpEndpoint(state));
+}
+
 export async function restoreDesktopConnection(root, mirrorChanges) {
   if (externalWorkspace() || await readLocalFile(profileConnectionReceipt(root))) return;
   const state = await readConnection(root);
@@ -275,10 +289,7 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
   const releaseRoot = await hermesPackageReleaseRoot(state.binary, binary);
   // Apply defaults to the managed profile without interrupting its running gateway.
   await prepareManagerAccess(root, state, binary).catch(() => {});
-  const gatewayHomes = [sharedCodex ? managerProfileHome(root, state) : managerHome(root)];
-  if (state.installWorker) gatewayHomes.push(sharedCodex ? sharedCodexProfileDirectory(state, workerProfile)
-    : join(workerHome(root), "profiles", workerProfile));
-  const guarded = await Promise.all(gatewayHomes.map(disableManagedAutoDecomposition)).then(() => true, () => false);
+  const guarded = await Promise.all(managedGatewayHomes(root, state).map(disableManagedAutoDecomposition)).then(() => true, () => false);
   const authority = join(root, "authority.json");
   const access = {
     PRAXIS_MCP_CONFIG_FILE: authority,
@@ -309,6 +320,7 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
     PRAXIS_KANBAN_HERMES_BIN: binary,
     PRAXIS_KANBAN_HERMES_HOME: managerHome(root),
     PRAXIS_KANBAN_HERMES_RUNTIME_HOME: state.sharedCodexHome ?? managerHome(root),
+    PRAXIS_KANBAN_HERMES_RECOVERY_ROOT: root,
     ...(releaseRoot ? { PRAXIS_KANBAN_HERMES_RELEASE_ROOT: releaseRoot } : {}),
   });
   const profileHome = managerProfileHome(root, state);
@@ -338,8 +350,7 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
       const result = await readHeldJiraAdmission(root, binding, expected);
       return result.eligibleForApproval ? { receipt: result.receipt } : { refusal: result.message };
     },
-    workers: guarded ? workerProfileAuthority(binary, releaseRoot, runtimeHome, sharedCodex ? profileHome : runtimeHome,
-      ["default", state.managerProfile, workerProfile], gatewayHomes, mcpEndpoint(state)) : undefined,
+    workers: guarded ? managedWorkerAuthority(root, state, binary, releaseRoot) : undefined,
     async readManagerContext(sessionId) {
       const python = await hermesPython(runtimeHome, [binary]);
       if (!python) return;

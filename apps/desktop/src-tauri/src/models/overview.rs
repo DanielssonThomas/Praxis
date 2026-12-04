@@ -12,9 +12,57 @@ pub(crate) struct DailyPlanView {
     zone: String,
     budget: String,
     tickets: Vec<DailyTicketView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    journal: Option<Vec<DailyPlanRevision>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeline: Option<Vec<DailyNativeRun>>,
 }
 
 #[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DailyPlanRevision {
+    revision: u32,
+    observed_at: String,
+    changes: Vec<DailyPlanChange>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+pub(crate) struct DailyPlanChange {
+    id: String,
+    title: String,
+    causes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    before: Option<DailyPlanDecision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    after: Option<DailyPlanDecision>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+pub(crate) struct DailyPlanDecision {
+    id: String,
+    title: String,
+    lane: String,
+    decision: String,
+    reason: String,
+    finish: Option<String>,
+    carry: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DailyNativeRun {
+    id: String,
+    card: String,
+    run_id: String,
+    title: String,
+    lane: String,
+    started_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ended_at: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct DailyTicketView {
     id: String,
     title: String,
@@ -27,6 +75,39 @@ pub(crate) struct DailyTicketView {
     blocker: Option<String>,
     reason: String,
     carry: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dispatch: Option<DailyDispatchPreview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dispatch_receipt: Option<DailyDispatchStatus>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DailyDispatchPreview {
+    preview_id: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DailyDispatchStatus {
+    request_id: String,
+    card: String,
+    run_id: Option<String>,
+    state: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DailyDispatchRequest {
+    ticket_id: String,
+    preview_id: String,
+    submission_id: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DailyDispatchReceipt {
+    request_id: String,
 }
 
 #[derive(Deserialize, Serialize, Type)]

@@ -146,6 +146,8 @@ export class HermesKanban {
     const { env } = this.#options();
     env.HERMES_KANBAN_HOME = this.#home;
     env.HERMES_KANBAN_BOARD = this.#board;
+    env.PRAXIS_KANBAN_HERMES_RECOVERY_ROOT = process.env.PRAXIS_KANBAN_HERMES_RECOVERY_ROOT;
+    if (this.#releaseRoot) env.HERMES_INSTALL_ROOT = this.#releaseRoot;
     return new HermesTriageOwner(this.#executable, env);
   }
 

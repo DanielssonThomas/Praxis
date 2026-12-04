@@ -1,17 +1,25 @@
-import type { OperationalStore } from '@praxis/state';
+import type { DailyPlanRevision, OperationalStore } from '@praxis/state';
 import { planDay, type DayInput, type PlanTicket, type Reason } from './daily-plan.js';
 import { confirmedTaskApproval } from './task-approval.js';
 
 export interface DailyTicketView {
   id: string; title: string; lane: string; baseline: string; revised: string; start: string | null;
   finish: string | null; decision: string; blocker: string | null; reason: string; carry: string;
+  dispatch?: { previewId: string };
+  dispatchReceipt?: { requestId: string; card: string; runId?: string; state: string };
 }
-export interface DailyPlanView { workspace: string; day: string; zone: string; budget: string; tickets: DailyTicketView[] }
+export interface DailyNativeRun {
+  id: string; card: string; runId: string; title: string; lane: string; startedAt: string; endedAt?: string;
+}
+export interface DailyPlanView {
+  workspace: string; day: string; zone: string; budget: string; tickets: DailyTicketView[];
+  journal?: DailyPlanRevision[]; timeline?: DailyNativeRun[];
+}
 const missing = 'Not supplied';
 function clock(instant: number, zone: string) {
   return new Intl.DateTimeFormat('en-GB', { timeZone: zone, dateStyle: 'medium', timeStyle: 'short' }).format(instant);
 }
-function forecast(value: PlanTicket['forecast']) {
+export function formatPlanForecast(value: PlanTicket['forecast']) {
   if (!value) return missing;
   const { ranges, cost } = value;
   const parts = Object.entries(ranges).map(([key, range]) => `${key}: ${range.low}–${range.high}`);
@@ -34,8 +42,8 @@ export function previewDay(workspace: string, origin: number, zone: string, day:
   const baseline = new Map(planDay(day).map(r => [r.ticketId, r]));
   const rows = planDay({ ...day, tickets: day.tickets.map(t => revisions.has(t.id) ? { ...t, forecast: revisions.get(t.id)! } : t) });
   return { workspace, day: clock(origin + day.open * 60_000, zone), zone, budget: `${day.budget.currency} ${day.budget.remaining}`, tickets: rows.map(r => ({
-    id: r.ticketId, title: r.ticketId, lane: r.workerId ?? 'Unassigned', baseline: `${forecast(original.get(r.ticketId)?.forecast)} · ${baseline.get(r.ticketId)?.workerId ?? 'Unassigned'} · finish ${time(baseline.get(r.ticketId)?.finish ?? null) ?? 'not established'}`,
-    revised: forecast(revisions.get(r.ticketId)), start: time(r.earliestStart), finish: time(r.finish), decision: r.finish === null ? 'Wait' : 'Projected start',
+    id: r.ticketId, title: r.ticketId, lane: r.workerId ?? 'Unassigned', baseline: `${formatPlanForecast(original.get(r.ticketId)?.forecast)} · ${baseline.get(r.ticketId)?.workerId ?? 'Unassigned'} · finish ${time(baseline.get(r.ticketId)?.finish ?? null) ?? 'not established'}`,
+    revised: formatPlanForecast(revisions.get(r.ticketId)), start: time(r.earliestStart), finish: time(r.finish), decision: r.finish === null ? 'Wait' : 'Projected start',
     blocker: r.reason.blocker ?? null, reason: [r.reason.code === 'working-hours' && r.earliestStart === day.open && day.now < day.open
       ? `Starts at the configured opening, ${time(day.open)}.` : reasons[r.reason.code], r.reason.resource, r.finishBasis].filter(Boolean).join(' · '),
     carry: r.finish === null ? 'Reassess next working day; no start reserved.' : 'None projected.',
@@ -55,7 +63,7 @@ export function readDailyPlan(store: OperationalStore, now = Date.now()): DailyP
     const identity = identities[0];
     const history = identity && identities.every(i => i.board === identity.board) ? store.ticketForecasts.history(identity) : [];
     const approved = bound && confirmedTaskApproval(store, d.requestId, bound.scopeDigest, now);
-    result.tickets.push({ id: d.taskId, title: d.title, lane: d.profile.name, baseline: forecast(history[0]), revised: forecast(history.length > 1 ? history.at(-1) : undefined),
+    result.tickets.push({ id: d.taskId, title: d.title, lane: d.profile.name, baseline: formatPlanForecast(history[0]), revised: formatPlanForecast(history.length > 1 ? history.at(-1) : undefined),
       start: null, finish: null, decision: 'No supported start', blocker: null, reason: `${approved ? 'Current approval observed' : 'Current approval not established'}; dependencies, working hours, available capacity and remaining budget not supplied.`, carry: 'Unknown until planning inputs are supplied.' });
   }
   result.tickets.sort((a,b) => a.lane.localeCompare(b.lane) || a.title.localeCompare(b.title) || a.id.localeCompare(b.id));

@@ -202,6 +202,13 @@ test("Overview paging authenticates before exposing page metadata or validation 
     method: 'POST', headers: { Authorization: 'Bearer ' + operator, Origin: new URL(shell.origin).origin },
   });
   assert.equal(deniedWrite.status, 405);
+  const disabledDispatch = await fetch(new URL('/api/overview/daily-plan/dispatch', shell.origin), {
+    method: 'POST', headers: { Authorization: 'Bearer ' + operator, Origin: new URL(shell.origin).origin,
+      'Content-Type': 'application/json' },
+    body: JSON.stringify({ ticketId: 'default:t_12345678', previewId: 'a'.repeat(64), submissionId: 'c9232461-d446-4f4f-91ec-ce44c34684cc' }),
+  });
+  assert.equal(disabledDispatch.status, 403);
+  assert.match((await disabledDispatch.json()).error, /daily plan dispatch is disabled/i);
   assert.equal(explicit.status, 200);
   assert.deepEqual((await explicit.json()).page, { number: 1, count: 1 });
   assert.deepEqual((await (await get()).json()).page, { number: 1, count: 1 });

@@ -1,4 +1,6 @@
 import { readDailyPlan } from './daily-plan-view.js';
+import { dailyPlanDispatchInput, type previewDailyDispatch } from "./daily-plan-dispatch.js";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
@@ -249,12 +251,23 @@ function send(response: ServerResponse, status: number, value: unknown): void {
   response.end(JSON.stringify(value));
 }
 
-export async function overviewRoutesFromEnv(loadActivity?: () => Promise<ApprovalActivity[]>, loadCodex?: LoadCodex, loadWorktrees?: LoadWorktrees) {
+type DailyDispatchPreview = NonNullable<ReturnType<typeof previewDailyDispatch>>;
+type DailyDispatchRoute = {
+  preview(authorizeJournal?: () => void): Promise<DailyDispatchPreview | undefined>;
+  reconcile?(): Promise<void>;
+  confirm(draft: DailyDispatchPreview["opportunities"][number]): void;
+  request(draft: DailyDispatchPreview["opportunities"][number], submissionId: string,
+    store: OperationalStore, database: string, verify: () => void): Promise<{ requestId: string }>;
+};
+
+export async function overviewRoutesFromEnv(loadActivity?: () => Promise<ApprovalActivity[]>, loadCodex?: LoadCodex,
+    loadWorktrees?: LoadWorktrees, dailyDispatch?: DailyDispatchRoute) {
   const file = process.env.PRAXIS_MCP_CONFIG_FILE;
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
   const key = process.env.PRAXIS_HERMES_API_KEY;
   const digest = process.env.PRAXIS_OPERATOR_TOKEN_DIGEST;
   if (!file || !origin || !key || !digest) return;
+  const authorityFile = file;
   const suppliedPrincipal = process.env.PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID;
   const managerPrincipal = suppliedPrincipal === undefined ? undefined : principalIdSchema.parse(suppliedPrincipal);
   const readAuthority = async () => mcpAuthoritySchema.parse(JSON.parse(await readFile(file, "utf8")));
@@ -265,6 +278,12 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
       throw new Error("The Overview authority is unavailable.");
     }
     return config.grants;
+  };
+  const requireCurrentAuthority = () => {
+    const current = mcpAuthoritySchema.parse(JSON.parse(readFileSync(authorityFile, "utf8")));
+    if (resolve(current.database) !== database || current.grants.some(({ tokenDigest }) => tokenDigest === digest)) {
+      throw new ApprovalError("invalidated", "The daily plan or local authority changed. Review it again.");
+    }
   };
   const guard = localOperatorGuard(digest);
   const store = new OperationalStore(database);
@@ -304,8 +323,9 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
     const path = queryStart === -1 ? target : target.slice(0, queryStart);
     const controlRoute = target === "/api/overview/control";
     const daily = target === '/api/overview/daily-plan';
-    if (!controlRoute && !daily && path !== overviewPath) return false;
-    const method = controlRoute ? "POST" : "GET";
+    const requestDispatch = target === '/api/overview/daily-plan/dispatch';
+    if (!controlRoute && !daily && !requestDispatch && path !== overviewPath) return false;
+    const method = controlRoute || requestDispatch ? "POST" : "GET";
     const denied = guard(request);
     if (denied !== undefined) send(response, denied.status, { error: denied.error });
     else if (request.method !== method) {
@@ -315,7 +335,29 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
       try {
         if (daily) {
           await loadGrants(); // Revalidate the configured authority before accessing the selected workspace.
-          send(response, 200, readDailyPlan(store));
+          await dailyDispatch?.reconcile?.();
+          const preview = await dailyDispatch?.preview(requireCurrentAuthority);
+          requireCurrentAuthority();
+          send(response, 200, preview?.view ?? readDailyPlan(store));
+        } else if (requestDispatch) {
+          await loadGrants();
+          const preview = await dailyDispatch?.preview();
+          if (!dailyDispatch || !preview?.enabled) {
+            send(response, 403, { error: "Daily plan dispatch is disabled for this workspace." });
+          } else {
+            const input = dailyPlanDispatchInput.safeParse(await readOperatorJson(request));
+            const draft = input.success && preview.opportunities.find(item =>
+              item.planned.hold.ticketId === input.data.ticketId && item.planned.previewId === input.data.previewId);
+            if (!input.success || !draft) send(response, 409, { error: "Review the current daily plan before requesting dispatch." });
+            else {
+              const verify = () => {
+                requireCurrentAuthority();
+                dailyDispatch.confirm(draft);
+              };
+              const receipt = await dailyDispatch.request(draft, input.data.submissionId, store, database, verify);
+              send(response, 200, { requestId: receipt.requestId });
+            }
+          }
         } else if (controlRoute) {
           send(response, 200, await controls.operate(await readOperatorJson(request)));
         } else {
@@ -325,7 +367,7 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
         }
       } catch (error) {
         if (error instanceof SessionControlError || error instanceof ApprovalError) {
-          send(response, error instanceof SessionControlError ? error.status : 400, { error: error.message });
+          send(response, error instanceof SessionControlError ? error.status : error.code === "invalidated" ? 409 : 400, { error: error.message });
         } else if (controlRoute && error instanceof HermesRuntimeError) {
           send(response, 503, { error: error.message });
         } else {

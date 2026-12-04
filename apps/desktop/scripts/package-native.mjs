@@ -80,6 +80,8 @@ try {
     "install-hermes-manager.mjs", "install-hermes-worker.mjs", "hermes-profile-setup.mjs",
     "hermes-manager-soul.md", "hermes-worker-soul.md", "desktop-setup.mjs",
     "desktop-setup-downloads.mjs", "desktop-setup-profiles.mjs", "desktop-setup-providers.mjs", "desktop-setup-runtime.mjs",
+    "desktop-setup-guided-worker.mjs",
+    "desktop-setup-recovery.mjs",
     "desktop-setup-manager-profile.mjs",
     "desktop-setup-shared-codex.mjs", "desktop-setup-policy.mjs",
     "desktop-setup-import.mjs", "desktop-setup-agent-import-apply.mjs", "hermes-agent-import.py",
@@ -99,6 +101,11 @@ try {
     await cp(join(repository, "scripts", "vendor", "hermes-owner-recovery", file), join(owner, file));
   }
   await cp(join(repository, "scripts", "hermes-triage-recovery.py"), join(setup, "hermes-triage-recovery.py"));
+  const companion = join(setup, "vendor", "hermes-recovery-companion");
+  await mkdir(companion);
+  for (const file of ["pin.json", "helper.py", "owner-extension.py"]) {
+    await cp(join(repository, "scripts", "vendor", "hermes-recovery-companion", file), join(companion, file));
+  }
   await bundleDesktopAxiom(workspace, join(setup, "axiom"));
   await bundleDesktopImportPython(workspace, join(setup, "import"));
 
