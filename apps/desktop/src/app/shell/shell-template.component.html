@@ -13,9 +13,6 @@
         <praxis-host-launch [historyOnly]="!access.open() || navigation.view().id === 'setup'" />
       }
       @if (access.open() || navigation.view().id === 'health') {
-        @if (access.open() && firstTicket.workspaceId() && navigation.view().id === 'manager') {
-          <button praxisButton type="button" [disabled]="setupBusy()" (click)="navigation.navigate('kanban')">Continue first ticket</button>
-        }
         <router-outlet />
       } @else if (access.enrolling()) {
         <praxis-workspace-enrollment [attr.inert]="handingOff() ? '' : null" (finished)="openWorkspace()" />

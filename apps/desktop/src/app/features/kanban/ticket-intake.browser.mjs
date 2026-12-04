@@ -86,6 +86,20 @@ test('resumed guide opens only the verified result attached to the original firs
   assert.equal(await page.getByRole('dialog', { name: 'Different completed ticket' }).count(), 0);
 });
 
+test('Manager offers the first-ticket entry only in its verified original workspace', async t => {
+  const initialize = `
+    localStorage.setItem('praxis.first-ticket-workspace.v1', 'workspace_local');
+    const workspaceId = sessionStorage.getItem('verified-first-ticket-workspace') ?? 'workspace_other';
+    (${installManagerFixture})({ deviceOperator: true, workspaceInit: { workspaceId, state: 'ready' }, skills: [] });`;
+  const page = await open(t, { width: 1280, height: 800 }, 'first-ticket-route-identity', '#/manager', { initialize });
+  const entry = page.getByText('Continue first ticket', { exact: true });
+  await page.getByRole('button', { name: 'Delegate a task', exact: true }).waitFor();
+  assert.equal(await entry.count(), 0);
+  await page.evaluate(() => sessionStorage.setItem('verified-first-ticket-workspace', 'workspace_local'));
+  await page.reload();
+  await entry.waitFor();
+});
+
 for (const path of ['plain','slash','kanban']) test(`${path} reviews a held draft and retries the same operator request`,async t => {
   const options = {deviceOperator:true,workspaceInit:{workspaceId:'workspace_local',state:'ready'},skills:[{name:'ticket',available:true,description:'Draft a ticket'}]};
   const initialize = `(${installManagerFixture})(${JSON.stringify(options)});(${installIntakeFixture})();`;
