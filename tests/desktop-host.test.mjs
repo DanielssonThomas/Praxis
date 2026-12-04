@@ -65,6 +65,9 @@ test("PAX-20 real host reads retain redacted failure and recovery in reopened Ac
   }, 'praxis-manager');
   const headers = {authorization:`Bearer ${token}`,origin:new URL(origin).origin,'content-type':'application/json'};
   const observe = data => fetch(new URL('/api/activity/observe-read',origin),{method:'POST',headers,body:JSON.stringify(data)});
+  const operations = (operationId, authorization = headers.authorization) => fetch(new URL('/api/activity/operations', origin), {
+    method: 'POST', headers: { ...headers, authorization }, body: JSON.stringify({ operationId }),
+  });
   const get = path => fetch(new URL(path,origin),{headers});
   const workspaceId = 'workspace_read';
   const db = join(home,'state.sqlite');
@@ -87,6 +90,14 @@ test("PAX-20 real host reads retain redacted failure and recovery in reopened Ac
     const failed = await get(path);
     assert.equal(failed.ok,false);
     assert.equal(await (await observe({...start,workspaceId,phase:'unavailable'})).json(),workspaceId);
+    const history = await operations(start.operationId);
+    assert.equal(history.status, 200);
+    const scoped = await history.json();
+    assert.equal(scoped.workspaceId, workspaceId);
+    assert.equal(scoped.operations[0]?.operationId, start.operationId);
+    assert.equal(scoped.operations[0]?.kind, 'failure');
+    assert.doesNotMatch(JSON.stringify(scoped), /INVALID-SETTINGS|fixture-key/);
+    assert.equal((await operations(start.operationId, 'Bearer absent')).status, 401);
     const retry = {...start,workspaceId,attempt:2};
     assert.equal((await observe({...retry,workspaceId:'workspace_other'})).status,409);
     assert.equal(await (await observe(retry)).json(),workspaceId);
@@ -98,6 +109,9 @@ test("PAX-20 real host reads retain redacted failure and recovery in reopened Ac
     if (catalog) assert.deepEqual(data,[{name:'restored',description:'',available:true}]);
     else assert.deepEqual([data.projectPreparation,data.workerApplicationCapacity],['on_demand',3]);
     assert.equal(await (await observe({...retry,phase:'success'})).json(),workspaceId);
+    const current = await (await operations(start.operationId)).json();
+    assert.deepEqual(current.operations.map(({ attempt, kind }) => [attempt, kind]),
+      [[2, 'success'], [2, 'recovery'], [1, 'failure'], [1, 'start']]);
   }
   host.stdin.end(); await exit;
   store = new OperationalStore(db);

@@ -1,4 +1,4 @@
-import { Injectable } from "@angular/core";
+import { Injectable, signal } from "@angular/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { Channel, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -12,7 +12,7 @@ export type {
   ActivityCard, DecideActivityRequest, ManagerAction, ManagerCatalogEntry, ManagerCatalogKind, ManagerConnection, ManagerContext,
   ManagerFrame, ManagerMessage, ManagerResource, ManagerTurnRequest, ManagerWorkspaceInit,
   ManagerWorkflowRequest_Deserialize, ManagerWorkflowView_Serialize, WorkflowConcern, WorkflowProposal, WorkflowReviewState, WorkflowSource,
-  OperatorDecision, OverviewPane, OverviewProjection, SessionControl, SessionControlRequest,
+  OperationFeed, OperationObservation, OperatorDecision, OverviewPane, OverviewProjection, SessionControl, SessionControlRequest,
   SetupAgentImportChoice, SetupAgentImportPreview, SetupAgentImportSource, SetupCodexStatus, SetupConnectionTest, SetupEffort,
   SetupEnvironment, SetupInventory, SetupModelChoice, SetupProviderKind,
   SetupProgress, SetupProviderPage, UsageMeasurement, WorkflowError,
@@ -69,12 +69,14 @@ class ObservedRead {
         else if (this.receipt()?.operationId === operationId) localStorage.removeItem(this.key);
       } catch { /* In-memory retry remains available. */ }
     }
-    return {result, details, historyUnavailable};
+    return {result, details, historyUnavailable, operationId: !historyUnavailable && typeof workspaceId === "string" ? operationId : undefined};
   }
 }
 
 @Injectable({ providedIn: "root" })
 export class DesktopBridge {
+  private readonly workspaceChange = signal(0);
+  readonly workspaceRevision = this.workspaceChange.asReadonly();
   observedRead(feature: ReadFeature) { return new ObservedRead(this, feature); }
   readonly available = isTauri();
   // Match the native Tauri defaults until the window reports its decorations.
@@ -104,6 +106,7 @@ export class DesktopBridge {
   readonly unlockActivity = commands.unlockActivity;
   readonly lockActivity = commands.lockActivity;
   readonly readActivity = commands.readActivity;
+  readonly readActivityOperations = (operationId?: string) => commands.readActivityOperations(operationId ?? null);
   readonly observeRead = commands.observeRead;
   readonly inspectActivity = commands.inspectActivity;
   readonly decideActivity = commands.decideActivity;
@@ -124,7 +127,11 @@ export class DesktopBridge {
   readonly unlockWorkspaceRegistry = commands.unlockWorkspaceRegistry;
   readonly createWorkspace = commands.createWorkspace;
   readonly workspaceRelocation = commands.workspaceRelocation;
-  readonly selectWorkspace = commands.selectWorkspace;
+  readonly selectWorkspace = async (selection: Parameters<typeof commands.selectWorkspace>[0]) => {
+    const result = await commands.selectWorkspace(selection);
+    if (result.status === "ok") this.workspaceChange.update((revision) => revision + 1);
+    return result;
+  };
   readonly chooseWorkspaceOnboarding = commands.chooseWorkspaceOnboarding;
   readonly pickWorkspaceRoot = commands.pickWorkspaceRoot;
   readonly readProviderInvestigation = commands.readProviderInvestigation;

@@ -1,4 +1,4 @@
-import { afterNextRender, Component, computed, effect, inject, Injector, signal, viewChild } from "@angular/core";
+import { afterNextRender, Component, computed, effect, inject, Injector, signal, untracked, viewChild } from "@angular/core";
 import { Title } from "@angular/platform-browser";
 import { NavigationEnd, Router, RouterOutlet } from "@angular/router";
 import { DOCUMENT } from '@angular/common';
@@ -32,6 +32,7 @@ export class ShellTemplate {
   protected readonly access = inject(WorkspaceAccessService);
   protected readonly navigation = inject(ShellNavigationService);
   protected readonly activity = inject(ActivityService);
+  protected readonly activityVisible = computed(() => this.access.open() || this.access.enrolling());
   protected readonly views = views;
   protected readonly feedback = signal("");
   private updating = false;
@@ -47,8 +48,8 @@ export class ShellTemplate {
       }
     });
     effect(() => {
+      if (!this.activityVisible()) untracked(() => this.activity.close());
       if (!this.access.open()) {
-        this.activity.close();
         if (this.navigation.view().id !== "health") this.title.setTitle("Setup — Praxis");
       }
     });

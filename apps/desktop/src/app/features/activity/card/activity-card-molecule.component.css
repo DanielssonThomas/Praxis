@@ -18,22 +18,6 @@ h3 { font-size: 0.93rem; }
 p { color: var(--muted); font-size: 0.82rem; }
 .target-id { font-family: monospace; }
 
-.phase {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
-  color: var(--muted);
-  font-size: 0.75rem;
-}
-
-.phase span {
-  inline-size: 0.4rem;
-  block-size: 0.4rem;
-  flex: 0 0 auto;
-  border-radius: 50%;
-  background: currentColor;
-}
-
-article[data-state="attention"] .phase { color: var(--activity-attention); }
+praxis-operation-status { margin-block-end: 0.2rem; font-size: 0.75rem; }
 
 button { align-self: center; font-size: 0.83rem; }
