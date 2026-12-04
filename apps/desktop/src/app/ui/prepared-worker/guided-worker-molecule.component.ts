@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, inject, input, signal } from "@angular/core";
+import { Component, DestroyRef, computed, inject, input, linkedSignal, signal } from "@angular/core";
 import type { GuidedWorkerReview } from "../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
 import { ButtonAtom } from "../button/button-atom.component";
@@ -14,9 +14,9 @@ export class GuidedWorkerMolecule {
   readonly parentBusy = input.required<() => boolean>();
   readonly busy = signal(false);
   protected readonly disabled = computed(() => this.busy() || this.parentBusy()());
-  protected readonly selected = signal(false);
-  protected readonly notice = signal("");
-  protected readonly review = signal<GuidedWorkerReview | null>(null);
+  protected readonly selected = linkedSignal({ source: this.workspaceId, computation: () => false });
+  protected readonly notice = linkedSignal({ source: this.workspaceId, computation: () => "" });
+  protected readonly review = linkedSignal({ source: this.workspaceId, computation: (): GuidedWorkerReview | null => null });
   private readonly bridge = inject(DesktopBridge);
   private readonly destroyed = inject(DestroyRef);
 

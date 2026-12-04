@@ -51,6 +51,12 @@ function installFirstTicketFixture() {
   const invoke = window.__TAURI_INTERNALS__.invoke;
   window.__TAURI_INTERNALS__.invoke = (command, args) => {
     if (command === 'kanban_list' || command === 'kanban_unlock') {
+      const currentWorkspace = sessionStorage.getItem('first-ticket-fixture-workspace') ?? workspaceId;
+      if (currentWorkspace !== workspaceId) {
+        const other = { ...original, nativeId: 't_aabbccdf', task: { id: 'task_other_first', title: 'Other workspace first ticket' } };
+        return { tasks: [other], provider: { available: false }, selectedWorkspaceId: currentWorkspace,
+          firstTicket: { workspaceId: currentWorkspace, board, receiptId: 'intake_other', requestId, nativeId: other.nativeId } };
+      }
       const readback = sessionStorage.getItem('first-ticket-fixture');
       const observed = readback === 'original' ? verified
         : readback === 'wrong-board' ? { ...verified, board: 'b'.repeat(64) } : undefined;
@@ -144,6 +150,31 @@ test('a deferred Worker can be set up from the original first ticket after regis
   }]);
   await guide.getByRole('button', { name: 'Open first ticket' }).click();
   await page.getByRole('dialog', { name: 'Original first ticket' }).getByText('t_aabbccdd', { exact: true }).waitFor();
+});
+
+test('switching first-ticket workspaces requires a fresh dedicated Worker review', async t => {
+  const options = { deviceOperator: true, workspaceInit: { workspaceId: 'workspace_local', state: 'ready' }, skills: [] };
+  const initialize = `(${installManagerFixture})(${JSON.stringify(options)});(${installFirstTicketFixture})();(${installDeferredWorkerFixture})();`;
+  const page = await open(t, { width: 1280, height: 800 }, 'first-ticket-worker-scope', '#/kanban', { initialize });
+  const guide = page.getByRole('region', { name: 'First ticket' });
+  await guide.getByText('Set up a dedicated Worker', { exact: true }).click();
+  const worker = guide.getByRole('region', { name: 'Dedicated Worker' });
+  const review = worker.getByRole('button', { name: 'Review dedicated Worker' });
+  const select = worker.getByRole('button', { name: 'Use this Worker' });
+  await review.click();
+  await worker.getByRole('button', { name: 'Approve dedicated Worker' }).click();
+  await select.waitFor();
+  await page.evaluate(() => sessionStorage.setItem('first-ticket-fixture-workspace', 'workspace_other'));
+  await page.getByRole('button', { name: 'Refresh board' }).click();
+  await page.getByText('Other workspace first ticket', { exact: true }).waitFor();
+  assert.equal(await select.count(), 0, 'the previous workspace review cannot select a Worker here');
+  assert.deepEqual(await page.evaluate(() => window.firstTicketWorkerCalls), [
+    { approved: true, provider: null, agentImport: null, guidedWorker: 'approved-scope' },
+  ]);
+  await review.click();
+  await select.click();
+  await worker.getByText('Prepared Worker selected', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.firstTicketWorkerCalls.at(-1).workspaceId), 'workspace_other');
 });
 
 test('Manager offers the first-ticket entry only in its verified original workspace', async t => {
