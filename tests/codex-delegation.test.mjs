@@ -25,11 +25,11 @@ async function module(name) {
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "praxis-codex-dispatch-"));
+  const cleanup = new AsyncDisposableStack();
+  cleanup.defer(() => rm(root, { recursive: true, force: true }));
+  t.after(() => cleanup.disposeAsync());
   const store = new OperationalStore(join(root, "operational.sqlite"));
-  t.after(async () => {
-    store.close();
-    await rm(root, { recursive: true, force: true });
-  });
+  cleanup.defer(() => store.close());
   store.appendEvent({ schemaVersion: 1, id: requestId, kind: "action.requested", subject: action.target,
     occurredAt: new Date(now).toISOString(), details: { type: "action_request", actorId, action },
   });
@@ -38,7 +38,7 @@ async function fixture(t) {
       type: "action_lifecycle", requestId, actionId: action.id, transition: { stage: name, value },
     },
   });
-  return { root, store, stage };
+  return { root, store, stage, cleanup };
 }
 
 test("detached Codex launch requires an exact durable and unexpired operator approval", async (t) => {
@@ -57,7 +57,7 @@ test("detached Codex launch requires an exact durable and unexpired operator app
 });
 
 test("direct Codex approval names the exactly enrolled session and retains the settled identity after re-enrollment", async (t) => {
-  const { root, store } = await fixture(t);
+  const { root, store, cleanup } = await fixture(t);
   const { CodexDelegationService } = await module("");
   const database = join(root, "operational.sqlite");
   const configFile = join(root, "codex.json");
@@ -77,7 +77,7 @@ test("direct Codex approval names the exactly enrolled session and retains the s
   await enroll(sessionId);
   await writeFile(mcpFile, JSON.stringify({ schemaVersion: 1, database, grants }));
   const codex = new CodexDelegationService(configFile, mcpFile, database, "d".repeat(64));
-  t.after(() => codex.close());
+  cleanup.defer(() => codex.close());
   const service = new ApprovalService({
     store, loadGrants: async () => grants, runtime: {},
     taskDelegation: {
