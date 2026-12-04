@@ -1,6 +1,7 @@
-import { afterRenderEffect, Component, computed, ElementRef, inject, output, signal, viewChild } from "@angular/core";
+import { afterRenderEffect, Component, computed, ElementRef, inject, input, output, signal, viewChild } from "@angular/core";
 import type { ActivityCard, OperatorDecision } from "../../native/desktop-bridge.service";
 import { ButtonAtom } from "../../ui/button/button-atom.component";
+import { OperationObservationMolecule } from "../../ui/operation-card/operation-observation-molecule.component";
 import { OperatorUnlockMolecule } from "../../ui/operator-unlock/operator-unlock-molecule.component";
 import { ActivityService } from "./activity.service";
 import { approvalIsOpen, isActivityReview, matchesActivityReview } from "./activity-review.model";
@@ -10,14 +11,16 @@ import { ActivityReviewMolecule } from "./review/activity-review-molecule.compon
 
 @Component({
   selector: "praxis-activity-panel",
-  imports: [ButtonAtom, OperatorUnlockMolecule, ActivityCardMolecule, ActivityReviewMolecule],
+  imports: [ButtonAtom, OperatorUnlockMolecule, ActivityCardMolecule, ActivityReviewMolecule, OperationObservationMolecule],
   templateUrl: "./activity-panel-organism.component.html",
   styleUrl: "./activity-panel-organism.component.css",
 })
 export class ActivityPanelOrganism {
   readonly dismissed = output<void>();
+  readonly historyOnly = input(false);
 
   protected readonly activity = inject(ActivityService);
+  protected readonly historyNavigated = signal(false);
   protected readonly review = signal<ActivityReview | null>(null);
   protected readonly latest = computed(() => {
     const review = this.review();
@@ -37,16 +40,26 @@ export class ActivityPanelOrganism {
   });
 
   private readonly heading = viewChild.required<ElementRef<HTMLHeadingElement>>("heading");
+  private readonly historyHeading = viewChild<ElementRef<HTMLHeadingElement>>("historyHeading");
   private reviewButton?: HTMLButtonElement;
   private reviewCard?: HTMLElement;
 
   constructor() {
     afterRenderEffect(() => {
       if (this.activity.opened()) this.heading().nativeElement.focus();
+      else if (this.historyNavigated()) this.historyNavigated.set(false);
     });
     afterRenderEffect(() => {
-      if (!this.activity.unlocked() && this.review()) this.dismissReview();
+      const request = this.activity.selectedRequest();
+      const review = this.review();
+      if (review && (!this.activity.unlocked() || (request && request !== review.requestId))) this.dismissReview();
     });
+  }
+
+  protected showHistory(operationId?: string): void {
+    this.historyNavigated.set(true);
+    this.historyHeading()?.nativeElement.focus();
+    this.activity.selectOperation(operationId);
   }
 
   protected startReview(card: ActivityCard, trigger: HTMLButtonElement): void {

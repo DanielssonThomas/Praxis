@@ -42,7 +42,6 @@ h2 { margin: 0; font-size: 1.28rem; letter-spacing: -0.02em; }
   font-size: 0.86rem;
 }
 
-.lifecycle strong { color: var(--text); }
 .lifecycle p { margin: 0.2rem 0 0; }
 
 dl {
@@ -60,6 +59,9 @@ dl {
 dt { color: var(--muted); font-size: 0.73rem; }
 dd { margin: 0.1rem 0 0; }
 code { display: block; color: var(--accent); }
+
+details { margin-block: 0.75rem; }
+summary { cursor: pointer; }
 
 footer { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 

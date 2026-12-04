@@ -1,4 +1,6 @@
-use crate::models::activity::{ActivityCard, DecideActivityRequest, InspectActivityRequest};
+use crate::models::activity::{
+    ActivityCard, DecideActivityRequest, InspectActivityRequest, OperationFeed,
+};
 use crate::models::workflow_error::WorkflowError;
 use crate::services::{activity, host_http::HostClient};
 use crate::state::{host::ManagedHost, operator::OperatorSessions};
@@ -40,6 +42,17 @@ pub(crate) async fn read_activity(
     sessions: State<'_, OperatorSessions>,
 ) -> Result<Vec<ActivityCard>, WorkflowError> {
     activity::read(&client, &host, sessions.get(activity::SCOPE)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn read_activity_operations(
+    client: State<'_, HostClient>,
+    host: State<'_, ManagedHost>,
+    sessions: State<'_, OperatorSessions>,
+    operation_id: Option<String>,
+) -> Result<OperationFeed, WorkflowError> {
+    activity::read_operations(&client, &host, &sessions, operation_id.as_deref()).await
 }
 
 #[tauri::command]
