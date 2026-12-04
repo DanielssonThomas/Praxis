@@ -221,6 +221,10 @@ export class KanbanService {
           ? this.access.canRead("kanban") : this.access.acceptUnlock("kanban", credential);
         if (!authorized) return;
         this.board.set(result.data);
+        const first = result.data.firstTicket;
+        if (first?.nativeId && first.workspaceId === result.data.selectedWorkspaceId) {
+          void settlePending(first).catch(() => undefined);
+        }
         this.stage.set("ready");
         this.status.set(result.data.tasks.length ? "" : "No tasks on the selected Hermes board.");
       } else if (result.error?.kind === "operator_required") {

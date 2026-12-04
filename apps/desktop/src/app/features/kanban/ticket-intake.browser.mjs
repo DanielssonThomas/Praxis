@@ -37,6 +37,11 @@ function installIntakeFixture() {
 
 function installFirstTicketFixture() {
   const workspaceId = 'workspace_local';
+  const requestId = '88d9927a-18b5-485a-ae06-25b8c5577ef4';
+  if (!sessionStorage.getItem('first-ticket-marker-created')) {
+    localStorage.setItem(`praxis.held-intake.v1.${workspaceId}`, JSON.stringify({ id: requestId, digest: '0'.repeat(64) }));
+    sessionStorage.setItem('first-ticket-marker-created', '1');
+  }
   const board = 'a'.repeat(64);
   const original = { nativeId: 't_aabbccdd', task: { id: 'task_first', title: 'Original first ticket' }, links: [], status: 'done' };
   const verified = { workspaceId, board, canPrepare: false, admissionStatus: 'Review the exact result.',
@@ -52,7 +57,7 @@ function installFirstTicketFixture() {
       return { tasks: [{ ...original, execution: observed }, {
         ...original, nativeId: 't_aabbccde', task: { id: 'task_elsewhere', title: 'Different completed ticket' }, execution: verified,
       }], provider: { available: false }, selectedWorkspaceId: workspaceId,
-        firstTicket: { workspaceId, board, receiptId: 'intake_fixture', requestId: 'first-click', nativeId: original.nativeId } };
+        firstTicket: { workspaceId, board, receiptId: 'intake_fixture', requestId, nativeId: original.nativeId } };
     }
     return invoke(command, args);
   };
@@ -64,6 +69,7 @@ test('resumed guide opens only the verified result attached to the original firs
   const page = await open(t, { width: 1280, height: 800 }, 'first-ticket-exact-result', '#/kanban', { initialize });
   const guide = page.getByRole('region', { name: 'First ticket' });
   await guide.getByText('First ticket saved').waitFor({ timeout: 5000 });
+  await page.waitForFunction(() => localStorage.getItem('praxis.held-intake.v1.workspace_local') === null, { timeout: 5000 });
   assert.equal(await guide.getByRole('button', { name: 'Open verified result' }).count(), 0);
 
   await page.evaluate(() => sessionStorage.setItem('first-ticket-fixture', 'wrong-board'));
