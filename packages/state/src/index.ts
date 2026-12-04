@@ -40,7 +40,7 @@ export type {
 } from "./manager-collaborations.js";
 import type { ManagedDelegation, PreparedWorkerProfile } from "./manager-delegations.js";
 export { managementWorkSchema } from "./management.js";
-export type { ManagedDelegation, ManagedWorkflowAdoption, PreparedWorkerProfile } from "./manager-delegations.js";
+export type { HeldJiraAdmission, ManagedDelegation, ManagedWorkflowAdoption, PreparedWorkerProfile } from "./manager-delegations.js";
 export type { ManagementClaim, ManagementEntry, ManagementWork } from "./management.js";
 export { WorkspaceRegistryError } from "./workspaces.js";
 export { InvestigationStoreError } from "./provider-investigation.js";

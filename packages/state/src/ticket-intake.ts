@@ -58,7 +58,7 @@ export class TicketIntakeLedger {
     }, inside);
   }
 
-  preview(target: ImportTarget) { return this.observation(target)?.preview; }
+  preview(target: ImportTarget, inside = false) { return this.observation(target, inside)?.preview; }
 
   recover(board: string, workspaceId: string, requestId: string, digest: string) {
     if (this.selected() !== workspaceId) return;
@@ -81,10 +81,15 @@ export class TicketIntakeLedger {
 
   confirmedAdoption(board: string, nativeId: string, workspaceId: string) {
     if (this.selected() !== workspaceId) return;
-    const rows = this.db.prepare(`SELECT id,workspace,confirmed,payload FROM ticket_intakes WHERE board=? AND native_id=?
+    const rows = this.db.prepare(`SELECT id,workspace,source,confirmed,payload FROM ticket_intakes WHERE board=? AND native_id=?
       LIMIT 2`).all(board, nativeId);
     if (rows.length === 1 && rows[0].workspace === workspaceId && rows[0].confirmed === 1 && typeof rows[0].id === "string") {
-      return { intakeKey: rows[0].id, original: ticketIntakeRequestSchema.parse(JSON.parse(String(rows[0].payload))) };
+      const original = ticketIntakeRequestSchema.parse(JSON.parse(String(rows[0].payload)));
+      const source = rows[0].source ? JSON.parse(String(rows[0].source)) : undefined;
+      const jiraIssueId = original.source?.provider === "jira" && source?.provider === "jira" &&
+        original.source.site === source.site && typeof source.issueId === "string" && /^[0-9]{1,24}$/.test(source.issueId)
+        ? source.issueId : undefined;
+      return { intakeKey: rows[0].id, original, jiraIssueId };
     }
   }
 
