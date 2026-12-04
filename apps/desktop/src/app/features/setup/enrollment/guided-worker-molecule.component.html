@@ -7,14 +7,16 @@
       <p><strong>{{ worker.name }}</strong> uses <code>{{ worker.model }}</code> from {{ worker.provider }}.</p>
       <p>It can work with files in a prepared checkout and report only on its assigned task. You still approve each task separately.</p>
     }
-    @if (worker.status === "available") {
-      <button praxisButton type="button" class="primary" [disabled]="disabled()" (click)="approveWorker()">Approve dedicated Worker</button>
-    } @else if (worker.status === "ready") {
-      <button praxisButton type="button" class="primary" [disabled]="disabled()" (click)="selectWorker()">Use this Worker</button>
-    } @else {
-      <button praxisButton type="button" [disabled]="disabled()" (click)="reviewWorker()">Check Worker again</button>
-    }
-    <button praxisButton type="button" [disabled]="disabled()" (click)="cancelReview()">Cancel review</button>
+    <div class="actions">
+      @if (worker.status === "available") {
+        <button praxisButton type="button" class="primary" [disabled]="disabled()" (click)="approveWorker()">Approve dedicated Worker</button>
+      } @else if (worker.status === "ready") {
+        <button praxisButton type="button" class="primary" [disabled]="disabled()" (click)="selectWorker()">Use this Worker</button>
+      } @else {
+        <button praxisButton type="button" [disabled]="disabled()" (click)="reviewWorker()">Check Worker again</button>
+      }
+      <button praxisButton type="button" [disabled]="disabled()" (click)="cancelReview()">{{ worker.status === "available" ? "Cancel review" : "Close review" }}</button>
+    </div>
   } @else {
     <p>Prepare a Worker for your first ticket.</p>
     <button praxisButton type="button" [disabled]="disabled()" (click)="reviewWorker()">Review dedicated Worker</button>

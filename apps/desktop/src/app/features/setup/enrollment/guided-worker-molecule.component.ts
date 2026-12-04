@@ -7,6 +7,7 @@ import { ButtonAtom } from "../../../ui/button/button-atom.component";
   selector: "praxis-guided-worker",
   imports: [ButtonAtom],
   templateUrl: "./guided-worker-molecule.component.html",
+  styleUrl: "./guided-worker-molecule.component.css",
 })
 export class GuidedWorkerMolecule {
   readonly workspaceId = input.required<string>();
