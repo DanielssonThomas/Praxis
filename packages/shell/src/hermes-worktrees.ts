@@ -63,8 +63,8 @@ const retentionExplanation: Record<Allocation["retention"], string> = {
   unpublished: "Praxis retained unpublished changes.",
   modified: "Praxis retained checkout changes.",
   unverified: "Praxis retained the checkout because ownership or safety checks are incomplete.",
-  removing: "Praxis is checking a separately authorized checkout removal.",
-  removed: "The checkout was removed. Its records and verification history remain available.",
+  removing: "Hermes released the checkout and Praxis is applying the cleanup checks.",
+  removed: "Hermes released the clean checkout. It had no unpublished work, so Praxis removed it and kept its verification history.",
 };
 
 async function supportsWorkspaceChecks(record: Allocation): Promise<boolean> {
