@@ -9,6 +9,11 @@ export function desktopBrowserSelector(value) {
     /^apps\/desktop\/src\/app\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.browser\.mjs$/.test(value);
 }
 
+function focusedProfile(profile) {
+  return profile?.headlessChromium === true && Array.isArray(profile.browsers) &&
+    profile.browsers.length === 1 && profile.browsers[0] === 'chromium';
+}
+
 // Invoke only through the prepared-worktree runner, after it materializes approved source.
 export async function runBrowser({ source, build, run, npm, childEnv, receipt, selector, directory, guard }) {
   receipt.mode = 'browser';
@@ -17,6 +22,11 @@ export async function runBrowser({ source, build, run, npm, childEnv, receipt, s
     Object.assign(receipt, { cause, repair });
     throw new Error(`${cause}: ${repair}`);
   }
+
+  const profileUnavailable = () =>
+    fail('browser-profile-unavailable', 'Use the approved project declaration for headless Chromium.');
+  const manifest = JSON.parse(readFileSync(join(build, 'package.json'), 'utf8'));
+  if (!focusedProfile(manifest.praxisPreparation)) profileUnavailable();
 
   const cache = join(source, '.praxis-playwright');
   try { directory(cache); }
@@ -48,8 +58,12 @@ export async function runBrowser({ source, build, run, npm, childEnv, receipt, s
   const builtShell = join(build, 'packages/shell/dist');
   const load = path => import(pathToFileURL(join(builtShell, path)).href);
   const { qualifiedWorkerBrowsers } = await load('project-preparation/browser.js');
+  const { inspectProject } = await load('project-preparation/project.js');
   const { WorkerBrowserBinaries } = await load('worker-application/browser-binaries.js');
-  const prepared = await qualifiedWorkerBrowsers(build, ['chromium'], true, cache);
+  const project = await inspectProject(build, run).catch(profileUnavailable);
+  const profile = project.parsed.praxisPreparation;
+  if (!focusedProfile(profile)) profileUnavailable();
+  const prepared = await qualifiedWorkerBrowsers(build, profile.browsers, profile.headlessChromium, cache);
   if (!prepared) fail('browser-cache-incompatible', 'Prepare Chromium for the snapshot’s exact Playwright release.');
   const binaries = new WorkerBrowserBinaries(prepared.path, join(run, 'bin'), true);
   const artifacts = join(run, 'browser-artifacts');

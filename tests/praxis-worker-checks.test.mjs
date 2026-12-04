@@ -33,7 +33,9 @@ test('prepared checks build the exact commit outside source and reject invalid a
   const git = (cwd, ...args) => execFileSync('git', ['-c','user.name=Fixture','-c','user.email=test@example.invalid',...args], { cwd, encoding:'utf8' }).trim();
   git(repo,'init','-q');
   const build = `node build.cjs --isolated`;
-  writeFileSync(join(repo,'package.json'), JSON.stringify({name:'praxis',version:'1.0.0',scripts:{test:build,typecheck:build,build}}));
+  const project = {name:'praxis',version:'1.0.0',scripts:{test:build,typecheck:build,build},
+    praxisPreparation:{browsers:['chromium'],headlessChromium:true}};
+  writeFileSync(join(repo,'package.json'),JSON.stringify(project));
   writeFileSync(join(repo,'package-lock.json'), JSON.stringify({name:'praxis',version:'1.0.0',lockfileVersion:3,packages:{'':{name:'praxis',version:'1.0.0'}}}));
   writeFileSync(join(repo,'.gitignore'),'dist/\n');
   writeFileSync(join(repo,'.node-version'),process.versions.node);
@@ -89,6 +91,16 @@ test('prepared checks build the exact commit outside source and reject invalid a
   const staleReceipt = JSON.parse(readFileSync(stale.stdout.trim(),'utf8'));
   assert.equal(staleReceipt.cause,'browser-capture-stale');
   assert.deepEqual(staleReceipt.checks.map(({id,exitCode})=>[id,exitCode]),[['install',0],['build',1]]);
+  // A prepared cache has no authority once the captured manifest drops headless Chromium.
+  delete project.praxisPreparation;
+  writeFileSync(join(source,'package.json'),JSON.stringify(project));
+  const absentProfile = checkpointInput(source,new Map(),undefined,undefined,['.praxis-playwright']);
+  const unauthorized = spawnSync(process.execPath,[command,revision,'--checkpoint','d'.repeat(64),absentProfile.digest,
+    '--browser',browserTest],{cwd:source,encoding:'utf8'});
+  assert.equal(unauthorized.status,1,unauthorized.stderr);
+  const unauthorizedReceipt = JSON.parse(readFileSync(unauthorized.stdout.trim(),'utf8'));
+  assert.equal(unauthorizedReceipt.cause,'browser-profile-unavailable');
+  assert.deepEqual(unauthorizedReceipt.checks,[]);
   for (const extra of [['--native','C:/other'],['cargo test'],['--output']]) {
     const invalid = spawnSync(process.execPath,[command,revision,...extra],{cwd:source,encoding:'utf8'});
     assert.notEqual(invalid.status,0); assert.equal(invalid.stdout,'');
