@@ -45,7 +45,7 @@ def main(archive):
                         'const p = await import(process.argv[1]); await p.prepareConditionalTriageOwner(process.argv[2]);',
                         (here / 'package.mjs').as_uri(), str(root)], env=env, cwd=tmp, check=True)
         capability = probe(['--capability'])
-        assert capability == {'capability': 'conditional-triage-v2', 'revision': pin['upstreamRevision'],
+        assert capability == {'capability': 'conditional-triage-v3', 'revision': pin['upstreamRevision'],
                               'packageRevision': pin['packageRevision'], 'ownerSha256': pin['sourceSha256']['kanban_db.py']}
         for data in ('{', '{}', 'null'):
             assert probe([], data) == {'denied':'descriptor'}

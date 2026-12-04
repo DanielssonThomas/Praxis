@@ -72,9 +72,17 @@ pub(crate) struct ActivityResumeReview {
     run_id: String,
     native_id: String,
     reason: String,
+    block_kind: ActivityResumeBlockKind,
     guidance: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     jira_issue_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ActivityResumeBlockKind {
+    NeedsInput,
+    Transient,
 }
 
 #[derive(Deserialize, Serialize, Type)]

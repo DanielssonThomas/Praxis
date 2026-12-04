@@ -38,7 +38,10 @@ export interface TaskDelegation {
   execute(request: ActionRequest, scopeDigest: string): Promise<RuntimeSessionSnapshot>;
 }
 
-type ResumeReview = { role: string; runId: string; nativeId: string; reason: string; guidance: string; jiraIssueId?: string };
+type ResumeReview = {
+  role: string; runId: string; nativeId: string; reason: string; guidance: string; jiraIssueId?: string;
+  blockKind: "needs_input" | "transient";
+};
 export type ApprovalActivity = ActionRequest & { targetName?: string; resumeReview?: ResumeReview } & (
   | { state: "processing" }
   | { state: "attention"; approval: Approval; expiresAt: string }
@@ -413,7 +416,8 @@ export class ApprovalService {
     const scope = resume?.admission.scope;
     return { ...activity, ...(targetName !== undefined && { targetName }),
       ...(scope && { resumeReview: { role: scope.receiver, runId: String(scope.prior), nativeId: scope.card,
-        reason: scope.reason, guidance: scope.guidance, ...(resume.jira && { jiraIssueId: resume.jira.issueId }) } }) };
+        reason: scope.reason, blockKind: scope.blockKind, guidance: scope.guidance,
+        ...(resume.jira && { jiraIssueId: resume.jira.issueId }) } }) };
   }
 
   #activity(request: ActionRequest, grants: McpGrant[]): ApprovalActivity {

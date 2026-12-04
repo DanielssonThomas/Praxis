@@ -14,6 +14,10 @@ export class ManagerResumeMolecule {
   readonly requested = output<{ input: ResumeInput; form: HTMLFormElement }>();
   private submission?: ResumeInput;
 
+  protected resetSubmission(): void {
+    this.submission = undefined;
+  }
+
   protected submit(event: SubmitEvent): void {
     event.preventDefault();
     const form = event.currentTarget;

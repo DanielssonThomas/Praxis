@@ -32,7 +32,10 @@
       @if (resume.jiraIssueId) {
         <div><dt>Original Jira issue ID</dt><dd>{{ resume.jiraIssueId }}</dd></div>
       }
-      <div><dt>Held reason</dt><dd>{{ resume.reason }}</dd></div>
+      <div>
+        <dt>{{ resume.blockKind === "transient" ? "Repeated transient block" : "Repeated needs-input block" }}</dt>
+        <dd>{{ resume.reason }}</dd>
+      </div>
       <div><dt>Recovery guidance</dt><dd>{{ resume.guidance }}</dd></div>
     }
     <div>

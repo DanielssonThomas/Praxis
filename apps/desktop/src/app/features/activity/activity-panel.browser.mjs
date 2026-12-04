@@ -34,7 +34,7 @@ function installActivityFixture() {
           if (card?.phase.state !== "attention" || card.phase.approval.id !== request.approvalId) {
             throw { code: "conflict", message: "This approval no longer matches the reviewed action." };
           }
-          const status = card.action.kind === "task.delegate" ? "running" : "stopping";
+          const status = { "task.delegate": "running", "task.resume": "queued" }[card.action.kind] ?? "stopping";
           card.phase = request.decision === "deny" ? { state: "denied" }
             : { state: "resolved", native: { status } };
           return structuredClone(card);
@@ -103,6 +103,27 @@ test("Activity identifies delegated Codex work in review and after approval", as
   await dialog.getByRole("button", { name: "Approve once" }).click();
   await dialog.getByText("Codex reported the run as running.", { exact: true }).waitFor();
   assert.deepEqual(await decisions(page), [{ requestId, approvalId, decision: "approve" }]);
+});
+
+test("Activity shows the original transient attempt and exact guidance through resume approval", async (t) => {
+  const page = await openActivity(t, { width: 1120, height: 760 }, "activity-transient-resume");
+  const card = { ...pending(), requestId: "event_transient_resume", targetName: "Complete the held fixture marker",
+    action: { kind: "task.resume", target: { kind: "task", id: "task_fixture_marker" } },
+    resumeReview: { role: "fixture-worker", nativeId: "t_12345678", runId: "46", blockKind: "transient",
+      reason: "The marker needs an approved recovery value.", guidance: "Keep the original marker-only scope.", jiraIssueId: "12345" } };
+  await setFeed(page, card);
+  await unlock(page);
+  await inbox(page).getByRole("button", { name: "Review", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Review request", exact: true });
+  await dialog.getByText("Repeated transient block", { exact: true }).waitFor();
+  await dialog.getByText("fixture-worker · Hermes card t_12345678 · attempt 46", { exact: true }).waitFor();
+  await dialog.getByText(card.resumeReview.reason, { exact: true }).waitFor();
+  await dialog.getByText(card.resumeReview.guidance, { exact: true }).waitFor();
+  await dialog.getByText(card.resumeReview.jiraIssueId, { exact: true }).waitFor();
+  await capture(page, "activity-transient-resume");
+  await dialog.getByRole("button", { name: "Approve once", exact: true }).click();
+  await dialog.getByText("Hermes released the original card for its dispatcher.", { exact: true }).waitFor();
+  assert.deepEqual(await decisions(page), [{ requestId: card.requestId, approvalId, decision: "approve" }]);
 });
 
 test("closed Activity announces newly pending approvals across routes and clears them on lock", async (t) => {

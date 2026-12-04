@@ -9,10 +9,12 @@ def validate_triage_admission(request):
     operation, scope = request['operation'], request['scope']
     keys = {'board', 'card', 'prior', 'title', 'body', 'receiver', 'checkout', 'checkoutIdentity', 'reason', 'guidance'}
     if (not isinstance(operation, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,96}', operation)
-            or not isinstance(scope, dict) or set(scope) != keys
+            or not isinstance(scope, dict) or set(scope) not in (keys, keys | {'blockKind'})
             or type(scope['prior']) is not int or scope['prior'] < 1
             or any(not isinstance(scope[k], str) for k in keys - {'prior'})):
         return {'denied': 'descriptor'}
+    if scope.get('blockKind', 'needs_input') not in ('needs_input', 'transient'):
+        return {'denied': 'block-kind'}
     if not re.fullmatch('[a-f0-9]{16}:[a-f0-9]{32}', scope['checkoutIdentity']):
         return {'denied': 'checkout-identity'}
     if not isinstance(request['digest'], str) or not re.fullmatch('[a-f0-9]{64}', request['digest']):
@@ -43,6 +45,7 @@ def resume_admitted_triage(conn, request):
         return invalid
     operation, scope = request['operation'], request['scope']
     guidance = scope['guidance']
+    block_kind = scope.get('blockKind', 'needs_input')
     digest = hashlib.sha256(json.dumps(scope, sort_keys=True, ensure_ascii=False,
                                         separators=(',', ':')).encode()).hexdigest()
     card, prior = scope['card'], scope['prior']
@@ -90,9 +93,15 @@ def resume_admitted_triage(conn, request):
             return {'denied': 'prior-worker'}
         event = conn.execute("SELECT payload FROM task_events WHERE task_id=? AND run_id=? "
                              "AND kind='block_loop_detected' ORDER BY id DESC LIMIT 1", (card, prior)).fetchone()
-        if (not event or row['block_kind'] != 'needs_input' or json.loads(event[0]).get('kind') != 'needs_input'
-                or json.loads(event[0]).get('reason') != scope['reason'] or run['summary'] != scope['reason']):
+        block = json.loads(event[0]) if event else {}
+        if (row['block_kind'] != block_kind or block.get('kind') != block_kind
+                or block.get('reason') != scope['reason'] or run['summary'] != scope['reason']):
             return {'denied': 'reason'}
+        if ('blockKind' in scope and (block.get('source_status') not in ('ready', 'review')
+                or (block_kind == 'transient' and block.get('source_status') != 'ready')
+                or block.get('limit') != BLOCK_RECURRENCE_LIMIT or type(block.get('recurrences')) is not int
+                or block['recurrences'] != row['block_recurrences'] or block['recurrences'] < BLOCK_RECURRENCE_LIMIT)):
+            return {'denied': 'block-loop'}
         if redact_review_value(guidance) != guidance:
             return {'denied': 'guidance'}
         conn.execute("UPDATE tasks SET status='todo' WHERE id=?", (card,))

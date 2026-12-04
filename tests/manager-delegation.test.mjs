@@ -191,7 +191,7 @@ test('Manager offers Activity review for an exact settled block-loop triage atte
   assert.equal(f.board.submissions.length, 1, 'listing recovery must not submit another worker');
 });
 
-async function heldResumeFixture(t) {
+async function heldResumeFixture(t, blockKind = "needs_input") {
   const f = await fixture(t);
   const { workspaceId } = f;
   await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
@@ -202,7 +202,7 @@ async function heldResumeFixture(t) {
   const boardPath = join(dirname(f.database), "fixture-board.sqlite");
   const reason = "Controlled checkout guidance required";
   const held = { taskId: worker.native.taskId, status: "triage", runId: "2", outcome: "failed",
-    release: false, workerSettled: true, summary: reason, blockLoop: true, triage: { boardPath, title, body, reason } };
+    release: false, workerSettled: true, summary: reason, blockLoop: true, triage: { boardPath, title, body, reason, blockKind } };
   f.board.observed = held;
   const calls = [];
   let identity = "a".repeat(16) + ":" + "b".repeat(32);
@@ -225,7 +225,7 @@ async function heldResumeFixture(t) {
 }
 
 test("exact resume review opens fresh Activity and repeats the original approved Hermes card only once", async (t) => {
-  const f = await heldResumeFixture(t);
+  const f = await heldResumeFixture(t, "transient");
   const start = await f.request(f.input);
   assert.equal(start.status, 200);
   const requestId = start.body.resumeRequestId;
@@ -237,7 +237,7 @@ test("exact resume review opens fresh Activity and repeats the original approved
   assert.equal(review.action.kind, "task.resume");
   assert.equal(review.action.target.id, f.worker.taskId);
   assert.deepEqual(review.resumeReview, { role: f.worker.assignee, runId: "2", nativeId: f.worker.native.taskId,
-    reason: f.held.summary, guidance: f.input.guidance, jiraIssueId: "12345" });
+    reason: f.held.summary, blockKind: "transient", guidance: f.input.guidance, jiraIssueId: "12345" });
   const decision = { requestId, approvalId: review.approval.id, decision: "approve" };
   await assert.rejects(() => f.approvals.decide({ ...decision, requestId: f.input.requestId }), { code: "already_decided" });
   assert.equal((await f.approvals.decide(decision)).state, "resolved");
@@ -246,7 +246,7 @@ test("exact resume review opens fresh Activity and repeats the original approved
   assert.equal(f.board.submissions.length, 1);
   assert.deepEqual(f.calls[0].scope, { board: f.boardPath, card: f.worker.native.taskId, prior: 2,
     title: f.held.triage.title, body: f.worker.preparedBrief, receiver: f.worker.assignee, checkout: f.worker.path,
-    checkoutIdentity: "a".repeat(16) + ":" + "b".repeat(32), reason: f.held.summary, guidance: f.input.guidance });
+    checkoutIdentity: "a".repeat(16) + ":" + "b".repeat(32), reason: f.held.summary, blockKind: "transient", guidance: f.input.guidance });
 });
 
 test("resume refuses wrong, active, changed, denied and expired scope before the owner can mutate", async (t) => {
@@ -274,6 +274,13 @@ test("resume refuses wrong, active, changed, denied and expired scope before the
   const changed = await create();
   f.changeCheckout();
   await assert.rejects(() => f.approvals.decide({ requestId: changed.requestId, approvalId: changed.approvalId, decision: "approve" }), { code: "invalidated" });
+  const changedSource = await create();
+  await writeFile(join(f.worker.path, "marker.txt"), "A different retained patch\n");
+  await assert.rejects(() => f.approvals.decide({ requestId: changedSource.requestId, approvalId: changedSource.approvalId, decision: "approve" }), { code: "invalidated" });
+  await writeFile(join(f.worker.path, "out-of-scope.txt"), "An unapproved new path\n");
+  const outOfScope = await f.request({ ...f.input, submissionId: randomUUID() });
+  assert.equal(outOfScope.status, 409);
+  await rm(join(f.worker.path, "out-of-scope.txt"));
   const changedJira = await create();
   await writeFile(f.jiraPath, JSON.stringify({ ...f.jira, links: [{ ...f.jira.links[0], issueId: "77777" }] }));
   await assert.rejects(() => f.approvals.decide({ requestId: changedJira.requestId, approvalId: changedJira.approvalId, decision: "approve" }), { code: "invalidated" });

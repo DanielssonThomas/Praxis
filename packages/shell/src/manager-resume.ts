@@ -11,7 +11,7 @@ import { z } from "zod";
 import { localDelegationActor } from "./manager-delegation.js";
 import type { WorkerProfileAuthority } from "./manager-delegation.js";
 import { confirmedTaskApproval, taskActionRequest } from "./task-approval.js";
-import { inspectWorktreeRetention, workerChangedPaths } from "./worker-worktree-git.js";
+import { workerRecoverySource } from "./worker-worktree-git.js";
 
 type Request = Parameters<TaskDelegation["preview"]>[0];
 type Worker = NonNullable<ReturnType<OperationalStore["workerWorktrees"]["find"]>>["record"];
@@ -89,17 +89,16 @@ export class ManagerResumeService {
         native.triage.title !== original.title || native.triage.body !== worker.preparedBrief) throw invalidated();
     const checkoutIdentity = await this.board.triageOwner.checkoutIdentity(worker.path);
     if (!checkoutIdentity) throw invalidated();
-    await inspectWorktreeRetention(worker);
-    await workerChangedPaths(worker, original.ownedPaths);
+    const recoverySource = await workerRecoverySource(worker, original.ownedPaths).catch(() => { throw invalidated(); });
     const current = this.requireScope(input.requestId, input.workspaceId);
     if (current.worker.id !== worker.id || fingerprint(current.jira) !== fingerprint(jira)) throw invalidated();
     const scope: OwnerScope = {
       board: native.triage.boardPath, card: native.taskId, prior: Number(input.runId), title: native.triage.title,
       body: native.triage.body, receiver: worker.assignee, checkout: worker.path, checkoutIdentity,
-      reason: native.triage.reason, guidance: input.guidance,
+      reason: native.triage.reason, blockKind: native.triage.blockKind, guidance: input.guidance,
     };
     const digest = fingerprint(Object.fromEntries((Object.keys(scope) as (keyof OwnerScope)[]).sort().map(key => [key, scope[key]])));
-    const scopeDigest = fingerprint([worker.id, worker.scopeDigest, worker.source, original.ownedPaths, jira, digest]);
+    const scopeDigest = fingerprint([worker.id, worker.scopeDigest, worker.source, original.ownedPaths, recoverySource, jira, digest]);
     return { worker, jira, scope, digest, scopeDigest };
   }
 

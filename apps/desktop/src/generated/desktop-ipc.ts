@@ -99,6 +99,8 @@ export type ActivityCard_Serialize = {
 
 export type ActivityPhase = { state: "processing" } | { state: "attention"; approval: ApprovalReference; expiresAt: string } | { state: "resolved"; native: SessionSnapshot } | { state: "denied" } | { state: "expired"; reason: string } | { state: "invalidated"; reason: string } | { state: "refused"; reason: string } | { state: "uncertain"; reason: string } | { state: "escalated"; reason: string };
 
+export type ActivityResumeBlockKind = "needs_input" | "transient";
+
 export type ActivityResumeReview = ActivityResumeReview_Serialize | ActivityResumeReview_Deserialize;
 
 export type ActivityResumeReview_Deserialize = {
@@ -106,6 +108,7 @@ export type ActivityResumeReview_Deserialize = {
 	runId: string,
 	nativeId: string,
 	reason: string,
+	blockKind: ActivityResumeBlockKind,
 	guidance: string,
 	jiraIssueId?: string | null,
 };
@@ -115,6 +118,7 @@ export type ActivityResumeReview_Serialize = {
 	runId: string,
 	nativeId: string,
 	reason: string,
+	blockKind: ActivityResumeBlockKind,
 	guidance: string,
 	jiraIssueId?: string,
 };

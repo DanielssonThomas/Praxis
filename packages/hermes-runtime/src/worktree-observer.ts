@@ -33,24 +33,29 @@ export type NativeWorktreeObservation = {
   taskId: string; status: string; runId?: string; outcome?: "completed" | "failed" | "unknown";
   workerSettled: boolean; release: boolean; summary?: string;
   blockLoop?: true;
-  triage?: { boardPath: string; title: string; body: string; reason: string };
+  triage?: { boardPath: string; title: string; body: string; reason: string; blockKind: "needs_input" | "transient" };
   collaboration?: z.infer<typeof collaborationShape>;
 };
 const handoffItems = z.array(z.string().trim().min(1).max(350).refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value))).max(8).optional();
 const collaborationShape = z.strictObject({ facts: handoffItems, decisions: handoffItems, messages: handoffItems, evidence: handoffItems });
 const collaborationMetadata = z.object({ praxisCollaboration: collaborationShape });
 const recoveryReason = z.string().min(1).max(3000).refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value));
+const recoveryBlockKind = z.enum(["needs_input", "transient"]);
 
 function readTriage(database: DatabaseSync, card: string, run: z.infer<typeof runShape>, boardPath: string) {
   try {
-    const snapshot = z.object({ title: z.string().min(1).max(4000), body: z.string().max(64_000), block_kind: z.literal("needs_input") })
-      .safeParse(database.prepare("SELECT title,body,block_kind FROM tasks WHERE id=?").get(card));
+    const snapshot = z.object({ title: z.string().min(1).max(4000), body: z.string().max(64_000),
+      block_kind: recoveryBlockKind, block_recurrences: z.int().positive() })
+      .safeParse(database.prepare("SELECT title,body,block_kind,block_recurrences FROM tasks WHERE id=?").get(card));
     const reported = database.prepare("SELECT CASE WHEN length(payload)<=16384 THEN payload END AS payload FROM task_events "
       + "WHERE task_id=? AND run_id=? AND kind='block_loop_detected' ORDER BY rowid DESC LIMIT 1").get(card, run.id);
-    const event = z.object({ kind: z.literal("needs_input"), reason: recoveryReason })
+    const event = z.object({ kind: recoveryBlockKind, reason: recoveryReason, source_status: z.enum(["ready", "review"]),
+      recurrences: z.int().positive(), limit: z.int().min(2) })
       .safeParse(parseEvent(typeof reported?.payload === "string" ? reported.payload : null));
-    if (snapshot.success && event.success && run.summary === event.data.reason) {
-      return { boardPath, title: snapshot.data.title, body: snapshot.data.body, reason: event.data.reason };
+    if (snapshot.success && event.success && run.summary === event.data.reason && snapshot.data.block_kind === event.data.kind &&
+        (event.data.kind !== "transient" || event.data.source_status === "ready") &&
+        snapshot.data.block_recurrences === event.data.recurrences && event.data.recurrences >= event.data.limit) {
+      return { boardPath, title: snapshot.data.title, body: snapshot.data.body, reason: event.data.reason, blockKind: event.data.kind };
     }
   } catch { /* Older native boards may have no recovery evidence. */ }
 }

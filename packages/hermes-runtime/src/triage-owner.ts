@@ -10,7 +10,7 @@ const manifestSha256 = "3e650f99be8419c95e5bb63342bf546fef79ae09f1b5c0d04e24f2c7
 const sha256 = (data: string) => createHash("sha256").update(data).digest("hex");
 const checksum = z.string().regex(/^[a-f0-9]{64}$/);
 const capability = z.object({
-  capability: z.literal("conditional-triage-v2"), revision: z.string().regex(/^[a-f0-9]{40}$/),
+  capability: z.literal("conditional-triage-v3"), revision: z.string().regex(/^[a-f0-9]{40}$/),
   packageRevision: z.string(), ownerSha256: checksum,
 });
 const unavailable = {
@@ -39,6 +39,7 @@ export interface HermesTriageAdmission {
     checkoutIdentity: string;
     reason: string;
     guidance: string;
+    blockKind?: "needs_input" | "transient";
   };
 }
 

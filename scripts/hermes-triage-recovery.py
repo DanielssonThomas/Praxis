@@ -60,7 +60,7 @@ def invoke():
     from hermes_cli import kanban_db as owner
     from hermes_cli.kanban_db_connect import connect_closing
     if sys.argv[1:] == ['--capability']:
-        return {'capability': 'conditional-triage-v2', 'revision': pin['upstreamRevision'],
+        return {'capability': 'conditional-triage-v3', 'revision': pin['upstreamRevision'],
                 'packageRevision': pin['packageRevision'], 'ownerSha256': pin['sourceSha256']['kanban_db.py']}
     data = sys.stdin.buffer.read(131073)
     if sys.argv[1:] == ['--checkout-identity']:
