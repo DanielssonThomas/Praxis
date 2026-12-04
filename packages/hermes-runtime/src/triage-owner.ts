@@ -59,6 +59,8 @@ export interface HermesTriageAdmission {
     checkoutIdentity: string;
     reason: string;
     guidance: string;
+    blockKind?: "needs_input" | "transient";
+    maxRetries?: 1 | null;
   };
 }
 
@@ -108,7 +110,7 @@ export class HermesTriageOwner {
       const owner = await this.#recoveryCommand();
       if (owner) {
         const result = await this.#qualifyRecovery(owner);
-        if (result) return { available: true as const, ...result, binding: owner.binding };
+        if (result) return { available: true as const, ...result, binding: owner.binding, board: owner.board };
       }
     } catch { /* Missing or unusable Windows recovery package. */ }
     return unavailable;
@@ -181,7 +183,7 @@ export class HermesTriageOwner {
   async releaseAdmitted(admission: HermesTriageAdmission, recoveryBinding?: string): Promise<z.infer<typeof resultSchema>> {
     const owner = recoveryBinding === undefined ? await this.#qualifiedPackage() : await this.#recoveryCommand();
     if (!owner) return { unavailable: unavailable.reason };
-    if (recoveryBinding !== undefined && (!("binding" in owner) || owner.binding !== recoveryBinding)) {
+    if ("binding" in owner ? owner.binding !== recoveryBinding : owner.recovery || admission.scope.blockKind !== undefined) {
       return { unavailable: unavailable.reason };
     }
     const input = JSON.stringify(admission);
@@ -220,14 +222,15 @@ export class HermesTriageOwner {
       const source = dirname(venv);
       const manifest = (await readFile(join(source, "praxis-hermes-owner.json"), "utf8")).replace(/\r\n/g, "\n");
       const hash = sha256(manifest);
-      const archive = hash === archiveManifestSha256 || hash === recoveryManifest;
+      const recovery = hash === recoveryManifest;
+      const archive = hash === archiveManifestSha256 || recovery;
       const prepared = archive || hash === preparedManifestSha256;
       if (!prepared && hash !== triageManifestSha256) return;
       const pin = JSON.parse(manifest);
       if (basename(source) !== `hermes-agent-${pin.upstreamRevision}`) return;
       const helper = join(source, "praxis-hermes-triage-recovery.py");
       if (await realpath(helper) !== helper || sha256(await readFile(helper, "utf8")) !== pin.helperSha256) return;
-      return { python: join(scripts, "python.exe"), helper, pin, prepared, archive };
+      return { python: join(scripts, "python.exe"), helper, pin, prepared, archive, recovery };
     } catch { /* Regular Hermes installs may lack the managed owner package. */ }
   }
 

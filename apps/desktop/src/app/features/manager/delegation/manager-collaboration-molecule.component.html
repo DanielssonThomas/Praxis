@@ -53,6 +53,10 @@
               <p>Attempt {{ attempt.number }} · {{ attempt.task?.stage ?? attempt.phase }}</p>
               @if (attempt.detail) { <p>{{ attempt.detail }}</p> }
               @if (attempt.task?.approvalReason) { <p>{{ attempt.task?.approvalReason }}</p> }
+              @if (attempt.task?.resumeReview; as review) {
+                <ng-container [ngTemplateOutlet]="resumeForm()"
+                  [ngTemplateOutletContext]="{ $implicit: { requestId: attempt.requestId, review } }" />
+              }
               @if (attempt.task?.branch) { <p>Prepared branch <code>{{ attempt.task?.branch }}</code></p> }
               @if (attempt.task?.retention) { <p>Checkout retention {{ attempt.task?.retention }}</p> }
               @if (attempt.handoff; as handoff) {

@@ -94,6 +94,22 @@ function workers(page) {
   return page.getByRole("region", { name: "Session panes" }).getByRole("article");
 }
 
+test("Overview separates completed Hermes workers from verification review and real approval", async (t) => {
+  const view = projection(3);
+  const worktree = { preparation: "ready", retention: "review", revision: "a".repeat(40), branch: "praxis/worker/fixture" };
+  view.panes[0].runtime.snapshot.status = "completed";
+  view.panes[0].worktree = { ...worktree, verification: { runId: "7", status: "complete", detail: "Application verified." } };
+  view.panes[2].runtime.snapshot.status = "completed";
+  view.panes[2].worktree = { ...worktree, verification: { runId: "8", status: "review_required", detail: "Application prerequisites could not be qualified." } };
+  const page = await openOverview(t, { width: 1280, height: 800 }, "overview-prepared-worker-verification", 3, { 1: view });
+  const panes = workers(page);
+  await panes.nth(0).getByText("Completed · verified", { exact: true }).waitFor();
+  await panes.nth(1).getByText("Waiting for approval", { exact: true }).waitFor();
+  await panes.nth(2).getByText("Completed · verification needs review", { exact: true }).waitFor();
+  await panes.nth(2).getByRole("button", { name: /expand/i }).click();
+  await panes.nth(2).getByText("Application prerequisites could not be qualified.", { exact: true }).waitFor();
+});
+
 for (const motion of ["no-preference", "reduce"]) {
   test(`keyboard Manager–Overview worker round trip with ${motion} motion`, async (t) => {
     const initialize = `(${installFixture})(${JSON.stringify({ initial: projection(3), readOnly })})`;

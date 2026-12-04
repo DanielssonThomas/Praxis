@@ -7,6 +7,8 @@ import type { OperationStatus } from "../../../ui/operation-card/operation-card.
 import { OperationStatusAtom } from "../../../ui/operation-card/operation-status-atom.component";
 import { ActivityNavigation } from "../../../native/activity-navigation.service";
 import { ManagerCollaborationMolecule } from "./manager-collaboration-molecule.component";
+import { ManagerResumeMolecule } from "./manager-resume-molecule.component";
+import type { ResumeInput } from "./manager-resume.model";
 
 const availability = {
   workspace_required: "Select a workspace in Settings.",
@@ -29,7 +31,7 @@ const stageMessages: Record<string, string> = {
 @Component({
   selector: "praxis-manager-delegation",
   host: { "[class.panel-open]": "open()" },
-  imports: [ButtonAtom, ManagerCollaborationMolecule, OperationStatusAtom],
+  imports: [ButtonAtom, ManagerCollaborationMolecule, ManagerResumeMolecule, OperationStatusAtom],
   templateUrl: "./manager-delegation-organism.component.html",
   styleUrl: "./manager-delegation-organism.component.css",
 })
@@ -144,6 +146,11 @@ export class ManagerDelegationOrganism {
     }
   }
 
+  protected requestResume(requestId: string, { input, form }: { input: ResumeInput; form: HTMLFormElement }): void {
+    const workspaceId = this.data()?.workspaceId;
+    if (workspaceId) void this.run({ kind: "request_resume", workspaceId, requestId, ...input }, form);
+  }
+
   private async run(request: ManagerDelegationRequest_Deserialize, form?: HTMLFormElement): Promise<void> {
     if (!this.open() || this.busy()) return;
     const attempt = ++this.generation;
@@ -173,6 +180,9 @@ export class ManagerDelegationOrganism {
       } else if (request.kind === "record_collaboration_entry") {
         form?.reset();
         this.notice.set("Shared entry recorded.");
+      } else if (request.kind === "request_resume" && result.data.resumeRequestId) {
+        form?.reset();
+        this.notice.set("Resume requested. Open Activity to review the held attempt and guidance.");
       } else if (request.kind === "retry_verification") this.notice.set("Checking the retained worker result again.");
     } catch {
       if (attempt === this.generation) this.error.set("Prepared delegation is unavailable. Refresh and retry.");

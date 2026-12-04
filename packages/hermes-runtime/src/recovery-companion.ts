@@ -20,6 +20,7 @@ export interface HermesRecoveryPayload {
 
 export interface HermesRecoveryCommand {
   binding: string;
+  board: readonly [path: string, device: string, file: string];
   python: string;
   cwd: string;
   args: string[];
@@ -186,7 +187,7 @@ print(json.dumps(result))
 
 function command(runtime: { source: string; python: string }, binding: string,
   board: NonNullable<Awaited<ReturnType<typeof boardIdentity>>>, bundle = ""): HermesRecoveryCommand {
-  return { binding, python: runtime.python, cwd: runtime.source,
+  return { binding, board, python: runtime.python, cwd: runtime.source,
     args: ["-I", "-B", "-c", bootstrap, bundle, runtime.source, binding, recoveryManifest, originalManifest, JSON.stringify(board)] };
 }
 

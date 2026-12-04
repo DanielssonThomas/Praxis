@@ -18,6 +18,7 @@ const actionNames: Record<string, string> = {
   "session.inspect": "Inspect worker",
   "management.review": "Review background management",
   "task.delegate": "Delegate task",
+  "task.resume": "Resume prepared worker",
   "task.archive": "Archive original ticket",
 };
 
@@ -28,6 +29,7 @@ export function activityActionLabel(kind: string): string {
 export function activityDetail({ action, phase, scope }: ActivityCard): string {
   if (phase.state === "resolved") {
     const status = phase.native.status.replaceAll("_", " ");
+    if (action.kind === "task.resume") return "Hermes released the original card for its dispatcher.";
     if (action.kind === "task.archive") return "Hermes archived the exact reviewed ticket and run.";
     if (action.kind === "task.delegate" && !scope) return `Codex reported the run as ${status}.`;
     return phase.native.status === "stopping"

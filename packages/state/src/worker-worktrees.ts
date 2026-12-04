@@ -61,10 +61,11 @@ export type WorkerWorktreeRecord = {
   preparedBrief?: string;
   adoption?: WorkerCardAdoption;
   result?: ManagedWorkerResult;
+  resumeReview?: { role: string; runId: string; reason: string; unavailable?: string };
   native?: { taskId: string; status: string; runId?: string; outcome?: "completed" | "failed" | "unknown" };
 };
 type Transition = Partial<Pick<WorkerWorktreeRecord,
-  "preparation" | "dispatch" | "retention" | "staged" | "projectReadiness" | "preparedBrief" | "adoption" | "result" | "native" | "ownerPid">>;
+  "preparation" | "dispatch" | "retention" | "staged" | "projectReadiness" | "preparedBrief" | "adoption" | "result" | "native" | "ownerPid" | "resumeReview">>;
 
 export function workerDispatchScope(record: WorkerWorktreeRecord) {
   return { key: record.id, path: record.path, assignee: record.assignee, taskId: record.native?.taskId,

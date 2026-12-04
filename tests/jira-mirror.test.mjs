@@ -252,6 +252,17 @@ for (const predecessorStatus of ["done", "archived", "blocked"]) test(`prepared 
   row.status = "todo";
   assert.equal((await run()).matched, 1);
   assert.equal(writes.length, beforeTriage + 1);
+  row.status = "running";
+  row.runId = "10";
+  row.outcome = "unknown";
+  assert.equal((await run()).matched, 1, "The original prepared card has a confirmed new run");
+  assert.equal(issue.fields.status.name, "In Progress");
+  assert.equal((await run()).matched, 1, "A fresh reconciliation reads back the original Jira issue");
+  assert.deepEqual(writes.slice(beforeTriage), ["On Hold", "In Progress"]);
+  row.status = "triage";
+  row.outcome = "failed";
+  assert.equal((await run()).matched, 1);
+  assert.equal(issue.fields.status.name, "On Hold");
   row.taskId = "t_abcdefab";
   assert.equal((await run()).notices.length, 1);
   row.taskId = taskId;
