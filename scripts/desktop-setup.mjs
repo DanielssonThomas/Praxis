@@ -65,8 +65,10 @@ function validManagerProfile(profile) {
 
 function providerHomes(state) {
   const existing = existingHermesHomes();
-  return state?.prepared && !state.sharedCodexHome
-    ? [join(managerHome(root), "profiles", state.managerProfile), ...existing] : existing;
+  if (!state?.prepared || state.sharedCodexHome) return { homes: existing };
+  const prepared = { manager: join(managerHome(root), "profiles", state.managerProfile),
+    worker: join(workerHome(root), "profiles", workerProfile) };
+  return { homes: [prepared.manager, ...existing], prepared };
 }
 
 function agentImportTargets(profile, sharedHome) {
@@ -200,7 +202,7 @@ async function readModels(selection) {
         problem: "Hermes could not confirm your account’s model list. Refresh the models to try again." };
     }
     const state = await readConnection(root);
-    return { models: await hostedModelCatalog(selection?.kind, selection?.apiKey, fetch, providerHomes(state)), live: true, problem: null };
+    return { models: await hostedModelCatalog(selection?.kind, selection?.apiKey, fetch, providerHomes(state).homes), live: true, problem: null };
   } catch (error) {
     return { models: [], live: false, problem: error instanceof SetupProviderError ? error.message
       : "The model catalog is temporarily unavailable. Try refreshing the models." };
@@ -285,7 +287,7 @@ async function apply(selection, agentImport, progress, connectionUpdate) {
       }
       const models = selection ? await selectedSetupProfiles(selection, fetch, codex && {
         sharedHome: codex.sharedHome, models: () => readCodexModels(codex.sharedHome, state),
-      }, providerHomes(state)) : undefined;
+      }, { ...providerHomes(state), requireLive: connectionUpdate }) : undefined;
       const selectedCodexHome = models?.sharedCodexHome;
       if (selection && state?.sharedCodexHome && state.sharedCodexHome !== selectedCodexHome) {
         throw new SetupProviderError("This setup already uses profiles in the linked Hermes home. Restore its saved Codex sign-in to continue.");

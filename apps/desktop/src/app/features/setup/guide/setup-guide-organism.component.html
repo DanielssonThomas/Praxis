@@ -143,9 +143,12 @@
             @if (providerOption(); as selected) {
               <div class="provider-details">
                 @if (selected.kind === 'existingHermes') {
-                  <p>Use <code>{{ selected.managerModel }}</code> for both profiles.
-                    @if (selected.credentialDetected) { Praxis will use the detected API key. }
-                  </p>
+                  @if (selected.managerModel === selected.workerModel) {
+                    <p>Use <code>{{ selected.managerModel }}</code> for both profiles.</p>
+                  } @else {
+                    <p>Manager uses <code>{{ selected.managerModel }}</code>. Worker uses <code>{{ selected.workerModel }}</code>.</p>
+                  }
+                  @if (selected.credentialDetected) { <p>Praxis will use the detected API key.</p> }
                   @if (selected.credentialDetected || canRetryTest()) {
                     <label for="setup-existing-key">Replacement API key (optional)</label>
                     <input id="setup-existing-key" type="password" autocomplete="off" autocapitalize="off"

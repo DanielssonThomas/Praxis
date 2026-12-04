@@ -132,6 +132,32 @@ async function existingHermesModel(homes = existingHermesHomes()) {
   }
 }
 
+async function existingProfileChoices(homes, prepared) {
+  if (prepared) {
+    const [manager, worker] = await Promise.all([
+      existingHermesModel([prepared.manager]), existingHermesModel([prepared.worker]),
+    ]);
+    return manager && worker ? { manager, worker } : undefined;
+  }
+  const profile = await existingHermesModel(homes);
+  return profile && { manager: profile, worker: profile };
+}
+
+function existingModelChoices({ manager, worker }) {
+  const models = new Map();
+  for (const { model, effort } of [manager, worker]) {
+    const efforts = models.get(model.default) ?? new Set();
+    if (effort) efforts.add(effort);
+    models.set(model.default, efforts);
+  }
+  return [...models].map(([id, efforts]) => ({ id, efforts: [...efforts] }));
+}
+
+function sharesCredential({ manager, worker }) {
+  const endpoint = ({ model }) => JSON.stringify([model.provider, model.base_url ?? null, model.api_mode ?? null]);
+  return endpoint(manager) === endpoint(worker);
+}
+
 function officialEndpoint(value, origin) {
   return !value || URL.parse(value)?.origin === origin;
 }
@@ -173,19 +199,20 @@ function providerOption(kind, managerModel, workerModel, { managerEffort = null,
   return { kind, managerModel, workerModel, managerEffort, workerEffort, models, credentialDetected };
 }
 
-export async function setupProviderOptions(request = fetch, sharedCodexHome, homes) {
-  const existing = await existingHermesModel(homes);
+export async function setupProviderOptions(request = fetch, sharedCodexHome, { homes, prepared } = {}) {
+  const existing = await existingProfileChoices(homes, prepared);
   const options = [];
-  if (existing) options.push(providerOption("existingHermes", existing.model.default, existing.model.default, {
-    managerEffort: existing.effort, workerEffort: existing.effort, credentialDetected: Boolean(existing.key),
-    models: [{ id: existing.model.default, efforts: existing.effort ? [existing.effort] : [] }],
+  if (existing) options.push(providerOption("existingHermes", existing.manager.model.default, existing.worker.model.default, {
+    managerEffort: existing.manager.effort, workerEffort: existing.worker.effort,
+    credentialDetected: Boolean(existing.manager.key || existing.worker.key),
+    models: existingModelChoices(existing),
   }));
   options.push(providerOption("hermesCodex", openaiModels.managerModel, openaiModels.workerModel, {
     managerEffort: "high", workerEffort: "medium", credentialDetected: Boolean(sharedCodexHome),
   }));
   for (const [kind, { managerModel, workerModel }] of Object.entries(hosted)) {
     options.push(providerOption(kind, managerModel, workerModel, {
-      managerEffort: "high", workerEffort: "medium", credentialDetected: Boolean(hostedKey(kind, existing)),
+      managerEffort: "high", workerEffort: "medium", credentialDetected: Boolean(hostedKey(kind, existing?.manager)),
     }));
   }
   const localOptions = await Promise.all(Object.keys(local).map(async (kind) => {
@@ -272,7 +299,7 @@ async function probeExistingHermes(existing, apiKey, request) {
   return usable([{ id: model.default, efforts: effort ? [effort] : [] }]);
 }
 
-export async function testSetupProviderConnection({ kind, apiKey }, request = fetch, checkCodex, homes) {
+export async function testSetupProviderConnection({ kind, apiKey }, request = fetch, checkCodex, { homes, prepared } = {}) {
   try {
     if (kind === "hermesCodex") {
       const current = await checkCodex?.();
@@ -286,7 +313,7 @@ export async function testSetupProviderConnection({ kind, apiKey }, request = fe
         : unavailable("No local models were reachable. Start the model service, then retry.");
     }
     if (kind === "existingHermes") {
-      return await probeExistingHermes(await existingHermesModel(homes), apiKey, request);
+      return await probeProfileChoices(await existingProfileChoices(homes, prepared), apiKey, request);
     }
     return usable(await hostedModelCatalog(kind, apiKey, request, homes));
   } catch (error) {
@@ -295,6 +322,16 @@ export async function testSetupProviderConnection({ kind, apiKey }, request = fe
     }
     return unavailable("Praxis could not test this connection. Retry the check.");
   }
+}
+
+async function probeProfileChoices(existing, apiKey, request) {
+  if (!existing) return probeExistingHermes(undefined, apiKey, request);
+  if (apiKey != null && !sharesCredential(existing)) {
+    return unavailable("The saved profiles use different connections. Select a provider before replacing their keys.");
+  }
+  const distinct = new Set([existing.manager, existing.worker]);
+  const results = await Promise.all([...distinct].map((profile) => probeExistingHermes(profile, apiKey, request)));
+  return results.find(({ status }) => status !== "usable") ?? usable(existingModelChoices(existing));
 }
 
 async function verifyHostedModels(preset, names, key, request) {
@@ -327,24 +364,27 @@ function chosenEffort(value, fallback) {
   return effort;
 }
 
-export async function selectedSetupProfiles(selection, request = fetch, codex, homes) {
+export async function selectedSetupProfiles(selection, request = fetch, codex, { homes, prepared, requireLive = false } = {}) {
   if (selection.kind === "existingHermes") {
-    const existing = await existingHermesModel(homes);
-    if (!existing || selection.managerModel !== existing.model.default || selection.workerModel !== existing.model.default) {
+    const existing = await existingProfileChoices(homes, prepared);
+    if (!existing || selection.managerModel !== existing.manager.model.default || selection.workerModel !== existing.worker.model.default) {
       throw new SetupProviderError("The detected Hermes configuration changed. Scan again and select a provider.");
     }
     const supplied = selection.apiKey;
-    if (supplied != null) {
-      const observed = await probeExistingHermes(existing, supplied, request);
+    if (supplied != null || requireLive) {
+      const observed = await probeProfileChoices(existing, supplied, request);
       if (observed.status !== "usable") throw new SetupProviderError(observed.message, observed.status);
     }
-    const profile = { model: { ...existing.model }, effort: existing.effort };
-    const key = supplied ?? existing.key;
-    if (key) {
-      profile.key = { name: "PRAXIS_MODEL_KEY", value: key };
-      profile.model.api_key = "${PRAXIS_MODEL_KEY}";
-    }
-    return { manager: profile, worker: profile };
+    const scope = ({ model, effort, key }) => {
+      const profile = { model: { ...model }, effort };
+      const selectedKey = supplied ?? key;
+      if (selectedKey) {
+        profile.key = { name: "PRAXIS_MODEL_KEY", value: selectedKey };
+        profile.model.api_key = "${PRAXIS_MODEL_KEY}";
+      }
+      return profile;
+    };
+    return { manager: scope(existing.manager), worker: scope(existing.worker) };
   }
 
   const { kind, managerModel, workerModel, apiKey } = selection;
@@ -356,6 +396,9 @@ export async function selectedSetupProfiles(selection, request = fetch, codex, h
     const managerEffort = chosenEffort(selection.managerEffort, "high");
     const workerEffort = chosenEffort(selection.workerEffort, "medium");
     const catalog = await codex.models();
+    if (requireLive && !catalog?.live) {
+      throw new SetupProviderError("Hermes could not verify the current account’s model choices. Refresh the models before updating the connection.");
+    }
     if (catalog?.live) {
       for (const [id, effort] of [[managerModel, managerEffort], [workerModel, workerEffort]]) {
         const model = catalog.models.find((option) => option.id === id);

@@ -70,15 +70,59 @@ test("the approved local repair verifies a replacement key before offering it to
     return options.headers.authorization === "Bearer fixture-replacement"
       ? Response.json({ data: [{ id: "repair-model" }] }) : new Response("", { status: 401 });
   };
-  assert.equal((await setupProviders.testSetupProviderConnection({ kind: "existingHermes" }, request, undefined, [home])).status,
+  assert.equal((await setupProviders.testSetupProviderConnection({ kind: "existingHermes" }, request, undefined, { homes: [home] })).status,
     "needsCredential");
   const selection = { kind: "existingHermes", managerModel: "repair-model", workerModel: "repair-model" };
-  await assert.rejects(selectedSetupProfiles({ ...selection, apiKey: "fixture-rejected" }, request, undefined, [home]),
+  await assert.rejects(selectedSetupProfiles(selection, request, undefined, { homes: [home], requireLive: true }),
     /rejected the API key/i);
-  const repair = await selectedSetupProfiles({ ...selection, apiKey: "fixture-replacement" }, request, undefined, [home]);
+  await assert.rejects(selectedSetupProfiles({ ...selection, apiKey: "fixture-rejected" }, request, undefined, { homes: [home] }),
+    /rejected the API key/i);
+  const repair = await selectedSetupProfiles({ ...selection, apiKey: "fixture-replacement" }, request, undefined, { homes: [home] });
   assert.equal(repair.manager.model.api_key, "${PRAXIS_MODEL_KEY}");
   assert.equal(repair.worker.key.value, "fixture-replacement");
   assert.equal(await readFile(dotenv, "utf8"), "FIXTURE_KEY=fixture-expired\n");
+});
+
+test("a managed Codex connection update requires a current account model catalog", async () => {
+  const selection = { kind: "hermesCodex", managerModel: "gpt-5.4", workerModel: "gpt-5.4" };
+  const codex = { sharedHome: "/scoped-fixture", models: async () => ({ live: false, models: [] }) };
+  await assert.rejects(selectedSetupProfiles(selection, fetch, codex, { requireLive: true }),
+    /could not verify the current account/);
+});
+
+test("repair retains distinct Manager and worker model and effort settings", async (t) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "praxis-dual-role-repair-")));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
+  const manager = join(home, "manager");
+  const worker = join(home, "worker");
+  const modelHome = async (directory, model, effort, port) => {
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, "config.yaml"), JSON.stringify({
+      model: { provider: "custom", default: model, base_url: `http://127.0.0.1:${port}/v1`, api_key: "${FIXTURE_KEY}" },
+      agent: { reasoning_effort: effort },
+    }));
+    await writeFile(join(directory, ".env"), "FIXTURE_KEY=fixture-previous\n");
+  };
+  await modelHome(manager, "manager-fixture", "high", 18805);
+  await modelHome(worker, "worker-fixture", "low", 18805);
+  const request = async (value, options) => {
+    const url = new URL(value);
+    if (url.pathname !== "/v1/models") return Response.json({ models: [] });
+    if (url.port !== "18805") throw new Error("The replacement key reached a different profile endpoint.");
+    if (!options.headers) return Response.json({ data: [] });
+    assert.equal(options.headers.authorization, "Bearer fixture-replacement");
+    return Response.json({ data: [{ id: "manager-fixture" }, { id: "worker-fixture" }] });
+  };
+  const managed = { manager, worker };
+  const [discovered] = await setupProviderOptions(request, undefined, { homes: [manager], prepared: managed });
+  assert.deepEqual([discovered.managerModel, discovered.workerModel, discovered.managerEffort, discovered.workerEffort],
+    ["manager-fixture", "worker-fixture", "high", "low"]);
+  const selection = { kind: "existingHermes", managerModel: "manager-fixture", workerModel: "worker-fixture", apiKey: "fixture-replacement" };
+  const repair = await selectedSetupProfiles(selection, request, undefined, { prepared: managed });
+  assert.deepEqual([repair.manager.model.default, repair.worker.model.default, repair.manager.effort, repair.worker.effort],
+    ["manager-fixture", "worker-fixture", "high", "low"]);
+  await modelHome(worker, "worker-fixture", "low", 18806);
+  await assert.rejects(selectedSetupProfiles(selection, request, undefined, { prepared: managed }), /different connections/);
 });
 
 test("approved Setup recovers an empty marker left before an interrupted owner publication", async (t) => {
