@@ -9,7 +9,7 @@ import { archiveAdmission, archiveReceipt, matchesArchiveReceipt, type HermesArc
 const run = promisify(execFile);
 const triageManifestSha256 = "3e650f99be8419c95e5bb63342bf546fef79ae09f1b5c0d04e24f2c707e6816e";
 const preparedManifestSha256 = "b60eabee1addf23041d729d857cb6e285d0f7945b30716eb08aea86e54a08c9a";
-const archiveManifestSha256 = "e5f0e9f885f7f9415d817ff2d0039ee91118bc6a9d94c0508249124c3b888cb5";
+const archiveManifestSha256 = "4e942db09246d829cc910e1ab461d8e00660bd2fbed949f64ecf3cf95382b7e3";
 const sha256 = (data: string) => createHash("sha256").update(data).digest("hex");
 const checksum = z.string().regex(/^[a-f0-9]{64}$/);
 const capabilityMetadata = z.object({

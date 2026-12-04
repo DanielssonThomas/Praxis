@@ -13,7 +13,7 @@ if not sys.argv[1:]:
 
 from hermes_cli import kanban_db as owner
 from hermes_cli.kanban_db_connect import connect_closing, init_db
-from hermes_cli.kanban_db_dispatch import _process_fingerprint
+from hermes_cli.kanban_db_dispatch import _process_fingerprint, adopt_worker_pid
 
 
 root = Path(os.environ["QUALIFICATION_ROOT"]).resolve(strict=True)
@@ -105,6 +105,29 @@ def exercise(invoke, baseline=False):
             finally:
                 child.terminate()
                 child.wait(timeout=5)
+
+        # Exercise the actual task fields Hermes preserves after a native completion.
+        completed_with_worker = new_card(connection)
+        settled_run = claim(connection, completed_with_worker)
+        with subprocess.Popen([sys.executable, "-I", "-B", "-c", "import time; time.sleep(20)"],
+                              creationflags=subprocess.CREATE_NO_WINDOW) as registered:
+            try:
+                birth = _process_fingerprint(registered.pid)
+                assert birth and adopt_worker_pid(connection, completed_with_worker, settled_run, registered.pid)
+                complete(connection, completed_with_worker, settled_run)
+                row = connection.execute("SELECT worker_pid,worker_started_at FROM tasks WHERE id=?",
+                                         (completed_with_worker,)).fetchone()
+                assert row["worker_pid"] is None and row["worker_started_at"] == birth
+                proof(connection, completed_with_worker, settled_run, registered, birth)
+                reviewed_registered = request(completed_with_worker, settled_run, operation="registered-worker-archive")
+                assert invoke(connection, reviewed_registered) == {"denied": "worker-unsettled"}
+                assert registered.poll() is None
+            finally:
+                registered.terminate()
+                registered.wait(timeout=5)
+        registered_history = history(connection, completed_with_worker)
+        assert invoke(connection, reviewed_registered).get("archived") == "archived"
+        assert history(connection, completed_with_worker) == registered_history
 
         result = invoke(connection, expected)
         assert result == dict(operation=expected["operation"], digest=expected["digest"], approval="a" * 64,

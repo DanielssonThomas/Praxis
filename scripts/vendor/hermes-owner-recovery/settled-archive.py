@@ -97,13 +97,13 @@ def archive_reviewed_run(connection, request):
                 return receipt
             return {"denied": "operation-conflict"}
         task = connection.execute(
-            "SELECT status,claim_lock,claim_expires,worker_pid,worker_started_at,current_run_id FROM tasks WHERE id=?",
+            "SELECT status,claim_lock,claim_expires,worker_pid,current_run_id FROM tasks WHERE id=?",
             (card,),
         ).fetchone()
         if not task:
             return {"denied": "card"}
         if task["status"] == "running" or any(task[key] is not None for key in (
-                "claim_lock", "claim_expires", "worker_pid", "worker_started_at", "current_run_id")):
+                "claim_lock", "claim_expires", "worker_pid", "current_run_id")):
             return {"denied": "live-claim"}
         if task["status"] != "done":
             return {"denied": "state"}

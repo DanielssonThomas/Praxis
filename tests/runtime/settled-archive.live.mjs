@@ -17,8 +17,8 @@ test("the pinned Windows owner archives and replays one exact settled native run
   assert.ok(executable && process.platform === "win32", "Supply the reviewed disposable Windows Hermes launcher");
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-settled-archive-")));
   assert.match(root, /^D:\\/i, "Use a private fixture root on D:");
-  const home = await mkdir(join(root, "profile"), { recursive: true });
-  const checkout = await mkdir(join(root, "checkout"), { recursive: true });
+  const home = await realpath(await mkdir(join(root, "profile"), { recursive: true }));
+  const checkout = await realpath(await mkdir(join(root, "checkout"), { recursive: true }));
   const canComplete = Promise.withResolvers();
   let completions = 0;
   const provider = await providerFixture(({ tools = [], messages = [] }) => {
@@ -35,6 +35,7 @@ test("the pinned Windows owner archives and replays one exact settled native run
   });
   let gateway;
   t.after(async () => {
+    canComplete.resolve();
     try { await provider.close(); } finally { await stopProcess(gateway); }
     t.diagnostic("Retained disposable qualification workspace: " + root);
   });
