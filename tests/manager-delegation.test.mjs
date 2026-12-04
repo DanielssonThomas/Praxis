@@ -1016,6 +1016,141 @@ test("the approved held-card dispatch retains its exact adoption when the native
   } finally { resumed.close(); }
 });
 
+test("Daily plan qualifies two named lanes without changing the Manager profile", { timeout: 55_000 }, async (t) => {
+  const f = await fixture(t);
+  const { workspaceId } = f;
+  assert.equal((await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name })).status, 200);
+  const board = f.board.intakeBoard = "four-ticket-board";
+  const revision = (await f.git("rev-parse", "HEAD")).stdout.trim();
+  const held = new Map();
+  f.board.readIntake = (key, expected) => {
+    const item = held.get(key);
+    if (!item) return;
+    return { nativeId: item.card, status: item.status ?? "blocked", assignee: item.assignee ?? null, started: Boolean(item.runId),
+      contentMatches: expected?.title === item.title && expected.body === item.requirements };
+  };
+  const tickets = ["A", "B", "C", "D"].map((letter, index) => {
+    const nativeId = "t_aabb123" + index;
+    const input = { workspaceId, requestId: "four-ticket-" + letter, title: "Ticket " + letter,
+      requirements: "Keep the approved " + letter + " scope." };
+    const { id } = f.store.ticketIntake.reserve(board, input);
+    assert.ok(f.store.ticketIntake.bind(id, nativeId, true));
+    held.set(id, { ...input, card: nativeId });
+    return { ticketId: board + ":" + nativeId, repositoryId: f.payload.repositoryId, checkoutId: f.payload.checkoutId,
+      base: f.payload.base, revision, paths: [letter + ".txt"], acceptance: ["Preserve the selected source."],
+      priority: 10 - index, minutes: 3, costMicros: 50 };
+  });
+  tickets[2].contracts = ["shared-check"];
+  tickets[2].integrationGates = [tickets[0].ticketId];
+  tickets[0].contracts = ["shared-check"];
+  const config = {
+    version: 2, enabled: true, workspaceId, zone: "UTC", opensAt: new Date(Date.now() - 60_000).toISOString(),
+    closesAt: new Date(Date.now() + 60 * 60_000).toISOString(), lanes: [f.profile.name, f.second.name],
+    budget: { period: "four-ticket-day", currency: "USD", allowanceMicros: 500 }, tickets,
+  };
+  const configurePlan = () => writeFile(join(dirname(f.database), "daily-plan-dispatch.json"), JSON.stringify(config));
+  await configurePlan();
+  const preview = await f.runtime.dailyDispatchPreview();
+  assert.ok(preview?.enabled);
+  assert.deepEqual(preview.opportunities.map(draft => draft.planned.hold.ticketId).sort(),
+    [tickets[0].ticketId, tickets[1].ticketId].sort());
+  assert.deepEqual(preview.opportunities.map(draft => draft.planned.hold.workerId).sort(), [f.profile.name, f.second.name].sort());
+  const gated = preview.view.tickets.find(ticket => ticket.title === "Ticket C");
+  assert.equal(gated.blocker, tickets[0].ticketId);
+  assert.match(gated.reason, /Integration evidence required/);
+  assert.equal(f.store.managerDelegations.profile(workspaceId).identity, f.profile.identity);
+  assert.deepEqual(f.board.submissions, []);
+
+  const starts = [];
+  const checkoutIdentity = "a".repeat(16) + ":" + "b".repeat(32);
+  f.board.triageOwner = { preparedCapability: async () => ({ available: true }), checkoutIdentity: async () => checkoutIdentity };
+  f.board.prepareHeldCardAdoption = async (operation, requested) => {
+    const scope = { ...requested, board: join(dirname(f.database), "fixture-replan.sqlite") };
+    return { operation, scope, digest: hash(JSON.stringify(scope)) };
+  };
+  f.board.adoptPreparedWorktree = async ({ scope }) => {
+    const item = held.get(scope.intakeKey);
+    assert.equal(item.card, scope.card);
+    assert.equal(item.status, undefined);
+    item.assignee = scope.receiver;
+    item.status = "running";
+    item.runId = String(starts.length + 1);
+    starts.push({ card: item.card, lane: item.assignee, path: scope.checkout });
+    return { card: item.card, released: "running" };
+  };
+  const observed = scoped => {
+    const item = [...held.values()].find(record => record.card === scoped.adoption?.card);
+    if (!item?.runId) return;
+    return { taskId: item.card, runId: item.runId, status: item.status, workerSettled: item.status === "done",
+      ...(item.status === "done" && { outcome: "completed" }), release: false };
+  };
+  f.board.observePreparedWorktree = async scoped => observed(scoped);
+  f.board.observePreparedWorktrees = scopes => new Map(scopes.map(scoped => [scoped.key, observed(scoped)]));
+
+  const ask = async draft => {
+    const { planned, revision, profile: _profile, ...scope } = draft;
+    const receipt = await createDailyPlanDelegation(scope, planned, revision, randomUUID(), f.store, f.database,
+      () => f.runtime.confirmDailyDispatch(draft),
+      { workers: f.workers, reviewHeldTicket: (id, ticket) => f.runtime.reviewHeldTicket(id, ticket) });
+    const activity = await f.approvals.inspect(receipt.requestId);
+    assert.equal(activity.state, "attention");
+    return { receipt, activity };
+  };
+  const approve = async ({ receipt, activity }) => {
+    const result = await f.approvals.decide({ requestId: receipt.requestId, approvalId: activity.approval.id, decision: "approve" });
+    assert.equal(result.state, "resolved");
+    return f.store.workerWorktrees.findRequest(receipt.requestId).record;
+  };
+  const pick = (snapshot, letter) => snapshot.opportunities.find(draft => draft.objective === "Ticket " + letter);
+  const A = await ask(pick(preview, "A"));
+  const B = await ask(pick(preview, "B"));
+  assert.deepEqual(starts, []);
+  const first = await approve(A);
+  const second = await approve(B);
+  assert.equal(first.native.taskId, starts[0].card);
+  assert.equal(second.native.taskId, starts[1].card);
+  assert.notEqual(await realpath(first.path), await realpath(second.path));
+  assert.notEqual(first.assignee, second.assignee);
+  assert.equal(f.store.managerDelegations.profile(workspaceId).identity, f.profile.identity);
+  assert.equal((await f.runtime.dailyDispatchPreview()).opportunities.length, 0);
+
+  const finish = async worker => {
+    const item = held.get(worker.adoption.intakeKey);
+    item.status = "done";
+    await f.runtime.refreshDailyDispatch();
+    assert.equal(f.store.dailyPlanReservations.get(worker.requestId).proof.disposition, "completed");
+  };
+  await finish(second);
+  tickets[3].paths = ["A.txt"];
+  await configurePlan();
+  const expanded = await f.runtime.dailyDispatchPreview();
+  assert.equal(pick(expanded, "D"), undefined);
+  assert.match(expanded.view.tickets.find(ticket => ticket.title === "Ticket D").reason, /holds a.txt/);
+  tickets[3].paths = ["D.txt"];
+  await configurePlan();
+  const backfill = await f.runtime.dailyDispatchPreview();
+  assert.equal(pick(backfill, "D").planned.hold.workerId, second.assignee);
+  assert.equal(pick(backfill, "C"), undefined);
+  const fourth = await approve(await ask(pick(backfill, "D")));
+  assert.equal(fourth.assignee, second.assignee);
+  assert.equal(held.get(first.adoption.intakeKey).status, "running");
+
+  await finish(first);
+  const verification = await until(() => {
+    const current = f.store.workerWorktrees.findRequest(first.requestId);
+    return current.record.result?.status === "review_required" && current;
+  }, "The retained application verification did not finish its fixture review.");
+  assert.equal(pick(await f.runtime.dailyDispatchPreview(), "C"), undefined);
+  assert.ok(f.store.workerWorktrees.advance(verification, { result: { ...verification.record.result,
+    status: "complete", sourceIdentity: "f".repeat(64), detail: "The exact retained run passed." } }));
+  const released = await f.runtime.dailyDispatchPreview();
+  assert.equal(pick(released, "C").planned.hold.workerId, first.assignee);
+  const third = await approve(await ask(pick(released, "C")));
+  assert.equal(third.assignee, first.assignee);
+  assert.equal(new Set(starts.map(start => start.card)).size, 4);
+  assert.equal(new Set(starts.map(start => start.path)).size, 4);
+});
+
 test("Daily plan approval holds one native dispatch through loss and restart", { timeout: 30_000 }, async (t) => {
   const f = await fixture(t);
   const { workspaceId } = f;
@@ -1051,14 +1186,14 @@ test("Daily plan approval holds one native dispatch through loss and restart", {
       priority: 1, minutes: 1, costMicros: 2500 }] };
   config.tickets.push({ ...config.tickets[0], ticketId: board + ":" + secondId, priority: 0 });
   await writeFile(planPath, JSON.stringify(config));
-  assert.deepEqual(f.runtime.dailyDispatchPreview().opportunities, []);
+  assert.deepEqual((await f.runtime.dailyDispatchPreview()).opportunities, []);
   assert.equal(releases, 0);
   await writeFile(planPath, JSON.stringify({ ...config, enabled: true }));
-  const [draft] = f.runtime.dailyDispatchPreview().opportunities;
+  const [draft] = (await f.runtime.dailyDispatchPreview()).opportunities;
   assert.ok(draft);
   assert.equal(draft.heldTicket.nativeId, nativeId);
   const submit = (submissionId) => {
-    const { planned, revision, ...scope } = draft;
+    const { planned, revision, profile: _profile, ...scope } = draft;
     return createDailyPlanDelegation(scope, planned, revision, submissionId, f.store, f.database, () => {},
       { workers: f.workers, reviewHeldTicket: (id, ticket) => f.runtime.reviewHeldTicket(id, ticket) });
   };
@@ -1150,7 +1285,7 @@ test("Daily plan approval holds one native dispatch through loss and restart", {
   assert.equal(decisions.filter(result => result.status === "fulfilled" && result.value.state === "uncertain").length, 1);
   assert.equal(f.store.dailyPlanReservations.get(pending.requestId).phase, "uncertain");
   assert.equal(releases, 0);
-  const heldPlan = f.runtime.dailyDispatchPreview();
+  const heldPlan = await f.runtime.dailyDispatchPreview();
   assert.equal(heldPlan.view.budget, "USD 0.0025");
   assert.deepEqual(heldPlan.opportunities, []);
   assert.match(heldPlan.view.tickets.find(ticket => ticket.title === secondTitle).reason, /worker lane is reserved/);
@@ -1179,9 +1314,9 @@ test("Daily plan approval holds one native dispatch through loss and restart", {
     assert.deepEqual(f.store.dailyPlanReservations.get(pending.requestId).proof.native,
       { card: nativeId, runId: "7", workerId: saved.record.id });
     assert.equal(saved.record.native.taskId, nativeId);
-    assert.equal(restart.dailyDispatchPreview().opportunities[0]?.heldTicket.nativeId, secondId);
+    assert.equal((await restart.dailyDispatchPreview()).opportunities[0]?.heldTicket.nativeId, secondId);
     assert.ok(f.store.workerWorktrees.advance(saved, { native: { ...saved.record.native, runId: "8" } }));
-    const displayed = restart.dailyDispatchPreview().view.tickets.find(ticket => ticket.title === title);
+    const displayed = (await restart.dailyDispatchPreview()).view.tickets.find(ticket => ticket.title === title);
     assert.equal(displayed.dispatchReceipt.runId, "7");
     assert.equal(displayed.lane, f.profile.name);
     assert.equal(displayed.blocker, null);
@@ -1190,7 +1325,7 @@ test("Daily plan approval holds one native dispatch through loss and restart", {
     try {
       receipts.prepare("DELETE FROM daily_plan_native_result WHERE request_id=?").run(pending.requestId);
     } finally { receipts.close(); }
-    const historical = restart.dailyDispatchPreview().view.tickets.find(ticket => ticket.title === title);
+    const historical = (await restart.dailyDispatchPreview()).view.tickets.find(ticket => ticket.title === title);
     assert.equal(historical.dispatch, undefined);
     assert.equal(historical.dispatchReceipt.runId, undefined);
     assert.match(historical.reason, /exact native run is unavailable/);

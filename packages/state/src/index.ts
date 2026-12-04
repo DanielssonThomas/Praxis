@@ -307,8 +307,13 @@ export class OperationalStore {
         throw new OperationalStoreError("identity_conflict", "This submission already records a different task.");
       }
       const profile = delegations.profile(delegation.workspaceId);
+      const lane = delegation.dailyPlan?.version === 2 ? delegation.dailyPlan : undefined;
+      const qualifiedProfile = lane
+        ? Boolean(authorize && delegation.heldCard && !delegation.heldCard.jira && !delegation.collaboration &&
+          lane.profileIdentity === delegation.profile.identity && lane.hold.workerId === delegation.profile.name)
+        : profile?.identity === delegation.profile.identity;
       const checkout = workspaces.registeredCheckout(delegation.workspaceId, delegation.repositoryId, delegation.checkoutId);
-      if (profile?.identity !== delegation.profile.identity || !checkout ||
+      if (!qualifiedProfile || !checkout ||
           createHash("sha256").update(JSON.stringify(checkout)).digest("hex") !== delegation.checkoutIdentity) {
         throw new WorkspaceRegistryError("conflict", "The selected worker profile or checkout changed. Review the task scope again.");
       }

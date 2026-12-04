@@ -91,7 +91,8 @@ const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => cod
   hermesWorktrees && {
     preview: () => hermesWorktrees.dailyDispatchPreview(),
     reconcile: () => hermesWorktrees.refreshDailyDispatch(),
-    request: ({ planned, revision, ...draft }, submissionId, store, database, verify) =>
+    confirm: (draft) => hermesWorktrees.confirmDailyDispatch(draft),
+    request: ({ planned, revision, profile: _profile, ...draft }, submissionId, store, database, verify) =>
       createDailyPlanDelegation(draft, planned, revision, submissionId, store, database, verify, {
         workers: desktopConnection?.workers,
         reviewHeldTicket: (workspaceId, ticket) => hermesWorktrees.reviewHeldTicket(workspaceId, ticket),

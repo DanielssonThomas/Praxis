@@ -253,8 +253,9 @@ function send(response: ServerResponse, status: number, value: unknown): void {
 
 type DailyDispatchPreview = NonNullable<ReturnType<typeof previewDailyDispatch>>;
 type DailyDispatchRoute = {
-  preview(): DailyDispatchPreview | undefined;
+  preview(): Promise<DailyDispatchPreview | undefined>;
   reconcile?(): Promise<void>;
+  confirm(draft: DailyDispatchPreview["opportunities"][number]): void;
   request(draft: DailyDispatchPreview["opportunities"][number], submissionId: string,
     store: OperationalStore, database: string, verify: () => void): Promise<{ requestId: string }>;
 };
@@ -329,25 +330,26 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
         if (daily) {
           await loadGrants(); // Revalidate the configured authority before accessing the selected workspace.
           await dailyDispatch?.reconcile?.();
+          const preview = await dailyDispatch?.preview();
           await loadGrants();
-          send(response, 200, dailyDispatch?.preview()?.view ?? readDailyPlan(store));
+          send(response, 200, preview?.view ?? readDailyPlan(store));
         } else if (requestDispatch) {
           await loadGrants();
-          const preview = dailyDispatch?.preview();
+          const preview = await dailyDispatch?.preview();
           if (!dailyDispatch || !preview?.enabled) {
             send(response, 403, { error: "Daily plan dispatch is disabled for this workspace." });
           } else {
             const input = dailyPlanDispatchInput.safeParse(await readOperatorJson(request));
-            const exact = () => input.success && dailyDispatch.preview()?.opportunities.find(item =>
+            const draft = input.success && preview.opportunities.find(item =>
               item.planned.hold.ticketId === input.data.ticketId && item.planned.previewId === input.data.previewId);
-            const draft = exact();
             if (!input.success || !draft) send(response, 409, { error: "Review the current daily plan before requesting dispatch." });
             else {
               const verify = () => {
                 const current = mcpAuthoritySchema.parse(JSON.parse(readFileSync(authorityFile, "utf8")));
-                if (resolve(current.database) !== database || current.grants.some(({ tokenDigest }) => tokenDigest === digest) || !exact()) {
+                if (resolve(current.database) !== database || current.grants.some(({ tokenDigest }) => tokenDigest === digest)) {
                   throw new ApprovalError("invalidated", "The daily plan or local authority changed. Review it again.");
                 }
+                dailyDispatch.confirm(draft);
               };
               const receipt = await dailyDispatch.request(draft, input.data.submissionId, store, database, verify);
               send(response, 200, { requestId: receipt.requestId });

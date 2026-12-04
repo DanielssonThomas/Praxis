@@ -4,7 +4,8 @@ import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { ApprovalError } from "@praxis/approvals";
 import { workspaceIdSchema } from "@praxis/contracts";
 import { ticketIntakeBody, type HermesKanban } from "@praxis/kanban";
-import { planResourceConflict, planResourceScope, workerDispatchScope, type ManagedDelegation, type OperationalStore } from "@praxis/state";
+import { planResourceConflict, planResourceScope, workerDispatchScope, type ManagedDelegation, type OperationalStore,
+  type PreparedWorkerProfile } from "@praxis/state";
 import { z } from "zod";
 import { previewDay, type DailyPlanView } from "./daily-plan-view.js";
 import { planDay, type DayInput, type PlanTicket } from "./daily-plan.js";
@@ -26,13 +27,18 @@ const candidateSchema = z.strictObject({
   dependencies: z.array(ticketId).max(24).optional(), integrationGates: z.array(ticketId).max(24).optional(),
   priority: z.int().min(-100).max(100), minutes: z.int().min(1).max(1440), costMicros: amount,
 });
-const authoritySchema = z.strictObject({
-  version: z.literal(1), enabled: z.boolean(), workspaceId: workspaceIdSchema,
+const lane = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64);
+const authorityFields = {
+  enabled: z.boolean(), workspaceId: workspaceIdSchema,
   zone: z.string().min(1).max(64), opensAt: z.iso.datetime(), closesAt: z.iso.datetime(),
-  lane: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64),
   budget: z.strictObject({ period: localId, currency: z.string().regex(/^[A-Z]{3}$/), allowanceMicros: amount }),
   tickets: z.array(candidateSchema).min(1).max(40),
-}).refine(value => new Set(value.tickets.map(ticket => ticket.ticketId)).size === value.tickets.length);
+};
+const authoritySchema = z.discriminatedUnion("version", [
+  z.strictObject({ ...authorityFields, version: z.literal(1), lane }),
+  z.strictObject({ ...authorityFields, version: z.literal(2),
+    lanes: z.array(lane).min(1).max(8).refine(values => new Set(values).size === values.length) }),
+]).refine(value => new Set(value.tickets.map(ticket => ticket.ticketId)).size === value.tickets.length);
 export const dailyPlanDispatchInput = z.strictObject({ ticketId, previewId: z.string().regex(/^[a-f0-9]{64}$/), submissionId: z.uuid() });
 type Authority = z.infer<typeof authoritySchema>;
 type Candidate = z.infer<typeof candidateSchema>;
@@ -49,6 +55,12 @@ function readAuthority(database: string, workspaceRoot: string): Authority | und
     if (!file.isFile() || file.size > 96_000 || realpathSync.native(path) !== path) return;
     return authoritySchema.parse(JSON.parse(readFileSync(path, "utf8")));
   } catch { return; }
+}
+
+export function dailyPlanLanes(store: OperationalStore, database: string): string[] {
+  const selected = store.workspaces.snapshot().selected;
+  const authority = selected && readAuthority(database, selected.root);
+  return authority?.version === 2 && authority.workspaceId === selected?.id && authority.enabled ? authority.lanes : [];
 }
 
 function boundTicket(store: OperationalStore, board: Board, workspaceId: string, id: string) {
@@ -113,7 +125,11 @@ function dispatchReceipt(store: OperationalStore, workspaceId: ManagedDelegation
     receipt: { requestId: saved.requestId, card: bound.card, ...(nativeRun && { runId: nativeRun }), state } };
 }
 
-export function previewDailyDispatch(store: OperationalStore, database: string, board: Board, now = Date.now(), excludeRequestId?: string) {
+type PreviewOptions = { now?: number; excludeRequestId?: string; qualified?: readonly PreparedWorkerProfile[]; ticket?: string };
+
+export function previewDailyDispatch(store: OperationalStore, database: string, board: Board, {
+  now = Date.now(), excludeRequestId, qualified = [], ticket: approvedTicket,
+}: PreviewOptions = {}) {
   const selected = store.workspaces.snapshot().selected;
   if (!selected) return;
   const authority = readAuthority(database, selected.root);
@@ -122,13 +138,18 @@ export function previewDailyDispatch(store: OperationalStore, database: string, 
   if (!(close > open) || close - open > 1440 * minutes) return;
   try { new Intl.DateTimeFormat("en", { timeZone: authority.zone }); } catch { return; }
   const current = (now - open) / minutes;
-  const profile = store.managerDelegations.profile(selected.id);
-  const laneCurrent = profile?.name === authority.lane;
+  const selectedProfile = store.managerDelegations.profile(selected.id);
+  const profiles = authority.version === 1
+    ? selectedProfile?.name === authority.lane ? [selectedProfile] : []
+    : qualified.filter(profile => authority.lanes.includes(profile.name));
+  const profilesByLane = new Map(profiles.map(profile => [profile.name, profile]));
   const { active, spent } = store.dailyPlanReservations.occupancy(authority.budget.period, authority.budget.currency, excludeRequestId);
-  const laneHeld = active.some(({ workerId }) => workerId === authority.lane);
+  const heldLanes = new Set(active.map(({ workerId }) => workerId));
+  const allLanesHeld = profiles.length > 0 && profiles.every(profile => heldLanes.has(profile.name));
   const allowance = BigInt(authority.budget.allowanceMicros);
   const remaining = spent >= allowance ? 0 : Number(allowance - spent);
-  const known = authority.tickets.map(candidate => {
+  const candidates = approvedTicket ? authority.tickets.filter(candidate => candidate.ticketId === approvedTicket) : authority.tickets;
+  const known = candidates.map(candidate => {
     const bound = boundTicket(store, board, selected.id, candidate.ticketId);
     const checkout = store.workspaces.registeredCheckout(selected.id, candidate.repositoryId, candidate.checkoutId);
     const scope = { paths: candidate.paths, contracts: candidate.contracts, lockfiles: candidate.lockfiles, migrations: candidate.migrations,
@@ -143,7 +164,7 @@ export function previewDailyDispatch(store: OperationalStore, database: string, 
     const exact = Boolean(bound && heldTicket(board, bound) && checkout && resources);
     const estimate = candidate.costMicros / 1_000_000;
     const planned: PlanTicket = {
-      id: candidate.ticketId, repo: candidate.repositoryId, priority: candidate.priority, approved: exact, requires: [],
+      id: candidate.ticketId, repo: candidate.repositoryId, priority: candidate.priority, approved: exact && !conflict, requires: [],
       dependencies: candidate.dependencies ?? [], integrationGates: candidate.integrationGates, scope,
       forecast: { ranges: { elapsedMinutes: { low: candidate.minutes, high: candidate.minutes } },
         cost: estimate === 0 ? { kind: "local" } : { kind: "priced", currency: authority.budget.currency, range: { low: estimate, high: estimate } } },
@@ -152,26 +173,31 @@ export function previewDailyDispatch(store: OperationalStore, database: string, 
   });
   const verified = verifiedDependencies(store, board, selected.id, authority.tickets);
   const duration = (close - open) / minutes;
-  const day: DayInput = { open: 0, close: duration, now: current, workers: laneCurrent ? [{ id: authority.lane, capabilities: [], available: laneHeld ? duration : 0 }] : [],
+  const day: DayInput = { open: 0, close: duration, now: current,
+    workers: profiles.map(profile => ({ id: profile.name, capabilities: [], available: heldLanes.has(profile.name) ? duration : 0 })),
     tickets: known.filter(({ planned }) => !verified.includes(planned.id)).map(({ planned }) => planned), verified,
     budget: { currency: authority.budget.currency, remaining: remaining / 1_000_000 } };
   const rendered = previewDay(selected.name, open, authority.zone, day);
   const historical = previewDay(selected.name, open, authority.zone, {
     ...day, verified: [], workers: [], tickets: known.filter(({ planned }) => verified.includes(planned.id)).map(({ planned }) => planned),
-  }).tickets.map(ticket => ({ ...ticket, lane: authority.lane, decision: "Verified predecessor", reason: "Exact settled native run and verified result observed.",
+  }).tickets.map(ticket => ({ ...ticket, decision: "Verified predecessor", reason: "Exact settled native run and verified result observed.",
     blocker: null, carry: "None." }));
   const rows = new Map(planDay(day).map(row => [row.ticketId, row]));
   const opportunities = known.flatMap(({ candidate, bound, checkout, scope, conflict }) => {
     const row = rows.get(candidate.ticketId);
-    if (!authority.enabled || !profile || !laneCurrent || laneHeld || conflict || !bound || !checkout ||
+    const profile = row?.workerId && profilesByLane.get(row.workerId);
+    if (!authority.enabled || !profile || heldLanes.has(profile.name) || conflict || !bound || !checkout ||
         candidate.costMicros > remaining || current < day.open || current >= day.close ||
         row?.workerId !== profile.name || row.earliestStart === null || row.earliestStart > current) return [];
     const { ticketId, repositoryId, checkoutId, base, revision, paths, acceptance } = candidate;
-    const hold = { ticketId, repo: repositoryId, workerId: authority.lane, scope,
+    const hold: NonNullable<ManagedDelegation["dailyPlan"]>["hold"] = { ticketId, repo: repositoryId, workerId: profile.name, scope,
       budget: { period: authority.budget.period, currency: authority.budget.currency, micros: candidate.costMicros } };
     const draft = { workspaceId: selected.id, repositoryId, checkoutId, base, revision, ownedPaths: paths,
       objective: bound.original.title, acceptance, heldTicket: { board: bound.slug, nativeId: bound.card },
-      planned: { previewId: sha([authority, candidate, bound, checkout, profile]), hold, allowance: authority.budget.allowanceMicros } };
+      planned: { previewId: authority.version === 1 ? sha([authority, candidate, bound, checkout, profile])
+        : sha([2, authority.workspaceId, authority.zone, authority.opensAt, authority.closesAt, authority.budget,
+          candidate, bound, checkout, profile]), hold, allowance: authority.budget.allowanceMicros,
+        ...(authority.version === 2 && { version: 2 as const, profileIdentity: profile.identity }) }, profile };
     return [draft];
   });
   const view: DailyPlanView = { ...rendered, tickets: [...rendered.tickets, ...historical].map(ticket => {
@@ -179,11 +205,14 @@ export function previewDailyDispatch(store: OperationalStore, database: string, 
     const bound = item?.bound;
     const recorded = bound && dispatchReceipt(store, selected.id, ticket.id, bound);
     const option = opportunities.find(({ planned }) => planned.hold.ticketId === ticket.id);
+    const gate = item?.planned.integrationGates?.find(dependency => !verified.includes(dependency));
     return { ...ticket, title: bound?.original.title ?? ticket.title,
       ...(recorded ? { lane: recorded.lane, decision: recorded.receipt.state, dispatchReceipt: recorded.receipt,
         reason: recorded.reason, blocker: null, carry: recorded.carry } :
         option ? { decision: "Review before dispatch", dispatch: { previewId: option.planned.previewId } } :
-        laneHeld ? { lane: authority.lane, decision: "Wait", reason: "The worker lane is reserved by a prior authorized dispatch." } :
+        gate ? { decision: "Wait", blocker: gate, reason: "Integration evidence required." } :
+        allLanesHeld ? { ...(authority.version === 1 && { lane: authority.lane }), decision: "Wait",
+          reason: "The worker lane is reserved by a prior authorized dispatch." } :
         item?.conflict ? { decision: "Wait", reason: `An authorized dispatch holds ${item.conflict.resource}.` } :
         ticket.decision === "Projected start" && { decision: "Preview only",
           reason: authority.enabled ? ticket.reason : "Dispatch is disabled in this workspace." }) };
@@ -191,12 +220,21 @@ export function previewDailyDispatch(store: OperationalStore, database: string, 
   return { view, opportunities, enabled: authority.enabled };
 }
 
-export function requireDailyPlanBinding(store: OperationalStore, database: string, board: Board, record: ManagedDelegation, excludeRequestId?: string) {
-  const bound = record.dailyPlan;
-  if (!bound) return;
-  const fresh = previewDailyDispatch(store, database, board, Date.now(), excludeRequestId)?.opportunities.find(item => item.planned.previewId === bound.previewId);
-  if (!fresh || sha(bound) !== sha(fresh.planned) || fresh.repositoryId !== record.repositoryId || fresh.checkoutId !== record.checkoutId ||
-      fresh.revision !== record.revision || fresh.base !== record.base || record.heldCard?.card !== fresh.heldTicket.nativeId) {
+export type DailyDispatchDraft = NonNullable<ReturnType<typeof previewDailyDispatch>>["opportunities"][number];
+
+export function requireDailyPlanScope(store: OperationalStore, database: string, board: Board, bound: DailyDispatchDraft["planned"],
+  approved: Pick<DailyDispatchDraft, "repositoryId" | "checkoutId" | "base" | "revision" | "profile"> & { card?: string },
+  excludeRequestId?: string) {
+  const fresh = previewDailyDispatch(store, database, board, { excludeRequestId, ...(bound.version === 2 && {
+    qualified: [approved.profile], ticket: bound.hold.ticketId,
+  }) })?.opportunities.find(item => item.planned.previewId === bound.previewId);
+  if (!fresh || sha(bound) !== sha(fresh.planned) || fresh.repositoryId !== approved.repositoryId || fresh.checkoutId !== approved.checkoutId ||
+      fresh.revision !== approved.revision || fresh.base !== approved.base || approved.card !== fresh.heldTicket.nativeId) {
     throw new ApprovalError("invalidated", "The daily plan, verified checkout, or approved held ticket changed. Review the current plan.");
   }
+}
+
+export function requireDailyPlanBinding(store: OperationalStore, database: string, board: Board, record: ManagedDelegation, excludeRequestId?: string) {
+  if (record.dailyPlan) requireDailyPlanScope(store, database, board, record.dailyPlan,
+    { ...record, card: record.heldCard?.card }, excludeRequestId);
 }
