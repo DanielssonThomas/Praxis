@@ -159,6 +159,8 @@ export class SetupGuideOrganism {
   });
   protected readonly operatorHelpOpen = signal(false);
   protected readonly setupStatus = signal("");
+  protected readonly connectionFeedback = this.activity.connectionFeedback;
+  protected readonly connectionUpdating = this.activity.connectionUpdating;
   protected readonly step = signal(0);
   protected readonly checkingConnection = signal(false);
   protected readonly profile = signal<string | null>(null);
@@ -174,7 +176,7 @@ export class SetupGuideOrganism {
     this.destroyRef.onDestroy(() => {
       this.catalogSequence += 1;
       window.clearTimeout(this.signInTimer);
-      if (this.activeAttempt) this.end(this.activeAttempt);
+      if (this.activeAttempt && this.activeAttempt.kind !== "connectionUpdate") this.end(this.activeAttempt);
     });
     if (this.host.native) {
       void this.bridge.setupEnvironment().then((result) => {
@@ -185,7 +187,12 @@ export class SetupGuideOrganism {
           untracked(() => { void this.loadProfile(); });
         }
       });
-      afterNextRender(() => { void this.checkSetup(true); });
+      afterNextRender(() => {
+        effect(() => {
+          if (this.connectionUpdating()) return;
+          untracked(() => { if (!this.inventory()) void this.checkSetup(true); });
+        }, { injector: this.injector });
+      });
     }
   }
 
@@ -277,16 +284,18 @@ export class SetupGuideOrganism {
 
   protected async applySetup(): Promise<void> {
     if (!this.canApprove()) return;
-    const attempt = this.begin("apply");
+    const providerKind = this.providerKind();
+    const updating = Boolean(providerKind && this.inventory()?.managerReady &&
+      (this.connectionSettings() || this.changingProvider()));
+    const attempt = this.begin(updating ? "connectionUpdate" : "apply");
     if (!attempt) return;
+    this.connectionFeedback.set("");
     let downloaded = this.downloadedForSignIn;
     this.operation.set({ kind: "working", stage: "checkingRequirements" });
     this.setupStatus.set("");
     this.revealKey.set(false);
     try {
-      const providerKind = this.providerKind();
-      const updating = Boolean(providerKind && this.inventory()?.managerReady &&
-        (this.connectionSettings() || this.changingProvider()));
+
       const result = await this.bridge.applySetup({
         approved: true,
         agentImport: this.connectionSettings() || updating ? null : this.importSelection()?.choice() ?? null,
@@ -304,31 +313,25 @@ export class SetupGuideOrganism {
         if (stage === "verifyingHermes") downloaded = true;
         this.updateProgress(attempt, stage);
       });
+      if (!this.activity.current(attempt)) return;
+      const inventory = result.status === "ok" ? result.data : undefined;
+      const problem = result.status === "error" ? result.error.message : inventory?.problem ??
+        (inventory?.localAccessReady && inventory.workerReady && inventory.provider === "ready"
+          ? undefined : "Praxis could not finish setting up this device.");
+      if (updating) this.connectionFeedback.set(problem ?? "Connection updated.");
+      if (!problem) this.host.confirmSetupConnection();
       if (!this.current(attempt)) return;
-      if (result.status === "error") {
-        this.operation.set({ kind: "error", problem: result.error.message });
-        return;
-      }
-      this.inventory.set(result.data);
-      if (result.data.provider === "ready") {
+      if (inventory) this.inventory.set(inventory);
+      if (inventory?.provider === "ready") {
         this.apiKey.set("");
         this.changingProvider.set(false);
       }
-      if (result.data.problem || !result.data.localAccessReady || !result.data.workerReady || result.data.provider !== "ready") {
-        this.operation.set({ kind: "error", problem: result.data.problem ?? "Praxis could not finish setting up this device." });
-        return;
-      }
-      this.host.confirmSetupConnection();
-      if (this.connectionSettings()) {
-        this.operation.set(null);
-        this.setupStatus.set("Connection updated.");
-      } else {
-        this.operation.set({ kind: "complete", downloaded });
-      }
+      if (problem) this.operation.set({ kind: "error", problem });
+      else this.operation.set(this.connectionSettings() ? null : { kind: "complete", downloaded });
     } catch {
-      if (this.current(attempt)) {
-        this.operation.set({ kind: "error", problem: "Praxis could not finish setting up this device." });
-      }
+      const problem = "Praxis could not finish setting up this device.";
+      if (updating && this.activity.current(attempt)) this.connectionFeedback.set(problem);
+      if (this.current(attempt)) this.operation.set({ kind: "error", problem });
     } finally {
       this.end(attempt);
     }
@@ -353,6 +356,7 @@ export class SetupGuideOrganism {
 
   protected selectProvider(value: string): void {
     if (this.busy()) return;
+    this.connectionFeedback.set("");
     this.providerSelectedByUser = true;
     const option = this.providerOptions().find(({ kind }) => kind === value);
     if (this.inventory()?.provider === "ready") this.changingProvider.set(Boolean(option));
@@ -420,6 +424,7 @@ export class SetupGuideOrganism {
 
   protected setApiKey(value: string): void {
     if (this.busy()) return;
+    this.connectionFeedback.set("");
     this.apiKey.set(value);
     const kind = this.providerKind();
     if (kind && this.connectionTests()[kind]?.status === "usable") {

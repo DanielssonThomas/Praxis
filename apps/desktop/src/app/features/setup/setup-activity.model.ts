@@ -1,3 +1,3 @@
 export interface SetupAttempt {
-  readonly kind: "apply" | "signIn" | "check";
+  readonly kind: "apply" | "connectionUpdate" | "signIn" | "check";
 }

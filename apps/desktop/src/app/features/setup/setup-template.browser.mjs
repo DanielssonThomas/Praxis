@@ -521,6 +521,31 @@ test("Setup displays a connection error when the prepared Manager does not start
   assert.equal(await page.getByRole("button", { name: "Go to workspace" }).count(), 0);
 });
 
+test("an approved Settings repair reports its result after the native host reconnects", async (t) => {
+  const inventory = { ...onboardingInventory, hermesReady: true, hermesVersion: "0.23.5", provider: "ready",
+    managerReady: true, workerReady: true, managerModelReady: true, workerModelReady: true, localAccessReady: true };
+  const settings = { schemaVersion: 1, policy: { axiomEnabled: true, profiles: [] },
+    manager: { profile: "praxis-manager", runtime: "hermes", model: null }, worker: { runtime: "hermes", model: null },
+    budgets: { maxTaskTokens: null, maxTaskUsd: null }, memory: { enabled: true }, display: { autoPresent: true } };
+  const page = await open(t, wide, "pax19-settings-reconnect", "#/settings", {
+    initialize: installFixture, initializeArg: { inventory, settings, host: "ready", managerConnection: "connected", deferSetup: true },
+  });
+  const choose = page.getByLabel("Provider for both profiles");
+  await choose.selectOption("existingHermes");
+  await page.getByRole("button", { name: "Approve connection update" }).click();
+  await page.waitForFunction(() => window.setupFixture.setupCount === 1);
+  await page.evaluate(() => window.setupFixture.setManagerConnection("unavailable"));
+  await page.getByRole("heading", { name: "Settings", exact: true }).waitFor({ state: "hidden", timeout: 6000 });
+  await page.evaluate(() => {
+    window.setupFixture.setManagerConnection("connected");
+    window.setupFixture.finishSetup();
+  });
+  await page.getByRole("button", { name: "Open workspace", exact: true }).click({ timeout: 9000 });
+  await page.getByRole("button", { name: "Menu", exact: true }).click();
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByText("Connection updated.", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.setupFixture.setupCount), 1);
+});
 test("Setup and Settings test connections and retry an expired credential in the same control", async (t) => {
   for (const [location, connected] of [["setup", false], ["settings", true]]) {
     const inventory = { ...onboardingInventory, hermesReady: true, hermesVersion: "0.23.5",

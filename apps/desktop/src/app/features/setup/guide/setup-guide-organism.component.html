@@ -68,7 +68,7 @@
     <h1 id="resuming-sign-in">ChatGPT sign-in</h1>
     <ng-container [ngTemplateOutlet]="signInProgress" />
   </section>
-} @else if (waitingForSetup()) {
+} @else if (waitingForSetup() || connectionUpdating()) {
   <section aria-labelledby="waiting-for-setup">
     <h1 #waitingTitle id="waiting-for-setup" tabindex="-1">Setup in progress</h1>
     <p role="status">Waiting for Praxis to finish the active Setup operation…</p>
@@ -309,7 +309,7 @@
   }
   <p class="feedback setup-status" role="status">
     @if (scanning()) { Checking installed requirements… }
-    @else if (current.problem || setupStatus()) { {{ current.problem || setupStatus() }} }
+    @else if (current.problem || setupStatus() || connectionFeedback()) { {{ current.problem || setupStatus() || connectionFeedback() }} }
     @else if (host.managerConnection() === 'connected') { The Hermes Manager connection is verified. }
     @else if (current.provider === 'ready') { Waiting for the local Hermes and Praxis services. }
   </p>
