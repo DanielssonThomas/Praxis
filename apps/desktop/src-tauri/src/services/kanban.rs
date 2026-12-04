@@ -172,7 +172,7 @@ impl<'a> KanbanService<'a> {
             ) => {
                 let opened = match owned_preview_url(&endpoint) {
                     Some(url) => {
-                        tauri::async_runtime::spawn_blocking(move || browser::open(url.as_str()))
+                        tokio::task::spawn_blocking(move || browser::open(url.as_str()))
                             .await
                             .ok()
                             .and_then(Result::ok)
