@@ -1,18 +1,21 @@
 import { execFile } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
 import { closeSync, lstatSync, openSync, readSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import {
   contractVersion, eventSchema, githubIssueReferenceSchema, githubRepositorySchema, taskSchema, ticketIntakeRequestSchema,
 } from "@praxis/contracts";
-import type { GitHubIssueReference, Task, TaskId, TicketIntakeReceipt } from "@praxis/contracts";
-import { hermesEnvironment, HermesTriageOwner } from "@praxis/hermes-runtime";
+import type { GitHubIssueReference, Task, TaskId, TicketIntakeReceipt, TicketIntakeRequest } from "@praxis/contracts";
+import { digestPreparedAdmission, hermesEnvironment, HermesTriageOwner, type HermesPreparedAdmission } from "@praxis/hermes-runtime";
 import { OperationalStoreError } from "@praxis/state";
 import type { OperationalStore } from "@praxis/state";
 import { z } from "zod";
 import { inspectNativeWorktree, inspectNativeWorktrees, type NativeWorktreeScope } from "./worktree-observer.js";
+
+export type { HermesPreparedAdmission } from "@praxis/hermes-runtime";
 
 const execute = promisify(execFile);
 const nativeIdSchema = z.string().regex(/^t_[0-9a-f]{8,64}$/);
@@ -163,6 +166,33 @@ export class HermesKanban {
     return { taskId: receipt.id, status: receipt.status };
   }
 
+  /** Bind the configured board to the staged checkout identity before consuming the approval. */
+  async prepareHeldCardAdoption(operation: string, requested:
+    Omit<HermesPreparedAdmission["scope"], "board" | "intakeDigest"> & { title: string; body: string }) {
+    const owner = this.triageOwner;
+    if (!(await owner.preparedCapability()).available) {
+      throw new KanbanError("unsupported", "The configured Hermes installation does not provide reviewed held-card adoption.");
+    }
+    if (!/^[a-f0-9]{16}:[a-f0-9]{32}$/.test(requested.checkoutIdentity)) {
+      throw new KanbanError("unavailable", "The approved prepared checkout has no qualified identity.");
+    }
+    const board = await realpath(this.#boardDatabase());
+    const { title, body, ...inputs } = requested;
+    const scope = { ...inputs, board, intakeDigest: hash([title, body]) };
+    return { operation, scope, digest: digestPreparedAdmission(scope) };
+  }
+
+  /** Consume only the exact persisted descriptor. There is no create path for adoption. */
+  adoptPreparedWorktree(admission: HermesPreparedAdmission) {
+    return this.triageOwner.adoptPrepared(admission);
+  }
+
+  observePreparedAdoption({ operation, digest, scope }: HermesPreparedAdmission) {
+    const { approval, card, intakeKey, branch } = scope;
+    return this.observePreparedWorktree({ key: scope.preparedKey, path: scope.checkout, assignee: scope.receiver,
+      adoption: { operation, digest, approval, card, intakeKey, branch } });
+  }
+
   observePreparedWorktree(scope: NativeWorktreeScope) {
     return inspectNativeWorktree(this.#home, this.#board, scope);
   }
@@ -208,6 +238,10 @@ export class HermesKanban {
   }
 }
 
+export function ticketIntakeBody({ requirements, source }: TicketIntakeRequest) {
+  return source ? `${requirements}\n\nSource: ${JSON.stringify(source)}` : requirements;
+}
+
 export class TicketIntake {
   constructor(private ledger: OperationalStore["ticketIntake"], private native: Pick<HermesKanban, "intakeBoard" | "createHeld" | "readIntake">) {}
 
@@ -231,8 +265,8 @@ export class TicketIntake {
     const claim = this.ledger.reserve(board, parsed.data);
     if (!claim) throw new KanbanError("unauthorized", "The workspace, source or board is outside this intake scope.");
     const pending = { status: "pending", receiptId: claim.id } as const;
-    const { title, requirements, source } = claim.original;
-    const body = source ? `${requirements}\n\nSource: ${JSON.stringify(source)}` : requirements;
+    const { title } = claim.original;
+    const body = ticketIntakeBody(claim.original);
     let expected = claim.nativeId;
     try {
       if (claim.create) {

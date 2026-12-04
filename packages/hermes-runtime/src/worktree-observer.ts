@@ -4,7 +4,9 @@ import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { differentWindowsProcessBirth } from "./windows-process-identity.js";
 
-export type NativeWorktreeScope = { key: string; path: string; assignee: string; taskId?: string };
+export type NativeWorktreeScope = { key: string; path: string; assignee: string; taskId?: string; adoption?: {
+  operation: string; digest: string; approval: string; card: string; intakeKey: string; branch: string;
+} };
 const nativeId = z.string().regex(/^t_[a-f0-9]{8,64}$/);
 const taskShape = z.object({
   id: nativeId, status: z.string(), assignee: z.string().nullable(), workspace_kind: z.string(),
@@ -75,10 +77,17 @@ function boundWorkerSettled(attempt: z.infer<typeof runShape>, events: z.infer<t
 }
 
 function readNativeWorktree(database: DatabaseSync, scope: NativeWorktreeScope, columns: Set<unknown>, deadline: number): NativeWorktreeObservation | undefined {
-  const tasks = z.array(taskShape).parse(database.prepare(
-    "SELECT id,status,assignee,workspace_kind,workspace_path,current_run_id,claim_lock,claim_expires,worker_pid "
-    + "FROM tasks WHERE idempotency_key=? LIMIT 2",
-  ).all(scope.key));
+  const taskFields = "id,status,assignee,workspace_kind,workspace_path,current_run_id,claim_lock,claim_expires,worker_pid";
+  const tasks = z.array(taskShape).parse(scope.adoption
+    ? database.prepare(`SELECT ${taskFields} FROM tasks WHERE id=? AND idempotency_key=? AND branch_name=?
+        AND 1=(SELECT count(*) FROM task_events WHERE task_id=tasks.id AND kind='admitted_prepared_adoption'
+          AND json_extract(payload,'$.operation')=? AND json_extract(payload,'$.digest')=? AND json_extract(payload,'$.approval')=?
+          AND json_extract(payload,'$.card')=tasks.id AND json_extract(payload,'$.intakeKey')=tasks.idempotency_key
+          AND json_extract(payload,'$.branch')=tasks.branch_name AND json_extract(payload,'$.preparedKey')=?
+          AND json_extract(payload,'$.released') IN ('ready','todo'))`)
+        .all(scope.adoption.card, scope.adoption.intakeKey, scope.adoption.branch, scope.adoption.operation,
+          scope.adoption.digest, scope.adoption.approval, scope.key)
+    : database.prepare(`SELECT ${taskFields} FROM tasks WHERE idempotency_key=? LIMIT 2`).all(scope.key));
   if (tasks.length !== 1) return;
   const [task] = tasks;
   if ((scope.taskId && task.id !== scope.taskId) || task.assignee !== scope.assignee || task.workspace_kind !== "dir" ||
