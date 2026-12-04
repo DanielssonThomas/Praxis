@@ -1,5 +1,5 @@
 <header><h1 #heading tabindex="-1">Daily plan</h1><a [routerLink]="['/', origin]">Back to {{ origin === 'manager' ? 'Manager' : 'Overview' }}</a></header>
-<p>Read-only preview. Opening a ticket does not reserve a lane or start work.</p>
+<p>Opening a ticket does not reserve a lane or start work.</p>
 @if (plan(); as view) {
   <p>{{ view.workspace }} · {{ view.day }} ({{ view.zone }}) · Remaining budget: {{ view.budget }}</p>
   @for (lane of lanes(); track lane[0]) {
@@ -16,6 +16,15 @@
       <dl><dt>Baseline forecast</dt><dd>{{ ticket.baseline }}</dd><dt>Revised forecast</dt><dd>{{ ticket.revised }}</dd>
       <dt>Expected finish</dt><dd>{{ ticket.finish ?? 'Not established' }}</dd><dt>Blocker</dt><dd>{{ ticket.blocker ?? 'No identified blocker' }}</dd>
       <dt>Decision</dt><dd>{{ ticket.decision }} · {{ ticket.reason }}</dd><dt>Next-day carry-over</dt><dd>{{ ticket.carry }}</dd></dl>
+      @if (ticket.dispatch) {
+        <button type="button" [disabled]="requesting()" (click)="requestDispatch(ticket)">Request dispatch review</button>
+      }
+      @if (ticket.dispatchReceipt; as receipt) {
+        <p>Original Hermes card {{ receipt.card }} @if (receipt.runId) { · Run {{ receipt.runId }} }</p>
+        <button type="button" (click)="openActivity()">Open Activity</button>
+      }
+      <button type="button" [disabled]="requesting()" (click)="load()">Refresh plan</button>
+      @if (dispatchNotice()) { <p role="status">{{ dispatchNotice() }}</p> }
     } @else { <p>Select a ticket for its forecast and decision.</p> }
   </section>
 } @else { <p role="status">{{ status() }}</p> }

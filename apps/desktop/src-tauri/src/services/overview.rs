@@ -1,4 +1,7 @@
-use crate::models::overview::{DailyPlanView, OverviewPageRequest, OverviewProjection};
+use crate::models::overview::{
+    DailyDispatchReceipt, DailyDispatchRequest, DailyPlanView, OverviewPageRequest,
+    OverviewProjection,
+};
 use crate::models::workflow_error::{WorkflowError, WorkflowErrorCode};
 use crate::services::host_http::{HostClient, read_json, transport_error};
 use crate::state::host::ManagedHost;
@@ -12,23 +15,30 @@ use std::time::Duration;
 pub(crate) const SCOPE: &str = "overview";
 const PATH: &str = "/api/overview";
 
+fn daily_operator(
+    sessions: &OperatorSessions,
+    from_manager: bool,
+) -> Result<HeaderValue, WorkflowError> {
+    let scope = if from_manager {
+        super::manager::SCOPE
+    } else {
+        SCOPE
+    };
+    sessions.get(scope).ok_or_else(|| {
+        WorkflowError::new(
+            WorkflowErrorCode::Locked,
+            "Unlock the originating workspace view to use the Daily plan.",
+        )
+    })
+}
+
 pub(crate) async fn daily_plan(
     client: &HostClient,
     host: &ManagedHost,
     sessions: &OperatorSessions,
     from_manager: bool,
 ) -> Result<DailyPlanView, WorkflowError> {
-    let scope = if from_manager {
-        super::manager::SCOPE
-    } else {
-        SCOPE
-    };
-    let header = sessions.get(scope).ok_or_else(|| {
-        WorkflowError::new(
-            WorkflowErrorCode::Locked,
-            "Unlock the originating workspace view to read the Daily plan.",
-        )
-    })?;
+    let header = daily_operator(sessions, from_manager)?;
     let response = client
         .request(host, Method::GET, "/api/overview/daily-plan")?
         .header(AUTHORIZATION, header)
@@ -42,6 +52,35 @@ pub(crate) async fn daily_plan(
         _ => Err(WorkflowError::new(
             WorkflowErrorCode::Unavailable,
             "Daily plan observations unavailable.",
+        )),
+    }
+}
+
+pub(crate) async fn request_daily_dispatch(
+    client: &HostClient,
+    host: &ManagedHost,
+    sessions: &OperatorSessions,
+    from_manager: bool,
+    request: &DailyDispatchRequest,
+) -> Result<DailyDispatchReceipt, WorkflowError> {
+    let response = client
+        .request(host, Method::POST, "/api/overview/daily-plan/dispatch")?
+        .header(AUTHORIZATION, daily_operator(sessions, from_manager)?)
+        .json(request)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(transport_error)?;
+    match response.status() {
+        StatusCode::OK => Ok(read_json(response, 4096).await?),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(denied()),
+        StatusCode::CONFLICT => Err(WorkflowError::new(
+            WorkflowErrorCode::Conflict,
+            "The Daily plan changed. Refresh it before requesting dispatch.",
+        )),
+        _ => Err(WorkflowError::new(
+            WorkflowErrorCode::Unavailable,
+            "The Daily plan request is unavailable. Reopen Activity before trying again.",
         )),
     }
 }

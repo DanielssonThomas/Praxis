@@ -37,6 +37,7 @@ export const commands = {
 	lockOverview: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_overview", undefined, options),
 	readOverview: (request: OverviewPageRequest | null, options?: InvokeOptions) => typedError<OverviewProjection_Serialize, WorkflowError>(__TAURI_INVOKE("read_overview", { request }, options)),
 	readDailyPlan: (fromManager: boolean, options?: InvokeOptions) => typedError<DailyPlanView_Serialize, WorkflowError>(__TAURI_INVOKE("read_daily_plan", { fromManager }, options)),
+	requestDailyDispatch: (fromManager: boolean, request: DailyDispatchRequest, options?: InvokeOptions) => typedError<DailyDispatchReceipt, WorkflowError>(__TAURI_INVOKE("request_daily_dispatch", { fromManager, request }, options)),
 	controlSession: (request: SessionControlRequest, options?: InvokeOptions) => typedError<SessionControl_Serialize, WorkflowError>(__TAURI_INVOKE("control_session", { request }, options)),
 	unlockActivity: (token: string, options?: InvokeOptions) => typedError<ActivityCard_Serialize[], WorkflowError>(__TAURI_INVOKE("unlock_activity", { token }, options)),
 	lockActivity: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_activity", undefined, options),
@@ -100,6 +101,12 @@ export type ActivityCard_Serialize = {
 	phase: ActivityPhase,
 };
 
+export type ActivityDailyPlanReview = {
+	lane: string,
+	ceiling: string,
+	resources: string[],
+};
+
 export type ActivityHeldTicketReview = ActivityHeldTicketReview_Serialize | ActivityHeldTicketReview_Deserialize;
 
 export type ActivityHeldTicketReview_Deserialize = {
@@ -110,6 +117,7 @@ export type ActivityHeldTicketReview_Deserialize = {
 	allowedPaths: string[],
 	archiveRunId?: string | null,
 	verifiedSource?: string | null,
+	plan?: ActivityDailyPlanReview | null,
 };
 
 export type ActivityHeldTicketReview_Serialize = {
@@ -120,6 +128,7 @@ export type ActivityHeldTicketReview_Serialize = {
 	allowedPaths: string[],
 	archiveRunId?: string,
 	verifiedSource?: string,
+	plan?: ActivityDailyPlanReview,
 };
 
 export type ActivityPhase = { state: "processing" } | { state: "attention"; approval: ApprovalReference; expiresAt: string } | { state: "resolved"; native: SessionSnapshot } | { state: "denied" } | { state: "expired"; reason: string } | { state: "invalidated"; reason: string } | { state: "refused"; reason: string } | { state: "uncertain"; reason: string } | { state: "escalated"; reason: string };
@@ -270,6 +279,36 @@ export type CreateWorkspace = {
 	root: string,
 };
 
+export type DailyDispatchPreview = {
+	previewId: string,
+};
+
+export type DailyDispatchReceipt = {
+	requestId: string,
+};
+
+export type DailyDispatchRequest = {
+	ticketId: string,
+	previewId: string,
+	submissionId: string,
+};
+
+export type DailyDispatchStatus = DailyDispatchStatus_Serialize | DailyDispatchStatus_Deserialize;
+
+export type DailyDispatchStatus_Deserialize = {
+	requestId: string,
+	card: string,
+	runId?: string | null,
+	state: string,
+};
+
+export type DailyDispatchStatus_Serialize = {
+	requestId: string,
+	card: string,
+	runId: string | null,
+	state: string,
+};
+
 export type DailyPlanView = DailyPlanView_Serialize | DailyPlanView_Deserialize;
 
 export type DailyPlanView_Deserialize = {
@@ -302,6 +341,8 @@ export type DailyTicketView_Deserialize = {
 	blocker?: string | null,
 	reason: string,
 	carry: string,
+	dispatch?: DailyDispatchPreview | null,
+	dispatchReceipt?: DailyDispatchStatus_Deserialize | null,
 };
 
 export type DailyTicketView_Serialize = {
@@ -316,6 +357,8 @@ export type DailyTicketView_Serialize = {
 	blocker: string | null,
 	reason: string,
 	carry: string,
+	dispatch?: DailyDispatchPreview,
+	dispatchReceipt?: DailyDispatchStatus_Serialize,
 };
 
 export type DecideActivityRequest = {

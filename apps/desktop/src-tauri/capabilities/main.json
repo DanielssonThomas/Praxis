@@ -11,7 +11,7 @@
     "allow-inspect-setup", "allow-apply-setup", "allow-open-setup-provider-page",
     "allow-setup-model-catalog", "allow-test-setup-connection", "allow-setup-codex-sign-in",
     "allow-unlock-manager", "allow-manager-catalog", "allow-manager-workflow", "allow-manager-delegation", "allow-lock-manager", "allow-manager-turn", "allow-reset-manager",
-    "allow-unlock-overview", "allow-lock-overview", "allow-read-overview", "allow-read-daily-plan", "allow-control-session",
+    "allow-unlock-overview", "allow-lock-overview", "allow-read-overview", "allow-read-daily-plan", "allow-request-daily-dispatch", "allow-control-session",
     "allow-unlock-activity", "allow-lock-activity", "allow-read-activity",
     "allow-inspect-activity", "allow-decide-activity",
     "allow-observe-read",

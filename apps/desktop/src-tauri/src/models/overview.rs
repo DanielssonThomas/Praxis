@@ -15,6 +15,7 @@ pub(crate) struct DailyPlanView {
 }
 
 #[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct DailyTicketView {
     id: String,
     title: String,
@@ -27,6 +28,39 @@ pub(crate) struct DailyTicketView {
     blocker: Option<String>,
     reason: String,
     carry: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dispatch: Option<DailyDispatchPreview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dispatch_receipt: Option<DailyDispatchStatus>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DailyDispatchPreview {
+    preview_id: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DailyDispatchStatus {
+    request_id: String,
+    card: String,
+    run_id: Option<String>,
+    state: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DailyDispatchRequest {
+    ticket_id: String,
+    preview_id: String,
+    submission_id: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DailyDispatchReceipt {
+    request_id: String,
 }
 
 #[derive(Deserialize, Serialize, Type)]

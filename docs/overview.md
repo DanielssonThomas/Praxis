@@ -31,3 +31,22 @@ In the packaged desktop, open **Overview** or run `/o`. A verified device sessio
 For a prepared worker, expand its card to see the Git source, preparation phases, application check and retention. When the declared application passes verification, Manager shows the verified URL and artifact directory. A recorded closed application has finished its owned processes, so use the retained artifacts to review that run. After review, archive the exact Hermes task and refresh to evaluate its checkout. Unpublished, modified or unverified work remains available. [Prepared worker results](hermes-worker.md#request-prepared-work-from-manager)
 
 An approved [direct Codex assignment](codex-worker.md) appears on the same Overview pages. Its expanded details show the Codex run identity and any reported usage. The independent worker records the latest bounded observation so the window can reopen to the same run. Codex uses a read-only pane with its control availability shown explicitly.
+
+## Daily plan dispatch
+
+Open **Daily plan** from Manager or Overview. The operator can enable dispatch for the selected local workspace by placing `daily-plan-dispatch.json` beside the operational database named in the host's MCP authority file. Keep the file in the operator-controlled application directory outside the worker workspace. When the file is absent or invalid, the plan stays read-only.
+
+The version 1 file takes the following trusted inputs. Use exact identifiers from the registered workspace and its local ticket intake receipts.
+
+| Field | Value |
+| --- | --- |
+| `version`, `enabled`, `workspaceId` | `1`, a Boolean opt-in, and the selected workspace ID |
+| `zone`, `opensAt`, `closesAt` | IANA time zone and two UTC ISO 8601 instants for a window of up to 24 hours |
+| `lane` | The name of the selected prepared Hermes profile |
+| `budget` | A stable `period`, three-letter `currency` and integer `allowanceMicros` |
+| `tickets` | Candidates with `ticketId` as `<board>:<native card>`, registered `repositoryId` and `checkoutId`, exact base ref and commit (`base` and `revision`), repository-relative `paths`, `acceptance` lines, integer `priority`, estimated `minutes` and integer `costMicros` |
+| Optional ticket fields | `dependencies` and `integrationGates` use the same ticket IDs. `contracts`, `lockfiles`, `migrations` and `exclusiveTests` declare additional shared resources. |
+
+Select an eligible original held ticket and choose **Request dispatch review**. Activity shows the original card, checkout, lane, scope and spend ceiling before **Approve once**. Praxis checks the plan again before reserving the lane, ticket, resources and budget together. Hermes releases the original native card under its existing conditional adoption operation.
+
+Refresh Daily plan after an interrupted request or restart. When Hermes reports the exact card and run, the plan shows both. The reservation stays held while native evidence is inconclusive. An exact completed run debits the held amount for the configured period. A proven refusal before native start releases the hold and requires a fresh review for any later request.

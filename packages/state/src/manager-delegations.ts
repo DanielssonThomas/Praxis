@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { EventId, SessionId, TaskId, WorkspaceId } from "@praxis/contracts";
 import type { CollaborationAttemptScope } from "./manager-collaborations.js";
+import type { ReservationRequest } from "./daily-plan-reservations.js";
 
 export type PreparedWorkerProfile = {
   name: string;
@@ -36,6 +37,7 @@ export type ManagedDelegation = {
   profile: PreparedWorkerProfile;
   brief: string;
   heldCard?: { board: string; card: string; intakeKey: string };
+  dailyPlan?: { previewId: string; hold: Omit<ReservationRequest, "requestId">; allowance: number };
   knowledgeDigest?: string;
   workflow?: ManagedWorkflowAdoption;
   collaboration?: CollaborationAttemptScope;

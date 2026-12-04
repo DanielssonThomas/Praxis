@@ -41,6 +41,7 @@ export interface TaskDelegation {
 export type ApprovalActivity = ActionRequest & { targetName?: string; heldTicket?: {
   nativeId: string; title: string; refName: string; revision: string; allowedPaths: string[];
   archiveRunId?: string; verifiedSource?: string;
+  plan?: { lane: string; ceiling: string; resources: string[] };
 } } & (
   | { state: "processing" }
   | { state: "attention"; approval: Approval; expiresAt: string }
@@ -419,6 +420,12 @@ export class ApprovalService {
       ...(managed && held && confirmed && confirmed.intakeKey === held.intakeKey && { heldTicket: {
         nativeId: held.card, title: confirmed.original.title, refName: managed.base,
         revision: managed.revision, allowedPaths: managed.ownedPaths,
+        ...(managed.dailyPlan && { plan: {
+          lane: managed.dailyPlan.hold.workerId,
+          ceiling: `${managed.dailyPlan.hold.budget.currency} ${(managed.dailyPlan.hold.budget.micros / 1_000_000).toFixed(6)}`,
+          resources: Object.entries(managed.dailyPlan.hold.scope).flatMap(([kind, values]) =>
+            kind === "paths" ? [] : (values ?? []).map((value: string) => `${kind} · ${value}`)),
+        } }),
         ...(archive && { archiveRunId: String(archive.run), verifiedSource: archive.sourceIdentity }),
       } }),
     };

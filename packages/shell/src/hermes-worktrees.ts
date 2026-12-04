@@ -26,6 +26,7 @@ import { prepareProject, stoppedReadiness } from "./project-preparation/index.js
 import { workerBrowserDirectory } from "./project-preparation/browser.js";
 import { verifyWorkerApplication } from "./worker-application/index.js";
 import { readOwnedPreview } from "./worker-application/preview.js";
+import { previewDailyDispatch, requireDailyPlanBinding } from "./daily-plan-dispatch.js";
 import {
   alreadyRemoved, collaborationWorkerChanges, inspectWorktreeRetention, prepareWorkerWorktree, removeWorkerWorktree,
   resolveWorkerBase, UntrackedWorkerFilesError, verifyWorkerPreparation, workerApplicationGitState, workerApplicationSource, workerChangedPaths, workerRootFor,
@@ -239,6 +240,7 @@ export class HermesWorktreeService implements TaskDelegation {
       if (managed.workflow &&
           !this.workflows?.confirmAdoption(this.store, this.database, managed.workspaceId, managed.workflow, insideClaim)) throw invalidated();
       if (managed.collaboration) this.store.managerCollaborations.requireAttempt(managed.workspaceId, managed.collaboration, managed.requestId);
+      requireDailyPlanBinding(this.store, this.database, this.board, managed);
     }
     return { enrollment, task, session, ...checkout, ...(managed && { managed }), mode,
       applicationCapacity: settings?.workerApplicationCapacity ?? 2 };
@@ -849,6 +851,15 @@ export class HermesWorktreeService implements TaskDelegation {
       let receipt;
       if (adoption) {
         const adopted = await this.board.adoptPreparedWorktree(adoption);
+        if ("denied" in adopted && managed?.dailyPlan && held && intake && this.matchesHeldCard(held, intake)) {
+          const refused = this.lifecycle.advance(state, {
+            dispatch: "unsubmitted", adoption: undefined, preparation: "interrupted", retention: "unverified",
+          });
+          if (!refused) throw uncertain();
+          state = refused;
+          this.reconcileDailyPlan(managed, "no-start", [adoption.operation, adoption.digest, adopted.denied]);
+          throw invalidated();
+        }
         if (!("released" in adopted)) throw uncertain();
         receipt = { taskId: adopted.card, status: adopted.released };
       } else {
@@ -872,6 +883,35 @@ export class HermesWorktreeService implements TaskDelegation {
       if (error instanceof ApprovalError) throw error;
       throw new Error("Praxis could not prepare the approved worktree. See Overview for the retained allocation.");
     }
+  }
+
+  dailyDispatchPreview() {
+    return previewDailyDispatch(this.store, this.database, this.board);
+  }
+
+  async refreshDailyDispatch() {
+    const selected = this.store.workspaces.snapshot().selected;
+    if (!selected) return;
+    const requireScope = () => { this.store.workspaces.requireSelected(selected.id); };
+    for (const managed of this.store.managerDelegations.forWorkspace(selected.id, true)) {
+      if (!managed.dailyPlan) continue;
+      const hold = this.store.dailyPlanReservations.get(managed.requestId);
+      if (!hold || hold.phase === "reconciled") continue;
+      const worker = this.lifecycle.findRequest(managed.requestId);
+      if (worker?.record.source.workspaceId !== selected.id) continue;
+      requireScope();
+      await this.reconcile(worker, requireScope);
+    }
+    requireScope();
+  }
+
+  private reconcileDailyPlan(managed: ManagedDelegation, disposition: "no-start" | "completed", proof: unknown) {
+    if (!managed.dailyPlan) return;
+    const ledger = this.store.dailyPlanReservations;
+    const reservation = ledger.get(managed.requestId);
+    if (!reservation || reservation.phase === "reconciled") return;
+    ledger.reconcile(managed.requestId, { disposition,
+      evidenceId: eventIdSchema.parse(`event_${fingerprint([managed.requestId, disposition, proof])}`) });
   }
 
   list() {
@@ -1155,6 +1195,10 @@ export class HermesWorktreeService implements TaskDelegation {
       : !settled ? "active" : (record.retention === "active" || record.retention === "unverified") ? "review" : record.retention;
     if (!save({ native, dispatch: settled ? "settled" : "queued", retention })) return state;
     if (settled && workerSettled) this.lifecycle.releaseReporting(record.requestId);
+    if (managed?.dailyPlan && settled && workerSettled && native.outcome === "completed" &&
+        record.adoption?.card === native.taskId && native.runId) {
+      this.reconcileDailyPlan(managed, "completed", [record.adoption, native.taskId, native.runId]);
+    }
     if (settledFailure) {
       this.store.managerCollaborations.settle(record.requestId, "failed", "The exact native worker settled without a successful handoff. Request a new approved attempt.");
       return state;

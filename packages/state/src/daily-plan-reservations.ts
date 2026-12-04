@@ -83,11 +83,21 @@ export class DailyPlanReservations {
 
   /** The trusted caller supplies the total allowance (integer millionths of currency) for this period. */
   reserve(input: ReservationRequest, allowanceMicros: number): Decision {
+    return this.transaction(() => this.reserveCurrent(input, allowanceMicros));
+  }
+
+  /** Called inside the same transaction that commits the exact prepared-native dispatch claim. */
+  reserveForDispatch(input: ReservationRequest, allowanceMicros: number): boolean {
+    if (this.get(input.requestId) || this.reserveCurrent(input, allowanceMicros).status !== 'reserved') return false;
+    this.db.prepare("UPDATE daily_plan_reservation SET phase='uncertain' WHERE request_id=?").run(input.requestId);
+    return true;
+  }
+
+  private reserveCurrent(input: ReservationRequest, allowanceMicros: number): Decision {
     const request = requestSchema.parse(input), payload = JSON.stringify(request);
     const scope = planResourceScope(request.scope);
     if (!scope) throw new RangeError('Invalid repository-relative reservation scope');
     const limit = BigInt(amount.parse(allowanceMicros));
-    return this.transaction(() => {
       const existing = this.get(request.requestId);
       if (existing) {
         if (JSON.stringify(existing.request) !== payload) return waiting('identity-conflict', request.requestId);
@@ -109,7 +119,6 @@ export class DailyPlanReservations {
       // All three claims are the same row: no claim can be published or recovered independently.
       this.db.prepare("INSERT INTO daily_plan_reservation VALUES (?, ?, 'reserved')").run(request.requestId, payload);
       return { status: 'reserved', reservation: { request, phase: 'reserved' } };
-    });
   }
 
   markUncertain(requestId: string): Reservation {
