@@ -362,3 +362,12 @@ test("default aliases share an idempotency namespace and the exact native guidan
   assert.equal(calls.at(-1).path,
     `/p/default/api/sessions/${submissions[0].body.session_id}/messages?limit=1&offset=0&order=latest&include_compacted=true`);
 });
+
+test("an unqualified Hermes installation exposes an unavailable triage owner without invoking it", async () => {
+  const runtime = await import("@praxis/hermes-runtime");
+  const owner = new runtime.HermesTriageOwner("hermes.exe", {});
+  assert.deepEqual(await owner.capability(), {
+    available: false,
+    reason: "The configured Hermes installation does not provide the reviewed Windows triage owner.",
+  });
+});
