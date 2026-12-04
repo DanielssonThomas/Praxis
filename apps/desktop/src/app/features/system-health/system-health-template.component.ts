@@ -58,10 +58,12 @@ export class SystemHealthTemplate {
       if (response.status === "error") throw new Error("Unavailable diagnostic");
       const report = response.data;
       if (this.destroyed) return;
-      if (report.checks[0]?.state === "ready") await this.observeSetup(report);
+      if (report.checks[0]?.state === "ready") {
+        await this.checkRecovery();
+        await this.observeSetup(report);
+      }
       if (this.destroyed) return;
       this.snapshot.set(report);
-      if (report.checks[0]?.state === "ready") void this.checkRecovery();
       const changes = before && report.checks.flatMap(check => {
         const previous = before.checks.find(entry => entry.id === check.id);
         return previous && previous.state !== check.state

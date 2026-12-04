@@ -95,7 +95,7 @@ export class HermesTriageOwner {
   }
 
   async #recoveryCommand() {
-    return await installedRecoveryCommand(this.executable) ?? await companionCommand(this.executable, this.env);
+    return await installedRecoveryCommand(this.executable, this.env) ?? await companionCommand(this.executable, this.env);
   }
 
   async #qualifyRecovery(owner: HermesRecoveryCommand) {

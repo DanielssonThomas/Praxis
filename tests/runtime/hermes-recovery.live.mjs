@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { HermesTriageOwner, hermesEnvironment } from "@praxis/hermes-runtime";
+import { companionCommand } from "../../packages/hermes-runtime/dist/recovery-companion.js";
 
 const launcher = process.env.PRAXIS_TEST_HERMES_OWNER4;
 const checksum = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -46,8 +47,15 @@ test("side-by-side recovery retains the native launcher, board and legacy capabi
     assert.equal((await owner.archiveCapability()).available, true);
     assert.deepEqual(await Promise.all(original.map(async file => checksum(await readFile(file)))), fingerprints);
 
+    const qualifiedCommand = await companionCommand(binary, env);
+    assert.ok(qualifiedCommand);
     const displaced = join(home, "former-kanban.db");
     await rename(board, displaced);
+    await copyFile(displaced, board);
+    assert.equal(checksum(await readFile(board)), fingerprints[1]);
+    const stale = JSON.parse(execFileSync(qualifiedCommand.python, [...qualifiedCommand.args, "--capability"],
+      { env, windowsHide: true, cwd: qualifiedCommand.cwd, timeout: 15_000, encoding: "utf8" }));
+    assert.match(stale.unavailable, /reviewed recovery companion/);
     assert.equal((await owner.recoveryCapability()).available, false);
     assert.match((await owner.releaseAdmitted({}, installed.binding)).unavailable, /reviewed Windows triage owner/);
     assert.equal((await owner.archiveCapability()).available, true);

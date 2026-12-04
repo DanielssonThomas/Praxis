@@ -33,7 +33,7 @@ async function physicalIdentity(path: string, directory = false) {
   if (!(directory ? file.isDirectory() : file.isFile()) || file.ino === 0n) {
     throw new Error("A recovery path has no physical identity.");
   }
-  return [path, file.dev.toString(), file.ino.toString()];
+  return [path, file.dev.toString(), file.ino.toString()] as const;
 }
 
 async function locate(executable: string) {
@@ -54,29 +54,41 @@ async function locate(executable: string) {
   return { source, python, identities, manifestHash: hash(manifest), manifest: JSON.parse(manifest), ownerFile };
 }
 
+async function boardIdentity(env: NodeJS.ProcessEnv) {
+  const home = env.HERMES_KANBAN_HOME ?? env.HERMES_HOME;
+  const board = env.HERMES_KANBAN_BOARD ?? "default";
+  if (!home || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(board)) return;
+  const boardFile = board === "default" ? join(home, "kanban.db") : join(home, "kanban", "boards", board, "kanban.db");
+  return physicalIdentity(boardFile);
+}
+
 async function companionLocation(executable: string, env: NodeJS.ProcessEnv) {
   const root = env.PRAXIS_KANBAN_HERMES_RECOVERY_ROOT;
   const home = env.HERMES_KANBAN_HOME;
-  const board = env.HERMES_KANBAN_BOARD ?? "default";
-  if (!root || !home || relative(root, home) !== "hermes-manager" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(board)) return;
-  const runtime = await locate(executable);
-  if (!runtime || runtime.manifestHash !== originalManifest) return;
-  const boardFile = board === "default" ? join(home, "kanban.db") : join(home, "kanban", "boards", board, "kanban.db");
   const runtimeHome = env.HERMES_HOME;
   const releaseRoot = env.HERMES_INSTALL_ROOT;
-  if (!runtimeHome) return;
-  const scope = await Promise.all([physicalIdentity(root, true), physicalIdentity(home, true), physicalIdentity(boardFile),
+  if (!root || !home || !runtimeHome || relative(root, home) !== "hermes-manager") return;
+  const runtime = await locate(executable);
+  if (!runtime || runtime.manifestHash !== originalManifest ||
+      hash(await readFile(runtime.ownerFile)) !== runtime.manifest.sourceSha256[ownerModule]) return;
+  const board = await boardIdentity(env);
+  if (!board) return;
+  const scope = await Promise.all([physicalIdentity(root, true), physicalIdentity(home, true),
     physicalIdentity(runtimeHome, true), ...(releaseRoot ? [physicalIdentity(releaseRoot, true)] : [])]);
-  const binding = hash(JSON.stringify([runtime.identities, scope, recoveryManifest]));
-  return { ...runtime, binding, bundle: join(root, `hermes-recovery-${binding}.json`) };
+  const binding = hash(JSON.stringify([runtime.identities, scope, board, recoveryManifest]));
+  return { ...runtime, binding, board, bundle: join(root, `hermes-recovery-${binding}.json`) };
 }
 
 const bootstrap = String.raw`
 import hashlib
+import ctypes
+from ctypes import wintypes
 import json
+import os
 from pathlib import Path
+import stat
 import sys
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 
 
 def exact(data, expected):
@@ -91,11 +103,40 @@ def physical(path):
     return path
 
 
+def lock_board(identity, handles):
+    from hermes_cli import kanban_db as owner
+    from hermes_cli.praxis_owner_checkout import lock_checkout
+    value, device, inode = identity
+    path = Path(value)
+    if owner.kanban_db_path(board=os.environ.get("HERMES_KANBAN_BOARD", "default")).resolve(strict=True) != path:
+        raise ValueError("The reviewed board changed")
+    lock_checkout(str(path.parent), handles)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                   wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    # Keep SQLite read/write sharing while holding the existing physical database
+    # and its parents against removal through the owner's transaction.
+    handle = kernel.CreateFileW(value, 0x80000000, 0x3, None, 3, 0x00200000, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    handles.callback(kernel.CloseHandle, handle)
+    info = physical(path).lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or str(info.st_dev & 0xFFFFFFFF) != device or str(info.st_ino) != inode):
+        raise ValueError("The reviewed board identity changed")
+
+
 def invoke():
-    bundle_path, base_path, binding, manifest_hash, *args = sys.argv[1:]
+    bundle_path, base_path, binding, manifest_hash, legacy_hash, board_json, *args = sys.argv[1:]
     base = physical(Path(base_path))
     owner = None
     if bundle_path:
+        legacy = physical(base / "praxis-hermes-owner.json").read_bytes().replace(b"\r\n", b"\n")
+        original = json.loads(exact(legacy, legacy_hash))
+        exact(physical(base / "hermes_cli" / "kanban_db.py").read_bytes(), original["sourceSha256"]["kanban_db.py"])
         with physical(Path(bundle_path)).open("rb") as file:
             data = file.read(1_048_577)
         if len(data) > 1_048_576:
@@ -127,9 +168,12 @@ def invoke():
         sys.path.insert(0, str(base))
         return pin
 
-    implementation["verified_owner"] = verified_owner
+    verified_owner()
+    implementation["verified_owner"] = lambda: pin
     sys.argv = [implementation["__file__"], *args]
-    return implementation["invoke"]()
+    with ExitStack() as handles:
+        lock_board(json.loads(board_json), handles)
+        return implementation["invoke"]()
 
 
 with redirect_stdout(sys.stderr):
@@ -140,9 +184,10 @@ with redirect_stdout(sys.stderr):
 print(json.dumps(result))
 `;
 
-function command(runtime: { source: string; python: string }, binding: string, bundle = ""): HermesRecoveryCommand {
+function command(runtime: { source: string; python: string }, binding: string,
+  board: NonNullable<Awaited<ReturnType<typeof boardIdentity>>>, bundle = ""): HermesRecoveryCommand {
   return { binding, python: runtime.python, cwd: runtime.source,
-    args: ["-I", "-B", "-c", bootstrap, bundle, runtime.source, binding, recoveryManifest] };
+    args: ["-I", "-B", "-c", bootstrap, bundle, runtime.source, binding, recoveryManifest, originalManifest, JSON.stringify(board)] };
 }
 
 export async function companionCommand(executable: string, env: NodeJS.ProcessEnv) {
@@ -150,18 +195,20 @@ export async function companionCommand(executable: string, env: NodeJS.ProcessEn
     const companion = await companionLocation(executable, env);
     if (!companion) return;
     await physicalIdentity(companion.bundle);
-    return command(companion, companion.binding, companion.bundle);
+    return command(companion, companion.binding, companion.board, companion.bundle);
   } catch { /* Missing, replaced or nonphysical runtime or companion. */ }
 }
 
-export async function installedRecoveryCommand(executable: string) {
+export async function installedRecoveryCommand(executable: string, env: NodeJS.ProcessEnv) {
   try {
     const runtime = await locate(executable);
     if (!runtime || runtime.manifestHash !== recoveryManifest) return;
     const helper = join(runtime.source, "praxis-hermes-triage-recovery.py");
     const helperIdentity = await physicalIdentity(helper);
     if (hash(normalize(await readFile(helper, "utf8"))) !== runtime.manifest.helperSha256) return;
-    return command(runtime, hash(JSON.stringify([runtime.identities, helperIdentity, recoveryManifest])));
+    const board = await boardIdentity(env);
+    if (!board) return;
+    return command(runtime, hash(JSON.stringify([runtime.identities, helperIdentity, board, recoveryManifest])), board);
   } catch { /* Missing, replaced or nonphysical full owner package. */ }
 }
 
@@ -190,7 +237,7 @@ export async function installRecoveryCompanion(executable: string, env: NodeJS.P
   try {
     await writeFile(candidate, JSON.stringify({ binding: location.binding, manifest, helper, owner: owner.toString("utf8") }),
       { encoding: "utf8", flag: "wx", mode: 0o600 });
-    if (!await qualify(command(location, location.binding, candidate)) ||
+    if (!await qualify(command(location, location.binding, location.board, candidate)) ||
         !await authorize() || (await companionLocation(executable, env))?.binding !== location.binding) return false;
     try { await link(candidate, location.bundle); }
     catch (error) {
