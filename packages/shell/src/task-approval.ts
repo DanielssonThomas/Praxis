@@ -3,15 +3,20 @@ import type { OperationalStore } from "@praxis/state";
 
 export type DelegationRequest = { requestId: EventId; action: Action; actorId: string };
 
-export function delegationRequest(store: OperationalStore, requestId: string): DelegationRequest | undefined {
+export function taskActionRequest(store: OperationalStore, requestId: string, kind: "task.delegate" | "task.resume"): DelegationRequest | undefined {
   const record = store.getEvent(requestId);
   if (record?.kind !== "action.requested" || record.details?.type !== "action_request") return;
   const { action, actorId } = record.details;
-  if (action.kind === "task.delegate" && action.target.kind === "task") return { requestId: record.id, action, actorId };
+  if (action.kind === kind && action.target.kind === "task") return { requestId: record.id, action, actorId };
 }
 
-export function confirmedTaskApproval(store: OperationalStore, requestId: string, scopeDigest: string, now = Date.now()) {
-  const request = delegationRequest(store, requestId);
+export function delegationRequest(store: OperationalStore, requestId: string): DelegationRequest | undefined {
+  return taskActionRequest(store, requestId, "task.delegate");
+}
+
+export function confirmedTaskApproval(store: OperationalStore, requestId: string, scopeDigest: string,
+  now = Date.now(), kind: "task.delegate" | "task.resume" = "task.delegate") {
+  const request = taskActionRequest(store, requestId, kind);
   if (!request) return;
   const stages = store.eventsFor(request.action.id).flatMap(({ details }) => details?.type === "action_lifecycle"
     && details.requestId === requestId && details.actionId === request.action.id ? [details.transition] : []);

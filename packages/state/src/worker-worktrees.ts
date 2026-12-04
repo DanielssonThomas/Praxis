@@ -49,10 +49,11 @@ export type WorkerWorktreeRecord = {
   projectReadiness?: ProjectReadiness;
   preparedBrief?: string;
   result?: ManagedWorkerResult;
+  resumeReview?: { role: string; runId: string; reason: string };
   native?: { taskId: string; status: string; runId?: string; outcome?: "completed" | "failed" | "unknown" };
 };
 type Transition = Partial<Pick<WorkerWorktreeRecord,
-  "preparation" | "dispatch" | "retention" | "staged" | "projectReadiness" | "preparedBrief" | "result" | "native" | "ownerPid">>;
+  "preparation" | "dispatch" | "retention" | "staged" | "projectReadiness" | "preparedBrief" | "result" | "native" | "ownerPid" | "resumeReview">>;
 
 export function initializeWorkerWorktrees(database: DatabaseSync): void {
   database.exec(`

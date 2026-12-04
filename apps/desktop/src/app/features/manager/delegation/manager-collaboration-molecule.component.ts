@@ -1,12 +1,14 @@
-import { Component, computed, input, output, signal } from "@angular/core";
+import { Component, computed, input, output, signal, type TemplateRef } from "@angular/core";
+import { NgTemplateOutlet } from "@angular/common";
 import type {
   CollaborationPlan, CollaborationRole, ManagerDelegationRequest_Deserialize, ManagerDelegationView_Serialize,
 } from "../../../../generated/desktop-ipc";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
+import type { ResumeTemplateContext } from "./manager-resume.model";
 
 @Component({
   selector: "praxis-manager-collaboration",
-  imports: [ButtonAtom],
+  imports: [ButtonAtom, NgTemplateOutlet],
   templateUrl: "./manager-collaboration-molecule.component.html",
   styleUrl: "./manager-collaboration-molecule.component.css",
 })
@@ -20,6 +22,7 @@ export class ManagerCollaborationMolecule {
     form?: HTMLFormElement;
   }>();
   readonly retry = output<{ requestId: string; runId: string }>();
+  readonly resumeForm = input.required<TemplateRef<ResumeTemplateContext>>();
   protected readonly planning = signal(false);
   protected readonly workerCount = signal(2);
   protected readonly roleNumbers = computed(() => [1, 2, 3, 4].slice(0, this.workerCount()));

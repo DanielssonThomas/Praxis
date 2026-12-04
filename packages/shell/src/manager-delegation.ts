@@ -20,6 +20,7 @@ import { readManagerInitSettings } from "./manager-onboarding.js";
 import { settingsPath } from "@praxis/settings";
 import { workerKnowledgeFacts } from "./project-knowledge.js";
 import { missingPreparedBrowsers } from "./worker-application/index.js";
+import { resumeRequest, type BeginResume } from "./manager-resume.js";
 
 export const localDelegationActor = "principal_praxis_local_delegation";
 export type WorkerProfileAuthority = {
@@ -33,6 +34,7 @@ type DelegationDependencies = {
   refresh?(workspaceId: WorkspaceId, preferredPlan?: string): Promise<void>;
   activity?(): Promise<ApprovalActivity[]>;
   retryVerification?(requestId: ManagedDelegation["requestId"], workspaceId: WorkspaceId, runId: string): Promise<void>;
+  requestResume?(input: BeginResume, verify: () => void): Promise<EventId>;
 };
 export const hashDelegation = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const profileName = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64);
@@ -74,6 +76,7 @@ const input = z.union([
   z.strictObject({ kind: z.literal("record_collaboration_entry"), workspaceId: workspaceIdSchema, planId: collaborationId,
     entryKind: z.enum(["fact", "decision", "message", "evidence"]), text: line(500) }),
   requestAttempt,
+  resumeRequest,
   createCollaboration,
   create,
 ]);
@@ -343,7 +346,8 @@ function summarize(delegation: ManagedDelegation, store: OperationalStore, datab
     ...(delegation.collaboration && { collaboration: {
       planId: delegation.collaboration.planId, roleId: delegation.collaboration.roleId, number: delegation.collaboration.number,
     } }),
-    stage, retention: native?.retention ?? null, ...(result && { result: {
+    stage, retention: native?.retention ?? null, ...(stage === "triage" && native?.resumeReview && { resumeReview: native.resumeReview }),
+    ...(result && { result: {
       ...result, retryAvailable: canRetryVerification(result) && native?.retention !== "removed" && native?.retention !== "removing",
     } }),
     ...(approvalReason && { approvalReason }),
@@ -408,6 +412,7 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
     collaborations?: NonNullable<ReturnType<typeof view>["collaborations"]>;
     workflows?: Awaited<ReturnType<ManagerWorkflow["availableAdoptions"]>>;
     created?: ReturnType<typeof summarize>;
+    resumeRequestId?: EventId;
   }) {
     if (!data.collaborations?.length) { send(response, 200, data); return; }
     const limit = 1024 * 1024;
@@ -484,6 +489,11 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
           if (!retryVerification) throw new DelegationError(503, "unavailable", "The local prepared worker is unavailable.");
           await retryVerification(data.requestId, data.workspaceId, data.runId);
         }
+        let resumeRequestId: EventId | undefined;
+        if (data.kind === "request_resume") {
+          if (!dependencies.requestResume) throw new DelegationError(503, "unavailable", "The local recovery owner is unavailable.");
+          resumeRequestId = await dependencies.requestResume(data, verify);
+        }
         if (data.kind === "select_collaboration") {
           verify();
           store.saveCollaborationPreferences(data.workspaceId, data);
@@ -514,6 +524,7 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
         const current = view(store, database, approvals, workspaceId, preferredPlan);
         sendView(response, { ...current, ...(profileOnly && { checkouts: [], requests: [], collaborations: [] }),
           ...(choices?.length && { workflows: choices }),
+          ...(resumeRequestId && { resumeRequestId }),
           ...(created && { created: summarize(created, store, database, workflows, approvals.get(created.requestId)) }) });
       } catch (error) {
         if (error instanceof DelegationError) send(response, error.status, { code: error.code, error: error.message });

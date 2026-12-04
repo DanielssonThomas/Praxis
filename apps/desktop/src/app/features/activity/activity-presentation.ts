@@ -17,6 +17,7 @@ const actionNames: Record<string, string> = {
   "session.inspect": "Inspect worker",
   "management.review": "Review background management",
   "task.delegate": "Delegate task",
+  "task.resume": "Resume prepared worker",
 };
 
 export function activityActionLabel(kind: string): string {
@@ -27,6 +28,7 @@ export function activityDetail({ action, phase }: ActivityCard): string {
   if (phase.state === "resolved") {
     const status = phase.native.status.replaceAll("_", " ");
     if (action.kind === "task.delegate") return `Codex reported the run as ${status}.`;
+    if (action.kind === "task.resume") return "Hermes released the original card for its dispatcher.";
     return phase.native.status === "stopping"
       ? "Stop requested. Hermes has yet to report a settled stop."
       : `Hermes reported the run as ${status}.`;

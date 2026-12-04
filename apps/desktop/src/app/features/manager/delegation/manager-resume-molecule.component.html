@@ -1,0 +1,6 @@
+<p>Held worker {{ review().role }} · Hermes attempt {{ review().runId }}</p>
+<p>{{ review().reason }}</p>
+<form (submit)="submit($event)">
+  <label>Recovery guidance <input name="guidance" maxlength="512" required [disabled]="busy()" /></label>
+  <button praxisButton type="submit" [disabled]="busy()">Request resume review</button>
+</form>

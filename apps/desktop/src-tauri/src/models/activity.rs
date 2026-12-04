@@ -34,6 +34,7 @@ pub(crate) struct ActivityRecord {
     actor_id: String,
     action: ActivityAction,
     target_name: Option<String>,
+    resume_review: Option<ActivityResumeReview>,
     #[serde(flatten)]
     phase: ActivityPhase,
 }
@@ -46,6 +47,8 @@ pub(crate) struct ActivityCard {
     action: ActivityAction,
     #[serde(skip_serializing_if = "Option::is_none")]
     target_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resume_review: Option<ActivityResumeReview>,
     phase: ActivityPhase,
 }
 
@@ -56,9 +59,22 @@ impl From<ActivityRecord> for ActivityCard {
             actor_id: record.actor_id,
             action: record.action,
             target_name: record.target_name,
+            resume_review: record.resume_review,
             phase: record.phase,
         }
     }
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ActivityResumeReview {
+    role: String,
+    run_id: String,
+    native_id: String,
+    reason: String,
+    guidance: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    jira_issue_id: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Type)]

@@ -5,7 +5,8 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { ApprovalService } from "@praxis/approvals";
@@ -82,7 +83,8 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
   }) : undefined;
   const runtime = new HermesWorktreeService(legacy ? enrollment : undefined, authority, database, digest, board, legacy ? undefined : workers, workflows);
   const manager = managerDelegationRoutesFromEnv({ workers, workflows, refresh: (workspaceId, planId) => runtime.refreshManaged(workspaceId, planId),
-    activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId) });
+    activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId),
+    requestResume: (input, verify) => runtime.requestResume(input, verify) });
   const approvals = new ApprovalService({ store, loadGrants: async () => grants, runtime: {}, taskDelegation: runtime });
   const server = createServer(async (request, response) => {
     if (!await manager.serve(request, response)) response.writeHead(404).end();
@@ -165,9 +167,148 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
     base: "refs/heads/trunk", objective: "Change the fixture marker", acceptance: ["Keep the marker one line."],
     ownedPaths: ["marker.txt"], dependencies: ["Local fixture checkout."], uncertainties: [] };
   return { store, request, approvals, board, workspaceId, addWorkspace, profile, second, tokenFor, mcpUrl, mcp, authority, workers, digest, payload, configure, enrollment, runtime, database, workflows, git,
+    currentGrants: () => grants,
     excludeTerminal() { terminalGit = false; },
     changeProfile() { identity = "b".repeat(64); } };
 }
+
+test('Manager offers Activity review for an exact settled block-loop triage attempt', async (t) => {
+  const f = await fixture(t);
+  const { workspaceId } = f;
+  await f.request({ kind: 'select_profile', workspaceId, profile: f.profile.name });
+  const { body: { created } } = await f.request({ ...f.payload, objective: '[PAX-54] Change the fixture marker' });
+  assert.equal((await approveFixtureRequest(f, created.requestId)).state, 'resolved');
+  const { native } = f.store.workerWorktrees.findRequest(created.requestId).record;
+  const reason = 'Controlled checkout guidance required';
+  f.board.observed = { taskId: native.taskId, status: 'triage', runId: '2', outcome: 'blocked',
+    release: false, workerSettled: true, summary: reason, blockLoop: true };
+  const list = await f.request({ kind: 'list', workspaceId });
+  assert.equal(list.status, 200);
+  const receipt = list.body.requests.find(r => r.requestId === created.requestId);
+  assert.equal(receipt.stage, 'triage');
+  assert.equal(receipt.nativeId, native.taskId);
+  assert.deepEqual(receipt.resumeReview, { role: f.profile.name, runId: '2', reason });
+  assert.equal(f.board.submissions.length, 1, 'listing recovery must not submit another worker');
+});
+
+async function heldResumeFixture(t) {
+  const f = await fixture(t);
+  const { workspaceId } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const { body: { created } } = await f.request({ ...f.payload, objective: "[PAX-54] Change the fixture marker" });
+  assert.equal((await approveFixtureRequest(f, created.requestId)).state, "resolved");
+  const worker = f.store.workerWorktrees.findRequest(created.requestId).record;
+  const { title, brief: body } = f.board.submissions[0];
+  const boardPath = join(dirname(f.database), "fixture-board.sqlite");
+  const reason = "Controlled checkout guidance required";
+  const held = { taskId: worker.native.taskId, status: "triage", runId: "2", outcome: "failed",
+    release: false, workerSettled: true, summary: reason, blockLoop: true, triage: { boardPath, title, body, reason } };
+  f.board.observed = held;
+  const calls = [];
+  let identity = "a".repeat(16) + ":" + "b".repeat(32);
+  f.board.triageOwner = {
+    checkoutIdentity: async (path) => path === worker.path ? identity : undefined,
+    releaseAdmitted: async (admission) => {
+      calls.push(admission);
+      f.board.observed = { ...held, status: "todo" };
+      return { operation: admission.operation, digest: admission.digest, card: worker.native.taskId, prior: 2, released: "todo" };
+    },
+  };
+  const jira = { site: "https://jira.invalid", cloudId: "disposable-fixture",
+    links: [{ issueId: "12345", project: "PAX", taskId: worker.native.taskId, worktreeId: worker.id,
+      checkout: worker.path, assignee: worker.assignee }] };
+  const jiraPath = join(dirname(f.database), "jira-prepared-status.json");
+  await writeFile(jiraPath, JSON.stringify(jira));
+  const input = { kind: "request_resume", workspaceId, requestId: created.requestId,
+    runId: "2", guidance: "Continue only the approved marker change.", submissionId: randomUUID() };
+  return { ...f, input, calls, held, worker, boardPath, jira, jiraPath, changeCheckout() { identity = "c".repeat(16) + ":" + "d".repeat(32); } };
+}
+
+test("exact resume review opens fresh Activity and repeats the original approved Hermes card only once", async (t) => {
+  const f = await heldResumeFixture(t);
+  const start = await f.request(f.input);
+  assert.equal(start.status, 200);
+  const requestId = start.body.resumeRequestId;
+  assert.ok(requestId && requestId !== f.input.requestId);
+  assert.equal((await f.request({ ...f.input, submissionId: randomUUID() })).body.resumeRequestId, requestId);
+  assert.equal(f.calls.length, 0);
+  const review = await f.approvals.inspect(requestId);
+  assert.equal(review.state, "attention");
+  assert.equal(review.action.kind, "task.resume");
+  assert.equal(review.action.target.id, f.worker.taskId);
+  assert.deepEqual(review.resumeReview, { role: f.worker.assignee, runId: "2", nativeId: f.worker.native.taskId,
+    reason: f.held.summary, guidance: f.input.guidance, jiraIssueId: "12345" });
+  const decision = { requestId, approvalId: review.approval.id, decision: "approve" };
+  await assert.rejects(() => f.approvals.decide({ ...decision, requestId: f.input.requestId }), { code: "already_decided" });
+  assert.equal((await f.approvals.decide(decision)).state, "resolved");
+  await assert.rejects(() => f.approvals.decide(decision), { code: "already_decided" });
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.board.submissions.length, 1);
+  assert.deepEqual(f.calls[0].scope, { board: f.boardPath, card: f.worker.native.taskId, prior: 2,
+    title: f.held.triage.title, body: f.worker.preparedBrief, receiver: f.worker.assignee, checkout: f.worker.path,
+    checkoutIdentity: "a".repeat(16) + ":" + "b".repeat(32), reason: f.held.summary, guidance: f.input.guidance });
+});
+
+test("resume refuses wrong, active, changed, denied and expired scope before the owner can mutate", async (t) => {
+  const f = await heldResumeFixture(t);
+  assert.equal((await f.request({ ...f.input, runId: "4" })).status, 409);
+  f.board.observed = { ...f.held, status: "running" };
+  assert.equal((await f.request(f.input)).status, 409);
+  f.board.observed = { ...f.held, triage: { ...f.held.triage, body: "Changed original scope" } };
+  assert.equal((await f.request(f.input)).status, 409);
+  f.board.observed = f.held;
+  const create = async () => {
+    const result = await f.request({ ...f.input, submissionId: randomUUID() });
+    assert.equal(result.status, 200);
+    const requestId = result.body.resumeRequestId;
+    const review = await f.approvals.inspect(requestId);
+    assert.equal(review.state, "attention");
+    return { requestId, approvalId: review.approval.id, expiresAt: review.expiresAt };
+  };
+  const denial = await create();
+  assert.equal((await f.approvals.decide({ requestId: denial.requestId, approvalId: denial.approvalId, decision: "deny" })).state, "denied");
+  const expired = await create();
+  const restarted = new ApprovalService({ store: f.store, loadGrants: async () => f.currentGrants(),
+    runtime: {}, taskDelegation: f.runtime, now: () => Date.parse(expired.expiresAt) + 1 });
+  await assert.rejects(() => restarted.decide({ requestId: expired.requestId, approvalId: expired.approvalId, decision: "approve" }), { code: "expired" });
+  const changed = await create();
+  f.changeCheckout();
+  await assert.rejects(() => f.approvals.decide({ requestId: changed.requestId, approvalId: changed.approvalId, decision: "approve" }), { code: "invalidated" });
+  const changedJira = await create();
+  await writeFile(f.jiraPath, JSON.stringify({ ...f.jira, links: [{ ...f.jira.links[0], issueId: "77777" }] }));
+  await assert.rejects(() => f.approvals.decide({ requestId: changedJira.requestId, approvalId: changedJira.approvalId, decision: "approve" }), { code: "invalidated" });
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.board.submissions.length, 1);
+});
+
+test("restart reads a committed matching native resume receipt without repeating its owner release", async (t) => {
+  const f = await heldResumeFixture(t);
+  f.board.triageOwner.releaseAdmitted = async (admission) => {
+    f.calls.push(admission);
+    const database = new DatabaseSync(f.boardPath);
+    try {
+      database.exec("CREATE TABLE task_events (task_id TEXT,run_id INTEGER,kind TEXT,payload TEXT)");
+      database.prepare("INSERT INTO task_events VALUES (?,?,?,?)").run(admission.scope.card, admission.scope.prior,
+        "admitted_triage_release", JSON.stringify({ operation: admission.operation, digest: admission.digest, released: "todo" }));
+    } finally { database.close(); }
+    f.board.observed = { ...f.held, status: "todo" };
+    return { uncertain: "Simulated loss of the owner response after commit." };
+  };
+  const { body: { resumeRequestId } } = await f.request(f.input);
+  const review = await f.approvals.inspect(resumeRequestId);
+  const restartedStore = new OperationalStore(f.database);
+  const runtime = new HermesWorktreeService(undefined, f.authority, f.database, f.digest, f.board, f.workers);
+  try {
+    const service = new ApprovalService({ store: restartedStore, loadGrants: async () => f.currentGrants(),
+      runtime: {}, taskDelegation: runtime });
+    const decision = { requestId: resumeRequestId, approvalId: review.approval.id, decision: "approve" };
+    assert.equal((await service.decide(decision)).state, "resolved");
+    assert.equal((await service.inspect(resumeRequestId)).state, "resolved");
+    await assert.rejects(() => service.decide(decision), { code: "already_decided" });
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.board.submissions.length, 1);
+  } finally { runtime.close(); restartedStore.close(); }
+});
 
 function collaborationPlan(f) {
   const { workspaceId, repositoryId, checkoutId, base } = f.payload;

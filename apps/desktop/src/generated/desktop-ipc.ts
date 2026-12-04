@@ -84,6 +84,7 @@ export type ActivityCard_Deserialize = {
 	actorId: string,
 	action: ActivityAction,
 	targetName?: string | null,
+	resumeReview?: ActivityResumeReview_Deserialize | null,
 	phase: ActivityPhase,
 };
 
@@ -92,10 +93,31 @@ export type ActivityCard_Serialize = {
 	actorId: string,
 	action: ActivityAction,
 	targetName?: string,
+	resumeReview?: ActivityResumeReview_Serialize,
 	phase: ActivityPhase,
 };
 
 export type ActivityPhase = { state: "processing" } | { state: "attention"; approval: ApprovalReference; expiresAt: string } | { state: "resolved"; native: SessionSnapshot } | { state: "denied" } | { state: "expired"; reason: string } | { state: "invalidated"; reason: string } | { state: "refused"; reason: string } | { state: "uncertain"; reason: string } | { state: "escalated"; reason: string };
+
+export type ActivityResumeReview = ActivityResumeReview_Serialize | ActivityResumeReview_Deserialize;
+
+export type ActivityResumeReview_Deserialize = {
+	role: string,
+	runId: string,
+	nativeId: string,
+	reason: string,
+	guidance: string,
+	jiraIssueId?: string | null,
+};
+
+export type ActivityResumeReview_Serialize = {
+	role: string,
+	runId: string,
+	nativeId: string,
+	reason: string,
+	guidance: string,
+	jiraIssueId?: string,
+};
 
 export type ActivityTarget = {
 	kind: ActivityTargetKind,
@@ -1190,6 +1212,7 @@ export type ManagerDelegationReceipt_Deserialize = {
 	result?: ManagerDelegationResult_Deserialize | null,
 	workflow?: DelegationWorkflowAdoption | null,
 	collaboration?: CollaborationAttemptReference | null,
+	resumeReview?: ManagerResumeReview | null,
 };
 
 export type ManagerDelegationReceipt_Serialize = {
@@ -1207,13 +1230,14 @@ export type ManagerDelegationReceipt_Serialize = {
 	result: ManagerDelegationResult_Serialize | null,
 	workflow: DelegationWorkflowAdoption | null,
 	collaboration: CollaborationAttemptReference | null,
+	resumeReview?: ManagerResumeReview,
 };
 
 export type ManagerDelegationRequest = ManagerDelegationRequest_Serialize | ManagerDelegationRequest_Deserialize;
 
-export type ManagerDelegationRequest_Deserialize = { kind: "list"; workspaceId?: string | null } | { kind: "read_profile"; workspaceId: string } | { kind: "select_profile"; workspaceId: string; profile?: string | null } | { kind: "retry_verification"; workspaceId: string; requestId: string; runId: string } | { kind: "select_collaboration"; workspaceId: string; enabled: boolean; capacity: number } | { kind: "create_collaboration"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; coordinator: string; workers: CollaborationWorkerInput[] } | { kind: "request_collaboration_attempt"; workspaceId: string; planId: string; roleId: string; submissionId: string } | { kind: "record_collaboration_entry"; workspaceId: string; planId: string; entryKind: CollaborationEntryKind; text: string } | { kind: "create"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; ownedPaths: string[]; dependencies: string[]; uncertainties: string[]; workflow?: DelegationWorkflowSelection | null };
+export type ManagerDelegationRequest_Deserialize = { kind: "list"; workspaceId?: string | null } | { kind: "read_profile"; workspaceId: string } | { kind: "select_profile"; workspaceId: string; profile?: string | null } | { kind: "retry_verification"; workspaceId: string; requestId: string; runId: string } | { kind: "request_resume"; workspaceId: string; requestId: string; runId: string; submissionId: string; guidance: string } | { kind: "select_collaboration"; workspaceId: string; enabled: boolean; capacity: number } | { kind: "create_collaboration"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; coordinator: string; workers: CollaborationWorkerInput[] } | { kind: "request_collaboration_attempt"; workspaceId: string; planId: string; roleId: string; submissionId: string } | { kind: "record_collaboration_entry"; workspaceId: string; planId: string; entryKind: CollaborationEntryKind; text: string } | { kind: "create"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; ownedPaths: string[]; dependencies: string[]; uncertainties: string[]; workflow?: DelegationWorkflowSelection | null };
 
-export type ManagerDelegationRequest_Serialize = { kind: "list"; workspaceId?: string } | { kind: "read_profile"; workspaceId: string } | { kind: "select_profile"; workspaceId: string; profile: string | null } | { kind: "retry_verification"; workspaceId: string; requestId: string; runId: string } | { kind: "select_collaboration"; workspaceId: string; enabled: boolean; capacity: number } | { kind: "create_collaboration"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; coordinator: string; workers: CollaborationWorkerInput[] } | { kind: "request_collaboration_attempt"; workspaceId: string; planId: string; roleId: string; submissionId: string } | { kind: "record_collaboration_entry"; workspaceId: string; planId: string; entryKind: CollaborationEntryKind; text: string } | { kind: "create"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; ownedPaths: string[]; dependencies: string[]; uncertainties: string[]; workflow?: DelegationWorkflowSelection };
+export type ManagerDelegationRequest_Serialize = { kind: "list"; workspaceId?: string } | { kind: "read_profile"; workspaceId: string } | { kind: "select_profile"; workspaceId: string; profile: string | null } | { kind: "retry_verification"; workspaceId: string; requestId: string; runId: string } | { kind: "request_resume"; workspaceId: string; requestId: string; runId: string; submissionId: string; guidance: string } | { kind: "select_collaboration"; workspaceId: string; enabled: boolean; capacity: number } | { kind: "create_collaboration"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; coordinator: string; workers: CollaborationWorkerInput[] } | { kind: "request_collaboration_attempt"; workspaceId: string; planId: string; roleId: string; submissionId: string } | { kind: "record_collaboration_entry"; workspaceId: string; planId: string; entryKind: CollaborationEntryKind; text: string } | { kind: "create"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; ownedPaths: string[]; dependencies: string[]; uncertainties: string[]; workflow?: DelegationWorkflowSelection };
 
 export type ManagerDelegationResult = ManagerDelegationResult_Serialize | ManagerDelegationResult_Deserialize;
 
@@ -1251,6 +1275,7 @@ export type ManagerDelegationView_Deserialize = {
 	requests: ManagerDelegationReceipt_Deserialize[],
 	workflows?: DelegationWorkflowReference[],
 	created?: ManagerDelegationReceipt_Deserialize | null,
+	resumeRequestId?: string | null,
 	collaboration?: CollaborationPreferences | null,
 	collaborations?: CollaborationPlan_Deserialize[],
 };
@@ -1263,6 +1288,7 @@ export type ManagerDelegationView_Serialize = {
 	requests: ManagerDelegationReceipt_Serialize[],
 	workflows: DelegationWorkflowReference[],
 	created: ManagerDelegationReceipt_Serialize | null,
+	resumeRequestId?: string,
 	collaboration: CollaborationPreferences | null,
 	collaborations: CollaborationPlan_Serialize[],
 };
@@ -1313,6 +1339,12 @@ export type ManagerResource = ManagerResource_Serialize | ManagerResource_Deseri
 export type ManagerResource_Deserialize = { kind: "task"; task: TaskSummary } | { kind: "session"; session: SessionSummary; status?: SessionStatus | null } | { kind: "unavailable"; resource: ResourceKind };
 
 export type ManagerResource_Serialize = { kind: "task"; task: TaskSummary } | { kind: "session"; session: SessionSummary; status: SessionStatus | null } | { kind: "unavailable"; resource: ResourceKind };
+
+export type ManagerResumeReview = {
+	role: string,
+	runId: string,
+	reason: string,
+};
 
 export type ManagerRole = "user" | "assistant";
 

@@ -32,11 +32,28 @@ export type NativeWorktreeObservation = {
   attempts?: { runId: string; startedAt: string; endedAt?: string; provider?: string; model?: string }[];
   taskId: string; status: string; runId?: string; outcome?: "completed" | "failed" | "unknown";
   workerSettled: boolean; release: boolean; summary?: string;
+  blockLoop?: true;
+  triage?: { boardPath: string; title: string; body: string; reason: string };
   collaboration?: z.infer<typeof collaborationShape>;
 };
 const handoffItems = z.array(z.string().trim().min(1).max(350).refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value))).max(8).optional();
 const collaborationShape = z.strictObject({ facts: handoffItems, decisions: handoffItems, messages: handoffItems, evidence: handoffItems });
 const collaborationMetadata = z.object({ praxisCollaboration: collaborationShape });
+const recoveryReason = z.string().min(1).max(3000).refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value));
+
+function readTriage(database: DatabaseSync, card: string, run: z.infer<typeof runShape>, boardPath: string) {
+  try {
+    const snapshot = z.object({ title: z.string().min(1).max(4000), body: z.string().max(64_000), block_kind: z.literal("needs_input") })
+      .safeParse(database.prepare("SELECT title,body,block_kind FROM tasks WHERE id=?").get(card));
+    const reported = database.prepare("SELECT CASE WHEN length(payload)<=16384 THEN payload END AS payload FROM task_events "
+      + "WHERE task_id=? AND run_id=? AND kind='block_loop_detected' ORDER BY rowid DESC LIMIT 1").get(card, run.id);
+    const event = z.object({ kind: z.literal("needs_input"), reason: recoveryReason })
+      .safeParse(parseEvent(typeof reported?.payload === "string" ? reported.payload : null));
+    if (snapshot.success && event.success && run.summary === event.data.reason) {
+      return { boardPath, title: snapshot.data.title, body: snapshot.data.body, reason: event.data.reason };
+    }
+  } catch { /* Older native boards may have no recovery evidence. */ }
+}
 
 function mayBeAlive(pid: number, startedAt: string, deadline: number): boolean {
   try { process.kill(pid, 0); }
@@ -74,7 +91,7 @@ function boundWorkerSettled(attempt: z.infer<typeof runShape>, events: z.infer<t
     !mayBeAlive(launcher.data.pid, launcher.data.started_at, deadline);
 }
 
-function readNativeWorktree(database: DatabaseSync, scope: NativeWorktreeScope, columns: Set<unknown>, deadline: number): NativeWorktreeObservation | undefined {
+function readNativeWorktree(database: DatabaseSync, boardPath: string, scope: NativeWorktreeScope, columns: Set<unknown>, deadline: number): NativeWorktreeObservation | undefined {
   const tasks = z.array(taskShape).parse(database.prepare(
     "SELECT id,status,assignee,workspace_kind,workspace_path,current_run_id,claim_lock,claim_expires,worker_pid "
     + "FROM tasks WHERE idempotency_key=? LIMIT 2",
@@ -129,13 +146,20 @@ function readNativeWorktree(database: DatabaseSync, scope: NativeWorktreeScope, 
   };
   // The task status alone does not establish that the assigned interpreter and submitter stopped.
   // The gateway-bound worker has its own result/claim and can outlive the submitter.
-  if (!["done", "archived", "blocked"].includes(task.status) || task.current_run_id !== null || task.claim_lock !== null ||
+  if (!["done", "archived", "blocked", "triage"].includes(task.status) || task.current_run_id !== null || task.claim_lock !== null ||
       task.claim_expires !== null || task.worker_pid !== null || !latest ||
       runs.length > 64 || events.length >= worktreeReceiptLimit) return observation;
   observation.workerSettled = runs.every((attempt) => attempt.status !== "running" && attempt.ended_at !== null &&
     boundWorkerSettled(attempt, events, deadline));
   observation.release = task.status === "archived" && observation.workerSettled;
   if (observation.workerSettled && latest.summary?.trim()) observation.summary = latest.summary.trim();
+  if (task.status === "triage" && observation.workerSettled && latest.status === "blocked" && latest.outcome === "blocked") {
+    const triage = readTriage(database, task.id, latest, boardPath);
+    if (triage) {
+      observation.blockLoop = true;
+      observation.triage = triage;
+    }
+  }
   if (observation.workerSettled && observation.outcome === "completed") {
     const metadata = collaborationMetadata.safeParse(parseEvent(latest.metadata));
     if (metadata.success) observation.collaboration = metadata.data.praxisCollaboration;
@@ -159,7 +183,7 @@ export function inspectNativeWorktrees(home: string, board: string, scopes: read
       const deadline = performance.now() + 500;
       for (const scope of scopes) {
         if (performance.now() >= deadline) break;
-        const entry = readNativeWorktree(database, scope, columns, deadline);
+        const entry = readNativeWorktree(database, path, scope, columns, deadline);
         if (entry) observed.set(scope.key, entry.attempts ? { ...entry, board } : entry);
       }
     } finally { database.close(); }

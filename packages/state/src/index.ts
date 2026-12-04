@@ -30,6 +30,8 @@ export type { ManagedWorkerResult } from "./worker-worktrees.js";
 import { initializeProviderInvestigations, ProviderInvestigations, InvestigationStoreError } from "./provider-investigation.js";
 import { WorkspaceRelocationConflict } from "./workspace-relocations.js";
 import { initializeManagerDelegations, ManagerDelegations } from "./manager-delegations.js";
+import { initializeManagerResumes, ManagerResumes, type ManagerResume } from "./manager-resumes.js";
+export type { ManagerResume } from "./manager-resumes.js";
 import { initializeManagerCollaborations, ManagerCollaborations, ManagerCollaborationError } from "./manager-collaborations.js";
 import type { CollaborationEntry, CollaborationPlan, CollaborationPreferences } from "./manager-collaborations.js";
 export { ManagerCollaborationError } from "./manager-collaborations.js";
@@ -152,6 +154,7 @@ export class OperationalStore {
   #workerWorktrees?: WorkerWorktrees;
   #providerInvestigations?: ProviderInvestigations;
   #managerDelegations?: ManagerDelegations;
+  #managerResumes?: ManagerResumes;
   #managerCollaborations?: ManagerCollaborations;
   #ticketForecasts?: TicketForecasts;
   #completionActuals?: CompletionActuals;
@@ -241,6 +244,14 @@ export class OperationalStore {
     return this.#managerDelegations;
   }
 
+  get managerResumes(): ManagerResumes {
+    if (!this.#managerResumes) {
+      this.#transaction(() => initializeManagerResumes(this.#database));
+      this.#managerResumes = new ManagerResumes(this.#database);
+    }
+    return this.#managerResumes;
+  }
+
   get managerCollaborations(): ManagerCollaborations {
     if (!this.#managerCollaborations) {
       void this.managerDelegations;
@@ -325,6 +336,38 @@ export class OperationalStore {
       delegations.insert(delegation);
       if (collaborations && delegation.collaboration) collaborations.attachAttempt(delegation.collaboration, delegation.requestId);
       return delegation;
+    });
+  }
+
+  recordManagerResume(record: ManagerResume, event: Event, authorize: () => void): ManagerResume {
+    const resumes = this.managerResumes;
+    const workspaces = this.workspaces;
+    return this.#transaction(() => {
+      workspaces.requireSelected(record.workspaceId);
+      const previous = resumes.request(record.requestId)?.record;
+      if (previous?.scopeDigest === record.scopeDigest) return previous;
+      if (previous) throw new OperationalStoreError("identity_conflict", "This review already identifies different recovery guidance.");
+      if (event.id !== record.requestId || event.kind !== "action.requested" || event.subject.kind !== "task" ||
+          event.subject.id !== record.taskId || event.details?.type !== "action_request" ||
+          event.details.action.kind !== "task.resume" || event.details.action.target.kind !== "task" ||
+          event.details.action.target.id !== record.taskId || this.getSession(record.sessionId)?.taskId !== record.taskId) {
+        throw new OperationalStoreError("invalid_record", "The resume review must identify the original prepared task and session.");
+      }
+      authorize();
+      if (!resumes.record(record) || this.appendEvent(event) !== "inserted") {
+        throw new OperationalStoreError("identity_conflict", "The recovery review is already in use.");
+      }
+      return record;
+    });
+  }
+
+  admitManagerResume(record: ManagerResume, authorize: () => void): boolean {
+    const resumes = this.managerResumes;
+    const workspaces = this.workspaces;
+    return this.#transaction(() => {
+      workspaces.requireSelected(record.workspaceId);
+      authorize();
+      return resumes.admit(record.requestId, record.scopeDigest);
     });
   }
 

@@ -45,7 +45,10 @@
         </form>
       }
       @if (current.collaboration?.enabled || current.collaborations.length) {
-        <praxis-manager-collaboration [data]="current" [busy]="busy()"
+        <ng-template #resumeForm let-context>
+          <praxis-manager-resume [review]="context.review" [busy]="busy()" (requested)="requestResume(context.requestId, $event)" />
+        </ng-template>
+        <praxis-manager-collaboration [data]="current" [busy]="busy()" [resumeForm]="resumeForm"
           (action)="collaborationAction($event)" (retry)="retryVerification($event.requestId, $event.runId)" />
       }
       @if (individualRequests().length) { <h3>Requests and results</h3> }
@@ -57,6 +60,9 @@
           @if (request.nativeId) { <p>Hermes task <code>{{ request.nativeId }}</code></p> }
           <p>{{ describeStage(request.stage) }}</p>
           @if (request.approvalReason) { <p>{{ request.approvalReason }}</p> }
+          @if (request.resumeReview; as review) {
+            <praxis-manager-resume [review]="review" [busy]="busy()" (requested)="requestResume(request.requestId, $event)" />
+          }
           @if (request.stage === "done" && !request.result) { <p>Waiting for native worker ownership to settle.</p> }
           @if (request.workflow; as workflow) {
             <p>On-device workflow · {{ workflow.skill.skillId }} v{{ workflow.skill.version }}</p>

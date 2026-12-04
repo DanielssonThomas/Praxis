@@ -19,6 +19,7 @@ import type { DelegationRequest } from "./task-approval.js";
 import { canRetryVerification, localDelegationActor } from "./manager-delegation.js";
 import type { WorkerProfileAuthority } from "./manager-delegation.js";
 import type { ManagerWorkflow } from "./manager-workflow.js";
+import { ManagerResumeService, type BeginResume } from "./manager-resume.js";
 import { workerKnowledgeFacts } from "./project-knowledge.js";
 import { prepareProject, stoppedReadiness } from "./project-preparation/index.js";
 import { workerBrowserDirectory } from "./project-preparation/browser.js";
@@ -91,6 +92,7 @@ function snapshot(record: Allocation, evidence?: NativeEvidence): RuntimeSession
 export class HermesWorktreeService implements TaskDelegation {
   private readonly store: OperationalStore;
   private readonly lifecycle: OperationalStore["workerWorktrees"];
+  private readonly resumes: ManagerResumeService;
   private scanning?: ReturnType<HermesWorktreeService["observe"]>;
   private readonly verifying = new Map<string, Promise<void>>();
   private closing = false;
@@ -100,6 +102,8 @@ export class HermesWorktreeService implements TaskDelegation {
     private readonly workflows?: ManagerWorkflow) {
     this.store = new OperationalStore(database);
     this.lifecycle = this.store.workerWorktrees;
+    this.resumes = new ManagerResumeService(this.store, database, board,
+      () => { this.readGrants(readFileSync(this.authorityFile, "utf8")); }, this.workers);
   }
 
   close() { this.closing = true; this.store.close(); }
@@ -161,6 +165,7 @@ export class HermesWorktreeService implements TaskDelegation {
   }
 
   async applies(request: Request): Promise<boolean> {
+    if (request.action.kind === "task.resume") return this.resumes.localRecord(request) !== undefined;
     return request.action.kind === "task.delegate" && request.action.target.kind === "task" &&
       (this.managed(request) !== undefined || await this.enrollment(request.action.target.id) !== undefined);
   }
@@ -175,11 +180,16 @@ export class HermesWorktreeService implements TaskDelegation {
   }
 
   localVisibility(request: Request): boolean | undefined {
+    if (request.action.kind === "task.resume") {
+      const resume = this.resumes.localRecord(request);
+      return resume !== undefined && this.store.workspaces.snapshot().selected?.id === resume.record.workspaceId;
+    }
     const managed = this.managed(request);
     if (managed) return this.store.workspaces.snapshot().selected?.id === managed.workspaceId;
   }
 
   authorizesLocal(request: Request): boolean {
+    if (request.action.kind === "task.resume") return this.localVisibility(request) === true;
     try {
       const managed = this.managed(request);
       if (!managed) return false;
@@ -267,7 +277,8 @@ export class HermesWorktreeService implements TaskDelegation {
     return { admission, enrollment, task, session, source, board, scopeDigest, id };
   }
 
-  async preview(request: Request): Promise<string | undefined> {
+  async preview(request: Request): ReturnType<TaskDelegation["preview"]> {
+    if (request.action.kind === "task.resume") return this.resumes.preview(request);
     try { return (await this.plan(request)).scopeDigest; } catch { return undefined; }
   }
 
@@ -297,6 +308,7 @@ export class HermesWorktreeService implements TaskDelegation {
   }
 
   async execute(request: Request, expected: string): Promise<RuntimeSessionSnapshot> {
+    if (request.action.kind === "task.resume") return this.resumes.execute(request, expected);
     const plan = await this.plan(request).catch(() => { throw invalidated(); });
     if (plan.scopeDigest !== expected) throw invalidated();
     const record: Allocation = {
@@ -455,6 +467,14 @@ export class HermesWorktreeService implements TaskDelegation {
 
   list() {
     return this.scanning ??= this.observe().finally(() => { this.scanning = undefined; });
+  }
+
+  requestResume(input: BeginResume, verify: () => void) {
+    return this.resumes.request(input, verify);
+  }
+
+  reconcilePreparedAction(request: Request) {
+    return request.action.kind === "task.resume" ? this.resumes.reconcile(request) : undefined;
   }
 
   async refreshManaged(workspaceId: Allocation["source"]["workspaceId"], preferredPlan?: string): Promise<void> {
@@ -722,15 +742,20 @@ export class HermesWorktreeService implements TaskDelegation {
 
     const observed = await this.board.observePreparedWorktree(scope(record));
     if (!observed) {
-      save({ retention: "unverified" });
+      save({ retention: "unverified", resumeReview: undefined });
       return state;
     }
-    const { release, workerSettled, summary, collaboration: reported, attempts: _intervals, board: _board, ...native } = observed;
-    const settledFailure = Boolean(collaborative && workerSettled && native.outcome === "failed");
+    const { release, workerSettled, summary, collaboration: reported, attempts: _intervals, board: _board,
+      blockLoop, triage, ...native } = observed;
+    const reason = triage?.reason ?? summary;
+    const originalScope = !triage || (triage.title === managed?.title && triage.body === record.preparedBrief);
+    const resumeReview = managed && originalScope && native.status === "triage" && native.runId && workerSettled && blockLoop && reason
+      ? { role: record.assignee, runId: native.runId, reason } : undefined;
+    const settledFailure = Boolean(collaborative && workerSettled && native.outcome === "failed" && native.status !== "triage");
     const settled = ["done", "archived"].includes(native.status) || settledFailure;
     const retention = native.status === "review" ? "review"
       : !settled ? "active" : (record.retention === "active" || record.retention === "unverified") ? "review" : record.retention;
-    if (!save({ native, dispatch: settled ? "settled" : "queued", retention })) return state;
+    if (!save({ native, resumeReview, dispatch: settled ? "settled" : "queued", retention })) return state;
     if (settled && workerSettled) this.lifecycle.releaseReporting(record.requestId);
     if (settledFailure) {
       this.store.managerCollaborations.settle(record.requestId, "failed", "The exact native worker settled without a successful handoff. Request a new approved attempt.");

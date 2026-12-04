@@ -33,11 +33,13 @@ export interface TaskDelegation {
   authorizesLocal?(request: ActionRequest): boolean;
   localVisibility?(request: ActionRequest): boolean | undefined;
   sessionForDisplay?(request: ActionRequest): Promise<SessionId | undefined>;
+  reconcilePreparedAction?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
   preview(request: ActionRequest): Promise<string | DelegationScope | undefined>;
   execute(request: ActionRequest, scopeDigest: string): Promise<RuntimeSessionSnapshot>;
 }
 
-export type ApprovalActivity = ActionRequest & { targetName?: string } & (
+type ResumeReview = { role: string; runId: string; nativeId: string; reason: string; guidance: string; jiraIssueId?: string };
+export type ApprovalActivity = ActionRequest & { targetName?: string; resumeReview?: ResumeReview } & (
   | { state: "processing" }
   | { state: "attention"; approval: Approval; expiresAt: string }
   | { state: "resolved"; native: RuntimeSessionSnapshot }
@@ -77,8 +79,8 @@ function readRequest(event: Event | undefined): ActionRequest {
   return { requestId: event.id, action, actorId };
 }
 
-function isTaskDelegation({ action }: ActionRequest): boolean {
-  return action.kind === "task.delegate" && action.target.kind === "task";
+function isPreparedTaskAction({ action }: ActionRequest): boolean {
+  return (action.kind === "task.delegate" || action.kind === "task.resume") && action.target.kind === "task";
 }
 
 function isConflict(error: unknown): boolean {
@@ -180,7 +182,7 @@ export class ApprovalService {
       this.#claim(request, { ...decision, kind: "deny" });
     } else {
       try {
-        if (isTaskDelegation(request)) await this.#requireDelegation(request, review, grants);
+        if (isPreparedTaskAction(request)) await this.#requireDelegation(request, review, grants);
         else this.#requireBinding(request, review, grants);
       } catch (error) {
         this.#requireVisible(request);
@@ -201,7 +203,8 @@ export class ApprovalService {
   }
 
   #visible(request: ActionRequest): boolean {
-    return this.#taskDelegation?.localVisibility?.(request) !== false;
+    const visibility = this.#taskDelegation?.localVisibility?.(request);
+    return request.action.kind === "task.resume" ? visibility === true : visibility !== false;
   }
 
   #requireVisible(request: ActionRequest): void {
@@ -225,7 +228,7 @@ export class ApprovalService {
     const { target } = action;
     return this.#taskDelegation !== undefined && target.kind === "task"
       && (this.#taskDelegation.authorizesLocal?.(request) === true
-        || grants.some((grant) => grant.principalId === actorId && grant.actionKinds.includes(action.kind)
+        || action.kind === "task.delegate" && grants.some((grant) => grant.principalId === actorId && grant.actionKinds.includes(action.kind)
           && grant.taskIds.includes(target.id)));
   }
 
@@ -239,7 +242,7 @@ export class ApprovalService {
   }
 
   async #evaluate(request: ActionRequest, grants: McpGrant[]): Promise<Evaluation> {
-    const delegation = isTaskDelegation(request);
+    const delegation = isPreparedTaskAction(request);
     const scope = delegation ? await this.#delegationScope(request, grants) : this.#binding(request, grants);
     this.#requireVisible(request);
     let value: Evaluation;
@@ -327,7 +330,7 @@ export class ApprovalService {
   }
 
   async #execute(request: ActionRequest, review: ActiveEvaluation, decision: ExecutionDecision): Promise<void> {
-    const delegate = isTaskDelegation(request);
+    const delegate = isPreparedTaskAction(request);
     const routine = request.action.kind === "session.inspect" && review.mode === "routine" && decision.kind === "routine";
     const approved = (request.action.kind === "session.stop" || delegate) && review.mode === "approval" && decision.kind === "approve"
       && review.approval.actionId === request.action.id && review.approval.id === decision.approvalId;
@@ -386,10 +389,11 @@ export class ApprovalService {
       const session = this.#store.getSession(target.id);
       const task = session && this.#store.getTask(session.taskId);
       if (task) return this.#store.workerName(task, session);
-    } else if (action.kind === "task.delegate") {
+    } else if (action.kind === "task.delegate" || action.kind === "task.resume") {
       const task = this.#store.getTask(target.id);
       if (!task) return;
-      const delegation = this.#store.managerDelegations.request(requestId);
+      const delegation = action.kind === "task.resume" ? this.#store.managerResumes.request(requestId)?.record
+        : this.#store.managerDelegations.request(requestId);
       let sessionId: SessionId | undefined;
       if (native?.taskId === task.id) sessionId = native.sessionId;
       else if (delegation?.taskId === task.id) sessionId = delegation.sessionId;
@@ -405,12 +409,20 @@ export class ApprovalService {
 
   async #present(request: ActionRequest, activity: ApprovalActivity): Promise<ApprovalActivity> {
     const targetName = await this.#targetName(request, activity.state === "resolved" ? activity.native : undefined);
-    return targetName === undefined ? activity : { ...activity, targetName };
+    const resume = request.action.kind === "task.resume" ? this.#store.managerResumes.request(request.requestId)?.record : undefined;
+    const scope = resume?.admission.scope;
+    return { ...activity, ...(targetName !== undefined && { targetName }),
+      ...(scope && { resumeReview: { role: scope.receiver, runId: String(scope.prior), nativeId: scope.card,
+        reason: scope.reason, guidance: scope.guidance, ...(resume.jira && { jiraIssueId: resume.jira.issueId }) } }) };
   }
 
   #activity(request: ActionRequest, grants: McpGrant[]): ApprovalActivity {
     const settlement = this.#readStage(request, "settlement");
     if (settlement?.outcome === "resolved") return { ...request, state: "resolved", native: settlement.native };
+    if (request.action.kind === "task.resume" && (settlement?.outcome === "uncertain" || settlement === undefined)) {
+      const native = this.#taskDelegation?.reconcilePreparedAction?.(request);
+      if (native) return { ...request, state: "resolved", native };
+    }
     if (settlement !== undefined) return { ...request, state: settlement.outcome, reason: settlement.reason };
 
     const decision = this.#readStage(request, "decision");
@@ -429,7 +441,7 @@ export class ApprovalService {
     if (evaluation.mode === "refused") return { ...request, state: "refused", reason: evaluation.reason };
 
     try {
-      if (isTaskDelegation(request)) {
+      if (isPreparedTaskAction(request)) {
         this.#requireUnexpired(evaluation);
         if (!this.#canDelegate(request, grants)) {
           throw new ApprovalError("invalidated", "The actor no longer has scope to delegate this task.");

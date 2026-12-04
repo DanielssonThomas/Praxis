@@ -5,6 +5,10 @@
     <p [class.target-id]="!card().targetName">{{ card().targetName ?? card().action.target.id }}</p>
     <p>Requested by {{ card().actorId }}</p>
     @if (detail()) { <p>{{ detail() }}</p> }
+    @if (card().resumeReview; as resume) {
+      <p>Original Hermes card {{ resume.nativeId }} · held attempt {{ resume.runId }}</p>
+      <p>{{ resume.reason }}</p>
+    }
   </div>
   @switch (card().phase.state) {
     @case ("processing") {
