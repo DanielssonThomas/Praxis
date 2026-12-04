@@ -346,6 +346,82 @@ export type DailyDispatchStatus_Serialize = {
 	state: string,
 };
 
+export type DailyNativeRun = DailyNativeRun_Serialize | DailyNativeRun_Deserialize;
+
+export type DailyNativeRun_Deserialize = {
+	id: string,
+	card: string,
+	runId: string,
+	title: string,
+	lane: string,
+	startedAt: string,
+	endedAt?: string | null,
+};
+
+export type DailyNativeRun_Serialize = {
+	id: string,
+	card: string,
+	runId: string,
+	title: string,
+	lane: string,
+	startedAt: string,
+	endedAt?: string,
+};
+
+export type DailyPlanChange = DailyPlanChange_Serialize | DailyPlanChange_Deserialize;
+
+export type DailyPlanChange_Deserialize = {
+	id: string,
+	title: string,
+	causes: string[],
+	before?: DailyPlanDecision_Deserialize | null,
+	after?: DailyPlanDecision_Deserialize | null,
+};
+
+export type DailyPlanChange_Serialize = {
+	id: string,
+	title: string,
+	causes: string[],
+	before?: DailyPlanDecision_Serialize,
+	after?: DailyPlanDecision_Serialize,
+};
+
+export type DailyPlanDecision = DailyPlanDecision_Serialize | DailyPlanDecision_Deserialize;
+
+export type DailyPlanDecision_Deserialize = {
+	id: string,
+	title: string,
+	lane: string,
+	decision: string,
+	reason: string,
+	finish?: string | null,
+	carry: string,
+};
+
+export type DailyPlanDecision_Serialize = {
+	id: string,
+	title: string,
+	lane: string,
+	decision: string,
+	reason: string,
+	finish: string | null,
+	carry: string,
+};
+
+export type DailyPlanRevision = DailyPlanRevision_Serialize | DailyPlanRevision_Deserialize;
+
+export type DailyPlanRevision_Deserialize = {
+	revision: number,
+	observedAt: string,
+	changes: DailyPlanChange_Deserialize[],
+};
+
+export type DailyPlanRevision_Serialize = {
+	revision: number,
+	observedAt: string,
+	changes: DailyPlanChange_Serialize[],
+};
+
 export type DailyPlanView = DailyPlanView_Serialize | DailyPlanView_Deserialize;
 
 export type DailyPlanView_Deserialize = {
@@ -354,6 +430,8 @@ export type DailyPlanView_Deserialize = {
 	zone: string,
 	budget: string,
 	tickets: DailyTicketView_Deserialize[],
+	journal?: DailyPlanRevision_Deserialize[] | null,
+	timeline?: DailyNativeRun_Deserialize[] | null,
 };
 
 export type DailyPlanView_Serialize = {
@@ -362,6 +440,8 @@ export type DailyPlanView_Serialize = {
 	zone: string,
 	budget: string,
 	tickets: DailyTicketView_Serialize[],
+	journal?: DailyPlanRevision_Serialize[],
+	timeline?: DailyNativeRun_Serialize[],
 };
 
 export type DailyTicketView = DailyTicketView_Serialize | DailyTicketView_Deserialize;

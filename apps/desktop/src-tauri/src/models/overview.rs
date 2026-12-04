@@ -12,6 +12,53 @@ pub(crate) struct DailyPlanView {
     zone: String,
     budget: String,
     tickets: Vec<DailyTicketView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    journal: Option<Vec<DailyPlanRevision>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeline: Option<Vec<DailyNativeRun>>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DailyPlanRevision {
+    revision: u32,
+    observed_at: String,
+    changes: Vec<DailyPlanChange>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+pub(crate) struct DailyPlanChange {
+    id: String,
+    title: String,
+    causes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    before: Option<DailyPlanDecision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    after: Option<DailyPlanDecision>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+pub(crate) struct DailyPlanDecision {
+    id: String,
+    title: String,
+    lane: String,
+    decision: String,
+    reason: String,
+    finish: Option<String>,
+    carry: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DailyNativeRun {
+    id: String,
+    card: String,
+    run_id: String,
+    title: String,
+    lane: String,
+    started_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ended_at: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Type)]

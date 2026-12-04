@@ -30,4 +30,42 @@
       @if (dispatchNotice()) { <p role="status">{{ dispatchNotice() }}</p> }
     } @else { <p>Select a ticket for its forecast and decision.</p> }
   </section>
+  @if (view.timeline?.length) {
+    <section aria-labelledby="daily-native-timeline">
+      <h2 id="daily-native-timeline">Native run timeline <span>(UTC)</span></h2>
+      <ol class="timeline">
+        @for (run of view.timeline; track run.id) {
+          <li><strong>{{ run.title }}</strong> · {{ run.lane }} · {{ run.card }} · Run {{ run.runId }}
+            <p>Started <time [attr.datetime]="run.startedAt">{{ run.startedAt }}</time>
+              @if (run.endedAt) { · Finished <time [attr.datetime]="run.endedAt">{{ run.endedAt }}</time> }
+            </p>
+          </li>
+        }
+      </ol>
+    </section>
+  }
+  @if (view.journal?.length) {
+    <details class="journal">
+      <summary>Plan revisions</summary>
+      <ol reversed>
+        @for (entry of view.journal!.slice().reverse(); track entry.revision) {
+          <li><strong>Revision {{ entry.revision }}</strong> · <time [attr.datetime]="entry.observedAt">{{ entry.observedAt }}</time>
+            <ul>
+              @for (change of entry.changes; track change.id) {
+                <li><strong>{{ change.title }}</strong> · {{ change.causes.join(' · ') }}
+                  @if (change.before; as before) {
+                    <p>Previous · {{ before.lane }} · {{ before.finish ?? 'Finish not established' }}</p>
+                  }
+                  @if (change.after; as after) {
+                    <p>Revised · {{ after.lane }} · {{ after.finish ?? 'Finish not established' }}</p>
+                    <p>{{ after.reason }} {{ after.carry }}</p>
+                  }
+                </li>
+              }
+            </ul>
+          </li>
+        }
+      </ol>
+    </details>
+  }
 } @else { <p role="status">{{ status() }}</p> }

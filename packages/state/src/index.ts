@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { DailyPlanReservations, initializeDailyPlanReservations } from './daily-plan-reservations.js';
+import { DailyPlanJournal, initializeDailyPlanJournal } from "./daily-plan-journal.js";
+export type { DailyDecisionObservation, DailyPlanRevision } from "./daily-plan-journal.js";
 export { planResourceScope, planResourceConflict } from './daily-plan-reservations.js';
 export type { PlanResourceScope, ReservationRequest } from './daily-plan-reservations.js';
 import { ActivityOperations, initializeActivityOperations } from "./activity-operations.js";
@@ -142,6 +144,14 @@ export class OperationalStore {
   readonly #database: DatabaseSync;
   readonly management: ManagementQueue;
   #dailyPlanReservations?: DailyPlanReservations;
+  #dailyPlanJournal?: DailyPlanJournal;
+  get dailyPlanJournal(): DailyPlanJournal {
+    if (!this.#dailyPlanJournal) {
+      this.#transaction(() => initializeDailyPlanJournal(this.#database));
+      this.#dailyPlanJournal = new DailyPlanJournal(this.#database, fn => this.#transaction(fn));
+    }
+    return this.#dailyPlanJournal;
+  }
   get dailyPlanReservations(): DailyPlanReservations {
     if (!this.#dailyPlanReservations) {
       this.#transaction(() => initializeDailyPlanReservations(this.#database));
@@ -307,8 +317,13 @@ export class OperationalStore {
         throw new OperationalStoreError("identity_conflict", "This submission already records a different task.");
       }
       const profile = delegations.profile(delegation.workspaceId);
+      const lane = delegation.dailyPlan?.version === 2 ? delegation.dailyPlan : undefined;
+      const qualifiedProfile = lane
+        ? Boolean(authorize && delegation.heldCard && !delegation.heldCard.jira && !delegation.collaboration &&
+          lane.profileIdentity === delegation.profile.identity && lane.hold.workerId === delegation.profile.name)
+        : profile?.identity === delegation.profile.identity;
       const checkout = workspaces.registeredCheckout(delegation.workspaceId, delegation.repositoryId, delegation.checkoutId);
-      if (profile?.identity !== delegation.profile.identity || !checkout ||
+      if (!qualifiedProfile || !checkout ||
           createHash("sha256").update(JSON.stringify(checkout)).digest("hex") !== delegation.checkoutIdentity) {
         throw new WorkspaceRegistryError("conflict", "The selected worker profile or checkout changed. Review the task scope again.");
       }
@@ -343,7 +358,7 @@ export class OperationalStore {
     });
   }
 
-  claimPreparedManagerDispatch(current: Parameters<WorkerWorktrees["advance"]>[0], brief: string, authorize: () => void,
+  claimPreparedManagerDispatch(current: Parameters<WorkerWorktrees["advance"]>[0], brief: string, authorize: () => number | void,
       adoption?: WorkerCardAdoption) {
     const delegations = this.managerDelegations;
     const lifecycle = this.workerWorktrees;
@@ -360,10 +375,11 @@ export class OperationalStore {
         : adoption !== undefined) {
         throw new OperationalStoreError("invalid_record", "The prepared dispatch is missing its exact held-card adoption.");
       }
-      authorize();
+      const currentAllowance = authorize();
+      if (enrollment.dailyPlan?.version === 2 && currentAllowance === undefined) return;
       if (enrollment.dailyPlan && (!held || !reservations?.reserveForDispatch({
         ...enrollment.dailyPlan.hold, requestId: enrollment.requestId,
-      }, enrollment.dailyPlan.allowance))) return;
+      }, currentAllowance ?? enrollment.dailyPlan.allowance))) return;
       const submitting = lifecycle.advance(current, { dispatch: "submitting", preparedBrief: brief, ...(adoption && { adoption }) });
       if (!submitting && enrollment.dailyPlan) {
         throw new OperationalStoreError("identity_conflict", "The daily plan dispatch claim is no longer current.");

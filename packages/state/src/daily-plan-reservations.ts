@@ -58,8 +58,14 @@ export function initializeDailyPlanReservations(db: DatabaseSync) {
     request_id TEXT PRIMARY KEY REFERENCES daily_plan_reconciliation(request_id), receipt TEXT NOT NULL
   ) STRICT`);
 }
+const nativeRun = z.string().regex(/^[1-9][0-9]{0,30}$/);
+const nativeInterval = z.strictObject({ runId: nativeRun, startedAt: z.iso.datetime(), endedAt: z.iso.datetime() })
+  .refine(value => value.endedAt >= value.startedAt);
 const nativeSchema = z.strictObject({ card: z.string().regex(/^t_[a-f0-9]{8,64}$/),
-  runId: z.string().regex(/^[1-9][0-9]{0,30}$/), workerId: z.string().regex(/^worker_[a-f0-9]{64}$/) });
+  runId: nativeRun, workerId: z.string().regex(/^worker_[a-f0-9]{64}$/), outcome: z.literal("failed").optional(),
+  startedAt: z.iso.datetime().optional(), endedAt: z.iso.datetime().optional(),
+  priorAttempts: z.array(nativeInterval).max(63).optional(),
+}).refine(value => !value.endedAt || Boolean(value.startedAt && value.endedAt >= value.startedAt));
 const proofSchema = z.strictObject({ disposition: z.enum(['no-start', 'completed']), evidenceId: eventIdSchema, native: nativeSchema.optional() })
   .refine(proof => !proof.native || proof.disposition === 'completed');
 type Proof = z.infer<typeof proofSchema>;
