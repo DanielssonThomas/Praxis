@@ -252,7 +252,10 @@ pub(crate) struct KanbanProvider {
 pub(crate) struct KanbanBoard {
     pub(crate) tasks: Vec<KanbanTask>,
     pub(crate) provider: KanbanProvider,
-    #[serde(rename = "selectedWorkspaceId", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "selectedWorkspaceId",
+        skip_serializing_if = "Option::is_none"
+    )]
     selected_workspace_id: Option<String>,
     #[serde(rename = "firstTicket", skip_serializing_if = "Option::is_none")]
     first_ticket: Option<FirstTicket>,
