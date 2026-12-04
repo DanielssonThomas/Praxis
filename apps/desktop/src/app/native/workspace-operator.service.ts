@@ -1,10 +1,12 @@
 import { computed, effect, inject, Injectable, untracked } from "@angular/core";
 import { HostLaunchService } from "./host-launch.service";
+import { DesktopBridge } from "./desktop-bridge.service";
 import type { ScopeAccess, WorkspaceScope } from "./workspace-operator.model";
 
 @Injectable({ providedIn: "root" })
 export class WorkspaceOperatorService {
   private readonly host = inject(HostLaunchService);
+  private readonly desktop = inject(DesktopBridge);
   private readonly scopes = new Map<WorkspaceScope, ScopeAccess>();
   readonly managedReady = computed(() => this.host.deviceOperator() && this.host.managerConnection() === "connected");
 
@@ -32,6 +34,19 @@ export class WorkspaceOperatorService {
   canRead(scope: WorkspaceScope): boolean {
     const access = this.scopes.get(scope);
     return this.host.status() === null && access !== "locked" && (access !== "managed" || this.managedReady());
+  }
+
+  async readSelectedWorkspace() {
+    const scope = "workspaces";
+    if (!this.canRead(scope)) return;
+    let registry = await this.desktop.readWorkspaceRegistry();
+    if (registry.status === "error" && registry.error.code === "locked" &&
+        this.managedReady() && this.canRead(scope) && this.scopes.get(scope) !== "manual") {
+      this.beginUnlock(scope, "");
+      registry = await this.desktop.unlockWorkspaceRegistry("");
+      if (registry.status !== "ok" || !this.canRead(scope) || !this.acceptUnlock(scope, "")) return;
+    }
+    if (registry.status === "ok" && this.canRead(scope)) return registry.data.selected;
   }
 
   beginUnlock(scope: WorkspaceScope, credential: string): void {

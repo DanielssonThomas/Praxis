@@ -33,14 +33,7 @@ export class TicketIntakeMolecule {
   ngOnInit() { void this.review(this.seed()); }
 
   private async selected() {
-    if (!this.access.canRead('workspaces')) throw new Error();
-    let registry = await this.native.readWorkspaceRegistry();
-    if (registry.status === 'error' && registry.error.code === 'locked' && this.access.managedReady() && this.access.canRead('workspaces')) {
-      this.access.beginUnlock('workspaces','');
-      registry = await this.native.unlockWorkspaceRegistry('');
-      if (registry.status !== 'ok' || !this.access.canRead('workspaces') || !this.access.acceptUnlock('workspaces','')) throw new Error();
-    }
-    const selected = registry.status === 'ok' && registry.data.selected;
+    const selected = await this.access.readSelectedWorkspace();
     if (!selected || (this.workspaceId() && this.workspaceId() !== selected.id) || !this.access.canRead('workspaces') || this.life.destroyed) throw new Error();
     return selected;
   }

@@ -101,7 +101,21 @@ function installDeferredWorkerFixture() {
     ...(sessionStorage.getItem('prepared-guided-worker')
       ? { status: 'ready', identity: ownIdentity } : { status: 'available', identity: null }) });
   window.firstTicketWorkerCalls = [];
+  window.firstTicketWorkspaceUnlocks = [];
+  let workspaceOpen = false;
+  const locked = { code: 'locked', message: 'Open the workspace or Manager first.' };
+  const selected = () => ({ id: sessionStorage.getItem('first-ticket-native-workspace') ??
+    sessionStorage.getItem('first-ticket-fixture-workspace') ?? 'workspace_local', name: 'Selected project' });
   window.__TAURI_INTERNALS__.invoke = (command, args) => {
+    if (command === 'read_workspace_registry') {
+      if (!workspaceOpen) throw locked;
+      return { selected: selected() };
+    }
+    if (command === 'unlock_workspace_registry') {
+      window.firstTicketWorkspaceUnlocks.push(args.credential);
+      workspaceOpen = true;
+      return { selected: selected() };
+    }
     if (command === 'inspect_setup') return { guidedWorker: inspect() };
     if (command === 'apply_setup') {
       window.firstTicketWorkerCalls.push(args.request);
@@ -109,6 +123,7 @@ function installDeferredWorkerFixture() {
       return { guidedWorker: inspect() };
     }
     if (command === 'manager_delegation' && ['read_profile', 'select_profile'].includes(args.request.kind)) {
+      if (!workspaceOpen) throw locked;
       if (args.request.kind === 'select_profile') {
         window.firstTicketWorkerCalls.push(args.request);
         sessionStorage.setItem('selected-guided-worker', '1');
@@ -132,7 +147,8 @@ test('a deferred Worker can be set up from the original first ticket after regis
   await recovery.click();
   const worker = guide.getByRole('region', { name: 'Dedicated Worker' });
   await worker.getByRole('button', { name: 'Review dedicated Worker' }).click();
-  await worker.getByText('fixture-model', { exact: true }).waitFor();
+  await worker.getByText('fixture-model', { exact: true }).waitFor({ timeout: 5000 });
+  assert.deepEqual(await page.evaluate(() => window.firstTicketWorkspaceUnlocks), ['']);
   assert.deepEqual(await page.evaluate(() => window.firstTicketWorkerCalls), []);
   await worker.getByRole('button', { name: 'Approve dedicated Worker' }).click();
   await worker.getByRole('button', { name: 'Use this Worker' }).waitFor();
@@ -144,6 +160,7 @@ test('a deferred Worker can be set up from the original first ticket after regis
   await worker.getByRole('button', { name: 'Review dedicated Worker' }).click();
   await worker.getByRole('button', { name: 'Use this Worker' }).click();
   await worker.getByText('Prepared Worker selected', { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.firstTicketWorkspaceUnlocks), ['']);
   assert.deepEqual(await page.evaluate(() => window.firstTicketWorkerCalls), [{
     kind: 'select_profile', workspaceId: 'workspace_local', profile: 'praxis-guided-fixture',
     preserveExisting: true, expectedIdentity: 'e'.repeat(64),
@@ -175,6 +192,23 @@ test('switching first-ticket workspaces requires a fresh dedicated Worker review
   await select.click();
   await worker.getByText('Prepared Worker selected', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.firstTicketWorkerCalls.at(-1).workspaceId), 'workspace_other');
+});
+
+test('a stale first-ticket screen cannot approve a Worker for a different native workspace', async t => {
+  const options = { deviceOperator: true, workspaceInit: { workspaceId: 'workspace_local', state: 'ready' }, skills: [] };
+  const initialize = `(${installManagerFixture})(${JSON.stringify(options)});(${installFirstTicketFixture})();(${installDeferredWorkerFixture})();`;
+  const page = await open(t, { width: 1280, height: 800 }, 'first-ticket-native-workspace-scope', '#/kanban', { initialize });
+  const guide = page.getByRole('region', { name: 'First ticket' });
+  await guide.getByText('Set up a dedicated Worker', { exact: true }).click();
+  const worker = guide.getByRole('region', { name: 'Dedicated Worker' });
+  await worker.getByRole('button', { name: 'Review dedicated Worker' }).click();
+  const approve = worker.getByRole('button', { name: 'Approve dedicated Worker' });
+  await approve.waitFor();
+  await page.evaluate(() => sessionStorage.setItem('first-ticket-native-workspace', 'workspace_other'));
+  await approve.click();
+  await worker.getByText('Open the selected workspace before checking its dedicated Worker.', { exact: true }).waitFor();
+  assert.equal(await approve.count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.firstTicketWorkerCalls), []);
 });
 
 test('Manager offers the first-ticket entry only in its verified original workspace', async t => {
