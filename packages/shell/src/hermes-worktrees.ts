@@ -999,7 +999,14 @@ export class HermesWorktreeService implements TaskDelegation {
     const profiles = await Promise.all(lanes.map(name => this.workers?.qualify(name)));
     if (this.store.workspaces.snapshot().selected?.id !== workspaceId) return;
     const qualified = profiles.flatMap(profile => profile && this.workers?.matches(profile) ? [profile] : []);
-    return previewDailyDispatch(this.store, this.database, this.board, { qualified });
+    const preview = previewDailyDispatch(this.store, this.database, this.board, { qualified });
+    if (preview?.journal) {
+      const { scope, entries } = preview.journal;
+      preview.view.journal = this.store.dailyPlanJournal.observe(scope, entries, () => {
+        this.store.workspaces.requireSelected(scope.workspaceId);
+      });
+    }
+    return preview;
   }
 
   confirmDailyDispatch(draft: DailyDispatchDraft) {
@@ -1085,7 +1092,7 @@ export class HermesWorktreeService implements TaskDelegation {
   }
 
   private reconcileDailyPlan(managed: ManagedDelegation, proof: NonNullable<Allocation["adoption"]>,
-    native: { card: string; runId: string; workerId: string }) {
+    native: { card: string; runId: string; workerId: string; startedAt?: string; endedAt?: string }) {
     if (!managed.dailyPlan) return;
     const ledger = this.store.dailyPlanReservations;
     const reservation = ledger.get(managed.requestId);
@@ -1368,7 +1375,7 @@ export class HermesWorktreeService implements TaskDelegation {
       save({ retention: "unverified" });
       return state;
     }
-    const { release, workerSettled, summary, collaboration: reported, attempts: _intervals, board: _board, ...native } = observed;
+    const { release, workerSettled, summary, collaboration: reported, attempts, board: _board, ...native } = observed;
     const settledFailure = Boolean(collaborative && workerSettled && native.outcome === "failed");
     const settled = ["done", "archived"].includes(native.status) || settledFailure;
     const retention = native.status === "review" ? "review"
@@ -1377,8 +1384,10 @@ export class HermesWorktreeService implements TaskDelegation {
     if (settled && workerSettled) this.lifecycle.releaseReporting(record.requestId);
     if (managed?.dailyPlan && settled && workerSettled && native.outcome === "completed" &&
         record.adoption?.card === native.taskId && native.runId) {
+      const interval = attempts?.find(entry => entry.runId === native.runId);
       this.reconcileDailyPlan(managed, record.adoption,
-        { card: native.taskId, runId: native.runId, workerId: record.id });
+        { card: native.taskId, runId: native.runId, workerId: record.id,
+          ...(interval && { startedAt: interval.startedAt, ...(interval.endedAt && { endedAt: interval.endedAt }) }) });
     }
     if (settledFailure) {
       this.store.managerCollaborations.settle(record.requestId, "failed", "The exact native worker settled without a successful handoff. Request a new approved attempt.");

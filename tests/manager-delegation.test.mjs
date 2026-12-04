@@ -1021,6 +1021,7 @@ test("Daily plan qualifies two named lanes without changing the Manager profile"
   const { workspaceId } = f;
   assert.equal((await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name })).status, 200);
   const board = f.board.intakeBoard = "four-ticket-board";
+  f.board.forecastBoard = "default";
   const revision = (await f.git("rev-parse", "HEAD")).stdout.trim();
   const held = new Map();
   f.board.readIntake = (key, expected) => {
@@ -1058,10 +1059,30 @@ test("Daily plan qualifies two named lanes without changing the Manager profile"
   const gated = preview.view.tickets.find(ticket => ticket.title === "Ticket C");
   assert.equal(gated.blocker, tickets[0].ticketId);
   assert.match(gated.reason, /Integration evidence required/);
+  assert.equal(preview.view.journal.at(-1).revision, 1);
+  assert.equal((await f.runtime.dailyDispatchPreview()).view.journal.at(-1).revision, 1);
+  const forecast = {
+    schemaVersion: 1, identity: { board: "default", cardId: "t_aabb1230" }, dimensions: null,
+    createdAt: new Date().toISOString(), ranges: { elapsedMinutes: { low: 5, high: 6 } },
+    confidence: "provisional", basis: "Controlled operator forecast revision.", comparableCount: 0, cost: { kind: "subscription" },
+  };
+  f.store.ticketForecasts.append({ ...forecast, identity: { ...forecast.identity, board: "unrelated" } });
+  assert.equal((await f.runtime.dailyDispatchPreview()).view.journal.at(-1).revision, 1);
+  f.store.ticketForecasts.append(forecast);
+  const revised = await f.runtime.dailyDispatchPreview();
+  assert.equal(revised.view.journal.at(-1).revision, 2);
+  assert.match(revised.view.tickets.find(ticket => ticket.title === "Ticket A").revised, /5–6.*subscription/);
+  assert.notEqual(revised.opportunities.find(draft => draft.objective === "Ticket A").planned.previewId,
+    preview.opportunities.find(draft => draft.objective === "Ticket A").planned.previewId);
+  assert.equal(revised.opportunities.find(draft => draft.objective === "Ticket B").planned.previewId,
+    preview.opportunities.find(draft => draft.objective === "Ticket B").planned.previewId);
+  assert.throws(() => f.runtime.confirmDailyDispatch(preview.opportunities.find(draft => draft.objective === "Ticket A")),
+    { code: "invalidated" });
   assert.equal(f.store.managerDelegations.profile(workspaceId).identity, f.profile.identity);
   assert.deepEqual(f.board.submissions, []);
 
   const starts = [];
+  let nativeClock = Date.now();
   const checkoutIdentity = "a".repeat(16) + ":" + "b".repeat(32);
   f.board.triageOwner = { preparedCapability: async () => ({ available: true }), checkoutIdentity: async () => checkoutIdentity };
   f.board.prepareHeldCardAdoption = async (operation, requested) => {
@@ -1075,6 +1096,7 @@ test("Daily plan qualifies two named lanes without changing the Manager profile"
     item.assignee = scope.receiver;
     item.status = "running";
     item.runId = String(starts.length + 1);
+    item.startedAt = new Date(++nativeClock).toISOString();
     starts.push({ card: item.card, lane: item.assignee, path: scope.checkout });
     return { card: item.card, released: "running" };
   };
@@ -1082,6 +1104,7 @@ test("Daily plan qualifies two named lanes without changing the Manager profile"
     const item = [...held.values()].find(record => record.card === scoped.adoption?.card);
     if (!item?.runId) return;
     return { taskId: item.card, runId: item.runId, status: item.status, workerSettled: item.status === "done",
+      attempts: [{ runId: item.runId, startedAt: item.startedAt, endedAt: item.endedAt }],
       ...(item.status === "done" && { outcome: "completed" }), release: false };
   };
   f.board.observePreparedWorktree = async scoped => observed(scoped);
@@ -1102,7 +1125,7 @@ test("Daily plan qualifies two named lanes without changing the Manager profile"
     return f.store.workerWorktrees.findRequest(receipt.requestId).record;
   };
   const pick = (snapshot, letter) => snapshot.opportunities.find(draft => draft.objective === "Ticket " + letter);
-  const A = await ask(pick(preview, "A"));
+  const A = await ask(pick(revised, "A"));
   const B = await ask(pick(preview, "B"));
   assert.deepEqual(starts, []);
   const first = await approve(A);
@@ -1117,6 +1140,7 @@ test("Daily plan qualifies two named lanes without changing the Manager profile"
   const finish = async worker => {
     const item = held.get(worker.adoption.intakeKey);
     item.status = "done";
+    item.endedAt = new Date(++nativeClock).toISOString();
     await f.runtime.refreshDailyDispatch();
     assert.equal(f.store.dailyPlanReservations.get(worker.requestId).proof.disposition, "completed");
   };
@@ -1126,7 +1150,15 @@ test("Daily plan qualifies two named lanes without changing the Manager profile"
   const expanded = await f.runtime.dailyDispatchPreview();
   assert.equal(pick(expanded, "D"), undefined);
   assert.match(expanded.view.tickets.find(ticket => ticket.title === "Ticket D").reason, /holds a.txt/);
+  assert.ok(expanded.view.journal.at(-1).changes.some(change => change.title === "Ticket D" && change.causes.includes("Proposed scope changed")));
   tickets[3].paths = ["D.txt"];
+  config.budget.allowanceMicros = 120;
+  await configurePlan();
+  const budgetWait = await f.runtime.dailyDispatchPreview();
+  assert.equal(pick(budgetWait, "D"), undefined);
+  assert.match(budgetWait.view.tickets.find(ticket => ticket.title === "Ticket D").reason, /Insufficient remaining budget/);
+  assert.equal(held.get(first.adoption.intakeKey).status, "running");
+  config.budget.allowanceMicros = 500;
   await configurePlan();
   const backfill = await f.runtime.dailyDispatchPreview();
   assert.equal(pick(backfill, "D").planned.hold.workerId, second.assignee);
@@ -1140,7 +1172,9 @@ test("Daily plan qualifies two named lanes without changing the Manager profile"
     const current = f.store.workerWorktrees.findRequest(first.requestId);
     return current.record.result?.status === "review_required" && current;
   }, "The retained application verification did not finish its fixture review.");
-  assert.equal(pick(await f.runtime.dailyDispatchPreview(), "C"), undefined);
+  const failedReview = await f.runtime.dailyDispatchPreview();
+  assert.equal(pick(failedReview, "C"), undefined);
+  assert.match(failedReview.view.tickets.find(ticket => ticket.title === "Ticket C").reason, /Verification for Ticket A needs review/);
   assert.ok(f.store.workerWorktrees.advance(verification, { result: { ...verification.record.result,
     status: "complete", sourceIdentity: "f".repeat(64), detail: "The exact retained run passed." } }));
   const released = await f.runtime.dailyDispatchPreview();
@@ -1149,6 +1183,11 @@ test("Daily plan qualifies two named lanes without changing the Manager profile"
   assert.equal(third.assignee, first.assignee);
   assert.equal(new Set(starts.map(start => start.card)).size, 4);
   assert.equal(new Set(starts.map(start => start.path)).size, 4);
+  await f.runtime.refreshDailyDispatch();
+  const timeline = (await f.runtime.dailyDispatchPreview()).view.timeline;
+  assert.deepEqual(timeline.map(run => run.title), ["Ticket A", "Ticket B", "Ticket D", "Ticket C"]);
+  assert.ok(timeline[0].startedAt < timeline[1].startedAt && timeline[1].startedAt < timeline[0].endedAt);
+  assert.ok(timeline[1].endedAt < timeline[2].startedAt && timeline[1].endedAt < timeline[0].endedAt);
 });
 
 test("Daily plan approval holds one native dispatch through loss and restart", { timeout: 30_000 }, async (t) => {

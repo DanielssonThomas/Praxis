@@ -59,7 +59,9 @@ export function initializeDailyPlanReservations(db: DatabaseSync) {
   ) STRICT`);
 }
 const nativeSchema = z.strictObject({ card: z.string().regex(/^t_[a-f0-9]{8,64}$/),
-  runId: z.string().regex(/^[1-9][0-9]{0,30}$/), workerId: z.string().regex(/^worker_[a-f0-9]{64}$/) });
+  runId: z.string().regex(/^[1-9][0-9]{0,30}$/), workerId: z.string().regex(/^worker_[a-f0-9]{64}$/),
+  startedAt: z.iso.datetime().optional(), endedAt: z.iso.datetime().optional(),
+}).refine(value => !value.endedAt || Boolean(value.startedAt && value.endedAt >= value.startedAt));
 const proofSchema = z.strictObject({ disposition: z.enum(['no-start', 'completed']), evidenceId: eventIdSchema, native: nativeSchema.optional() })
   .refine(proof => !proof.native || proof.disposition === 'completed');
 type Proof = z.infer<typeof proofSchema>;
