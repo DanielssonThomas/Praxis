@@ -15,6 +15,7 @@ export type ManagerResume = {
   scopeDigest: string;
   recoverySource: string;
   recoveryBinding?: string;
+  recoveryBoard?: { device: string; file: string };
   admission: { operation: string; digest: string; scope: ResumeScope };
 };
 

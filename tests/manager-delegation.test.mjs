@@ -3,7 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -205,6 +205,8 @@ async function heldResumeFixture(t, blockKind = "needs_input") {
   const worker = f.store.workerWorktrees.findRequest(created.requestId).record;
   const { title, brief: body } = f.board.submissions[0];
   const boardPath = join(dirname(f.database), "fixture-board.sqlite");
+  await writeFile(boardPath, "", { flag: "wx" });
+  const { dev, ino } = await lstat(boardPath, { bigint: true });
   const reason = "Controlled checkout guidance required";
   const held = { taskId: worker.native.taskId, status: "triage", runId: "2", outcome: "failed",
     release: false, workerSettled: true, summary: reason, blockLoop: true, triage: { boardPath, title, body, reason, blockKind, maxRetries: 1 } };
@@ -213,7 +215,8 @@ async function heldResumeFixture(t, blockKind = "needs_input") {
   let identity = "a".repeat(16) + ":" + "b".repeat(32);
   let recoveryBinding = "6".repeat(64);
   f.board.triageOwner = {
-    recoveryCapability: async () => ({ available: true, capability: "conditional-triage-v3", binding: recoveryBinding }),
+    recoveryCapability: async () => ({ available: true, capability: "conditional-triage-v3", binding: recoveryBinding,
+      board: [boardPath, dev.toString(), ino.toString()] }),
     checkoutIdentity: async (path) => path === worker.path ? identity : undefined,
     releaseAdmitted: async (admission, binding) => {
       if (binding !== recoveryBinding) return { unavailable: "The approved recovery binding changed." };
@@ -337,6 +340,30 @@ test("the approved resume cannot move to another qualified recovery binding", as
     { code: "invalidated" });
   assert.equal(f.calls.length, 0);
   assert.equal(f.board.observed.status, "triage");
+});
+
+test("a lost resume acknowledgement cannot reconcile a replaced physical board", async (t) => {
+  const f = await heldResumeFixture(t);
+  f.board.triageOwner.releaseAdmitted = async (admission) => {
+    f.calls.push(admission);
+    const database = new DatabaseSync(f.boardPath);
+    try {
+      database.exec("CREATE TABLE task_events (task_id TEXT,run_id INTEGER,kind TEXT,payload TEXT)");
+      database.prepare("INSERT INTO task_events VALUES (?,?,?,?)").run(admission.scope.card, admission.scope.prior,
+        "admitted_triage_release", JSON.stringify({ operation: admission.operation, digest: admission.digest, released: "todo" }));
+    } finally { database.close(); }
+    const original = f.boardPath + ".original";
+    await rename(f.boardPath, original);
+    await copyFile(original, f.boardPath);
+    return { uncertain: "The original native owner acknowledgement was lost." };
+  };
+  const { body: { resumeRequestId } } = await f.request(f.input);
+  const review = await f.approvals.inspect(resumeRequestId);
+  const decision = { requestId: resumeRequestId, approvalId: review.approval.id, decision: "approve" };
+  assert.equal((await f.approvals.decide(decision)).state, "uncertain");
+  assert.equal((await f.approvals.inspect(resumeRequestId)).state, "uncertain");
+  assert.equal(f.store.managerResumes.request(resumeRequestId).phase, "admitted");
+  assert.equal(f.calls.length, 1);
 });
 
 test("the final resume admission refuses a retained edit made after the approval claim", async (t) => {
@@ -1154,6 +1181,8 @@ test("the approved held-card dispatch retains its exact adoption when the native
     const reason = "The adopted ticket needs its retained checkout repaired.";
     const triage = { boardPath: join(dirname(f.database), "fixture-board.sqlite"), title, body: requirements, reason,
       blockKind: "needs_input", maxRetries: null };
+    await writeFile(triage.boardPath, "", { flag: "wx" });
+    const { dev, ino } = await lstat(triage.boardPath, { bigint: true });
     const held = { taskId: card, status: "triage", runId: "22", outcome: "failed", release: false, workerSettled: true,
       blockLoop: true, summary: reason, triage };
     let observed = { ...held, triage: { ...triage, body: recovered.preparedBrief } };
@@ -1167,7 +1196,8 @@ test("the approved held-card dispatch retains its exact adoption when the native
     f.board.triageOwner = {
       capability: async () => ({ available: true, capability: "conditional-triage-v2" }),
       recoveryCapability: async () => version === "conditional-triage-v3"
-        ? { available: true, capability: version, binding: recoveryBinding } : { available: false },
+        ? { available: true, capability: version, binding: recoveryBinding,
+          board: [triage.boardPath, dev.toString(), ino.toString()] } : { available: false },
       checkoutIdentity: async () => checkoutIdentity,
       releaseAdmitted: async (admission, binding) => {
         releases += 1;

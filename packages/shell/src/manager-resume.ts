@@ -18,6 +18,11 @@ type Worker = NonNullable<ReturnType<OperationalStore["workerWorktrees"]["find"]
 type OwnerScope = ManagerResume["admission"]["scope"];
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 const fingerprint = (value: unknown) => sha256(JSON.stringify(value ?? null));
+function matchesRecoveryBoard(path: string, expected: ManagerResume["recoveryBoard"]) {
+  if (!expected || realpathSync.native(path) !== path) return false;
+  const file = lstatSync(path, { bigint: true });
+  return file.isFile() && file.ino !== 0n && file.dev.toString() === expected.device && file.ino.toString() === expected.file;
+}
 const invalidated = () => new ApprovalError("invalidated", "The prepared recovery scope changed or is unavailable. Review the current card.");
 const resumeRunId = z.string().regex(/^[1-9][0-9]{0,15}$/).refine((value) => Number.isSafeInteger(Number(value)));
 const guidance = z.string().trim().min(1).refine((value) => Buffer.byteLength(value, "utf8") <= 512 &&
@@ -106,6 +111,9 @@ export class ManagerResumeService {
     const blockKind = native.triage.blockKind;
     if (!capability.available) throw invalidated();
     const recoveryBinding = capability.binding;
+    const [boardPath, device, file] = capability.board;
+    if (boardPath !== native.triage.boardPath) throw invalidated();
+    const recoveryBoard = { device, file };
     const checkoutIdentity = await owner.checkoutIdentity(worker.path);
     if (!checkoutIdentity || (expected.adoption && expected.adoption.checkoutIdentity !== checkoutIdentity)) throw invalidated();
     const recoverySource = await workerRecoverySource(worker, original.ownedPaths).catch(() => { throw invalidated(); });
@@ -119,8 +127,8 @@ export class ManagerResumeService {
     };
     const digest = fingerprint(Object.fromEntries((Object.keys(scope) as (keyof OwnerScope)[]).sort().map(key => [key, scope[key]])));
     const scopeDigest = fingerprint([worker.id, worker.scopeDigest, worker.source, original.ownedPaths, recoverySource,
-      expected.source, expected.adoption, jira, digest, recoveryBinding]);
-    return { worker, jira, scope, digest, scopeDigest, recoverySource, recoveryBinding };
+      expected.source, expected.adoption, jira, digest, recoveryBinding, recoveryBoard]);
+    return { worker, jira, scope, digest, scopeDigest, recoverySource, recoveryBinding, recoveryBoard };
   }
 
   async request(input: BeginResume, verify: () => void) {
@@ -132,7 +140,7 @@ export class ManagerResumeService {
       this.requireScope(recorded.originalRequestId, recorded.workspaceId);
       return requestId;
     }
-    const { worker, jira, scope, digest, scopeDigest, recoverySource, recoveryBinding } = await this.descriptor(input);
+    const { worker, jira, scope, digest, scopeDigest, recoverySource, recoveryBinding, recoveryBoard } = await this.descriptor(input);
     const pending = this.pending(worker.id, scope.prior);
     if (pending) {
       if (pending.scopeDigest === scopeDigest) return pending.requestId;
@@ -141,7 +149,7 @@ export class ManagerResumeService {
     const operation = requestId.replace("event_", "resume_");
     const record = {
       requestId, originalRequestId: input.requestId, workerId: worker.id, workspaceId: input.workspaceId,
-      taskId: worker.taskId, sessionId: worker.sessionId, ...(jira && { jira }), scopeDigest, recoverySource, recoveryBinding,
+      taskId: worker.taskId, sessionId: worker.sessionId, ...(jira && { jira }), scopeDigest, recoverySource, recoveryBinding, recoveryBoard,
       admission: { operation, scope, digest },
     };
     this.store.recordManagerResume(record, eventSchema.parse({
@@ -192,7 +200,8 @@ export class ManagerResumeService {
         requestId: record.originalRequestId, workspaceId: record.workspaceId,
         runId: String(record.admission.scope.prior), guidance: record.admission.scope.guidance,
       });
-      if (descriptor.scopeDigest === record.scopeDigest && descriptor.recoveryBinding === record.recoveryBinding) {
+      if (descriptor.scopeDigest === record.scopeDigest && descriptor.recoveryBinding === record.recoveryBinding &&
+          fingerprint(descriptor.recoveryBoard) === fingerprint(record.recoveryBoard)) {
         return { scopeDigest: record.scopeDigest, sessionId: record.sessionId };
       }
     } catch { /* An unread current scope cannot authorize the recovery. */ }
@@ -202,7 +211,7 @@ export class ManagerResumeService {
     const row = this.localRecord(request);
     if (!row || (await this.preview(request))?.scopeDigest !== expected) throw invalidated();
     const { record } = row;
-    if (!record.recoveryBinding) throw invalidated();
+    if (!record.recoveryBinding || !record.recoveryBoard) throw invalidated();
     if (!this.store.admitManagerResume(record, () => {
       const { jira } = this.requireScope(record.originalRequestId, record.workspaceId);
       if (fingerprint(jira) !== fingerprint(record.jira) ||
@@ -241,15 +250,16 @@ export class ManagerResumeService {
       if (worker.id !== record.workerId || fingerprint(jira) !== fingerprint(record.jira)) return;
       if (row.phase === "admitted") {
         const { operation, digest, scope } = record.admission;
-        if (realpathSync.native(scope.board) !== scope.board || !lstatSync(scope.board).isFile()) return;
+        if (!matchesRecoveryBoard(scope.board, record.recoveryBoard)) return;
         const database = new DatabaseSync(scope.board, { readOnly: true, timeout: 250 });
         try {
           const matching = database.prepare(`SELECT 1 FROM task_events WHERE task_id=? AND run_id=?
             AND kind='admitted_triage_release' AND json_extract(payload,'$.operation')=?
             AND json_extract(payload,'$.digest')=? AND json_extract(payload,'$.released')='todo' LIMIT 1`)
             .get(scope.card, scope.prior, operation, digest);
-          if (!matching) return;
+          if (!matching || !matchesRecoveryBoard(scope.board, record.recoveryBoard)) return;
         } finally { database.close(); }
+        if (!matchesRecoveryBoard(scope.board, record.recoveryBoard)) return;
         this.store.managerResumes.settle(record.requestId, "released");
       }
       return this.snapshot(record);

@@ -110,7 +110,7 @@ export class HermesTriageOwner {
       const owner = await this.#recoveryCommand();
       if (owner) {
         const result = await this.#qualifyRecovery(owner);
-        if (result) return { available: true as const, ...result, binding: owner.binding };
+        if (result) return { available: true as const, ...result, binding: owner.binding, board: owner.board };
       }
     } catch { /* Missing or unusable Windows recovery package. */ }
     return unavailable;
