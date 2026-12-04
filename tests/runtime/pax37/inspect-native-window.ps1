@@ -4,7 +4,8 @@ param(
   [Parameter(Mandatory)][string]$Version,
   [Parameter(Mandatory)][string]$Evidence,
   [Parameter(Mandatory)][string]$Name,
-  [switch]$VerifyHealth
+  [switch]$VerifyHealth,
+  [switch]$Relaunch
 )
 $ErrorActionPreference = 'Stop'
 $owned = Get-CimInstance Win32_Process -Filter "ProcessId=$ApplicationId"
@@ -57,10 +58,15 @@ $hostHealth = Wait-FixtureElement 'Local host' $types::Group
 $available = $hostHealth.FindFirst($tree, (New-Object System.Windows.Automation.PropertyCondition(
   [System.Windows.Automation.AutomationElement]::NameProperty, 'Available')))
 if (!$available) { throw 'The installed native Local host check did not report Available' }
+$uiReceipt = if ($Relaunch) { 'relaunch-native-ui.json' } else { 'native-ui.json' }
 [ordered]@{
   applicationVersion = $Version; channel = 'preview'; launchSurface = 'installed Windows UI Automation'
   setupWasVisible = $true; host = 'available'; route = 'System health'
-} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Evidence 'native-ui.json')
+} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Evidence $uiReceipt)
+if ($Relaunch) {
+  Invoke-FixtureAction (Wait-FixtureElement 'Close window' $types::Button)
+  return
+}
 $capture = 'unavailable'
 try {
   Add-Type -AssemblyName System.Drawing

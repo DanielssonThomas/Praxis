@@ -141,6 +141,22 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'The installed native renderer and accessibility smoke failed' }
   }
   if (!$application.WaitForExit(20000)) { throw 'The installed native app did not exit after Close' }
+  $originalPid = $application.Id
+  $originalStart = $application.StartTime
+  $presentHash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+  $application = Start-Process -FilePath $binary -WorkingDirectory $destination -Environment $appEnvironment -PassThru
+  $reopened = Get-Process -Id $application.Id
+  $reopenedHash = (Get-FileHash -LiteralPath $reopened.Path -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($reopened.Path -ne $binary -or $reopened.StartTime -le $originalStart -or $reopenedHash -cne $presentHash) {
+    throw 'The normal relaunch did not reopen the same installed executable'
+  }
+  powershell.exe -NoProfile -File $windowInspector -ApplicationId $reopened.Id -ExpectedBinary $binary -Version $version -Evidence $Evidence -Name 'relaunch' -VerifyHealth -Relaunch
+  if ($LASTEXITCODE -ne 0 -or !$application.WaitForExit(20000)) { throw 'The relaunched native preview did not pass health and close' }
+  [ordered]@{
+    originalProcessId = $originalPid; relaunchedProcessId = $reopened.Id
+    sameExecutablePath = $binary; sameExecutableSha256 = $reopenedHash
+    verifiedVersion = $version; verifiedChannel = 'preview'; normalCloseAndRelaunch = $true
+  } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Evidence 'relaunch-provenance.json')
 } finally {
   $existing = Get-Process -Id $application.Id -ErrorAction SilentlyContinue
   if ($existing -and $existing.Path -eq $binary -and $existing.StartTime -eq $application.StartTime) { Stop-Process -Id $existing.Id }
