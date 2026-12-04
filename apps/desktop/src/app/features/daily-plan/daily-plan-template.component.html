@@ -6,7 +6,8 @@
     <section><h2>{{ lane[0] }}</h2><ol>
     @for (ticket of lane[1]; track ticket.id) {
       <li><button type="button" [attr.aria-pressed]="selected() === ticket.id" (click)="selected.set(ticket.id)">{{ ticket.title }}</button>
-      <strong>{{ ticket.decision }}</strong> · {{ ticket.start ?? 'Start not established' }} → {{ ticket.finish ?? 'Finish not established' }}
+      <strong>{{ ticket.decision }}</strong>
+      @if (!ticket.dispatchReceipt) { · {{ ticket.start ?? 'Start not established' }} → {{ ticket.finish ?? 'Finish not established' }} }
       <p>{{ ticket.reason }}</p></li>
     }</ol></section>
   } @empty { <p>No bound planning tickets observed in this workspace.</p> }
@@ -14,7 +15,9 @@
     @if (detail(); as ticket) {
       <h2>{{ ticket.title }}</h2><p>{{ ticket.id }} · {{ ticket.lane }}</p>
       <dl><dt>Baseline forecast</dt><dd>{{ ticket.baseline }}</dd><dt>Revised forecast</dt><dd>{{ ticket.revised }}</dd>
-      <dt>Expected finish</dt><dd>{{ ticket.finish ?? 'Not established' }}</dd><dt>Blocker</dt><dd>{{ ticket.blocker ?? 'No identified blocker' }}</dd>
+      @if (!ticket.dispatchReceipt) {
+        <dt>Expected finish</dt><dd>{{ ticket.finish ?? 'Not established' }}</dd><dt>Blocker</dt><dd>{{ ticket.blocker ?? 'No identified blocker' }}</dd>
+      }
       <dt>Decision</dt><dd>{{ ticket.decision }} · {{ ticket.reason }}</dd><dt>Next-day carry-over</dt><dd>{{ ticket.carry }}</dd></dl>
       @if (ticket.dispatch) {
         <button type="button" [disabled]="requesting()" (click)="requestDispatch(ticket)">Request dispatch review</button>

@@ -1179,7 +1179,11 @@ test("Daily plan approval holds one native dispatch through loss and restart", {
     assert.equal(saved.record.native.taskId, nativeId);
     assert.equal(restart.dailyDispatchPreview().opportunities[0]?.heldTicket.nativeId, secondId);
     assert.ok(f.store.workerWorktrees.advance(saved, { native: { ...saved.record.native, runId: "8" } }));
-    assert.equal(restart.dailyDispatchPreview().view.tickets.find(ticket => ticket.title === title).dispatchReceipt.runId, "7");
+    const displayed = restart.dailyDispatchPreview().view.tickets.find(ticket => ticket.title === title);
+    assert.equal(displayed.dispatchReceipt.runId, "7");
+    assert.equal(displayed.lane, f.profile.name);
+    assert.equal(displayed.blocker, null);
+    assert.match(displayed.reason, /Hermes confirmed the exact settled run/);
     assert.equal(releases, 1);
     assert.deepEqual(f.board.submissions, []);
   } finally { restart.close(); }

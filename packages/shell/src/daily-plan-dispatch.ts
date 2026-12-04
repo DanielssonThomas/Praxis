@@ -100,11 +100,16 @@ function dispatchReceipt(store: OperationalStore, workspaceId: ManagedDelegation
   const savedNative = reservation?.phase === "reconciled" ? reservation.proof.native : undefined;
   const nativeRun = savedNative?.card === bound.card && savedNative.workerId === worker?.id ? savedNative.runId :
     reservation?.phase !== "reconciled" && worker?.native?.taskId === bound.card ? worker.native.runId : undefined;
-  const state = reservation?.phase === "reconciled" && reservation.proof.disposition === "completed" ? "Native worker settled"
+  const settled = reservation?.phase === "reconciled" && reservation.proof.disposition === "completed";
+  const state = settled ? "Native worker settled"
     : nativeRun ? "Native attempt observed; reservation held"
     : reservation ? "Reconciling native dispatch; reservation held"
     : "Review request recorded in Activity";
-  return { requestId: saved.requestId, card: bound.card, ...(nativeRun && { runId: nativeRun }), state };
+  const reason = settled ? "Hermes confirmed the exact settled run. The reserved amount was applied to the configured period."
+    : reservation ? "Praxis will keep the lane and budget reserved until it verifies the native outcome."
+    : "Review the original held ticket in Activity before the worker can start.";
+  return { lane: saved.dailyPlan.hold.workerId, reason, carry: settled ? "None." : "Follow the existing request in Activity.",
+    receipt: { requestId: saved.requestId, card: bound.card, ...(nativeRun && { runId: nativeRun }), state } };
 }
 
 export function previewDailyDispatch(store: OperationalStore, database: string, board: Board, now = Date.now(), excludeRequestId?: string) {
@@ -171,10 +176,11 @@ export function previewDailyDispatch(store: OperationalStore, database: string, 
   const view: DailyPlanView = { ...rendered, tickets: [...rendered.tickets, ...historical].map(ticket => {
     const item = known.find(({ candidate }) => candidate.ticketId === ticket.id);
     const bound = item?.bound;
-    const receipt = bound && dispatchReceipt(store, selected.id, ticket.id, bound);
+    const recorded = bound && dispatchReceipt(store, selected.id, ticket.id, bound);
     const option = opportunities.find(({ planned }) => planned.hold.ticketId === ticket.id);
     return { ...ticket, title: bound?.original.title ?? ticket.title,
-      ...(receipt ? { decision: receipt.state, dispatchReceipt: receipt } :
+      ...(recorded ? { lane: recorded.lane, decision: recorded.receipt.state, dispatchReceipt: recorded.receipt,
+        reason: recorded.reason, blocker: null, carry: recorded.carry } :
         option ? { decision: "Review before dispatch", dispatch: { previewId: option.planned.previewId } } :
         laneHeld ? { lane: authority.lane, decision: "Wait", reason: "The worker lane is reserved by a prior authorized dispatch." } :
         item?.conflict ? { decision: "Wait", reason: `An authorized dispatch holds ${item.conflict.resource}.` } :
