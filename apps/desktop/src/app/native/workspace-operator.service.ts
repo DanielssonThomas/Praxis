@@ -8,6 +8,7 @@ export class WorkspaceOperatorService {
   private readonly host = inject(HostLaunchService);
   private readonly desktop = inject(DesktopBridge);
   private readonly scopes = new Map<WorkspaceScope, ScopeAccess>();
+  private workspaceCredentialAttempt = 0;
   readonly managedReady = computed(() => this.host.deviceOperator() && this.host.managerConnection() === "connected");
 
   connect(
@@ -39,23 +40,28 @@ export class WorkspaceOperatorService {
   async readSelectedWorkspace() {
     const scope = "workspaces";
     if (!this.canRead(scope)) return;
+    const attempt = this.workspaceCredentialAttempt;
     let registry = await this.desktop.readWorkspaceRegistry();
+    if (attempt !== this.workspaceCredentialAttempt) return;
     if (registry.status === "error" && registry.error.code === "locked" &&
         this.managedReady() && this.canRead(scope) && this.scopes.get(scope) !== "manual") {
       this.beginUnlock(scope, "");
       registry = await this.desktop.unlockWorkspaceRegistry("");
-      if (registry.status !== "ok" || !this.canRead(scope) || !this.acceptUnlock(scope, "")) return;
+      if (attempt !== this.workspaceCredentialAttempt || registry.status !== "ok" ||
+          !this.canRead(scope) || !this.acceptUnlock(scope, "")) return;
     }
     if (registry.status === "ok" && this.canRead(scope)) return registry.data.selected;
   }
 
   beginUnlock(scope: WorkspaceScope, credential: string): void {
+    if (scope === "workspaces" && credential !== "") this.workspaceCredentialAttempt += 1;
     // Keep reads from adopting a pending native device session if verification is lost.
     if (credential === "" && !this.scopes.has(scope)) this.scopes.set(scope, "managed");
   }
 
   acceptUnlock(scope: WorkspaceScope, credential: string): boolean {
     if (this.host.status() !== null || (credential === "" && !this.managedReady())) return false;
+    if (credential === "" && this.scopes.get(scope) === "manual") return false;
     this.scopes.set(scope, credential === "" ? "managed" : "manual");
     return true;
   }
