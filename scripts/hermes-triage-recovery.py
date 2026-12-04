@@ -1,20 +1,54 @@
 """Trusted local adapter for a previously admitted descriptor. No generic fallback."""
 from contextlib import ExitStack, redirect_stdout
 import hashlib
+from importlib.abc import Loader, MetaPathFinder
+from importlib.util import spec_from_file_location
 import json
 import os
 from pathlib import Path
 import sys
+
+
+class ReviewedSourceLoader(Loader):
+    def __init__(self, path, source):
+        self.path = path
+        self.source = source
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        exec(compile(self.source, str(self.path), 'exec', dont_inherit=True), module.__dict__)
+
+
+class ReviewedOwnerImports(MetaPathFinder):
+    def __init__(self, sources):
+        self.sources = sources
+
+    def find_spec(self, fullname, path=None, target=None):
+        source = self.sources.get(fullname)
+        if source is not None:
+            module_path, content = source
+            return spec_from_file_location(fullname, module_path, loader=ReviewedSourceLoader(module_path, content))
+
 
 def verified_owner():
     source = Path(__file__).resolve().parent
     pin = json.loads((source / 'praxis-hermes-owner.json').read_text(encoding='utf-8-sig'))
     if sys.platform != 'win32' or source.name != 'hermes-agent-' + pin['upstreamRevision']:
         return None
+    sources = {}
     for name, checksum in pin['sourceSha256'].items():
         module = source / 'hermes_cli' / name
-        if module.resolve(strict=True) != module or hashlib.sha256(module.read_bytes()).hexdigest() != checksum:
+        qualified_name = 'hermes_cli.' + module.stem
+        if qualified_name in sys.modules or module.resolve(strict=True) != module:
             return None
+        content = module.read_bytes()
+        if hashlib.sha256(content).hexdigest() != checksum:
+            return None
+        sources[qualified_name] = (module, content)
+    # Execute the verified bytes directly. -B disables bytecode writes only.
+    sys.meta_path.insert(0, ReviewedOwnerImports(sources))
     sys.path.insert(0, str(source))
     return pin
 

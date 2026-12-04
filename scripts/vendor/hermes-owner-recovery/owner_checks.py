@@ -2,9 +2,11 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import hashlib
+from importlib import import_module
 import json
 import os
 from pathlib import Path
+from runpy import run_path
 import subprocess
 import sys
 from threading import Barrier
@@ -13,7 +15,13 @@ root = Path(os.environ['QUALIFICATION_ROOT']).resolve(strict=True)
 assert root.drive.upper() == 'D:' and Path(os.environ['HERMES_HOME']) == root/'profile'
 source = Path(os.environ['QUALIFICATION_SOURCE']).resolve(strict=True)
 assert source.is_relative_to(root)
-sys.path.insert(0, str(source))
+helper = source / 'praxis-hermes-triage-recovery.py'
+verified = run_path(str(helper), run_name='reviewed_owner_import_fixture')
+pin = verified['verified_owner']()
+assert pin, 'The fixture could not qualify the owner source'
+for source_name in pin['sourceSha256']:
+    module = import_module('hermes_cli.' + Path(source_name).stem)
+    assert isinstance(module.__loader__, verified['ReviewedSourceLoader']), source_name
 from hermes_cli import kanban_db as owner
 from hermes_cli.kanban_db_connect import connect_closing, init_db
 assert Path(owner.__file__).resolve().is_relative_to(root)
@@ -111,7 +119,6 @@ with ThreadPoolExecutor(2) as pool:
     one,two = list(pool.map(retry,range(2)))
 assert one == two and one['operation'] == request['operation']
 # A fresh process with no knowledge of the returned receipt reconciles the admission.
-helper = source / 'praxis-hermes-triage-recovery.py'
 restarted = subprocess.run([sys.executable,'-I','-B',str(helper)],input=json.dumps(request),text=True,capture_output=True,check=True)
 assert json.loads(restarted.stdout) == one, restarted.stdout
 with connect() as c:
@@ -173,6 +180,7 @@ if os.environ.get('QUALIFICATION_CHECK_ADAPTER') == '1':
 
 print(json.dumps(dict(receipt=one, prior=[r.id for r in before], continuation=third, restarted=True,
                       preservedParent=True, workersStarted=0, adapter=adapter_evidence,
+                      reviewedSourceImports=len(pin['sourceSha256']),
                       physicalCheckout=dict(renameBlocked=True, ancestorRenameBlocked=True,
                                             refused=['replacement', 'missing', 'junction'], replayed=True),
                       ownerSha256=hashlib.sha256(Path(owner.__file__).read_bytes()).hexdigest())))

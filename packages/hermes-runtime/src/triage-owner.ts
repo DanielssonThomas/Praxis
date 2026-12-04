@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 
 const run = promisify(execFile);
-const manifestSha256 = "6241f3ccd95a4107afdd1778fc49dfafce2eda74dc90a78464cb50485fdf99b5";
+const manifestSha256 = "3e650f99be8419c95e5bb63342bf546fef79ae09f1b5c0d04e24f2c707e6816e";
 const sha256 = (data: string) => createHash("sha256").update(data).digest("hex");
 const checksum = z.string().regex(/^[a-f0-9]{64}$/);
 const capability = z.object({
