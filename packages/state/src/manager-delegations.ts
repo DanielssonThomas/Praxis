@@ -46,7 +46,8 @@ export type ManagedDelegation = {
   profile: PreparedWorkerProfile;
   brief: string;
   heldCard?: { board: string; card: string; intakeKey: string; jira?: HeldJiraAdmission };
-  dailyPlan?: { previewId: string; hold: Omit<ReservationRequest, "requestId">; allowance: number };
+  dailyPlan?: { previewId: string; hold: Omit<ReservationRequest, "requestId">; allowance: number;
+    version?: 2; profileIdentity?: string };
   knowledgeDigest?: string;
   workflow?: ManagedWorkflowAdoption;
   collaboration?: CollaborationAttemptScope;

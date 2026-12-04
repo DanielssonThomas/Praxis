@@ -168,8 +168,9 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
   if (request.heldTicket && !heldCard) {
     throw new DelegationError(409, "scope_changed", "The held ticket is unavailable for prepared review.");
   }
-  const profile = store.managerDelegations.profile(workspaceId);
-  const qualified = profile && await workers?.qualify(profile.name);
+  const plannedLane = daily?.planned.version === 2 ? daily.planned.hold.workerId : undefined;
+  const profile = plannedLane ? await workers?.qualify(plannedLane) : store.managerDelegations.profile(workspaceId);
+  const qualified = plannedLane ? profile : profile && await workers?.qualify(profile.name);
   if (!profile || qualified?.identity !== profile.identity) {
     throw new DelegationError(409, "profile_required", "Select a currently qualified native worker profile in Settings.");
   }
@@ -180,7 +181,8 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
   const revision = await resolveWorkerBase(identity, base).catch(() => {
     throw new DelegationError(409, "scope_changed", "The selected local Git ref could not be resolved in the registered checkout.");
   });
-  if (daily && (revision !== daily.revision || profile.name !== daily.planned.hold.workerId || !heldCard)) {
+  if (daily && (revision !== daily.revision || profile.name !== daily.planned.hold.workerId || !heldCard ||
+      (plannedLane && profile.identity !== daily.planned.profileIdentity))) {
     throw new ApprovalError("invalidated", "The daily plan checkout, selected worker or original held ticket changed.");
   }
   if (collaborative && (revision !== collaborative.plan.revision || hashDelegation(identity) !== collaborative.plan.checkoutIdentity)) {

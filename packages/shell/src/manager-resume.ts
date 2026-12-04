@@ -33,6 +33,14 @@ export const resumeRequest = z.strictObject({
 });
 export type BeginResume = z.infer<typeof resumeRequest>;
 
+export function matchesResumeProfile(store: OperationalStore, original: ManagedDelegation, workers?: WorkerProfileAuthority) {
+  const plan = original.dailyPlan?.version === 2 ? original.dailyPlan : undefined;
+  const profile = plan ? original.profile : store.managerDelegations.profile(original.workspaceId);
+  return Boolean(profile && profile.identity === original.profile.identity && profile.name === original.profile.name &&
+    (!plan || (plan.profileIdentity === profile.identity && plan.hold.workerId === profile.name)) &&
+    workers?.matches(profile));
+}
+
 export function originalResumeCard(store: OperationalStore, worker: Worker, original: ManagedDelegation, intakeBoard: string) {
   const { heldCard } = original;
   const { adoption, preparedBrief } = worker;
@@ -89,8 +97,7 @@ export class ManagerResumeService {
       throw invalidated();
     }
     const checkout = this.store.workspaces.registeredCheckout(workspaceId, original.repositoryId, original.checkoutId);
-    const profile = this.store.managerDelegations.profile(workspaceId);
-    if (profile?.identity !== original.profile.identity || !this.workers?.matches(profile) ||
+    if (!matchesResumeProfile(this.store, original, this.workers) ||
         !checkout || fingerprint(checkout) !== original.checkoutIdentity ||
         checkout.path !== worker.source.path || checkout.checkoutRootAnchor !== worker.source.checkoutRootAnchor) throw invalidated();
     return { worker, original, jira: this.jiraBinding(worker) };
