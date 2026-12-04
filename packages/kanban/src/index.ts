@@ -166,19 +166,19 @@ export class HermesKanban {
     return { taskId: receipt.id, status: receipt.status };
   }
 
-  /** Resolve the configured local board and checkout. Persist this descriptor with approval before using it. */
+  /** Bind the configured board to the staged checkout identity before consuming the approval. */
   async prepareHeldCardAdoption(operation: string, requested:
-    Omit<HermesPreparedAdmission["scope"], "board" | "checkoutIdentity" | "intakeDigest"> & { title: string; body: string }) {
+    Omit<HermesPreparedAdmission["scope"], "board" | "intakeDigest"> & { title: string; body: string }) {
     const owner = this.triageOwner;
     if (!(await owner.preparedCapability()).available) {
       throw new KanbanError("unsupported", "The configured Hermes installation does not provide reviewed held-card adoption.");
     }
-    const [board, checkoutIdentity] = await Promise.all([
-      realpath(this.#boardDatabase()), owner.checkoutIdentity(requested.checkout),
-    ]);
-    if (!checkoutIdentity) throw new KanbanError("unavailable", "The approved prepared checkout could not be verified.");
+    if (!/^[a-f0-9]{16}:[a-f0-9]{32}$/.test(requested.checkoutIdentity)) {
+      throw new KanbanError("unavailable", "The approved prepared checkout has no qualified identity.");
+    }
+    const board = await realpath(this.#boardDatabase());
     const { title, body, ...inputs } = requested;
-    const scope = { ...inputs, board, checkoutIdentity, intakeDigest: hash([title, body]) };
+    const scope = { ...inputs, board, intakeDigest: hash([title, body]) };
     return { operation, scope, digest: digestPreparedAdmission(scope) };
   }
 

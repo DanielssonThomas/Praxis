@@ -41,7 +41,7 @@ export type ManagedWorkerResult = {
 };
 
 export type WorkerCardAdoption = {
-  operation: string; digest: string; approval: string; card: string; intakeKey: string; branch: string;
+  operation: string; digest: string; approval: string; card: string; intakeKey: string; branch: string; checkoutIdentity: string;
 };
 
 export type WorkerWorktreeRecord = {
@@ -49,7 +49,7 @@ export type WorkerWorktreeRecord = {
   source: Source; scopeDigest: string; board: string; assignee: string;
   path: string; branch: string; ownerPid: number;
   preparation: Preparation; dispatch: Dispatch; retention: Retention;
-  staged?: { rootAnchor: string; gitAnchor: string };
+  staged?: { rootAnchor: string; gitAnchor: string; ownerIdentity?: string };
   projectReadiness?: ProjectReadiness;
   preparedBrief?: string;
   adoption?: WorkerCardAdoption;

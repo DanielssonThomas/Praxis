@@ -12,7 +12,7 @@ profile, source = Path(profile).resolve(strict=True), Path(source).resolve(stric
 assert profile == Path(os.environ["HERMES_KANBAN_HOME"]) and profile.name == "profile"
 loader = run_path(str(source / "praxis-hermes-triage-recovery.py"), run_name="prepared_dispatch_fixture")
 assert loader["verified_owner"]()["packageRevision"] == "0.23.5+praxis.owner.3"
-from hermes_cli.kanban_db import complete_task, create_task, get_task, link_tasks, list_runs
+from hermes_cli.kanban_db import complete_task, create_task, get_task, link_tasks, list_runs, set_model_override
 from hermes_cli.kanban_db_connect import connect_closing
 from hermes_cli.kanban_db_dispatch import dispatch_once
 
@@ -23,6 +23,12 @@ if operation == "link-parent":
         parent = create_task(connection, title="Disposable prerequisite", initial_status="blocked")
         link_tasks(connection, parent, card)
         print(json.dumps({"parent": parent}))
+    sys.exit(0)
+if operation in {"set-override", "clear-override"}:
+    with connect_closing(db_path=profile / "kanban.db") as connection:
+        override = ("fixture-model", "custom") if operation == "set-override" else (None, None)
+        assert set_model_override(connection, card, *override)
+        print(json.dumps({"changed": True}))
     sys.exit(0)
 assert operation == "dispatch"
 

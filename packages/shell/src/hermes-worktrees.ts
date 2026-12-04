@@ -339,7 +339,13 @@ export class HermesWorktreeService implements TaskDelegation {
     let state = this.lifecycle.find(record.id);
     if (!state) throw uncertain();
     try {
-      const staged = await prepareWorkerWorktree(record);
+      let staged: NonNullable<Allocation["staged"]> = await prepareWorkerWorktree(record);
+      if (plan.admission.managed?.heldCard) {
+        const ownerIdentity = await this.board.triageOwner.checkoutIdentity(record.path);
+        if (!ownerIdentity) throw invalidated();
+        await verifyWorkerPreparation({ ...record, staged }).catch(() => { throw invalidated(); });
+        staged = { ...staged, ownerIdentity };
+      }
       const allocated = this.lifecycle.advance(state, { staged });
       if (!allocated) throw uncertain();
       state = allocated;
@@ -432,15 +438,17 @@ export class HermesWorktreeService implements TaskDelegation {
       const managed = plan.admission.managed;
       const held = managed?.heldCard;
       const intake = held && managed && this.heldIntake(managed);
-      if (held && !intake) throw invalidated();
-      const adoption = held && intake && await this.board.prepareHeldCardAdoption(record.id, {
+      const checkoutIdentity = state.record.staged?.ownerIdentity;
+      if (held && (!intake || !checkoutIdentity)) throw invalidated();
+      const adoption = held && intake && checkoutIdentity ? await this.board.prepareHeldCardAdoption(record.id, {
         approval: expected, branch: record.branch, card: held.card, checkout: record.path, intakeKey: held.intakeKey,
-        preparedKey: record.id, receiver: record.assignee, revision: record.source.revision, title: intake.title, instructions: brief,
+        preparedKey: record.id, receiver: record.assignee, revision: record.source.revision, checkoutIdentity,
+        title: intake.title, instructions: brief,
         body: ticketIntakeBody(intake),
-      });
+      }) : undefined;
       const reconciliation = adoption && {
         operation: adoption.operation, digest: adoption.digest, approval: expected, card: adoption.scope.card,
-        intakeKey: adoption.scope.intakeKey, branch: record.branch,
+        intakeKey: adoption.scope.intakeKey, branch: record.branch, checkoutIdentity: adoption.scope.checkoutIdentity,
       };
       let submitting;
       try {

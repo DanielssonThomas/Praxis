@@ -233,6 +233,13 @@ def adopt_admitted_prepared_card(conn, request):
                     'current_run_id', 'assignee', 'workspace_path', 'branch_name', 'block_kind',
                     'started_at', 'completed_at', 'last_failure_error')):
             return {'denied': 'state'}
+        # A held intake has no per-card execution overrides. The prepared
+        # enrollment qualifies the receiver profile and its default runtime.
+        if (row['goal_mode'] != 0 or row['completion_contract'] != 'local-only' or any(
+                row[key] is not None for key in ('model_override', 'provider_override', 'reasoning_effort',
+                    'skills', 'goal_max_turns', 'max_runtime_seconds', 'max_retries', 'workflow_template_id',
+                    'current_step_key', 'session_id', 'project_id', 'tenant'))):
+            return {'denied': 'execution'}
         intake = json.dumps([row['title'], row['body']], ensure_ascii=False, separators=(',', ':')).encode()
         if row['idempotency_key'] != scope['intakeKey'] or hashlib.sha256(intake).hexdigest() != scope['intakeDigest']:
             return {'denied': 'intake'}

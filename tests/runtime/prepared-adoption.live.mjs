@@ -27,6 +27,8 @@ test("the reviewed Windows owner adopts the held native card and dispatches once
   const { stdout: head } = await run("git", ["-C", checkout, "rev-parse", "HEAD"]);
   const connect = () => new HermesKanban({ executable, home });
   let board = connect();
+  const checkoutIdentity = await board.triageOwner.checkoutIdentity(checkout);
+  assert.ok(checkoutIdentity);
   const title = "Held ticket";
   const body = "Original intake requirements";
   const intakeKey = "intake_" + randomUUID();
@@ -55,14 +57,23 @@ test("the reviewed Windows owner adopts the held native card and dispatches once
   assert.equal(cardCount(), 2);
   assert.deepEqual(runIds(), []);
 
-  const inputs = { approval: "b".repeat(64), branch, card, checkout, intakeKey, preparedKey, receiver: "default", revision: head.trim(),
+  const inputs = { approval: "b".repeat(64), branch, card, checkout, checkoutIdentity, intakeKey, preparedKey,
+    receiver: "default", revision: head.trim(),
     title, body, instructions: "Review only the prepared disposable checkout.\nUse the approved branch." };
   const operation = randomUUID();
   const admission = await board.prepareHeldCardAdoption(operation, inputs);
+  assert.equal((await runOwner("set-override")).changed, true);
+  assert.deepEqual(await board.adoptPreparedWorktree(admission), { denied: "execution" });
+  assert.deepEqual(row(), before);
+  assert.deepEqual(runIds(), []);
+  assert.equal((await runOwner("clear-override")).changed, true);
   const changedReceiver = { ...admission, scope: { ...admission.scope, receiver: "other" } };
   assert.deepEqual(await board.adoptPreparedWorktree(changedReceiver), { denied: "digest" });
   const wrongIntake = await board.prepareHeldCardAdoption(randomUUID(), { ...inputs, body: "Changed intake" });
   assert.deepEqual(await board.adoptPreparedWorktree(wrongIntake), { denied: "intake" });
+  const wrongCheckout = await board.prepareHeldCardAdoption(randomUUID(),
+    { ...inputs, checkoutIdentity: "0".repeat(16) + ":" + "0".repeat(32) });
+  assert.deepEqual(await board.adoptPreparedWorktree(wrongCheckout), { denied: "checkout-identity" });
   await run("git", ["-C", checkout, "branch", "changed"]);
   await run("git", ["-C", checkout, "symbolic-ref", "HEAD", "refs/heads/changed"]);
   assert.deepEqual(await board.adoptPreparedWorktree(admission), { denied: "branch" });

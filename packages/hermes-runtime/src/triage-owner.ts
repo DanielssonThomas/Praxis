@@ -7,7 +7,7 @@ import { z } from "zod";
 
 const run = promisify(execFile);
 const triageManifestSha256 = "3e650f99be8419c95e5bb63342bf546fef79ae09f1b5c0d04e24f2c707e6816e";
-const preparedManifestSha256 = "7e36232b5613cc8ad05b09b88e4da40af197269619e14a3d3680fe5575f6f6d4";
+const preparedManifestSha256 = "b60eabee1addf23041d729d857cb6e285d0f7945b30716eb08aea86e54a08c9a";
 const sha256 = (data: string) => createHash("sha256").update(data).digest("hex");
 const checksum = z.string().regex(/^[a-f0-9]{64}$/);
 const capabilityMetadata = z.object({

@@ -4,7 +4,7 @@
   "archiveSha256": "8feafc6ad484d69363c34e6f9f071ab08af8dc6933b5892951b9221a99d8dc78",
   "pristineOwnerSha256": "9988bf3353a7fe84e1c61aba8fc1ed110f8d4fab30564fe2eea13915a9407e0d",
   "sourceSha256": {
-    "kanban_db.py": "f8654b57c5cb657a77eddb7b212e4fe62fa560b62510476f041e80c3ae8e8814",
+    "kanban_db.py": "367e6df757aea0fd3749a95d1d92e82270a9765f8667b462ebe8235ba621d13e",
     "kanban_db_connect.py": "d5ca3ae950197cfdb7f6f0ab71623b7c01e8d1c8c92efaab94e0ed629db2d855",
     "kanban_db_dispatch.py": "d85172a0351687c2fb2b634deadd12b651e459e54ef0849cb5faa5867aed5eec",
     "praxis_owner_checkout.py": "e00f068eb06bd907cbeb61905b23d348394fe6c7bf773130ee7fddee4d8cf9f2"

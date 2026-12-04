@@ -355,7 +355,8 @@ export class OperationalStore {
       const held = enrollment.heldCard;
       if (held ? !adoption || current.record.dispatch !== "unsubmitted" || current.record.adoption !== undefined ||
           adoption.card !== held.card || adoption.intakeKey !== held.intakeKey || adoption.approval !== current.record.scopeDigest ||
-          adoption.branch !== current.record.branch : adoption !== undefined) {
+          adoption.branch !== current.record.branch || adoption.checkoutIdentity !== current.record.staged?.ownerIdentity
+        : adoption !== undefined) {
         throw new OperationalStoreError("invalid_record", "The prepared dispatch is missing its exact held-card adoption.");
       }
       authorize();
