@@ -35,9 +35,9 @@ def digest(scope):
     return hashlib.sha256(json.dumps(scope, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
 
 
-def prepare(c, *, historical='exited', checkout_path=checkout):
+def prepare(c, *, historical='exited', checkout_path=checkout, block_kind='needs_input', repeats=True):
     t = owner.create_task(c, title='Fixture', body='Approved scope', assignee='fixture', workspace_kind='dir', workspace_path=str(checkout_path), project_id='')
-    for status in ('blocked', 'triage'):
+    for status in ('blocked', 'triage') if repeats else ('blocked',):
         run = owner.claim_task(c,t,expect_assignee='fixture').current_run_id
         if status == 'triage' and historical != 'none':
             # Register a harmless local probe and retain its birth evidence after exit.
@@ -48,16 +48,45 @@ def prepare(c, *, historical='exited', checkout_path=checkout):
                 with subprocess.Popen([sys.executable,'-'],stdin=subprocess.PIPE) as probe:
                     assert adopt_worker_pid(c, t, run, probe.pid)
                     probe.communicate(timeout=10)
-        assert owner.block_task(c,t,kind='needs_input',reason='Fixture input',expected_run_id=run)
+        assert owner.block_task(c,t,kind=block_kind,reason='Fixture input',expected_run_id=run)
         if status == 'triage' and historical != 'none':
             settled = c.execute('SELECT worker_pid,worker_started_at FROM tasks WHERE id=?',(t,)).fetchone()
             assert settled[0] is None and settled[1] is not None
         assert owner.get_task(c,t).status == status
-        if status == 'blocked': assert owner.unblock_task(c,t)
+        if status == 'blocked' and repeats: assert owner.unblock_task(c,t)
     with ExitStack() as handles:
         identity = owner.lock_triage_checkout(str(checkout_path), handles)
     scope = dict(board=str(db.resolve()), card=t, title='Fixture', body='Approved scope', receiver='fixture', checkout=str(checkout_path), checkoutIdentity=identity, prior=run, reason='Fixture input', guidance='Continue the verified fixture.')
+    if block_kind != 'needs_input':
+        scope['blockKind'] = block_kind
     return dict(operation='operation-'+t, scope=scope, digest=digest(scope))
+
+
+with connect() as connection:
+    ordinary = prepare(connection, block_kind='transient', repeats=False)
+    assert owner.resume_admitted_triage(connection, ordinary) == {'denied':'state'}
+    assert owner.get_task(connection, ordinary['scope']['card']).status == 'blocked'
+    transient = prepare(connection, block_kind='transient')
+    scope = transient['scope']
+    card = scope['card']
+    previous_runs = owner.list_runs(connection, card)
+    held = connection.execute("SELECT payload FROM task_events WHERE task_id=? AND run_id=? "
+                              "AND kind='block_loop_detected'", (card, scope['prior'])).fetchone()
+    assert json.loads(held[0]) == dict(kind='transient', reason=scope['reason'], source_status='ready',
+                                     recurrences=owner.BLOCK_RECURRENCE_LIMIT, limit=owner.BLOCK_RECURRENCE_LIMIT)
+    for kind, denial in [('needs_input','reason'), ('capability','block-kind'), ('dependency','block-kind')]:
+        changed = dict(scope, blockKind=kind)
+        assert owner.resume_admitted_triage(connection, dict(transient, scope=changed, digest=digest(changed))) == {'denied':denial}
+    assert owner.get_task(connection, card).status == 'triage'
+    assert owner.list_runs(connection, card) == previous_runs
+    receipt = owner.resume_admitted_triage(connection, transient)
+    assert receipt.get('released') == 'todo', receipt
+    assert owner.resume_admitted_triage(connection, transient) == receipt
+    assert owner.list_runs(connection, card) == previous_runs
+    owner.recompute_ready(connection)
+    assert owner.claim_task(connection, card, expect_assignee='fixture').current_run_id != scope['prior']
+    assert owner.claim_task(connection, card, expect_assignee='fixture') is None
+    assert len(owner.list_runs(connection, card)) == len(previous_runs) + 1
 
 
 with connect() as a, connect() as b:
@@ -162,7 +191,7 @@ if os.environ.get('QUALIFICATION_CHECK_ADAPTER') == '1':
         return json.loads(result.stdout)
 
     observed = through_adapter()
-    assert observed['available'] and observed['capability'] == 'conditional-triage-v2', observed
+    assert observed['available'] and observed['capability'] == 'conditional-triage-v3', observed
     with connect() as c:
         request = prepare(c)
         original = owner.list_runs(c, request['scope']['card'])

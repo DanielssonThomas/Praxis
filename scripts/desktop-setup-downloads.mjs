@@ -178,7 +178,7 @@ export async function downloadHermes(directory, progress = () => {}) {
     };
     const helper = join(source, "praxis-hermes-triage-recovery.py");
     await Promise.all([
-      ["--capability", "conditional-triage-v2"],
+      ["--capability", "conditional-triage-v3"],
       ["--prepared-capability", "conditional-prepared-adoption-v1"],
       ["--archive-capability", "conditional-settled-archive-v1"],
     ].map(async ([flag, capability]) => {

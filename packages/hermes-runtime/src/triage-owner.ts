@@ -10,6 +10,7 @@ const run = promisify(execFile);
 const triageManifestSha256 = "3e650f99be8419c95e5bb63342bf546fef79ae09f1b5c0d04e24f2c707e6816e";
 const preparedManifestSha256 = "b60eabee1addf23041d729d857cb6e285d0f7945b30716eb08aea86e54a08c9a";
 const archiveManifestSha256 = "4e942db09246d829cc910e1ab461d8e00660bd2fbed949f64ecf3cf95382b7e3";
+const transientManifestSha256 = "9ce88d0786963b2ae9d5d49998c122d62e10855ac04658ea571af5408fcc2cae";
 const sha256 = (data: string) => createHash("sha256").update(data).digest("hex");
 const checksum = z.string().regex(/^[a-f0-9]{64}$/);
 const capabilityMetadata = z.object({
@@ -83,7 +84,8 @@ export class HermesTriageOwner {
     if (!owner) return unavailable;
     try {
       const result = triageCapability.safeParse(await this.#invoke(owner, ["--capability"]));
-      if (result.success && result.data.revision === owner.pin.upstreamRevision &&
+      if (result.success && result.data.capability === (owner.transient ? "conditional-triage-v3" : "conditional-triage-v2") &&
+          result.data.revision === owner.pin.upstreamRevision &&
           result.data.packageRevision === owner.pin.packageRevision &&
           result.data.ownerSha256 === owner.pin.sourceSha256["kanban_db.py"]) {
         return { available: true as const, ...result.data };
@@ -148,7 +150,7 @@ export class HermesTriageOwner {
 
   async releaseAdmitted(admission: HermesTriageAdmission): Promise<z.infer<typeof resultSchema>> {
     const owner = await this.#qualifiedPackage();
-    if (!owner) return { unavailable: unavailable.reason };
+    if (!owner || (admission.scope.blockKind !== undefined && !owner.transient)) return { unavailable: unavailable.reason };
     const input = JSON.stringify(admission);
     if (Buffer.byteLength(input, "utf8") > 131_072) return { denied: "descriptor" };
     try {
@@ -185,14 +187,15 @@ export class HermesTriageOwner {
       const source = dirname(venv);
       const manifest = (await readFile(join(source, "praxis-hermes-owner.json"), "utf8")).replace(/\r\n/g, "\n");
       const hash = sha256(manifest);
-      const archive = hash === archiveManifestSha256;
+      const transient = hash === transientManifestSha256;
+      const archive = transient || hash === archiveManifestSha256;
       const prepared = archive || hash === preparedManifestSha256;
       if (!prepared && hash !== triageManifestSha256) return;
       const pin = JSON.parse(manifest);
       if (basename(source) !== `hermes-agent-${pin.upstreamRevision}`) return;
       const helper = join(source, "praxis-hermes-triage-recovery.py");
       if (await realpath(helper) !== helper || sha256(await readFile(helper, "utf8")) !== pin.helperSha256) return;
-      return { python: join(scripts, "python.exe"), helper, pin, prepared, archive };
+      return { python: join(scripts, "python.exe"), helper, pin, prepared, archive, transient };
     } catch { /* Regular Hermes installs may lack the managed owner package. */ }
   }
 
