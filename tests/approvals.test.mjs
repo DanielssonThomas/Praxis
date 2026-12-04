@@ -323,7 +323,9 @@ test("routine inspection resolves within scope and unsupported or foreign reques
   assert.equal(routine.state, "resolved");
   assert.equal(routine.native.status, "running");
   assert.equal(items.get(restricted.id).state, "processing");
-  assert.equal((await approval.inspect(request("unknown", "task.archive").id)).state, "refused");
+  assert.equal((await approval.inspect(request("unknown", "task.modify").id)).state, "refused");
+  await assert.rejects(approval.inspect(request("foreign_archive", "task.archive", { kind: "task", id: task.id }).id),
+    { code: "not_found" });
   assert.equal((await approval.inspect(request("foreign", "session.stop", { kind: "session", id: "session_foreign" }).id)).state, "refused");
   assert.deepEqual(calls, [{ method: "inspect", reference: assignment }]);
 });
