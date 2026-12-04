@@ -13,7 +13,7 @@ export type {
   ManagerFrame, ManagerMessage, ManagerResource, ManagerTurnRequest, ManagerWorkspaceInit,
   ManagerWorkflowRequest_Deserialize, ManagerWorkflowView_Serialize, WorkflowConcern, WorkflowProposal, WorkflowReviewState, WorkflowSource,
   OperationFeed, OperationObservation, OperatorDecision, OverviewPane, OverviewProjection, SessionControl, SessionControlRequest,
-  SetupAgentImportChoice, SetupAgentImportPreview, SetupAgentImportSource, SetupCodexStatus, SetupEffort,
+  SetupAgentImportChoice, SetupAgentImportPreview, SetupAgentImportSource, SetupCodexStatus, SetupConnectionTest, SetupEffort,
   SetupEnvironment, SetupInventory, SetupModelChoice, SetupProviderKind,
   SetupProgress, SetupProviderPage, UsageMeasurement, WorkflowError,
 } from "../../generated/desktop-ipc";
@@ -90,6 +90,7 @@ export class DesktopBridge {
   readonly setupEnvironment = commands.setupEnvironment;
   readonly inspectSetup = commands.inspectSetup;
   readonly setupModelCatalog = commands.setupModelCatalog;
+  readonly testSetupConnection = commands.testSetupConnection;
   readonly openSetupProviderPage = commands.openSetupProviderPage;
   readonly unlockManager = commands.unlockManager;
   readonly managerWorkflow = commands.managerWorkflow;

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { access, chmod, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,11 +12,242 @@ import { parse } from "yaml";
 import { defaultSettings } from "@praxis/settings";
 import { hermesPython, resolveHermesExecutable } from "../scripts/desktop-setup-hermes.mjs";
 import { detectHermesCodexSignIn, hostedModelCatalog, selectedSetupProfiles, setupProviderOptions } from "../scripts/desktop-setup-providers.mjs";
-import { prepareManagerAccess } from "../scripts/desktop-setup-runtime.mjs";
+import * as setupProviders from "../scripts/desktop-setup-providers.mjs";
+import { prepareManagerAccess, restoreDesktopConnection } from "../scripts/desktop-setup-runtime.mjs";
 import { approveAgentImport, inspectAgentImport, withApprovedAgentImport } from "../scripts/desktop-setup-import.mjs";
 
 const execute = promisify(execFile);
 
+test("testing one connection reports expired credentials and preserves other usable model results", async () => {
+  const componentKey = "fixture-test-key";
+  let expired = true;
+  const request = async (value, options) => {
+    const url = new URL(value);
+    if (url.origin === "http://127.0.0.1:11434") {
+      assert.equal(options.headers, undefined);
+      return Response.json({ models: [{ name: "local-fixture" }, { name: "skip:cloud" }] });
+    }
+    assert.equal(url.origin, "https://api.openai.com");
+    assert.equal(url.pathname, "/v1/models");
+    assert.equal(options.headers.authorization, "Bearer " + componentKey);
+    return expired ? new Response("", { status: 401 }) : Response.json({ data: [{ id: "gpt-5.4" }] });
+  };
+  const probe = (kind, apiKey) => setupProviders.testSetupProviderConnection({ kind, apiKey }, request);
+  const local = await probe("ollama");
+  assert.equal(local.status, "usable");
+  assert.deepEqual(local.models.map(({ id }) => id), ["local-fixture"]);
+  const denied = await probe("openai", componentKey);
+  assert.equal(denied.status, "needsCredential");
+  assert.deepEqual(denied.models, []);
+  assert.ok(!JSON.stringify(denied).includes(componentKey));
+  assert.deepEqual(await probe("ollama"), local);
+  expired = false;
+  const retried = await probe("openai", componentKey);
+  assert.equal(retried.status, "usable");
+  assert.deepEqual(retried.models.map(({ id }) => id), ["gpt-5.4"]);
+});
+
+test("Setup counts likely projects in the default workspace without exposing their paths", async (t) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "praxis-provider-projects-")));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
+  const workspace = join(home, "workspace");
+  await mkdir(join(workspace, "local-project", ".git"), { recursive: true });
+  await mkdir(join(workspace, "other-folder", "nested", ".git"), { recursive: true });
+  const count = await setupProviders.likelyWorkspaceProjects(workspace);
+  assert.equal(count, 1);
+});
+
+test("the approved local repair verifies a replacement key before offering it to the owned profiles", async (t) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "praxis-provider-repair-")));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
+  const dotenv = join(home, ".env");
+  await writeFile(dotenv, "FIXTURE_KEY=fixture-expired\n");
+  await writeFile(join(home, "config.yaml"), JSON.stringify({
+    model: { provider: "custom", default: "repair-model", base_url: "http://127.0.0.1:18805/v1", api_key: "${FIXTURE_KEY}" },
+  }));
+  const request = async (value, options) => {
+    assert.equal(value, "http://127.0.0.1:18805/v1/models");
+    return options.headers.authorization === "Bearer fixture-replacement"
+      ? Response.json({ data: [{ id: "repair-model" }] }) : new Response("", { status: 401 });
+  };
+  assert.equal((await setupProviders.testSetupProviderConnection({ kind: "existingHermes" }, request, undefined, { homes: [home] })).status,
+    "needsCredential");
+  const selection = { kind: "existingHermes", managerModel: "repair-model", workerModel: "repair-model" };
+  await assert.rejects(selectedSetupProfiles(selection, request, undefined, { homes: [home], requireLive: true }),
+    /rejected the API key/i);
+  await assert.rejects(selectedSetupProfiles({ ...selection, apiKey: "fixture-rejected" }, request, undefined, { homes: [home] }),
+    /rejected the API key/i);
+  const repair = await selectedSetupProfiles({ ...selection, apiKey: "fixture-replacement" }, request, undefined, { homes: [home] });
+  assert.equal(repair.manager.model.api_key, "${PRAXIS_MODEL_KEY}");
+  assert.equal(repair.worker.key.value, "fixture-replacement");
+  assert.equal(await readFile(dotenv, "utf8"), "FIXTURE_KEY=fixture-expired\n");
+});
+
+test("a managed Codex connection update requires a current account model catalog", async () => {
+  const selection = { kind: "hermesCodex", managerModel: "gpt-5.4", workerModel: "gpt-5.4" };
+  const codex = { sharedHome: "/scoped-fixture", models: async () => ({ live: false, models: [] }) };
+  await assert.rejects(selectedSetupProfiles(selection, fetch, codex, { requireLive: true }),
+    /could not verify the current account/);
+});
+
+test("repair retains distinct Manager and worker model and effort settings", async (t) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "praxis-dual-role-repair-")));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
+  const manager = join(home, "manager");
+  const worker = join(home, "worker");
+  const modelHome = async (directory, model, effort, port) => {
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, "config.yaml"), JSON.stringify({
+      model: { provider: "custom", default: model, base_url: `http://127.0.0.1:${port}/v1`, api_key: "${FIXTURE_KEY}" },
+      agent: { reasoning_effort: effort },
+    }));
+    await writeFile(join(directory, ".env"), "FIXTURE_KEY=fixture-previous\n");
+  };
+  await modelHome(manager, "manager-fixture", "high", 18805);
+  await modelHome(worker, "worker-fixture", "low", 18805);
+  const request = async (value, options) => {
+    const url = new URL(value);
+    if (url.pathname !== "/v1/models") return Response.json({ models: [] });
+    if (url.port !== "18805") throw new Error("The replacement key reached a different profile endpoint.");
+    if (!options.headers) return Response.json({ data: [] });
+    assert.equal(options.headers.authorization, "Bearer fixture-replacement");
+    return Response.json({ data: [{ id: "manager-fixture" }, { id: "worker-fixture" }] });
+  };
+  const managed = { manager, worker };
+  const [discovered] = await setupProviderOptions(request, undefined, { homes: [manager], prepared: managed });
+  assert.deepEqual([discovered.managerModel, discovered.workerModel, discovered.managerEffort, discovered.workerEffort],
+    ["manager-fixture", "worker-fixture", "high", "low"]);
+  const selection = { kind: "existingHermes", managerModel: "manager-fixture", workerModel: "worker-fixture", apiKey: "fixture-replacement" };
+  const repair = await selectedSetupProfiles(selection, request, undefined, { prepared: managed });
+  assert.deepEqual([repair.manager.model.default, repair.worker.model.default, repair.manager.effort, repair.worker.effort],
+    ["manager-fixture", "worker-fixture", "high", "low"]);
+  await modelHome(worker, "worker-fixture", "low", 18806);
+  await assert.rejects(selectedSetupProfiles(selection, request, undefined, { prepared: managed }), /different connections/);
+});
+
+test("a missing managed hosted credential keeps the two model selections available for repair", async (t) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "praxis-managed-key-repair-")));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
+  const prepared = { manager: join(home, "manager"), worker: join(home, "worker") };
+  for (const [role, directory] of Object.entries(prepared)) {
+    await mkdir(directory);
+    await writeFile(join(directory, "config.yaml"), JSON.stringify({
+      model: { provider: "openai-api", default: role + "-fixture-model", base_url: "https://api.openai.com/v1",
+        api_key: "${PRAXIS_MISSING_KEY_FIXTURE}" },
+    }));
+    await writeFile(join(directory, ".env"), role === "manager" ? "PRAXIS_MISSING_KEY_FIXTURE=fixture-existing\n" : "");
+  }
+  const checked = [];
+  const request = async (value, { headers }) => {
+    if (!value.startsWith("https://api.openai.com/")) return Response.json([]);
+    assert.ok(headers.authorization === "Bearer fixture-existing" || headers.authorization === "Bearer fixture-replacement");
+    checked.push(new URL(value).pathname);
+    return new Response("", { status: 200 });
+  };
+  const options = { prepared, requireLive: true };
+  const existing = (await setupProviderOptions(request, undefined, options)).find(({ kind }) => kind === "existingHermes");
+  assert.deepEqual([existing?.managerModel, existing?.workerModel], ["manager-fixture-model", "worker-fixture-model"]);
+  const failed = await setupProviders.testSetupProviderConnection({ kind: "existingHermes" }, request, undefined, options);
+  assert.equal(failed.status, "needsCredential");
+  assert.deepEqual(checked, ["/v1/models/manager-fixture-model"]);
+  const next = await selectedSetupProfiles({ kind: "existingHermes", managerModel: existing.managerModel,
+    workerModel: existing.workerModel, apiKey: "fixture-replacement" }, request, undefined, options);
+  assert.equal(next.worker.model.default, "worker-fixture-model");
+  assert.ok(checked.includes("/v1/models/worker-fixture-model"));
+});
+
+test("an explicit connection update writes both existing profiles or restores the previous pair", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-profile-update-")));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
+  const { recoverOwnedProfileConnections, updateOwnedProfileConnections } = await import("../scripts/desktop-setup-profiles.mjs");
+  const profiles = await Promise.all(["manager", "worker"].map(async (role) => {
+    const directory = join(root, role);
+    await mkdir(directory);
+    const config = "# Preserved comment\nmodel:\n  provider: custom\n  default: " + role +
+      "\n  context_length: 4096\n  api_key: '${PRAXIS_MODEL_KEY}'\nagent:\n  reasoning_effort: low\n  max_turns: 9\n";
+    const env = "PRAXIS_MODEL_KEY=original-" + role + "\nUNRELATED=keep\n";
+    await writeFile(join(directory, "config.yaml"), config);
+    await writeFile(join(directory, ".env"), env);
+    return { directory, role, config, env, provider: {
+      model: { provider: "custom", default: role, api_key: "${PRAXIS_MODEL_KEY}" },
+      key: { name: "PRAXIS_MODEL_KEY", value: "next-" + role }, preserveModel: true,
+    } };
+  }));
+  await assert.rejects(updateOwnedProfileConnections(root, profiles, async () => {
+    for (const { directory, role } of profiles) {
+      assert.match(await readFile(join(directory, ".env"), "utf8"), new RegExp("next-" + role));
+    }
+    throw new Error("fixture verification refused");
+  }), /fixture verification refused/);
+  for (const { directory, config, env } of profiles) {
+    assert.equal(await readFile(join(directory, "config.yaml"), "utf8"), config);
+    assert.equal(await readFile(join(directory, ".env"), "utf8"), env);
+    assert.deepEqual((await readdir(directory)).sort(), [".env", "config.yaml"]);
+  }
+  const child = `
+    import fs from "node:fs/promises";
+    import { syncBuiltinESMExports } from "node:module";
+    import { join } from "node:path";
+    const root = ${JSON.stringify(root)};
+    const rename = fs.rename;
+    fs.rename = async (source, destination) => {
+      if (destination === join(root, "worker", ".env")) process.exit(83);
+      return rename(source, destination);
+    };
+    syncBuiltinESMExports();
+    const { updateOwnedProfileConnections } = await import(${JSON.stringify(new URL("../scripts/desktop-setup-profiles.mjs", import.meta.url).href)});
+    await updateOwnedProfileConnections(root, ${JSON.stringify(profiles)}, async () => {});
+  `;
+  await assert.rejects(execute(process.execPath, ["--input-type=module", "--eval", child]), { code: 83 });
+  assert.match(await readFile(join(root, "manager", ".env"), "utf8"), /next-manager/);
+  assert.match(await readFile(join(root, "worker", ".env"), "utf8"), /original-worker/);
+  await writeFile(join(root, "connection.json"), "fixture asserts that startup leaves this file unread");
+  assert.equal(await restoreDesktopConnection(root), undefined);
+  await recoverOwnedProfileConnections(root, profiles);
+  for (const { directory, config, env } of profiles) {
+    assert.equal(await readFile(join(directory, "config.yaml"), "utf8"), config);
+    assert.equal(await readFile(join(directory, ".env"), "utf8"), env);
+    assert.deepEqual((await readdir(directory)).sort(), [".env", "config.yaml"]);
+  }
+  await updateOwnedProfileConnections(root, profiles, async () => {});
+  for (const { directory, role, config } of profiles) {
+    assert.equal(await readFile(join(directory, "config.yaml"), "utf8"), config);
+    assert.match(await readFile(join(directory, ".env"), "utf8"), new RegExp("next-" + role));
+    assert.match(await readFile(join(directory, ".env"), "utf8"), /UNRELATED=keep/);
+  }
+  const switchModels = profiles.map(({ directory, role }) => ({ directory, provider: {
+    model: { provider: "custom", default: "selected-" + role, base_url: "http://127.0.0.1:18805/v1" },
+    effort: role === "manager" ? "high" : "medium",
+  } }));
+  await updateOwnedProfileConnections(root, switchModels, async () => {});
+  for (const { directory, provider } of switchModels) {
+    const source = await readFile(join(directory, "config.yaml"), "utf8");
+    const config = parse(source);
+    assert.deepEqual(config.model, provider.model);
+    assert.deepEqual(config.agent, { reasoning_effort: provider.effort, max_turns: 9 });
+    assert.match(source, /Preserved comment/);
+    assert.doesNotMatch(await readFile(join(directory, ".env"), "utf8"), /PRAXIS_MODEL_KEY/);
+  }
+});
+test("an edit during final profile verification cannot settle the approved profile pair", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-profile-settlement-")));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
+  const { updateOwnedProfileConnections, profileConnectionReceipt } = await import("../scripts/desktop-setup-profiles.mjs");
+  const profiles = await Promise.all(["manager", "worker"].map(async (role) => {
+    const directory = join(root, role);
+    await mkdir(directory);
+    await writeFile(join(directory, "config.yaml"), "model:\n  provider: custom\n  default: before\n");
+    await writeFile(join(directory, ".env"), "UNRELATED=keep\n");
+    return { directory, provider: { model: { provider: "custom", default: "approved-" + role } } };
+  }));
+  const worker = join(root, "worker", "config.yaml");
+  const manual = "model:\n  provider: custom\n  default: newer-manual-choice\n";
+  await assert.rejects(updateOwnedProfileConnections(root, profiles, async () => {
+    await writeFile(worker, manual);
+  }), /managed profile changed/i);
+  assert.equal(await readFile(worker, "utf8"), manual);
+  assert.equal(JSON.parse(await readFile(profileConnectionReceipt(root), "utf8")).phase, "applying");
+});
 test("approved Setup recovers an empty marker left before an interrupted owner publication", async (t) => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "praxis-setup-interrupted-")));
   t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 3 }));

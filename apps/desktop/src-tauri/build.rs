@@ -9,6 +9,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "inspect_setup",
         "apply_setup",
         "setup_model_catalog",
+        "test_setup_connection",
         "setup_codex_sign_in",
         "open_setup_provider_page",
         "kanban_list",

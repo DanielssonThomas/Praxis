@@ -5,10 +5,12 @@ import type { SetupAttempt } from "./setup-activity.model";
 export class SetupActivity {
   private readonly active = signal<SetupAttempt | null>(null);
   private readonly recovering = signal(false);
+  readonly connectionFeedback = signal("");
+  readonly connectionUpdating = computed(() => this.active()?.kind === "connectionUpdate");
   readonly busy = computed(() => this.active() !== null);
   readonly preparing = computed(() => {
     const kind = this.active()?.kind;
-    return kind === "apply" || kind === "signIn" || this.recovering();
+    return kind === "apply" || kind === "connectionUpdate" || kind === "signIn" || this.recovering();
   });
 
   begin(kind: SetupAttempt["kind"]): SetupAttempt | null {

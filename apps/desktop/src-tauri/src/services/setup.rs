@@ -1,7 +1,7 @@
 use crate::models::ipc_error::{IpcError, IpcErrorCode};
 use crate::models::setup::{
-    SetupCatalogRequest, SetupCodexRequest, SetupCodexStatus, SetupInventory, SetupModelCatalog,
-    SetupProgress, SetupProviderPage, SetupRequest,
+    SetupCatalogRequest, SetupCodexRequest, SetupCodexStatus, SetupConnectionTest, SetupInventory,
+    SetupModelCatalog, SetupProgress, SetupProviderPage, SetupRequest,
 };
 use crate::services::browser;
 use crate::services::setup_codex::{CodexLoginPlan, CodexSignIn};
@@ -128,6 +128,18 @@ impl DesktopSetup {
         self.run(&["models"], Some(&setup_input(&request, 4096)?), |_| {})
     }
 
+    pub(crate) fn test_connection(
+        &self,
+        request: SetupCatalogRequest,
+    ) -> Result<SetupConnectionTest, IpcError> {
+        let _lease = self.reserve()?;
+        self.run(
+            &["test-connection"],
+            Some(&setup_input(&request, 4096)?),
+            |_| {},
+        )
+    }
+
     pub(crate) fn codex(
         &self,
         request: SetupCodexRequest,
@@ -141,30 +153,38 @@ impl DesktopSetup {
             SetupCodexRequest::Start {
                 approved: true,
                 install_hermes,
-            } => {
-                let lease = self.reserve()?;
-                let attempt = lease.id;
-                self.codex.preparing(attempt)?;
-                let mut args = vec!["prepare-codex", "--approved"];
-                if install_hermes {
-                    args.push("--install");
-                }
-                args.push("--progress");
-                let result = self
-                    .run::<CodexLoginPlan>(&args, None, progress)
-                    .and_then(|plan| self.codex.start(plan, lease));
-                if let Err(error) = &result {
-                    self.codex.preparation_failed(attempt, error.message);
-                }
-                result
+            } => self.start_codex(install_hermes.then_some("--install"), progress),
+            SetupCodexRequest::Repair { approved: true } => {
+                self.start_codex(Some("--repair"), progress)
             }
             SetupCodexRequest::Start {
                 approved: false, ..
-            } => Err(IpcError::new(
+            }
+            | SetupCodexRequest::Repair { approved: false } => Err(IpcError::new(
                 IpcErrorCode::SetupFailed,
                 "Approve the Hermes sign-in plan first.",
             )),
         }
+    }
+
+    fn start_codex(
+        &self,
+        option: Option<&str>,
+        progress: impl FnMut(SetupProgress),
+    ) -> Result<SetupCodexStatus, IpcError> {
+        let lease = self.reserve()?;
+        let attempt = lease.id;
+        self.codex.preparing(attempt)?;
+        let mut args = vec!["prepare-codex", "--approved"];
+        args.extend(option);
+        args.push("--progress");
+        let result = self
+            .run::<CodexLoginPlan>(&args, None, progress)
+            .and_then(|plan| self.codex.start(plan, lease));
+        if let Err(error) = &result {
+            self.codex.preparation_failed(attempt, error.message);
+        }
+        result
     }
 
     pub(crate) fn stop_sign_in(&self) {
@@ -343,6 +363,7 @@ mod tests {
             approved: true,
             provider: None,
             agent_import: None,
+            connection_update: None,
         };
         assert!(
             matches!(setup.apply(approve(), |_| {}), Err(error) if error.code == IpcErrorCode::SetupBusy)
@@ -374,6 +395,7 @@ mod tests {
                     approved: true,
                     provider: None,
                     agent_import: None,
+                    connection_update: None,
                 },
                 |_| {},
             );
