@@ -6,7 +6,7 @@ import { SettingsFormOrganism } from "./form/settings-form-organism.component";
 import { JiraInvestigationOrganism } from "./integrations/jira-investigation-organism.component";
 import { ProviderInvestigationOrganism } from "./integrations/provider-investigation-organism.component";
 import { WorkspacePreferencesOrganism } from "./workspaces/workspace-preferences-organism.component";
-import { SetupGuideOrganism } from "../setup/guide/setup-guide-organism.component";
+import { SetupGuideOrganism } from "../setup";
 
 @Component({
   selector: "praxis-settings",
