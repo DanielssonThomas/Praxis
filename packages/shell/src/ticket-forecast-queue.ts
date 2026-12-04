@@ -24,11 +24,11 @@ function estimateSection(heading: string, forecast: TicketForecast, comparison: 
 }
 
 /** Only consume candidate IDs admitted by the same selected workspace on this board. */
-export const readTicketEstimate = (caps?: Settings['budgets']): EstimateReader => (store, identity, bound, comparableCards) => {
+export const readTicketEstimate = (caps?: Settings['budgets']): EstimateReader => (store, identity, bound, comparableCards, attribution) => {
   const service = new TicketForecastService(store.ticketForecasts);
   const history = service.history(identity);
   let latest = history.at(-1)!;
-  const dimensions = latest.dimensions;
+  const dimensions = latest.dimensions ?? attribution?.dimensions;
   if (bound && dimensions) {
     const samples: ForecastSample[] = [];
     for (const cardId of comparableCards()) {
@@ -50,9 +50,10 @@ export const readTicketEstimate = (caps?: Settings['budgets']): EstimateReader =
     }
     if (samples.length) {
       const cost = latest.cost;
+      const observed = attribution ? { ...latest, dimensionBasis: attribution.dimensionBasis } : latest;
       latest = service.revise({ identity, dimensions, samples, baseline:latest.ranges,
         basis:`${samples.length} comparable completed ticket(s) in this workspace; prior ranges retained for unmeasured units.`,
-        pricing:'tariff' in cost ? {kind:'tariff',tariff:cost.tariff} : cost }, latest);
+        pricing:'tariff' in cost ? {kind:'tariff',tariff:cost.tariff} : cost }, observed);
     }
   }
   // An exact native receipt is evidence for this card even without workspace attribution.

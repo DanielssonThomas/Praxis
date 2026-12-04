@@ -76,7 +76,8 @@ export class KanbanDetailsMolecule {
       return;
     }
     this.forecastError.set(null);
-    const edit = { ...task.forecastEdit, cardId: task.nativeId, basis, ranges: { activeMinutes, elapsedMinutes, inputTokens, outputTokens } };
+    const ranges = { activeMinutes, elapsedMinutes, ...(inputTokens && { inputTokens }), ...(outputTokens && { outputTokens }) };
+    const edit = { ...task.forecastEdit, cardId: task.nativeId, basis, ranges };
     const key = JSON.stringify(edit);
     if (this.forecastRequest?.key !== key) this.forecastRequest = { key, id: crypto.randomUUID() };
     this.saveForecast.emit({ ...edit, requestId: this.forecastRequest.id });
