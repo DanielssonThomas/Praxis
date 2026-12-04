@@ -79,18 +79,15 @@ function heldTicket(board: Board, bound: NonNullable<ReturnType<typeof boundTick
 }
 
 function estimatedTicket(candidate: Candidate, currency: string, revision?: TicketForecast) {
-  const cost = revision?.cost;
-  const priced = cost?.kind === "priced";
-  const observedMicros = priced ? Math.ceil(cost.range.high * 1_000_000) : cost?.kind === "local" ? 0 : undefined;
-  const exceeds = priced && (cost.currency !== currency || !Number.isSafeInteger(observedMicros) || observedMicros! > candidate.costMicros);
-  const costMicros = exceeds ? candidate.costMicros : observedMicros ?? candidate.costMicros;
-  const forecast = (value: number, ranges: TicketForecast["ranges"]): NonNullable<PlanTicket["forecast"]> => ({
-    ranges, cost: value === 0 ? { kind: "local" } : { kind: "priced", currency, range: { low: value / 1_000_000, high: value / 1_000_000 } },
-  });
-  const baseline = { elapsedMinutes: { low: candidate.minutes, high: candidate.minutes } };
-  const ranges = revision?.ranges.elapsedMinutes || revision?.ranges.activeMinutes ? revision.ranges : baseline;
-  return { costMicros, exceeds, baseline: forecast(candidate.costMicros, baseline),
-    revised: revision && forecast(costMicros, ranges) };
+  // A ticket forecast is not an authoritative price for the exact lane selected by the planner.
+  const costMicros = candidate.costMicros;
+  const authorized = costMicros / 1_000_000;
+  const baseline: NonNullable<PlanTicket["forecast"]> = {
+    ranges: { elapsedMinutes: { low: candidate.minutes, high: candidate.minutes } },
+    cost: authorized === 0 ? { kind: "local" } : { kind: "priced", currency, range: { low: authorized, high: authorized } },
+  };
+  const ranges = revision?.ranges.elapsedMinutes || revision?.ranges.activeMinutes ? revision.ranges : baseline.ranges;
+  return { costMicros, baseline, revised: revision && { ...baseline, ranges } };
 }
 
 function verifiedDependencies(store: OperationalStore, board: Board, workspaceId: ManagedDelegation["workspaceId"], candidates: Candidate[]) {
@@ -130,23 +127,25 @@ function dispatchReceipt(store: OperationalStore, workspaceId: ManagedDelegation
   const nativeRun = exactSaved ? exactSaved.runId :
     reservation?.phase !== "reconciled" && worker?.native?.taskId === bound.card ? worker.native.runId : undefined;
   const settled = reservation?.phase === "reconciled" && reservation.proof.disposition === "completed";
-  const state = settled ? (nativeRun ? "Native worker settled" : "Settlement recorded")
+  const failed = exactSaved?.outcome === "failed";
+  const state = failed ? "Native worker failed" : settled ? (nativeRun ? "Native worker settled" : "Settlement recorded")
     : nativeRun ? "Native attempt observed; reservation held"
     : reservation ? "Reconciling native dispatch; reservation held"
     : "Review request recorded in Activity";
-  const reason = settled ? (nativeRun ? "Hermes confirmed the exact settled run. The reserved amount was applied to the configured period."
+  const reason = failed ? "The exact native run settled with a failure. The lane is available and the reserved budget was applied."
+    : settled ? (nativeRun ? "Hermes confirmed the exact settled run. The reserved amount was applied to the configured period."
     : "The reservation is settled. Its exact native run is unavailable.")
     : reservation ? "Praxis will keep the lane and budget reserved until it verifies the native outcome."
     : "Review the original held ticket in Activity before the worker can start.";
-  const observed = (
-    exactSaved?.startedAt ? { startedAt: exactSaved.startedAt, endedAt: exactSaved.endedAt } :
-    attempts?.find(attempt => attempt.runId === nativeRun)
-  );
-  const run: DailyNativeRun | undefined = nativeRun && observed ? {
-    id: `${ticket}/${nativeRun}`, card: bound.card, title: bound.original.title, lane: saved.dailyPlan.hold.workerId,
-    runId: nativeRun, startedAt: observed.startedAt, ...(observed.endedAt && { endedAt: observed.endedAt }),
-  } : undefined;
-  return { lane: saved.dailyPlan.hold.workerId, reason, carry: settled ? "None." : "Follow the existing request in Activity.", run,
+  const observed = exactSaved?.startedAt
+    ? [...exactSaved.priorAttempts ?? [], { runId: exactSaved.runId, startedAt: exactSaved.startedAt, endedAt: exactSaved.endedAt }]
+    : attempts ?? [];
+  const runs: DailyNativeRun[] = nativeRun ? observed
+    .filter(({ runId }) => BigInt(runId) <= BigInt(nativeRun))
+    .map(({ runId, startedAt, endedAt }) => ({ id: `${ticket}/${runId}`, card: bound.card,
+      title: bound.original.title, lane: saved.dailyPlan!.hold.workerId, runId, startedAt, ...(endedAt && { endedAt }) })) : [];
+  return { lane: saved.dailyPlan.hold.workerId, reason, carry: failed ? "Review the retained failed run." :
+    settled ? "None." : "Follow the existing request in Activity.", runs, failed,
     verification: worker?.result?.runId === nativeRun ? worker?.result?.status : undefined,
     receipt: { requestId: saved.requestId, card: bound.card, ...(nativeRun && { runId: nativeRun }), state } };
 }
@@ -192,7 +191,7 @@ export function previewDailyDispatch(store: OperationalStore, database: string, 
     const estimate = estimatedTicket(candidate, authority.budget.currency, revision);
     const exact = Boolean(bound && heldTicket(board, bound) && checkout && resources);
     const planned: PlanTicket = {
-      id: candidate.ticketId, repo: candidate.repositoryId, priority: candidate.priority, approved: exact && !conflict && !estimate.exceeds, requires: [],
+      id: candidate.ticketId, repo: candidate.repositoryId, priority: candidate.priority, approved: exact && !conflict, requires: [],
       dependencies: candidate.dependencies ?? [], integrationGates: candidate.integrationGates, scope,
       forecast: estimate.baseline,
     };
@@ -216,7 +215,7 @@ export function previewDailyDispatch(store: OperationalStore, database: string, 
     const row = rows.get(candidate.ticketId);
     const profile = row?.workerId && profilesByLane.get(row.workerId);
     if (!authority.enabled || !profile || heldLanes.has(profile.name) || conflict || !bound || !checkout ||
-        estimate.exceeds || estimate.costMicros > remaining || current < day.open || current >= day.close ||
+        estimate.costMicros > remaining || current < day.open || current >= day.close ||
         row?.workerId !== profile.name || row.earliestStart === null || row.earliestStart > current) return [];
     const { ticketId, repositoryId, checkoutId, base, revision, paths, acceptance } = candidate;
     const hold: NonNullable<ManagedDelegation["dailyPlan"]>["hold"] = { ticketId, repo: repositoryId, workerId: profile.name, scope,
@@ -224,7 +223,7 @@ export function previewDailyDispatch(store: OperationalStore, database: string, 
     const draft = { workspaceId: selected.id, repositoryId, checkoutId, base, revision, ownedPaths: paths,
       objective: bound.original.title, acceptance, heldTicket: { board: bound.slug, nativeId: bound.card },
       planned: { previewId: authority.version === 1 ? sha([authority, candidate, bound, checkout, profile])
-        : sha([2, authority.workspaceId, authority.zone, authority.opensAt, authority.closesAt, authority.budget,
+        : sha([2, authority.workspaceId, authority.zone, authority.opensAt, authority.closesAt, hold.budget,
           candidate, forecastRevision?.revision, bound, checkout, profile]), hold, allowance: authority.budget.allowanceMicros,
         ...(authority.version === 2 && { version: 2 as const, profileIdentity: profile.identity }) }, profile };
     return [draft];
@@ -252,7 +251,7 @@ export function previewDailyDispatch(store: OperationalStore, database: string, 
     const recorded = item.bound && dispatchReceipt(store, selected.id, item.candidate.ticketId, item.bound, attempts.get(item.bound.card));
     if (!recorded) return [];
     journals.get(item.candidate.ticketId)!.outcome = JSON.stringify([recorded.receipt.runId, recorded.receipt.state, recorded.verification,
-      recorded.run]);
+      recorded.runs]);
     return [[item.candidate.ticketId, recorded] as const];
   }));
   const view: DailyPlanView = { ...rendered, tickets: [...rendered.tickets, ...historical].map(ticket => {
@@ -263,13 +262,17 @@ export function previewDailyDispatch(store: OperationalStore, database: string, 
     const gate = item?.planned.integrationGates?.find(dependency => !verified.includes(dependency));
     const gateName = gate && (known.find(candidate => candidate.candidate.ticketId === gate)?.bound?.original.title ?? gate);
     const gateReview = gate && receipts.get(gate)?.verification;
+    const gateFailed = gate && receipts.get(gate)?.failed;
     return { ...ticket, title: bound?.original.title ?? ticket.title, ...(item?.revision && { revised: formatPlanForecast(item.revision) }),
       ...(recorded ? { lane: recorded.lane, decision: recorded.receipt.state, dispatchReceipt: recorded.receipt,
         reason: recorded.reason, blocker: null, carry: recorded.carry } :
         option ? { decision: "Review before dispatch", dispatch: { previewId: option.planned.previewId } } :
-        gate ? { decision: "Wait", blocker: gate, reason: gateReview === "review_required" || gateReview === "interrupted"
-          ? `Integration evidence required. Verification for ${gateName} needs review.` : "Integration evidence required." } :
-        item?.estimate.exceeds ? { decision: "Wait", reason: "The revised cost exceeds the configured ticket ceiling or uses a different currency." } :
+        gate ? { decision: "Wait", blocker: gate, reason: gateFailed
+          ? `Integration evidence required. The exact native run for ${gateName} failed.`
+          : gateReview === "review_required" || gateReview === "interrupted"
+          ? `Integration evidence required. Verification for ${gateName} needs review.`
+          : gateReview === "verifying" ? `Integration evidence required. Verification for ${gateName} is in progress.`
+          : "Integration evidence required." } :
         allLanesHeld ? { ...(authority.version === 1 && { lane: authority.lane }), decision: "Wait",
           reason: "The worker lane is reserved by a prior authorized dispatch." } :
         item?.conflict ? { decision: "Wait", reason: `An authorized dispatch holds ${item.conflict.resource}.` } :
@@ -277,7 +280,7 @@ export function previewDailyDispatch(store: OperationalStore, database: string, 
           reason: authority.enabled ? ticket.reason : "Dispatch is disabled in this workspace." }) };
   }) };
   if (authority.version === 2) {
-    view.timeline = [...receipts.values()].flatMap(({ run }) => run ? [run] : [])
+    view.timeline = [...receipts.values()].flatMap(({ runs }) => runs)
       .sort((a, b) => a.startedAt.localeCompare(b.startedAt) || a.id.localeCompare(b.id));
   }
   const journal = authority.version === 2 && !approvedTicket ? {
@@ -297,13 +300,15 @@ export function requireDailyPlanScope(store: OperationalStore, database: string,
   const fresh = previewDailyDispatch(store, database, board, { excludeRequestId, ...(bound.version === 2 && {
     qualified: [approved.profile], ticket: bound.hold.ticketId,
   }) })?.opportunities.find(item => item.planned.previewId === bound.previewId);
-  if (!fresh || sha(bound) !== sha(fresh.planned) || fresh.repositoryId !== approved.repositoryId || fresh.checkoutId !== approved.checkoutId ||
+  if (!fresh || sha(bound) !== sha(bound.version === 2 ? { ...fresh.planned, allowance: bound.allowance } : fresh.planned) ||
+      fresh.repositoryId !== approved.repositoryId || fresh.checkoutId !== approved.checkoutId ||
       fresh.revision !== approved.revision || fresh.base !== approved.base || approved.card !== fresh.heldTicket.nativeId) {
     throw new ApprovalError("invalidated", "The daily plan, verified checkout, or approved held ticket changed. Review the current plan.");
   }
+  return fresh.planned.allowance;
 }
 
 export function requireDailyPlanBinding(store: OperationalStore, database: string, board: Board, record: ManagedDelegation, excludeRequestId?: string) {
-  if (record.dailyPlan) requireDailyPlanScope(store, database, board, record.dailyPlan,
+  if (record.dailyPlan) return requireDailyPlanScope(store, database, board, record.dailyPlan,
     { ...record, card: record.heldCard?.card }, excludeRequestId);
 }

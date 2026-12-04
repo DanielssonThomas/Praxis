@@ -89,7 +89,7 @@ const kanban = await kanbanRoutesFromEnv(async () => readTicketEstimate(await re
   hermesWorktrees && ((request) => hermesWorktrees.ticketExecutionAction(request)));
 const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => codex.list()), hermesWorktrees && (() => hermesWorktrees.list()),
   hermesWorktrees && {
-    preview: () => hermesWorktrees.dailyDispatchPreview(),
+    preview: authorizeJournal => hermesWorktrees.dailyDispatchPreview(authorizeJournal),
     reconcile: () => hermesWorktrees.refreshDailyDispatch(),
     confirm: (draft) => hermesWorktrees.confirmDailyDispatch(draft),
     request: ({ planned, revision, profile: _profile, ...draft }, submissionId, store, database, verify) =>

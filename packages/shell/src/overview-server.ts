@@ -253,7 +253,7 @@ function send(response: ServerResponse, status: number, value: unknown): void {
 
 type DailyDispatchPreview = NonNullable<ReturnType<typeof previewDailyDispatch>>;
 type DailyDispatchRoute = {
-  preview(): Promise<DailyDispatchPreview | undefined>;
+  preview(authorizeJournal?: () => void): Promise<DailyDispatchPreview | undefined>;
   reconcile?(): Promise<void>;
   confirm(draft: DailyDispatchPreview["opportunities"][number]): void;
   request(draft: DailyDispatchPreview["opportunities"][number], submissionId: string,
@@ -278,6 +278,12 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
       throw new Error("The Overview authority is unavailable.");
     }
     return config.grants;
+  };
+  const requireCurrentAuthority = () => {
+    const current = mcpAuthoritySchema.parse(JSON.parse(readFileSync(authorityFile, "utf8")));
+    if (resolve(current.database) !== database || current.grants.some(({ tokenDigest }) => tokenDigest === digest)) {
+      throw new ApprovalError("invalidated", "The daily plan or local authority changed. Review it again.");
+    }
   };
   const guard = localOperatorGuard(digest);
   const store = new OperationalStore(database);
@@ -330,8 +336,8 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
         if (daily) {
           await loadGrants(); // Revalidate the configured authority before accessing the selected workspace.
           await dailyDispatch?.reconcile?.();
-          const preview = await dailyDispatch?.preview();
-          await loadGrants();
+          const preview = await dailyDispatch?.preview(requireCurrentAuthority);
+          requireCurrentAuthority();
           send(response, 200, preview?.view ?? readDailyPlan(store));
         } else if (requestDispatch) {
           await loadGrants();
@@ -345,10 +351,7 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
             if (!input.success || !draft) send(response, 409, { error: "Review the current daily plan before requesting dispatch." });
             else {
               const verify = () => {
-                const current = mcpAuthoritySchema.parse(JSON.parse(readFileSync(authorityFile, "utf8")));
-                if (resolve(current.database) !== database || current.grants.some(({ tokenDigest }) => tokenDigest === digest)) {
-                  throw new ApprovalError("invalidated", "The daily plan or local authority changed. Review it again.");
-                }
+                requireCurrentAuthority();
                 dailyDispatch.confirm(draft);
               };
               const receipt = await dailyDispatch.request(draft, input.data.submissionId, store, database, verify);

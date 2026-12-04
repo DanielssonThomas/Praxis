@@ -358,7 +358,7 @@ export class OperationalStore {
     });
   }
 
-  claimPreparedManagerDispatch(current: Parameters<WorkerWorktrees["advance"]>[0], brief: string, authorize: () => void,
+  claimPreparedManagerDispatch(current: Parameters<WorkerWorktrees["advance"]>[0], brief: string, authorize: () => number | void,
       adoption?: WorkerCardAdoption) {
     const delegations = this.managerDelegations;
     const lifecycle = this.workerWorktrees;
@@ -375,10 +375,11 @@ export class OperationalStore {
         : adoption !== undefined) {
         throw new OperationalStoreError("invalid_record", "The prepared dispatch is missing its exact held-card adoption.");
       }
-      authorize();
+      const currentAllowance = authorize();
+      if (enrollment.dailyPlan?.version === 2 && currentAllowance === undefined) return;
       if (enrollment.dailyPlan && (!held || !reservations?.reserveForDispatch({
         ...enrollment.dailyPlan.hold, requestId: enrollment.requestId,
-      }, enrollment.dailyPlan.allowance))) return;
+      }, currentAllowance ?? enrollment.dailyPlan.allowance))) return;
       const submitting = lifecycle.advance(current, { dispatch: "submitting", preparedBrief: brief, ...(adoption && { adoption }) });
       if (!submitting && enrollment.dailyPlan) {
         throw new OperationalStoreError("identity_conflict", "The daily plan dispatch claim is no longer current.");
