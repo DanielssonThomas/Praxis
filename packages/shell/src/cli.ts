@@ -56,6 +56,7 @@ async function enrolledRuntime(request: Parameters<TaskDelegation["preview"]>[0]
 const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
   authorizesLocal: (request) => hermesWorktrees?.authorizesLocal(request) ?? false,
   localVisibility: (request) => hermesWorktrees?.localVisibility(request),
+  reconcileReviewedArchive: (request) => hermesWorktrees?.reconcileReviewedArchive(request),
   managedForDisplay: (request) => hermesWorktrees?.managedForDisplay(request),
   async sessionForDisplay(request) {
     try {
@@ -80,7 +81,9 @@ const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
     }
   },
 });
-const kanban = await kanbanRoutesFromEnv(async () => readTicketEstimate(await readSettings(config).then(s => s.budgets).catch(() => undefined)));
+const kanban = await kanbanRoutesFromEnv(async () => readTicketEstimate(await readSettings(config).then(s => s.budgets).catch(() => undefined)),
+  hermesWorktrees && (async (workspaceId, tasks) => hermesWorktrees.retainedTicketExecution(workspaceId, tasks, await activity?.list() ?? [])),
+  hermesWorktrees && ((request) => hermesWorktrees.ticketExecutionAction(request)));
 const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => codex.list()), hermesWorktrees && (() => hermesWorktrees.list()));
 const workspaces = workspaceRoutesFromEnv();
 const managerDelegation = managerDelegationRoutesFromEnv({
@@ -89,6 +92,7 @@ const managerDelegation = managerDelegationRoutesFromEnv({
   refresh: hermesWorktrees && ((workspaceId, planId) => hermesWorktrees.refreshManaged(workspaceId, planId)),
   activity: activity?.list,
   retryVerification: hermesWorktrees && ((requestId, workspaceId, runId) => hermesWorktrees.retryVerification(requestId, workspaceId, runId)),
+  reviewHeldTicket: hermesWorktrees && ((workspaceId, selection) => hermesWorktrees.reviewHeldTicket(workspaceId, selection)),
 });
 const managerInit: ManagerInitDependencies | undefined = desktopConnection && workspaces && {
   async load() {

@@ -8,6 +8,9 @@
     @if (busy()) { <p role="status">Checking prepared delegation…</p> }
     @if (notice()) { <p role="status">{{ notice() }}</p> }
     @if (error()) { <p role="alert">{{ error() }}</p> }
+    @if (heldTicket(); as ticket) {
+      <p>Prepare original held ticket <code>{{ ticket.nativeId }}</code>.</p>
+    }
     @if (data(); as current) {
       @if (unavailable(); as message) { <p>{{ message }}</p> }
       @if (current.availability === "ready") {

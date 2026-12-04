@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
-import { closeSync, lstatSync, openSync, readSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -10,7 +10,7 @@ import {
 } from "@praxis/contracts";
 import type { GitHubIssueReference, Task, TaskId, TicketIntakeReceipt, TicketIntakeRequest } from "@praxis/contracts";
 import {
-  digestArchiveAdmission, digestPreparedAdmission, hermesEnvironment, HermesTriageOwner,
+  archiveReceipt, digestArchiveAdmission, digestPreparedAdmission, hermesEnvironment, HermesTriageOwner, matchesArchiveReceipt,
   type HermesArchiveAdmission, type HermesPreparedAdmission,
 } from "@praxis/hermes-runtime";
 import { OperationalStoreError } from "@praxis/state";
@@ -124,16 +124,17 @@ export class HermesKanban {
   }
 
   // The CLI's idempotent create excludes archived cards; never use create as a lookup.
-  readIntake(key: string) {
+  readIntake(key: string, expected?: { title: string; body: string }) {
     const path = this.#boardDatabase();
     const db = new DatabaseSync(path, { readOnly: true, timeout: 500 });
     try {
       const rows = db.prepare(`SELECT id,title,status,assignee,
-        EXISTS(SELECT 1 FROM task_runs WHERE task_id=tasks.id) AS started
-        FROM tasks WHERE idempotency_key=? LIMIT 2`).all(key);
+        EXISTS(SELECT 1 FROM task_runs WHERE task_id=tasks.id) AS started,
+        coalesce(title=? AND body=?,0) AS content_matches
+        FROM tasks WHERE idempotency_key=? LIMIT 2`).all(expected?.title ?? null, expected?.body ?? null, key);
       if (rows.length !== 1) return;
-      const row = nativeRowSchema.extend({ assignee: z.string().nullable(), started: z.int() }).parse(rows[0]);
-      return { ...this.#task(row), started: row.started !== 0 };
+      const row = nativeRowSchema.extend({ assignee: z.string().nullable(), started: z.int(), content_matches: z.int() }).parse(rows[0]);
+      return { ...this.#task(row), started: row.started !== 0, contentMatches: row.content_matches === 1 };
     } finally { db.close(); }
   }
 
@@ -200,6 +201,26 @@ export class HermesKanban {
 
   archiveReviewedRun(admission: HermesArchiveAdmission) {
     return this.triageOwner.archiveSettled(admission);
+  }
+
+  observeReviewedArchive(admission: HermesArchiveAdmission) {
+    try {
+      const path = realpathSync(this.#boardDatabase());
+      if (path !== admission.scope.board || digestArchiveAdmission(admission.scope) !== admission.digest) return;
+      const db = new DatabaseSync(path, { readOnly: true, timeout: 500 });
+      try {
+        const rows = db.prepare(`SELECT e.payload,e.task_id,e.run_id,t.status,
+          (SELECT max(id) FROM task_runs WHERE task_id=t.id) AS latest_run
+          FROM task_events e JOIN tasks t ON e.task_id=t.id
+          WHERE e.kind='admitted_settled_archive' AND json_valid(e.payload)
+            AND json_extract(e.payload,'$.operation')=? LIMIT 2`).all(admission.operation);
+        if (rows.length !== 1 || rows[0].task_id !== admission.scope.card || rows[0].status !== "archived" ||
+            rows[0].run_id !== admission.scope.run || rows[0].latest_run !== admission.scope.run ||
+            typeof rows[0].payload !== "string" || rows[0].payload.length > 1024) return;
+        const parsed = archiveReceipt.safeParse(JSON.parse(rows[0].payload));
+        if (parsed.success && matchesArchiveReceipt(parsed.data, admission)) return parsed.data;
+      } finally { db.close(); }
+    } catch { /* Missing, inaccessible or changed board cannot confirm an archive receipt. */ }
   }
 
   observePreparedAdoption({ operation, digest, scope }: HermesPreparedAdmission) {

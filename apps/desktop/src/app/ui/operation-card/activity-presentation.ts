@@ -18,6 +18,7 @@ const actionNames: Record<string, string> = {
   "session.inspect": "Inspect worker",
   "management.review": "Review background management",
   "task.delegate": "Delegate task",
+  "task.archive": "Archive original ticket",
 };
 
 export function activityActionLabel(kind: string): string {
@@ -27,6 +28,7 @@ export function activityActionLabel(kind: string): string {
 export function activityDetail({ action, phase, scope }: ActivityCard): string {
   if (phase.state === "resolved") {
     const status = phase.native.status.replaceAll("_", " ");
+    if (action.kind === "task.archive") return "Hermes archived the exact reviewed ticket and run.";
     if (action.kind === "task.delegate" && !scope) return `Codex reported the run as ${status}.`;
     return phase.native.status === "stopping"
       ? "Stop requested. Hermes has yet to report a settled stop."

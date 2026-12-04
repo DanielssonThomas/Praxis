@@ -39,7 +39,7 @@
         }
         <div class="manager-tools">
           <praxis-manager-workflow [workspaceId]="manager.verifiedWorkspaceId()" />
-          <praxis-manager-delegation [workspaceId]="manager.verifiedWorkspaceId()" />
+          <praxis-manager-delegation [workspaceId]="manager.verifiedWorkspaceId()" [heldTicket]="heldTicket()" />
         </div>
       }
       @if (toolsets) {

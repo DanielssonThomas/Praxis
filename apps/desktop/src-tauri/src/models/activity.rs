@@ -113,6 +113,7 @@ pub(crate) struct ActivityRecord {
     actor_id: String,
     action: ActivityAction,
     target_name: Option<String>,
+    held_ticket: Option<ActivityHeldTicketReview>,
     scope: Option<ActivityBoundScope>,
     ticket: Option<ActivityTicket>,
     #[serde(flatten)]
@@ -128,6 +129,8 @@ pub(crate) struct ActivityCard {
     #[serde(skip_serializing_if = "Option::is_none")]
     target_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    held_ticket: Option<ActivityHeldTicketReview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     scope: Option<ActivityBoundScope>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ticket: Option<ActivityTicket>,
@@ -141,11 +144,26 @@ impl From<ActivityRecord> for ActivityCard {
             actor_id: record.actor_id,
             action: record.action,
             target_name: record.target_name,
+            held_ticket: record.held_ticket,
             scope: record.scope,
             ticket: record.ticket,
             phase: record.phase,
         }
     }
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ActivityHeldTicketReview {
+    native_id: String,
+    title: String,
+    ref_name: String,
+    revision: String,
+    allowed_paths: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    archive_run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verified_source: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Type)]
