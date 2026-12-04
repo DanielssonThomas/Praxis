@@ -116,6 +116,7 @@ pub(crate) struct ActivityRecord {
     held_ticket: Option<ActivityHeldTicketReview>,
     scope: Option<ActivityBoundScope>,
     ticket: Option<ActivityTicket>,
+    resume_review: Option<ActivityResumeReview>,
     #[serde(flatten)]
     phase: ActivityPhase,
 }
@@ -134,6 +135,8 @@ pub(crate) struct ActivityCard {
     scope: Option<ActivityBoundScope>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ticket: Option<ActivityTicket>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resume_review: Option<ActivityResumeReview>,
     phase: ActivityPhase,
 }
 
@@ -147,9 +150,30 @@ impl From<ActivityRecord> for ActivityCard {
             held_ticket: record.held_ticket,
             scope: record.scope,
             ticket: record.ticket,
+            resume_review: record.resume_review,
             phase: record.phase,
         }
     }
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ActivityResumeReview {
+    role: String,
+    run_id: String,
+    native_id: String,
+    reason: String,
+    block_kind: ActivityResumeBlockKind,
+    guidance: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    jira_issue_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ActivityResumeBlockKind {
+    NeedsInput,
+    Transient,
 }
 
 #[derive(Deserialize, Serialize, Type)]

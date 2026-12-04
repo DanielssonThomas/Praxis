@@ -1,5 +1,15 @@
 from hermes_cli.praxis_owner_checkout import lock_checkout as lock_triage_checkout
 
+_PREPARED_EXECUTION_OVERRIDES = ('model_override', 'provider_override', 'reasoning_effort', 'skills',
+                                'goal_max_turns', 'max_runtime_seconds',
+                                'workflow_template_id', 'current_step_key')
+
+
+def _uses_prepared_execution_defaults(task, max_retries=None):
+    return (task['goal_mode'] == 0 and task['completion_contract'] == 'local-only'
+            and task['max_retries'] == max_retries
+            and all(task[key] is None for key in _PREPARED_EXECUTION_OVERRIDES))
+
 
 def validate_triage_admission(request):
     import re
@@ -9,10 +19,15 @@ def validate_triage_admission(request):
     operation, scope = request['operation'], request['scope']
     keys = {'board', 'card', 'prior', 'title', 'body', 'receiver', 'checkout', 'checkoutIdentity', 'reason', 'guidance'}
     if (not isinstance(operation, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,96}', operation)
-            or not isinstance(scope, dict) or set(scope) != keys
+            or not isinstance(scope, dict) or set(scope) not in (keys, keys | {'blockKind'}, keys | {'blockKind', 'maxRetries'})
             or type(scope['prior']) is not int or scope['prior'] < 1
             or any(not isinstance(scope[k], str) for k in keys - {'prior'})):
         return {'denied': 'descriptor'}
+    if scope.get('blockKind', 'needs_input') not in ('needs_input', 'transient'):
+        return {'denied': 'block-kind'}
+    max_retries = scope.get('maxRetries')
+    if max_retries is not None and (type(max_retries) is not int or max_retries != 1):
+        return {'denied': 'execution'}
     if not re.fullmatch('[a-f0-9]{16}:[a-f0-9]{32}', scope['checkoutIdentity']):
         return {'denied': 'checkout-identity'}
     if not isinstance(request['digest'], str) or not re.fullmatch('[a-f0-9]{64}', request['digest']):
@@ -43,6 +58,7 @@ def resume_admitted_triage(conn, request):
         return invalid
     operation, scope = request['operation'], request['scope']
     guidance = scope['guidance']
+    block_kind = scope.get('blockKind', 'needs_input')
     digest = hashlib.sha256(json.dumps(scope, sort_keys=True, ensure_ascii=False,
                                         separators=(',', ':')).encode()).hexdigest()
     card, prior = scope['card'], scope['prior']
@@ -63,6 +79,8 @@ def resume_admitted_triage(conn, request):
             return {'denied': 'state'}
         if scope['receiver'] != row['assignee'] or not scope['receiver']:
             return {'denied': 'receiver'}
+        if not _uses_prepared_execution_defaults(row, scope.get('maxRetries')):
+            return {'denied': 'execution'}
         if (row['title'], row['body']) != (scope['title'], scope['body']):
             return {'denied': 'scope'}
         if row['workspace_kind'] != 'dir' or scope['checkout'] != row['workspace_path']:
@@ -90,9 +108,15 @@ def resume_admitted_triage(conn, request):
             return {'denied': 'prior-worker'}
         event = conn.execute("SELECT payload FROM task_events WHERE task_id=? AND run_id=? "
                              "AND kind='block_loop_detected' ORDER BY id DESC LIMIT 1", (card, prior)).fetchone()
-        if (not event or row['block_kind'] != 'needs_input' or json.loads(event[0]).get('kind') != 'needs_input'
-                or json.loads(event[0]).get('reason') != scope['reason'] or run['summary'] != scope['reason']):
+        block = json.loads(event[0]) if event else {}
+        if (row['block_kind'] != block_kind or block.get('kind') != block_kind
+                or block.get('reason') != scope['reason'] or run['summary'] != scope['reason']):
             return {'denied': 'reason'}
+        if ('blockKind' in scope and (block.get('source_status') not in ('ready', 'review')
+                or (block_kind == 'transient' and block.get('source_status') != 'ready')
+                or block.get('limit') != BLOCK_RECURRENCE_LIMIT or type(block.get('recurrences')) is not int
+                or block['recurrences'] != row['block_recurrences'] or block['recurrences'] < BLOCK_RECURRENCE_LIMIT)):
+            return {'denied': 'block-loop'}
         if redact_review_value(guidance) != guidance:
             return {'denied': 'guidance'}
         conn.execute("UPDATE tasks SET status='todo' WHERE id=?", (card,))
@@ -235,10 +259,7 @@ def adopt_admitted_prepared_card(conn, request):
             return {'denied': 'state'}
         # A held intake has no per-card execution overrides. The prepared
         # enrollment qualifies the receiver profile and its default runtime.
-        if (row['goal_mode'] != 0 or row['completion_contract'] != 'local-only' or any(
-                row[key] is not None for key in ('model_override', 'provider_override', 'reasoning_effort',
-                    'skills', 'goal_max_turns', 'max_runtime_seconds', 'max_retries', 'workflow_template_id',
-                    'current_step_key', 'session_id', 'project_id', 'tenant'))):
+        if not _uses_prepared_execution_defaults(row) or any(row[key] is not None for key in ('session_id', 'project_id', 'tenant')):
             return {'denied': 'execution'}
         intake = json.dumps([row['title'], row['body']], ensure_ascii=False, separators=(',', ':')).encode()
         if row['idempotency_key'] != scope['intakeKey'] or hashlib.sha256(intake).hexdigest() != scope['intakeDigest']:

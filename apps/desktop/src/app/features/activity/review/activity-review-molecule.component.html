@@ -26,6 +26,20 @@
       <dt>Requester</dt>
       <dd><code>{{ reviewed().actorId }}</code></dd>
     </div>
+    @if (reviewed().resumeReview; as resume) {
+      <div>
+        <dt>Held worker</dt>
+        <dd>{{ resume.role }} · Hermes card {{ resume.nativeId }} · attempt {{ resume.runId }}</dd>
+      </div>
+      @if (resume.jiraIssueId) {
+        <div><dt>Original Jira issue ID</dt><dd>{{ resume.jiraIssueId }}</dd></div>
+      }
+      <div>
+        <dt>{{ resume.blockKind === "transient" ? "Repeated transient block" : "Repeated needs-input block" }}</dt>
+        <dd>{{ resume.reason }}</dd>
+      </div>
+      <div><dt>Recovery guidance</dt><dd>{{ resume.guidance }}</dd></div>
+    }
     @if (reviewed().heldTicket; as ticket) {
       <div>
         <dt>Original held ticket</dt>

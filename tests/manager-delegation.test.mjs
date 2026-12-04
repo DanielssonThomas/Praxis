@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { writeFileSync } from "node:fs";
+import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -87,6 +88,7 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
     legacy ? undefined : workers, workflows, jiraAdmission);
   const manager = managerDelegationRoutesFromEnv({ workers, workflows, refresh: (workspaceId, planId) => runtime.refreshManaged(workspaceId, planId),
     activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId),
+    requestResume: (input, verify) => runtime.requestResume(input, verify),
     reviewHeldTicket: (workspaceId, selection) => runtime.reviewHeldTicket(workspaceId, selection) });
   const approvals = new ApprovalService({ store, loadGrants: async () => grants, runtime: {}, taskDelegation: runtime });
   const server = createServer(async (request, response) => {
@@ -170,9 +172,222 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
     base: "refs/heads/trunk", objective: "Change the fixture marker", acceptance: ["Keep the marker one line."],
     ownedPaths: ["marker.txt"], dependencies: ["Local fixture checkout."], uncertainties: [] };
   return { store, request, approvals, board, workspaceId, addWorkspace, profile, second, tokenFor, mcpUrl, mcp, authority, workers, digest, payload, configure, enrollment, runtime, database, workflows, git,
+    currentGrants: () => grants,
     excludeTerminal() { terminalGit = false; },
     changeProfile() { identity = "b".repeat(64); } };
 }
+
+test('Manager offers Activity review for an exact settled block-loop triage attempt', async (t) => {
+  const f = await heldResumeFixture(t);
+  const read = async () => {
+    const list = await f.request({ kind: 'list', workspaceId: f.workspaceId });
+    assert.equal(list.status, 200);
+    return list.body.requests.find(r => r.requestId === f.input.requestId);
+  };
+  const receipt = await read();
+  assert.equal(receipt.stage, 'triage');
+  assert.equal(receipt.nativeId, f.worker.native.taskId);
+  const review = { role: f.profile.name, runId: '2', reason: f.held.summary };
+  assert.deepEqual(receipt.resumeReview, review);
+  f.board.triageOwner.recoveryCapability = async () => ({ available: false });
+  assert.deepEqual((await read()).resumeReview, { ...review, unavailable: 'Install the reviewed Hermes recovery upgrade in System health.' });
+  assert.equal((await f.request(f.input)).status, 409);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.board.submissions.length, 1, 'listing recovery must not submit another worker');
+});
+
+async function heldResumeFixture(t, blockKind = "needs_input") {
+  const f = await fixture(t);
+  const { workspaceId } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const { body: { created } } = await f.request({ ...f.payload, objective: "[PAX-54] Change the fixture marker" });
+  assert.equal((await approveFixtureRequest(f, created.requestId)).state, "resolved");
+  const worker = f.store.workerWorktrees.findRequest(created.requestId).record;
+  const { title, brief: body } = f.board.submissions[0];
+  const boardPath = join(dirname(f.database), "fixture-board.sqlite");
+  await writeFile(boardPath, "", { flag: "wx" });
+  const { dev, ino } = await lstat(boardPath, { bigint: true });
+  const reason = "Controlled checkout guidance required";
+  const held = { taskId: worker.native.taskId, status: "triage", runId: "2", outcome: "failed",
+    release: false, workerSettled: true, summary: reason, blockLoop: true, triage: { boardPath, title, body, reason, blockKind, maxRetries: 1 } };
+  f.board.observed = held;
+  const calls = [];
+  let identity = "a".repeat(16) + ":" + "b".repeat(32);
+  let recoveryBinding = "6".repeat(64);
+  f.board.triageOwner = {
+    recoveryCapability: async () => ({ available: true, capability: "conditional-triage-v3", binding: recoveryBinding,
+      board: [boardPath, dev.toString(), ino.toString()] }),
+    checkoutIdentity: async (path) => path === worker.path ? identity : undefined,
+    releaseAdmitted: async (admission, binding) => {
+      if (binding !== recoveryBinding) return { unavailable: "The approved recovery binding changed." };
+      calls.push(admission);
+      f.board.observed = { ...held, status: "todo" };
+      return { operation: admission.operation, digest: admission.digest, card: worker.native.taskId, prior: 2, released: "todo" };
+    },
+  };
+  const jira = { site: "https://jira.invalid", cloudId: "disposable-fixture",
+    links: [{ issueId: "12345", project: "PAX", taskId: worker.native.taskId, worktreeId: worker.id,
+      checkout: worker.path, assignee: worker.assignee }] };
+  const jiraPath = join(dirname(f.database), "jira-prepared-status.json");
+  await writeFile(jiraPath, JSON.stringify(jira));
+  const input = { kind: "request_resume", workspaceId, requestId: created.requestId,
+    runId: "2", guidance: "Continue only the approved marker change.", submissionId: randomUUID() };
+  return { ...f, input, calls, held, worker, boardPath, jira, jiraPath,
+    changeCheckout() { identity = "c".repeat(16) + ":" + "d".repeat(32); },
+    replaceRecovery() { recoveryBinding = "7".repeat(64); } };
+}
+
+test("exact resume review opens fresh Activity and repeats the original approved Hermes card only once", async (t) => {
+  const f = await heldResumeFixture(t, "transient");
+  const start = await f.request(f.input);
+  assert.equal(start.status, 200);
+  const requestId = start.body.resumeRequestId;
+  assert.ok(requestId && requestId !== f.input.requestId);
+  assert.equal((await f.request({ ...f.input, submissionId: randomUUID() })).body.resumeRequestId, requestId);
+  assert.equal(f.calls.length, 0);
+  const review = await f.approvals.inspect(requestId);
+  assert.equal(review.state, "attention");
+  assert.equal(review.action.kind, "task.resume");
+  assert.equal(review.action.target.id, f.worker.taskId);
+  assert.deepEqual(review.resumeReview, { role: f.worker.assignee, runId: "2", nativeId: f.worker.native.taskId,
+    reason: f.held.summary, blockKind: "transient", guidance: f.input.guidance, jiraIssueId: "12345" });
+  const decision = { requestId, approvalId: review.approval.id, decision: "approve" };
+  await assert.rejects(() => f.approvals.decide({ ...decision, requestId: f.input.requestId }), { code: "already_decided" });
+  assert.equal((await f.approvals.decide(decision)).state, "resolved");
+  await assert.rejects(() => f.approvals.decide(decision), { code: "already_decided" });
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.board.submissions.length, 1);
+  assert.deepEqual(f.calls[0].scope, { board: f.boardPath, card: f.worker.native.taskId, prior: 2,
+    title: f.held.triage.title, body: f.worker.preparedBrief, receiver: f.worker.assignee, checkout: f.worker.path,
+    checkoutIdentity: "a".repeat(16) + ":" + "b".repeat(32), reason: f.held.summary, blockKind: "transient", maxRetries: 1, guidance: f.input.guidance });
+});
+
+test("resume refuses wrong, active, changed, denied and expired scope before the owner can mutate", async (t) => {
+  const f = await heldResumeFixture(t);
+  assert.equal((await f.request({ ...f.input, runId: "4" })).status, 409);
+  f.board.observed = { ...f.held, status: "running" };
+  assert.equal((await f.request(f.input)).status, 409);
+  f.board.observed = { ...f.held, triage: { ...f.held.triage, body: "Changed original scope" } };
+  assert.equal((await f.request(f.input)).status, 409);
+  f.board.observed = f.held;
+  const create = async () => {
+    const result = await f.request({ ...f.input, submissionId: randomUUID() });
+    assert.equal(result.status, 200);
+    const requestId = result.body.resumeRequestId;
+    const review = await f.approvals.inspect(requestId);
+    assert.equal(review.state, "attention");
+    return { requestId, approvalId: review.approval.id, expiresAt: review.expiresAt };
+  };
+  const denial = await create();
+  assert.equal((await f.approvals.decide({ requestId: denial.requestId, approvalId: denial.approvalId, decision: "deny" })).state, "denied");
+  const expired = await create();
+  const restarted = new ApprovalService({ store: f.store, loadGrants: async () => f.currentGrants(),
+    runtime: {}, taskDelegation: f.runtime, now: () => Date.parse(expired.expiresAt) + 1 });
+  await assert.rejects(() => restarted.decide({ requestId: expired.requestId, approvalId: expired.approvalId, decision: "approve" }), { code: "expired" });
+  const changed = await create();
+  f.changeCheckout();
+  await assert.rejects(() => f.approvals.decide({ requestId: changed.requestId, approvalId: changed.approvalId, decision: "approve" }), { code: "invalidated" });
+  const changedSource = await create();
+  await writeFile(join(f.worker.path, "marker.txt"), "A different retained patch\n");
+  await assert.rejects(() => f.approvals.decide({ requestId: changedSource.requestId, approvalId: changedSource.approvalId, decision: "approve" }), { code: "invalidated" });
+  await writeFile(join(f.worker.path, "out-of-scope.txt"), "An unapproved new path\n");
+  const outOfScope = await f.request({ ...f.input, submissionId: randomUUID() });
+  assert.equal(outOfScope.status, 409);
+  await rm(join(f.worker.path, "out-of-scope.txt"));
+  const changedJira = await create();
+  await writeFile(f.jiraPath, JSON.stringify({ ...f.jira, links: [{ ...f.jira.links[0], issueId: "77777" }] }));
+  await assert.rejects(() => f.approvals.decide({ requestId: changedJira.requestId, approvalId: changedJira.approvalId, decision: "approve" }), { code: "invalidated" });
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.board.submissions.length, 1);
+});
+
+test("restart reads a committed matching native resume receipt without repeating its owner release", async (t) => {
+  const f = await heldResumeFixture(t);
+  f.board.triageOwner.releaseAdmitted = async (admission) => {
+    f.calls.push(admission);
+    const database = new DatabaseSync(f.boardPath);
+    try {
+      database.exec("CREATE TABLE task_events (task_id TEXT,run_id INTEGER,kind TEXT,payload TEXT)");
+      database.prepare("INSERT INTO task_events VALUES (?,?,?,?)").run(admission.scope.card, admission.scope.prior,
+        "admitted_triage_release", JSON.stringify({ operation: admission.operation, digest: admission.digest, released: "todo" }));
+    } finally { database.close(); }
+    f.board.observed = { ...f.held, status: "todo" };
+    return { uncertain: "Simulated loss of the owner response after commit." };
+  };
+  const { body: { resumeRequestId } } = await f.request(f.input);
+  const review = await f.approvals.inspect(resumeRequestId);
+  const restartedStore = new OperationalStore(f.database);
+  const runtime = new HermesWorktreeService(undefined, f.authority, f.database, f.digest, f.board, f.workers);
+  try {
+    const service = new ApprovalService({ store: restartedStore, loadGrants: async () => f.currentGrants(),
+      runtime: {}, taskDelegation: runtime });
+    const decision = { requestId: resumeRequestId, approvalId: review.approval.id, decision: "approve" };
+    assert.equal((await service.decide(decision)).state, "resolved");
+    assert.equal((await service.inspect(resumeRequestId)).state, "resolved");
+    await assert.rejects(() => service.decide(decision), { code: "already_decided" });
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.board.submissions.length, 1);
+  } finally { runtime.close(); restartedStore.close(); }
+});
+
+test("the approved resume cannot move to another qualified recovery binding", async (t) => {
+  const f = await heldResumeFixture(t, "transient");
+  const { body: { resumeRequestId } } = await f.request(f.input);
+  const review = await f.approvals.inspect(resumeRequestId);
+  assert.equal(review.state, "attention");
+  f.replaceRecovery();
+  await assert.rejects(() => f.approvals.decide({ requestId: resumeRequestId, approvalId: review.approval.id, decision: "approve" }),
+    { code: "invalidated" });
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.board.observed.status, "triage");
+});
+
+test("a lost resume acknowledgement cannot reconcile a replaced physical board", async (t) => {
+  const f = await heldResumeFixture(t);
+  f.board.triageOwner.releaseAdmitted = async (admission) => {
+    f.calls.push(admission);
+    const database = new DatabaseSync(f.boardPath);
+    try {
+      database.exec("CREATE TABLE task_events (task_id TEXT,run_id INTEGER,kind TEXT,payload TEXT)");
+      database.prepare("INSERT INTO task_events VALUES (?,?,?,?)").run(admission.scope.card, admission.scope.prior,
+        "admitted_triage_release", JSON.stringify({ operation: admission.operation, digest: admission.digest, released: "todo" }));
+    } finally { database.close(); }
+    const original = f.boardPath + ".original";
+    await rename(f.boardPath, original);
+    await copyFile(original, f.boardPath);
+    return { uncertain: "The original native owner acknowledgement was lost." };
+  };
+  const { body: { resumeRequestId } } = await f.request(f.input);
+  const review = await f.approvals.inspect(resumeRequestId);
+  const decision = { requestId: resumeRequestId, approvalId: review.approval.id, decision: "approve" };
+  assert.equal((await f.approvals.decide(decision)).state, "uncertain");
+  assert.equal((await f.approvals.inspect(resumeRequestId)).state, "uncertain");
+  assert.equal(f.store.managerResumes.request(resumeRequestId).phase, "admitted");
+  assert.equal(f.calls.length, 1);
+});
+
+test("the final resume admission refuses a retained edit made after the approval claim", async (t) => {
+  const f = await heldResumeFixture(t, "transient");
+  const { body: { resumeRequestId } } = await f.request(f.input);
+  const review = await f.approvals.inspect(resumeRequestId);
+  assert.equal(review.state, "attention");
+  const owner = f.board.triageOwner;
+  f.board.observed = f.held;
+  let edited = false;
+  Object.defineProperty(f.board, "triageOwner", { get() {
+    if (!edited && f.store.managerResumes.request(resumeRequestId)?.phase === "admitted") {
+      writeFileSync(join(f.worker.path, "marker.txt"), "Edited after Activity claimed approval\n");
+      edited = true;
+    }
+    return owner;
+  } });
+  const after = await f.approvals.decide({ requestId: resumeRequestId, approvalId: review.approval.id, decision: "approve" });
+  assert.equal(edited, true);
+  assert.equal(after.state, "invalidated");
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.board.observed.status, "triage");
+  assert.equal(await readFile(join(f.worker.path, "marker.txt"), "utf8"), "Edited after Activity claimed approval\n");
+});
 
 function collaborationPlan(f) {
   const { workspaceId, repositoryId, checkoutId, base } = f.payload;
@@ -473,6 +688,39 @@ test("Overview cannot publish or reconcile a collaborative role after the worksp
   finally { resume.resolve(); }
   assert.deepEqual(await overview, []);
   assert.equal(f.store.workerWorktrees.findRequest(requestId).record.native.status, "ready");
+});
+
+test("Overview keeps ordinary managed verification in its selected workspace", async (t) => {
+  const f = await fixture(t);
+  const { workspaceId } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
+  const state = f.store.workerWorktrees.findRequest(requestId);
+  const runId = "42";
+  const native = { taskId: state.record.native.taskId, status: "done", runId, outcome: "completed" };
+  const verification = { runId, status: "review_required", detail: "Review the prepared application prerequisites." };
+  assert.ok(f.store.workerWorktrees.advance(state, {
+    native, dispatch: "settled", retention: "review",
+    result: { ...verification, ownerPid: process.pid, attempt: 1 },
+  }));
+  const visible = { ...native, release: false, workerSettled: true };
+  f.board.observed = visible;
+  assert.deepEqual((await f.runtime.list())[0].worktree.verification, verification);
+  const checking = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  f.board.observePreparedWorktree = async () => {
+    checking.resolve();
+    await resume.promise;
+    return visible;
+  };
+  const overview = f.runtime.list();
+  await checking.promise;
+  try { await f.addWorkspace("Another selected scope during ordinary Overview"); }
+  finally { resume.resolve(); }
+  assert.deepEqual(await overview, []);
+  f.store.workspaces.select(workspaceId);
+  assert.deepEqual((await f.runtime.list())[0].worktree.verification, verification);
 });
 
 test("Manager bounds UTF-8 collaboration projection while keeping ordinary requests and active older plans", { timeout: 30_000 }, async (t) => {
@@ -945,6 +1193,49 @@ test("the approved held-card dispatch retains its exact adoption when the native
     assert.deepEqual(recovered.adoption, adoption);
     assert.equal(submissions, 1);
     assert.deepEqual(f.board.submissions, []);
+    const reason = "The adopted ticket needs its retained checkout repaired.";
+    const triage = { boardPath: join(dirname(f.database), "fixture-board.sqlite"), title, body: requirements, reason,
+      blockKind: "needs_input", maxRetries: null };
+    await writeFile(triage.boardPath, "", { flag: "wx" });
+    const { dev, ino } = await lstat(triage.boardPath, { bigint: true });
+    const held = { taskId: card, status: "triage", runId: "22", outcome: "failed", release: false, workerSettled: true,
+      blockLoop: true, summary: reason, triage };
+    let observed = { ...held, triage: { ...triage, body: recovered.preparedBrief } };
+    f.board.observePreparedWorktree = async (scope) => {
+      assert.deepEqual(scope.adoption, adoption);
+      return observed;
+    };
+    let releases = 0;
+    let version = "conditional-triage-v3";
+    const recoveryBinding = "6".repeat(64);
+    f.board.triageOwner = {
+      capability: async () => ({ available: true, capability: "conditional-triage-v2" }),
+      recoveryCapability: async () => version === "conditional-triage-v3"
+        ? { available: true, capability: version, binding: recoveryBinding,
+          board: [triage.boardPath, dev.toString(), ino.toString()] } : { available: false },
+      checkoutIdentity: async () => checkoutIdentity,
+      releaseAdmitted: async (admission, binding) => {
+        releases += 1;
+        assert.equal(binding, recoveryBinding);
+        assert.deepEqual(admission.scope, { board: triage.boardPath, card, prior: 22, title, body: requirements,
+          receiver: recovered.assignee, checkout: recovered.path, checkoutIdentity, reason, blockKind: "needs_input", maxRetries: null,
+          guidance: "Keep the approved original scope." });
+        return { operation: admission.operation, digest: admission.digest, card, prior: 22, released: "todo" };
+      },
+    };
+    const input = { kind: "request_resume", workspaceId, requestId, runId: "22", submissionId: randomUUID(),
+      guidance: "Keep the approved original scope." };
+    assert.equal((await f.request(input)).status, 409, "The adopted card keeps its intake body, not the prepared instructions");
+    observed = held;
+    version = "conditional-triage-v2";
+    assert.equal((await f.request(input)).status, 409, "Legacy owners cannot enforce the final reviewed execution settings");
+    version = "conditional-triage-v3";
+    const result = await f.request(input);
+    assert.equal(result.status, 200);
+    assert.equal(f.store.managerResumes.request(result.body.resumeRequestId).record.recoveryBinding, recoveryBinding);
+    assert.equal((await approveFixtureRequest(f, result.body.resumeRequestId)).state, "resolved");
+    assert.equal(releases, 1);
+    assert.equal(submissions, 1, "The intake card is neither recreated nor adopted a second time");
     const runId = "22";
     const ticket = { nativeId: card, task: { id: recovered.taskId, title }, status: "done", assignee: recovered.assignee, links: [] };
     const untracked = join(recovered.path, "untracked-result.txt");
@@ -1187,6 +1478,40 @@ test("Daily plan qualifies two named lanes without changing the Manager profile"
   assert.notEqual(first.assignee, second.assignee);
   assert.equal(f.store.managerDelegations.profile(workspaceId).identity, f.profile.identity);
   assert.equal((await f.runtime.dailyDispatchPreview()).opportunities.length, 0);
+
+  await t.test("reviewed resume preserves the Daily plan lane that differs from the Manager default", async () => {
+    const worker = [first, second].find(entry => entry.assignee !== f.profile.name);
+    assert.ok(worker);
+    const item = held.get(worker.adoption.intakeKey);
+    const boardPath = join(dirname(f.database), "fixture-replan.sqlite");
+    await writeFile(boardPath, "", { flag: "wx" });
+    const { dev, ino } = await lstat(boardPath, { bigint: true });
+    const priorObserve = f.board.observePreparedWorktree;
+    const owner = f.board.triageOwner;
+    f.board.triageOwner = { ...owner, recoveryCapability: async () => ({
+      available: true, capability: "conditional-triage-v3", binding: "6".repeat(64),
+      board: [boardPath, dev.toString(), ino.toString()],
+    }) };
+    f.board.observePreparedWorktree = async scope => {
+      if (scope.key !== worker.id) return priorObserve(scope);
+      return { ...observed(scope), status: "triage", workerSettled: true, blockLoop: true, outcome: "failed",
+        triage: { boardPath, title: item.title, body: item.requirements, reason: "Exact lane needs recovery",
+          blockKind: "transient", maxRetries: null } };
+    };
+    try {
+      const request = await f.request({ kind: "request_resume", workspaceId, requestId: worker.requestId, runId: item.runId,
+        submissionId: randomUUID(), guidance: "Review the original held lane." });
+      assert.equal(request.status, 200);
+      const review = await f.approvals.inspect(request.body.resumeRequestId);
+      assert.equal(review.state, "attention");
+      assert.equal(review.resumeReview.role, worker.assignee);
+      assert.equal(f.store.managerDelegations.profile(workspaceId).identity, f.profile.identity);
+      assert.equal((await f.approvals.decide({ requestId: review.requestId, approvalId: review.approval.id, decision: "deny" })).state, "denied");
+    } finally {
+      f.board.observePreparedWorktree = priorObserve;
+      f.board.triageOwner = owner;
+    }
+  });
 
   const finish = async worker => {
     const item = held.get(worker.adoption.intakeKey);
@@ -1784,6 +2109,9 @@ test("native done needs exact owner settlement and preserves dirty approved work
   assert.equal(settled.retention, "review");
   const current = await f.request({ kind: "list", workspaceId: f.workspaceId });
   assert.equal(current.body.requests[0].result.runId, "11");
+  const [overview] = await f.runtime.list();
+  assert.equal(overview.snapshot.status, "completed");
+  assert.deepEqual(overview.worktree.verification, { runId: "11", status: "review_required", detail: settled.result.detail });
   // An existing pre-launch receipt has no cleanup field: the browser prerequisite
   // was rejected before a capacity lease or native owner could be created.
   const browserFailure = { stage: "post_work", status: "unavailable", sourceIdentity: settled.result.sourceIdentity,

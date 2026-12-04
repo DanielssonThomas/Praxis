@@ -30,6 +30,13 @@ pub(crate) enum ManagerDelegationRequest {
         request_id: String,
         run_id: String,
     },
+    RequestResume {
+        workspace_id: String,
+        request_id: String,
+        run_id: String,
+        submission_id: String,
+        guidance: String,
+    },
     SelectCollaboration {
         workspace_id: String,
         enabled: bool,
@@ -115,6 +122,8 @@ pub(crate) struct ManagerDelegationView {
     #[serde(default)]
     workflows: Vec<DelegationWorkflowReference>,
     created: Option<ManagerDelegationReceipt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resume_request_id: Option<String>,
     collaboration: Option<CollaborationPreferences>,
     #[serde(default)]
     collaborations: Vec<CollaborationPlan>,
@@ -153,6 +162,18 @@ pub(crate) struct ManagerDelegationReceipt {
     result: Option<ManagerDelegationResult>,
     workflow: Option<DelegationWorkflowAdoption>,
     collaboration: Option<CollaborationAttemptReference>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resume_review: Option<ManagerResumeReview>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ManagerResumeReview {
+    role: String,
+    run_id: String,
+    reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unavailable: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Type)]

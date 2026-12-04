@@ -58,6 +58,7 @@ async function enrolledRuntime(request: Parameters<TaskDelegation["preview"]>[0]
 const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
   authorizesLocal: (request) => hermesWorktrees?.authorizesLocal(request) ?? false,
   localVisibility: (request) => hermesWorktrees?.localVisibility(request),
+  reconcilePreparedAction: (request) => hermesWorktrees?.reconcilePreparedAction(request),
   reconcileReviewedArchive: (request) => hermesWorktrees?.reconcileReviewedArchive(request),
   reconcileDailyDispatch: (request) => hermesWorktrees?.reconcileDailyDispatch(request),
   managedForDisplay: (request) => hermesWorktrees?.managedForDisplay(request),
@@ -105,6 +106,7 @@ const managerDelegation = managerDelegationRoutesFromEnv({
   refresh: hermesWorktrees && ((workspaceId, planId) => hermesWorktrees.refreshManaged(workspaceId, planId)),
   activity: activity?.list,
   retryVerification: hermesWorktrees && ((requestId, workspaceId, runId) => hermesWorktrees.retryVerification(requestId, workspaceId, runId)),
+  requestResume: hermesWorktrees && ((input, verify) => hermesWorktrees.requestResume(input, verify)),
   reviewHeldTicket: hermesWorktrees && ((workspaceId, selection) => hermesWorktrees.reviewHeldTicket(workspaceId, selection)),
 });
 const managerInit: ManagerInitDependencies | undefined = desktopConnection && workspaces && {

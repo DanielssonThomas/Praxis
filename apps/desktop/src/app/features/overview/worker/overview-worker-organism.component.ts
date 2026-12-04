@@ -23,9 +23,16 @@ export class OverviewWorkerOrganism {
     return runtime.availability === "available" ? runtime.snapshot.status : "unavailable";
   });
   protected readonly statusLabel = computed(() => {
+    const verification = this.pane().worktree?.verification;
+    if (this.status() === "completed" && verification) {
+      return "Completed · " + this.verificationLabels[verification.status];
+    }
     const status = this.status().replaceAll("_", " ");
     return status.charAt(0).toUpperCase() + status.slice(1);
   });
+  protected readonly verificationLabels = {
+    verifying: "verifying", complete: "verified", review_required: "verification needs review", interrupted: "verification interrupted",
+  } as const;
   protected readonly terminal = computed(() => {
     const runtime = this.pane().runtime;
     if (runtime.availability === "unavailable") {
