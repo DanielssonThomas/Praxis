@@ -7,7 +7,7 @@ import {
   contractVersion, eventSchema, githubIssueReferenceSchema, githubRepositorySchema, taskSchema, ticketIntakeRequestSchema,
 } from "@praxis/contracts";
 import type { GitHubIssueReference, Task, TaskId, TicketIntakeReceipt } from "@praxis/contracts";
-import { hermesEnvironment } from "@praxis/hermes-runtime";
+import { hermesEnvironment, HermesTriageOwner } from "@praxis/hermes-runtime";
 import { OperationalStoreError } from "@praxis/state";
 import type { OperationalStore } from "@praxis/state";
 import { z } from "zod";
@@ -106,6 +106,13 @@ export class HermesKanban {
 
   get worktreeBoard(): string {
     return hash([this.#home, this.#board, this.#runtimeHome ?? null, this.#executable, this.#releaseRoot ?? null]);
+  }
+
+  get triageOwner() {
+    const { env } = this.#options();
+    env.HERMES_KANBAN_HOME = this.#home;
+    env.HERMES_KANBAN_BOARD = this.#board;
+    return new HermesTriageOwner(this.#executable, env);
   }
 
   async supportsPreparedWorktrees(): Promise<boolean> {

@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 export * from "./worktree-observer.js";
+export { HermesTriageOwner } from "./triage-owner.js";
+export type { HermesTriageAdmission } from "./triage-owner.js";
 export { differentWindowsProcessBirth } from "./windows-process-identity.js";
 import { homedir } from "node:os";
 import {

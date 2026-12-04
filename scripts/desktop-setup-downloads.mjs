@@ -7,12 +7,13 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { policyInstalled } from "./desktop-setup-policy.mjs";
+import { conditionalTriageOwnerPin, prepareConditionalTriageOwner } from "./vendor/hermes-owner-recovery/package.mjs";
 
 export const run = promisify(execFile);
 const hermesRelease = {
   version: "0.23.5",
-  revision: "a428f5344f777ccafe389c79d5b09384abef1437",
-  sha256: "8feafc6ad484d69363c34e6f9f071ab08af8dc6933b5892951b9221a99d8dc78",
+  revision: conditionalTriageOwnerPin.upstreamRevision,
+  sha256: conditionalTriageOwnerPin.archiveSha256,
 };
 export const minimumHermesVersion = hermesRelease.version;
 const hermesSourceDirectory = (revision) => `hermes-agent-${revision}`;
@@ -147,6 +148,8 @@ export async function downloadHermes(directory, progress = () => {}) {
   const source = join(sourceRoot, hermesSourceDirectory(hermesRelease.revision));
   const { packages } = JSON.parse(await readFile(join(source, "pm", "lock.json"), "utf8"));
   const platform = `${process.platform}-${process.arch}`;
+  const conditionalOwner = platform === "win32-x64";
+  if (conditionalOwner) await prepareConditionalTriageOwner(source);
   const uvArtifact = packages.uv.artifacts[platform];
   const pythonArtifact = packages.python.artifacts[platform];
   if (!uvArtifact || !pythonArtifact) throw new Error("No pinned native Hermes runtime covers this platform.");
@@ -165,5 +168,20 @@ export async function downloadHermes(directory, progress = () => {}) {
   progress("installingDependencies");
   await run(uv, ["sync", "--frozen", "--no-dev", "--python", python, "--no-python-downloads",
     "--extra", "messaging", "--extra", "mcp"], { cwd: source, env, timeout: 600_000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 });
-  return join(source, ".venv", windows ? "Scripts" : "bin", windows ? "hermes.exe" : "hermes");
+  const scripts = join(source, ".venv", windows ? "Scripts" : "bin");
+  if (conditionalOwner) {
+    const probe = join(directory, "owner-probe");
+    const { stdout } = await run(join(scripts, "python.exe"), ["-I", "-B", join(source, "praxis-hermes-triage-recovery.py"), "--capability"], {
+      env: { ...Object.fromEntries(Object.entries(env).filter(([name]) => !/^HERMES_/i.test(name))), HERMES_HOME: probe,
+        HERMES_KANBAN_HOME: probe, HERMES_DISABLE_LAZY_INSTALLS: "1" },
+      timeout: 15_000, maxBuffer: 8 * 1024, windowsHide: true,
+    });
+    const observed = JSON.parse(stdout);
+    if (observed.capability !== "conditional-triage-v1" || observed.revision !== hermesRelease.revision ||
+        observed.packageRevision !== conditionalTriageOwnerPin.packageRevision ||
+        observed.ownerSha256 !== conditionalTriageOwnerPin.sourceSha256["kanban_db.py"]) {
+      throw new Error("The downloaded Hermes owner capability did not match the reviewed package.");
+    }
+  }
+  return join(scripts, windows ? "hermes.exe" : "hermes");
 }
