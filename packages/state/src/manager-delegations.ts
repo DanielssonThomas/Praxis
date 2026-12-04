@@ -35,6 +35,7 @@ export type ManagedDelegation = {
   ownedPaths: string[];
   profile: PreparedWorkerProfile;
   brief: string;
+  heldCard?: { board: string; card: string; intakeKey: string };
   knowledgeDigest?: string;
   workflow?: ManagedWorkflowAdoption;
   collaboration?: CollaborationAttemptScope;

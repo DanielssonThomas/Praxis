@@ -171,17 +171,24 @@ export async function downloadHermes(directory, progress = () => {}) {
   const scripts = join(source, ".venv", windows ? "Scripts" : "bin");
   if (conditionalOwner) {
     const probe = join(directory, "owner-probe");
-    const { stdout } = await run(join(scripts, "python.exe"), ["-I", "-B", join(source, "praxis-hermes-triage-recovery.py"), "--capability"], {
-      env: { ...Object.fromEntries(Object.entries(env).filter(([name]) => !/^HERMES_/i.test(name))), HERMES_HOME: probe,
-        HERMES_KANBAN_HOME: probe, HERMES_DISABLE_LAZY_INSTALLS: "1" },
+    const options = {
+      env: { ...Object.fromEntries(Object.entries(env).filter(([name]) => !/^HERMES_/i.test(name))),
+        HERMES_HOME: probe, HERMES_KANBAN_HOME: probe, HERMES_DISABLE_LAZY_INSTALLS: "1" },
       timeout: 15_000, maxBuffer: 8 * 1024, windowsHide: true,
-    });
-    const observed = JSON.parse(stdout);
-    if (observed.capability !== "conditional-triage-v2" || observed.revision !== hermesRelease.revision ||
-        observed.packageRevision !== conditionalTriageOwnerPin.packageRevision ||
-        observed.ownerSha256 !== conditionalTriageOwnerPin.sourceSha256["kanban_db.py"]) {
-      throw new Error("The downloaded Hermes owner capability did not match the reviewed package.");
-    }
+    };
+    const helper = join(source, "praxis-hermes-triage-recovery.py");
+    await Promise.all([
+      ["--capability", "conditional-triage-v2"],
+      ["--prepared-capability", "conditional-prepared-adoption-v1"],
+    ].map(async ([flag, capability]) => {
+      const { stdout } = await run(join(scripts, "python.exe"), ["-I", "-B", helper, flag], options);
+      const observed = JSON.parse(stdout);
+      if (observed.capability !== capability || observed.revision !== hermesRelease.revision ||
+          observed.packageRevision !== conditionalTriageOwnerPin.packageRevision ||
+          observed.ownerSha256 !== conditionalTriageOwnerPin.sourceSha256["kanban_db.py"]) {
+        throw new Error("The downloaded Hermes owner capability did not match the reviewed package.");
+      }
+    }));
   }
   return join(scripts, windows ? "hermes.exe" : "hermes");
 }
