@@ -1,0 +1,101 @@
+name: PAX-62 installed Windows verification
+
+on:
+  push:
+    branches: [codex/verify-pax-62-installed-windows]
+
+permissions:
+  contents: read
+
+jobs:
+  installed-preview:
+    name: Installed Windows preview and disposable Hermes board
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Check out verification branch
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+      - name: Verify the exact reviewed application source
+        run: |
+          $application = '233a123675fa11f0e2af6bd32599444c9a034a74'
+          git merge-base --is-ancestor $application HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Reviewed application source is not an ancestor' }
+          $changes = @(git diff --name-only $application HEAD)
+          $expected = @('.github/scripts/pax62-installed-preview.py', '.github/workflows/pax62-installed-preview.yml')
+          if (Compare-Object $expected $changes) { throw 'The verification branch changes reviewed application source' }
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: npm ci
+      - name: Build the normal Windows CI package
+        run: npm run package:native --workspace @praxis/desktop -- --release
+      - name: Install and verify the packaged preview
+        run: |
+          $installer = @(Get-ChildItem 'apps/desktop/src-tauri/target/release/bundle/nsis' -Filter '*.exe' -File)
+          if ($installer.Count -ne 1) { throw 'Expected one Windows x64 NSIS installer' }
+          $root = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'praxis-pax-62-installed')
+          $install = Join-Path $root.FullName 'install'
+          $evidence = New-Item -ItemType Directory -Path 'pax-62-windows-evidence'
+          $registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+          function Find-PraxisInstallation {
+            Get-ChildItem -LiteralPath $registry -ErrorAction SilentlyContinue |
+              Get-ItemProperty | Where-Object DisplayName -EQ 'Praxis'
+          }
+          if (Find-PraxisInstallation) { throw 'Hosted runner already has a Praxis user installation' }
+          $receipt = [ordered]@{
+            source = '233a123675fa11f0e2af6bd32599444c9a034a74'
+            windows = [Environment]::OSVersion.Version.ToString()
+            architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+            installer = $installer[0].Name
+            installerSha256 = (Get-FileHash -LiteralPath $installer[0].FullName).Hash
+            authenticode = (Get-AuthenticodeSignature -FilePath $installer[0].FullName).Status.ToString()
+          }
+          $uninstaller = Join-Path $install 'uninstall.exe'
+          try {
+            $process = Start-Process -FilePath $installer[0].FullName -ArgumentList ('/S /D=' + $install) -WindowStyle Hidden -PassThru -Wait
+            if ($process.ExitCode -ne 0) { throw "NSIS installation returned $($process.ExitCode)" }
+            $registration = @(Find-PraxisInstallation)
+            if ($registration.Count -ne 1 -or $registration[0].InstallLocation.Trim('"') -ne $install) {
+              throw 'The disposable installed Praxis registration did not match the test location'
+            }
+            $receipt.registeredInstall = $true
+            $executable = Join-Path $install 'praxis-desktop.exe'
+            $node = Join-Path $install 'host/bin/node.exe'
+            $cli = Join-Path $install 'host/setup/desktop-jira-mirror.mjs'
+            $script = Get-FileHash -LiteralPath $cli
+            if ($script.Hash -ne (Get-FileHash -LiteralPath 'scripts/desktop-jira-mirror.mjs').Hash) {
+              throw 'The installed CLI bytes differ from the reviewed source'
+            }
+            $receipt.executableSha256 = (Get-FileHash -LiteralPath $executable).Hash
+            $receipt.installedCliSha256 = $script.Hash
+            $runtime = New-Item -ItemType Directory -Path (Join-Path $root.FullName 'runtime')
+            $provision = "import { pathToFileURL } from 'node:url'; const setup = await import(pathToFileURL(process.argv[2])); await setup.downloadHermes(process.argv[3], step => console.log(step));"
+            $provision | & $node --input-type=module - (Join-Path $install 'host/setup/desktop-setup-downloads.mjs') $runtime.FullName
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to provision disposable pinned Hermes runtime' }
+            $python = Join-Path $runtime.FullName 'source/hermes-agent-a428f5344f777ccafe389c79d5b09384abef1437/.venv/Scripts/python.exe'
+            & $python -I -B .github/scripts/pax62-installed-preview.py $root.FullName |
+              Tee-Object -FilePath (Join-Path $evidence.FullName 'installed-preview.json')
+            if ($LASTEXITCODE -ne 0) { throw 'Installed packaged reconciliation fixture failed' }
+          } finally {
+            if (Test-Path -LiteralPath $uninstaller) {
+              $removed = Start-Process -FilePath $uninstaller -ArgumentList '/S' -WindowStyle Hidden -PassThru -Wait
+              $receipt.uninstallerExit = $removed.ExitCode
+              $receipt.registrationRemoved = -not (Find-PraxisInstallation)
+            }
+            $receipt | ConvertTo-Json | Tee-Object -FilePath (Join-Path $evidence.FullName 'installed-package.json')
+          }
+          if ($receipt.uninstallerExit -ne 0 -or -not $receipt.registrationRemoved) {
+            throw 'The disposable uninstaller did not remove the Praxis registration'
+          }
+      - name: Retain installed verification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pax-62-installed-windows-evidence
+          path: pax-62-windows-evidence/
+          if-no-files-found: warn
+          retention-days: 7
