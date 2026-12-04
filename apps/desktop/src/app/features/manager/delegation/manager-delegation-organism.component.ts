@@ -2,6 +2,9 @@ import { Component, DestroyRef, computed, inject, input, signal } from "@angular
 import type { ManagerDelegationRequest_Deserialize, ManagerDelegationView_Serialize } from "../../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../../native/desktop-bridge.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
+import { activityOperation } from "../../../ui/operation-card/activity-presentation";
+import type { OperationStatus } from "../../../ui/operation-card/operation-card.model";
+import { OperationStatusAtom } from "../../../ui/operation-card/operation-status-atom.component";
 import { ActivityNavigation } from "../../../native/activity-navigation.service";
 import { ManagerCollaborationMolecule } from "./manager-collaboration-molecule.component";
 
@@ -26,7 +29,7 @@ const stageMessages: Record<string, string> = {
 @Component({
   selector: "praxis-manager-delegation",
   host: { "[class.panel-open]": "open()" },
-  imports: [ButtonAtom, ManagerCollaborationMolecule],
+  imports: [ButtonAtom, ManagerCollaborationMolecule, OperationStatusAtom],
   templateUrl: "./manager-delegation-organism.component.html",
   styleUrl: "./manager-delegation-organism.component.css",
 })
@@ -94,8 +97,21 @@ export class ManagerDelegationOrganism {
     void this.run({ kind: "create", submissionId: this.submitted.key, ...input }, form);
   }
 
-  protected describeStage(stage: string): string {
+  private describeStage(stage: string): string {
     return Object.hasOwn(stageMessages, stage) ? stageMessages[stage] : "Native state " + stage;
+  }
+
+  protected operationStatus(request: ManagerDelegationView_Serialize["requests"][number]): OperationStatus {
+    const { stage, result } = request;
+    const needsReview = Object.hasOwn(stageMessages, stage);
+    const observed = needsReview && this.activity.cards().find(({ requestId }) => requestId === request.requestId);
+    if (observed) return activityOperation(observed);
+    const warns = needsReview || result?.status === "review_required" || result?.status === "interrupted";
+    return {
+      label: this.describeStage(stage),
+      severity: result?.status === "complete" ? "success" : warns ? "warning" : "information",
+      ...(stage === "pending_approval" && { nextAction: "Open the exact Activity request to review." }),
+    };
   }
 
   protected collaborationAction({ request, form }: { request: ManagerDelegationRequest_Deserialize; form?: HTMLFormElement }): void {
