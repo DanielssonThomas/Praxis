@@ -23,16 +23,32 @@ export class KanbanTemplate {
     const workspaceId = this.kanban.selectedWorkspaceId();
     return workspaceId && (this.intent.workspaceId() === workspaceId || this.kanban.firstTicket()) ? workspaceId : null;
   });
+  private readonly firstWorker = computed(() => {
+    const execution = this.kanban.firstTicketTask()?.execution;
+    return execution && execution.workspaceId === this.firstRunWorkspace() && execution.board === this.kanban.firstTicket()?.board
+      ? execution.worker : undefined;
+  });
   protected readonly firstResult = computed(() => {
     const task = this.kanban.firstTicketTask();
-    const first = this.kanban.firstTicket();
-    const execution = task?.execution;
-    const worker = execution?.worker;
-    if (!task || !execution || execution.workspaceId !== this.firstRunWorkspace() || execution.board !== first?.board || !worker?.runId ||
+    const worker = this.firstWorker();
+    if (!task || !worker?.runId ||
         !["done", "archived"].includes(task.status) || !["done", "archived"].includes(worker.stage) || worker.retention === "unverified") return;
     const latest = worker.verification.filter(({ runId }) => runId === worker.runId)
       .reduce<(typeof worker.verification)[number] | undefined>((prior, entry) => !prior || entry.attempt > prior.attempt ? entry : prior, undefined);
     if (latest?.status === "complete" && latest.sourceIdentity) return { nativeId: task.nativeId, runId: worker.runId };
+  });
+  protected readonly firstTicketNextStep = computed(() => {
+    const worker = this.firstWorker();
+    if (!worker) return "Open the saved ticket to prepare the worker's request.";
+    if (worker.retention === "unverified") return "Open the original ticket to check its retained worker state.";
+    if (worker.retryRunId) return "Open the original ticket to retry verification for its saved run.";
+    if (worker.stage === "running" || worker.stage === "ready" || worker.stage === "todo") {
+      return "The worker has the approved ticket. Refresh after it finishes to check verification.";
+    }
+    if (worker.stage === "done") return "The worker has finished. Refresh this board to check verification.";
+    if (["denied", "expired", "invalidated", "refused"].includes(worker.stage)) return "Open the original ticket to review the previous decision and available next actions.";
+    if (worker.runId) return "Open the original ticket to check the worker's latest result.";
+    return "Review the prepared request in Activity, then return here for the worker's result.";
   });
 
   protected openFirstTicket(verified = false): void {

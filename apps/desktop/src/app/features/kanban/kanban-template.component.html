@@ -29,7 +29,7 @@
       } @else if (kanban.firstTicket(); as first) {
         @if (first.nativeId) {
           <p>First ticket saved</p>
-          <p>Prepare the saved ticket, review the request in Activity, and return here for its result.</p>
+          <p>{{ firstTicketNextStep() }}</p>
           <button praxisButton type="button" [disabled]="kanban.busy() || !kanban.firstTicketTask()" (click)="openFirstTicket()">Open first ticket</button>
         } @else {
           <p>The first ticket save is awaiting readback.</p>
