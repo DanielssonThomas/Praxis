@@ -81,7 +81,7 @@ const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
   },
 });
 const kanban = await kanbanRoutesFromEnv(async () => readTicketEstimate(await readSettings(config).then(s => s.budgets).catch(() => undefined)),
-  hermesWorktrees && (async (workspaceId, tasks) => hermesWorktrees.ticketExecution(workspaceId, tasks, await activity?.list() ?? [])),
+  hermesWorktrees && (async (workspaceId, tasks) => hermesWorktrees.retainedTicketExecution(workspaceId, tasks, await activity?.list() ?? [])),
   hermesWorktrees && ((request) => hermesWorktrees.ticketExecutionAction(request)));
 const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => codex.list()), hermesWorktrees && (() => hermesWorktrees.list()));
 const workspaces = workspaceRoutesFromEnv();

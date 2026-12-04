@@ -302,7 +302,7 @@ export class HermesWorktreeService implements TaskDelegation {
       }
       const worker = request && (decision || record) && {
         requestId: request.requestId,
-        stage: record?.native?.status ?? decision ?? record?.dispatch,
+        stage: archiveReceipt ? "archived" : record?.native?.status ?? decision ?? record?.dispatch,
         runId: record?.native?.runId,
         branch: record?.branch,
         retention: record?.retention,
@@ -325,6 +325,31 @@ export class HermesWorktreeService implements TaskDelegation {
       });
     }
     return views;
+  }
+
+  retainedTicketExecution(workspaceId: Allocation["source"]["workspaceId"], live: KanbanTask[], activity: ApprovalActivity[]) {
+    const tasks = [...live];
+    if (this.store.workspaces.snapshot().selected?.id !== workspaceId) return { tasks, views: new Map<string, object>() };
+    const board = this.board.intakeBoard;
+    const seen = new Set(live.map((task) => task.nativeId));
+    for (const archive of this.lifecycle.reviewedArchiveHistory(workspaceId)) {
+      if (archive.board !== board || seen.has(archive.card)) continue;
+      const current = this.lifecycle.find(archive.workerId)?.record;
+      const confirmed = this.store.ticketIntake.confirmedAdoption(board, archive.card, workspaceId);
+      if (!current || !confirmed || current.adoption?.card !== archive.card || current.adoption.intakeKey !== confirmed.intakeKey ||
+          current.source.workspaceId !== workspaceId || current.board !== this.board.worktreeBoard) continue;
+      try {
+        if (this.boardIdentity(archive.admission.scope.board) !== archive.boardIdentity ||
+            !this.board.observeReviewedArchive(archive.admission)) continue;
+        const ticket = this.board.readIntake(confirmed.intakeKey);
+        if (ticket?.nativeId !== archive.card || ticket.status !== "archived") continue;
+        const { nativeId, status, assignee, task } = ticket;
+        tasks.push({ nativeId, status, assignee, task, links: this.store.eventsFor(task.id)
+          .flatMap(({ details }) => details?.type === "issue_link" ? [details.issue] : []) });
+        seen.add(nativeId);
+      } catch { /* An unreadable native board cannot confirm an archived ticket. */ }
+    }
+    return { tasks, views: this.ticketExecution(workspaceId, tasks, activity) };
   }
 
   private verificationHistoryForTicket(record: Allocation) {

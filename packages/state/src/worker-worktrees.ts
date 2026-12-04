@@ -202,6 +202,13 @@ export class WorkerWorktrees {
     if (row) return JSON.parse(String(row.payload)) as WorkerArchiveRequest;
   }
 
+  reviewedArchiveHistory(workspaceId: WorkspaceId): WorkerArchiveRequest[] {
+    return this.database.prepare(`SELECT payload FROM worker_archive_request a WHERE
+      json_extract(payload,'$.workspaceId')=? AND rowid = (SELECT max(rowid) FROM worker_archive_request
+        WHERE worker_id=a.worker_id AND run_id=a.run_id)
+      ORDER BY rowid DESC LIMIT 50`).all(workspaceId).map(({ payload }) => JSON.parse(String(payload)) as WorkerArchiveRequest);
+  }
+
   reserveArchive(request: WorkerArchiveRequest): boolean {
     return this.database.prepare(`INSERT INTO worker_archive_request VALUES(?,?,?,?) ON CONFLICT DO NOTHING`)
       .run(request.requestId, request.workerId, request.run, JSON.stringify(request)).changes === 1;

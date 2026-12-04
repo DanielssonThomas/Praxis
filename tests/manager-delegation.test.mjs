@@ -995,6 +995,11 @@ test("the approved held-card dispatch retains its exact adoption when the native
       assert.equal(nativeStatus, "archived");
       assert.equal((await f.approvals.inspect(approved.requestId)).state, "resolved");
       assert.deepEqual(reopened.ticketExecution(workspaceId, [ticket], await f.approvals.list()).get(card).worker.archiveReceipt, archiveReceipt);
+      f.board.readIntake = () => ({ ...ticket, status: "archived" });
+      const retained = reopened.retainedTicketExecution(workspaceId, [], await f.approvals.list());
+      assert.deepEqual(retained.tasks.map(({ nativeId, status }) => [nativeId, status]), [[card, "archived"]]);
+      assert.equal(retained.views.get(card).worker.stage, "archived");
+      assert.deepEqual(retained.views.get(card).worker.archiveReceipt, archiveReceipt);
       assert.equal((await readFile(join(recovered.path, "marker.txt"), "utf8")).trim(), "Before");
     } finally { reopened.close(); }
   } finally { resumed.close(); }

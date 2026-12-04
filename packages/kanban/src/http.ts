@@ -36,7 +36,7 @@ function send(response: ServerResponse, status: number, value: unknown): void {
 export type EstimateSection = { heading: string; rows: { label: string; value: string }[] };
 export type EstimateReader = (store: OperationalStore, identity: { board: string; cardId: string }, bound: boolean,
   comparableCards: () => string[], attribution?: ReturnType<typeof nativeDimensions>) => EstimateSection[];
-type ExecutionReader = (workspaceId: WorkspaceId, tasks: KanbanTask[]) => Promise<Map<string, object>>;
+type ExecutionReader = (workspaceId: WorkspaceId, tasks: KanbanTask[]) => Promise<{ tasks: KanbanTask[]; views: Map<string, object> }>;
 
 type BoardKeys = Pick<HermesKanban, 'intakeBoard' | 'worktreeBoard' | 'forecastBoard'>;
 
@@ -126,13 +126,14 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
         const view = await board.list();
         const readEstimate = await estimateReader?.();
         const selected = store.workspaces.snapshot().selected?.id;
-        const executions = selected && await ticketExecution?.(selected, view.tasks);
-        const scoped = view.tasks.map(task => enroll(task.nativeId, selected));
-        const completed = view.tasks.filter((task,i) => task.status === 'done' && scoped[i]?.bound).map(task => task.nativeId);
-        send(response, 200, { ...view, tasks: view.tasks.map((task,i) => {
+        const execution = selected ? await ticketExecution?.(selected, view.tasks) : undefined;
+        const tasks = execution?.tasks ?? view.tasks;
+        const scoped = tasks.map(task => enroll(task.nativeId, selected));
+        const completed = tasks.filter((task,i) => (task.status === 'done' || task.status === 'archived') && scoped[i]?.bound).map(task => task.nativeId);
+        send(response, 200, { ...view, tasks: tasks.map((task,i) => {
           const entry = scoped[i];
-          const execution = executions ? executions.get(task.nativeId) : undefined;
-          const displayed = { ...task, ...(execution && { execution }) };
+          const currentExecution = execution?.views.get(task.nativeId);
+          const displayed = { ...task, ...(currentExecution && { execution: currentExecution }) };
           if (!entry || !readEstimate) return displayed;
           const estimate = readEstimate(store, entry.identity, entry.bound, () => completed, entry.attribution);
           const current = entry.bound && selected && task.status !== "archived" ? store.ticketForecasts.history(entry.identity).at(-1) : undefined;
