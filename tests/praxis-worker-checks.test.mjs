@@ -24,7 +24,7 @@ test('captured input binds approved changed bytes and refuses source drift', {sk
 });
 
 const command = fileURLToPath(new URL('../scripts/praxis-worker-checks.mjs', import.meta.url));
-test('prepared checks build the exact commit outside source and reject invalid authority, refs and archive entries', { skip: process.platform !== 'win32' }, t => {
+test('prepared checks build the exact commit outside source and reject invalid authority, refs and archive entries', { skip: process.platform !== 'win32' }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'wc-'));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 4 }));
   const repo = join(root, 'repo'), managed = join(root, 'praxis'), id = 'a'.repeat(64);
@@ -75,6 +75,20 @@ test('prepared checks build the exact commit outside source and reject invalid a
   const unapproved = spawnSync(process.execPath,[command,revision,'--browser','tests/fixture.browser.mjs'],{cwd:source,encoding:'utf8'});
   assert.notEqual(unapproved.status,0);
   assert.equal(unapproved.stdout,'');
+  // Simulate an edit to the approved draft while a staged command is failing.
+  mkdirSync(join(source,'.praxis-playwright'));
+  const marker = join(source,'unexpected.txt');
+  writeFileSync(join(source,'build.cjs'),
+    `require('fs').writeFileSync(${JSON.stringify(marker)},'next draft'); process.exitCode = 1;`);
+  const { checkpointInput } = await import('../packages/mcp/src/worker-checkpoint.ts');
+  const { digest } = checkpointInput(source,new Map(),undefined,undefined,['.praxis-playwright']);
+  const stale = spawnSync(process.execPath,[command,revision,'--checkpoint','d'.repeat(64),digest,'--browser',browserTest],
+    {cwd:source,encoding:'utf8'});
+  assert.equal(stale.status,1,stale.stderr);
+  assert.equal(readFileSync(marker,'utf8'),'next draft');
+  const staleReceipt = JSON.parse(readFileSync(stale.stdout.trim(),'utf8'));
+  assert.equal(staleReceipt.cause,'browser-capture-stale');
+  assert.deepEqual(staleReceipt.checks.map(({id,exitCode})=>[id,exitCode]),[['install',0],['build',1]]);
   for (const extra of [['--native','C:/other'],['cargo test'],['--output']]) {
     const invalid = spawnSync(process.execPath,[command,revision,...extra],{cwd:source,encoding:'utf8'});
     assert.notEqual(invalid.status,0); assert.equal(invalid.stdout,'');

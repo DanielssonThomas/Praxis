@@ -89,7 +89,8 @@ async function run() {
       const actual = checkpointInput(source,new Map(),undefined,copy,['node_modules','.praxis-playwright']);
       assert.equal(actual.digest,digest,'Worker source differs from the host capture');
     } catch (error) {
-      if (browser) receipt.cause = 'browser-capture-stale';
+      if (browser) Object.assign(receipt, { cause: 'browser-capture-stale',
+        repair: 'Capture the current approved draft before retrying this isolated check.' });
       throw error;
     }
   };
@@ -108,8 +109,11 @@ async function run() {
       npm_config_cache:join(run,'npm-cache'),npm_config_userconfig:join(tmp,'user.npmrc'),npm_config_globalconfig:join(tmp,'global.npmrc')};
     if (native) runNative({build, run, childEnv, receipt, directory, guard});
     else if (browser) {
-      await runBrowser({source, build, run, npm, childEnv, receipt, selector, directory, guard});
-      if (checkpoint) capture();
+      try {
+        await runBrowser({source, build, run, npm, childEnv, receipt, selector, directory, guard});
+      } finally {
+        if (checkpoint) capture();
+      }
     }
     else for (const args of [['ci'],['test'],['run','typecheck'],['run','build']]) {
       guard(); const log = join(run,args.at(-1)+'.log'), fd = openSync(log,'wx');
