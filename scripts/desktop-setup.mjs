@@ -278,7 +278,7 @@ async function apply(selection, agentImport, progress, connectionUpdate) {
       }
       const codex = selection?.kind === "hermesCodex" ? await detectCodex(state) : undefined;
       const importTargets = agentImportTargets(profile, state?.sharedCodexHome ?? codex?.sharedHome);
-      const importApproval = await approveAgentImport({ root, targets: importTargets, choice: agentImport });
+      const importApproval = connectionUpdate ? null : await approveAgentImport({ root, targets: importTargets, choice: agentImport });
       progress("checkingProvider");
       if (!selection && !(state?.managerModelReady && state.workerModelReady)) {
         throw new SetupProviderError("Choose a model provider for the Manager and Worker.");
