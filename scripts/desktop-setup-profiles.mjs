@@ -210,9 +210,10 @@ export async function recoverOwnedProfileConnections(root, profiles) {
       const expected = receipt.files[index];
       const current = await readOwnedProfileFile(path);
       if (fingerprint(current) === expected.before) return;
+      if (fingerprint(current) !== expected.after) throw new Error("A managed profile changed since the previous connection update.");
       const backup = transactionFile(path, receipt.operation, "previous");
       const previous = await readOwnedProfileFile(backup);
-      if (fingerprint(current) !== expected.after || fingerprint(previous) !== expected.before) {
+      if (fingerprint(previous) !== expected.before) {
         throw new Error("A managed profile changed since the previous connection update.");
       }
       return { path, backup, current };
@@ -245,9 +246,9 @@ export async function updateOwnedProfileConnections(root, profiles, verify) {
   const receipt = { operation: randomUUID(), phase: "staging", files: files.map((path, index) => ({
     path: fingerprint(path), before: fingerprint(before[index]), after: fingerprint(after[index]),
   })) };
-  const publish = async (phase) => {
+  const publish = async (phase, beforeCommit) => {
     receipt.phase = phase;
-    await writeLocalFile(profileConnectionReceipt(root), JSON.stringify(receipt));
+    await writeLocalFile(profileConnectionReceipt(root), JSON.stringify(receipt), { beforeCommit });
   };
 
   await publish("staging");
@@ -269,7 +270,10 @@ export async function updateOwnedProfileConnections(root, profiles, verify) {
       await rename(staged, path);
     }
     await verify();
-    await publish("settled");
+    await publish("settled", async () => {
+      const current = await Promise.all(files.map(readOwnedProfileFile));
+      if (current.some((content, index) => content !== after[index])) throw new Error("A managed profile changed before verification settled.");
+    });
   } catch (error) {
     await recoverOwnedProfileConnections(root, profiles);
     throw error;

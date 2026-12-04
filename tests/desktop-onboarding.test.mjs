@@ -229,6 +229,25 @@ test("an explicit connection update writes both existing profiles or restores th
     assert.doesNotMatch(await readFile(join(directory, ".env"), "utf8"), /PRAXIS_MODEL_KEY/);
   }
 });
+test("an edit during final profile verification cannot settle the approved profile pair", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-profile-settlement-")));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
+  const { updateOwnedProfileConnections, profileConnectionReceipt } = await import("../scripts/desktop-setup-profiles.mjs");
+  const profiles = await Promise.all(["manager", "worker"].map(async (role) => {
+    const directory = join(root, role);
+    await mkdir(directory);
+    await writeFile(join(directory, "config.yaml"), "model:\n  provider: custom\n  default: before\n");
+    await writeFile(join(directory, ".env"), "UNRELATED=keep\n");
+    return { directory, provider: { model: { provider: "custom", default: "approved-" + role } } };
+  }));
+  const worker = join(root, "worker", "config.yaml");
+  const manual = "model:\n  provider: custom\n  default: newer-manual-choice\n";
+  await assert.rejects(updateOwnedProfileConnections(root, profiles, async () => {
+    await writeFile(worker, manual);
+  }), /managed profile changed/i);
+  assert.equal(await readFile(worker, "utf8"), manual);
+  assert.equal(JSON.parse(await readFile(profileConnectionReceipt(root), "utf8")).phase, "applying");
+});
 test("approved Setup recovers an empty marker left before an interrupted owner publication", async (t) => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "praxis-setup-interrupted-")));
   t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 3 }));
