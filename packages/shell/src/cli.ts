@@ -88,6 +88,7 @@ const managerDelegation = managerDelegationRoutesFromEnv({
   refresh: hermesWorktrees && ((workspaceId, planId) => hermesWorktrees.refreshManaged(workspaceId, planId)),
   activity: activity?.list,
   retryVerification: hermesWorktrees && ((requestId, workspaceId, runId) => hermesWorktrees.retryVerification(requestId, workspaceId, runId)),
+  reviewHeldTicket: hermesWorktrees && ((workspaceId, selection) => hermesWorktrees.reviewHeldTicket(workspaceId, selection)),
 });
 const managerInit: ManagerInitDependencies | undefined = desktopConnection && workspaces && {
   async load() {

@@ -85,6 +85,7 @@ export type ActivityCard_Deserialize = {
 	actorId: string,
 	action: ActivityAction,
 	targetName?: string | null,
+	heldTicket?: ActivityHeldTicketReview | null,
 	phase: ActivityPhase,
 };
 
@@ -93,7 +94,16 @@ export type ActivityCard_Serialize = {
 	actorId: string,
 	action: ActivityAction,
 	targetName?: string,
+	heldTicket?: ActivityHeldTicketReview,
 	phase: ActivityPhase,
+};
+
+export type ActivityHeldTicketReview = {
+	nativeId: string,
+	title: string,
+	refName: string,
+	revision: string,
+	allowedPaths: string[],
 };
 
 export type ActivityPhase = { state: "processing" } | { state: "attention"; approval: ApprovalReference; expiresAt: string } | { state: "resolved"; native: SessionSnapshot } | { state: "denied" } | { state: "expired"; reason: string } | { state: "invalidated"; reason: string } | { state: "refused"; reason: string } | { state: "uncertain"; reason: string } | { state: "escalated"; reason: string };
@@ -465,6 +475,11 @@ export type HeldTicket = {
 	board: string,
 	nativeId: string,
 	taskId: string,
+};
+
+export type HeldTicketSelection = {
+	board: string,
+	nativeId: string,
 };
 
 export type HostFailureCause = { kind: "exitCode"; value: number } | { kind: "terminated" } | { kind: "resourcesMissing" } | { kind: "runtimePreparation" } | { kind: "spawn" } | { kind: "monitor" } | { kind: "readiness" } | { kind: "timeout" };
@@ -1103,6 +1118,7 @@ export type KanbanTask_Deserialize = {
 	links: KanbanIssue[],
 	estimate?: KanbanEstimateSection[],
 	forecastEdit?: KanbanForecastEdit | null,
+	execution?: KanbanTicketExecution_Deserialize | null,
 };
 
 export type KanbanTask_Serialize = {
@@ -1113,6 +1129,69 @@ export type KanbanTask_Serialize = {
 	links: KanbanIssue[],
 	estimate: KanbanEstimateSection[],
 	forecastEdit?: KanbanForecastEdit,
+	execution?: KanbanTicketExecution_Serialize,
+};
+
+export type KanbanTicketExecution = KanbanTicketExecution_Serialize | KanbanTicketExecution_Deserialize;
+
+export type KanbanTicketExecution_Deserialize = {
+	workspaceId: string,
+	board: string,
+	canPrepare: boolean,
+	admissionStatus: string,
+	worker?: KanbanTicketWorker_Deserialize | null,
+};
+
+export type KanbanTicketExecution_Serialize = {
+	workspaceId: string,
+	board: string,
+	canPrepare: boolean,
+	admissionStatus: string,
+	worker: KanbanTicketWorker_Serialize | null,
+};
+
+export type KanbanTicketVerification = KanbanTicketVerification_Serialize | KanbanTicketVerification_Deserialize;
+
+export type KanbanTicketVerification_Deserialize = {
+	attempt: number,
+	runId: string,
+	status: string,
+	detail: string,
+	cleanup?: string | null,
+	sourceIdentity?: string | null,
+};
+
+export type KanbanTicketVerification_Serialize = {
+	attempt: number,
+	runId: string,
+	status: string,
+	detail: string,
+	cleanup: string | null,
+	sourceIdentity: string | null,
+};
+
+export type KanbanTicketWorker = KanbanTicketWorker_Serialize | KanbanTicketWorker_Deserialize;
+
+export type KanbanTicketWorker_Deserialize = {
+	requestId: string,
+	stage: string,
+	runId?: string | null,
+	branch?: string | null,
+	retention?: string | null,
+	retentionReason?: string | null,
+	verification: KanbanTicketVerification_Deserialize[],
+	retryRunId?: string | null,
+};
+
+export type KanbanTicketWorker_Serialize = {
+	requestId: string,
+	stage: string,
+	runId: string | null,
+	branch: string | null,
+	retention: string | null,
+	retentionReason: string | null,
+	verification: KanbanTicketVerification_Serialize[],
+	retryRunId: string | null,
 };
 
 export type KnowledgeConfirmation = {
@@ -1268,9 +1347,9 @@ export type ManagerDelegationReceipt_Serialize = {
 
 export type ManagerDelegationRequest = ManagerDelegationRequest_Serialize | ManagerDelegationRequest_Deserialize;
 
-export type ManagerDelegationRequest_Deserialize = { kind: "list"; workspaceId?: string | null } | { kind: "read_profile"; workspaceId: string } | { kind: "select_profile"; workspaceId: string; profile?: string | null } | { kind: "retry_verification"; workspaceId: string; requestId: string; runId: string } | { kind: "select_collaboration"; workspaceId: string; enabled: boolean; capacity: number } | { kind: "create_collaboration"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; coordinator: string; workers: CollaborationWorkerInput[] } | { kind: "request_collaboration_attempt"; workspaceId: string; planId: string; roleId: string; submissionId: string } | { kind: "record_collaboration_entry"; workspaceId: string; planId: string; entryKind: CollaborationEntryKind; text: string } | { kind: "create"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; ownedPaths: string[]; dependencies: string[]; uncertainties: string[]; workflow?: DelegationWorkflowSelection | null };
+export type ManagerDelegationRequest_Deserialize = { kind: "list"; workspaceId?: string | null } | { kind: "read_profile"; workspaceId: string } | { kind: "select_profile"; workspaceId: string; profile?: string | null } | { kind: "retry_verification"; workspaceId: string; requestId: string; runId: string } | { kind: "select_collaboration"; workspaceId: string; enabled: boolean; capacity: number } | { kind: "create_collaboration"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; coordinator: string; workers: CollaborationWorkerInput[] } | { kind: "request_collaboration_attempt"; workspaceId: string; planId: string; roleId: string; submissionId: string } | { kind: "record_collaboration_entry"; workspaceId: string; planId: string; entryKind: CollaborationEntryKind; text: string } | { kind: "create"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; ownedPaths: string[]; dependencies: string[]; uncertainties: string[]; workflow?: DelegationWorkflowSelection | null; heldTicket?: HeldTicketSelection | null };
 
-export type ManagerDelegationRequest_Serialize = { kind: "list"; workspaceId?: string } | { kind: "read_profile"; workspaceId: string } | { kind: "select_profile"; workspaceId: string; profile: string | null } | { kind: "retry_verification"; workspaceId: string; requestId: string; runId: string } | { kind: "select_collaboration"; workspaceId: string; enabled: boolean; capacity: number } | { kind: "create_collaboration"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; coordinator: string; workers: CollaborationWorkerInput[] } | { kind: "request_collaboration_attempt"; workspaceId: string; planId: string; roleId: string; submissionId: string } | { kind: "record_collaboration_entry"; workspaceId: string; planId: string; entryKind: CollaborationEntryKind; text: string } | { kind: "create"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; ownedPaths: string[]; dependencies: string[]; uncertainties: string[]; workflow?: DelegationWorkflowSelection };
+export type ManagerDelegationRequest_Serialize = { kind: "list"; workspaceId?: string } | { kind: "read_profile"; workspaceId: string } | { kind: "select_profile"; workspaceId: string; profile: string | null } | { kind: "retry_verification"; workspaceId: string; requestId: string; runId: string } | { kind: "select_collaboration"; workspaceId: string; enabled: boolean; capacity: number } | { kind: "create_collaboration"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; coordinator: string; workers: CollaborationWorkerInput[] } | { kind: "request_collaboration_attempt"; workspaceId: string; planId: string; roleId: string; submissionId: string } | { kind: "record_collaboration_entry"; workspaceId: string; planId: string; entryKind: CollaborationEntryKind; text: string } | { kind: "create"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; ownedPaths: string[]; dependencies: string[]; uncertainties: string[]; workflow?: DelegationWorkflowSelection; heldTicket?: HeldTicketSelection };
 
 export type ManagerDelegationResult = ManagerDelegationResult_Serialize | ManagerDelegationResult_Deserialize;
 

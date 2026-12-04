@@ -17,7 +17,7 @@ import { z } from "zod";
 import { confirmedTaskApproval, delegationRequest } from "./task-approval.js";
 import type { DelegationRequest } from "./task-approval.js";
 import { canRetryVerification, localDelegationActor } from "./manager-delegation.js";
-import type { WorkerProfileAuthority } from "./manager-delegation.js";
+import type { HeldTicketSelection, WorkerProfileAuthority } from "./manager-delegation.js";
 import type { ManagerWorkflow } from "./manager-workflow.js";
 import { workerKnowledgeFacts } from "./project-knowledge.js";
 import { prepareProject, stoppedReadiness } from "./project-preparation/index.js";
@@ -216,8 +216,25 @@ export class HermesWorktreeService implements TaskDelegation {
     const held = managed.heldCard;
     if (held && held.board === this.board.intakeBoard) {
       const current = this.store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId);
-      if (current?.intakeKey === held.intakeKey) return current.original;
+      if (current?.intakeKey === held.intakeKey && current.original.source?.provider !== "jira") return current.original;
     }
+  }
+
+  async reviewHeldTicket(workspaceId: Allocation["source"]["workspaceId"], selection: HeldTicketSelection) {
+    this.store.workspaces.requireSelected(workspaceId);
+    await this.grants();
+    if (selection.board !== this.board.intakeBoard) return;
+    const confirmed = this.store.ticketIntake.confirmedAdoption(selection.board, selection.nativeId, workspaceId);
+    if (!confirmed) return;
+    if (confirmed.original.source?.provider === "jira") {
+      throw new ApprovalError("invalidated", "This Jira ticket requires verified Jira admission before it can request dispatch.");
+    }
+    if (!(await this.board.triageOwner.preparedCapability()).available) return;
+    const ticket = this.board.readIntake(confirmed.intakeKey);
+    if (ticket?.nativeId !== selection.nativeId || ticket.status !== "blocked" || ticket.started ||
+        ticket.assignee !== null || ticket.task.title !== confirmed.original.title) return;
+    this.store.workspaces.requireSelected(workspaceId);
+    return { board: selection.board, card: selection.nativeId, intakeKey: confirmed.intakeKey };
   }
 
   private async admit(request: Request) {

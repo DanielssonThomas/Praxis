@@ -83,7 +83,8 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
   }) : undefined;
   const runtime = new HermesWorktreeService(legacy ? enrollment : undefined, authority, database, digest, board, legacy ? undefined : workers, workflows);
   const manager = managerDelegationRoutesFromEnv({ workers, workflows, refresh: (workspaceId, planId) => runtime.refreshManaged(workspaceId, planId),
-    activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId) });
+    activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId),
+    reviewHeldTicket: (workspaceId, selection) => runtime.reviewHeldTicket(workspaceId, selection) });
   const approvals = new ApprovalService({ store, loadGrants: async () => grants, runtime: {}, taskDelegation: runtime });
   const server = createServer(async (request, response) => {
     if (!await manager.serve(request, response)) response.writeHead(404).end();
@@ -925,6 +926,61 @@ test("the approved held-card dispatch retains its exact adoption when the native
     assert.equal(submissions, 1);
     assert.deepEqual(f.board.submissions, []);
   } finally { resumed.close(); }
+});
+
+test("the selected original held ticket requests a separate Manager approval without dispatching", async (t) => {
+  const f = await fixture(t);
+  const { workspaceId } = f;
+  assert.equal((await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name })).status, 200);
+  const board = f.board.intakeBoard = "fixture-intake-board";
+  const nativeId = "t_aabb1234";
+  const title = "Original held fixture";
+  const { id: intakeKey } = f.store.ticketIntake.reserve(board,
+    { workspaceId, requestId: "intake-pax28", title, requirements: "Keep one held ticket." });
+  assert.ok(f.store.ticketIntake.bind(intakeKey, nativeId, true));
+  f.board.readIntake = () => ({ nativeId, status: "blocked", started: false, assignee: null,
+    task: { id: "task_original_held", title } });
+  f.board.triageOwner = { preparedCapability: async () => ({ available: true }) };
+  const result = await f.request({ ...f.payload, heldTicket: { board, nativeId } });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  const { requestId } = result.body.created;
+  const record = f.store.managerDelegations.request(requestId);
+  assert.deepEqual(record.heldCard, { board, card: nativeId, intakeKey });
+  assert.equal((await f.approvals.inspect(requestId)).action.kind, "task.delegate");
+  assert.equal(f.store.workerWorktrees.findRequest(requestId), undefined);
+  assert.deepEqual(f.board.submissions, []);
+  const duplicate = await f.request({ ...f.payload, heldTicket: { board, nativeId } });
+  assert.equal(duplicate.body.created.requestId, requestId);
+  assert.equal((await f.request({ ...f.payload, submissionId: randomUUID(), heldTicket: { board, nativeId } })).status, 409);
+  const approval = await f.approvals.inspect(requestId);
+  assert.equal((await f.approvals.decide({ requestId, approvalId: approval.approval.id, decision: "deny" })).state, "denied");
+  assert.equal((await f.request({ ...f.payload, submissionId: randomUUID(), heldTicket: { board, nativeId } })).status, 200);
+  assert.deepEqual(f.board.submissions, []);
+});
+
+test("Jira intake does not admit held native dispatch without verified Jira source authority", async (t) => {
+  const f = await fixture(t);
+  const { workspaceId } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const board = f.board.intakeBoard = "fixture-intake-board";
+  const nativeId = "t_1122aa99";
+  const title = "Jira-backed fixture";
+  // Retained intake from a past approved observation, with no current Jira connection.
+  void f.store.ticketIntake;
+  const source = { provider: "jira", site: "fixture.atlassian.net", projectId: "42", issueKey: "PAX-7" };
+  const intake = { workspaceId, requestId: randomUUID(), title, requirements: "Keep one held ticket.", source };
+  const sqlite = new DatabaseSync(f.database);
+  sqlite.prepare("INSERT INTO ticket_intakes VALUES (?,?,?,?,?,?,1)")
+    .run("intake_fixture_jira", workspaceId, board, JSON.stringify(source), JSON.stringify(intake), nativeId);
+  sqlite.close();
+  f.board.readIntake = () => ({ nativeId, status: "blocked", started: false, assignee: null,
+    task: { id: "task_original_held", title } });
+  f.board.triageOwner = { preparedCapability: async () => ({ available: true }) };
+  const result = await f.request({ ...f.payload, heldTicket: { board, nativeId } });
+  assert.equal(result.status, 409);
+  assert.match(result.body.error, /verified Jira admission/);
+  assert.deepEqual(f.store.managerDelegations.forWorkspace(workspaceId), []);
+  assert.deepEqual(f.board.submissions, []);
 });
 
 test("an Activity request stays pending if its workspace changes during review", { timeout: 15_000 }, async (t) => {

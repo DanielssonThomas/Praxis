@@ -74,6 +74,42 @@ pub(crate) struct KanbanTask {
     pub(crate) estimate: Vec<KanbanEstimateSection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) forecast_edit: Option<KanbanForecastEdit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) execution: Option<KanbanTicketExecution>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KanbanTicketExecution {
+    workspace_id: String,
+    board: String,
+    can_prepare: bool,
+    admission_status: String,
+    worker: Option<KanbanTicketWorker>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KanbanTicketWorker {
+    request_id: String,
+    stage: String,
+    run_id: Option<String>,
+    branch: Option<String>,
+    retention: Option<String>,
+    retention_reason: Option<String>,
+    verification: Vec<KanbanTicketVerification>,
+    retry_run_id: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KanbanTicketVerification {
+    attempt: u32,
+    run_id: String,
+    status: String,
+    detail: String,
+    cleanup: Option<String>,
+    source_identity: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Type)]
