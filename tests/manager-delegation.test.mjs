@@ -174,21 +174,21 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
 }
 
 test('Manager offers Activity review for an exact settled block-loop triage attempt', async (t) => {
-  const f = await fixture(t);
-  const { workspaceId } = f;
-  await f.request({ kind: 'select_profile', workspaceId, profile: f.profile.name });
-  const { body: { created } } = await f.request({ ...f.payload, objective: '[PAX-54] Change the fixture marker' });
-  assert.equal((await approveFixtureRequest(f, created.requestId)).state, 'resolved');
-  const { native } = f.store.workerWorktrees.findRequest(created.requestId).record;
-  const reason = 'Controlled checkout guidance required';
-  f.board.observed = { taskId: native.taskId, status: 'triage', runId: '2', outcome: 'blocked',
-    release: false, workerSettled: true, summary: reason, blockLoop: true };
-  const list = await f.request({ kind: 'list', workspaceId });
-  assert.equal(list.status, 200);
-  const receipt = list.body.requests.find(r => r.requestId === created.requestId);
+  const f = await heldResumeFixture(t);
+  const read = async () => {
+    const list = await f.request({ kind: 'list', workspaceId: f.workspaceId });
+    assert.equal(list.status, 200);
+    return list.body.requests.find(r => r.requestId === f.input.requestId);
+  };
+  const receipt = await read();
   assert.equal(receipt.stage, 'triage');
-  assert.equal(receipt.nativeId, native.taskId);
-  assert.deepEqual(receipt.resumeReview, { role: f.profile.name, runId: '2', reason });
+  assert.equal(receipt.nativeId, f.worker.native.taskId);
+  const review = { role: f.profile.name, runId: '2', reason: f.held.summary };
+  assert.deepEqual(receipt.resumeReview, review);
+  f.board.triageOwner.capability = async () => ({ available: true, capability: 'conditional-triage-v2' });
+  assert.deepEqual((await read()).resumeReview, { ...review, unavailable: 'Reviewed resume requires Hermes owner.5 on Windows.' });
+  assert.equal((await f.request(f.input)).status, 409);
+  assert.equal(f.calls.length, 0);
   assert.equal(f.board.submissions.length, 1, 'listing recovery must not submit another worker');
 });
 

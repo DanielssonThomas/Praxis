@@ -784,9 +784,19 @@ export class HermesWorktreeService implements TaskDelegation {
       blockLoop, triage, ...native } = observed;
     const reason = triage?.reason ?? summary;
     const expectedCard = managed && originalResumeCard(this.store, record, managed, this.board.intakeBoard);
-    const originalScope = !triage || (expectedCard && triage.title === expectedCard.title && triage.body === expectedCard.body);
-    const resumeReview = managed && originalScope && native.status === "triage" && native.runId && workerSettled && blockLoop && reason
-      ? { role: record.assignee, runId: native.runId, reason } : undefined;
+    let resumeReview: Allocation["resumeReview"];
+    if (managed && native.status === "triage" && native.runId && workerSettled && blockLoop && reason) {
+      const owner = await this.board.triageOwner.capability();
+      const originalScope = expectedCard && triage && triage.title === expectedCard.title && triage.body === expectedCard.body &&
+        triage.maxRetries === (expectedCard.adoption ? null : 1);
+      const selectedProfile = this.store.managerDelegations.profile(managed.workspaceId);
+      const unavailable = !owner.available || owner.capability !== "conditional-triage-v3"
+        ? "Reviewed resume requires Hermes owner.5 on Windows."
+        : !originalScope || selectedProfile?.identity !== managed.profile.identity || !this.workers?.matches(selectedProfile)
+          ? "The original prepared card or worker profile could not be verified."
+          : undefined;
+      resumeReview = { role: record.assignee, runId: native.runId, reason, ...(unavailable && { unavailable }) };
+    }
     const settledFailure = Boolean(collaborative && workerSettled && native.outcome === "failed" && native.status !== "triage");
     const settled = ["done", "archived"].includes(native.status) || settledFailure;
     const retention = native.status === "review" ? "review"

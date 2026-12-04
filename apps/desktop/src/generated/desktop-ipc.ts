@@ -1273,7 +1273,7 @@ export type ManagerDelegationReceipt_Deserialize = {
 	result?: ManagerDelegationResult_Deserialize | null,
 	workflow?: DelegationWorkflowAdoption | null,
 	collaboration?: CollaborationAttemptReference | null,
-	resumeReview?: ManagerResumeReview | null,
+	resumeReview?: ManagerResumeReview_Deserialize | null,
 };
 
 export type ManagerDelegationReceipt_Serialize = {
@@ -1291,7 +1291,7 @@ export type ManagerDelegationReceipt_Serialize = {
 	result: ManagerDelegationResult_Serialize | null,
 	workflow: DelegationWorkflowAdoption | null,
 	collaboration: CollaborationAttemptReference | null,
-	resumeReview?: ManagerResumeReview,
+	resumeReview?: ManagerResumeReview_Serialize,
 };
 
 export type ManagerDelegationRequest = ManagerDelegationRequest_Serialize | ManagerDelegationRequest_Deserialize;
@@ -1401,10 +1401,20 @@ export type ManagerResource_Deserialize = { kind: "task"; task: TaskSummary } | 
 
 export type ManagerResource_Serialize = { kind: "task"; task: TaskSummary } | { kind: "session"; session: SessionSummary; status: SessionStatus | null } | { kind: "unavailable"; resource: ResourceKind };
 
-export type ManagerResumeReview = {
+export type ManagerResumeReview = ManagerResumeReview_Serialize | ManagerResumeReview_Deserialize;
+
+export type ManagerResumeReview_Deserialize = {
 	role: string,
 	runId: string,
 	reason: string,
+	unavailable?: string | null,
+};
+
+export type ManagerResumeReview_Serialize = {
+	role: string,
+	runId: string,
+	reason: string,
+	unavailable?: string,
 };
 
 export type ManagerRole = "user" | "assistant";

@@ -21,7 +21,7 @@ export class ManagerResumeMolecule {
   protected submit(event: SubmitEvent): void {
     event.preventDefault();
     const form = event.currentTarget;
-    if (!(form instanceof HTMLFormElement) || this.busy() || !form.reportValidity()) return;
+    if (!(form instanceof HTMLFormElement) || this.busy() || this.review().unavailable || !form.reportValidity()) return;
     const field = form.elements.namedItem("guidance");
     if (!(field instanceof HTMLInputElement)) return;
     const guidance = field.value.trim();

@@ -1,6 +1,10 @@
 <p>Held worker {{ review().role }} · Hermes attempt {{ review().runId }}</p>
 <p>{{ review().reason }}</p>
-<form (submit)="submit($event)" (reset)="resetSubmission()">
-  <label>Recovery guidance <input name="guidance" maxlength="512" required [disabled]="busy()" /></label>
-  <button praxisButton type="submit" [disabled]="busy()">Request resume review</button>
-</form>
+@if (review().unavailable; as reason) {
+  <p>{{ reason }}</p>
+} @else {
+  <form (submit)="submit($event)" (reset)="resetSubmission()">
+    <label>Recovery guidance <input name="guidance" maxlength="512" required [disabled]="busy()" /></label>
+    <button praxisButton type="submit" [disabled]="busy()">Request resume review</button>
+  </form>
+}

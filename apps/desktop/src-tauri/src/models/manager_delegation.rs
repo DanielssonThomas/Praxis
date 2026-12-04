@@ -159,6 +159,8 @@ pub(crate) struct ManagerResumeReview {
     role: String,
     run_id: String,
     reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unavailable: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Type)]

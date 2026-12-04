@@ -166,6 +166,19 @@ test("Manager submits recovery review for the displayed held attempt", async (t)
     profile: { name: "fixture-worker", provider: "custom", model: "fixture-model" },
     requests: [{ requestId, title, stage: "triage", nativeId: "t_12345678", base: "refs/heads/trunk", revision: "a".repeat(40),
       resumeReview: { role: "fixture-worker", runId: "46", reason } }] };
+  const unavailable = "Reviewed resume requires Hermes owner.5 on Windows.";
+  const older = await open(t, wide, "manager-prepared-resume-unavailable", {
+    deviceOperator: true, workspaceInit: { workspaceId, state: "ready", canRefresh: true },
+    delegationResponses: { list: { ...view, requests: view.requests.map((request) => ({
+      ...request, resumeReview: { ...request.resumeReview, unavailable },
+    })) } },
+  });
+  await older.getByRole("button", { name: "Delegate a task", exact: true }).click();
+  const unavailableRequest = older.getByRole("article", { name: "Prepared task" });
+  await unavailableRequest.getByText(reason, { exact: true }).waitFor();
+  await unavailableRequest.getByText(unavailable, { exact: true }).waitFor();
+  assert.equal(await unavailableRequest.getByRole("button", { name: "Request resume review", exact: true }).count(), 0);
+  assert.equal(await unavailableRequest.getByLabel("Recovery guidance").count(), 0);
   const page = await open(t, wide, "manager-prepared-resume-review", {
     deviceOperator: true, workspaceInit: { workspaceId, state: "ready", canRefresh: true },
     delegationResponses: { list: view, request_resume: { ...view, resumeRequestId: "event_fresh_resume" } },
