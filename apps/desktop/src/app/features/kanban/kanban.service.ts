@@ -1,5 +1,5 @@
 import { Injectable, computed, inject, signal } from "@angular/core";
-import type { KanbanBoard, KanbanError, KanbanIssueTarget, KanbanLinkReceipt } from "../../../generated/desktop-ipc";
+import type { KanbanBoard, KanbanError, KanbanForecastRequest, KanbanIssueTarget, KanbanLinkReceipt } from "../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
 import { WorkspaceOperatorService } from "../../native/workspace-operator.service";
 import { groupByNativeStatus } from "./kanban.model";
@@ -86,6 +86,29 @@ export class KanbanService {
       }
     } catch {
       this.showTaskFeedback(target.nativeId, "The issue link is unavailable.");
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async saveForecast(request: KanbanForecastRequest): Promise<void> {
+    if (this.busy() || !this.access.canRead("kanban")) return;
+    this.busy.set(true);
+    this.showTaskFeedback(request.cardId, "Saving the provisional forecast.");
+    try {
+      const result = await this.bridge.kanbanSaveForecast(request);
+      if (!this.access.canRead("kanban")) return;
+      if (result.status === "error") {
+        this.showActionFailure(request.cardId, result.error);
+        return;
+      }
+      this.showTaskFeedback(request.cardId, `Forecast revision ${result.data.revision} saved.`);
+      const board = await this.bridge.kanbanList();
+      if (!this.access.canRead("kanban")) return;
+      if (board.status === "ok") this.board.set(board.data);
+      else this.showActionFailure(request.cardId, board.error);
+    } catch {
+      this.showTaskFeedback(request.cardId, "The forecast or its refreshed view is unavailable. Retry or refresh the board.");
     } finally {
       this.busy.set(false);
     }
@@ -188,6 +211,8 @@ function errorMessage(error: KanbanError | undefined): string {
     case "host": return error.details.message;
     case "operator_required": return operatorMessage;
     case "scope_unavailable": return "The configured operator scope is unavailable for this board.";
+    case "invalid_forecast": return "Enter ordered time ranges, whole token ranges and a forecast basis.";
+    case "forecast_stale": return "The forecast changed. Refresh the board before editing.";
     case "invalid_issue": return "Enter a valid GitHub issue as owner/repo#42.";
     case "issue_not_found": return "The task or GitHub issue is unavailable.";
     case "provider_denied": return "GitHub did not authorize access to this issue.";

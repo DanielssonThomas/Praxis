@@ -1,4 +1,7 @@
-use crate::models::kanban::{KanbanBoard, KanbanError, KanbanIssueTarget, KanbanLinkReceipt};
+use crate::models::kanban::{
+    KanbanBoard, KanbanError, KanbanForecastReceipt, KanbanForecastRequest, KanbanIssueTarget,
+    KanbanLinkReceipt,
+};
 use crate::services::browser;
 use crate::services::host_http::{HostClient, read_json, transport_error};
 use crate::state::host::ManagedHost;
@@ -11,6 +14,7 @@ use std::time::Duration;
 
 const BOARD_PATH: &str = "/api/kanban";
 const LINK_PATH: &str = "/api/kanban/link";
+const FORECAST_PATH: &str = "/api/kanban/forecast";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const BOARD_LIMIT: usize = 16 * 1024 * 1024;
 const LINK_LIMIT: usize = 2 * 1024;
@@ -91,6 +95,29 @@ impl<'a> KanbanService<'a> {
             StatusCode::UNAUTHORIZED => Err(KanbanError::OperatorRequired),
             StatusCode::FORBIDDEN => Err(KanbanError::ScopeUnavailable),
             StatusCode::BAD_REQUEST => Err(KanbanError::InvalidIssue),
+            StatusCode::NOT_FOUND => Err(KanbanError::IssueNotFound),
+            _ => Err(KanbanError::BoardUnavailable),
+        }
+    }
+
+    pub(crate) async fn save_forecast(
+        &self,
+        authorization: Option<HeaderValue>,
+        request: KanbanForecastRequest,
+    ) -> Result<KanbanForecastReceipt, KanbanError> {
+        let authorization = authorization.ok_or(KanbanError::OperatorRequired)?;
+        let response = self
+            .request(Method::POST, FORECAST_PATH, Some(authorization))?
+            .json(&request)
+            .send()
+            .await
+            .map_err(transport_error)?;
+        match response.status() {
+            StatusCode::OK => Ok(read_json(response, LINK_LIMIT).await?),
+            StatusCode::UNAUTHORIZED => Err(KanbanError::OperatorRequired),
+            StatusCode::FORBIDDEN => Err(KanbanError::ScopeUnavailable),
+            StatusCode::BAD_REQUEST => Err(KanbanError::InvalidForecast),
+            StatusCode::CONFLICT => Err(KanbanError::ForecastStale),
             StatusCode::NOT_FOUND => Err(KanbanError::IssueNotFound),
             _ => Err(KanbanError::BoardUnavailable),
         }

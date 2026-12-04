@@ -22,6 +22,7 @@ export const commands = {
 	kanbanLinkIssue: (target: KanbanIssueTarget, options?: InvokeOptions) => typedError<KanbanLinkReceipt, KanbanError>(__TAURI_INVOKE("kanban_link_issue", { target }, options)),
 	kanbanImportPreview: (target: ImportTarget, options?: InvokeOptions) => typedError<ImportPreview, KanbanError>(__TAURI_INVOKE("kanban_import_preview", { target }, options)),
 	kanbanIntake: (request: HeldIntakeOperation_Deserialize, options?: InvokeOptions) => typedError<HeldReceipt, KanbanError>(__TAURI_INVOKE("kanban_intake", { request }, options)),
+	kanbanSaveForecast: (request: KanbanForecastRequest_Deserialize, options?: InvokeOptions) => typedError<KanbanForecastReceipt, KanbanError>(__TAURI_INVOKE("kanban_save_forecast", { request }, options)),
 	kanbanOpenIssue: (target: KanbanIssueTarget, options?: InvokeOptions) => typedError<null, KanbanError>(__TAURI_INVOKE("kanban_open_issue", { target }, options)),
 	unlockManager: (token: string, options?: InvokeOptions) => typedError<ManagerHistory_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_manager", { token }, options)),
 	managerCatalog: (kind: ManagerCatalogKind, options?: InvokeOptions) => typedError<ManagerCatalogEntry[], WorkflowError>(__TAURI_INVOKE("manager_catalog", { kind }, options)),
@@ -992,7 +993,7 @@ export type KanbanBoard_Serialize = {
 	provider: KanbanProvider_Serialize,
 };
 
-export type KanbanError = { kind: "host"; details: IpcError } | { kind: "setup_required" } | { kind: "operator_required" } | { kind: "scope_unavailable" } | { kind: "invalid_issue" } | { kind: "issue_not_found" } | { kind: "provider_denied" } | { kind: "board_unavailable" } | { kind: "browser_unavailable" };
+export type KanbanError = { kind: "host"; details: IpcError } | { kind: "setup_required" } | { kind: "operator_required" } | { kind: "scope_unavailable" } | { kind: "invalid_issue" } | { kind: "invalid_forecast" } | { kind: "forecast_stale" } | { kind: "issue_not_found" } | { kind: "provider_denied" } | { kind: "board_unavailable" } | { kind: "browser_unavailable" };
 
 export type KanbanEstimateRow = {
 	label: string,
@@ -1002,6 +1003,60 @@ export type KanbanEstimateRow = {
 export type KanbanEstimateSection = {
 	heading: string,
 	rows: KanbanEstimateRow[],
+};
+
+export type KanbanForecastEdit = {
+	workspaceId: string,
+	board: string,
+	expectedRevision: number,
+};
+
+export type KanbanForecastRange = {
+	low: number | null,
+	high: number | null,
+};
+
+export type KanbanForecastRanges = KanbanForecastRanges_Serialize | KanbanForecastRanges_Deserialize;
+
+export type KanbanForecastRanges_Deserialize = {
+	activeMinutes: KanbanForecastRange,
+	elapsedMinutes: KanbanForecastRange,
+	inputTokens?: KanbanForecastRange | null,
+	outputTokens?: KanbanForecastRange | null,
+};
+
+export type KanbanForecastRanges_Serialize = {
+	activeMinutes: KanbanForecastRange,
+	elapsedMinutes: KanbanForecastRange,
+	inputTokens?: KanbanForecastRange,
+	outputTokens?: KanbanForecastRange,
+};
+
+export type KanbanForecastReceipt = {
+	nativeId: string,
+	revision: number,
+};
+
+export type KanbanForecastRequest = KanbanForecastRequest_Serialize | KanbanForecastRequest_Deserialize;
+
+export type KanbanForecastRequest_Deserialize = {
+	workspaceId: string,
+	board: string,
+	cardId: string,
+	expectedRevision: number,
+	requestId: string,
+	basis: string,
+	ranges: KanbanForecastRanges_Deserialize,
+};
+
+export type KanbanForecastRequest_Serialize = {
+	workspaceId: string,
+	board: string,
+	cardId: string,
+	expectedRevision: number,
+	requestId: string,
+	basis: string,
+	ranges: KanbanForecastRanges_Serialize,
 };
 
 export type KanbanIssue = {
@@ -1047,6 +1102,7 @@ export type KanbanTask_Deserialize = {
 	assignee?: string | null,
 	links: KanbanIssue[],
 	estimate?: KanbanEstimateSection[],
+	forecastEdit?: KanbanForecastEdit | null,
 };
 
 export type KanbanTask_Serialize = {
@@ -1056,6 +1112,7 @@ export type KanbanTask_Serialize = {
 	assignee: string | null,
 	links: KanbanIssue[],
 	estimate: KanbanEstimateSection[],
+	forecastEdit?: KanbanForecastEdit,
 };
 
 export type KnowledgeConfirmation = {

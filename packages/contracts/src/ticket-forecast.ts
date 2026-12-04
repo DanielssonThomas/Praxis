@@ -20,6 +20,20 @@ export const forecastRangesSchema = z.strictObject({
   activeMinutes: forecastRangeSchema.optional(), elapsedMinutes: forecastRangeSchema.optional(),
   inputTokens: forecastRangeSchema.optional(), outputTokens: forecastRangeSchema.optional(),
 });
+const operatorTokenRange = z.strictObject({ low: z.int().nonnegative(), high: z.int().nonnegative() })
+  .refine(({ low, high }) => low <= high, "Range must be ordered");
+const operatorMinutesAndTokens = forecastRangesSchema.extend({
+  activeMinutes: forecastRangeSchema, elapsedMinutes: forecastRangeSchema,
+  inputTokens: operatorTokenRange.optional(), outputTokens: operatorTokenRange.optional(),
+}).refine(({ activeMinutes, elapsedMinutes }) => elapsedMinutes.low >= activeMinutes.low &&
+  elapsedMinutes.high >= activeMinutes.high, "Elapsed includes active time");
+const operatorForecastIdentity = z.strictObject({ workspaceId: z.string().min(1).max(128), requestId: z.uuid() });
+export const operatorForecastEditSchema = forecastIdentitySchema.extend({
+  ...operatorForecastIdentity.shape, expectedRevision: z.int().positive(), ranges: operatorMinutesAndTokens,
+  basis: z.string().trim().min(1).max(500),
+});
+export type OperatorForecastEdit = z.infer<typeof operatorForecastEditSchema>;
+
 export const forecastTariffSchema = z.strictObject({
   executor: z.string().trim().min(1), model: z.string().trim().min(1), currency: z.string().regex(/^[A-Z]{3}$/),
   inputPerMillion: amount, outputPerMillion: amount,
@@ -43,6 +57,7 @@ export const ticketForecastDraftSchema = z.strictObject({
   dimensionBasis: z.enum(['workspace_profile','managed_delegation']).optional(),
   confidence: z.enum(["provisional", "low", "medium", "high"]),
   basis: z.string().trim().min(1), comparableCount: z.int().nonnegative(), cost: forecastCostSchema,
+  operatorEdit: operatorForecastIdentity.optional(),
 });
 export const ticketForecastSchema = ticketForecastDraftSchema.extend({ revision: z.int().positive() });
 export type ForecastIdentity = z.infer<typeof forecastIdentitySchema>;
