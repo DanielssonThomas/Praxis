@@ -2,7 +2,7 @@
   <div class="summary">
     <div class="phase"><span aria-hidden="true"></span>{{ label() }}</div>
     <h3>{{ title() }}</h3>
-    <p class="target">{{ card().action.target.id }}</p>
+    <p [class.target-id]="!card().targetName">{{ card().targetName ?? card().action.target.id }}</p>
     <p>Requested by {{ card().actorId }}</p>
     @if (detail()) { <p>{{ detail() }}</p> }
   </div>

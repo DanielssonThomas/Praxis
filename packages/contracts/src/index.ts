@@ -102,6 +102,7 @@ export const sessionSchema = z.strictObject({
   ...version,
   id: sessionIdSchema,
   taskId: taskIdSchema,
+  name: nonblankText.optional(),
 });
 export type Session = z.infer<typeof sessionSchema>;
 
@@ -194,6 +195,7 @@ const actionEvaluation = z.discriminatedUnion("mode", [
     scopeDigest,
     approval: approvalSchema,
     expiresAt: z.iso.datetime(),
+    sessionId: sessionIdSchema.optional(),
   }),
   z.strictObject({ mode: z.literal("refused"), reason: nonblankText }),
 ]);

@@ -67,8 +67,9 @@ function upsert(item: ApprovalActivity): void {
   card.replaceChildren();
 
   const name = item.action.kind === "session.stop" ? "Stop worker" : item.action.kind === "session.inspect"
-    ? "Inspect worker" : item.action.kind === "management.review" ? "Review background management" : item.action.kind;
-  addText(card, "h3", `${name} · ${item.action.target.id}`);
+    ? "Inspect worker" : item.action.kind === "management.review" ? "Review background management"
+      : item.action.kind === "task.delegate" ? "Delegate task" : item.action.kind;
+  addText(card, "h3", `${name} · ${item.targetName ?? item.action.target.id}`);
   addText(card, "p", labels[item.state], "activity-state");
   addText(card, "p", `Requested by ${item.actorId}`, "activity-action-text");
 

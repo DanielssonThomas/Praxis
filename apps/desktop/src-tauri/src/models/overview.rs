@@ -53,6 +53,8 @@ pub(crate) struct OverviewPage {
 pub(crate) struct OverviewPane {
     task: TaskSummary,
     session: SessionSummary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_name: Option<String>,
     ticket: String,
     highlighted: bool,
     runtime: OverviewRuntime,
