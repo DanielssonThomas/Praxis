@@ -14,6 +14,7 @@ export const commands = {
 	inspectSetup: (options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("inspect_setup", undefined, options)),
 	applySetup: (request: SetupRequest_Deserialize, progress: Channel<SetupProgress>, options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("apply_setup", { request, progress }, options)),
 	setupModelCatalog: (request: SetupCatalogRequest_Deserialize, options?: InvokeOptions) => typedError<SetupModelCatalog_Serialize, IpcError>(__TAURI_INVOKE("setup_model_catalog", { request }, options)),
+	testSetupConnection: (request: SetupCatalogRequest_Deserialize, options?: InvokeOptions) => typedError<SetupConnectionTest_Serialize, IpcError>(__TAURI_INVOKE("test_setup_connection", { request }, options)),
 	setupCodexSignIn: (request: SetupCodexRequest, progress: Channel<SetupProgress>, options?: InvokeOptions) => typedError<SetupCodexStatus_Serialize, IpcError>(__TAURI_INVOKE("setup_codex_sign_in", { request, progress }, options)),
 	openSetupProviderPage: (page: SetupProviderPage, options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("open_setup_provider_page", { page }, options)),
 	kanbanList: (options?: InvokeOptions) => typedError<KanbanBoard_Serialize, KanbanError>(__TAURI_INVOKE("kanban_list", undefined, options)),
@@ -2173,7 +2174,7 @@ export type SetupCatalogRequest_Serialize = {
 	apiKey: string | null,
 };
 
-export type SetupCodexRequest = { action: "start"; approved: boolean; installHermes: boolean } | { action: "status"; attempt: number } | { action: "recover" } | { action: "cancel"; attempt: number } | { action: "openBrowser"; attempt: number };
+export type SetupCodexRequest = { action: "start"; approved: boolean; installHermes: boolean } | { action: "repair"; approved: boolean } | { action: "status"; attempt: number } | { action: "recover" } | { action: "cancel"; attempt: number } | { action: "openBrowser"; attempt: number };
 
 export type SetupCodexStage = "idle" | "preparing" | "pending" | "complete" | "cancelled" | "expired" | "failed";
 
@@ -2193,6 +2194,22 @@ export type SetupCodexStatus_Serialize = {
 	canOpenBrowser: boolean,
 	deviceCode: string | null,
 	problem: string | null,
+};
+
+export type SetupConnectionStatus = "usable" | "needsCredential" | "needsSignIn" | "unavailable";
+
+export type SetupConnectionTest = SetupConnectionTest_Serialize | SetupConnectionTest_Deserialize;
+
+export type SetupConnectionTest_Deserialize = {
+	status: SetupConnectionStatus,
+	models: SetupModelChoice[],
+	message?: string | null,
+};
+
+export type SetupConnectionTest_Serialize = {
+	status: SetupConnectionStatus,
+	models: SetupModelChoice[],
+	message: string | null,
 };
 
 export type SetupEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
@@ -2217,8 +2234,11 @@ export type SetupInventory_Deserialize = {
 	axiomReady: boolean,
 	managerProfile: string,
 	managerReady: boolean,
+	managerModelReady: boolean,
 	workerProfile: string,
 	workerReady: boolean,
+	workerModelReady: boolean,
+	likelyProjects: number,
 	localAccessReady: boolean,
 	provider: ProviderSetup,
 	installedTools: InstalledAgentTool[],
@@ -2243,8 +2263,11 @@ export type SetupInventory_Serialize = {
 	axiomReady: boolean,
 	managerProfile: string,
 	managerReady: boolean,
+	managerModelReady: boolean,
 	workerProfile: string,
 	workerReady: boolean,
+	workerModelReady: boolean,
+	likelyProjects: number,
 	localAccessReady: boolean,
 	provider: ProviderSetup,
 	installedTools: InstalledAgentTool[],
@@ -2330,12 +2353,14 @@ export type SetupRequest_Deserialize = {
 	approved: boolean,
 	provider?: SetupProviderSelection_Deserialize | null,
 	agentImport?: SetupAgentImportChoice | null,
+	connectionUpdate?: boolean | null,
 };
 
 export type SetupRequest_Serialize = {
 	approved: boolean,
 	provider: SetupProviderSelection_Serialize | null,
 	agentImport: SetupAgentImportChoice | null,
+	connectionUpdate?: boolean,
 };
 
 export type SupersededKnowledge = {
