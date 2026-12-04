@@ -15,9 +15,23 @@ const view = previewDay('Fixture workspace', Date.parse('2026-12-02T22:10:00Z'),
 function install(view) {
   const native = window.__TAURI_INTERNALS__, prior = native.invoke.bind(native);
   window.planCalls = [];
+  window.dispatchCalls = [];
+  const candidate = view.tickets.find(t => t.id === 'PAX-26');
+  const originalPreview = candidate.dispatch;
+  window.settleDeniedPlan = () => {
+    delete candidate.dispatchReceipt;
+    candidate.dispatch = originalPreview;
+  };
   native.invoke = async (command,args) => {
     window.planCalls.push(command);
     if (command === 'read_daily_plan') return view;
+    if (command === 'request_daily_dispatch') {
+      window.dispatchCalls.push(args);
+      const ticket = view.tickets.find(t => t.id === 'PAX-26');
+      delete ticket.dispatch;
+      ticket.dispatchReceipt = { requestId: 'event_fixture', card: 't_aabb1234', state: 'Review request recorded in Activity' };
+      return { requestId: 'event_fixture' };
+    }
     if (command === 'read_overview' || command === 'unlock_overview') return {panes:[],page:{number:1,count:1},association:{available:true}};
     return prior(command,args);
   };
@@ -50,4 +64,31 @@ for (const origin of ['manager','overview']) test(`${origin}: keyboard Daily pla
   assert.deepEqual(calls.filter(c=>!['read_daily_plan','host_status','read_overview','read_activity','unlock_overview','manager_catalog','plugin:window|is_maximized'].includes(c)),[]);
   await plan.getByRole('link',{name:/Back to/}).press('Enter');
   await page.waitForFunction(id => document.activeElement?.id === id, `${origin}-daily-plan`);
+});
+
+test('Daily plan requests one exact Activity review through desktop IPC and reads its durable card', async t => {
+  const offered = structuredClone(view);
+  const previewId = 'c'.repeat(64);
+  offered.tickets.find(t => t.id === 'PAX-26').dispatch = { previewId };
+  const initialize = `(${installManagerFixture})({deviceOperator:true,workspaceInit:{workspaceId:'workspace_local',state:'ready'}});(${install})(${JSON.stringify(offered)});`;
+  const page = await suite.open(t,{width:1280,height:800},'daily-plan-dispatch','#/manager',{initialize});
+  await page.locator('#manager-daily-plan').click();
+  const plan = page.locator('praxis-daily-plan');
+  await plan.getByRole('button',{name:'PAX-26'}).click();
+  assert.deepEqual(await page.evaluate(() => window.dispatchCalls), []);
+  await plan.getByRole('button',{name:'Request dispatch review'}).click();
+  await plan.getByText('Original Hermes card t_aabb1234').waitFor();
+  const [submitted] = await page.evaluate(() => window.dispatchCalls);
+  assert.equal(submitted.fromManager, true);
+  assert.deepEqual(submitted.request, { ticketId: 'PAX-26', previewId, submissionId: submitted.request.submissionId });
+  assert.match(submitted.request.submissionId, /^[a-f0-9-]{36}$/);
+  assert.equal(await plan.getByRole('button',{name:'Request dispatch review'}).count(),0);
+  assert.match(await plan.innerText(),/Review and approve it in Activity before work starts/);
+  await page.evaluate(() => window.settleDeniedPlan());
+  await plan.getByRole('button',{name:'Refresh plan'}).click();
+  await plan.getByRole('button',{name:'Request dispatch review'}).click();
+  await plan.getByText('Original Hermes card t_aabb1234').waitFor();
+  const requests = await page.evaluate(() => window.dispatchCalls.map(({ request }) => request));
+  assert.equal(requests.length, 2);
+  assert.notEqual(requests[0].submissionId, requests[1].submissionId);
 });

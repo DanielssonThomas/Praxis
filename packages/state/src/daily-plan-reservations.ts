@@ -53,19 +53,27 @@ export function initializeDailyPlanReservations(db: DatabaseSync) {
   CREATE TABLE IF NOT EXISTS daily_plan_reconciliation (
     request_id TEXT PRIMARY KEY REFERENCES daily_plan_reservation(request_id),
     disposition TEXT NOT NULL CHECK(disposition IN ('no-start','completed')), evidence_id TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS daily_plan_native_result (
+    request_id TEXT PRIMARY KEY REFERENCES daily_plan_reconciliation(request_id), receipt TEXT NOT NULL
   ) STRICT`);
 }
-const proofSchema = z.strictObject({ disposition: z.enum(['no-start', 'completed']), evidenceId: eventIdSchema });
+const nativeSchema = z.strictObject({ card: z.string().regex(/^t_[a-f0-9]{8,64}$/),
+  runId: z.string().regex(/^[1-9][0-9]{0,30}$/), workerId: z.string().regex(/^worker_[a-f0-9]{64}$/) });
+const proofSchema = z.strictObject({ disposition: z.enum(['no-start', 'completed']), evidenceId: eventIdSchema, native: nativeSchema.optional() })
+  .refine(proof => !proof.native || proof.disposition === 'completed');
 type Proof = z.infer<typeof proofSchema>;
 type Holding = { request: ReservationRequest; phase: 'reserved' | 'uncertain' };
 type Reconciled = { request: ReservationRequest; phase: 'reconciled'; proof: Proof };
 type Reservation = Holding | Reconciled;
-const rows = `SELECT payload, phase, disposition, evidence_id FROM daily_plan_reservation
-  LEFT JOIN daily_plan_reconciliation USING(request_id)`;
-type Row = { payload: string; phase: Holding['phase']; disposition: Proof['disposition'] | null; evidence_id: string | null };
+const rows = `SELECT payload, phase, disposition, evidence_id, receipt FROM daily_plan_reservation
+  LEFT JOIN daily_plan_reconciliation USING(request_id) LEFT JOIN daily_plan_native_result USING(request_id)`;
+type Row = { payload: string; phase: Holding['phase']; disposition: Proof['disposition'] | null; evidence_id: string | null; receipt: string | null };
 function decode(row: Row): Reservation {
   const request: ReservationRequest = JSON.parse(row.payload);
-  return row.disposition ? { request, phase: 'reconciled', proof: { disposition: row.disposition, evidenceId: eventIdSchema.parse(row.evidence_id) } } : { request, phase: row.phase };
+  return row.disposition ? { request, phase: 'reconciled', proof: proofSchema.parse({
+    disposition: row.disposition, evidenceId: row.evidence_id, ...(row.receipt && { native: JSON.parse(row.receipt) }),
+  }) } : { request, phase: row.phase };
 }
 type WaitReason = ResourceReason['code'] | 'capacity' | 'budget' | 'identity-conflict' | 'ticket';
 type Decision = { status: 'reserved' | 'uncertain'; reservation: Holding } | { status: 'reconciled'; reservation: Reconciled }
@@ -81,35 +89,52 @@ export class DailyPlanReservations {
     return row && decode(row);
   }
 
+  occupancy(period: string, currency: string, excludeRequestId?: string) {
+    const active: ReservationRequest[] = [];
+    let spent = 0n;
+    for (const row of this.db.prepare(`${rows} WHERE (disposition IS NULL OR (disposition='completed'
+        AND json_extract(payload,'$.budget.period')=? AND json_extract(payload,'$.budget.currency')=?))
+        AND (? IS NULL OR request_id <> ?) ORDER BY request_id`).iterate(period, currency, excludeRequestId ?? null, excludeRequestId ?? null)) {
+      const { request, phase } = decode(row as Row);
+      if (request.budget.currency === currency && request.budget.period === period) spent += BigInt(request.budget.micros);
+      if (phase !== 'reconciled') active.push(request);
+    }
+    return { active, spent };
+  }
+
   /** The trusted caller supplies the total allowance (integer millionths of currency) for this period. */
   reserve(input: ReservationRequest, allowanceMicros: number): Decision {
+    return this.transaction(() => this.reserveCurrent(input, allowanceMicros));
+  }
+
+  /** Called inside the same transaction that commits the exact prepared-native dispatch claim. */
+  reserveForDispatch(input: ReservationRequest, allowanceMicros: number): boolean {
+    if (this.get(input.requestId) || this.reserveCurrent(input, allowanceMicros).status !== 'reserved') return false;
+    this.db.prepare("UPDATE daily_plan_reservation SET phase='uncertain' WHERE request_id=?").run(input.requestId);
+    return true;
+  }
+
+  private reserveCurrent(input: ReservationRequest, allowanceMicros: number): Decision {
     const request = requestSchema.parse(input), payload = JSON.stringify(request);
     const scope = planResourceScope(request.scope);
     if (!scope) throw new RangeError('Invalid repository-relative reservation scope');
     const limit = BigInt(amount.parse(allowanceMicros));
-    return this.transaction(() => {
-      const existing = this.get(request.requestId);
-      if (existing) {
-        if (JSON.stringify(existing.request) !== payload) return waiting('identity-conflict', request.requestId);
-        return existing.phase === 'reconciled' ? { status: 'reconciled', reservation: existing } : { status: existing.phase, reservation: existing };
-      }
-      let held = 0n;
-      for (const row of this.db.prepare(`${rows} WHERE disposition IS NULL OR (disposition='completed'
-          AND json_extract(payload,'$.budget.period')=? AND json_extract(payload,'$.budget.currency')=?) ORDER BY request_id`)
-        .iterate(request.budget.period, request.budget.currency)) {
-        const reservation = decode(row as Row), other = reservation.request;
-        if (other.budget.currency === request.budget.currency && other.budget.period === request.budget.period) held += BigInt(other.budget.micros);
-        if (reservation.phase === 'reconciled') continue; // Completed: conservatively debit the full reserved amount.
-        if (other.ticketId === request.ticketId) return waiting('ticket', request.ticketId, other.ticketId);
-        if (other.workerId === request.workerId) return waiting('capacity', request.workerId, other.ticketId);
-        const conflict = planResourceConflict(scope, planResourceScope(other.scope)!, request.repo === other.repo, true);
-        if (conflict) return waiting(conflict.code, conflict.resource, other.ticketId);
-      }
-      if (held + BigInt(request.budget.micros) > limit) return waiting('budget', `${request.budget.currency}:${request.budget.period}`);
-      // All three claims are the same row: no claim can be published or recovered independently.
-      this.db.prepare("INSERT INTO daily_plan_reservation VALUES (?, ?, 'reserved')").run(request.requestId, payload);
-      return { status: 'reserved', reservation: { request, phase: 'reserved' } };
-    });
+    const existing = this.get(request.requestId);
+    if (existing) {
+      if (JSON.stringify(existing.request) !== payload) return waiting('identity-conflict', request.requestId);
+      return existing.phase === 'reconciled' ? { status: 'reconciled', reservation: existing } : { status: existing.phase, reservation: existing };
+    }
+    const { active, spent } = this.occupancy(request.budget.period, request.budget.currency);
+    for (const other of active) {
+      if (other.ticketId === request.ticketId) return waiting('ticket', request.ticketId, other.ticketId);
+      if (other.workerId === request.workerId) return waiting('capacity', request.workerId, other.ticketId);
+      const conflict = planResourceConflict(scope, planResourceScope(other.scope)!, request.repo === other.repo, true);
+      if (conflict) return waiting(conflict.code, conflict.resource, other.ticketId);
+    }
+    if (spent + BigInt(request.budget.micros) > limit) return waiting('budget', `${request.budget.currency}:${request.budget.period}`);
+    // All three claims are the same row: no claim can be published or recovered independently.
+    this.db.prepare("INSERT INTO daily_plan_reservation VALUES (?, ?, 'reserved')").run(request.requestId, payload);
+    return { status: 'reserved', reservation: { request, phase: 'reserved' } };
   }
 
   markUncertain(requestId: string): Reservation {
@@ -124,17 +149,22 @@ export class DailyPlanReservations {
 
   /** Internal host boundary. The reconciliation owner verifies the external outcome before recording its evidence here. */
   reconcile(requestId: string, verified: Proof): Reconciled {
+    return this.transaction(() => this.reconcileCurrent(requestId, verified));
+  }
+
+  /** Called by the host inside an existing worktree transaction. */
+  reconcileCurrent(requestId: string, verified: Proof): Reconciled {
     const proof = proofSchema.parse(verified);
-    return this.transaction(() => {
-      const current = this.get(requestId);
-      if (!current) throw new Error('Unknown reservation request');
-      if (current.phase === 'reconciled') {
-        if (current.proof.disposition === proof.disposition && current.proof.evidenceId === proof.evidenceId) return current;
-        throw new Error('Conflicting terminal reservation evidence');
-      }
-      this.db.prepare('INSERT INTO daily_plan_reconciliation (request_id, disposition, evidence_id) VALUES (?, ?, ?)')
-        .run(requestId, proof.disposition, proof.evidenceId);
-      return { request: current.request, phase: 'reconciled', proof };
-    });
+    const current = this.get(requestId);
+    if (!current) throw new Error('Unknown reservation request');
+    if (current.phase === 'reconciled') {
+      if (JSON.stringify(current.proof) === JSON.stringify(proof)) return current;
+      throw new Error('Conflicting terminal reservation evidence');
+    }
+    this.db.prepare('INSERT INTO daily_plan_reconciliation (request_id, disposition, evidence_id) VALUES (?, ?, ?)')
+      .run(requestId, proof.disposition, proof.evidenceId);
+    if (proof.native) this.db.prepare('INSERT INTO daily_plan_native_result VALUES (?, ?)')
+      .run(requestId, JSON.stringify(proof.native));
+    return { request: current.request, phase: 'reconciled', proof };
   }
 }

@@ -1,7 +1,7 @@
-import type { Action, EventId } from "@praxis/contracts";
+import type { Action, EventId, principalIdSchema } from "@praxis/contracts";
 import type { OperationalStore } from "@praxis/state";
 
-export type DelegationRequest = { requestId: EventId; action: Action; actorId: string };
+export type DelegationRequest = { requestId: EventId; action: Action; actorId: ReturnType<typeof principalIdSchema.parse> };
 
 export function taskActionRequest(store: OperationalStore, requestId: string, kind: "task.delegate" | "task.archive"): DelegationRequest | undefined {
   const record = store.getEvent(requestId);
@@ -15,7 +15,7 @@ export function delegationRequest(store: OperationalStore, requestId: string): D
 }
 
 export function confirmedTaskApproval(store: OperationalStore, requestId: string, scopeDigest: string,
-  now = Date.now(), kind: "task.delegate" | "task.archive" = "task.delegate") {
+  now = Date.now(), kind: "task.delegate" | "task.archive" = "task.delegate", recoveringDailyPlan = false) {
   const request = taskActionRequest(store, requestId, kind);
   if (!request) return;
   const stages = store.eventsFor(request.action.id).flatMap(({ details }) => details?.type === "action_lifecycle"
@@ -24,7 +24,9 @@ export function confirmedTaskApproval(store: OperationalStore, requestId: string
   const decisions = stages.filter((transition) => transition.stage === "decision");
   const evaluation = evaluations[0]?.value;
   const decision = decisions[0]?.value;
-  if (evaluations.length !== 1 || decisions.length !== 1 || stages.some(({ stage }) => stage === "settlement")
+  const settlements = stages.filter((transition) => transition.stage === "settlement");
+  if (evaluations.length !== 1 || decisions.length !== 1 || settlements.some(({ value }) =>
+      !recoveringDailyPlan || kind !== "task.delegate" || settlements.length !== 1 || value.outcome !== "uncertain")
     || evaluation?.mode !== "approval" || decision?.kind !== "approve"
     || evaluation.approval.actionId !== request.action.id || evaluation.approval.id !== decision.approvalId
     || evaluation.scopeDigest !== scopeDigest || decision.scopeDigest !== scopeDigest || Date.parse(evaluation.expiresAt) <= now) return;

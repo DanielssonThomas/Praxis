@@ -35,6 +35,15 @@ type DelegationDependencies = {
   retryVerification?(requestId: ManagedDelegation["requestId"], workspaceId: WorkspaceId, runId: string): Promise<void>;
   reviewHeldTicket?(workspaceId: WorkspaceId, ticket: HeldTicketSelection): Promise<ManagedDelegation["heldCard"]>;
 };
+export async function createDailyPlanDelegation(
+  draft: Pick<z.infer<typeof create>, "workspaceId" | "repositoryId" | "checkoutId" | "base" | "objective" | "acceptance" | "ownedPaths" | "heldTicket">,
+  planned: NonNullable<ManagedDelegation["dailyPlan"]>, revision: string, submissionId: string,
+  store: OperationalStore, database: string, verify: () => void, dependencies: DelegationDependencies,
+) {
+  const parsed = create.safeParse({ ...draft, kind: "create", submissionId, dependencies: [], uncertainties: [] });
+  if (!parsed.success) throw new ApprovalError("invalidated", "The configured daily plan scope is unavailable.");
+  return createDelegation(parsed.data, store, database, verify, dependencies, undefined, { planned, revision });
+}
 export const hashDelegation = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const profileName = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64);
 const reference = z.string().regex(/^(?:refs\/(?:heads|tags|remotes)\/[A-Za-z0-9._/-]+|[a-f0-9]{40}|[a-f0-9]{64})$/).max(256);
@@ -140,12 +149,13 @@ async function planCollaboration(request: z.infer<typeof createCollaboration>, s
 
 async function createDelegation(request: z.infer<typeof create>, store: OperationalStore, database: string,
   verify: () => void, { workers, workflows, reviewHeldTicket }: DelegationDependencies,
-  collaborative?: { plan: CollaborationPlan; role: CollaborationRole; scope: CollaborationAttemptScope; authorize: () => void }) {
+  collaborative?: { plan: CollaborationPlan; role: CollaborationRole; scope: CollaborationAttemptScope; authorize: () => void },
+  daily?: { planned: NonNullable<ManagedDelegation["dailyPlan"]>; revision: string }) {
   const { workspaceId, repositoryId: repo, checkoutId: checkout, objective, base, submissionId } = request;
   store.workspaces.requireSelected(workspaceId);
   const key = hashDelegation([workspaceId, submissionId]);
   const requestId = eventIdSchema.parse(`event_${key}`);
-  const inputDigest = hashDelegation(collaborative ? [request, collaborative.scope] : request);
+  const inputDigest = hashDelegation(collaborative ? [request, collaborative.scope] : daily ? [request, daily] : request);
   const previous = store.managerDelegations.request(requestId);
   if (previous) {
     if (previous.inputDigest !== inputDigest) throw new DelegationError(409, "scope_changed", "This submission already records a different task.");
@@ -167,6 +177,9 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
   const revision = await resolveWorkerBase(identity, base).catch(() => {
     throw new DelegationError(409, "scope_changed", "The selected local Git ref could not be resolved in the registered checkout.");
   });
+  if (daily && (revision !== daily.revision || profile.name !== daily.planned.hold.workerId || !heldCard)) {
+    throw new ApprovalError("invalidated", "The daily plan checkout, selected worker or original held ticket changed.");
+  }
   if (collaborative && (revision !== collaborative.plan.revision || hashDelegation(identity) !== collaborative.plan.checkoutIdentity)) {
     throw new ManagerCollaborationError("collaboration_scope", "The collaboration base or registered checkout changed.");
   }
@@ -219,11 +232,13 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
   });
   const lifecycle = heldCard && store.workerWorktrees;
   const heldIntakes = heldCard && store.ticketIntake;
+  const planReservations = heldCard && store.dailyPlanReservations;
   verify();
   return store.recordManagerDelegation({
     workspaceId, taskId, sessionId, requestId, inputDigest, title: objective, repositoryId: repo, checkoutId: checkout, base,
     revision, checkoutIdentity: hashDelegation(identity), ownedPaths: request.ownedPaths, profile, brief,
     ...(workflow && { workflow }), ...(knowledgeDigest && { knowledgeDigest }), ...(heldCard && { heldCard }),
+    ...(daily && { dailyPlan: daily.planned }),
     ...(collaborative && { collaboration: collaborative.scope }),
   }, task, session, event, () => {
     verify();
@@ -245,6 +260,8 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
       const prior = store.managerDelegations.latestHeld(workspaceId, heldCard.board, heldCard.card);
       if (prior) {
         const worker = lifecycle && lifecycle.findRequest(prior.requestId)?.record;
+        const reservation = prior.dailyPlan && planReservations?.get(prior.requestId);
+        const provenNoStart = reservation?.phase === "reconciled" && reservation.proof.disposition === "no-start";
         const details = store.getEvent(prior.requestId)?.details;
         const terminal = details?.type === "action_request" && store.eventsFor(details.action.id).some(({ details: entry }) => {
           if (entry?.type !== "action_lifecycle" || entry.requestId !== prior.requestId) return false;
@@ -253,7 +270,7 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
             || (stage === "decision" && ["deny", "invalidated", "expired"].includes(value.kind))
             || (stage === "settlement" && value.outcome === "invalidated");
         });
-        if (!terminal || (worker && worker.dispatch !== "unsubmitted")) {
+        if ((!terminal && !provenNoStart) || (worker && worker.dispatch !== "unsubmitted")) {
           throw new OperationalStoreError("identity_conflict", "This ticket already has an approval or a prepared worker.");
         }
       }

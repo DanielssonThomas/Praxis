@@ -11,7 +11,7 @@ import { serveSettings } from "@praxis/settings/http";
 import { CodexDelegationError, codexDelegationFromEnv } from "./codex-delegation.js";
 import { hermesWorktreesFromEnv, type ReadHeldJiraAdmission } from "./hermes-worktrees.js";
 import { managerForegroundFromEnv } from "./manager-foreground.js";
-import { managerDelegationRoutesFromEnv } from "./manager-delegation.js";
+import { createDailyPlanDelegation, managerDelegationRoutesFromEnv } from "./manager-delegation.js";
 import type { WorkerProfileAuthority } from "./manager-delegation.js";
 import { readManagerInitSettings } from "./manager-onboarding.js";
 import type { ManagerInitDependencies } from "./manager-onboarding.js";
@@ -59,6 +59,7 @@ const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
   authorizesLocal: (request) => hermesWorktrees?.authorizesLocal(request) ?? false,
   localVisibility: (request) => hermesWorktrees?.localVisibility(request),
   reconcileReviewedArchive: (request) => hermesWorktrees?.reconcileReviewedArchive(request),
+  reconcileDailyDispatch: (request) => hermesWorktrees?.reconcileDailyDispatch(request),
   managedForDisplay: (request) => hermesWorktrees?.managedForDisplay(request),
   async sessionForDisplay(request) {
     try {
@@ -86,7 +87,16 @@ const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
 const kanban = await kanbanRoutesFromEnv(async () => readTicketEstimate(await readSettings(config).then(s => s.budgets).catch(() => undefined)),
   hermesWorktrees && (async (workspaceId, tasks) => hermesWorktrees.retainedTicketExecution(workspaceId, tasks, await activity?.list() ?? [])),
   hermesWorktrees && ((request) => hermesWorktrees.ticketExecutionAction(request)));
-const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => codex.list()), hermesWorktrees && (() => hermesWorktrees.list()));
+const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => codex.list()), hermesWorktrees && (() => hermesWorktrees.list()),
+  hermesWorktrees && {
+    preview: () => hermesWorktrees.dailyDispatchPreview(),
+    reconcile: () => hermesWorktrees.refreshDailyDispatch(),
+    request: ({ planned, revision, ...draft }, submissionId, store, database, verify) =>
+      createDailyPlanDelegation(draft, planned, revision, submissionId, store, database, verify, {
+        workers: desktopConnection?.workers,
+        reviewHeldTicket: (workspaceId, ticket) => hermesWorktrees.reviewHeldTicket(workspaceId, ticket),
+      }),
+  });
 const workspaces = workspaceRoutesFromEnv();
 const managerDelegation = managerDelegationRoutesFromEnv({
   workers: desktopConnection?.workers,

@@ -9,7 +9,9 @@ export interface PlanTicket {
   /** Unlike ordinary finish dependencies, these require observed integration evidence. */
   integrationGates?: readonly string[];
   scope?: PlanResourceScope;
-  forecast?: Pick<TicketForecast, 'ranges' | 'cost'>;
+  forecast?: { ranges: TicketForecast['ranges']; cost:
+    Exclude<TicketForecast['cost'], { kind: 'priced' }> |
+    Pick<Extract<TicketForecast['cost'], { kind: 'priced' }>, 'kind' | 'currency' | 'range'> };
 }
 export interface PlanWorker { id: string; capabilities: readonly string[]; available: number }
 export interface DayInput {
