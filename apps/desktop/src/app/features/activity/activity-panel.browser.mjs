@@ -121,7 +121,15 @@ test("Activity shows the original transient attempt and exact guidance through r
   await dialog.getByText(card.resumeReview.guidance, { exact: true }).waitFor();
   await dialog.getByText(card.resumeReview.jiraIssueId, { exact: true }).waitFor();
   await capture(page, "activity-transient-resume");
-  await dialog.getByRole("button", { name: "Approve once", exact: true }).click();
+  const approval = dialog.getByRole("button", { name: "Approve once", exact: true });
+  await setFeed(page, { ...card, resumeReview: { ...card.resumeReview, guidance: "Different recovery guidance." } });
+  const staleNotice = dialog.getByText("Approval details changed. Close this review and open the current request.", { exact: true });
+  await staleNotice.waitFor();
+  assert.equal(await approval.isDisabled(), true);
+  assert.deepEqual(await decisions(page), []);
+  await setFeed(page, card);
+  await staleNotice.waitFor({ state: "hidden" });
+  await approval.click();
   await dialog.getByText("Hermes released the original card for its dispatcher.", { exact: true }).waitFor();
   assert.deepEqual(await decisions(page), [{ requestId: card.requestId, approvalId, decision: "approve" }]);
 });
