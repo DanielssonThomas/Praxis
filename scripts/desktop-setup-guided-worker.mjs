@@ -9,7 +9,9 @@ import {
 } from "./desktop-setup-profiles.mjs";
 import { probeExistingHermes, savedWorkerModel } from "./desktop-setup-providers.mjs";
 import { managedWorkerAuthority, managerHome, mcpEndpoint, workerHome } from "./desktop-setup-runtime.mjs";
-import { ownsSharedCodexProfile, sharedCodexProfileDirectory, sharedCodexProfileReady } from "./desktop-setup-shared-codex.mjs";
+import {
+  markSharedCodexProfile, ownsSharedCodexProfile, sharedCodexProfileDirectory, sharedCodexProfileReady,
+} from "./desktop-setup-shared-codex.mjs";
 import { hermesCommand, isPhysicalPath, present } from "./hermes-profile-setup.mjs";
 import { installWorkerProfile } from "./install-hermes-worker.mjs";
 
@@ -141,7 +143,10 @@ export async function prepareGuidedWorker(root, state, useAxiom, reviewId, codex
     if (template && Object.keys(parseEnv(template)).length) throw new GuidedWorkerError("Hermes seeded unexpected Worker credentials. Retry Setup.");
     await writeLocalFile(environment, [template?.trimEnd(), ...values, ""].filter((value) => value !== undefined).join("\n"));
     await configureProfileModel(native, target.name, { model, effort: choice.effort });
-    if (state.sharedCodexHome) await native(["-p", target.name, "config", "set", "auth.adopt_external_logins", "false"]);
+    if (state.sharedCodexHome) {
+      await native(["-p", target.name, "config", "set", "auth.adopt_external_logins", "false"]);
+      await markSharedCodexProfile(state, directory);
+    }
     if (useAxiom) await activatePolicy(native, directory, target.name);
     const receipt = { reviewId, model: model.default, provider: model.provider };
     const scope = await receiptScope(directory);

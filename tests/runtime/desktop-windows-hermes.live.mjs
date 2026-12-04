@@ -124,3 +124,73 @@ test("Windows Setup verifies Hermes 0.23.5 and reuses it for both profiles", {
   assert.deepEqual(await Promise.all(unchanged.map((file) => readFile(file, "utf8"))), prior,
     "the original connections, profiles and grants are unchanged");
 });
+
+test("Windows guided Worker reuses the linked Codex selection without copying its credentials", {
+  skip: process.platform !== "win32", timeout: 125_000,
+}, async (t) => {
+  const launcher = process.env.PRAXIS_HERMES_BIN;
+  assert.ok(launcher && isAbsolute(launcher), "Use the qualified disposable Hermes 0.23.5 launcher.");
+  const root = await mkdtemp(join(await realpath(tmpdir()), "praxis-win-guided-codex-"));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
+  const home = join(root, "linked-hermes");
+  const managed = join(root, "setup");
+  const settings = defaultSettings();
+  const config = join(root, "settings.json");
+  const model = "gpt-6.2-sol";
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const accessToken = `${encode({ alg: "RS256" })}.${encode({ exp: Math.floor(Date.now() / 1000) + 3600,
+    "https://api.openai.com/auth": { chatgpt_account_id: "fixture-account" },
+  })}.fixture`;
+  const provider = createServer((request, response) => {
+    if (request.headers.authorization !== `Bearer ${accessToken}` || !request.url.startsWith("/v1/models")) {
+      return response.writeHead(401).end();
+    }
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+      data: [{ id: model, object: "model" }], models: [{ slug: model }],
+    }));
+  });
+  await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
+  t.after(() => provider.close());
+  await mkdir(home);
+  const auth = join(home, "auth.json");
+  const credentials = JSON.stringify({ credential_pool: { "openai-codex": [{
+    id: "fixture", label: "Fixture", priority: 0, source: "manual:device_code", auth_type: "oauth",
+    access_token: accessToken, refresh_token: "fixture-refresh", base_url: `http://127.0.0.1:${provider.address().port}/v1`,
+  }] } });
+  await writeFile(auth, credentials);
+  await writeFile(config, JSON.stringify({ ...settings, policy: { ...settings.policy, axiomEnabled: false } }));
+  const env = {
+    SystemRoot: process.env.SystemRoot, PATH: join(process.env.SystemRoot, "System32"), TEMP: root, TMP: root,
+    HOME: root, USERPROFILE: root, LOCALAPPDATA: root, APPDATA: root, HERMES_HOME: home,
+    PRAXIS_MANAGED_HOME: managed, PRAXIS_CONFIG_FILE: config, PRAXIS_HERMES_BIN: launcher,
+  };
+  const setup = (args, selection) => new Promise((resolve, reject) => {
+    const child = execFile(process.execPath, [setupScript, ...args], { env, windowsHide: true, timeout: 90_000 },
+      (error, stdout) => error ? reject(new Error("Disposable linked-Codex Setup helper failed.")) : resolve(JSON.parse(stdout)));
+    child.stdin.end(selection === undefined ? undefined : JSON.stringify(selection));
+  });
+  const initial = await setup(["apply", "--approved"], { kind: "hermesCodex", managerModel: model, workerModel: model });
+  assert.equal(initial.problem, null, initial.problem);
+  const profiles = join(home, "profiles");
+  const manager = join(profiles, "praxis-manager");
+  const worker = join(profiles, "praxis-worker");
+  for (const role of [manager, worker]) await disableManagedAutoDecomposition(role);
+  const unchanged = [join(manager, "config.yaml"), join(worker, "config.yaml"), join(managed, "authority.json")];
+  const before = await Promise.all(unchanged.map((file) => readFile(file, "utf8")));
+  const { guidedWorker: offered } = await setup(["inspect"]);
+  assert.equal(offered.status, "available");
+  assert.equal(offered.provider, "openai-codex");
+  const reviewed = { provider: null, guidedWorker: offered.reviewId };
+  const { guidedWorker: ready } = await setup(["apply", "--approved"], reviewed);
+  assert.equal(ready.status, "ready", ready.problem);
+  assert.equal(ready.model, model);
+  assert.deepEqual((await setup(["inspect"])).guidedWorker, ready);
+  assert.deepEqual((await setup(["apply", "--approved"], reviewed)).guidedWorker, ready);
+  const directory = join(profiles, ready.name);
+  const envFile = await readFile(join(directory, ".env"), "utf8");
+  assert.match(envFile, /^PRAXIS_MCP_TOKEN=/m);
+  assert.equal(envFile.includes(accessToken), false, "profile receives only its own reporting credential");
+  await assert.rejects(access(join(directory, "auth.json")), { code: "ENOENT" });
+  assert.equal(await readFile(auth, "utf8"), credentials);
+  assert.deepEqual(await Promise.all(unchanged.map((file) => readFile(file, "utf8"))), before);
+});
