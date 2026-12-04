@@ -78,3 +78,23 @@ input {
 form button { justify-self: start; }
 #kanban-task-status:not(:empty) { margin-block-start: 0.75rem; }
 .refresh { margin-block-start: 1rem; }
+
+.forecast-form {
+  display: grid;
+  gap: .75rem;
+}
+
+.forecast-form fieldset {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .5rem;
+  margin: 0;
+  padding: .5rem;
+  border: 1px solid var(--border, #b8bdc4);
+}
+
+.forecast-form input,
+.forecast-form textarea {
+  width: 100%;
+  box-sizing: border-box;
+}

@@ -416,7 +416,7 @@ export class ApprovalService {
     const scope = resume?.admission.scope;
     return { ...activity, ...(targetName !== undefined && { targetName }),
       ...(scope && { resumeReview: { role: scope.receiver, runId: String(scope.prior), nativeId: scope.card,
-        reason: scope.reason, blockKind: scope.blockKind, guidance: scope.guidance,
+        reason: scope.reason, blockKind: scope.blockKind ?? "needs_input", guidance: scope.guidance,
         ...(resume.jira && { jiraIssueId: resume.jira.issueId }) } }) };
   }
 

@@ -6,12 +6,12 @@ import { ApprovalError } from "@praxis/approvals";
 import type { TaskDelegation } from "@praxis/approvals";
 import { contractVersion, sessionIdSchema, taskIdSchema, workspaceIdSchema } from "@praxis/contracts";
 import type { RuntimeSessionSnapshot, SessionId, TaskId } from "@praxis/contracts";
-import { HermesKanban } from "@praxis/kanban";
+import { HermesKanban, ticketIntakeBody } from "@praxis/kanban";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { observeWorkerScope } from "./worker-scope.js";
 import { rejectRedirects } from "./git-layout.js";
 import { parseSettings, readSettings, settingsPath, type ProjectPreparationMode, type Settings } from "@praxis/settings";
-import { ManagerCollaborationError, OperationalStore, WorkspaceRegistryError } from "@praxis/state";
+import { ManagerCollaborationError, OperationalStore, workerDispatchScope as scope, WorkspaceRegistryError } from "@praxis/state";
 import type { CollaborationAttemptScope, CollaborationEntry, CollaborationHandoff, ManagedDelegation } from "@praxis/state";
 import { z } from "zod";
 import { confirmedTaskApproval, delegationRequest } from "./task-approval.js";
@@ -19,7 +19,7 @@ import type { DelegationRequest } from "./task-approval.js";
 import { canRetryVerification, localDelegationActor } from "./manager-delegation.js";
 import type { WorkerProfileAuthority } from "./manager-delegation.js";
 import type { ManagerWorkflow } from "./manager-workflow.js";
-import { ManagerResumeService, type BeginResume } from "./manager-resume.js";
+import { ManagerResumeService, originalResumeCard, type BeginResume } from "./manager-resume.js";
 import { workerKnowledgeFacts } from "./project-knowledge.js";
 import { prepareProject, stoppedReadiness } from "./project-preparation/index.js";
 import { workerBrowserDirectory } from "./project-preparation/browser.js";
@@ -66,10 +66,6 @@ async function supportsWorkspaceChecks(record: Allocation): Promise<boolean> {
 function mayBeAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; }
   catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
-}
-
-function scope(record: Allocation) {
-  return { key: record.id, path: record.path, assignee: record.assignee, taskId: record.native?.taskId };
 }
 
 function snapshot(record: Allocation, evidence?: NativeEvidence): RuntimeSessionSnapshot {
@@ -215,6 +211,7 @@ export class HermesWorktreeService implements TaskDelegation {
     if (managed) {
       const registered = this.store.workspaces.registeredCheckout(managed.workspaceId, managed.repositoryId, managed.checkoutId);
       if (!registered || fingerprint(registered) !== managed.checkoutIdentity) throw invalidated();
+      if (managed.heldCard && !this.heldIntake(managed)) throw invalidated();
       if (managed.knowledgeDigest && (settings?.memory.enabled === false || fingerprint(workerKnowledgeFacts(this.store.workspaces,
         managed.workspaceId, managed.repositoryId, managed.checkoutId, managed.revision)) !== managed.knowledgeDigest)) throw invalidated();
       if (managed.workflow &&
@@ -223,6 +220,14 @@ export class HermesWorktreeService implements TaskDelegation {
     }
     return { enrollment, task, session, ...checkout, ...(managed && { managed }), mode,
       applicationCapacity: settings?.workerApplicationCapacity ?? 2 };
+  }
+
+  private heldIntake(managed: ManagedDelegation) {
+    const held = managed.heldCard;
+    if (held && held.board === this.board.intakeBoard) {
+      const current = this.store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId);
+      if (current?.intakeKey === held.intakeKey) return current.original;
+    }
   }
 
   private async admit(request: Request) {
@@ -259,7 +264,9 @@ export class HermesWorktreeService implements TaskDelegation {
     const { enrollment, task, session, identity, workspaceRoot } = admission;
     const { workspaceId, repositoryId, checkoutId, base } = enrollment;
     const [revision, worktreeRoot, supported] = await Promise.all([
-      resolveWorkerBase(identity, base), workerRootFor(workspaceRoot), this.board.supportsPreparedWorktrees(),
+      resolveWorkerBase(identity, base), workerRootFor(workspaceRoot), admission.managed?.heldCard
+        ? this.board.triageOwner.preparedCapability().then(({ available }) => available)
+        : this.board.supportsPreparedWorktrees(),
     ]);
     const qualified = admission.managed && await this.workers?.qualify(enrollment.assignee);
     if (!supported || (admission.managed && (admission.managed.revision !== revision ||
@@ -344,7 +351,13 @@ export class HermesWorktreeService implements TaskDelegation {
     let state = this.lifecycle.find(record.id);
     if (!state) throw uncertain();
     try {
-      const staged = await prepareWorkerWorktree(record);
+      let staged: NonNullable<Allocation["staged"]> = await prepareWorkerWorktree(record);
+      if (plan.admission.managed?.heldCard) {
+        const ownerIdentity = await this.board.triageOwner.checkoutIdentity(record.path);
+        if (!ownerIdentity) throw invalidated();
+        await verifyWorkerPreparation({ ...record, staged }).catch(() => { throw invalidated(); });
+        staged = { ...staged, ownerIdentity };
+      }
       const allocated = this.lifecycle.advance(state, { staged });
       if (!allocated) throw uncertain();
       state = allocated;
@@ -434,9 +447,24 @@ export class HermesWorktreeService implements TaskDelegation {
         "Use the prepared checkout. Edit only the approved paths:",
         ...plan.enrollment.ownedPaths.map((path) => "- " + path),
       ].join("\n");
+      const managed = plan.admission.managed;
+      const held = managed?.heldCard;
+      const intake = held && managed && this.heldIntake(managed);
+      const checkoutIdentity = state.record.staged?.ownerIdentity;
+      if (held && (!intake || !checkoutIdentity)) throw invalidated();
+      const adoption = held && intake && checkoutIdentity ? await this.board.prepareHeldCardAdoption(record.id, {
+        approval: expected, branch: record.branch, card: held.card, checkout: record.path, intakeKey: held.intakeKey,
+        preparedKey: record.id, receiver: record.assignee, revision: record.source.revision, checkoutIdentity,
+        title: intake.title, instructions: brief,
+        body: ticketIntakeBody(intake),
+      }) : undefined;
+      const reconciliation = adoption && {
+        operation: adoption.operation, digest: adoption.digest, approval: expected, card: adoption.scope.card,
+        intakeKey: adoption.scope.intakeKey, branch: record.branch, checkoutIdentity: adoption.scope.checkoutIdentity,
+      };
       let submitting;
       try {
-        if (plan.admission.managed) submitting = this.store.claimPreparedManagerDispatch(state, brief, authorizeClaim);
+        if (managed) submitting = this.store.claimPreparedManagerDispatch(state, brief, authorizeClaim, reconciliation);
         else {
           authorizeClaim();
           submitting = this.lifecycle.advance(state, { dispatch: "submitting" });
@@ -444,7 +472,14 @@ export class HermesWorktreeService implements TaskDelegation {
       } catch { throw reportingFailure ?? invalidated(); }
       if (!submitting) throw invalidated();
       state = submitting;
-      const receipt = await this.board.submitPreparedWorktree(scope(record), plan.task.title, brief);
+      let receipt;
+      if (adoption) {
+        const adopted = await this.board.adoptPreparedWorktree(adoption);
+        if (!("released" in adopted)) throw uncertain();
+        receipt = { taskId: adopted.card, status: adopted.released };
+      } else {
+        receipt = await this.board.submitPreparedWorktree(scope(record), plan.task.title, brief);
+      }
       const queued = this.lifecycle.advance(state, { dispatch: "queued", native: receipt });
       if (!queued) throw uncertain();
       return snapshot(queued.record);
@@ -748,7 +783,8 @@ export class HermesWorktreeService implements TaskDelegation {
     const { release, workerSettled, summary, collaboration: reported, attempts: _intervals, board: _board,
       blockLoop, triage, ...native } = observed;
     const reason = triage?.reason ?? summary;
-    const originalScope = !triage || (triage.title === managed?.title && triage.body === record.preparedBrief);
+    const expectedCard = managed && originalResumeCard(this.store, record, managed, this.board.intakeBoard);
+    const originalScope = !triage || (expectedCard && triage.title === expectedCard.title && triage.body === expectedCard.body);
     const resumeReview = managed && originalScope && native.status === "triage" && native.runId && workerSettled && blockLoop && reason
       ? { role: record.assignee, runId: native.runId, reason } : undefined;
     const settledFailure = Boolean(collaborative && workerSettled && native.outcome === "failed" && native.status !== "triage");

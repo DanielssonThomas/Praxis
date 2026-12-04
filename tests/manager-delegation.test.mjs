@@ -207,6 +207,7 @@ async function heldResumeFixture(t, blockKind = "needs_input") {
   const calls = [];
   let identity = "a".repeat(16) + ":" + "b".repeat(32);
   f.board.triageOwner = {
+    capability: async () => ({ available: true, capability: "conditional-triage-v3" }),
     checkoutIdentity: async (path) => path === worker.path ? identity : undefined,
     releaseAdmitted: async (admission) => {
       calls.push(admission);
@@ -1006,6 +1007,102 @@ test("Manager shows the confirmed native result after a dispatch response is los
   assert.equal(recovered.result.summary, "The recovered worker finished.");
   assert.equal((await f.approvals.list()).find((item) => item.requestId === requestId).state, "uncertain");
   assert.equal(f.board.submissions.length, 1);
+});
+
+test("the approved held-card dispatch retains its exact adoption when the native reply is lost", { timeout: 25_000 }, async (t) => {
+  const f = await fixture(t);
+  const { workspaceId } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  const board = f.board.intakeBoard = "fixture-intake-board";
+  const title = "Original held fixture";
+  const requirements = "Exact original body";
+  const { id: intakeKey } = f.store.ticketIntake.reserve(board, { workspaceId, requestId: "intake-fixture", title, requirements });
+  const card = "t_aabb1234";
+  assert.ok(f.store.ticketIntake.bind(intakeKey, card, true));
+
+  // Seed the server-owned binding that the separate held-card admission route will record.
+  const existing = f.store.managerDelegations.request(requestId);
+  const writer = new DatabaseSync(f.database);
+  try {
+    writer.prepare("UPDATE manager_delegation SET payload=? WHERE request_id=?")
+      .run(JSON.stringify({ ...existing, heldCard: { board, card, intakeKey } }), requestId);
+  } finally { writer.close(); }
+  const checkoutIdentity = "a".repeat(16) + ":" + "b".repeat(32);
+  let recordedIdentities = 0;
+  f.board.triageOwner = { preparedCapability: async () => ({ available: true }), checkoutIdentity: async (path) => {
+    recordedIdentities += 1;
+    assert.equal(f.store.workerWorktrees.findRequest(requestId).record.preparation, "preparing");
+    assert.match(await readFile(join(path, "marker.txt"), "utf8"), /Before/);
+    return checkoutIdentity;
+  } };
+  const digest = "d".repeat(64);
+  f.board.prepareHeldCardAdoption = async (operation, scope) => {
+    assert.deepEqual({ card: scope.card, intakeKey: scope.intakeKey, title: scope.title, body: scope.body },
+      { card, intakeKey, title, body: requirements });
+    assert.equal(scope.checkoutIdentity, checkoutIdentity);
+    assert.equal(f.store.workerWorktrees.findRequest(requestId).record.staged.ownerIdentity, checkoutIdentity);
+    return { operation, scope, digest };
+  };
+  let submissions = 0;
+  f.board.adoptPreparedWorktree = async ({ operation, scope }) => {
+    submissions += 1;
+    const stored = f.store.workerWorktrees.findRequest(requestId).record;
+    assert.equal(stored.dispatch, "submitting");
+    assert.deepEqual(stored.adoption, { operation, digest, card, intakeKey, branch: scope.branch,
+      approval: scope.approval, checkoutIdentity });
+    return { uncertain: "The test discarded the native response." };
+  };
+  const approved = await approveFixtureRequest(f, requestId);
+  assert.equal(approved.state, "uncertain");
+  assert.equal(submissions, 1);
+  assert.equal(recordedIdentities, 1);
+  assert.deepEqual(f.board.submissions, []);
+  const { adoption } = f.store.workerWorktrees.findRequest(requestId).record;
+  const resumed = new HermesWorktreeService(undefined, f.authority, f.database, f.digest, f.board, f.workers);
+  try {
+    f.board.observePreparedWorktree = async (scope) => {
+      assert.deepEqual(scope.adoption, adoption);
+      return { taskId: card, status: "running", activeRunId: "22", release: false, workerSettled: false };
+    };
+    await resumed.refreshManaged(workspaceId);
+    const recovered = f.store.workerWorktrees.findRequest(requestId).record;
+    assert.equal(recovered.dispatch, "queued");
+    assert.equal(recovered.native.taskId, card);
+    assert.deepEqual(recovered.adoption, adoption);
+    assert.equal(submissions, 1);
+    assert.deepEqual(f.board.submissions, []);
+    const reason = "The adopted ticket needs its retained checkout repaired.";
+    const triage = { boardPath: join(dirname(f.database), "fixture-board.sqlite"), title, body: requirements, reason,
+      blockKind: "needs_input" };
+    const held = { taskId: card, status: "triage", runId: "22", outcome: "failed", release: false, workerSettled: true,
+      blockLoop: true, summary: reason, triage };
+    let observed = { ...held, triage: { ...triage, body: recovered.preparedBrief } };
+    f.board.observePreparedWorktree = async (scope) => {
+      assert.deepEqual(scope.adoption, adoption);
+      return observed;
+    };
+    let releases = 0;
+    f.board.triageOwner = {
+      capability: async () => ({ available: true, capability: "conditional-triage-v2" }),
+      checkoutIdentity: async () => checkoutIdentity,
+      releaseAdmitted: async (admission) => {
+        releases += 1;
+        assert.deepEqual(admission.scope, { board: triage.boardPath, card, prior: 22, title, body: requirements,
+          receiver: recovered.assignee, checkout: recovered.path, checkoutIdentity, reason, guidance: "Keep the approved original scope." });
+        return { operation: admission.operation, digest: admission.digest, card, prior: 22, released: "todo" };
+      },
+    };
+    const input = { kind: "request_resume", workspaceId, requestId, runId: "22", submissionId: randomUUID(),
+      guidance: "Keep the approved original scope." };
+    assert.equal((await f.request(input)).status, 409, "The adopted card keeps its intake body, not the prepared instructions");
+    observed = held;
+    const result = await f.request(input);
+    assert.equal(result.status, 200);
+    assert.equal((await approveFixtureRequest(f, result.body.resumeRequestId)).state, "resolved");
+    assert.equal(releases, 1);
+    assert.equal(submissions, 1, "The intake card is neither recreated nor adopted a second time");
+  } finally { resumed.close(); }
 });
 
 test("an Activity request stays pending if its workspace changes during review", { timeout: 15_000 }, async (t) => {

@@ -1,5 +1,5 @@
 import { Component, ElementRef, computed, input, output, signal, viewChild } from "@angular/core";
-import type { KanbanIssueTarget } from "../../../generated/desktop-ipc";
+import type { KanbanForecastRequest, KanbanIssueTarget } from "../../../generated/desktop-ipc";
 import { nativeStatusLabel, taskTriggerId } from "./kanban.model";
 import type { KanbanColumn, KanbanTaskFeedback } from "./kanban.model";
 import { KanbanCardMolecule } from "./kanban-card-molecule.component";
@@ -22,6 +22,7 @@ export class KanbanBoardOrganism {
   readonly taskFeedback = input.required<KanbanTaskFeedback | null>();
   readonly refreshRequested = output<void>();
   readonly linkIssue = output<KanbanIssueTarget>();
+  readonly saveForecast = output<KanbanForecastRequest>();
   readonly openIssue = output<KanbanIssueTarget>();
   readonly invalidIssue = output<string>();
   protected readonly nativeStatusLabel = nativeStatusLabel;

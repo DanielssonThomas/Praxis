@@ -5,8 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { ApprovalError, type TaskDelegation } from "@praxis/approvals";
 import { actionSchema, contractVersion, eventIdSchema, eventSchema, workspaceIdSchema } from "@praxis/contracts";
 import type { RuntimeSessionSnapshot } from "@praxis/contracts";
-import type { HermesKanban } from "@praxis/kanban";
-import type { ManagerResume, OperationalStore } from "@praxis/state";
+import { ticketIntakeBody, type HermesKanban } from "@praxis/kanban";
+import { workerDispatchScope, type ManagedDelegation, type ManagerResume, type OperationalStore } from "@praxis/state";
 import { z } from "zod";
 import { localDelegationActor } from "./manager-delegation.js";
 import type { WorkerProfileAuthority } from "./manager-delegation.js";
@@ -27,6 +27,18 @@ export const resumeRequest = z.strictObject({
   runId: resumeRunId, submissionId: z.uuid(), guidance,
 });
 export type BeginResume = z.infer<typeof resumeRequest>;
+
+export function originalResumeCard(store: OperationalStore, worker: Worker, original: ManagedDelegation, intakeBoard: string) {
+  const { heldCard } = original;
+  const { adoption, preparedBrief } = worker;
+  if (!heldCard) return !adoption && preparedBrief ? { title: original.title, body: preparedBrief } : undefined;
+  if (!adoption || heldCard.board !== intakeBoard || heldCard.card !== worker.native?.taskId ||
+      adoption.card !== heldCard.card || adoption.intakeKey !== heldCard.intakeKey || adoption.branch !== worker.branch ||
+      adoption.checkoutIdentity !== worker.staged?.ownerIdentity || adoption.approval !== worker.scopeDigest) return;
+  const intake = store.ticketIntake.confirmedAdoption(heldCard.board, heldCard.card, original.workspaceId);
+  if (intake?.intakeKey !== heldCard.intakeKey) return;
+  return { title: intake.original.title, body: ticketIntakeBody(intake.original), source: intake.original.source, adoption };
+}
 
 const preparedLinks = z.object({
   site: z.string().min(1).max(2048), cloudId: z.string().min(1).max(256),
@@ -81,24 +93,30 @@ export class ManagerResumeService {
 
   private async descriptor(input: Pick<BeginResume, "requestId" | "workspaceId" | "runId" | "guidance">) {
     const { worker, original, jira } = this.requireScope(input.requestId, input.workspaceId);
-    const native = await this.board.observePreparedWorktree({
-      key: worker.id, path: worker.path, assignee: worker.assignee, taskId: worker.native!.taskId,
-    });
+    const expected = originalResumeCard(this.store, worker, original, this.board.intakeBoard);
+    if (!expected) throw invalidated();
+    const native = await this.board.observePreparedWorktree(workerDispatchScope(worker));
     if (native?.taskId !== worker.native?.taskId || !native?.triage || !native.workerSettled || !native.blockLoop ||
         native.status !== "triage" || native.runId !== input.runId ||
-        native.triage.title !== original.title || native.triage.body !== worker.preparedBrief) throw invalidated();
-    const checkoutIdentity = await this.board.triageOwner.checkoutIdentity(worker.path);
-    if (!checkoutIdentity) throw invalidated();
+        native.triage.title !== expected.title || native.triage.body !== expected.body) throw invalidated();
+    const owner = this.board.triageOwner;
+    const capability = await owner.capability();
+    const blockKind = native.triage.blockKind;
+    if (!capability.available || (blockKind === "transient" && capability.capability !== "conditional-triage-v3")) throw invalidated();
+    const checkoutIdentity = await owner.checkoutIdentity(worker.path);
+    if (!checkoutIdentity || (expected.adoption && expected.adoption.checkoutIdentity !== checkoutIdentity)) throw invalidated();
     const recoverySource = await workerRecoverySource(worker, original.ownedPaths).catch(() => { throw invalidated(); });
     const current = this.requireScope(input.requestId, input.workspaceId);
     if (current.worker.id !== worker.id || fingerprint(current.jira) !== fingerprint(jira)) throw invalidated();
     const scope: OwnerScope = {
       board: native.triage.boardPath, card: native.taskId, prior: Number(input.runId), title: native.triage.title,
       body: native.triage.body, receiver: worker.assignee, checkout: worker.path, checkoutIdentity,
-      reason: native.triage.reason, blockKind: native.triage.blockKind, guidance: input.guidance,
+      reason: native.triage.reason, guidance: input.guidance,
+      ...(capability.capability === "conditional-triage-v3" && { blockKind }),
     };
     const digest = fingerprint(Object.fromEntries((Object.keys(scope) as (keyof OwnerScope)[]).sort().map(key => [key, scope[key]])));
-    const scopeDigest = fingerprint([worker.id, worker.scopeDigest, worker.source, original.ownedPaths, recoverySource, jira, digest]);
+    const scopeDigest = fingerprint([worker.id, worker.scopeDigest, worker.source, original.ownedPaths, recoverySource,
+      expected.source, expected.adoption, jira, digest]);
     return { worker, jira, scope, digest, scopeDigest };
   }
 

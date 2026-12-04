@@ -59,11 +59,13 @@ def invoke():
         return {'unavailable': 'Unqualified Hermes revision or conditional owner source'}
     from hermes_cli import kanban_db as owner
     from hermes_cli.kanban_db_connect import connect_closing
-    if sys.argv[1:] == ['--capability']:
-        return {'capability': 'conditional-triage-v3', 'revision': pin['upstreamRevision'],
+    args = sys.argv[1:]
+    if args in (['--capability'], ['--prepared-capability']):
+        capability = 'conditional-prepared-adoption-v1' if args == ['--prepared-capability'] else 'conditional-triage-v2'
+        return {'capability': capability, 'revision': pin['upstreamRevision'],
                 'packageRevision': pin['packageRevision'], 'ownerSha256': pin['sourceSha256']['kanban_db.py']}
     data = sys.stdin.buffer.read(131073)
-    if sys.argv[1:] == ['--checkout-identity']:
+    if args == ['--checkout-identity']:
         from hermes_cli.praxis_owner_checkout import lock_checkout
         try:
             checkout = json.loads(data)
@@ -73,13 +75,17 @@ def invoke():
                 return {'checkoutIdentity': lock_checkout(checkout, handles)}
         except (OSError, ValueError, RecursionError):
             return {'unavailable': 'The physical checkout identity is unavailable'}
-    if len(data) > 131072 or sys.argv[1:]:
+    if len(data) > 131072 or args not in ([], ['--adopt-prepared']):
         return {'denied': 'descriptor'}
     try:
         request = json.loads(data)
     except (ValueError, RecursionError):
         return {'denied': 'descriptor'}
-    invalid = owner.validate_triage_admission(request)
+    if args:
+        validate, apply = owner.validate_prepared_admission, owner.adopt_admitted_prepared_card
+    else:
+        validate, apply = owner.validate_triage_admission, owner.resume_admitted_triage
+    invalid = validate(request)
     if invalid:
         return invalid
     board = owner.kanban_db_path(board=os.environ.get('HERMES_KANBAN_BOARD', 'default')).resolve(strict=True)
@@ -87,7 +93,7 @@ def invoke():
         return {'denied': 'board'}
     with connect_closing(db_path=board) as conn:
         try:
-            return owner.resume_admitted_triage(conn, request)
+            return apply(conn, request)
         except Exception:
             return {'uncertain': 'Reconcile the same operation before another admission'}
 

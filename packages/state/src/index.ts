@@ -25,8 +25,9 @@ import { initializeTicketForecasts, TicketForecasts } from "./ticket-forecasts.j
 import { CompletionActuals } from "./completion-actuals.js";
 export { TicketForecasts } from "./ticket-forecasts.js";
 import { initializeWorkspaces, WorkspaceRegistry, WorkspaceRegistryError } from "./workspaces.js";
-import { initializeWorkerWorktrees, WorkerWorktrees } from "./worker-worktrees.js";
+import { initializeWorkerWorktrees, WorkerWorktrees, type WorkerCardAdoption } from "./worker-worktrees.js";
 export type { ManagedWorkerResult } from "./worker-worktrees.js";
+export { workerDispatchScope } from "./worker-worktrees.js";
 import { initializeProviderInvestigations, ProviderInvestigations, InvestigationStoreError } from "./provider-investigation.js";
 import { WorkspaceRelocationConflict } from "./workspace-relocations.js";
 import { initializeManagerDelegations, ManagerDelegations } from "./manager-delegations.js";
@@ -385,7 +386,8 @@ export class OperationalStore {
     });
   }
 
-  claimPreparedManagerDispatch(current: Parameters<WorkerWorktrees["advance"]>[0], brief: string, authorize: () => void) {
+  claimPreparedManagerDispatch(current: Parameters<WorkerWorktrees["advance"]>[0], brief: string, authorize: () => void,
+      adoption?: WorkerCardAdoption) {
     const delegations = this.managerDelegations;
     const lifecycle = this.workerWorktrees;
     return this.#transaction(() => {
@@ -393,8 +395,15 @@ export class OperationalStore {
       if (!enrollment || enrollment.taskId !== current.record.taskId || enrollment.sessionId !== current.record.sessionId) {
         throw new OperationalStoreError("invalid_record", "The prepared dispatch is missing its exact local enrollment.");
       }
+      const held = enrollment.heldCard;
+      if (held ? !adoption || current.record.dispatch !== "unsubmitted" || current.record.adoption !== undefined ||
+          adoption.card !== held.card || adoption.intakeKey !== held.intakeKey || adoption.approval !== current.record.scopeDigest ||
+          adoption.branch !== current.record.branch || adoption.checkoutIdentity !== current.record.staged?.ownerIdentity
+        : adoption !== undefined) {
+        throw new OperationalStoreError("invalid_record", "The prepared dispatch is missing its exact held-card adoption.");
+      }
       authorize();
-      return lifecycle.advance(current, { dispatch: "submitting", preparedBrief: brief });
+      return lifecycle.advance(current, { dispatch: "submitting", preparedBrief: brief, ...(adoption && { adoption }) });
     });
   }
 

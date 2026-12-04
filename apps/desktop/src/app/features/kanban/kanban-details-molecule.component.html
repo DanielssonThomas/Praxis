@@ -19,6 +19,24 @@
       </section>
     }
 
+    @if (item.forecastEdit) {
+      <section aria-labelledby="kanban-forecast-title">
+        <h3 id="kanban-forecast-title">Supply a provisional forecast</h3>
+        <form class="forecast-form" aria-labelledby="kanban-forecast-title" (submit)="submitForecast($event, item)">
+          @for (unit of forecastUnits; track unit.name) {
+            <fieldset>
+              <legend>{{ unit.label }}{{ unit.required ? '' : ' (optional)' }}</legend>
+              <label>Low <input type="number" [name]="unit.name + '-low'" min="0" [step]="unit.step" [required]="unit.required"></label>
+              <label>High <input type="number" [name]="unit.name + '-high'" min="0" [step]="unit.step" [required]="unit.required"></label>
+            </fieldset>
+          }
+          <label>Forecast basis <textarea name="forecast-basis" rows="2" maxlength="500" required></textarea></label>
+          @if (forecastError(); as error) { <p role="alert">{{ error }}</p> }
+          <button praxisButton type="submit" [disabled]="busy()">Save forecast</button>
+        </form>
+      </section>
+    }
+
     @if (item.links.length || canLink() || providerMessage()) {
       <section aria-labelledby="kanban-issues-title">
         <h3 id="kanban-issues-title">GitHub issues</h3>

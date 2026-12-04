@@ -40,20 +40,30 @@ export type ManagedWorkerResult = {
   application?: WorkerApplicationReceipt;
 };
 
+export type WorkerCardAdoption = {
+  operation: string; digest: string; approval: string; card: string; intakeKey: string; branch: string; checkoutIdentity: string;
+};
+
 export type WorkerWorktreeRecord = {
   schemaVersion: 1; id: string; requestId: EventId; taskId: TaskId; sessionId: SessionId;
   source: Source; scopeDigest: string; board: string; assignee: string;
   path: string; branch: string; ownerPid: number;
   preparation: Preparation; dispatch: Dispatch; retention: Retention;
-  staged?: { rootAnchor: string; gitAnchor: string };
+  staged?: { rootAnchor: string; gitAnchor: string; ownerIdentity?: string };
   projectReadiness?: ProjectReadiness;
   preparedBrief?: string;
+  adoption?: WorkerCardAdoption;
   result?: ManagedWorkerResult;
   resumeReview?: { role: string; runId: string; reason: string };
   native?: { taskId: string; status: string; runId?: string; outcome?: "completed" | "failed" | "unknown" };
 };
 type Transition = Partial<Pick<WorkerWorktreeRecord,
-  "preparation" | "dispatch" | "retention" | "staged" | "projectReadiness" | "preparedBrief" | "result" | "native" | "ownerPid" | "resumeReview">>;
+  "preparation" | "dispatch" | "retention" | "staged" | "projectReadiness" | "preparedBrief" | "adoption" | "result" | "native" | "ownerPid" | "resumeReview">>;
+
+export function workerDispatchScope(record: WorkerWorktreeRecord) {
+  return { key: record.id, path: record.path, assignee: record.assignee, taskId: record.native?.taskId,
+    ...(record.adoption && { adoption: record.adoption }) };
+}
 
 export function initializeWorkerWorktrees(database: DatabaseSync): void {
   database.exec(`
@@ -121,12 +131,13 @@ export class WorkerWorktrees {
 
   preparedSession(session: SessionId, task: TaskId) {
     // Session and request are unique. Match immutable payload linkage before exposing the lookup scope.
-    return this.database.prepare(`SELECT id AS key, path, json_extract(payload,'$.assignee') AS assignee,
-      json_extract(payload,'$.dispatch') AS dispatch, json_extract(payload,'$.native.taskId') AS taskId,
-      json_extract(payload,'$.native.status') AS status FROM worker_worktree WHERE session_id=? AND task_id=?
+    const row = this.database.prepare(`SELECT payload FROM worker_worktree WHERE session_id=? AND task_id=?
       AND session_id=json_extract(payload,'$.sessionId') AND task_id=json_extract(payload,'$.taskId')
       AND request_id=json_extract(payload,'$.requestId') AND id=json_extract(payload,'$.id') AND path=json_extract(payload,'$.path')`).get(session, task) as
-      { key: string; path: string; assignee: string; dispatch: Dispatch; taskId: string | null; status: string | null } | undefined;
+      { payload: string } | undefined;
+    if (!row) return;
+    const record = JSON.parse(row.payload) as WorkerWorktreeRecord;
+    return { ...workerDispatchScope(record), dispatch: record.dispatch, status: record.native?.status };
   }
 
   findRequest(id: EventId) {

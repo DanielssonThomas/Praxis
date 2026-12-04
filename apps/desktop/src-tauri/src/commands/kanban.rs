@@ -1,4 +1,7 @@
-use crate::models::kanban::{KanbanBoard, KanbanError, KanbanIssueTarget, KanbanLinkReceipt};
+use crate::models::kanban::{
+    KanbanBoard, KanbanError, KanbanForecastReceipt, KanbanForecastRequest, KanbanIssueTarget,
+    KanbanLinkReceipt,
+};
 use crate::services::host_http::HostClient;
 use crate::services::kanban::{KanbanService, open_issue_in_browser};
 use crate::state::{host::ManagedHost, operator::OperatorSessions};
@@ -40,6 +43,19 @@ pub(crate) async fn kanban_intake(
     };
     KanbanService::new(&client, &host)
         .post_intake(sessions.get(SCOPE), path, request, 2048)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn kanban_save_forecast(
+    request: KanbanForecastRequest,
+    host: State<'_, ManagedHost>,
+    client: State<'_, HostClient>,
+    sessions: State<'_, OperatorSessions>,
+) -> Result<KanbanForecastReceipt, KanbanError> {
+    KanbanService::new(&client, &host)
+        .save_forecast(sessions.get(SCOPE), request)
         .await
 }
 

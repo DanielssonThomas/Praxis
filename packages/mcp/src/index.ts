@@ -169,9 +169,9 @@ export async function inspectScopedWorker({ store, runtime, managedBoard }: Pick
     if (!prepared) return unavailable('No native assignment is bound to this session.');
     permitTask(grant, session.taskId);
     if (prepared.dispatch === 'unsubmitted') return unavailable('Prepared work is unsubmitted; no native card has been created.');
-    const { key, path, assignee, taskId } = prepared;
+    const { key, path, assignee, taskId, adoption } = prepared;
     if (!taskId || !/^t_[a-f0-9]{8,64}$/.test(taskId)) return unavailable('No confirmed native card is recorded.');
-    const live = managedBoard && await inspectNativeWorktree(managedBoard.home, managedBoard.slug, { key, path, assignee, taskId });
+    const live = managedBoard && await inspectNativeWorktree(managedBoard.home, managedBoard.slug, { key, path, assignee, taskId, adoption });
     if (!live) return { session, runtime: { availability: 'unavailable' as const, provenance: 'cached', taskId,
       status: cardStatus.safeParse(prepared.status).data ?? 'unknown', reason: 'No matching live card observation is available.' } };
     const runId = live.activeRunId ?? (live.workerSettled ? live.runId : undefined);
@@ -214,7 +214,7 @@ async function captureManaged(store: OperationalStore, board: NonNullable<Option
     assert(stages.length === 3 && evaluation.stage === 'evaluation' && decision.stage === 'decision' && settlement.stage === 'settlement');
     assert(evaluation.value.mode === 'approval' && decision.value.kind === 'approve' && evaluation.value.approval.actionId === action.id && decision.value.approvalId === evaluation.value.approval.id);
     assert(evaluation.value.scopeDigest === record.scopeDigest && decision.value.scopeDigest === record.scopeDigest && settlement.value.outcome === 'resolved' && settlement.value.native.sessionId === sessionId && settlement.value.native.taskId === taskId);
-    const live=await inspectNativeWorktree(board.home,board.slug,{key:record.id,path:record.path,assignee:record.assignee,taskId:record.native.taskId});
+    const live=await inspectNativeWorktree(board.home,board.slug,{key:record.id,path:record.path,assignee:record.assignee,taskId:record.native.taskId,adoption:record.adoption});
     assert(live?.activeRunId && live.status === 'running' && live.taskId === record.native.taskId);
     return {record, paths:enrolled.ownedPaths, revision, runId:live.activeRunId, approval:evaluation.value.approval.id};
   };

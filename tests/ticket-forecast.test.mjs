@@ -205,3 +205,84 @@ test("partial history uses supplied baseline for missing units and preserves oth
     assert.deepEqual({ ...database.prepare("SELECT * FROM observed_actuals").get() }, { card_id: "t_abcd1234", units: 77 });
   } finally { database.close(); store.close(); }
 });
+
+test("an operator baseline preserves exact forecast identity and retries atomically across reopen", () => {
+  const dir = mkdtempSync(join(tmpdir(), "praxis-operator-forecast-"));
+  const file = join(dir, "state.sqlite");
+  let store = new OperationalStore(file);
+  try {
+    const request = {
+      ...identity, workspaceId: "workspace_fixture", requestId: "2bffb930-c49d-4ed1-b558-7555d3223634",
+      expectedRevision: 1, basis: "Operator planning assumption",
+      ranges: { activeMinutes: { low: 2, high: 5 }, elapsedMinutes: { low: 10, high: 20 },
+        inputTokens: { low: 100, high: 120 }, outputTokens: { low: 20, high: 30 } },
+    };
+    const original = store.ticketForecasts.append({ schemaVersion: 1, identity, dimensions: null,
+      ranges: {}, comparableCount: 0, confidence: "provisional", basis: "No comparable measurements",
+      createdAt: new Date().toISOString(), cost: { kind: "unknown_rate" } });
+    assert.deepEqual(store.ticketForecasts.saveOperatorBaseline(request, () => false), { status: "unauthorized" });
+    const saved = store.ticketForecasts.saveOperatorBaseline(request, () => true);
+    assert.equal(saved.status, "saved");
+    assert.equal(saved.forecast.revision, 2);
+    assert.deepEqual(saved.forecast.identity, identity);
+    assert.deepEqual(saved.forecast.ranges, request.ranges);
+    assert.equal(saved.forecast.cost.kind, "unknown_rate");
+    assert.equal(saved.forecast.confidence, "provisional");
+    store.close();
+    store = new OperationalStore(file);
+    assert.deepEqual(store.ticketForecasts.saveOperatorBaseline(request, () => true), saved);
+    assert.deepEqual(store.ticketForecasts.saveOperatorBaseline({ ...request, basis: "Changed request" }, () => true), { status: "stale" });
+    assert.deepEqual(store.ticketForecasts.saveOperatorBaseline({ ...request, requestId: "9af33a82-74ac-44e1-9ae3-a5adff7ba32f" }, () => true), { status: "stale" });
+    assert.throws(() => store.ticketForecasts.saveOperatorBaseline({ ...request, ranges: { ...request.ranges,
+      inputTokens: { low: 0.1, high: 2 } } }, () => true));
+    assert.deepEqual(store.ticketForecasts.history(identity), [original, saved.forecast]);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("late workspace dimensions do not erase an operator baseline before comparable observations", async (t) => {
+  const { enrollNativeForecast } = await import("@praxis/kanban/http");
+  const { readTicketEstimate } = await import("../packages/shell/dist/ticket-forecast-queue.js");
+  const directory = mkdtempSync(join(tmpdir(), "praxis-late-forecast-"));
+  const database = join(directory, "state.sqlite");
+  let store = new OperationalStore(database);
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const workspaceId = "workspace_late_forecast";
+  const workspace = { name: "Late metadata", root: directory, kind: "personal", mode: "existing" };
+  store.workspaces.register(store.workspaces.beginPreparation(workspace), {
+    ...workspace, id: workspaceId, schemaVersion: 1, onboarding: { discovery: "ready", managerInit: "skipped" },
+  });
+  const reader = { intakeBoard: "fixture", worktreeBoard: "managed", forecastBoard: identity.board };
+  const bind = (cardId) => {
+    const receipt = store.ticketIntake.reserve(reader.intakeBoard, { workspaceId, requestId: cardId, title: "Held work", requirements: "Fixture" });
+    store.ticketIntake.bind(receipt.id, cardId, true);
+    return enrollNativeForecast(store, reader, cardId, workspaceId);
+  };
+  bind(identity.cardId);
+  const ranges = { activeMinutes: { low: 2, high: 5 }, elapsedMinutes: { low: 6, high: 10 } };
+  assert.equal(store.ticketForecasts.saveOperatorBaseline({ ...identity, workspaceId, expectedRevision: 1, ranges,
+    requestId: "0b2f2919-be66-4bdb-b4a3-dd7cce58bee1", basis: "Operator supplied an initial range" }, () => true).status, "saved");
+  store.workspaces.registerRepositories(workspaceId, [{ path: directory, label: "Fixture", alias: "Fixture", repositoryAnchor: null,
+    checkoutAnchor: null, checkoutRootAnchor: "fixture", remoteKey: null }]);
+  store.managerDelegations.selectProfile(workspaceId, { name: "worker", provider: "fixture", model: "model-a", identity: "b".repeat(64) });
+  store.close();
+  store = new OperationalStore(database);
+  const { attribution } = enrollNativeForecast(store, reader, identity.cardId, workspaceId);
+  const estimate = readTicketEstimate();
+  const view = estimate(store, identity, true, () => [], attribution);
+  assert.equal(store.ticketForecasts.history(identity).length, 2);
+  assert.match(JSON.stringify(view[1]), /Operator supplied an initial range.*2–5.*6–10/);
+
+  const comparable = "t_1234abcd";
+  bind(comparable);
+  store.completionActuals.observe({ schemaVersion: 1, taskId: "task_sample_late", sessionId: "session_sample_late",
+    ticket: { ...identity, cardId: comparable }, runtime: "hermes", model: "model-a", attemptId: "1", runId: "1",
+    startedAt: "2026-12-01T10:00:00Z", endedAt: "2026-12-01T10:20:00Z" });
+  estimate(store, identity, true, () => [comparable], attribution);
+  const updated = store.ticketForecasts.history(identity);
+  assert.equal(updated.length, 3);
+  assert.deepEqual(updated[2].ranges, { activeMinutes: { low: 2, high: 5 }, elapsedMinutes: { low: 10, high: 30 } });
+  assert.equal(updated[2].dimensionBasis, "workspace_profile");
+});

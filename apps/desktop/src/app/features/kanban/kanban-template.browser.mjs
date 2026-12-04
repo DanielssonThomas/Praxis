@@ -7,17 +7,31 @@ const { open, capture } = desktopBrowserSuite();
 function installFixture(initial) {
   let tasks = initial.tasks;
   let unlocked = false;
+  const forecastRequests = [];
   window.isTauri = true;
-  window.kanbanFixture = { replaceTasks(replacement) { tasks = replacement; } };
+  window.kanbanFixture = { forecastRequests, replaceTasks(replacement) { tasks = replacement; } };
   // The browser fixture supplies synthetic projections through the production Tauri entry points.
   window.__TAURI_INTERNALS__ = {
-    async invoke(command) {
+    async invoke(command, args) {
       switch (command) {
         case "host_status": return { stage: "ready", nodeVersion: "24.22.3" };
         case "kanban_list":
           if (initial.setupRequired) throw { kind: "setup_required" };
           if (!unlocked) throw { kind: "operator_required" };
           return { tasks, provider: { available: true } };
+        case "kanban_save_forecast": {
+          const request = args.request;
+          forecastRequests.push(request);
+          if (initial.failFirstForecast && forecastRequests.length === 1) throw new Error("Fixture response lost");
+          tasks = tasks.map((task) => task.nativeId !== request.cardId ? task : {
+            ...task, estimate: [
+              ...task.estimate, { heading: "Revised estimate", rows: [
+                { label: "Basis", value: request.basis }, { label: "Marginal cost", value: "Unavailable — no applicable tariff" },
+              ] },
+            ],
+          });
+          return { nativeId: request.cardId, revision: request.expectedRevision + 1 };
+        }
         case "kanban_unlock":
           unlocked = true;
           return { tasks, provider: { available: true } };
@@ -187,4 +201,32 @@ test("refresh follows the same task across lanes and removal returns focus to th
   await page.getByText("The selected task is no longer on the board.", { exact: true }).waitFor();
   assert.equal(await focused(board), true);
   assert.equal(await trigger.count(), 0);
+});
+
+test("the forecast form sends the same approved operation after a lost response", async (t) => {
+  const estimate = [{ heading: "Original estimate", rows: [{ label: "Basis", value: "No comparable measurements" }] }];
+  const forecastEdit = { workspaceId: "workspace_fixture", board: "default", expectedRevision: 1 };
+  const page = await openKanban(t, wide, "kanban-operator-forecast", { tasks: [{ ...release, estimate, forecastEdit }], failFirstForecast: true });
+  await unlock(page);
+  await page.getByRole("button", { name: release.task.title, exact: true }).click();
+  const detail = page.getByRole("dialog", { name: release.task.title });
+  const form = detail.getByRole("form", { name: "Supply a provisional forecast" });
+  for (const [label, low, high] of [["Active time (minutes)", "15", "30"], ["Elapsed time (minutes)", "30", "60"], ["Input tokens (optional)", "0", "100"]]) {
+    const group = form.getByRole("group", { name: label, exact: true });
+    await group.getByLabel("Low").fill(low);
+    await group.getByLabel("High").fill(high);
+  }
+  await form.getByLabel("Forecast basis").fill("Operator estimate from the handoff");
+  await form.getByRole("button", { name: "Save forecast" }).click();
+  await detail.getByRole("status").getByText(/Retry or refresh/).waitFor();
+  await form.getByRole("button", { name: "Save forecast" }).click();
+  await detail.getByRole("status").getByText("Forecast revision 2 saved.").waitFor();
+  const requests = await page.evaluate(() => window.kanbanFixture.forecastRequests);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0], requests[1]);
+  assert.deepEqual(requests[0].ranges, { activeMinutes: { low: 15, high: 30 }, elapsedMinutes: { low: 30, high: 60 }, inputTokens: { low: 0, high: 100 } });
+  assert.equal(requests[0].cardId, release.nativeId);
+  await detail.getByRole("region", { name: "Original estimate" }).getByText("No comparable measurements").waitFor();
+  await detail.getByRole("region", { name: "Revised estimate" }).getByText("Unavailable — no applicable tariff").waitFor();
+  await capture(page, "kanban-operator-forecast");
 });
