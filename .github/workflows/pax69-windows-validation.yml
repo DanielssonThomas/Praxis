@@ -11,8 +11,8 @@ jobs:
   installer:
     runs-on: windows-2025
     env:
-      PRAXIS_VALIDATION_SOURCE: fb15fa348b2d87bd1f13a5911a31c70d37bdc7c2
-      PRAXIS_VALIDATION_TREE: 56b8ac29622fc52e2e1bc1a99dc062df69250f54
+      PRAXIS_VALIDATION_SOURCE: 41222476ea2cf735dc1edafae54e82cce028949a
+      PRAXIS_VALIDATION_TREE: 92e32e31cc1e0d7cb49658a066a45eebfab09d42
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -32,10 +32,10 @@ jobs:
           if (git status --porcelain --untracked-files=no) { throw 'Validation checkout is not clean' }
           $configuration = 'apps/desktop/src-tauri/tauri.conf.json'
           $value = Get-Content -LiteralPath $configuration -Raw | ConvertFrom-Json -AsHashtable
-          $value.productName = 'Praxis PAX69 QA'
-          $value.identifier = 'app.praxis.pax69qa'
-          $value.mainBinaryName = 'praxis-pax69-preview'
-          $value.app.appDirectoriesOverride = 'D:/p69qa/app-data'
+          $value.productName = 'Praxis PAX69 Combined QA'
+          $value.identifier = 'app.praxis.pax69combined'
+          $value.mainBinaryName = 'praxis-pax69-combined'
+          $value.app.appDirectoriesOverride = 'D:/p69combined/app-data'
           $value.bundle.windows = @{ nsis = @{ installMode = 'currentUser' } }
           $value | ConvertTo-Json -Depth 40 | Set-Content -LiteralPath $configuration -Encoding utf8NoBOM
           $output = Join-Path $env:RUNNER_TEMP 'pax69-disposable-package'
@@ -60,7 +60,7 @@ jobs:
             installer = $candidates[0].Name
             os = [Environment]::OSVersion.Version.ToString()
             node = (node --version)
-            identifier = 'app.praxis.pax69qa'
+            identifier = 'app.praxis.pax69combined'
             installerMode = 'currentUser'
           } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'manifest.json')
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
