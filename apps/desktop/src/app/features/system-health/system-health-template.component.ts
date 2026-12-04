@@ -1,0 +1,115 @@
+import { DatePipe, DOCUMENT } from "@angular/common";
+import { Component, computed, DestroyRef, inject, signal } from "@angular/core";
+import { RouterLink } from "@angular/router";
+import { DesktopBridge } from "../../native/desktop-bridge.service";
+import { HostLaunchService } from "../../native/host-launch.service";
+import { ButtonAtom } from "../../ui/button/button-atom.component";
+
+import { features, states, type Health } from "./system-health.model";
+
+@Component({
+  selector: "praxis-system-health",
+  imports: [ButtonAtom, DatePipe, RouterLink],
+  templateUrl: "./system-health-template.component.html",
+  styleUrl: "./system-health-template.component.css",
+})
+export class SystemHealthTemplate {
+  private readonly desktop = inject(DesktopBridge);
+  private readonly document = inject(DOCUMENT);
+  private readonly host = inject(HostLaunchService);
+  protected readonly snapshot = signal<Health | undefined>(undefined);
+  protected readonly checking = signal(false);
+  protected readonly result = signal("");
+  protected readonly rows = computed(() => this.snapshot()?.checks.map(check => ({
+    ...check, ...features[check.id], status: states[check.state],
+  })) ?? []);
+  protected readonly available = this.desktop.available;
+  protected readonly canRetry = this.host.canRetry;
+  protected readonly time = signal(Math.floor(Date.now() / 1000));
+  private destroyed = false;
+
+  constructor() {
+    const clock = setInterval(() => this.time.set(Math.floor(Date.now() / 1000)), 30_000);
+    inject(DestroyRef).onDestroy(() => {
+      this.destroyed = true;
+      clearInterval(clock);
+    });
+    if (this.available) void this.refresh();
+  }
+
+  protected async refresh(repair = false): Promise<void> {
+    if (this.checking()) return;
+    this.checking.set(true);
+    this.result.set(repair ? "Retrying the local host…" : "Checking system health…");
+    const before = this.snapshot();
+    try {
+      if (repair) await this.host.retry();
+      let response = await this.desktop.inspectSystemHealth();
+      if (repair) {
+        for (let attempt = 0; attempt < 8 && !this.destroyed && response.status === "ok"
+          && response.data.checks[0]?.state === "starting"; attempt++) {
+          await new Promise(resolve => setTimeout(resolve, 250));
+          response = await this.desktop.inspectSystemHealth();
+        }
+      }
+      if (response.status === "error") throw new Error("Unavailable diagnostic");
+      const report = response.data;
+      if (this.destroyed) return;
+      if (report.checks[0]?.state === "ready") await this.observeSetup(report);
+      if (this.destroyed) return;
+      this.snapshot.set(report);
+      const changes = before && report.checks.flatMap(check => {
+        const previous = before.checks.find(entry => entry.id === check.id);
+        return previous && previous.state !== check.state
+          ? [`${features[check.id].label} changed from ${states[previous.state].toLowerCase()} to ${states[check.state].toLowerCase()}.`]
+          : [];
+      });
+      this.result.set(changes?.join(" ") || (before ? "Checks finished. No availability changed." : "Checks finished."));
+    } catch {
+      if (!this.destroyed) this.result.set("The desktop could not read system health. Run checks again.");
+    } finally {
+      if (!this.destroyed) this.checking.set(false);
+    }
+  }
+
+  private async observeSetup(report: Health): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const setup = await Promise.race([
+        this.desktop.inspectSetup().catch(() => undefined),
+        new Promise<undefined>(resolve => { timer = setTimeout(resolve, 2_000); }),
+      ]);
+      if (setup?.status !== "ok") return;
+      for (const check of report.checks) {
+        if (check.id === "provider") check.state = setup.data.provider === "ready" ? "ready" : "unconfigured";
+        if (check.id === "workers" && setup.data.workerReady) check.state = "ready";
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  protected exportHealth(): void {
+    const health = this.snapshot();
+    if (!health) return;
+    const failure = health.lastHostFailure;
+    const exported = {
+      schemaVersion: 1,
+      version: health.version,
+      channel: health.channel,
+      checks: health.checks.map(({ id, state, checkedAt, observedAt }) => ({ id, state, checkedAt, observedAt })),
+      lastHostFailure: failure && {
+        unixSeconds: failure.unixSeconds,
+        phase: failure.phase,
+        cause: failure.cause.kind === "exitCode" ? { kind: "exitCode", value: failure.cause.value } : { kind: failure.cause.kind },
+      },
+    };
+    const link = this.document.createElement("a");
+    const url = URL.createObjectURL(new Blob([JSON.stringify(exported, null, 2)], { type: "application/json" }));
+    link.href = url;
+    link.download = "praxis-system-health.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1_000);
+    this.result.set("Redacted diagnostics are ready to save.");
+  }
+}

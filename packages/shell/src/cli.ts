@@ -22,6 +22,7 @@ import { workspaceRoutesFromEnv } from "./workspaces.js";
 import { providerInvestigationRoutesFromEnv } from "./provider-investigation.js";
 import { managerKnowledgeBriefing, projectKnowledgeRoutesFromEnv } from "./project-knowledge.js";
 
+import { desktopSystemHealth } from "./system-health.js";
 import { mirrorChanges } from "./jira-investigation.js";
 
 const desktopLaunch = process.env.PRAXIS_DESKTOP_HOST === "1";
@@ -138,16 +139,25 @@ const assets = new Map([
   }],
 ]);
 
+async function managerStatus() {
+  const connection = await managerForeground.connection();
+  return connection === "connected" && desktopConnection && !await desktopConnection.ready() ? "unavailable" : connection;
+}
+
+const systemHealth = desktopLaunch && desktopSystemHealth({
+  managerStatus, workspaces, workers: desktopConnection?.workers, settingsFile: config,
+  worktreesEnabled: Boolean(hermesWorktrees), approvalsEnabled: Boolean(activity),
+  boardEnabled: Boolean(kanban), reportsEnabled: Boolean(reports),
+});
+
 async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  if (systemHealth && await systemHealth(request, response)) return;
   if (desktopLaunch && request.url === "/api/desktop/status") {
     if (request.method !== "GET") {
       response.writeHead(405, { Allow: "GET" }).end();
       return;
     }
-    let managerConnection = await managerForeground.connection();
-    if (managerConnection === "connected" && desktopConnection && !await desktopConnection.ready()) {
-      managerConnection = "unavailable";
-    }
+    const managerConnection = await managerStatus();
     response.writeHead(200, {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",

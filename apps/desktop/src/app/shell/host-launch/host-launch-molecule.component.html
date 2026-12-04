@@ -1,3 +1,6 @@
+@if (healthEntry()) {
+  <a routerLink="/health">System health</a>
+}
 @if (host.native && !historyOnly()) {
   <p role="status" [attr.title]="host.runtimeVersion() ? 'Node.js ' + host.runtimeVersion() : null">
     {{ host.status() ?? "Local Praxis host ready." }}

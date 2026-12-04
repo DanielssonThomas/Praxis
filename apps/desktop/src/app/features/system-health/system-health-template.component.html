@@ -1,0 +1,50 @@
+<header>
+  <h1>System health</h1>
+  @if (snapshot(); as report) {
+    <p>Praxis {{ report.version }} · {{ report.channel }}</p>
+  }
+</header>
+@if (available) {
+  <div class="actions">
+    <button praxisButton type="button" [disabled]="checking()" (click)="refresh()">Run checks</button>
+    @if (canRetry()) {
+      <button praxisButton type="button" [disabled]="checking()" (click)="refresh(true)">Retry local host</button>
+    }
+    <button praxisButton type="button" [disabled]="checking() || !snapshot()" (click)="exportHealth()">Export redacted diagnostics</button>
+    <a routerLink="/setup">Open Setup</a>
+  </div>
+  <p role="status" aria-atomic="true">{{ result() }}</p>
+  @if (snapshot()?.lastHostFailure; as failure) {
+    <section class="failure" aria-labelledby="health-host-failure">
+      <h2 id="health-host-failure">Last local host failure</h2>
+      <p>{{ failure.unixSeconds * 1000 | date:'medium' }} · {{ failure.phase === 'startup' ? 'During startup' : 'After startup' }}</p>
+      <p>@switch (failure.cause.kind) {
+        @case ('exitCode') { Host exited with code {{ failure.cause.value }}. }
+        @case ('terminated') { Host terminated without an exit code. }
+        @case ('resourcesMissing') { Packaged host files were missing. }
+        @case ('runtimePreparation') { The local runtime could not be prepared. }
+        @case ('spawn') { The host process could not start. }
+        @case ('monitor') { The desktop could not monitor the host process. }
+        @case ('readiness') { The host did not report readiness. }
+        @case ('timeout') { Host startup timed out. }
+      }</p>
+    </section>
+  }
+  <div class="checks" [attr.aria-busy]="checking()">
+    @for (row of rows(); track row.id) {
+      <section [attr.aria-labelledby]="'health-' + row.id">
+        <h2 [id]="'health-' + row.id">{{ row.label }}</h2>
+        <p><strong>{{ row.status }}</strong></p>
+        <p>Last checked {{ row.checkedAt * 1000 | date:'medium' }}</p>
+        <p>{{ row.state === 'stale' || time() - row.checkedAt > 180 ? 'Stale observation' : 'Current observation' }}</p>
+        @if (row.observedAt !== undefined) {
+          <p>Last sync {{ row.observedAt * 1000 | date:'medium' }}</p>
+        }
+        <p>{{ row.impact }}</p>
+        <p>{{ row.state === 'ready' ? 'No action needed.' : row.action }}</p>
+      </section>
+    }
+  </div>
+} @else {
+  <p>Open Praxis Desktop to run local health checks.</p>
+}

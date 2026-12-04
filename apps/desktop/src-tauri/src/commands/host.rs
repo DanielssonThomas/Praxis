@@ -5,8 +5,10 @@ use crate::models::setup::{
     SetupCatalogRequest, SetupCodexRequest, SetupCodexStatus, SetupInventory, SetupModelCatalog,
     SetupProgress, SetupProviderPage, SetupRequest,
 };
+use crate::models::system_health::SystemHealth;
 use crate::services::host_http::HostClient;
 use crate::services::setup::{DesktopSetup, open_provider_page, settle_manager, setup_failed};
+use crate::services::system_health;
 use crate::state::host::ManagedHost;
 use std::time::Duration;
 use tauri::{AppHandle, Manager, State, ipc::Channel};
@@ -38,6 +40,16 @@ pub(crate) async fn host_status(
 #[specta::specta]
 pub(crate) fn host_diagnostics(host: State<'_, ManagedHost>) -> Option<HostFailureRecord> {
     host.last_failure()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn inspect_system_health(
+    app: AppHandle,
+    host: State<'_, ManagedHost>,
+    client: State<'_, HostClient>,
+) -> Result<SystemHealth, IpcError> {
+    Ok(system_health::inspect(&host, &client, app.package_info().version.to_string()).await)
 }
 
 #[tauri::command]

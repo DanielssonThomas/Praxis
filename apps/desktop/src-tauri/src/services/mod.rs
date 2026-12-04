@@ -13,6 +13,7 @@ pub(crate) mod session_control;
 pub(crate) mod settings;
 pub(crate) mod setup;
 mod setup_codex;
+pub(crate) mod system_health;
 pub(crate) mod update;
 #[cfg(windows)]
 mod windows_runtime;

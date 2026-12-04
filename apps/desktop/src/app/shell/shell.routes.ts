@@ -6,6 +6,7 @@ import { DailyPlanTemplate } from "../features/daily-plan";
 import { KanbanTemplate } from "../features/kanban";
 import { ReportsTemplate } from "../features/reports";
 import { SetupActivity, SetupGuideOrganism } from "../features/setup";
+import { SystemHealthTemplate } from "../features/system-health";
 import { SettingsTemplate } from "../features/settings";
 import { managerView, views } from "./shell-navigation";
 import { WorkspaceAccessService } from "./workspace-access.service";
@@ -24,13 +25,14 @@ const workspaceAvailable: CanMatchFn = () => inject(WorkspaceAccessService).canO
 const setupIdle: CanDeactivateFn<SetupGuideOrganism> = () => !inject(SetupActivity).busy();
 
 export const routes: Routes = [
+  { path: "health", component: SystemHealthTemplate, title: "System health — Praxis" },
   {
     path: "",
     canMatch: [workspaceAvailable],
     children: [
-      ...views.map(({ id, label }) => ({
+      ...views.flatMap(({ id, label }) => id === "health" ? [] : [{
         path: id, component: pages[id], title: `${label} — Praxis`, ...(id === "setup" ? { canDeactivate: [setupIdle] } : {}),
-      })),
+      }]),
       { path: "", pathMatch: "full", redirectTo: managerView.id },
       { path: "**", redirectTo: managerView.id },
     ],
