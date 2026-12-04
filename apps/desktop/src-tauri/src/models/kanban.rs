@@ -252,6 +252,21 @@ pub(crate) struct KanbanProvider {
 pub(crate) struct KanbanBoard {
     pub(crate) tasks: Vec<KanbanTask>,
     pub(crate) provider: KanbanProvider,
+    #[serde(rename = "selectedWorkspaceId", skip_serializing_if = "Option::is_none")]
+    selected_workspace_id: Option<String>,
+    #[serde(rename = "firstTicket", skip_serializing_if = "Option::is_none")]
+    first_ticket: Option<FirstTicket>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FirstTicket {
+    workspace_id: String,
+    board: String,
+    receipt_id: String,
+    request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, Type)]
@@ -322,6 +337,8 @@ pub(crate) struct HeldIntakeRequest {
     source: Option<IntakeSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_run: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Type)]
@@ -340,9 +357,23 @@ pub(crate) enum HeldRecoveryAction {
 }
 
 #[derive(Debug, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct FirstTicketRecoveryRequest {
+    action: FirstTicketRecoveryAction,
+    workspace_id: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FirstTicketRecoveryAction {
+    ResumeFirstTicket,
+}
+
+#[derive(Debug, Deserialize, Serialize, Type)]
 #[serde(untagged)]
 pub(crate) enum HeldIntakeOperation {
     Recovery(HeldRecoveryRequest),
+    FirstTicketRecovery(FirstTicketRecoveryRequest),
     Submit(HeldIntakeRequest),
 }
 

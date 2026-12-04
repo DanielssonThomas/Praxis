@@ -6,6 +6,8 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivityPanelOrganism, ActivityService } from "../features/activity";
 import { SetupActivity, SetupGuideOrganism, WorkspaceEnrollmentOrganism } from "../features/setup";
 import { DesktopBridge } from "../native/desktop-bridge.service";
+import { ButtonAtom } from "../ui/button/button-atom.component";
+import { FirstTicketIntent } from "../ui/ticket-intake/first-ticket-intent.service";
 import { CommandBarMolecule } from "./command-bar/command-bar-molecule.component";
 import { MANAGER_COMMANDS } from "./manager-commands";
 import { HostLaunchMolecule } from "./host-launch/host-launch-molecule.component";
@@ -16,7 +18,7 @@ import { WorkspaceAccessService } from "./workspace-access.service";
 
 @Component({
   selector: "praxis-shell",
-  imports: [RouterOutlet, ActivityPanelOrganism, CommandBarMolecule, HostLaunchMolecule, SetupGuideOrganism, ShellMenuOrganism, WorkspaceEnrollmentOrganism],
+  imports: [RouterOutlet, ActivityPanelOrganism, ButtonAtom, CommandBarMolecule, HostLaunchMolecule, SetupGuideOrganism, ShellMenuOrganism, WorkspaceEnrollmentOrganism],
   templateUrl: "./shell-template.component.html",
   styleUrl: "./shell-template.component.css",
 })
@@ -31,6 +33,7 @@ export class ShellTemplate {
   private readonly title = inject(Title);
   protected readonly access = inject(WorkspaceAccessService);
   protected readonly navigation = inject(ShellNavigationService);
+  protected readonly firstTicket = inject(FirstTicketIntent);
   protected readonly activity = inject(ActivityService);
   protected readonly views = views;
   protected readonly feedback = signal("");

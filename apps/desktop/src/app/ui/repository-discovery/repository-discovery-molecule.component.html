@@ -19,6 +19,7 @@
       </div>
       <p>Agreed search roots</p>
       <ul aria-label="Agreed search roots">@for (path of agreed(); track path) { <li>{{ path }}</li> }</ul>
+      @if (canResumeSearch()) { <p>Previously agreed folders restored. Scan them again to resume the search.</p> }
       <div class="actions">
         <button praxisButton type="button" (click)="addRoot()" [disabled]="roots().length >= 4">Add folder</button>
         <button praxisButton type="submit">Scan selected folders</button>

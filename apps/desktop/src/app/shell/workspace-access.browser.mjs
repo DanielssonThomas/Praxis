@@ -137,7 +137,7 @@ test("approved setup opens the workspace and lets the operator visit each protec
   await approve.waitFor();
   assert.equal(await page.evaluate(() => window.workspaceFixture.approved), false);
   await approve.click();
-  const complete = page.getByRole("dialog", { name: "Setup complete", exact: true });
+  const complete = page.getByRole("dialog", { name: "Connection ready", exact: true });
   await complete.getByRole("button", { name: "Go to workspace", exact: true }).click();
   await page.getByRole("button", { name: "Lock manager", exact: true }).waitFor();
   for (const [view, menu] of [["Overview", true], ["Reports", false], ["Kanban", true], ["Activity", false]]) {
@@ -225,8 +225,9 @@ test("losing verified managed access removes already rendered protected content"
   await form(page, "Activity").getByLabel("Operator token").waitFor();
 });
 
-for (const reopenBeforeGo of [false, true, "scan"]) test(
-  "fresh Setup enters explicit working folder enrollment " + (reopenBeforeGo === "scan" ? "and scans the selected workspace" : reopenBeforeGo ? "after restarting before Go to workspace" : "before Manager"),
+for (const reopenBeforeGo of [false, true, "scan", "resume scan"]) test(
+  "fresh Setup enters explicit working folder enrollment " + (reopenBeforeGo === "resume scan" ? "and retains agreed roots after a scan interruption"
+    : reopenBeforeGo === "scan" ? "and scans the selected workspace" : reopenBeforeGo ? "after restarting before Go to workspace" : "before Manager"),
   async (t) => {
   const installPending = `(${installWorkspaceAccess})(${JSON.stringify({ connection: "unconfigured", managed: false, acceptManaged: true, disposableToken })});
     const shellInvoke = window.__TAURI_INTERNALS__.invoke.bind(window.__TAURI_INTERNALS__);
@@ -305,7 +306,7 @@ for (const reopenBeforeGo of [false, true, "scan"]) test(
     };`;
   const page = await open(t, viewport, "workspace-enrollment-first-run-" + reopenBeforeGo, "", { workspaceConnected: false, initialize: { content: installPending } });
   await page.getByRole("button", { name: "Approve and set up", exact: true }).click();
-  const complete = page.getByRole("dialog", { name: "Setup complete", exact: true });
+  const complete = page.getByRole("dialog", { name: "Connection ready", exact: true });
   if (reopenBeforeGo === true) {
     await complete.waitFor();
     await page.reload();
@@ -325,6 +326,21 @@ for (const reopenBeforeGo of [false, true, "scan"]) test(
   assert.equal(await page.evaluate(() => sessionStorage.getItem("fixture-enrollment-mode")), "new");
   assert.equal(await page.evaluate(() => window.discoveryFixture.scanned), 0);
   assert.equal(await enrollment.getByRole("textbox", { name: "Search folder 1" }).inputValue(), "C:/fixture/workspace");
+  if (reopenBeforeGo === "resume scan") {
+    await enrollment.getByRole("textbox", { name: "Search folder 1" }).fill("C:/fixture/edited");
+    await enrollment.getByRole("button", { name: "Scan selected folders" }).click();
+    await enrollment.getByText("Scanning the selected folders…").waitFor();
+    await page.reload();
+    const root = enrollment.getByRole("textbox", { name: "Search folder 1" });
+    await root.waitFor();
+    assert.equal(await root.inputValue(), "C:/fixture/edited");
+    assert.equal(await page.evaluate(() => window.discoveryFixture.scanned), 0);
+    await enrollment.getByRole("button", { name: "Scan selected folders" }).click();
+    assert.deepEqual(await page.evaluate(() => window.discoveryFixture.roots), [["C:/fixture/edited"]]);
+    await page.evaluate(() => window.discoveryFixture.releaseScan());
+    await enrollment.getByText("C:/fixture/edited/project", { exact: true }).waitFor();
+    return;
+  }
   if (reopenBeforeGo === "scan") {
     await enrollment.getByRole("list", { name: "Agreed search roots" }).getByText("C:/fixture/workspace").waitFor();
     const root = enrollment.getByRole("textbox", { name: "Search folder 1" });
@@ -371,6 +387,7 @@ for (const reopenBeforeGo of [false, true, "scan"]) test(
   if (!reopenBeforeGo) {
     const defer = enrollment.getByRole("button", { name: "Defer discovery" });
     const scan = enrollment.getByRole("button", { name: "Scan selected folders" });
+    await enrollment.getByText("Advanced project preparation", { exact: true }).click();
     const preference = enrollment.getByRole("combobox", { name: "Default for workspace workers" });
     assert.equal(await preference.locator('option[value="compatible_downloads"]').textContent(),
       "Reuse compatible downloads with the same package manager");

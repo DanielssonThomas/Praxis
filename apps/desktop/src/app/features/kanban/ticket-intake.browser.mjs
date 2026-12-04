@@ -34,6 +34,52 @@ function installIntakeFixture() {
     }
   };
 }
+
+function installFirstTicketFixture() {
+  const workspaceId = 'workspace_local';
+  const board = 'a'.repeat(64);
+  const original = { nativeId: 't_aabbccdd', task: { id: 'task_first', title: 'Original first ticket' }, links: [], status: 'done' };
+  const verified = { workspaceId, board, canPrepare: false, admissionStatus: 'Review the exact result.',
+    worker: { requestId: 'event_held', stage: 'done', runId: '22', retention: 'review', verification: [
+      { attempt: 1, runId: '22', status: 'complete', detail: 'The exact first ticket is verified.', sourceIdentity: 'c'.repeat(64), previewAvailable: false },
+    ] } };
+  const invoke = window.__TAURI_INTERNALS__.invoke;
+  window.__TAURI_INTERNALS__.invoke = (command, args) => {
+    if (command === 'kanban_list' || command === 'kanban_unlock') {
+      const readback = sessionStorage.getItem('first-ticket-fixture');
+      const observed = readback === 'original' ? verified
+        : readback === 'wrong-board' ? { ...verified, board: 'b'.repeat(64) } : undefined;
+      return { tasks: [{ ...original, execution: observed }, {
+        ...original, nativeId: 't_aabbccde', task: { id: 'task_elsewhere', title: 'Different completed ticket' }, execution: verified,
+      }], provider: { available: false }, selectedWorkspaceId: workspaceId,
+        firstTicket: { workspaceId, board, receiptId: 'intake_fixture', requestId: 'first-click', nativeId: original.nativeId } };
+    }
+    return invoke(command, args);
+  };
+}
+
+test('resumed guide opens only the verified result attached to the original first ticket', async t => {
+  const options = { deviceOperator: true, workspaceInit: { workspaceId: 'workspace_local', state: 'ready' }, skills: [] };
+  const initialize = `(${installManagerFixture})(${JSON.stringify(options)});(${installFirstTicketFixture})();`;
+  const page = await open(t, { width: 1280, height: 800 }, 'first-ticket-exact-result', '#/kanban', { initialize });
+  const guide = page.getByRole('region', { name: 'First ticket' });
+  await guide.getByText('First ticket saved').waitFor({ timeout: 5000 });
+  assert.equal(await guide.getByRole('button', { name: 'Open verified result' }).count(), 0);
+
+  await page.evaluate(() => sessionStorage.setItem('first-ticket-fixture', 'wrong-board'));
+  await page.reload();
+  await guide.getByText('First ticket saved').waitFor();
+  assert.equal(await guide.getByRole('button', { name: 'Open verified result' }).count(), 0);
+
+  await page.evaluate(() => sessionStorage.setItem('first-ticket-fixture', 'original'));
+  await page.reload();
+  await guide.getByRole('button', { name: 'Open verified result' }).click();
+  const result = page.getByRole('dialog', { name: 'Original first ticket' });
+  await result.getByText('Run 22 · Attempt 1 (latest)').waitFor();
+  await result.getByText('The exact first ticket is verified.').waitFor();
+  assert.equal(await page.getByRole('dialog', { name: 'Different completed ticket' }).count(), 0);
+});
+
 for (const path of ['plain','slash','kanban']) test(`${path} reviews a held draft and retries the same operator request`,async t => {
   const options = {deviceOperator:true,workspaceInit:{workspaceId:'workspace_local',state:'ready'},skills:[{name:'ticket',available:true,description:'Draft a ticket'}]};
   const initialize = `(${installManagerFixture})(${JSON.stringify(options)});(${installIntakeFixture})();`;

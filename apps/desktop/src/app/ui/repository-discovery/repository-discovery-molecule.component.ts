@@ -16,6 +16,7 @@ export class RepositoryDiscoveryMolecule {
   readonly initialRoot = input("");
   readonly defaultRoot = input("");
   readonly parentBusy = input<Signal<boolean>>();
+  readonly rememberAgreement = input(false);
   readonly settled = output<void>();
   private readonly desktop = inject(DesktopBridge);
   private readonly operator = inject(WorkspaceOperatorService);
@@ -24,6 +25,11 @@ export class RepositoryDiscoveryMolecule {
   private scanWorkspace: string | null = null;
   private scanPending = false;
   protected readonly roots = signal([""]);
+  private readonly restoredAgreement = signal<string[] | null>(null);
+  protected readonly canResumeSearch = computed(() => {
+    const saved = this.restoredAgreement();
+    return !!saved && saved.length === this.agreed().length && saved.every((path, index) => this.agreed()[index] === path);
+  });
   protected readonly agreed = computed(() => [...new Set(this.roots().filter(path => path.trim()))]);
   protected readonly suggestions = computed(() => {
     const workspace = this.initialRoot().replace(/[\\/]+$/, "");
@@ -67,7 +73,9 @@ export class RepositoryDiscoveryMolecule {
         this.attempt += 1;
         this.discardScan();
         this.report.set(null);
-        this.roots.set([this.initialRoot()]);
+        const saved = this.readAgreement(id);
+        this.roots.set(saved ?? [this.initialRoot()]);
+        this.restoredAgreement.set(saved);
         this.repositories.set([]);
         this.selected.set(new Set());
         this.aliases.set(new Map());
@@ -87,6 +95,25 @@ export class RepositoryDiscoveryMolecule {
 
   private current(attempt: number, id: string): boolean {
     return this.attempt === attempt && this.workspaceId() === id && this.operator.canRead("workspaces");
+  }
+
+  private agreementKey(id: string): string {
+    return `praxis.enrollment-search.v1.${id}`;
+  }
+
+  private readAgreement(id: string): string[] | null {
+    if (!this.rememberAgreement()) return null;
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(this.agreementKey(id)) ?? "null");
+      return Array.isArray(saved) && saved.length > 0 && saved.length <= 4 &&
+        saved.every((path) => typeof path === "string" && path.trim().length > 0 && path.length <= 800) ? saved : null;
+    } catch { return null; }
+  }
+
+  forgetAgreement(): void {
+    if (!this.rememberAgreement()) return;
+    try { localStorage.removeItem(this.agreementKey(this.workspaceId())); } catch { /* The settled registry remains authoritative. */ }
+    this.restoredAgreement.set(null);
   }
 
   private async load(id: string): Promise<void> {
@@ -157,6 +184,7 @@ export class RepositoryDiscoveryMolecule {
     this.scanWorkspace = id;
     this.scanPending = true;
     if (!continuation) {
+      this.restoredAgreement.set(null);
       this.report.set(null);
       this.selected.set(new Set());
       this.aliases.set(new Map());
@@ -164,6 +192,7 @@ export class RepositoryDiscoveryMolecule {
     this.busy.set("scanning");
     this.notice.set("Scanning the selected folders…");
     try {
+      if (!continuation && this.rememberAgreement()) localStorage.setItem(this.agreementKey(id), JSON.stringify(roots));
       const result = await this.desktop.workspaceRepositoryDiscovery({ action: "scan", data: { id, scanId, roots } });
       if (!this.current(attempt, id)) return;
       if (result.status === "ok" && result.data.stage === "report" && !result.data.data.cancelled) {
@@ -250,6 +279,7 @@ export class RepositoryDiscoveryMolecule {
         this.repositories.set(result.data.data.repositories);
         this.report.set(null);
         this.notice.set("Selected checkouts are registered in place.");
+        this.forgetAgreement();
         this.scanId = null;
         this.scanWorkspace = null;
         this.settled.emit();

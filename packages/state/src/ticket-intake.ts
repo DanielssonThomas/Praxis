@@ -11,10 +11,15 @@ export function initializeIntake(db: DatabaseSync) {
   CREATE TABLE IF NOT EXISTS ticket_intake_requests (
     workspace TEXT NOT NULL, request TEXT NOT NULL, receipt TEXT NOT NULL REFERENCES ticket_intakes(id),
     PRIMARY KEY(workspace,request)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS first_ticket_intakes (
+    workspace TEXT PRIMARY KEY REFERENCES workspace_registry(id), request TEXT NOT NULL,
+    receipt TEXT NOT NULL UNIQUE REFERENCES ticket_intakes(id)
   ) STRICT`);
 }
 
 type Row = { id: string; board: string; source: string | null; native_id: string | null; confirmed: number; payload: string };
+type FirstTicketRow = Row & { request: string };
 export class TicketIntakeLedger {
   constructor(private db: DatabaseSync, private transaction: <T>(fn: () => T) => T,
     private investigations: ProviderInvestigations, private selected: () => string | undefined) {}
@@ -60,6 +65,19 @@ export class TicketIntakeLedger {
 
   preview(target: ImportTarget) { return this.observation(target)?.preview; }
 
+  private firstTicketRow(workspaceId: string) {
+    return this.db.prepare(`SELECT t.*, f.request FROM first_ticket_intakes f JOIN ticket_intakes t
+      ON t.id=f.receipt AND t.workspace=f.workspace WHERE f.workspace=?`).get(workspaceId) as FirstTicketRow | undefined;
+  }
+
+  firstTicket(board: string, workspaceId: string) {
+    if (this.selected() !== workspaceId) return;
+    const row = this.firstTicketRow(workspaceId);
+    if (!row || row.board !== board) return;
+    const original = ticketIntakeRequestSchema.parse(JSON.parse(row.payload));
+    return { id: row.id, nativeId: row.native_id, confirmed: row.confirmed === 1, original };
+  }
+
   recover(board: string, workspaceId: string, requestId: string, digest: string) {
     if (this.selected() !== workspaceId) return;
     const row = this.db.prepare(`SELECT t.* FROM ticket_intakes t JOIN ticket_intake_requests r
@@ -69,7 +87,7 @@ export class TicketIntakeLedger {
     const original = ticketIntakeRequestSchema.parse(JSON.parse(row.payload));
     const fingerprint = createHash('sha256').update(JSON.stringify([original.workspaceId,original.requestId,original.title,original.requirements])).digest('hex');
     if (original.requestId !== requestId || fingerprint !== digest) return;
-    return { id:row.id, nativeId:row.native_id, confirmed:row.confirmed === 1 };
+    return { id: row.id, nativeId: row.native_id, confirmed: row.confirmed === 1, original };
   }
 
   confirmedSource(board: string, nativeId: string, workspaceId: string) {
@@ -103,8 +121,11 @@ export class TicketIntakeLedger {
 
   reserve(board: string, request: TicketIntakeRequest) {
     return this.transaction(() => {
-      const { workspaceId, requestId, source } = request;
+      const { workspaceId, requestId, source, firstRun } = request;
       if (this.selected() !== workspaceId) return;
+      if (firstRun && (source || request.revision)) return;
+      const first = firstRun && this.firstTicketRow(workspaceId);
+      if (first && (first.board !== board || first.request !== requestId)) return;
       const legacyKey = source ? JSON.stringify(source) : null;
       // A caller supplies only the approved locator; immutable identity comes from the
       // stored provider observation, never from a client-supplied issue identifier.
@@ -125,6 +146,9 @@ export class TicketIntakeLedger {
       if (!prior && preview && !request.revision) return;
       if (prior && (prior.board !== board || (source && !keys.includes(prior.source)))) return;
       const original = prior ? ticketIntakeRequestSchema.parse(JSON.parse(prior.payload)) : request;
+      if ((firstRun || original.firstRun) && (firstRun !== original.firstRun ||
+          original.title !== request.title || original.requirements !== request.requirements || source || request.revision)) return;
+      if (first && first.id !== prior?.id) return;
       const ref = original.source;
       if (!source && ref && !this.observation({ workspaceId, source: ref }, true)) return;
       if (prior && preview && sourceKey !== prior.source) this.db.prepare('UPDATE ticket_intakes SET source=? WHERE id=?').run(sourceKey, prior.id);
@@ -132,6 +156,7 @@ export class TicketIntakeLedger {
       if (!prior) this.db.prepare('INSERT INTO ticket_intakes(id,workspace,board,source,payload) VALUES(?,?,?,?,?)')
         .run(id, workspaceId, board, sourceKey, JSON.stringify(request));
       if (!click) this.db.prepare('INSERT INTO ticket_intake_requests VALUES(?,?,?)').run(workspaceId, requestId, id);
+      if (firstRun && !first) this.db.prepare('INSERT INTO first_ticket_intakes VALUES(?,?,?)').run(workspaceId, requestId, id);
       return { id, original, create: !prior, nativeId: prior?.native_id ?? null, confirmed: prior?.confirmed === 1 };
     });
   }

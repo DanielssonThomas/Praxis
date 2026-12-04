@@ -29,7 +29,7 @@ export class SetupOperationMolecule {
     verifyingHermes: "Verifying the downloaded Hermes runtime…",
     preparingManager: "Preparing the Manager profile…",
     preparingWorker: "Preparing the Worker profile…",
-    verifyingProfiles: "Verifying both Hermes profiles…",
+    verifyingProfiles: "Testing the Manager and worker connections…",
     savingLocalAccess: "Saving local access and settings…",
     preparingSignIn: "Preparing ChatGPT sign-in…",
     connecting: "Connecting to the Hermes Manager…",

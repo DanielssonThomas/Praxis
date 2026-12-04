@@ -1,13 +1,18 @@
 <section aria-label="Workspace enrollment">
   <h1>Set up your workspace</h1>
+  <p>Connection ready. Register a project in place to continue to your first ticket.</p>
   @if (registry(); as current) {
     @if (finishedDiscovery()) {
       <button praxisButton type="button" [disabled]="enrollmentBusy()" (click)="continue()">Go to Manager</button>
     } @else if (current.selected?.mode === "new") {
       @if (current.selected; as workspace) {
         <p>{{ workspace.name }} · {{ workspace.root }}</p>
-        <praxis-project-preparation [parentBusy]="preparationBlocked" />
-        <praxis-repository-discovery [workspaceId]="workspace.id" [initialRoot]="workspace.root" [defaultRoot]="current.defaultRoot" [parentBusy]="enrollmentBusy" (settled)="continue()" />
+        <praxis-repository-discovery [workspaceId]="workspace.id" [initialRoot]="workspace.root" [defaultRoot]="current.defaultRoot"
+          [parentBusy]="enrollmentBusy" [rememberAgreement]="true" (settled)="continue()" />
+        <details>
+          <summary>Advanced project preparation</summary>
+          <praxis-project-preparation [parentBusy]="preparationBlocked" />
+        </details>
         <button praxisButton type="button" [disabled]="enrollmentBusy() || discoveryBusy()" (click)="defer(workspace.id)">Defer discovery</button>
       }
     } @else {

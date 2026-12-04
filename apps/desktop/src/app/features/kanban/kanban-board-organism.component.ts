@@ -37,7 +37,7 @@ export class KanbanBoardOrganism {
     return feedback && feedback.nativeId === this.selection() ? feedback.message : this.boardStatus();
   });
 
-  protected open(nativeId: string): void {
+  open(nativeId: string): void {
     this.announcement.set("");
     this.selection.set(nativeId);
   }

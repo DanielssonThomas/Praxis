@@ -15,6 +15,36 @@ import { OperationalStore } from '@praxis/state';
 import { investigationContext } from '@praxis/contracts';
 
 const temp = () => mkdtempSync(join(tmpdir(), 'intake-'));
+test('guided intake retains one original receipt after a lost response and restart', async t => {
+  const dir = temp();
+  const path = join(dir, 'state.db');
+  let store = new OperationalStore(path);
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const workspaceId = 'workspace_first_ticket';
+  const workspace = { name: 'First project', root: dir, kind: 'personal', mode: 'existing' };
+  store.workspaces.register(store.workspaces.beginPreparation(workspace), { ...workspace, id: workspaceId,
+    schemaVersion: 1, onboarding: { discovery: 'ready', managerInit: 'skipped' } });
+  const request = { workspaceId, requestId: 'original-guide-click', title: 'First ticket',
+    requirements: 'Keep one original held ticket.', firstRun: true };
+  const card = { nativeId: 't_aabbcc11', task: { id: 'task_first' }, status: 'blocked', assignee: null, started: false, contentMatches: true };
+  let nativeReceipt;
+  const createHeld = t.mock.fn(async key => { nativeReceipt = key; throw new Error('Response interrupted'); });
+  const native = { intakeBoard: 'fixture', createHeld, readIntake: key => key === nativeReceipt ? card : undefined };
+  const pending = await new TicketIntake(store.ticketIntake, native).submit(request);
+  assert.equal(pending.status, 'pending');
+  store.close();
+  store = new OperationalStore(path);
+
+  const reopened = new TicketIntake(store.ticketIntake, native);
+  await assert.rejects(reopened.submit({ ...request, requestId: 'new-guide-click' }), { code: 'unauthorized' });
+  await assert.rejects(reopened.submit({ ...request, title: 'Changed draft' }), { code: 'unauthorized' });
+  assert.deepEqual(await reopened.resumeFirstTicket(workspaceId), { status: 'saved', receiptId: pending.receiptId,
+    openTicket: { board: 'fixture', nativeId: card.nativeId, taskId: card.task.id } });
+  assert.equal(createHeld.mock.callCount(), 1);
+  assert.equal(await reopened.firstTicket('workspace_elsewhere'), undefined);
+  assert.equal(await new TicketIntake(store.ticketIntake, { ...native, intakeBoard: 'other' }).firstTicket(workspaceId), undefined);
+});
+
 test('pending identity recovers the original held card without reconstructing the draft', async t => {
   const dir = temp();
   const store = new OperationalStore(join(dir, 'state.db'));

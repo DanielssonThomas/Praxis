@@ -58,6 +58,7 @@ export const ticketIntakeRequestSchema = z.strictObject({
   requirements: z.string().max(32000).refine(text => text.trim().length > 0),
   source: intakeSourceSchema.optional(),
   revision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  firstRun: z.literal(true).optional(),
 });
 export type TicketIntakeRequest = z.infer<typeof ticketIntakeRequestSchema>;
 export type TicketIntakeReceipt = { receiptId: string } & (

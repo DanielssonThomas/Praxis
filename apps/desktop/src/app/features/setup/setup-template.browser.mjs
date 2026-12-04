@@ -263,7 +263,7 @@ test("Setup waits for fresh Manager health after the native reload", async (t) =
   await page.evaluate(() => window.setupFixture.finishSetup());
   await page.getByText("Connecting to the Hermes Manager…", { exact: true }).waitFor();
   await page.evaluate(() => window.setupFixture.releasePreviousHealth());
-  const complete = page.getByRole("dialog", { name: "Download and setup complete" });
+  const complete = page.getByRole("dialog", { name: "Hermes installed and connected" });
   await assert.rejects(complete.waitFor({ timeout: 300 }), /Timeout/,
     "A health check begun before the reload cannot complete Setup");
   await page.evaluate(() => {
@@ -450,7 +450,7 @@ test("first run explains detected requirements and provisions only after approva
     window.setupFixture.setManagerConnection("connected");
     document.dispatchEvent(new Event("visibilitychange"));
   });
-  const complete = page.getByRole("dialog", { name: "Download and setup complete" });
+  const complete = page.getByRole("dialog", { name: "Hermes installed and connected" });
   const enter = complete.getByRole("button", { name: "Go to workspace" });
   await enter.waitFor();
   assert.ok(await enter.evaluate((button) => button === document.activeElement));
@@ -712,11 +712,12 @@ test("first-run Codex install and existing Hermes sign-in both wait for consent 
     assert.equal(await manager.inputValue(), "gpt-6-sol");
     assert.equal(await worker.inputValue(), "gpt-6-luna");
     await manager.selectOption("gpt-6-luna");
+    await page.getByText("Advanced model tuning", { exact: true }).click();
     await page.getByRole("combobox", { name: "Manager effort" }).selectOption("xhigh");
     await page.getByRole("combobox", { name: "Worker effort" }).selectOption("low");
     assert.equal(await page.getByLabel(/API key/).count(), 0);
     await page.getByRole("button", { name: "Approve and set up" }).click();
-    await page.getByRole("dialog", { name: install ? "Download and setup complete" : "Setup complete" })
+    await page.getByRole("dialog", { name: install ? "Hermes installed and connected" : "Connection ready" })
       .getByRole("button", { name: "Go to workspace" }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.setupFixture.setupRequest()), { approved: true, agentImport: null, provider: {
       kind: "hermesCodex", managerModel: "gpt-6-luna", workerModel: "gpt-6-luna", managerEffort: "xhigh", workerEffort: "low", apiKey: null,
@@ -749,6 +750,8 @@ test("Setup supports approved API keys, profile defaults and detected local mode
   await page.getByLabel("OpenAI API key").waitFor();
   assert.equal(await manager.inputValue(), "gpt-6.2-sol");
   assert.equal(await worker.inputValue(), "gpt-6.1-terra");
+  assert.equal(await page.getByLabel("Worker effort").isVisible(), false);
+  await page.getByText("Advanced model tuning", { exact: true }).click();
   assert.equal(await page.getByLabel("Worker effort").inputValue(), "medium");
   await page.getByLabel("Worker effort").selectOption("high");
   await page.getByRole("button", { name: "Create API key" }).click();

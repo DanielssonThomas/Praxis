@@ -428,6 +428,31 @@ export type DisplayPreferences = {
 	autoPresent: boolean,
 };
 
+export type FirstTicket = FirstTicket_Serialize | FirstTicket_Deserialize;
+
+export type FirstTicketRecoveryAction = "resume_first_ticket";
+
+export type FirstTicketRecoveryRequest = {
+	action: FirstTicketRecoveryAction,
+	workspaceId: string,
+};
+
+export type FirstTicket_Deserialize = {
+	workspaceId: string,
+	board: string,
+	receiptId: string,
+	requestId: string,
+	nativeId?: string | null,
+};
+
+export type FirstTicket_Serialize = {
+	workspaceId: string,
+	board: string,
+	receiptId: string,
+	requestId: string,
+	nativeId?: string,
+};
+
 export type GuidanceReceipt = "none" | "pending" | "uncertain" | "delivered" | "recorded";
 
 export type HealthCheck = HealthCheck_Serialize | HealthCheck_Deserialize;
@@ -452,9 +477,9 @@ export type HealthState = "ready" | "starting" | "unavailable" | "unconfigured" 
 
 export type HeldIntakeOperation = HeldIntakeOperation_Serialize | HeldIntakeOperation_Deserialize;
 
-export type HeldIntakeOperation_Deserialize = HeldRecoveryRequest | HeldIntakeRequest_Deserialize;
+export type HeldIntakeOperation_Deserialize = HeldRecoveryRequest | FirstTicketRecoveryRequest | HeldIntakeRequest_Deserialize;
 
-export type HeldIntakeOperation_Serialize = HeldRecoveryRequest | HeldIntakeRequest_Serialize;
+export type HeldIntakeOperation_Serialize = HeldRecoveryRequest | FirstTicketRecoveryRequest | HeldIntakeRequest_Serialize;
 
 export type HeldIntakeRequest = HeldIntakeRequest_Serialize | HeldIntakeRequest_Deserialize;
 
@@ -465,6 +490,7 @@ export type HeldIntakeRequest_Deserialize = {
 	requirements: string,
 	source?: IntakeSource | null,
 	revision?: string | null,
+	firstRun?: boolean | null,
 };
 
 export type HeldIntakeRequest_Serialize = {
@@ -474,6 +500,7 @@ export type HeldIntakeRequest_Serialize = {
 	requirements: string,
 	source?: IntakeSource,
 	revision?: string,
+	firstRun?: boolean,
 };
 
 export type HeldReceipt = { status: "pending"; receiptId: string } | { status: "saved"; receiptId: string; openTicket: HeldTicket };
@@ -1024,11 +1051,15 @@ export type KanbanBoard = KanbanBoard_Serialize | KanbanBoard_Deserialize;
 export type KanbanBoard_Deserialize = {
 	tasks: KanbanTask_Deserialize[],
 	provider: KanbanProvider_Deserialize,
+	selectedWorkspaceId?: string | null,
+	firstTicket?: FirstTicket_Deserialize | null,
 };
 
 export type KanbanBoard_Serialize = {
 	tasks: KanbanTask_Serialize[],
 	provider: KanbanProvider_Serialize,
+	selectedWorkspaceId?: string,
+	firstTicket?: FirstTicket_Serialize,
 };
 
 export type KanbanError = { kind: "host"; details: IpcError } | { kind: "setup_required" } | { kind: "operator_required" } | { kind: "scope_unavailable" } | { kind: "invalid_issue" } | { kind: "invalid_forecast" } | { kind: "forecast_stale" } | { kind: "issue_not_found" } | { kind: "provider_denied" } | { kind: "board_unavailable" } | { kind: "browser_unavailable" } | { kind: "ticket_execution_unavailable" } | { kind: "preview_browser_unavailable" };
