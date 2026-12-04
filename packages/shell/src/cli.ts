@@ -9,7 +9,7 @@ import { readTicketEstimate } from "./ticket-forecast-queue.js";
 import { readSettings, settingsPath } from "@praxis/settings";
 import { serveSettings } from "@praxis/settings/http";
 import { CodexDelegationError, codexDelegationFromEnv } from "./codex-delegation.js";
-import { hermesWorktreesFromEnv } from "./hermes-worktrees.js";
+import { hermesWorktreesFromEnv, type ReadHeldJiraAdmission } from "./hermes-worktrees.js";
 import { managerForegroundFromEnv } from "./manager-foreground.js";
 import { createDailyPlanDelegation, managerDelegationRoutesFromEnv } from "./manager-delegation.js";
 import type { WorkerProfileAuthority } from "./manager-delegation.js";
@@ -33,6 +33,7 @@ const desktopConnection: {
   readManagerSkills(): Promise<unknown>;
   renderManagerSkill: RenderManagerSkill;
   workers?: WorkerProfileAuthority;
+  jiraAdmission?: ReadHeldJiraAdmission;
 } | undefined = desktopLaunch && process.env.PRAXIS_MANAGED_HOME
   ? await import(new URL("../../setup/desktop-setup-runtime.mjs", import.meta.url).href)
     .then(({ restoreDesktopConnection }) => restoreDesktopConnection(process.env.PRAXIS_MANAGED_HOME, mirrorChanges))
@@ -47,7 +48,8 @@ const config = settingsPath();
 const managerMemoryChoice = () => readManagerInitSettings(config).memory.enabled;
 const codex = await codexDelegationFromEnv();
 const providerInvestigation = providerInvestigationRoutesFromEnv();
-const hermesWorktrees = await hermesWorktreesFromEnv(desktopConnection?.workers, providerInvestigation?.workflow);
+const hermesWorktrees = await hermesWorktreesFromEnv(desktopConnection?.workers, providerInvestigation?.workflow,
+  desktopConnection?.jiraAdmission);
 async function enrolledRuntime(request: Parameters<TaskDelegation["preview"]>[0]) {
   if (!hermesWorktrees || !await hermesWorktrees.applies(request)) return codex;
   if (await codex?.applies(request)) throw new ApprovalError("invalidated", "The task is enrolled in two worker runtimes.");

@@ -29,7 +29,8 @@ import { until } from "./runtime/hermes-fixture.mjs";
 const execute = promisify(execFile);
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 
-async function fixture(t, { legacy = false, protectedWorkflow = false, application = false, workspaceChecks = false, reporting = true, liveReader = true } = {}) {
+async function fixture(t, { legacy = false, protectedWorkflow = false, application = false, workspaceChecks = false,
+  reporting = true, liveReader = true, jiraAdmission } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-manager-delegation-")));
   const database = join(root, "operations.sqlite");
   const authority = join(root, "authority.json");
@@ -82,7 +83,8 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
   const workflows = protectedWorkflow ? new ManagerWorkflow(authority, digest, {
     loadValidator: async () => () => {}, refreshEvidence: async () => {},
   }) : undefined;
-  const runtime = new HermesWorktreeService(legacy ? enrollment : undefined, authority, database, digest, board, legacy ? undefined : workers, workflows);
+  const runtime = new HermesWorktreeService(legacy ? enrollment : undefined, authority, database, digest, board,
+    legacy ? undefined : workers, workflows, jiraAdmission);
   const manager = managerDelegationRoutesFromEnv({ workers, workflows, refresh: (workspaceId, planId) => runtime.refreshManaged(workspaceId, planId),
     activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId),
     reviewHeldTicket: (workspaceId, selection) => runtime.reviewHeldTicket(workspaceId, selection) });
@@ -1261,6 +1263,164 @@ test("Jira intake does not admit held native dispatch without verified Jira sour
   assert.match(result.body.error, /verified Jira admission/);
   assert.deepEqual(f.store.managerDelegations.forWorkspace(workspaceId), []);
   assert.deepEqual(f.board.submissions, []);
+});
+
+async function jiraHeldFixture(t) {
+  const checks = [];
+  const control = { hold: true, onRead: undefined };
+  const source = { provider: "jira", site: "fixture.atlassian.net", projectId: "42", issueKey: "PAX-7" };
+  const issueId = "456";
+  const cloudId = "fixture-cloud";
+  const nativeId = "t_1122aa99";
+  const f = await fixture(t, { jiraAdmission: async (binding, expected) => {
+    await control.onRead?.(expected);
+    checks.push({ binding, expected, hold: control.hold });
+    if (control.hold) return { refusal: "Jira marks this issue On Hold." };
+    return { receipt: {
+      scope: { cloudId, site: binding.site, issueId: binding.issueId, board: "default", cardId: binding.cardId },
+      boardIdentity: binding.boardIdentity,
+      held: { intakeKey: binding.intakeKey, sourceRevision: binding.sourceRevision, workspaceId: binding.workspaceId },
+      updatedAt: "2025-01-01T19:00:00.000Z", statusId: "11", statusName: "To Do",
+    } };
+  } });
+  const { workspaceId } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const board = f.board.intakeBoard = "fixture-intake-board";
+  const resource = { kind: "jira_issue", projectId: source.projectId, issueKey: source.issueKey };
+  const siteSource = { provider: "jira", site: source.site };
+  f.store.providerInvestigations.decide({ workspaceId, ...siteSource, decision: "approve", resources: [resource] },
+    investigationContext, "fixture");
+  const consentId = f.store.providerInvestigations.snapshot(siteSource).state.consent.id;
+  const run = { workspaceId, consentId, contextId: investigationContext.id, operation: "read_jira_issue", resource };
+  const observation = f.store.providerInvestigations.admit(run, "fixture", siteSource);
+  f.store.providerInvestigations.publishJira(run, "fixture", siteSource, { issue: {
+    id: issueId, key: source.issueKey, url: `https://${source.site}/browse/${source.issueKey}`,
+    observedAt: new Date().toISOString(), project: { id: source.projectId, key: "PAX", name: "Fixture" },
+    issueType: { id: "1", name: "Task" }, status: { id: "11", name: "To Do" },
+    fields: [], fieldsOmitted: false, requirements: [{ kind: "explicit", fieldId: "description", text: "Keep it held." }],
+    questions: [],
+  } }, observation);
+  const current = f.store.ticketIntake.preview({ workspaceId, source });
+  const { id: intakeKey } = f.store.ticketIntake.reserve(board, {
+    workspaceId, requestId: randomUUID(), source, title: current.title, requirements: current.explicit.join("\n"), revision: current.revision,
+  });
+  assert.ok(f.store.ticketIntake.bind(intakeKey, nativeId, true));
+  f.board.readIntake = () => ({ nativeId, status: "blocked", started: false, assignee: null, contentMatches: true,
+    task: { id: "task_original_held", title: current.title } });
+  f.board.triageOwner = { preparedCapability: async () => ({ available: true }), checkoutIdentity: async () => "0".repeat(16) + ":" + "1".repeat(32) };
+  const selection = { ...f.payload, heldTicket: { board, nativeId } };
+  return { ...f, selection, checks, control, issueId, cloudId, intakeKey, current, source, siteSource, consentId };
+}
+
+test("Jira held work verifies its immutable binding before review and again before native adoption", { timeout: 20_000 }, async (t) => {
+  const f = await jiraHeldFixture(t);
+  const { workspaceId, selection, checks, control, issueId, cloudId, intakeKey, current } = f;
+  const held = await f.request(selection);
+  assert.equal(held.status, 409);
+  assert.equal(held.body.error, "Jira marks this issue On Hold.");
+  assert.deepEqual(f.store.managerDelegations.forWorkspace(workspaceId), []);
+  control.hold = false;
+  const accepted = await f.request(selection);
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+  const { requestId } = accepted.body.created;
+  const saved = f.store.managerDelegations.request(requestId).heldCard;
+  assert.equal(saved.jira.scope.issueId, issueId);
+  assert.equal(saved.jira.scope.cloudId, cloudId);
+  assert.deepEqual(saved.jira.held, { intakeKey, sourceRevision: current.revision, workspaceId });
+  const approval = await f.approvals.inspect(requestId);
+  assert.equal(approval.state, "attention");
+  assert.deepEqual(checks.at(-1).expected, saved.jira);
+  f.board.prepareHeldCardAdoption = async (operation, scope) => {
+    control.hold = true;
+    return { operation, scope, digest: "d".repeat(64) };
+  };
+  let admissions = 0;
+  f.board.adoptPreparedWorktree = async () => { admissions += 1; throw new Error("Unapproved native mutation"); };
+  const approved = await f.approvals.decide({ requestId, approvalId: approval.approval.id, decision: "approve" });
+  assert.equal(approved.state, "invalidated");
+  assert.equal(approved.reason, "Jira marks this issue On Hold.");
+  assert.equal(checks.at(-1).hold, true);
+  assert.deepEqual(checks.at(-1).expected, saved.jira);
+  assert.equal(f.store.workerWorktrees.findRequest(requestId).record.dispatch, "unsubmitted");
+  assert.equal(admissions, 0);
+  assert.deepEqual(f.board.submissions, []);
+  control.hold = false;
+  const second = await f.request({ ...selection, submissionId: randomUUID() });
+  assert.equal(second.status, 200);
+  control.hold = true;
+  const refused = await f.approvals.inspect(second.body.created.requestId);
+  assert.equal(refused.state, "refused");
+  assert.equal(refused.reason, "Jira marks this issue On Hold.");
+  control.hold = false;
+  const third = await f.request({ ...selection, submissionId: randomUUID() });
+  assert.equal(third.status, 200);
+  const review = await f.approvals.inspect(third.body.created.requestId);
+  assert.equal(review.state, "attention");
+  control.hold = true;
+  await assert.rejects(() => f.approvals.decide({
+    requestId: third.body.created.requestId, approvalId: review.approval.id, decision: "approve",
+  }), { code: "invalidated", message: "Jira marks this issue On Hold." });
+  assert.equal(admissions, 0);
+});
+
+test("Jira held work refuses to record a request after local source consent changes during read", { timeout: 20_000 }, async (t) => {
+  const f = await jiraHeldFixture(t);
+  f.control.hold = false;
+  f.control.onRead = () => {
+    f.store.providerInvestigations.revoke({ workspaceId: f.workspaceId, consentId: f.consentId }, f.siteSource);
+    assert.equal(f.store.ticketIntake.preview({ workspaceId: f.workspaceId, source: f.source }), undefined);
+  };
+  const rejected = await f.request(f.selection);
+  assert.equal(rejected.status, 409);
+  assert.deepEqual(f.store.managerDelegations.forWorkspace(f.workspaceId), []);
+  assert.deepEqual(f.board.submissions, []);
+});
+
+test("Jira held work rechecks the clean staged checkout after the final provider read", { timeout: 20_000 }, async (t) => {
+  const f = await jiraHeldFixture(t);
+  f.control.hold = false;
+  const created = await f.request(f.selection);
+  assert.equal(created.status, 200);
+  const { requestId } = created.body.created;
+  const approval = await f.approvals.inspect(requestId);
+  assert.equal(approval.state, "attention");
+  let editedPath;
+  let nativeCalls = 0;
+  f.board.prepareHeldCardAdoption = async (operation, scope) => {
+    f.control.onRead = async () => {
+      editedPath = join(scope.checkout, "marker.txt");
+      await writeFile(editedPath, "An operator edited the disposable checkout while Jira was reading.\n");
+    };
+    return { operation, scope, digest: "d".repeat(64) };
+  };
+  f.board.adoptPreparedWorktree = async ({ scope }) => {
+    nativeCalls += 1;
+    return { released: "todo", card: scope.card };
+  };
+  const rejected = await f.approvals.decide({ requestId, approvalId: approval.approval.id, decision: "approve" });
+  assert.equal(rejected.state, "invalidated");
+  assert.equal(nativeCalls, 0);
+  assert.equal(f.store.workerWorktrees.findRequest(requestId).record.dispatch, "unsubmitted");
+  assert.match(await readFile(editedPath, "utf8"), /An operator edited/);
+});
+
+test("Jira held work keeps the exact refusal when the provider changes after the decision check", { timeout: 20_000 }, async (t) => {
+  const f = await jiraHeldFixture(t);
+  f.control.hold = false;
+  const created = await f.request(f.selection);
+  assert.equal(created.status, 200);
+  const { requestId } = created.body.created;
+  const approval = await f.approvals.inspect(requestId);
+  assert.equal(approval.state, "attention");
+  const execute = f.runtime.execute.bind(f.runtime);
+  f.runtime.execute = (...arguments_) => {
+    f.control.hold = true;
+    return execute(...arguments_);
+  };
+  const rejected = await f.approvals.decide({ requestId, approvalId: approval.approval.id, decision: "approve" });
+  assert.equal(rejected.state, "invalidated");
+  assert.equal(rejected.reason, "Jira marks this issue On Hold.");
+  assert.equal(f.store.workerWorktrees.findRequest(requestId), undefined);
 });
 
 test("an Activity request stays pending if its workspace changes during review", { timeout: 15_000 }, async (t) => {

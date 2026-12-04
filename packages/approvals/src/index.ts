@@ -36,7 +36,7 @@ export interface TaskDelegation {
   reconcileReviewedArchive?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
   reconcileDailyDispatch?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
   managedForDisplay?(request: ActionRequest): ManagedActivityScope | undefined;
-  preview(request: ActionRequest): Promise<string | DelegationScope | undefined>;
+  preview(request: ActionRequest): Promise<string | DelegationScope | { refusal: string } | undefined>;
   execute(request: ActionRequest, scopeDigest: string): Promise<RuntimeSessionSnapshot>;
 }
 
@@ -247,9 +247,10 @@ export class ApprovalService {
           && grant.taskIds.includes(target.id)));
   }
 
-  async #delegationScope(request: ActionRequest, grants: McpGrant[]): Promise<DelegationScope | undefined> {
+  async #delegationScope(request: ActionRequest, grants: McpGrant[]): Promise<DelegationScope | { refusal: string } | undefined> {
     if (!this.#canDelegate(request, grants)) return;
     const preview = await this.#taskDelegation?.preview(request);
+    if (preview && typeof preview === "object" && "refusal" in preview) return preview;
     const scope = typeof preview === "string" ? { scopeDigest: preview } : preview;
     if (!scope || !/^[a-f0-9]{64}$/.test(scope.scopeDigest)) return;
     if (scope.sessionId && this.#store.getSession(scope.sessionId)?.taskId !== request.action.target.id) return;
@@ -263,6 +264,8 @@ export class ApprovalService {
     let value: Evaluation;
     if (!scope) {
       value = { mode: "refused", reason: "No trusted runtime scope authorizes this action and target." };
+    } else if ("refusal" in scope) {
+      value = { mode: "refused", reason: scope.refusal };
     } else if (request.action.kind === "session.inspect") {
       value = { mode: "routine", scopeDigest: scope.scopeDigest };
     } else {
@@ -297,6 +300,7 @@ export class ApprovalService {
   async #requireDelegation(request: ActionRequest, review: ActiveEvaluation, grants: McpGrant[]): Promise<void> {
     this.#requireUnexpired(review);
     const scope = await this.#delegationScope(request, grants);
+    if (scope && "refusal" in scope) throw new ApprovalError("invalidated", scope.refusal);
     if (scope?.scopeDigest !== review.scopeDigest
       || (review.mode === "approval" && review.sessionId !== undefined && scope.sessionId !== review.sessionId)) {
       throw new ApprovalError("invalidated", "The approved task delegation scope changed. A new request is required.");
