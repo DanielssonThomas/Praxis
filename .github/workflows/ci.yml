@@ -116,7 +116,7 @@ jobs:
           node --test tests/jira-reconciliation.test.mjs tests/jira-mirror.test.mjs
           exit $LASTEXITCODE
       - run: npm run package:native --workspace @praxis/desktop -- --release
-      - run: node --test tests/desktop-host.test.mjs tests/hermes-manager-install.test.mjs
+      - run: node --test tests/desktop-host.test.mjs tests/hermes-manager-install.test.mjs tests/desktop-window-config.test.mjs
       - name: Verify the macOS image and retain signing inputs
         if: runner.os == 'macOS'
         run: bash apps/desktop/scripts/verify-macos-release.sh
@@ -126,4 +126,32 @@ jobs:
         with:
           name: praxis-macos-${{ runner.arch }}-${{ github.sha }}
           path: macos-candidate/
+          if-no-files-found: error
+      - name: Verify native macOS window gestures
+        id: macos_window
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/praxis-window-evidence"
+          fixture=$(cd "$(mktemp -d "$RUNNER_TEMP/praxis-window.XXXXXX")" && pwd -P)
+          mkdir -p "$evidence" "$fixture/mount" "$fixture/home"
+          images=(macos-candidate/*.dmg)
+          test "${#images[@]}" -eq 1
+          git rev-parse HEAD > "$evidence/source.txt"
+          shasum -a 256 "${images[0]}" > "$evidence/package.txt"
+          sw_vers > "$evidence/os.txt"
+          hdiutil attach -readonly -nobrowse -mountpoint "$fixture/mount" "${images[0]}" >/dev/null
+          trap 'hdiutil detach "$fixture/mount" >/dev/null' EXIT
+          ditto "$fixture/mount/Praxis.app" "$fixture/Praxis.app"
+          diff -qr "$fixture/mount/Praxis.app" "$fixture/Praxis.app" 2>&1 | tee "$evidence/install.txt"
+          hdiutil detach "$fixture/mount" >> "$evidence/install.txt"
+          trap - EXIT
+          xcrun swiftc tests/runtime/macos-window-smoke.swift -o "$fixture/window-smoke"
+          "$fixture/window-smoke" "$fixture/Praxis.app" "$fixture/home" "$evidence" 2>&1 | tee "$evidence/gestures.log"
+      - name: Upload macOS window evidence
+        if: always() && (steps.macos_window.outcome == 'success' || steps.macos_window.outcome == 'failure')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-window-evidence-${{ runner.arch }}-${{ github.sha }}
+          path: ${{ runner.temp }}/praxis-window-evidence/
           if-no-files-found: error

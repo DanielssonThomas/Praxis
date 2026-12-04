@@ -280,7 +280,17 @@ export function workspaceRoutesFromEnv() {
         }
       };
       verify();
-      return { registry, selected, ready, verify };
+      return {
+        registry, selected, ready, verify,
+        workerProfile() {
+          verify();
+          return active?.store.managerDelegations.profile(selected.id);
+        },
+        checkActivityHistory() {
+          verify();
+          return active?.store.activityOperations.replay({ workspaceId: selected.id, limit: 1 }) !== undefined;
+        },
+      };
     },
   };
 }

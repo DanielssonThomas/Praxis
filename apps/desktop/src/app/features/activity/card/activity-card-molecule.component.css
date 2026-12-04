@@ -16,7 +16,7 @@ article[data-state="attention"] { border-color: var(--activity-attention); }
 h3, p { margin: 0; }
 h3 { font-size: 0.93rem; }
 p { color: var(--muted); font-size: 0.82rem; }
-.target { font-family: monospace; }
+.target-id { font-family: monospace; }
 
 .phase {
   display: flex;

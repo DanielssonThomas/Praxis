@@ -206,8 +206,9 @@ function render(projection: OverviewProjection): void {
   for (const pane of projection.panes) {
     const elements = panes.get(pane.session.id) ?? makePane(pane.session.id);
     panes.set(pane.session.id, elements);
-    elements.title.textContent = pane.task.title;
+    elements.title.textContent = pane.sessionName;
     elements.ticket.textContent = pane.ticket;
+    elements.ticket.hidden = pane.ticket === pane.task.id || pane.ticket === pane.sessionName;
     elements.card.dataset.highlighted = String(pane.highlighted);
     elements.focus.hidden = !pane.highlighted;
     const observed = pane.runtime;

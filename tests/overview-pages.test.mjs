@@ -58,9 +58,31 @@ function prepare(t, beforeInspect, loadCodex) {
 
 const sessionIds = (projection) => projection.panes.map(({ session }) => session.id);
 
+test("Overview prefers a saved session name and falls back to the linked ticket for opaque legacy labels", async (t) => {
+  const { overview, register, store } = prepare(t);
+  const named = { schemaVersion: 1, id: "session_named", taskId: "task_named", name: "Review keyboard access" };
+  const opaque = { schemaVersion: 1, id: "session_opaque", taskId: "task_opaque", name: "run_opaque" };
+  store.recordTask({ schemaVersion: 1, id: named.taskId, title: "Check accessibility" });
+  store.recordTask({ schemaVersion: 1, id: opaque.taskId, title: opaque.taskId });
+  store.recordSession(named);
+  store.recordSession(opaque);
+  store.appendEvent({
+    schemaVersion: 1, id: "event_opaque_ticket", occurredAt: "2026-12-03T10:00:00Z",
+    kind: "task.issue_linked", subject: { kind: "task", id: opaque.taskId },
+    details: { type: "issue_link", issue: { provider: "github", repository: "fixture/praxis", number: 42 } },
+  });
+  register([named, opaque].map(({ id: sessionId, taskId }) =>
+    ({ schemaVersion: 1, sessionId, taskId, runId: "run_" + sessionId })));
+  const projection = await overview.list();
+  assert.deepEqual(projection.panes.map(({ sessionName }) => sessionName), ["Review keyboard access", "fixture/praxis#42"]);
+  assert.deepEqual(sessionIds(projection), [named.id, opaque.id]);
+  assert.deepEqual(store.getSession(opaque.id), opaque, "readback preserves the old record");
+});
+
 test("Overview serves the next ten-bounded page and clamps empty or shrinking registrations", async (t) => {
   const { overview, assignments, calls, register } = prepare(t);
   const first = await overview.list();
+  assert.equal(first.panes[0].sessionName, "Paging fixture 1", "legacy sessions use their task title");
   assert.deepEqual(sessionIds(first), assignments.slice(0, 10).map(({ sessionId }) => sessionId));
   assert.deepEqual(calls.splice(0).map(({ runId }) => runId), assignments.slice(0, 10).map(({ runId }) => runId));
   const second = await overview.list(2);

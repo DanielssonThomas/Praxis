@@ -89,7 +89,9 @@ async function openActivity(t, viewport, observation) {
 
 test("Activity identifies delegated Codex work in review and after approval", async (t) => {
   const page = await openActivity(t, { width: 1120, height: 760 }, "activity-codex-delegation");
-  const card = { ...pending(), action: { kind: "task.delegate", target: { kind: "task", id: "task_fixture_codex" } } };
+  const card = { ...pending(), targetName: "Restore catalog search", action: {
+    kind: "task.delegate", target: { kind: "task", id: "task_fixture_codex" },
+  } };
   await setFeed(page, card);
   await unlock(page);
   const review = inbox(page).getByRole("button", { name: "Review", exact: true });
@@ -97,7 +99,7 @@ test("Activity identifies delegated Codex work in review and after approval", as
   assert.equal(await inbox(page).getByText("Delegate task", { exact: true }).count(), 1);
   await review.click();
   const dialog = page.getByRole("dialog", { name: "Review request", exact: true });
-  await dialog.getByText(card.action.target.id, { exact: true }).waitFor();
+  await dialog.getByText(card.targetName, { exact: true }).waitFor();
   await dialog.getByRole("button", { name: "Approve once" }).click();
   await dialog.getByText("Codex reported the run as running.", { exact: true }).waitFor();
   assert.deepEqual(await decisions(page), [{ requestId, approvalId, decision: "approve" }]);

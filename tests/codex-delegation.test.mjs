@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { ApprovalService } from "@praxis/approvals";
 import { OperationalStore } from "@praxis/state";
 
 const taskId = "task_codex_package_fixture";
@@ -24,11 +25,11 @@ async function module(name) {
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "praxis-codex-dispatch-"));
+  const cleanup = new AsyncDisposableStack();
+  cleanup.defer(() => rm(root, { recursive: true, force: true }));
+  t.after(() => cleanup.disposeAsync());
   const store = new OperationalStore(join(root, "operational.sqlite"));
-  t.after(async () => {
-    store.close();
-    await rm(root, { recursive: true, force: true });
-  });
+  cleanup.defer(() => store.close());
   store.appendEvent({ schemaVersion: 1, id: requestId, kind: "action.requested", subject: action.target,
     occurredAt: new Date(now).toISOString(), details: { type: "action_request", actorId, action },
   });
@@ -37,7 +38,7 @@ async function fixture(t) {
       type: "action_lifecycle", requestId, actionId: action.id, transition: { stage: name, value },
     },
   });
-  return { root, store, stage };
+  return { root, store, stage, cleanup };
 }
 
 test("detached Codex launch requires an exact durable and unexpired operator approval", async (t) => {
@@ -53,6 +54,72 @@ test("detached Codex launch requires an exact durable and unexpired operator app
   assert.deepEqual(approvedCodexRequest(store, requestId, scopeDigest, now), { requestId, action, actorId });
   stage("settlement", { outcome: "uncertain", reason: "The detached start was not confirmed." });
   assert.throws(() => approvedCodexRequest(store, requestId, scopeDigest, now), { code: "invalidated" });
+});
+
+test("direct Codex approval names the exactly enrolled session and retains the settled identity after re-enrollment", async (t) => {
+  const { root, store, cleanup } = await fixture(t);
+  const { CodexDelegationService } = await module("");
+  const database = join(root, "operational.sqlite");
+  const configFile = join(root, "codex.json");
+  const mcpFile = join(root, "mcp.json");
+  const sessionName = "Audit the catalog index";
+  const alternateId = "session_codex_alternate";
+  store.recordTask({ schemaVersion: 1, id: taskId, title: "Catalog maintenance" });
+  store.recordSession({ schemaVersion: 1, id: sessionId, taskId, name: sessionName });
+  store.recordSession({ schemaVersion: 1, id: alternateId, taskId, name: "Rebuild catalog metadata" });
+  const grants = [{ principalId: actorId, actionKinds: ["task.delegate"], taskIds: [taskId], sessions: [], tokenDigest: "b".repeat(64) }];
+  const enroll = (id) => writeFile(configFile, JSON.stringify({
+    schemaVersion: 1, axiomRoot: root, evidenceRoot: root, workerRoot: root, program: process.execPath,
+    profile: { root, model: "fixture-model", authentication: "none" },
+    assignments: [{ taskId, sessionId: id, sourceRevision: "c".repeat(40),
+      authority: { revision: 1, root, brief: {}, requirements: [], protectedPaths: [], verificationHost: {}, reviewerId: actorId } }],
+  }));
+  await enroll(sessionId);
+  await writeFile(mcpFile, JSON.stringify({ schemaVersion: 1, database, grants }));
+  const codex = new CodexDelegationService(configFile, mcpFile, database, "d".repeat(64));
+  cleanup.defer(() => codex.close());
+  const service = new ApprovalService({
+    store, loadGrants: async () => grants, runtime: {},
+    taskDelegation: {
+      sessionForDisplay: (request) => codex.sessionForDisplay?.(request),
+      async preview(request) {
+        const sessionId = await codex.sessionForDisplay?.(request);
+        if (sessionId) return { scopeDigest, sessionId };
+      },
+      execute: async () => ({ schemaVersion: 1, taskId, sessionId, status: "running",
+        output: { availability: "unavailable", reason: "Synthetic executor fixture." } }),
+    },
+  });
+  const review = await service.inspect(requestId);
+  assert.equal(review.state, "attention");
+  assert.equal(review.targetName, sessionName);
+  assert.deepEqual(review.action.target, action.target);
+  assert.equal(await codex.sessionForDisplay({ requestId, action, actorId: "principal_unrelated" }), undefined);
+  await enroll(alternateId);
+  const [pending] = await service.list();
+  assert.equal(pending.state, "attention");
+  assert.equal(pending.targetName, sessionName, "an existing approval retains its evaluated session after re-enrollment");
+  assert.equal(pending.approval.id, review.approval.id);
+  await enroll(sessionId);
+  const settled = await service.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
+  assert.equal(settled.native.sessionId, sessionId);
+  await enroll(alternateId);
+  const [reopened] = await service.list();
+  assert.equal(reopened.targetName, sessionName);
+  assert.equal(reopened.native.sessionId, sessionId);
+
+  const secondRequestId = "event_codex_second_scope";
+  store.appendEvent({ schemaVersion: 1, id: secondRequestId, kind: "action.requested", subject: action.target,
+    occurredAt: new Date().toISOString(), details: { type: "action_request", actorId, action: { ...action, id: "action_codex_second" } },
+  });
+  const second = await service.inspect(secondRequestId);
+  assert.equal(second.targetName, "Rebuild catalog metadata");
+  await enroll(sessionId);
+  await assert.rejects(service.decide({ requestId: secondRequestId, approvalId: second.approval.id, decision: "approve" }),
+    { code: "invalidated" });
+  const invalidated = (await service.list()).find((item) => item.requestId === secondRequestId);
+  assert.equal(invalidated.state, "invalidated");
+  assert.equal(invalidated.targetName, second.targetName);
 });
 
 test("a reopened native worker journal retains one exact bounded result and usage receipt", async (t) => {

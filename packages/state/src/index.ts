@@ -25,8 +25,9 @@ import { initializeTicketForecasts, TicketForecasts } from "./ticket-forecasts.j
 import { CompletionActuals } from "./completion-actuals.js";
 export { TicketForecasts } from "./ticket-forecasts.js";
 import { initializeWorkspaces, WorkspaceRegistry, WorkspaceRegistryError } from "./workspaces.js";
-import { initializeWorkerWorktrees, WorkerWorktrees } from "./worker-worktrees.js";
-export type { ManagedWorkerResult } from "./worker-worktrees.js";
+import { initializeWorkerWorktrees, WorkerWorktrees, type WorkerCardAdoption } from "./worker-worktrees.js";
+export type { ManagedWorkerResult, WorkerArchiveRequest } from "./worker-worktrees.js";
+export { workerDispatchScope } from "./worker-worktrees.js";
 import { initializeProviderInvestigations, ProviderInvestigations, InvestigationStoreError } from "./provider-investigation.js";
 import { WorkspaceRelocationConflict } from "./workspace-relocations.js";
 import { initializeManagerDelegations, ManagerDelegations } from "./manager-delegations.js";
@@ -47,6 +48,13 @@ export { WorkspaceRelocationConflict };
 
 type StoredRecord = Task | Session | Event | Usage;
 type WriteResult = "inserted" | "duplicate";
+const workerIdentifier = /^(?:(?:task|session|run|worker|t)_[a-z0-9._-]+|[a-f0-9]{16,}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|\d+)$/i;
+
+function readableWorkerLabel(value?: string): string | undefined {
+  const label = value?.trim();
+  return label && !workerIdentifier.test(label) ? label : undefined;
+}
+
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const controlStateSchema = z.discriminatedUnion("mode", [
   z.strictObject({ mode: z.literal("automated_write"), revision: z.uuid(), actionId: actionIdSchema }),
@@ -335,7 +343,8 @@ export class OperationalStore {
     });
   }
 
-  claimPreparedManagerDispatch(current: Parameters<WorkerWorktrees["advance"]>[0], brief: string, authorize: () => void) {
+  claimPreparedManagerDispatch(current: Parameters<WorkerWorktrees["advance"]>[0], brief: string, authorize: () => void,
+      adoption?: WorkerCardAdoption) {
     const delegations = this.managerDelegations;
     const lifecycle = this.workerWorktrees;
     return this.#transaction(() => {
@@ -343,8 +352,15 @@ export class OperationalStore {
       if (!enrollment || enrollment.taskId !== current.record.taskId || enrollment.sessionId !== current.record.sessionId) {
         throw new OperationalStoreError("invalid_record", "The prepared dispatch is missing its exact local enrollment.");
       }
+      const held = enrollment.heldCard;
+      if (held ? !adoption || current.record.dispatch !== "unsubmitted" || current.record.adoption !== undefined ||
+          adoption.card !== held.card || adoption.intakeKey !== held.intakeKey || adoption.approval !== current.record.scopeDigest ||
+          adoption.branch !== current.record.branch || adoption.checkoutIdentity !== current.record.staged?.ownerIdentity
+        : adoption !== undefined) {
+        throw new OperationalStoreError("invalid_record", "The prepared dispatch is missing its exact held-card adoption.");
+      }
       authorize();
-      return lifecycle.advance(current, { dispatch: "submitting", preparedBrief: brief });
+      return lifecycle.advance(current, { dispatch: "submitting", preparedBrief: brief, ...(adoption && { adoption }) });
     });
   }
 
@@ -439,6 +455,19 @@ export class OperationalStore {
 
   getSession(id: string): Session | undefined {
     return this.#read(parseInput(sessionIdSchema, id), sessionSchema);
+  }
+
+  linkedTaskIssue(id: Task["id"]) {
+    const event = this.eventsFor(id).reverse().find(({ details }) => details?.type === "issue_link");
+    if (event?.details?.type === "issue_link") {
+      const { repository, number } = event.details.issue;
+      return `${repository}#${number}`;
+    }
+  }
+
+  workerName(task: Task, session?: Session): string {
+    return readableWorkerLabel(session?.name) ?? readableWorkerLabel(task.title)
+      ?? this.linkedTaskIssue(task.id) ?? (session ? "Worker session" : "Delegated task");
   }
 
   getEvent(id: string): Event | undefined {

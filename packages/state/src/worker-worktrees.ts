@@ -31,6 +31,7 @@ export type ProjectReadiness = {
 
 export type ManagedWorkerResult = {
   runId: string;
+  attempt?: number;
   status: "verifying" | "complete" | "review_required" | "interrupted";
   detail: string;
   ownerPid: number;
@@ -40,19 +41,35 @@ export type ManagedWorkerResult = {
   application?: WorkerApplicationReceipt;
 };
 
+export type WorkerCardAdoption = {
+  operation: string; digest: string; approval: string; card: string; intakeKey: string; branch: string; checkoutIdentity: string;
+};
+
+export type WorkerArchiveRequest = {
+  requestId: EventId; workspaceId: WorkspaceId; workerId: string; card: string; run: number;
+  board: string; boardIdentity: string; sourceIdentity: string; scopeDigest: string;
+  admission: { operation: string; digest: string; scope: { approval: string; board: string; card: string; run: number } };
+};
+
 export type WorkerWorktreeRecord = {
   schemaVersion: 1; id: string; requestId: EventId; taskId: TaskId; sessionId: SessionId;
   source: Source; scopeDigest: string; board: string; assignee: string;
   path: string; branch: string; ownerPid: number;
   preparation: Preparation; dispatch: Dispatch; retention: Retention;
-  staged?: { rootAnchor: string; gitAnchor: string };
+  staged?: { rootAnchor: string; gitAnchor: string; ownerIdentity?: string };
   projectReadiness?: ProjectReadiness;
   preparedBrief?: string;
+  adoption?: WorkerCardAdoption;
   result?: ManagedWorkerResult;
   native?: { taskId: string; status: string; runId?: string; outcome?: "completed" | "failed" | "unknown" };
 };
 type Transition = Partial<Pick<WorkerWorktreeRecord,
-  "preparation" | "dispatch" | "retention" | "staged" | "projectReadiness" | "preparedBrief" | "result" | "native" | "ownerPid">>;
+  "preparation" | "dispatch" | "retention" | "staged" | "projectReadiness" | "preparedBrief" | "adoption" | "result" | "native" | "ownerPid">>;
+
+export function workerDispatchScope(record: WorkerWorktreeRecord) {
+  return { key: record.id, path: record.path, assignee: record.assignee, taskId: record.native?.taskId,
+    ...(record.adoption && { adoption: record.adoption }) };
+}
 
 export function initializeWorkerWorktrees(database: DatabaseSync): void {
   database.exec(`
@@ -72,6 +89,31 @@ export function initializeWorkerWorktrees(database: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS worker_checkpoint (
       id TEXT PRIMARY KEY, request_id TEXT NOT NULL REFERENCES worker_worktree(request_id), receipt TEXT NOT NULL
     ) STRICT
+  `);
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS worker_verification_history (
+      worker_id TEXT NOT NULL REFERENCES worker_worktree(id), run_id TEXT NOT NULL,
+      attempt INTEGER NOT NULL, payload TEXT NOT NULL,
+      PRIMARY KEY(worker_id, run_id, attempt)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS worker_archive_request (
+      request_id TEXT PRIMARY KEY, worker_id TEXT NOT NULL REFERENCES worker_worktree(id),
+      run_id INTEGER NOT NULL, payload TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS worker_archive_run ON worker_archive_request(worker_id,run_id);
+    CREATE TRIGGER IF NOT EXISTS worker_verification_settled AFTER UPDATE OF payload ON worker_worktree
+    WHEN json_extract(NEW.payload,'$.result.status') IN ('complete','review_required','interrupted')
+    BEGIN
+      INSERT INTO worker_verification_history(worker_id,run_id,attempt,payload)
+      VALUES(NEW.id,json_extract(NEW.payload,'$.result.runId'),
+        coalesce(json_extract(NEW.payload,'$.result.attempt'),1),json_extract(NEW.payload,'$.result'))
+      ON CONFLICT DO NOTHING;
+    END;
+    INSERT INTO worker_verification_history(worker_id,run_id,attempt,payload)
+    SELECT id,json_extract(payload,'$.result.runId'),coalesce(json_extract(payload,'$.result.attempt'),1),
+      json_extract(payload,'$.result') FROM worker_worktree
+    WHERE json_extract(payload,'$.result.status') IN ('complete','review_required','interrupted')
+    ON CONFLICT DO NOTHING;
   `);
   initializeWorkerApplications(database);
 }
@@ -120,12 +162,13 @@ export class WorkerWorktrees {
 
   preparedSession(session: SessionId, task: TaskId) {
     // Session and request are unique. Match immutable payload linkage before exposing the lookup scope.
-    return this.database.prepare(`SELECT id AS key, path, json_extract(payload,'$.assignee') AS assignee,
-      json_extract(payload,'$.dispatch') AS dispatch, json_extract(payload,'$.native.taskId') AS taskId,
-      json_extract(payload,'$.native.status') AS status FROM worker_worktree WHERE session_id=? AND task_id=?
+    const row = this.database.prepare(`SELECT payload FROM worker_worktree WHERE session_id=? AND task_id=?
       AND session_id=json_extract(payload,'$.sessionId') AND task_id=json_extract(payload,'$.taskId')
       AND request_id=json_extract(payload,'$.requestId') AND id=json_extract(payload,'$.id') AND path=json_extract(payload,'$.path')`).get(session, task) as
-      { key: string; path: string; assignee: string; dispatch: Dispatch; taskId: string | null; status: string | null } | undefined;
+      { payload: string } | undefined;
+    if (!row) return;
+    const record = JSON.parse(row.payload) as WorkerWorktreeRecord;
+    return { ...workerDispatchScope(record), dispatch: record.dispatch, status: record.native?.status };
   }
 
   findRequest(id: EventId) {
@@ -141,6 +184,34 @@ export class WorkerWorktrees {
   retainCheckpoint(id: string, request: EventId, receipt: string) {
     this.database.prepare('INSERT INTO worker_checkpoint VALUES (?,?,?) ON CONFLICT DO NOTHING').run(id, request, receipt);
     return this.database.prepare('SELECT 1 FROM worker_checkpoint WHERE id=? AND request_id=? AND receipt=?').get(id, request, receipt) !== undefined;
+  }
+
+  verificationHistory(workerId: string): ManagedWorkerResult[] {
+    return this.database.prepare(`SELECT payload FROM worker_verification_history WHERE worker_id=?
+      ORDER BY rowid DESC LIMIT 20`).all(workerId).map(({ payload }) => JSON.parse(String(payload)) as ManagedWorkerResult);
+  }
+
+  archiveRequest(requestId: EventId): WorkerArchiveRequest | undefined {
+    const row = this.database.prepare("SELECT payload FROM worker_archive_request WHERE request_id=?").get(requestId);
+    if (row) return JSON.parse(String(row.payload)) as WorkerArchiveRequest;
+  }
+
+  latestArchive(workerId: string, run: number): WorkerArchiveRequest | undefined {
+    const row = this.database.prepare(`SELECT payload FROM worker_archive_request
+      WHERE worker_id=? AND run_id=? ORDER BY rowid DESC LIMIT 1`).get(workerId, run);
+    if (row) return JSON.parse(String(row.payload)) as WorkerArchiveRequest;
+  }
+
+  reviewedArchiveHistory(workspaceId: WorkspaceId): WorkerArchiveRequest[] {
+    return this.database.prepare(`SELECT payload FROM worker_archive_request a WHERE
+      json_extract(payload,'$.workspaceId')=? AND rowid = (SELECT max(rowid) FROM worker_archive_request
+        WHERE worker_id=a.worker_id AND run_id=a.run_id)
+      ORDER BY rowid DESC LIMIT 50`).all(workspaceId).map(({ payload }) => JSON.parse(String(payload)) as WorkerArchiveRequest);
+  }
+
+  reserveArchive(request: WorkerArchiveRequest): boolean {
+    return this.database.prepare(`INSERT INTO worker_archive_request VALUES(?,?,?,?) ON CONFLICT DO NOTHING`)
+      .run(request.requestId, request.workerId, request.run, JSON.stringify(request)).changes === 1;
   }
 
   list() {

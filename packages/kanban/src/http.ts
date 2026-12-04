@@ -6,14 +6,26 @@ import { ApprovalError } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
-import { importTargetSchema, type WorkspaceId } from "@praxis/contracts";
-import { githubIssueProviderFromEnv, HermesKanban, KanbanBoard, KanbanError, TicketIntake } from "./index.js";
+import { importTargetSchema, operatorForecastEditSchema, workspaceIdSchema, type WorkspaceId } from "@praxis/contracts";
+import { githubIssueProviderFromEnv, HermesKanban, KanbanBoard, KanbanError, TicketIntake, type KanbanTask } from "./index.js";
 
 const endpoint = "/api/kanban";
+const forecastEndpoint = `${endpoint}/forecast`;
 const linkEndpoint = `${endpoint}/link`;
 const intakeEndpoint = `${endpoint}/intake`;
 const previewEndpoint = `${endpoint}/import-preview`;
 const recoveryEndpoint = `${endpoint}/intake-recovery`;
+const executionEndpoint = `${endpoint}/execution`;
+const ticketRun = { workspaceId: workspaceIdSchema, board: z.string().regex(/^[a-f0-9]{64}$/),
+  nativeId: z.string().regex(/^t_[a-f0-9]{8,64}$/), runId: z.string().regex(/^[1-9][0-9]{0,18}$/) };
+const executionSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ ...ticketRun, kind: z.literal("preview"), attempt: z.int().positive() }),
+  z.strictObject({ ...ticketRun, kind: z.literal("retry") }),
+  z.strictObject({ ...ticketRun, kind: z.literal("open_preview") }),
+  z.strictObject({ ...ticketRun, kind: z.literal("close_preview"), previewId: z.string().uuid() }),
+  z.strictObject({ ...ticketRun, kind: z.literal("archive"), submissionId: z.string().uuid() }),
+]);
+export type TicketExecutionRequest = z.infer<typeof executionSchema>;
 const recoverySchema = z.strictObject({action:z.literal('recover'), workspaceId:z.string().min(1).max(128), requestId:z.string().uuid(), digest:z.string().regex(/^[a-f0-9]{64}$/)});
 
 function send(response: ServerResponse, status: number, value: unknown): void {
@@ -23,7 +35,8 @@ function send(response: ServerResponse, status: number, value: unknown): void {
 
 export type EstimateSection = { heading: string; rows: { label: string; value: string }[] };
 export type EstimateReader = (store: OperationalStore, identity: { board: string; cardId: string }, bound: boolean,
-  comparableCards: () => string[]) => EstimateSection[];
+  comparableCards: () => string[], attribution?: ReturnType<typeof nativeDimensions>) => EstimateSection[];
+type ExecutionReader = (workspaceId: WorkspaceId, tasks: KanbanTask[]) => Promise<{ tasks: KanbanTask[]; views: Map<string, object> }>;
 
 type BoardKeys = Pick<HermesKanban, 'intakeBoard' | 'worktreeBoard' | 'forecastBoard'>;
 
@@ -53,16 +66,17 @@ export function enrollNativeForecast(store: OperationalStore, reader: BoardKeys,
   const identity = { board: reader.forecastBoard, cardId }, bound = ownership === 'selected';
   store.ticketForecasts.enqueue(identity);
   const prior = store.ticketForecasts.history(identity).at(-1);
-  if (!prior?.dimensions) {
-    const inputs = bound && selected ? nativeDimensions(store,reader,cardId,selected) : undefined;
-    if (!prior || inputs) store.ticketForecasts.appendRevision({schemaVersion:1,identity,dimensions:null,ranges:{},comparableCount:0,
+  const attribution = !prior?.dimensions && bound && selected ? nativeDimensions(store, reader, cardId, selected) : undefined;
+  if (!prior || (attribution && !prior.operatorEdit)) {
+    store.ticketForecasts.appendRevision({schemaVersion:1,identity,dimensions:null,ranges:{},comparableCount:0,
       confidence:'provisional', basis:bound ? 'No comparable measurements or supplied baseline.' : 'Workspace unbound; no supplied baseline.',
-      createdAt:new Date().toISOString(), cost:{kind:'unknown_rate'}, ...inputs},prior?.revision ?? 0);
+      createdAt:new Date().toISOString(), cost:{kind:'unknown_rate'}, ...attribution},prior?.revision ?? 0);
   }
-  return { identity, bound };
+  return { identity, bound, attribution };
 }
 
-export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<EstimateReader>) {
+export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<EstimateReader>, ticketExecution?: ExecutionReader,
+  ticketAction?: (request: TicketExecutionRequest) => Promise<object>) {
   const home = process.env.PRAXIS_KANBAN_HERMES_HOME;
   if (home === undefined) return;
   const digest = process.env.PRAXIS_OPERATOR_TOKEN_DIGEST;
@@ -87,12 +101,18 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
   const provider = githubIssueProviderFromEnv();
   const store = new OperationalStore(database);
   const board = new KanbanBoard({ reader, store, provider });
+  const operatorScopeAvailable = async () => {
+    const current = await loadAuthority();
+    return current === undefined || (resolve(current.database) === database &&
+      !current.grants.some(({ tokenDigest }) => tokenDigest === digest));
+  };
 
   const enroll = (cardId: string, selected?: WorkspaceId) => enrollNativeForecast(store,reader,cardId,selected);
 
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
     const path = request.url ?? "";
-    if (path !== endpoint && path !== linkEndpoint && path !== intakeEndpoint && path !== previewEndpoint && path !== recoveryEndpoint) return false;
+    if (path !== endpoint && path !== forecastEndpoint && path !== linkEndpoint && path !== intakeEndpoint &&
+        path !== previewEndpoint && path !== recoveryEndpoint && path !== executionEndpoint) return false;
     const denied = guard(request);
     if (denied !== undefined) {
       send(response, denied.status, { error: denied.error });
@@ -100,20 +120,46 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
     }
 
     try {
-      const currentAuthority = await loadAuthority();
-      if (currentAuthority !== undefined && (resolve(currentAuthority.database) !== database
-        || currentAuthority.grants.some(({ tokenDigest }) => tokenDigest === digest))) {
+      if (!await operatorScopeAvailable()) {
         send(response, 403, { error: "The configured local operator scope is unavailable for this board." });
       } else if (path === endpoint && request.method === "GET") {
         const view = await board.list();
         const readEstimate = await estimateReader?.();
         const selected = store.workspaces.snapshot().selected?.id;
-        const scoped = view.tasks.map(task => enroll(task.nativeId, selected));
-        const completed = view.tasks.filter((task,i) => task.status === 'done' && scoped[i]?.bound).map(task => task.nativeId);
-        send(response, 200, { ...view, tasks: view.tasks.map((task,i) => {
+        const execution = selected ? await ticketExecution?.(selected, view.tasks) : undefined;
+        const tasks = execution?.tasks ?? view.tasks;
+        const scoped = tasks.map(task => enroll(task.nativeId, selected));
+        const completed = tasks.filter((task,i) => (task.status === 'done' || task.status === 'archived') && scoped[i]?.bound).map(task => task.nativeId);
+        send(response, 200, { ...view, tasks: tasks.map((task,i) => {
           const entry = scoped[i];
-          return entry && readEstimate ? { ...task, estimate: readEstimate(store, entry.identity, entry.bound, () => completed) } : task;
+          const currentExecution = execution?.views.get(task.nativeId);
+          const displayed = { ...task, ...(currentExecution && { execution: currentExecution }) };
+          if (!entry || !readEstimate) return displayed;
+          const estimate = readEstimate(store, entry.identity, entry.bound, () => completed, entry.attribution);
+          const current = entry.bound && selected && task.status !== "archived" ? store.ticketForecasts.history(entry.identity).at(-1) : undefined;
+          return { ...displayed, estimate, ...(current?.comparableCount === 0 && {
+            forecastEdit: { workspaceId: selected, board: entry.identity.board, expectedRevision: current.revision },
+          }) };
         }) });
+      } else if (path === forecastEndpoint && request.method === "POST") {
+        const input = operatorForecastEditSchema.safeParse(await readOperatorJson(request));
+        if (!input.success) throw new KanbanError("invalid_input", "Provide ordered minutes and whole token ranges with a basis.");
+        const { board: boardSlug, cardId, workspaceId } = input.data;
+        const canEdit = () => boardSlug === reader.forecastBoard && store.workspaces.snapshot().selected?.id === workspaceId &&
+          store.ticketIntake.forecastScope(reader.intakeBoard, reader.worktreeBoard, cardId, workspaceId) === "selected";
+        if (!canEdit()) throw new KanbanError("unauthorized", "The ticket is outside the selected workspace.");
+        const native = await reader.inspect(cardId);
+        if (!native || native.status === "archived") throw new KanbanError("not_found", "The ticket is unavailable for editing.");
+        if (!await operatorScopeAvailable()) throw new KanbanError("unauthorized", "The configured local operator scope changed.");
+        const result = store.ticketForecasts.saveOperatorBaseline(input.data, canEdit);
+        if (result.status === "unauthorized") throw new KanbanError("unauthorized", "The ticket is outside the selected workspace.");
+        if (result.status === "stale") send(response, 409, { error: "The forecast changed. Refresh the ticket before editing." });
+        else send(response, 200, { nativeId: cardId, revision: result.forecast.revision });
+      } else if (path === executionEndpoint && request.method === "POST") {
+        const input = executionSchema.safeParse(await readOperatorJson(request));
+        if (!input.success) throw new KanbanError("invalid_input", "Choose the exact ticket and recorded run.");
+        if (!ticketAction) throw new KanbanError("unsupported", "The owned worker lifecycle is unavailable.");
+        send(response, 200, await ticketAction(input.data));
       } else if (path === previewEndpoint && request.method === "POST") {
         const target = importTargetSchema.safeParse(await readOperatorJson(request));
         if (!target.success) throw new KanbanError("invalid_input", "Choose an observed provider issue.");

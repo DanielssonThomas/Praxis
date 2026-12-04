@@ -23,9 +23,9 @@
       <button praxisButton type="button" [disabled]="codexActing()"
         (click)="actOnSignIn('cancel')">Cancel sign-in</button>
     } @else if (!recoveringSignIn()) {
-      <button praxisButton type="button" [disabled]="busy() || (codexNeedsInstall() && !allowHermesInstall())"
+      <button praxisButton type="button" [disabled]="busy() || (!repairsCodex() && codexNeedsInstall() && !allowHermesInstall())"
         (click)="startCodexSignIn()">
-        {{ allowHermesInstall() ? 'Approve installation and sign in' : 'Sign in with ChatGPT' }}
+        {{ repairsCodex() ? 'Approve sign-in repair' : allowHermesInstall() ? 'Approve installation and sign in' : 'Sign in with ChatGPT' }}
       </button>
     }
   </div>
@@ -53,6 +53,11 @@
     </section>
   }
 </ng-template>
+<ng-template #testProvider>
+  <button praxisButton type="button" [disabled]="busy()" (click)="testConnection()">
+    {{ canRetryTest() ? 'Retry test' : 'Test connection' }}
+  </button>
+</ng-template>
 @if (operation(); as currentOperation) {
   <praxis-setup-operation [operation]="currentOperation" [importNeedsRetry]="importNeedsRetry()"
     (dismissed)="dismissSetupResult()" (workspaceRequested)="openWorkspace()">
@@ -63,15 +68,20 @@
     <h1 id="resuming-sign-in">ChatGPT sign-in</h1>
     <ng-container [ngTemplateOutlet]="signInProgress" />
   </section>
-} @else if (waitingForSetup()) {
+} @else if (waitingForSetup() || connectionUpdating()) {
   <section aria-labelledby="waiting-for-setup">
     <h1 #waitingTitle id="waiting-for-setup" tabindex="-1">Setup in progress</h1>
     <p role="status">Waiting for Praxis to finish the active Setup operation…</p>
   </section>
 } @else {
 <header>
-  <h1 #setupTitle tabindex="-1">Setup</h1>
-  <p>Prepare this device and connect a Hermes Manager to open the workspace.</p>
+  @if (connectionSettings()) {
+    <h2 #setupTitle tabindex="-1">Connections</h2>
+    <p>Check or repair the model connection used by the Manager and worker.</p>
+  } @else {
+    <h1 #setupTitle tabindex="-1">Setup</h1>
+    <p>Prepare this device and connect a Hermes Manager to open the workspace.</p>
+  }
 </header>
 @if (!inventory() && setupStatus()) {
   <p class="feedback" role="status">{{ setupStatus() }}</p>
@@ -81,8 +91,9 @@
   @if (platform(); as detected) {
     <p>Praxis detected {{ detected.name }} ({{ detected.architecture }}).</p>
   }
-  <h2 id="setup-requirements">Requirements</h2>
+  <h2 id="setup-requirements">{{ connectionSettings() ? 'Connection readiness' : 'Requirements' }}</h2>
   <ul class="setup-rows requirements" aria-label="Praxis requirements">
+    @if (!connectionSettings()) {
     <li class="ready">
       <span aria-hidden="true">✓</span>
       <div><strong>Node.js</strong><p>Bundled {{ current.nodeVersion }} is ready.
@@ -106,9 +117,11 @@
         <div><strong>Axiom policy</strong><p>{{ current.axiomReady ? 'Bundled Axiom v1 is ready.' : 'The packaged Axiom policy is missing.' }}</p></div>
       </li>
     }
+    }
     <li [class.ready]="providerReady()">
       <span aria-hidden="true">{{ providerReady() ? '✓' : '○' }}</span>
       <div>
+        <div role="region" aria-label="Model connections" class="model-connections">
         <strong>Model provider</strong>
         <p>
           @if (current.provider === 'ready') {
@@ -117,27 +130,40 @@
             Ready for both profiles.
           } @else if (providerOption()) {
             Complete the provider details.
-          } @else if (installedTools()) {
-            Detected {{ installedTools() }}.
           } @else {
             Choose a service or a local model.
           }
         </p>
-        @if (current.provider !== 'ready') {
+        @if (showProviderSelection()) {
           <div class="setup-options">
             <select id="setup-provider" aria-label="Provider for both profiles" [disabled]="busy()"
               (change)="selectProvider($any($event.target).value)">
               <option value="" [selected]="!providerKind()">Choose a provider</option>
-              @for (option of current.providers; track option.kind) {
+              @for (option of providerOptions(); track option.kind) {
                 <option [value]="option.kind" [selected]="providerKind() === option.kind">{{ providerLabels[option.kind] }}</option>
               }
             </select>
             @if (providerOption(); as selected) {
               <div class="provider-details">
                 @if (selected.kind === 'existingHermes') {
-                  <p>Use <code>{{ selected.managerModel }}</code> for both profiles.
-                    @if (selected.credentialDetected) { Praxis will use the detected API key. }
-                  </p>
+                  <div class="existing-connection-review">
+                    <p>
+                      @if (selected.managerModel === selected.workerModel) {
+                        Use <code>{{ selected.managerModel }}</code> for both profiles.
+                      } @else {
+                        Manager uses <code>{{ selected.managerModel }}</code>. Worker uses <code>{{ selected.workerModel }}</code>.
+                      }
+                      @if (selected.credentialDetected) { Praxis will use the detected API key. }
+                    </p>
+                    <ng-container [ngTemplateOutlet]="testProvider" />
+                  </div>
+                  @if (canRetryTest() || connectionSettings() || changingProvider()) {
+                    <label for="setup-existing-key">Replacement API key (optional)</label>
+                    <input id="setup-existing-key" type="password" autocomplete="off" autocapitalize="off"
+                      spellcheck="false" maxlength="2048" [disabled]="busy()" [value]="apiKey()"
+                      (input)="setApiKey($any($event.target).value)">
+                    <p>Approval saves a verified replacement in the Praxis profiles on this device.</p>
+                  }
                 } @else {
                   @if (hostedProvider(); as hosted) {
                     <div class="provider-key">
@@ -180,6 +206,10 @@
                       }
                       <ng-container [ngTemplateOutlet]="signInProgress" />
                     }
+                    @if (selected.credentialDetected && repairsCodex()) {
+                      <p>Repair refreshes the shared sign-in in the existing Hermes home for both managed profiles.</p>
+                      <ng-container [ngTemplateOutlet]="signInProgress" />
+                    }
                   }
                   @if (!codexProvider() || selected.credentialDetected) {
                     <div class="profile-models">
@@ -207,19 +237,44 @@
                       <div class="provider-links">
                         <button type="button" [disabled]="busy() || (!selected.credentialDetected && !apiKey().trim())"
                           (click)="loadModels()">Refresh models</button>
+                        <ng-container [ngTemplateOutlet]="testProvider" />
                       </div>
                       <p class="feedback" role="status">{{ catalogLoading() ? 'Loading available models…' : catalogProblem() }}</p>
                     }
                   }
                 }
+                @if ((selected.kind !== 'existingHermes' && !codexProvider() && !hostedProvider()) ||
+                    (codexProvider() && !selected.credentialDetected)) {
+                  <ng-container [ngTemplateOutlet]="testProvider" />
+                }
               </div>
             }
           </div>
+        } @else {
+          <button praxisButton type="button" [disabled]="busy()" (click)="changeProvider()">Check or change connection</button>
         }
+        @if (testingConnection()) { <p role="status">Testing the selected connection…</p> }
+        @if (testedConnections().length) {
+          <div class="connection-tests" role="list" aria-label="Connection test results" aria-live="polite">
+            @for (entry of testedConnections(); track entry.kind) {
+              <p role="listitem">{{ entry.test.status === 'usable' ? providerLabels[entry.kind] + ' connection verified.' : entry.test.message }}</p>
+            }
+          </div>
+        }
+          <div class="connection-readiness" role="group" aria-label="Connection roles">
+            <span>Manager model {{ current.managerModelReady ? 'configured' : 'needs configuration' }}</span>
+            <span>Worker model {{ current.workerModelReady ? 'configured' : 'needs configuration' }}</span>
+            <span>Optional integrations {{ installedTools() ? 'detected · ' + installedTools() : 'none detected' }}</span>
+            @if (current.likelyProjects > 0) {
+              <span>{{ current.likelyProjects }} likely {{ current.likelyProjects === 1 ? 'project' : 'projects' }} in the default workspace folder</span>
+            }
+          </div>
+        </div>
       </div>
     </li>
   </ul>
 
+  @if (!connectionSettings()) {
   <hr class="setup-divider">
   <h2 id="setup-actions" class="setup-actions-heading">Setup actions</h2>
   <ul class="setup-rows setup-actions" aria-labelledby="setup-actions">
@@ -251,34 +306,45 @@
     <praxis-setup-agent-import [preview]="preview" [busy]="busy()" />
   }
   <ng-container [ngTemplateOutlet]="agentImportResults" />
-  @if (!current.localAccessReady) {
+  }
+  <p class="feedback setup-status" role="status">
+    @if (scanning()) { Checking installed requirements… }
+    @else if (current.problem || setupStatus() || connectionFeedback()) { {{ current.problem || setupStatus() || connectionFeedback() }} }
+    @else if (host.managerConnection() === 'connected') { The Hermes Manager connection is verified. }
+    @else if (current.provider === 'ready') { Waiting for the local Hermes and Praxis services. }
+  </p>
+  <footer class="setup-approval">
+  @if (!connectionSettings() && !current.localAccessReady) {
     <p class="setup-consent">
       @if (!current.hermesReady) { Setup downloads Hermes and its Python dependencies. }
       Approval saves the profiles and credentials on this device and starts the connection.
     </p>
+  } @else if (connectionSettings() && providerOption()) {
+    <p class="setup-consent">Approval saves the selected provider and models in the local Manager and worker profiles,
+      then reconnects the local host. Testing only reads model availability.</p>
   }
-  <p class="feedback setup-status" role="status">
-    @if (scanning()) { Checking installed requirements… }
-    @else if (current.problem || setupStatus()) { {{ current.problem || setupStatus() }} }
-    @else if (host.managerConnection() === 'connected') { The Hermes Manager connection is verified. }
-    @else if (current.provider === 'ready') { Waiting for the local Hermes and Praxis services. }
-  </p>
-  <footer>
     <button praxisButton type="button" [disabled]="busy()" (click)="scanSetup()">Scan again</button>
+    @if (connectionSettings()) {
+      <button praxisButton type="button" class="primary" [disabled]="!providerOption() || !canApprove()"
+        (click)="applySetup()">Approve connection update</button>
+    } @else {
     <button praxisButton type="button" [disabled]="busy()" (click)="setAdvanced(true)">Advanced setup</button>
     @if (host.managerConnection() === 'connected' && importNeedsRetry()) {
       <button praxisButton type="button" [disabled]="!canApprove()" (click)="applySetup()">Retry import</button>
     }
-    @if (host.managerConnection() === 'connected' && workspaceEntry()) {
+    @if (host.managerConnection() === 'connected' && workspaceEntry() && !changingProvider()) {
       <button praxisButton type="button" class="primary" [disabled]="busy()" (click)="openWorkspace()">Open workspace</button>
-    } @else if (host.managerConnection() !== 'connected') {
+    } @else if (host.managerConnection() !== 'connected' || changingProvider()) {
       <button praxisButton type="button" class="primary"
         [disabled]="!canApprove()" (click)="applySetup()">
-        {{ current.localAccessReady ? (importNeedsRetry() ? 'Retry import' : 'Finish setup') : 'Approve and set up' }}
+        {{ changingProvider() ? 'Approve connection update' : current.localAccessReady ? (importNeedsRetry() ? 'Retry import' : 'Finish setup') : 'Approve and set up' }}
       </button>
+    }
     }
   </footer>
 </section>
+} @else if (connectionSettings()) {
+  <p role="status">Managed connections are available after Praxis checks the local Setup.</p>
 } @else {
 <section aria-labelledby="setup-step-heading">
   @if (platform(); as current) {

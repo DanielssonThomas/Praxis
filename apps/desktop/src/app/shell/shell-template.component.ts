@@ -49,7 +49,7 @@ export class ShellTemplate {
     effect(() => {
       if (!this.access.open()) {
         this.activity.close();
-        this.title.setTitle("Setup — Praxis");
+        if (this.navigation.view().id !== "health") this.title.setTitle("Setup — Praxis");
       }
     });
   }

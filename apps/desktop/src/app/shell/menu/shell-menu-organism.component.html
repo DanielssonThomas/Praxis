@@ -1,4 +1,4 @@
-@if (native || navigationAvailable()) {
+@if (customChrome() || navigationAvailable() || healthEntry()) {
   <header [class.native]="native">
     @if (navigationAvailable()) {
       <button
@@ -14,8 +14,11 @@
         (keydown.arrowdown)="focusNavigation($event)"
       ><span class="menu-icon" aria-hidden="true"></span></button>
     }
-    @if (native) {
+    @if (customChrome()) {
       <div class="window-title" data-tauri-drag-region>Praxis</div>
+    }
+    @if (healthEntry()) {
+      <a routerLink="/health">System health</a>
     }
     @if (navigationAvailable() && activityAvailable()) {
       <button praxisButton #activityToggle type="button" id="activity-toggle" aria-label="Activity"
@@ -32,31 +35,34 @@
         }
       </span>
     }
-    @if (native) {
+    @if (customChrome()) {
       <praxis-window-controls />
     }
   </header>
 }
 @if (navigationAvailable()) {
-  <nav id="main-navigation" aria-label="Main navigation" [hidden]="!open()">
-    <div class="brand">
-      <span class="mark" aria-hidden="true"></span>
-      <span>Praxis</span>
-    </div>
-    @for (section of sections(); track section.id) {
-      <div class="section" role="group" [attr.aria-labelledby]="'nav-' + section.id">
-        <h2 [id]="'nav-' + section.id">{{ section.label }}</h2>
-        <div class="destinations">
-          @for (view of section.views; track view.id) {
-            <a
-              #destination
-              [routerLink]="['/', view.id]"
-              [attr.aria-current]="activeView() === view.id ? 'page' : null"
-              (click)="close($event)"
-            >{{ view.label }}</a>
-          }
-        </div>
+  <div class="navigation-slot" [class.open]="open()" [attr.inert]="open() ? null : ''"
+    [attr.aria-hidden]="open() ? null : 'true'">
+    <nav id="main-navigation" aria-label="Main navigation">
+      <div class="brand">
+        <span class="mark" aria-hidden="true"></span>
+        <span>Praxis</span>
       </div>
-    }
-  </nav>
+      @for (section of sections(); track section.id) {
+        <div class="section" role="group" [attr.aria-labelledby]="'nav-' + section.id">
+          <h2 [id]="'nav-' + section.id">{{ section.label }}</h2>
+          <div class="destinations">
+            @for (view of section.views; track view.id) {
+              <a
+                #destination
+                [routerLink]="['/', view.id]"
+                [attr.aria-current]="activeView() === view.id ? 'page' : null"
+                (click)="close($event)"
+              >{{ view.label }}</a>
+            }
+          </div>
+        </div>
+      }
+    </nav>
+  </div>
 }

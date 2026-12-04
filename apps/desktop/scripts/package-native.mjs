@@ -93,6 +93,12 @@ try {
   for (const file of ["importer.py", "sync.py", "LICENSE", "PIN"]) {
     await cp(join(repository, "scripts", "vendor", "hermes-agent-importers", file), join(importer, file));
   }
+  const owner = join(setup, "vendor", "hermes-owner-recovery");
+  await mkdir(owner, { recursive: true });
+  for (const file of ["package.mjs", "pin.json", "owner-extension.py", "checkout-identity.py", "settled-archive.py"]) {
+    await cp(join(repository, "scripts", "vendor", "hermes-owner-recovery", file), join(owner, file));
+  }
+  await cp(join(repository, "scripts", "hermes-triage-recovery.py"), join(setup, "hermes-triage-recovery.py"));
   await bundleDesktopAxiom(workspace, join(setup, "axiom"));
   await bundleDesktopImportPython(workspace, join(setup, "import"));
 

@@ -38,7 +38,7 @@ function installFixture(options = {}) {
   let managerConnection = options.managerConnection ?? "unconfigured";
   let retries = 0;
   let unlocks = 0;
-  let settings = { manager: { profile: "praxis-manager", runtime: "hermes", model: null }, display: { autoPresent: true } };
+  let settings = options.settings ?? { manager: { profile: "praxis-manager", runtime: "hermes", model: null }, display: { autoPresent: true } };
   let inventory = options.inventory;
   const savedImport = options.persistAgentImport && sessionStorage.getItem("setupAgentImportFixture");
   if (savedImport) inventory = { ...inventory, agentImport: { ...inventory.agentImport, choice: JSON.parse(savedImport) } };
@@ -100,6 +100,13 @@ function installFixture(options = {}) {
           }
           if (inventory) return inventory;
           throw new Error("Fixture uses manual setup");
+        case "test_setup_connection":
+          if (args.request.kind === "ollama") {
+            return { status: "usable", models: [{ id: "local-a:latest", efforts: [] }], message: null };
+          }
+          return args.request.apiKey === "fixture-restored"
+            ? { status: "usable", models: [{ id: "gpt-6.2-sol", efforts: [] }], message: null }
+            : { status: "needsCredential", models: [], message: "The provider rejected the API key. Replace it and retry." };
         case "apply_setup":
           setupRequest = args.request;
           if (options.persistAgentImport && setupRequest.agentImport) {
@@ -512,6 +519,66 @@ test("Setup displays a connection error when the prepared Manager does not start
   const error = page.getByRole("dialog", { name: "Setup failed" });
   await error.getByText(/Praxis could not connect to the Hermes Manager/).waitFor();
   assert.equal(await page.getByRole("button", { name: "Go to workspace" }).count(), 0);
+});
+
+test("an approved Settings repair reports its result after the native host reconnects", async (t) => {
+  const inventory = { ...onboardingInventory, hermesReady: true, hermesVersion: "0.23.5", provider: "ready",
+    managerReady: true, workerReady: true, managerModelReady: true, workerModelReady: true, localAccessReady: true };
+  const settings = { schemaVersion: 1, policy: { axiomEnabled: true, profiles: [] },
+    manager: { profile: "praxis-manager", runtime: "hermes", model: null }, worker: { runtime: "hermes", model: null },
+    budgets: { maxTaskTokens: null, maxTaskUsd: null }, memory: { enabled: true }, display: { autoPresent: true } };
+  const page = await open(t, wide, "pax19-settings-reconnect", "#/settings", {
+    initialize: installFixture, initializeArg: { inventory, settings, host: "ready", managerConnection: "connected", deferSetup: true },
+  });
+  const choose = page.getByLabel("Provider for both profiles");
+  await choose.selectOption("existingHermes");
+  await page.getByRole("button", { name: "Approve connection update" }).click();
+  await page.waitForFunction(() => window.setupFixture.setupCount === 1);
+  await page.evaluate(() => window.setupFixture.setManagerConnection("unavailable"));
+  await page.getByRole("heading", { name: "Settings", exact: true }).waitFor({ state: "hidden", timeout: 6000 });
+  await page.evaluate(() => {
+    window.setupFixture.setManagerConnection("connected");
+    window.setupFixture.finishSetup();
+  });
+  await page.getByRole("button", { name: "Open workspace", exact: true }).click({ timeout: 9000 });
+  await page.getByRole("button", { name: "Menu", exact: true }).click();
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByText("Connection updated.", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.setupFixture.setupCount), 1);
+});
+test("Setup and Settings test connections and retry an expired credential in the same control", async (t) => {
+  for (const [location, connected] of [["setup", false], ["settings", true]]) {
+    const inventory = { ...onboardingInventory, hermesReady: true, hermesVersion: "0.23.5",
+      managerModelReady: true, workerModelReady: false,
+      providers: onboardingInventory.providers.map((provider) => provider.kind !== "existingHermes" ? provider : {
+        ...provider, managerModel: "saved-manager", workerModel: "saved-worker",
+        models: [{ id: "saved-manager", efforts: [] }, { id: "saved-worker", efforts: [] }],
+      }) };
+    const settings = { schemaVersion: 1, policy: { axiomEnabled: true, profiles: [] },
+      manager: { profile: "praxis-manager", runtime: "hermes", model: null }, worker: { runtime: "hermes", model: null },
+      budgets: { maxTaskTokens: null, maxTaskUsd: null }, memory: { enabled: true }, display: { autoPresent: true } };
+    const page = await open(t, wide, `pax19-${location}-connection`, `#/${location}`, {
+      initialize: installFixture, initializeArg: { inventory, settings, host: "ready", managerConnection: connected ? "connected" : "unconfigured" },
+      workspaceConnected: connected,
+    });
+    const section = page.getByRole("region", { name: "Model connections" });
+    const picker = section.getByRole("combobox", { name: "Provider for both profiles" });
+    await picker.selectOption("existingHermes");
+    await section.getByText("Manager uses saved-manager. Worker uses saved-worker.").waitFor();
+    await picker.selectOption("ollama");
+    await section.getByRole("button", { name: "Test connection" }).click();
+    await section.getByText("Ollama connection verified.").waitFor();
+    await picker.selectOption("openai");
+    await section.getByLabel("OpenAI API key").fill("fixture-expired");
+    await section.getByRole("button", { name: "Test connection" }).click();
+    await section.getByText("The provider rejected the API key. Replace it and retry.").waitFor();
+    assert.match(await section.innerText(), /Ollama connection verified/);
+    await section.getByLabel("OpenAI API key").fill("fixture-restored");
+    await section.getByRole("button", { name: "Retry test" }).click();
+    await section.getByText("OpenAI API connection verified.").waitFor();
+    assert.doesNotMatch(await section.innerText(), /fixture-(expired|restored)/);
+    await capture(page, `pax19-${location}-recovered`);
+  }
 });
 
 test("Setup selects usable detections from a scan and retains explicit provider choices", async (t) => {

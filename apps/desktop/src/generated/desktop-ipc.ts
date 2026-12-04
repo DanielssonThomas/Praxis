@@ -7,19 +7,24 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 export const commands = {
 	hostStatus: (options?: InvokeOptions) => typedError<HostStatus_Serialize, IpcError>(__TAURI_INVOKE("host_status", undefined, options)),
 	hostDiagnostics: (options?: InvokeOptions) => __TAURI_INVOKE<HostFailureRecord | null>("host_diagnostics", undefined, options),
+	inspectSystemHealth: (options?: InvokeOptions) => typedError<SystemHealth_Serialize, IpcError>(__TAURI_INVOKE("inspect_system_health", undefined, options)),
+	exportSystemHealth: (checks: HealthCheck_Deserialize[], options?: InvokeOptions) => typedError<boolean, WorkflowError>(__TAURI_INVOKE("export_system_health", { checks }, options)),
 	retryHost: (options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("retry_host", undefined, options)),
 	setupEnvironment: (options?: InvokeOptions) => typedError<SetupEnvironment, IpcError>(__TAURI_INVOKE("setup_environment", undefined, options)),
 	inspectSetup: (options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("inspect_setup", undefined, options)),
 	applySetup: (request: SetupRequest_Deserialize, progress: Channel<SetupProgress>, options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("apply_setup", { request, progress }, options)),
 	setupModelCatalog: (request: SetupCatalogRequest_Deserialize, options?: InvokeOptions) => typedError<SetupModelCatalog_Serialize, IpcError>(__TAURI_INVOKE("setup_model_catalog", { request }, options)),
+	testSetupConnection: (request: SetupCatalogRequest_Deserialize, options?: InvokeOptions) => typedError<SetupConnectionTest_Serialize, IpcError>(__TAURI_INVOKE("test_setup_connection", { request }, options)),
 	setupCodexSignIn: (request: SetupCodexRequest, progress: Channel<SetupProgress>, options?: InvokeOptions) => typedError<SetupCodexStatus_Serialize, IpcError>(__TAURI_INVOKE("setup_codex_sign_in", { request, progress }, options)),
 	openSetupProviderPage: (page: SetupProviderPage, options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("open_setup_provider_page", { page }, options)),
 	kanbanList: (options?: InvokeOptions) => typedError<KanbanBoard_Serialize, KanbanError>(__TAURI_INVOKE("kanban_list", undefined, options)),
+	kanbanTicketExecution: (request: KanbanExecutionRequest, options?: InvokeOptions) => typedError<KanbanExecutionReceipt, KanbanError>(__TAURI_INVOKE("kanban_ticket_execution", { request }, options)),
 	kanbanUnlock: (credential: string, options?: InvokeOptions) => typedError<KanbanBoard_Serialize, KanbanError>(__TAURI_INVOKE("kanban_unlock", { credential }, options)),
 	kanbanLock: (options?: InvokeOptions) => __TAURI_INVOKE<void>("kanban_lock", undefined, options),
 	kanbanLinkIssue: (target: KanbanIssueTarget, options?: InvokeOptions) => typedError<KanbanLinkReceipt, KanbanError>(__TAURI_INVOKE("kanban_link_issue", { target }, options)),
 	kanbanImportPreview: (target: ImportTarget, options?: InvokeOptions) => typedError<ImportPreview, KanbanError>(__TAURI_INVOKE("kanban_import_preview", { target }, options)),
 	kanbanIntake: (request: HeldIntakeOperation_Deserialize, options?: InvokeOptions) => typedError<HeldReceipt, KanbanError>(__TAURI_INVOKE("kanban_intake", { request }, options)),
+	kanbanSaveForecast: (request: KanbanForecastRequest_Deserialize, options?: InvokeOptions) => typedError<KanbanForecastReceipt, KanbanError>(__TAURI_INVOKE("kanban_save_forecast", { request }, options)),
 	kanbanOpenIssue: (target: KanbanIssueTarget, options?: InvokeOptions) => typedError<null, KanbanError>(__TAURI_INVOKE("kanban_open_issue", { target }, options)),
 	unlockManager: (token: string, options?: InvokeOptions) => typedError<ManagerHistory_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_manager", { token }, options)),
 	managerCatalog: (kind: ManagerCatalogKind, options?: InvokeOptions) => typedError<ManagerCatalogEntry[], WorkflowError>(__TAURI_INVOKE("manager_catalog", { kind }, options)),
@@ -33,12 +38,12 @@ export const commands = {
 	readOverview: (request: OverviewPageRequest | null, options?: InvokeOptions) => typedError<OverviewProjection_Serialize, WorkflowError>(__TAURI_INVOKE("read_overview", { request }, options)),
 	readDailyPlan: (fromManager: boolean, options?: InvokeOptions) => typedError<DailyPlanView_Serialize, WorkflowError>(__TAURI_INVOKE("read_daily_plan", { fromManager }, options)),
 	controlSession: (request: SessionControlRequest, options?: InvokeOptions) => typedError<SessionControl_Serialize, WorkflowError>(__TAURI_INVOKE("control_session", { request }, options)),
-	unlockActivity: (token: string, options?: InvokeOptions) => typedError<ActivityCard[], WorkflowError>(__TAURI_INVOKE("unlock_activity", { token }, options)),
+	unlockActivity: (token: string, options?: InvokeOptions) => typedError<ActivityCard_Serialize[], WorkflowError>(__TAURI_INVOKE("unlock_activity", { token }, options)),
 	lockActivity: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_activity", undefined, options),
-	readActivity: (options?: InvokeOptions) => typedError<ActivityCard[], WorkflowError>(__TAURI_INVOKE("read_activity", undefined, options)),
+	readActivity: (options?: InvokeOptions) => typedError<ActivityCard_Serialize[], WorkflowError>(__TAURI_INVOKE("read_activity", undefined, options)),
 	observeRead: (observation: ReadObservation_Deserialize, options?: InvokeOptions) => typedError<string | null, WorkflowError>(__TAURI_INVOKE("observe_read", { observation }, options)),
-	inspectActivity: (request: InspectActivityRequest, options?: InvokeOptions) => typedError<ActivityCard, WorkflowError>(__TAURI_INVOKE("inspect_activity", { request }, options)),
-	decideActivity: (request: DecideActivityRequest, options?: InvokeOptions) => typedError<ActivityCard, WorkflowError>(__TAURI_INVOKE("decide_activity", { request }, options)),
+	inspectActivity: (request: InspectActivityRequest, options?: InvokeOptions) => typedError<ActivityCard_Serialize, WorkflowError>(__TAURI_INVOKE("inspect_activity", { request }, options)),
+	decideActivity: (request: DecideActivityRequest, options?: InvokeOptions) => typedError<ActivityCard_Serialize, WorkflowError>(__TAURI_INVOKE("decide_activity", { request }, options)),
 	unlockReports: (request: ReportUnlock, options?: InvokeOptions) => typedError<ReportResult_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_reports", { request }, options)),
 	lockReports: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_reports", undefined, options),
 	readReports: (days: number, options?: InvokeOptions) => typedError<ReportResult_Serialize, WorkflowError>(__TAURI_INVOKE("read_reports", { days }, options)),
@@ -75,11 +80,46 @@ export type ActivityAction = {
 	target: ActivityTarget,
 };
 
-export type ActivityCard = {
+export type ActivityCard = ActivityCard_Serialize | ActivityCard_Deserialize;
+
+export type ActivityCard_Deserialize = {
 	requestId: string,
 	actorId: string,
 	action: ActivityAction,
+	targetName?: string | null,
+	heldTicket?: ActivityHeldTicketReview_Deserialize | null,
 	phase: ActivityPhase,
+};
+
+export type ActivityCard_Serialize = {
+	requestId: string,
+	actorId: string,
+	action: ActivityAction,
+	targetName?: string,
+	heldTicket?: ActivityHeldTicketReview_Serialize,
+	phase: ActivityPhase,
+};
+
+export type ActivityHeldTicketReview = ActivityHeldTicketReview_Serialize | ActivityHeldTicketReview_Deserialize;
+
+export type ActivityHeldTicketReview_Deserialize = {
+	nativeId: string,
+	title: string,
+	refName: string,
+	revision: string,
+	allowedPaths: string[],
+	archiveRunId?: string | null,
+	verifiedSource?: string | null,
+};
+
+export type ActivityHeldTicketReview_Serialize = {
+	nativeId: string,
+	title: string,
+	refName: string,
+	revision: string,
+	allowedPaths: string[],
+	archiveRunId?: string,
+	verifiedSource?: string,
 };
 
 export type ActivityPhase = { state: "processing" } | { state: "attention"; approval: ApprovalReference; expiresAt: string } | { state: "resolved"; native: SessionSnapshot } | { state: "denied" } | { state: "expired"; reason: string } | { state: "invalidated"; reason: string } | { state: "refused"; reason: string } | { state: "uncertain"; reason: string } | { state: "escalated"; reason: string };
@@ -312,6 +352,8 @@ export type DelegationWorkflowSkill = {
 	digest: string,
 };
 
+export type DesktopChannel = "development" | "preview" | "release";
+
 export type DesktopOs = "windows" | "linux" | "macos" | "other";
 
 export type DesktopUpdateProgress = { kind: "downloading"; version: string } | { kind: "installing"; version: string };
@@ -388,6 +430,26 @@ export type DisplayPreferences = {
 
 export type GuidanceReceipt = "none" | "pending" | "uncertain" | "delivered" | "recorded";
 
+export type HealthCheck = HealthCheck_Serialize | HealthCheck_Deserialize;
+
+export type HealthCheckId = "host" | "manager" | "workers" | "provider" | "board" | "repositories" | "worktrees" | "approvals" | "metering" | "sync";
+
+export type HealthCheck_Deserialize = {
+	id: HealthCheckId,
+	state: HealthState,
+	checkedAt: number,
+	observedAt?: number | null,
+};
+
+export type HealthCheck_Serialize = {
+	id: HealthCheckId,
+	state: HealthState,
+	checkedAt: number,
+	observedAt?: number,
+};
+
+export type HealthState = "ready" | "starting" | "unavailable" | "unconfigured" | "disabled" | "stale" | "unverified";
+
 export type HeldIntakeOperation = HeldIntakeOperation_Serialize | HeldIntakeOperation_Deserialize;
 
 export type HeldIntakeOperation_Deserialize = HeldRecoveryRequest | HeldIntakeRequest_Deserialize;
@@ -429,6 +491,11 @@ export type HeldTicket = {
 	board: string,
 	nativeId: string,
 	taskId: string,
+};
+
+export type HeldTicketSelection = {
+	board: string,
+	nativeId: string,
 };
 
 export type HostFailureCause = { kind: "exitCode"; value: number } | { kind: "terminated" } | { kind: "resourcesMissing" } | { kind: "runtimePreparation" } | { kind: "spawn" } | { kind: "monitor" } | { kind: "readiness" } | { kind: "timeout" };
@@ -945,6 +1012,13 @@ export type JiraTransition_Serialize = {
 	fields: JiraMetadataField_Serialize[],
 };
 
+export type KanbanArchiveReceipt = {
+	operation: string,
+	digest: string,
+	card: string,
+	run: number,
+};
+
 export type KanbanBoard = KanbanBoard_Serialize | KanbanBoard_Deserialize;
 
 export type KanbanBoard_Deserialize = {
@@ -957,7 +1031,7 @@ export type KanbanBoard_Serialize = {
 	provider: KanbanProvider_Serialize,
 };
 
-export type KanbanError = { kind: "host"; details: IpcError } | { kind: "setup_required" } | { kind: "operator_required" } | { kind: "scope_unavailable" } | { kind: "invalid_issue" } | { kind: "issue_not_found" } | { kind: "provider_denied" } | { kind: "board_unavailable" } | { kind: "browser_unavailable" };
+export type KanbanError = { kind: "host"; details: IpcError } | { kind: "setup_required" } | { kind: "operator_required" } | { kind: "scope_unavailable" } | { kind: "invalid_issue" } | { kind: "invalid_forecast" } | { kind: "forecast_stale" } | { kind: "issue_not_found" } | { kind: "provider_denied" } | { kind: "board_unavailable" } | { kind: "browser_unavailable" } | { kind: "ticket_execution_unavailable" } | { kind: "preview_browser_unavailable" };
 
 export type KanbanEstimateRow = {
 	label: string,
@@ -967,6 +1041,64 @@ export type KanbanEstimateRow = {
 export type KanbanEstimateSection = {
 	heading: string,
 	rows: KanbanEstimateRow[],
+};
+
+export type KanbanExecutionReceipt = { kind: "preview"; pngBase64: string } | { kind: "retry" } | { kind: "open_preview"; previewId: string } | { kind: "close_preview" } | { kind: "archive"; requestId: string };
+
+export type KanbanExecutionRequest = { kind: "preview"; workspaceId: string; board: string; nativeId: string; runId: string; attempt: number } | { kind: "retry"; workspaceId: string; board: string; nativeId: string; runId: string } | { kind: "open_preview"; workspaceId: string; board: string; nativeId: string; runId: string } | { kind: "close_preview"; workspaceId: string; board: string; nativeId: string; runId: string; previewId: string } | { kind: "archive"; workspaceId: string; board: string; nativeId: string; runId: string; submissionId: string };
+
+export type KanbanForecastEdit = {
+	workspaceId: string,
+	board: string,
+	expectedRevision: number,
+};
+
+export type KanbanForecastRange = {
+	low: number | null,
+	high: number | null,
+};
+
+export type KanbanForecastRanges = KanbanForecastRanges_Serialize | KanbanForecastRanges_Deserialize;
+
+export type KanbanForecastRanges_Deserialize = {
+	activeMinutes: KanbanForecastRange,
+	elapsedMinutes: KanbanForecastRange,
+	inputTokens?: KanbanForecastRange | null,
+	outputTokens?: KanbanForecastRange | null,
+};
+
+export type KanbanForecastRanges_Serialize = {
+	activeMinutes: KanbanForecastRange,
+	elapsedMinutes: KanbanForecastRange,
+	inputTokens?: KanbanForecastRange,
+	outputTokens?: KanbanForecastRange,
+};
+
+export type KanbanForecastReceipt = {
+	nativeId: string,
+	revision: number,
+};
+
+export type KanbanForecastRequest = KanbanForecastRequest_Serialize | KanbanForecastRequest_Deserialize;
+
+export type KanbanForecastRequest_Deserialize = {
+	workspaceId: string,
+	board: string,
+	cardId: string,
+	expectedRevision: number,
+	requestId: string,
+	basis: string,
+	ranges: KanbanForecastRanges_Deserialize,
+};
+
+export type KanbanForecastRequest_Serialize = {
+	workspaceId: string,
+	board: string,
+	cardId: string,
+	expectedRevision: number,
+	requestId: string,
+	basis: string,
+	ranges: KanbanForecastRanges_Serialize,
 };
 
 export type KanbanIssue = {
@@ -1012,6 +1144,8 @@ export type KanbanTask_Deserialize = {
 	assignee?: string | null,
 	links: KanbanIssue[],
 	estimate?: KanbanEstimateSection[],
+	forecastEdit?: KanbanForecastEdit | null,
+	execution?: KanbanTicketExecution_Deserialize | null,
 };
 
 export type KanbanTask_Serialize = {
@@ -1021,6 +1155,82 @@ export type KanbanTask_Serialize = {
 	assignee: string | null,
 	links: KanbanIssue[],
 	estimate: KanbanEstimateSection[],
+	forecastEdit?: KanbanForecastEdit,
+	execution?: KanbanTicketExecution_Serialize,
+};
+
+export type KanbanTicketExecution = KanbanTicketExecution_Serialize | KanbanTicketExecution_Deserialize;
+
+export type KanbanTicketExecution_Deserialize = {
+	workspaceId: string,
+	board: string,
+	canPrepare: boolean,
+	admissionStatus: string,
+	worker?: KanbanTicketWorker_Deserialize | null,
+};
+
+export type KanbanTicketExecution_Serialize = {
+	workspaceId: string,
+	board: string,
+	canPrepare: boolean,
+	admissionStatus: string,
+	worker: KanbanTicketWorker_Serialize | null,
+};
+
+export type KanbanTicketVerification = KanbanTicketVerification_Serialize | KanbanTicketVerification_Deserialize;
+
+export type KanbanTicketVerification_Deserialize = {
+	attempt: number,
+	runId: string,
+	status: string,
+	detail: string,
+	cleanup?: string | null,
+	sourceIdentity?: string | null,
+	previewAvailable: boolean,
+};
+
+export type KanbanTicketVerification_Serialize = {
+	attempt: number,
+	runId: string,
+	status: string,
+	detail: string,
+	cleanup: string | null,
+	sourceIdentity: string | null,
+	previewAvailable: boolean,
+};
+
+export type KanbanTicketWorker = KanbanTicketWorker_Serialize | KanbanTicketWorker_Deserialize;
+
+export type KanbanTicketWorker_Deserialize = {
+	requestId: string,
+	stage: string,
+	runId?: string | null,
+	branch?: string | null,
+	retention?: string | null,
+	retentionReason?: string | null,
+	verification: KanbanTicketVerification_Deserialize[],
+	retryRunId?: string | null,
+	interactivePreviewRunId?: string | null,
+	archiveRunId?: string | null,
+	archiveRequestId?: string | null,
+	archiveState?: string | null,
+	archiveReceipt?: KanbanArchiveReceipt | null,
+};
+
+export type KanbanTicketWorker_Serialize = {
+	requestId: string,
+	stage: string,
+	runId: string | null,
+	branch: string | null,
+	retention: string | null,
+	retentionReason: string | null,
+	verification: KanbanTicketVerification_Serialize[],
+	retryRunId: string | null,
+	interactivePreviewRunId: string | null,
+	archiveRunId: string | null,
+	archiveRequestId: string | null,
+	archiveState: string | null,
+	archiveReceipt: KanbanArchiveReceipt | null,
 };
 
 export type KnowledgeConfirmation = {
@@ -1176,9 +1386,9 @@ export type ManagerDelegationReceipt_Serialize = {
 
 export type ManagerDelegationRequest = ManagerDelegationRequest_Serialize | ManagerDelegationRequest_Deserialize;
 
-export type ManagerDelegationRequest_Deserialize = { kind: "list"; workspaceId?: string | null } | { kind: "read_profile"; workspaceId: string } | { kind: "select_profile"; workspaceId: string; profile?: string | null } | { kind: "retry_verification"; workspaceId: string; requestId: string; runId: string } | { kind: "select_collaboration"; workspaceId: string; enabled: boolean; capacity: number } | { kind: "create_collaboration"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; coordinator: string; workers: CollaborationWorkerInput[] } | { kind: "request_collaboration_attempt"; workspaceId: string; planId: string; roleId: string; submissionId: string } | { kind: "record_collaboration_entry"; workspaceId: string; planId: string; entryKind: CollaborationEntryKind; text: string } | { kind: "create"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; ownedPaths: string[]; dependencies: string[]; uncertainties: string[]; workflow?: DelegationWorkflowSelection | null };
+export type ManagerDelegationRequest_Deserialize = { kind: "list"; workspaceId?: string | null } | { kind: "read_profile"; workspaceId: string } | { kind: "select_profile"; workspaceId: string; profile?: string | null } | { kind: "retry_verification"; workspaceId: string; requestId: string; runId: string } | { kind: "select_collaboration"; workspaceId: string; enabled: boolean; capacity: number } | { kind: "create_collaboration"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; coordinator: string; workers: CollaborationWorkerInput[] } | { kind: "request_collaboration_attempt"; workspaceId: string; planId: string; roleId: string; submissionId: string } | { kind: "record_collaboration_entry"; workspaceId: string; planId: string; entryKind: CollaborationEntryKind; text: string } | { kind: "create"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; ownedPaths: string[]; dependencies: string[]; uncertainties: string[]; workflow?: DelegationWorkflowSelection | null; heldTicket?: HeldTicketSelection | null };
 
-export type ManagerDelegationRequest_Serialize = { kind: "list"; workspaceId?: string } | { kind: "read_profile"; workspaceId: string } | { kind: "select_profile"; workspaceId: string; profile: string | null } | { kind: "retry_verification"; workspaceId: string; requestId: string; runId: string } | { kind: "select_collaboration"; workspaceId: string; enabled: boolean; capacity: number } | { kind: "create_collaboration"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; coordinator: string; workers: CollaborationWorkerInput[] } | { kind: "request_collaboration_attempt"; workspaceId: string; planId: string; roleId: string; submissionId: string } | { kind: "record_collaboration_entry"; workspaceId: string; planId: string; entryKind: CollaborationEntryKind; text: string } | { kind: "create"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; ownedPaths: string[]; dependencies: string[]; uncertainties: string[]; workflow?: DelegationWorkflowSelection };
+export type ManagerDelegationRequest_Serialize = { kind: "list"; workspaceId?: string } | { kind: "read_profile"; workspaceId: string } | { kind: "select_profile"; workspaceId: string; profile: string | null } | { kind: "retry_verification"; workspaceId: string; requestId: string; runId: string } | { kind: "select_collaboration"; workspaceId: string; enabled: boolean; capacity: number } | { kind: "create_collaboration"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; coordinator: string; workers: CollaborationWorkerInput[] } | { kind: "request_collaboration_attempt"; workspaceId: string; planId: string; roleId: string; submissionId: string } | { kind: "record_collaboration_entry"; workspaceId: string; planId: string; entryKind: CollaborationEntryKind; text: string } | { kind: "create"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; ownedPaths: string[]; dependencies: string[]; uncertainties: string[]; workflow?: DelegationWorkflowSelection; heldTicket?: HeldTicketSelection };
 
 export type ManagerDelegationResult = ManagerDelegationResult_Serialize | ManagerDelegationResult_Deserialize;
 
@@ -1403,6 +1613,7 @@ export type OverviewPane = OverviewPane_Serialize | OverviewPane_Deserialize;
 export type OverviewPane_Deserialize = {
 	task: TaskSummary,
 	session: SessionSummary,
+	sessionName?: string | null,
 	ticket: string,
 	highlighted: boolean,
 	runtime: OverviewRuntime_Deserialize,
@@ -1415,6 +1626,7 @@ export type OverviewPane_Deserialize = {
 export type OverviewPane_Serialize = {
 	task: TaskSummary,
 	session: SessionSummary,
+	sessionName?: string,
 	ticket: string,
 	highlighted: boolean,
 	runtime: OverviewRuntime_Serialize,
@@ -2079,7 +2291,7 @@ export type SetupCatalogRequest_Serialize = {
 	apiKey: string | null,
 };
 
-export type SetupCodexRequest = { action: "start"; approved: boolean; installHermes: boolean } | { action: "status"; attempt: number } | { action: "recover" } | { action: "cancel"; attempt: number } | { action: "openBrowser"; attempt: number };
+export type SetupCodexRequest = { action: "start"; approved: boolean; installHermes: boolean } | { action: "repair"; approved: boolean } | { action: "status"; attempt: number } | { action: "recover" } | { action: "cancel"; attempt: number } | { action: "openBrowser"; attempt: number };
 
 export type SetupCodexStage = "idle" | "preparing" | "pending" | "complete" | "cancelled" | "expired" | "failed";
 
@@ -2099,6 +2311,22 @@ export type SetupCodexStatus_Serialize = {
 	canOpenBrowser: boolean,
 	deviceCode: string | null,
 	problem: string | null,
+};
+
+export type SetupConnectionStatus = "usable" | "needsCredential" | "needsSignIn" | "unavailable";
+
+export type SetupConnectionTest = SetupConnectionTest_Serialize | SetupConnectionTest_Deserialize;
+
+export type SetupConnectionTest_Deserialize = {
+	status: SetupConnectionStatus,
+	models: SetupModelChoice[],
+	message?: string | null,
+};
+
+export type SetupConnectionTest_Serialize = {
+	status: SetupConnectionStatus,
+	models: SetupModelChoice[],
+	message: string | null,
 };
 
 export type SetupEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
@@ -2123,8 +2351,11 @@ export type SetupInventory_Deserialize = {
 	axiomReady: boolean,
 	managerProfile: string,
 	managerReady: boolean,
+	managerModelReady: boolean,
 	workerProfile: string,
 	workerReady: boolean,
+	workerModelReady: boolean,
+	likelyProjects: number,
 	localAccessReady: boolean,
 	provider: ProviderSetup,
 	installedTools: InstalledAgentTool[],
@@ -2149,8 +2380,11 @@ export type SetupInventory_Serialize = {
 	axiomReady: boolean,
 	managerProfile: string,
 	managerReady: boolean,
+	managerModelReady: boolean,
 	workerProfile: string,
 	workerReady: boolean,
+	workerModelReady: boolean,
+	likelyProjects: number,
 	localAccessReady: boolean,
 	provider: ProviderSetup,
 	installedTools: InstalledAgentTool[],
@@ -2236,17 +2470,35 @@ export type SetupRequest_Deserialize = {
 	approved: boolean,
 	provider?: SetupProviderSelection_Deserialize | null,
 	agentImport?: SetupAgentImportChoice | null,
+	connectionUpdate?: boolean | null,
 };
 
 export type SetupRequest_Serialize = {
 	approved: boolean,
 	provider: SetupProviderSelection_Serialize | null,
 	agentImport: SetupAgentImportChoice | null,
+	connectionUpdate?: boolean,
 };
 
 export type SupersededKnowledge = {
 	commit: string,
 	inspectedAt: string,
+};
+
+export type SystemHealth = SystemHealth_Serialize | SystemHealth_Deserialize;
+
+export type SystemHealth_Deserialize = {
+	version: string,
+	channel: DesktopChannel,
+	checks: HealthCheck_Deserialize[],
+	lastHostFailure?: HostFailureRecord | null,
+};
+
+export type SystemHealth_Serialize = {
+	version: string,
+	channel: DesktopChannel,
+	checks: HealthCheck_Serialize[],
+	lastHostFailure: HostFailureRecord | null,
 };
 
 export type TaskSummary = {

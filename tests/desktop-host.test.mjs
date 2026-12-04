@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { defaultSettings } from "@praxis/settings";
@@ -188,4 +189,105 @@ test("desktop readiness requires authenticated run capabilities for the selected
   await writeFile(settings, JSON.stringify(config));
   assert.equal(await connection(), "unconfigured");
   assert.equal(requests, 4);
+});
+
+test("System health remains a redacted diagnostic when no Manager or workspace is enrolled", { timeout: 10_000 }, async (t) => {
+  const { origin } = await startOwnedHost(t, {
+    PRAXIS_HERMES_API_KEY: "health-export-secret-canary",
+  });
+  const endpoint = new URL("/api/desktop/system-health", origin);
+  const response = await fetch(endpoint, { signal: AbortSignal.timeout(2_000) });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  const source = await response.text();
+  assert.doesNotMatch(source, /health-export-secret-canary|praxis-desktop-host-|session_/);
+  const { checks } = JSON.parse(source);
+  assert.deepEqual(checks.map(check => check.id), [
+    "manager", "workers", "provider", "board", "repositories", "worktrees", "approvals", "metering", "sync",
+  ]);
+  assert.equal(checks.find(check => check.id === "manager")?.state, "unconfigured");
+  assert.equal(checks.find(check => check.id === "repositories")?.state, "unconfigured");
+  assert.ok(checks.every(check => Number.isInteger(check.checkedAt) && check.checkedAt > 0));
+  assert.equal((await fetch(endpoint, { method: "POST" })).status, 405);
+});
+
+test("System health checks the selected repository, Activity history, metering and sync independently", { timeout: 15_000 }, async (t) => {
+  const managed = await mkdtemp(join(tmpdir(), "praxis-health-managed-"));
+  t.after(() => rm(managed, { recursive: true, force: true }));
+  await writeFile(join(managed, "jira-mirror.json"), "{}");
+  const stale = Math.floor(Date.now() / 1000) - 181;
+  const syncReceipt = join(managed, "jira-mirror-status.json");
+  await writeFile(syncReceipt, JSON.stringify({ checkedAt: new Date(stale * 1_000), notices: ["canary-session-data"] }));
+  const operator = "system-health-operator-secret-canary";
+  const { origin, home, settings } = await startOwnedHost(t, {
+    PRAXIS_MANAGED_HOME: managed,
+    PRAXIS_OPERATOR_TOKEN_DIGEST: createHash("sha256").update(operator).digest("hex"),
+    PRAXIS_HERMES_ORIGIN: "http://127.0.0.1:9/p/praxis-manager",
+    PRAXIS_HERMES_API_KEY: "system-health-provider-secret-canary",
+  }, "praxis-manager");
+  const workspaceRoot = await realpath(home);
+  await Promise.all(["worktrees", "cache", "knowledge", "state", "artifacts"].map(name =>
+    mkdir(join(workspaceRoot, "praxis", name), { recursive: true })));
+  const store = new OperationalStore(join(home, "state.sqlite"));
+  try {
+    const request = { name: "canary-workspace-name", root: workspaceRoot, kind: "work", mode: "new" };
+    store.workspaces.register(store.workspaces.beginPreparation(request), {
+      ...request, schemaVersion: 1, id: "workspace_health", onboarding: { discovery: "ready", managerInit: "ready" },
+    });
+    store.workspaces.registerRepositories("workspace_health", [{
+      path: join(home, "missing-canary-repository"), label: "canary-repository", alias: "canary-repository",
+      remoteKey: null, repositoryAnchor: "ignored-repository", checkoutAnchor: "ignored-checkout", checkoutRootAnchor: "ignored-root",
+    }]);
+  } finally { store.close(); }
+  const endpoint = new URL("/api/desktop/system-health", origin);
+  async function checks() {
+    const response = await fetch(endpoint, { signal: AbortSignal.timeout(10_000) });
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.doesNotMatch(body, /canary|praxis-health-managed|praxis-desktop-host|workspace_health/);
+    return Object.fromEntries(JSON.parse(body).checks.map(check => [check.id, check]));
+  }
+  const first = await checks();
+  assert.deepEqual(Object.fromEntries(Object.entries(first).map(([id, check]) => [id, check.state])), {
+    manager: "unavailable", workers: "unconfigured", provider: "unverified", board: "unconfigured",
+    repositories: "unavailable", worktrees: "unconfigured", approvals: "ready", metering: "ready", sync: "stale",
+  });
+  assert.equal(first.sync.observedAt, stale);
+  await writeFile(settings, "invalid-settings-secret-canary");
+  await writeFile(syncReceipt, JSON.stringify({ checkedAt: new Date(Date.now() + 60_000) }));
+  const after = await checks();
+  assert.equal(after.metering.state, "unavailable");
+  assert.equal(after.approvals.state, "ready");
+  assert.equal(after.sync.state, "unavailable");
+  assert.equal(after.sync.observedAt, undefined);
+  assert.equal((await fetch(endpoint, { headers: { origin: "https://example.invalid" } })).status, 403);
+});
+
+test("System health never creates a board or invokes Hermes when the existing board is missing or locked", { timeout: 10_000 }, async (t) => {
+  const profile = await mkdtemp(join(tmpdir(), "praxis-health-board-"));
+  t.after(() => rm(profile, { recursive: true, force: true }));
+  const token = "fixture-board-operator";
+  const { origin } = await startOwnedHost(t, {
+    PRAXIS_OPERATOR_TOKEN_DIGEST: createHash("sha256").update(token).digest("hex"),
+    PRAXIS_KANBAN_HERMES_HOME: profile,
+    PRAXIS_KANBAN_HERMES_BIN: join(profile, "missing-hermes"),
+  }, "praxis-manager");
+  async function board() {
+    const response = await fetch(new URL("/api/desktop/system-health", origin), { signal: AbortSignal.timeout(2_000) });
+    const { checks } = await response.json();
+    return checks.find(check => check.id === "board")?.state;
+  }
+  assert.equal(await board(), "unavailable");
+  assert.deepEqual(await readdir(profile), []);
+  const database = new DatabaseSync(join(profile, "kanban.db"));
+  try {
+    database.exec("CREATE TABLE tasks (id TEXT, title TEXT, status TEXT, assignee TEXT)");
+    const before = await readFile(join(profile, "kanban.db"));
+    assert.equal(await board(), "ready");
+    assert.deepEqual(await readFile(join(profile, "kanban.db")), before);
+    database.exec("BEGIN EXCLUSIVE");
+    try { assert.equal(await board(), "unavailable"); }
+    finally { database.exec("ROLLBACK"); }
+  } finally { database.close(); }
+  assert.deepEqual(await readdir(profile), ["kanban.db"]);
 });

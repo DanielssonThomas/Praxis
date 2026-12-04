@@ -1,9 +1,11 @@
 <article class="session-pane" [attr.data-session-id]="pane().session.id"
   [attr.data-worker-runtime]="pane().worker?.runtime"
-  [attr.data-highlighted]="pane().highlighted" [attr.aria-label]="pane().task.title">
+  [attr.data-highlighted]="pane().highlighted" [attr.aria-label]="sessionName()">
   <header>
-    <p class="ticket">{{ pane().ticket }}</p>
-    <h2>{{ pane().task.title }}</h2>
+    @if (pane().ticket !== pane().task.id && pane().ticket !== sessionName()) {
+      <p class="ticket">{{ pane().ticket }}</p>
+    }
+    <h2>{{ sessionName() }}</h2>
   </header>
   <div class="terminal">
     @if (terminal().truncated) { <p class="output-notice">Earlier output omitted.</p> }
@@ -14,7 +16,7 @@
     <span class="status" [attr.data-status]="status()">{{ statusLabel() }}</span>
     @if (pane().highlighted) { <span class="association">Manager activity</span> }
     <button praxisButton class="disclosure" type="button" [attr.aria-expanded]="expanded()"
-      [attr.aria-label]="(expanded() ? 'Collapse ' : 'Expand ') + pane().task.title"
+      [attr.aria-label]="(expanded() ? 'Collapse ' : 'Expand ') + sessionName()"
       [attr.aria-controls]="'details-' + pane().session.id" (click)="toggle($event)">
       {{ expanded() ? "Collapse" : "Expand" }}
       <span class="chevron" aria-hidden="true"></span>
@@ -24,7 +26,7 @@
     <section>
       <h3>Session details</h3>
       <dl>
-        <div><dt>Session</dt><dd class="identity">{{ pane().session.id }}</dd></div>
+        <div><dt>Session ID</dt><dd class="identity">{{ pane().session.id }}</dd></div>
         @if (pane().worker; as worker) {
           <div><dt>Runtime</dt><dd>Codex</dd></div>
           <div><dt>Native run</dt><dd class="identity">{{ worker.runId }}</dd></div>

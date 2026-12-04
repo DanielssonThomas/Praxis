@@ -7,7 +7,7 @@ import {
   eventSchema,
   runtimeSessionSnapshotSchema,
 } from "@praxis/contracts";
-import type { Action, ActionLifecycle, Approval, Event, EventId, RuntimeSessionSnapshot } from "@praxis/contracts";
+import type { Action, ActionLifecycle, Approval, Event, EventId, RuntimeSessionSnapshot, SessionId } from "@praxis/contracts";
 import { HermesRuntimeError } from "@praxis/hermes-runtime";
 import type { HermesAssignment, HermesRuntime } from "@praxis/hermes-runtime";
 import { mcpGrantsSchema } from "@praxis/mcp";
@@ -18,6 +18,7 @@ import { z } from "zod";
 
 type RequestDetails = Extract<Event["details"], { type: "action_request" }>;
 type ActionRequest = { requestId: EventId; action: Action; actorId: RequestDetails["actorId"] };
+type DelegationScope = { scopeDigest: string; sessionId?: SessionId };
 type Stages = { [Transition in ActionLifecycle as Transition["stage"]]: Transition["value"] };
 type Stage = keyof Stages;
 type StageValue<S extends Stage> = Stages[S];
@@ -31,11 +32,16 @@ type Binding = { assignment: HermesAssignment; scopeDigest: string };
 export interface TaskDelegation {
   authorizesLocal?(request: ActionRequest): boolean;
   localVisibility?(request: ActionRequest): boolean | undefined;
-  preview(request: ActionRequest): Promise<string | undefined>;
+  sessionForDisplay?(request: ActionRequest): Promise<SessionId | undefined>;
+  reconcileReviewedArchive?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
+  preview(request: ActionRequest): Promise<string | DelegationScope | undefined>;
   execute(request: ActionRequest, scopeDigest: string): Promise<RuntimeSessionSnapshot>;
 }
 
-export type ApprovalActivity = ActionRequest & (
+export type ApprovalActivity = ActionRequest & { targetName?: string; heldTicket?: {
+  nativeId: string; title: string; refName: string; revision: string; allowedPaths: string[];
+  archiveRunId?: string; verifiedSource?: string;
+} } & (
   | { state: "processing" }
   | { state: "attention"; approval: Approval; expiresAt: string }
   | { state: "resolved"; native: RuntimeSessionSnapshot }
@@ -76,7 +82,7 @@ function readRequest(event: Event | undefined): ActionRequest {
 }
 
 function isTaskDelegation({ action }: ActionRequest): boolean {
-  return action.kind === "task.delegate" && action.target.kind === "task";
+  return (action.kind === "task.delegate" || action.kind === "task.archive") && action.target.kind === "task";
 }
 
 function isConflict(error: unknown): boolean {
@@ -107,16 +113,16 @@ export class ApprovalService {
 
   async list(): Promise<ApprovalActivity[]> {
     const grants = await this.#grants();
-    const requests = this.#store.eventsOfKind("action.requested")
+    const requests = await Promise.all(this.#store.eventsOfKind("action.requested")
       .filter((event) => event.details?.type === "action_request")
       .map(readRequest)
       .filter((request) => this.#visible(request))
-      .map((request) => this.#activity(request, grants));
+      .map((request) => this.#present(request, this.#activity(request, grants))));
     const escalations: ApprovalActivity[] = this.#store.eventsOfKind("management.escalated").flatMap(({ id, details }) =>
       details?.type === "management_escalation" ? [{
         requestId: id, actorId: details.actorId, action: details.action, state: "escalated", reason: details.reason,
       }] : []);
-    return [...requests, ...escalations];
+    return [...requests.filter(({ requestId, action, actorId }) => this.#visible({ requestId, action, actorId })), ...escalations];
   }
 
   async advanceRoutine(): Promise<void> {
@@ -148,7 +154,9 @@ export class ApprovalService {
     }
     const currentGrants = await this.#grants();
     this.#requireVisible(request);
-    return this.#activity(request, currentGrants);
+    const activity = await this.#present(request, this.#activity(request, currentGrants));
+    this.#requireVisible(request);
+    return activity;
   }
 
   async decide(input: unknown): Promise<ApprovalActivity> {
@@ -187,7 +195,9 @@ export class ApprovalService {
     }
     const currentGrants = await this.#grants();
     this.#requireVisible(request);
-    return this.#activity(request, currentGrants);
+    const activity = await this.#present(request, this.#activity(request, currentGrants));
+    this.#requireVisible(request);
+    return activity;
   }
 
   async #grants(): Promise<McpGrant[]> {
@@ -195,7 +205,8 @@ export class ApprovalService {
   }
 
   #visible(request: ActionRequest): boolean {
-    return this.#taskDelegation?.localVisibility?.(request) !== false;
+    const visibility = this.#taskDelegation?.localVisibility?.(request);
+    return request.action.kind === "task.archive" ? visibility === true : visibility !== false;
   }
 
   #requireVisible(request: ActionRequest): void {
@@ -219,29 +230,33 @@ export class ApprovalService {
     const { target } = action;
     return this.#taskDelegation !== undefined && target.kind === "task"
       && (this.#taskDelegation.authorizesLocal?.(request) === true
-        || grants.some((grant) => grant.principalId === actorId && grant.actionKinds.includes(action.kind)
+        || action.kind === "task.delegate" && grants.some((grant) => grant.principalId === actorId && grant.actionKinds.includes(action.kind)
           && grant.taskIds.includes(target.id)));
   }
 
-  async #delegationScope(request: ActionRequest, grants: McpGrant[]): Promise<string | undefined> {
+  async #delegationScope(request: ActionRequest, grants: McpGrant[]): Promise<DelegationScope | undefined> {
     if (!this.#canDelegate(request, grants)) return;
-    const scope = await this.#taskDelegation?.preview(request);
-    if (scope !== undefined && /^[a-f0-9]{64}$/.test(scope)) return scope;
+    const preview = await this.#taskDelegation?.preview(request);
+    const scope = typeof preview === "string" ? { scopeDigest: preview } : preview;
+    if (!scope || !/^[a-f0-9]{64}$/.test(scope.scopeDigest)) return;
+    if (scope.sessionId && this.#store.getSession(scope.sessionId)?.taskId !== request.action.target.id) return;
+    return scope;
   }
 
   async #evaluate(request: ActionRequest, grants: McpGrant[]): Promise<Evaluation> {
-    const scopeDigest = isTaskDelegation(request) ? await this.#delegationScope(request, grants)
-      : this.#binding(request, grants)?.scopeDigest;
+    const delegation = isTaskDelegation(request);
+    const scope = delegation ? await this.#delegationScope(request, grants) : this.#binding(request, grants);
     this.#requireVisible(request);
     let value: Evaluation;
-    if (scopeDigest === undefined) {
+    if (!scope) {
       value = { mode: "refused", reason: "No trusted runtime scope authorizes this action and target." };
     } else if (request.action.kind === "session.inspect") {
-      value = { mode: "routine", scopeDigest };
+      value = { mode: "routine", scopeDigest: scope.scopeDigest };
     } else {
       value = {
         mode: "approval",
-        scopeDigest,
+        scopeDigest: scope.scopeDigest,
+        ...("sessionId" in scope && scope.sessionId !== undefined && { sessionId: scope.sessionId }),
         approval: approvalSchema.parse({
           schemaVersion: contractVersion,
           id: `approval_${digest(request.action.id)}`,
@@ -268,7 +283,9 @@ export class ApprovalService {
 
   async #requireDelegation(request: ActionRequest, review: ActiveEvaluation, grants: McpGrant[]): Promise<void> {
     this.#requireUnexpired(review);
-    if (await this.#delegationScope(request, grants) !== review.scopeDigest) {
+    const scope = await this.#delegationScope(request, grants);
+    if (scope?.scopeDigest !== review.scopeDigest
+      || (review.mode === "approval" && review.sessionId !== undefined && scope.sessionId !== review.sessionId)) {
       throw new ApprovalError("invalidated", "The approved task delegation scope changed. A new request is required.");
     }
     this.#requireUnexpired(review);
@@ -331,7 +348,8 @@ export class ApprovalService {
         if (delegate && this.#taskDelegation !== undefined) {
           await this.#requireDelegation(request, review, await this.#grants());
           const native = runtimeSessionSnapshotSchema.parse(await this.#taskDelegation.execute(request, review.scopeDigest));
-          if (native.taskId !== request.action.target.id || this.#store.getSession(native.sessionId)?.taskId !== native.taskId) {
+          if (native.taskId !== request.action.target.id || this.#store.getSession(native.sessionId)?.taskId !== native.taskId
+            || (review.mode === "approval" && review.sessionId !== undefined && native.sessionId !== review.sessionId)) {
             throw new Error("The native receipt identified another delegated task");
           }
           result = { outcome: "resolved", native };
@@ -366,9 +384,54 @@ export class ApprovalService {
     }
   }
 
+  async #targetName(request: ActionRequest, native?: RuntimeSessionSnapshot): Promise<string | undefined> {
+    const { action, requestId } = request;
+    const target = action.target;
+    if (target.kind === "session") {
+      const session = this.#store.getSession(target.id);
+      const task = session && this.#store.getTask(session.taskId);
+      if (task) return this.#store.workerName(task, session);
+    } else if (action.kind === "task.delegate") {
+      const task = this.#store.getTask(target.id);
+      if (!task) return;
+      const delegation = this.#store.managerDelegations.request(requestId);
+      let sessionId: SessionId | undefined;
+      if (native?.taskId === task.id) sessionId = native.sessionId;
+      else if (delegation?.taskId === task.id) sessionId = delegation.sessionId;
+      else {
+        const evaluation = this.#readStage(request, "evaluation");
+        if (evaluation?.mode === "approval") sessionId = evaluation.sessionId;
+        if (!evaluation) sessionId = await this.#taskDelegation?.sessionForDisplay?.(request);
+      }
+      const session = sessionId && this.#store.getSession(sessionId);
+      return this.#store.workerName(task, session?.taskId === task.id ? session : undefined);
+    }
+  }
+
+  async #present(request: ActionRequest, activity: ApprovalActivity): Promise<ApprovalActivity> {
+    const targetName = await this.#targetName(request, activity.state === "resolved" ? activity.native : undefined);
+    const archive = request.action.kind === "task.archive" ? this.#store.workerWorktrees.archiveRequest(request.requestId) : undefined;
+    const record = archive && this.#store.workerWorktrees.find(archive.workerId)?.record;
+    const managed = isTaskDelegation(request) && this.#store.managerDelegations.request(record?.requestId ?? request.requestId);
+    const held = managed && managed.heldCard;
+    const confirmed = held && this.#store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId);
+    return { ...activity, ...(targetName !== undefined && { targetName }),
+      ...(managed && held && confirmed && confirmed.intakeKey === held.intakeKey && { heldTicket: {
+        nativeId: held.card, title: confirmed.original.title, refName: managed.base,
+        revision: managed.revision, allowedPaths: managed.ownedPaths,
+        ...(archive && { archiveRunId: String(archive.run), verifiedSource: archive.sourceIdentity }),
+      } }),
+    };
+  }
+
   #activity(request: ActionRequest, grants: McpGrant[]): ApprovalActivity {
     const settlement = this.#readStage(request, "settlement");
     if (settlement?.outcome === "resolved") return { ...request, state: "resolved", native: settlement.native };
+    if (request.action.kind === "task.archive" && (settlement?.outcome === "uncertain" ||
+        (!settlement && this.#readStage(request, "decision")?.kind === "approve"))) {
+      const native = this.#taskDelegation?.reconcileReviewedArchive?.(request);
+      if (native) return { ...request, state: "resolved", native };
+    }
     if (settlement !== undefined) return { ...request, state: settlement.outcome, reason: settlement.reason };
 
     const decision = this.#readStage(request, "decision");

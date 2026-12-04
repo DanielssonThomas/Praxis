@@ -1,17 +1,24 @@
 import { execFile } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
+import { closeSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import {
   contractVersion, eventSchema, githubIssueReferenceSchema, githubRepositorySchema, taskSchema, ticketIntakeRequestSchema,
 } from "@praxis/contracts";
-import type { GitHubIssueReference, Task, TaskId, TicketIntakeReceipt } from "@praxis/contracts";
-import { hermesEnvironment } from "@praxis/hermes-runtime";
+import type { GitHubIssueReference, Task, TaskId, TicketIntakeReceipt, TicketIntakeRequest } from "@praxis/contracts";
+import {
+  archiveReceipt, digestArchiveAdmission, digestPreparedAdmission, hermesEnvironment, HermesTriageOwner, matchesArchiveReceipt,
+  type HermesArchiveAdmission, type HermesPreparedAdmission,
+} from "@praxis/hermes-runtime";
 import { OperationalStoreError } from "@praxis/state";
 import type { OperationalStore } from "@praxis/state";
 import { z } from "zod";
 import { inspectNativeWorktree, inspectNativeWorktrees, type NativeWorktreeScope } from "./worktree-observer.js";
+
+export type { HermesArchiveAdmission, HermesPreparedAdmission } from "@praxis/hermes-runtime";
 
 const execute = promisify(execFile);
 const nativeIdSchema = z.string().regex(/^t_[0-9a-f]{8,64}$/);
@@ -90,22 +97,56 @@ export class HermesKanban {
     return nativeRowSchema.extend({ status: z.literal("blocked"), assignee: z.null() }).parse(receipt).id;
   }
 
+  #boardDatabase(): string {
+    return this.#board === "default"
+      ? join(this.#home, "kanban.db") : join(this.#home, "kanban", "boards", this.#board, "kanban.db");
+  }
+
+  canReadBoard(): boolean {
+    const path = this.#boardDatabase();
+    try {
+      if (!lstatSync(path).isFile()) return false;
+      const header = Buffer.alloc(20);
+      const file = openSync(path, "r");
+      try {
+        if (readSync(file, header, 0, header.length, 0) !== header.length) return false;
+      } finally { closeSync(file); }
+      // A WAL reader needs the existing shared index. Leave recovery and creation to Hermes.
+      if ((header[18] === 2 || header[19] === 2)
+        && (!lstatSync(`${path}-wal`).isFile() || !lstatSync(`${path}-shm`).isFile())) return false;
+      const database = new DatabaseSync(path, { readOnly: true, timeout: 250 });
+      try {
+        if (!database.prepare("SELECT 1 FROM sqlite_schema WHERE name='tasks' AND type='table'").get()) return false;
+        database.prepare("SELECT 1 FROM (SELECT id, title, status, assignee FROM tasks LIMIT 1)").get();
+        return true;
+      } finally { database.close(); }
+    } catch { return false; }
+  }
+
   // The CLI's idempotent create excludes archived cards; never use create as a lookup.
-  readIntake(key: string) {
-    const path = this.#board === "default" ? join(this.#home, "kanban.db") : join(this.#home, "kanban", "boards", this.#board, "kanban.db");
+  readIntake(key: string, expected?: { title: string; body: string }) {
+    const path = this.#boardDatabase();
     const db = new DatabaseSync(path, { readOnly: true, timeout: 500 });
     try {
       const rows = db.prepare(`SELECT id,title,status,assignee,
-        EXISTS(SELECT 1 FROM task_runs WHERE task_id=tasks.id) AS started
-        FROM tasks WHERE idempotency_key=? LIMIT 2`).all(key);
+        EXISTS(SELECT 1 FROM task_runs WHERE task_id=tasks.id) AS started,
+        coalesce(title=? AND body=?,0) AS content_matches
+        FROM tasks WHERE idempotency_key=? LIMIT 2`).all(expected?.title ?? null, expected?.body ?? null, key);
       if (rows.length !== 1) return;
-      const row = nativeRowSchema.extend({ assignee: z.string().nullable(), started: z.int() }).parse(rows[0]);
-      return { ...this.#task(row), started: row.started !== 0 };
+      const row = nativeRowSchema.extend({ assignee: z.string().nullable(), started: z.int(), content_matches: z.int() }).parse(rows[0]);
+      return { ...this.#task(row), started: row.started !== 0, contentMatches: row.content_matches === 1 };
     } finally { db.close(); }
   }
 
   get worktreeBoard(): string {
     return hash([this.#home, this.#board, this.#runtimeHome ?? null, this.#executable, this.#releaseRoot ?? null]);
+  }
+
+  get triageOwner() {
+    const { env } = this.#options();
+    env.HERMES_KANBAN_HOME = this.#home;
+    env.HERMES_KANBAN_BOARD = this.#board;
+    return new HermesTriageOwner(this.#executable, env);
   }
 
   async supportsPreparedWorktrees(): Promise<boolean> {
@@ -127,6 +168,65 @@ export class HermesKanban {
       throw new KanbanError("unavailable", "Hermes did not confirm the prepared worktree.");
     }
     return { taskId: receipt.id, status: receipt.status };
+  }
+
+  /** Bind the configured board to the staged checkout identity before consuming the approval. */
+  async prepareHeldCardAdoption(operation: string, requested:
+    Omit<HermesPreparedAdmission["scope"], "board" | "intakeDigest"> & { title: string; body: string }) {
+    const owner = this.triageOwner;
+    if (!(await owner.preparedCapability()).available) {
+      throw new KanbanError("unsupported", "The configured Hermes installation does not provide reviewed held-card adoption.");
+    }
+    if (!/^[a-f0-9]{16}:[a-f0-9]{32}$/.test(requested.checkoutIdentity)) {
+      throw new KanbanError("unavailable", "The approved prepared checkout has no qualified identity.");
+    }
+    const board = await realpath(this.#boardDatabase());
+    const { title, body, ...inputs } = requested;
+    const scope = { ...inputs, board, intakeDigest: hash([title, body]) };
+    return { operation, scope, digest: digestPreparedAdmission(scope) };
+  }
+
+  /** Consume only the exact persisted descriptor. There is no create path for adoption. */
+  adoptPreparedWorktree(admission: HermesPreparedAdmission) {
+    return this.triageOwner.adoptPrepared(admission);
+  }
+
+  async prepareReviewedArchive(operation: string, requested: Omit<HermesArchiveAdmission["scope"], "board">) {
+    if (!(await this.triageOwner.archiveCapability()).available) {
+      throw new KanbanError("unsupported", "The configured Hermes installation does not provide reviewed settled-run archive.");
+    }
+    const scope = { ...requested, board: await realpath(this.#boardDatabase()) };
+    return { operation, scope, digest: digestArchiveAdmission(scope) };
+  }
+
+  archiveReviewedRun(admission: HermesArchiveAdmission) {
+    return this.triageOwner.archiveSettled(admission);
+  }
+
+  observeReviewedArchive(admission: HermesArchiveAdmission) {
+    try {
+      const path = realpathSync(this.#boardDatabase());
+      if (path !== admission.scope.board || digestArchiveAdmission(admission.scope) !== admission.digest) return;
+      const db = new DatabaseSync(path, { readOnly: true, timeout: 500 });
+      try {
+        const rows = db.prepare(`SELECT e.payload,e.task_id,e.run_id,t.status,
+          (SELECT max(id) FROM task_runs WHERE task_id=t.id) AS latest_run
+          FROM task_events e JOIN tasks t ON e.task_id=t.id
+          WHERE e.kind='admitted_settled_archive' AND json_valid(e.payload)
+            AND json_extract(e.payload,'$.operation')=? LIMIT 2`).all(admission.operation);
+        if (rows.length !== 1 || rows[0].task_id !== admission.scope.card || rows[0].status !== "archived" ||
+            rows[0].run_id !== admission.scope.run || rows[0].latest_run !== admission.scope.run ||
+            typeof rows[0].payload !== "string" || rows[0].payload.length > 1024) return;
+        const parsed = archiveReceipt.safeParse(JSON.parse(rows[0].payload));
+        if (parsed.success && matchesArchiveReceipt(parsed.data, admission)) return parsed.data;
+      } finally { db.close(); }
+    } catch { /* Missing, inaccessible or changed board cannot confirm an archive receipt. */ }
+  }
+
+  observePreparedAdoption({ operation, digest, scope }: HermesPreparedAdmission) {
+    const { approval, card, intakeKey, branch } = scope;
+    return this.observePreparedWorktree({ key: scope.preparedKey, path: scope.checkout, assignee: scope.receiver,
+      adoption: { operation, digest, approval, card, intakeKey, branch } });
   }
 
   observePreparedWorktree(scope: NativeWorktreeScope) {
@@ -174,6 +274,10 @@ export class HermesKanban {
   }
 }
 
+export function ticketIntakeBody({ requirements, source }: TicketIntakeRequest) {
+  return source ? `${requirements}\n\nSource: ${JSON.stringify(source)}` : requirements;
+}
+
 export class TicketIntake {
   constructor(private ledger: OperationalStore["ticketIntake"], private native: Pick<HermesKanban, "intakeBoard" | "createHeld" | "readIntake">) {}
 
@@ -197,8 +301,8 @@ export class TicketIntake {
     const claim = this.ledger.reserve(board, parsed.data);
     if (!claim) throw new KanbanError("unauthorized", "The workspace, source or board is outside this intake scope.");
     const pending = { status: "pending", receiptId: claim.id } as const;
-    const { title, requirements, source } = claim.original;
-    const body = source ? `${requirements}\n\nSource: ${JSON.stringify(source)}` : requirements;
+    const { title } = claim.original;
+    const body = ticketIntakeBody(claim.original);
     let expected = claim.nativeId;
     try {
       if (claim.create) {

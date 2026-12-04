@@ -13,7 +13,7 @@ export type {
   ManagerFrame, ManagerMessage, ManagerResource, ManagerTurnRequest, ManagerWorkspaceInit,
   ManagerWorkflowRequest_Deserialize, ManagerWorkflowView_Serialize, WorkflowConcern, WorkflowProposal, WorkflowReviewState, WorkflowSource,
   OperatorDecision, OverviewPane, OverviewProjection, SessionControl, SessionControlRequest,
-  SetupAgentImportChoice, SetupAgentImportPreview, SetupAgentImportSource, SetupCodexStatus, SetupEffort,
+  SetupAgentImportChoice, SetupAgentImportPreview, SetupAgentImportSource, SetupCodexStatus, SetupConnectionTest, SetupEffort,
   SetupEnvironment, SetupInventory, SetupModelChoice, SetupProviderKind,
   SetupProgress, SetupProviderPage, UsageMeasurement, WorkflowError,
 } from "../../generated/desktop-ipc";
@@ -77,13 +77,18 @@ class ObservedRead {
 export class DesktopBridge {
   observedRead(feature: ReadFeature) { return new ObservedRead(this, feature); }
   readonly available = isTauri();
+  // Match the native Tauri defaults until the window reports its decorations.
+  readonly customChromeByDefault = this.available && !/\bMacintosh\b/.test(navigator.userAgent);
   readonly getVersion = getVersion;
   readonly hostStatus = commands.hostStatus;
   readonly hostDiagnostics = commands.hostDiagnostics;
+  readonly inspectSystemHealth = commands.inspectSystemHealth;
+  readonly exportSystemHealth = commands.exportSystemHealth;
   readonly retryHost = commands.retryHost;
   readonly setupEnvironment = commands.setupEnvironment;
   readonly inspectSetup = commands.inspectSetup;
   readonly setupModelCatalog = commands.setupModelCatalog;
+  readonly testSetupConnection = commands.testSetupConnection;
   readonly openSetupProviderPage = commands.openSetupProviderPage;
   readonly unlockManager = commands.unlockManager;
   readonly managerWorkflow = commands.managerWorkflow;
@@ -105,6 +110,8 @@ export class DesktopBridge {
   readonly kanbanList = commands.kanbanList;
   readonly kanbanImportPreview = commands.kanbanImportPreview;
   readonly kanbanIntake = commands.kanbanIntake;
+  readonly kanbanSaveForecast = commands.kanbanSaveForecast;
+  readonly kanbanTicketExecution = commands.kanbanTicketExecution;
   readonly kanbanUnlock = commands.kanbanUnlock;
   readonly kanbanLock = commands.kanbanLock;
   readonly kanbanLinkIssue = commands.kanbanLinkIssue;
@@ -134,6 +141,10 @@ export class DesktopBridge {
 
   windowAction(action: "minimize" | "toggleMaximize" | "close"): Promise<void> {
     return getCurrentWindow()[action]();
+  }
+
+  async windowIsDecorated(): Promise<boolean> {
+    return getCurrentWindow().isDecorated();
   }
 
   windowIsMaximized(): Promise<boolean> {

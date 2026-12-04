@@ -57,6 +57,7 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
         case "host_status":
           statusChecks += 1;
           return { stage: "ready", nodeVersion: "24.22.3", managerConnection: connection, deviceOperator: managed, retryAfterMs: 120 };
+        case "plugin:window|is_decorated":
         case "plugin:window|is_maximized": return false;
         case "setup_environment": return { os: "windows", architecture: "x64", hostDirectory: "C:/fixture/host" };
         case "setup_codex_sign_in":

@@ -68,8 +68,10 @@ export function desktopBrowserSuite() {
     server.close();
   });
 
-  async function open(t, viewport, observation, fragment = "", { initialize, initializeArg, workspaceConnected = true } = {}) {
-    const context = await browser.newContext({ viewport });
+  async function open(t, viewport, observation, fragment = "", {
+    initialize, initializeArg, workspaceConnected = true, userAgent = "Mozilla/5.0 (X11; Linux x86_64)",
+  } = {}) {
+    const context = await browser.newContext({ viewport, userAgent });
     if (evidence) await context.tracing.start({ screenshots: true, snapshots: true });
     const violations = [];
     t.after(async () => {

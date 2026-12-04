@@ -94,6 +94,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
     assert.ok((await menu.boundingBox()).x < 40, "the compact Menu sits at the top left");
     await page.keyboard.press("Enter");
     await nav.waitFor();
+    await nav.evaluate((node) => Promise.all(node.parentElement.getAnimations().map(({ finished }) => finished)));
     assert.equal(await menu.getAttribute("aria-expanded"), "true");
     await assertLayout(page);
     assert.ok(await nav.getByRole("group", { name: "Workspace" }).getByRole("link", { name: "Manager" }).isVisible());
@@ -149,14 +150,23 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
   });
 }
 
-function installWindowFixture() {
+function installWindowFixture({ deferredDecorations = false } = {}) {
+  let deliverDecorations;
+  let rejectDecorations;
+  const decorations = deferredDecorations ? new Promise((resolve, reject) => {
+    deliverDecorations = resolve;
+    rejectDecorations = () => reject(new Error("Window decoration state unavailable"));
+  }) : false;
   window.isTauri = true;
   let maximized = false;
   let hidden = false;
   const actions = [];
   window.windowFixture = {
     actions,
+    deliverDecorations,
+    rejectDecorations,
     checks: 0,
+    decorationReads: 0,
     setHidden(value) {
       hidden = value;
       document.dispatchEvent(new Event("visibilitychange"));
@@ -169,6 +179,10 @@ function installWindowFixture() {
       if (command === "host_status") {
         window.windowFixture.checks += 1;
         return { stage: "ready", nodeVersion: "24.22.3" };
+      }
+      if (command === "plugin:window|is_decorated") {
+        window.windowFixture.decorationReads += 1;
+        return decorations;
       }
       if (command === "plugin:window|is_maximized") return maximized;
       if (["toggle_maximize", "minimize", "close"].some((action) => command === "plugin:window|" + action)) {
@@ -199,6 +213,47 @@ test("the native header has dark, keyboard-accessible window controls at minimum
   ].map((action) => ({ command: "plugin:window|" + action, label: "main" })));
   await capture(page, "native-dark-window-controls");
 });
+
+test("a decorated native window leaves window controls and dragging to the OS", async (t) => {
+  const page = await open(t, { width: 360, height: 620 }, "system-window-controls", "", {
+    initialize: installWindowFixture,
+    initializeArg: { deferredDecorations: true },
+  });
+  const header = page.getByRole("banner");
+  const controls = header.getByRole("group", { name: "Window controls" });
+  await heading(page, "Manager");
+  await page.waitForFunction(() => window.windowFixture.decorationReads === 1);
+  assert.equal(await controls.count(), 1, "custom controls work while the window state is pending");
+  await page.evaluate(() => window.windowFixture.deliverDecorations(true));
+  await controls.waitFor({ state: "detached" });
+  assert.equal(await header.locator("[data-tauri-drag-region]").count(), 0);
+  await assertLayout(page);
+});
+
+for (const { platform, userAgent, customControls } of [
+  { platform: "macOS", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15", customControls: 0 },
+  { platform: "Windows", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", customControls: 1 },
+  { platform: "Linux", userAgent: "Mozilla/5.0 (X11; Linux x86_64)", customControls: 1 },
+]) {
+  test(`window controls use the ${platform} default when decoration state is unavailable`, async (t) => {
+    const page = await open(t, { width: 360, height: 620 }, `window-controls-${platform}`, "", {
+      initialize: installWindowFixture,
+      initializeArg: { deferredDecorations: true },
+      userAgent,
+    });
+    const header = page.getByRole("banner");
+    const controls = header.getByRole("group", { name: "Window controls" });
+    await heading(page, "Manager");
+    await page.waitForFunction(() => window.windowFixture.decorationReads === 1);
+    assert.equal(await controls.count(), customControls, "the platform default applies while the query is pending");
+    await page.evaluate(() => {
+      window.windowFixture.rejectDecorations();
+      return new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+    assert.equal(await controls.count(), customControls, "a rejected query preserves the platform default");
+    assert.equal(await header.locator("[data-tauri-drag-region]").count(), customControls);
+  });
+}
 
 test("the ready host avoids rapid checks and refreshes as soon as the window returns", async (t) => {
   const page = await open(t, { width: 1120, height: 760 }, "host-check-visibility", "", { initialize: installWindowFixture });
@@ -488,6 +543,30 @@ test("the routed Overview respects reduced motion", async (t) => {
   assert.match(await animation(), /overview-enter$/);
   await page.emulateMedia({ reducedMotion: "reduce" });
   assert.equal(await animation(), "none");
+});
+
+test("the closing menu leaves navigation role queries while it is still painted", async (t) => {
+  const page = await open(t, { width: 960, height: 720 }, "closing-menu-semantics");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const menu = page.getByRole("button", { name: "Menu", exact: true });
+  const nav = page.getByRole("navigation", { name: "Main navigation", exact: true });
+  await menu.press("Enter");
+  await nav.evaluate((node) => Promise.all(node.parentElement.getAnimations().map(({ finished }) => finished)));
+  await menu.press("Escape");
+  await page.locator("#main-navigation").locator("..").and(page.locator("[inert]")).waitFor({ state: "attached" });
+  const closing = await page.locator("#main-navigation").evaluate((node) => {
+    const slot = node.parentElement;
+    for (const transition of slot.getAnimations()) {
+      transition.pause();
+      transition.currentTime = 50;
+    }
+    return {
+      inert: slot.inert,
+      visible: getComputedStyle(slot).visibility === "visible" && Number(getComputedStyle(slot).opacity) > 0,
+    };
+  });
+  assert.deepEqual(closing, { inert: true, visible: true });
+  assert.equal(await nav.count(), 0, "a painted closing link cannot be located for keyboard navigation");
 });
 
 test("keyboard navigation announces the destination once while retaining focus", async (t) => {
