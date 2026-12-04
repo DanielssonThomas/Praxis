@@ -3,10 +3,12 @@ import { lstatSync, readFileSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { ApprovalError } from "@praxis/approvals";
-import type { TaskDelegation } from "@praxis/approvals";
+import type { ApprovalActivity, TaskDelegation } from "@praxis/approvals";
 import { contractVersion, sessionIdSchema, taskIdSchema, workspaceIdSchema } from "@praxis/contracts";
 import type { RuntimeSessionSnapshot, SessionId, TaskId } from "@praxis/contracts";
-import { HermesKanban, ticketIntakeBody } from "@praxis/kanban";
+import { HermesKanban, KanbanError, ticketIntakeBody } from "@praxis/kanban";
+import type { KanbanTask } from "@praxis/kanban";
+import type { TicketExecutionRequest } from "@praxis/kanban/http";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { observeWorkerScope } from "./worker-scope.js";
 import { rejectRedirects } from "./git-layout.js";
@@ -23,6 +25,7 @@ import { workerKnowledgeFacts } from "./project-knowledge.js";
 import { prepareProject, stoppedReadiness } from "./project-preparation/index.js";
 import { workerBrowserDirectory } from "./project-preparation/browser.js";
 import { verifyWorkerApplication } from "./worker-application/index.js";
+import { readOwnedPreview } from "./worker-application/preview.js";
 import {
   alreadyRemoved, collaborationWorkerChanges, inspectWorktreeRetention, prepareWorkerWorktree, removeWorkerWorktree,
   resolveWorkerBase, UntrackedWorkerFilesError, verifyWorkerPreparation, workerApplicationGitState, workerApplicationSource, workerChangedPaths, workerRootFor,
@@ -49,6 +52,15 @@ type NativeEvidence = Awaited<ReturnType<HermesKanban["observePreparedWorktree"]
 const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const invalidated = () => new ApprovalError("invalidated", "The approved Hermes worktree scope changed. A new request is required.");
 const uncertain = () => new Error("The transferred Hermes task could not be verified. See Overview for its retained worktree.");
+const retentionExplanation: Record<Allocation["retention"], string> = {
+  active: "The workspace is reserved for its prepared worker.",
+  review: "Praxis retained the checkout for operator review.",
+  unpublished: "Praxis retained unpublished changes.",
+  modified: "Praxis retained checkout changes.",
+  unverified: "Praxis retained the checkout because ownership or safety checks are incomplete.",
+  removing: "Praxis is checking a separately authorized checkout removal.",
+  removed: "The checkout was removed. Its records and verification history remain available.",
+};
 
 async function supportsWorkspaceChecks(record: Allocation): Promise<boolean> {
   if (process.platform !== "win32" || !/^[A-Z]:\\/i.test(record.path)) return false;
@@ -201,7 +213,12 @@ export class HermesWorktreeService implements TaskDelegation {
     if (managed) {
       const registered = this.store.workspaces.registeredCheckout(managed.workspaceId, managed.repositoryId, managed.checkoutId);
       if (!registered || fingerprint(registered) !== managed.checkoutIdentity) throw invalidated();
-      if (managed.heldCard && !this.heldIntake(managed)) throw invalidated();
+      if (managed.heldCard) {
+        const intake = this.heldIntake(managed);
+        const existing = this.lifecycle.findRequest(managed.requestId)?.record;
+        if (!intake || ((!existing || existing.dispatch === "unsubmitted") &&
+            !this.matchesHeldCard(managed.heldCard, intake))) throw invalidated();
+      }
       if (managed.knowledgeDigest && (settings?.memory.enabled === false || fingerprint(workerKnowledgeFacts(this.store.workspaces,
         managed.workspaceId, managed.repositoryId, managed.checkoutId, managed.revision)) !== managed.knowledgeDigest)) throw invalidated();
       if (managed.workflow &&
@@ -220,6 +237,12 @@ export class HermesWorktreeService implements TaskDelegation {
     }
   }
 
+  private matchesHeldCard(held: NonNullable<ManagedDelegation["heldCard"]>, original: NonNullable<ReturnType<HermesWorktreeService["heldIntake"]>>) {
+    const ticket = this.board.readIntake(held.intakeKey, { title: original.title, body: ticketIntakeBody(original) });
+    return ticket?.nativeId === held.card && ticket.status === "blocked" && !ticket.started &&
+      ticket.assignee === null && ticket.contentMatches;
+  }
+
   async reviewHeldTicket(workspaceId: Allocation["source"]["workspaceId"], selection: HeldTicketSelection) {
     this.store.workspaces.requireSelected(workspaceId);
     await this.grants();
@@ -230,11 +253,92 @@ export class HermesWorktreeService implements TaskDelegation {
       throw new ApprovalError("invalidated", "This Jira ticket requires verified Jira admission before it can request dispatch.");
     }
     if (!(await this.board.triageOwner.preparedCapability()).available) return;
-    const ticket = this.board.readIntake(confirmed.intakeKey);
-    if (ticket?.nativeId !== selection.nativeId || ticket.status !== "blocked" || ticket.started ||
-        ticket.assignee !== null || ticket.task.title !== confirmed.original.title) return;
+    const held = { board: selection.board, card: selection.nativeId, intakeKey: confirmed.intakeKey };
+    if (!this.matchesHeldCard(held, confirmed.original)) return;
     this.store.workspaces.requireSelected(workspaceId);
-    return { board: selection.board, card: selection.nativeId, intakeKey: confirmed.intakeKey };
+    return held;
+  }
+
+  ticketExecution(workspaceId: Allocation["source"]["workspaceId"], tasks: KanbanTask[], activity: ApprovalActivity[]) {
+    const views = new Map<string, object>();
+    if (this.store.workspaces.snapshot().selected?.id !== workspaceId) return views;
+    const decisions = new Map(activity.map((item) => [item.requestId, item.state]));
+    const board = this.board.intakeBoard;
+    for (const task of tasks) {
+      const card = task.nativeId;
+      const confirmed = this.store.ticketIntake.confirmedAdoption(board, card, workspaceId);
+      if (!confirmed) continue;
+      const latest = this.store.managerDelegations.latestHeld(workspaceId, board, card);
+      const request = latest?.heldCard?.intakeKey === confirmed.intakeKey ? latest : undefined;
+      const candidate = request && this.lifecycle.findRequest(request.requestId)?.record;
+      const record = candidate?.source.workspaceId === workspaceId && candidate.board === this.board.worktreeBoard &&
+        (!candidate.native || candidate.native.taskId === card) ? candidate : undefined;
+      const decision = request && decisions.get(request.requestId);
+      const canReapply = !request || Boolean(decision && ["denied", "expired", "invalidated", "refused"].includes(decision) &&
+        (!record || record.dispatch === "unsubmitted"));
+      const jira = confirmed.original.source?.provider === "jira";
+      const worker = request && (decision || record) && {
+        requestId: request.requestId,
+        stage: record?.native?.status ?? decision ?? record?.dispatch,
+        runId: record?.native?.runId,
+        branch: record?.branch,
+        retention: record?.retention,
+        retentionReason: record && retentionExplanation[record.retention],
+        verification: record ? this.verificationHistoryForTicket(record) : [],
+        retryRunId: record?.result?.runId === record?.native?.runId && canRetryVerification(record?.result) &&
+          record && !["removing", "removed", "unverified"].includes(record.retention) ? record.result?.runId : undefined,
+      };
+      views.set(card, {
+        workspaceId, board, canPrepare: Boolean(canReapply && !jira && task.status === "blocked" && task.assignee === null),
+        admissionStatus: jira ? "Jira admission needs current verified source evidence."
+          : canReapply && task.status === "blocked" ? "Original held Hermes ticket." : "Review the existing prepared request and result.",
+        ...(worker && { worker }),
+      });
+    }
+    return views;
+  }
+
+  private verificationHistoryForTicket(record: Allocation) {
+    const history = this.lifecycle.verificationHistory(record.id);
+    if (record.result?.status === "verifying") history.unshift(record.result);
+    return history.map(({ attempt, runId, status, detail, sourceIdentity, application }) => ({
+      attempt: attempt ?? 1, runId, status, detail, sourceIdentity, cleanup: application?.cleanup,
+      previewAvailable: status === "complete" && application?.cleanup === "closed" && Boolean(application.verifiedPreview),
+    }));
+  }
+
+  async ticketExecutionAction(input: TicketExecutionRequest) {
+    const { workspaceId, board, nativeId, runId } = input;
+    await this.grants();
+    const lookup = () => {
+      if (this.store.workspaces.snapshot().selected?.id !== workspaceId || this.board.intakeBoard !== board) return;
+      const current = this.store.ticketIntake.confirmedAdoption(board, nativeId, workspaceId);
+      const request = this.store.managerDelegations.latestHeld(workspaceId, board, nativeId);
+      if (!current || request?.heldCard?.intakeKey !== current.intakeKey) return;
+      const stored = this.lifecycle.findRequest(request.requestId);
+      const record = stored?.record;
+      if (record?.source.workspaceId === workspaceId && record.board === this.board.worktreeBoard &&
+          record.native?.taskId === nativeId && record.adoption?.card === nativeId &&
+          record.adoption.intakeKey === current.intakeKey) return record;
+    };
+    const record = lookup();
+    if (!record) throw new KanbanError("not_found", "The ticket is unavailable in this workspace.");
+    if (input.kind === "retry") {
+      await this.retryVerification(record.requestId, workspaceId, runId);
+      return { kind: "retry" as const };
+    }
+    const receipt = this.lifecycle.verificationHistory(record.id).find((attempt) =>
+      attempt.runId === runId && (attempt.attempt ?? 1) === input.attempt && attempt.status === "complete");
+    const application = receipt?.application;
+    const preview = application?.verifiedPreview;
+    if (application?.cleanup === "closed" && application.artifactDirectory && preview &&
+        receipt?.sourceIdentity && receipt.sourceIdentity === application.sourceIdentity) {
+      const file = await readOwnedPreview(join(record.source.workspaceRoot, "praxis", "artifacts"), application.artifactDirectory, preview.anchor);
+      if (file?.sha256 === preview.sha256 && lookup()?.id === record.id) {
+        return { kind: "preview" as const, pngBase64: file.bytes.toString("base64") };
+      }
+    }
+    throw new KanbanError("not_found", "The retained preview could not be verified.");
   }
 
   private async admit(request: Request) {
@@ -619,7 +723,8 @@ export class HermesWorktreeService implements TaskDelegation {
     if (this.verifying.has(state.record.id) ||
         (latest?.runId === native.runId && !(retry && canRetryVerification(latest)))) return false;
     const started = {
-      runId: native.runId, status: "verifying" as const, detail: "Checking the exact settled worker's changes.",
+      runId: native.runId, attempt: latest?.runId === native.runId ? (latest.attempt ?? 1) + 1 : 1,
+      status: "verifying" as const, detail: "Checking the exact settled worker's changes.",
       ownerPid: process.pid, ...(native.summary && { summary: native.summary }),
       ...(retry && latest?.sourceIdentity && { sourceIdentity: latest.sourceIdentity }),
     };
@@ -629,7 +734,8 @@ export class HermesWorktreeService implements TaskDelegation {
     const remember = (change: Partial<NonNullable<Allocation["result"]>>) => {
       if (this.closing) return;
       const current = this.lifecycle.find(record.id);
-      if (!current?.record.result || current.record.result.runId !== started.runId || current.record.result.ownerPid !== process.pid) return;
+      if (!current?.record.result || current.record.result.runId !== started.runId ||
+          current.record.result.attempt !== started.attempt || current.record.result.ownerPid !== process.pid) return;
       this.lifecycle.advance(current, { result: { ...current.record.result, ...change } });
     };
     const verify = async () => {

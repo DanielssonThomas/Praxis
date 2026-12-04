@@ -31,6 +31,7 @@ export type ProjectReadiness = {
 
 export type ManagedWorkerResult = {
   runId: string;
+  attempt?: number;
   status: "verifying" | "complete" | "review_required" | "interrupted";
   detail: string;
   ownerPid: number;
@@ -82,6 +83,26 @@ export function initializeWorkerWorktrees(database: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS worker_checkpoint (
       id TEXT PRIMARY KEY, request_id TEXT NOT NULL REFERENCES worker_worktree(request_id), receipt TEXT NOT NULL
     ) STRICT
+  `);
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS worker_verification_history (
+      worker_id TEXT NOT NULL REFERENCES worker_worktree(id), run_id TEXT NOT NULL,
+      attempt INTEGER NOT NULL, payload TEXT NOT NULL,
+      PRIMARY KEY(worker_id, run_id, attempt)
+    ) STRICT;
+    CREATE TRIGGER IF NOT EXISTS worker_verification_settled AFTER UPDATE OF payload ON worker_worktree
+    WHEN json_extract(NEW.payload,'$.result.status') IN ('complete','review_required','interrupted')
+    BEGIN
+      INSERT INTO worker_verification_history(worker_id,run_id,attempt,payload)
+      VALUES(NEW.id,json_extract(NEW.payload,'$.result.runId'),
+        coalesce(json_extract(NEW.payload,'$.result.attempt'),1),json_extract(NEW.payload,'$.result'))
+      ON CONFLICT DO NOTHING;
+    END;
+    INSERT INTO worker_verification_history(worker_id,run_id,attempt,payload)
+    SELECT id,json_extract(payload,'$.result.runId'),coalesce(json_extract(payload,'$.result.attempt'),1),
+      json_extract(payload,'$.result') FROM worker_worktree
+    WHERE json_extract(payload,'$.result.status') IN ('complete','review_required','interrupted')
+    ON CONFLICT DO NOTHING;
   `);
   initializeWorkerApplications(database);
 }
@@ -152,6 +173,11 @@ export class WorkerWorktrees {
   retainCheckpoint(id: string, request: EventId, receipt: string) {
     this.database.prepare('INSERT INTO worker_checkpoint VALUES (?,?,?) ON CONFLICT DO NOTHING').run(id, request, receipt);
     return this.database.prepare('SELECT 1 FROM worker_checkpoint WHERE id=? AND request_id=? AND receipt=?').get(id, request, receipt) !== undefined;
+  }
+
+  verificationHistory(workerId: string): ManagedWorkerResult[] {
+    return this.database.prepare(`SELECT payload FROM worker_verification_history WHERE worker_id=?
+      ORDER BY rowid DESC LIMIT 20`).all(workerId).map(({ payload }) => JSON.parse(String(payload)) as ManagedWorkerResult);
   }
 
   list() {

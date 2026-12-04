@@ -12,6 +12,52 @@
       @if (item.assignee; as assignee) { <dt>Assignee</dt><dd>{{ assignee }}</dd> }
     </dl>
 
+    @if (item.execution; as execution) {
+      <section aria-labelledby="kanban-lifecycle-title">
+        <h3 id="kanban-lifecycle-title">Ticket execution</h3>
+        <p>{{ execution.admissionStatus }}</p>
+        @if (execution.canPrepare) {
+          <a praxisButton routerLink="/manager" [queryParams]="{ workspaceId: execution.workspaceId, board: execution.board, ticket: item.nativeId }">Prepare this ticket</a>
+        }
+        @if (execution.worker; as worker) {
+          <dl>
+            <dt>Task stage</dt><dd>{{ worker.stage.replaceAll('_', ' ') }}</dd>
+            @if (worker.runId) { <dt>Hermes run</dt><dd><code>{{ worker.runId }}</code></dd> }
+            @if (worker.branch) { <dt>Prepared branch</dt><dd><code>{{ worker.branch }}</code></dd> }
+            @if (worker.retentionReason) { <dt>Checkout retention</dt><dd>{{ worker.retentionReason }}</dd> }
+          </dl>
+          @if (worker.retryRunId; as run) {
+            <button praxisButton type="button" [disabled]="busy()" (click)="retry(item, run)">Retry verification</button>
+          }
+          @if (worker.verification.length) {
+            <h4>Verification history</h4>
+            <ol>
+              @for (attempt of worker.verification; track attempt.runId + ':' + attempt.attempt; let latest = $first) {
+                <li>
+                  <strong>Run {{ attempt.runId }} · Attempt {{ attempt.attempt }} @if (latest) { (latest) }</strong>
+                  <p>{{ attempt.status.replaceAll('_', ' ') }} · {{ attempt.detail }}</p>
+                  <details>
+                    <summary>Open verification evidence</summary>
+                    <p>Original card <code>{{ item.nativeId }}</code> · Run <code>{{ attempt.runId }}</code></p>
+                    @if (attempt.cleanup) { <p>Application closure: {{ attempt.cleanup }}</p> }
+                    @if (attempt.sourceIdentity) { <p>Verified source <code>{{ attempt.sourceIdentity }}</code></p> }
+                  </details>
+                  @if (attempt.previewAvailable) {
+                    <button praxisButton type="button" [disabled]="busy()" (click)="openPreview(item, attempt.runId, attempt.attempt)">Open preview</button>
+                  }
+                </li>
+              }
+            </ol>
+          }
+          @if (preview(); as opened) {
+            <figure>
+              <img [src]="opened.image" alt="Screenshot from the verified worker application" />
+              <figcaption>Verified preview · Run {{ opened.run }} · Attempt {{ opened.attempt }}</figcaption>
+            </figure>
+          }
+        }
+      </section>
+    }
     @for (section of item.estimate; track section.heading) {
       <section [attr.aria-label]="section.heading">
         <h3>{{ section.heading }}</h3>

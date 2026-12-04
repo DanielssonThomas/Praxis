@@ -12,6 +12,7 @@ import { preparationEnvironment } from "../project-preparation/tools.js";
 import { workerApplicationGitState, workerApplicationSource } from "../worker-worktree-git.js";
 import { WorkerBrowserBinaries } from "./browser-binaries.js";
 import { ApplicationOwner, installedOwner } from "./helper.js";
+import { readOwnedPreview } from "./preview.js";
 
 type Worktrees = OperationalStore["workerWorktrees"];
 type Stored = NonNullable<ReturnType<Worktrees["find"]>>;
@@ -254,6 +255,10 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
     if (closureConfirmed) await browserBinaries?.release().catch(() => {});
     const closed = reserved ? applications.settle(lease, acknowledged) : acknowledged;
     if (!closed) update({ status: "interrupted", detail: "The native application owner could not be reaped. Its resources remain reserved." });
+    if (closed && stage === "post_work" && state.status === "passed" && state.artifactDirectory && evidenceAnchor) {
+      const preview = await readOwnedPreview(join(workspace, "praxis", "artifacts"), state.artifactDirectory, evidenceAnchor);
+      if (preview) update({ verifiedPreview: { anchor: evidenceAnchor, sha256: preview.sha256 } });
+    }
     update({ cleanup: closed ? "closed" : "unverified", durationMs: Math.round(performance.now() - begun) });
     if (receiptPath) {
       const path = receiptPath;

@@ -8,8 +8,9 @@ function installFixture(initial) {
   let tasks = initial.tasks;
   let unlocked = false;
   const forecastRequests = [];
+  const executionRequests = [];
   window.isTauri = true;
-  window.kanbanFixture = { forecastRequests, replaceTasks(replacement) { tasks = replacement; } };
+  window.kanbanFixture = { forecastRequests, executionRequests, replaceTasks(replacement) { tasks = replacement; } };
   // The browser fixture supplies synthetic projections through the production Tauri entry points.
   window.__TAURI_INTERNALS__ = {
     async invoke(command, args) {
@@ -32,6 +33,11 @@ function installFixture(initial) {
           });
           return { nativeId: request.cardId, revision: request.expectedRevision + 1 };
         }
+        case "kanban_ticket_execution":
+          executionRequests.push(args.request);
+          if (args.request.kind === "preview") return { kind: "preview",
+            pngBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==" };
+          return { kind: "retry" };
         case "kanban_unlock":
           unlocked = true;
           return { tasks, provider: { available: true } };
@@ -62,6 +68,40 @@ const release = {
   links: [],
 };
 const verifiedIssue = { provider: "github", repository: "fixture/project", number: 42 };
+
+test("the original Kanban ticket opens the retained preview and keeps its retry history", async (t) => {
+  const workspaceId = "workspace_" + "01234567-89ab-cdef-0123-456789abcdef";
+  const board = "b".repeat(64), nativeId = "t_aabb1234";
+  const execution = { workspaceId, board, canPrepare: false, admissionStatus: "Review the existing prepared request and result.",
+    worker: { requestId: "event_held_fixture", runId: "22", stage: "done", branch: "praxis/example",
+      retention: "review", retentionReason: "Retained for review.", retryRunId: "22",
+      verification: [
+        { attempt: 2, runId: "22", status: "review_required", detail: "Latest attempt needs review.", previewAvailable: false },
+        { attempt: 1, runId: "22", status: "complete", detail: "Verified exact retained worker.",
+          previewAvailable: true, sourceIdentity: "d".repeat(64), cleanup: "closed" },
+      ],
+    } };
+  const ticket = { ...release, nativeId, status: "done", execution };
+  const page = await openKanban(t, wide, "kanban-original-held-lifecycle", { tasks: [ticket] });
+  await unlock(page);
+  await page.getByRole("button", { name: ticket.task.title, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: ticket.task.title });
+  await dialog.getByText("Run 22 · Attempt 2 (latest)", { exact: true }).waitFor();
+  await dialog.getByText("Run 22 · Attempt 1", { exact: true }).waitFor();
+  await dialog.getByText("Open verification evidence", { exact: true }).last().click();
+  await dialog.getByText("d".repeat(64), { exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "Open preview" }).click();
+  const image = dialog.getByRole("img", { name: "Screenshot from the verified worker application" });
+  await image.waitFor();
+  await page.waitForFunction(() => document.querySelector("figure img")?.naturalWidth === 1);
+  await dialog.getByRole("button", { name: "Retry verification" }).click();
+  await dialog.getByText(/Checking the retained result again/).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.kanbanFixture.executionRequests), [
+    { kind: "preview", attempt: 1, runId: "22", workspaceId, board, nativeId },
+    { kind: "retry", runId: "22", workspaceId, board, nativeId },
+  ]);
+  await capture(page, "kanban-original-held-lifecycle");
+});
 
 test('ticket detail keeps forecast revisions, configured caps and actual coverage separate', async t => {
   const estimate = [

@@ -121,16 +121,17 @@ export class HermesKanban {
   }
 
   // The CLI's idempotent create excludes archived cards; never use create as a lookup.
-  readIntake(key: string) {
+  readIntake(key: string, expected?: { title: string; body: string }) {
     const path = this.#boardDatabase();
     const db = new DatabaseSync(path, { readOnly: true, timeout: 500 });
     try {
       const rows = db.prepare(`SELECT id,title,status,assignee,
-        EXISTS(SELECT 1 FROM task_runs WHERE task_id=tasks.id) AS started
-        FROM tasks WHERE idempotency_key=? LIMIT 2`).all(key);
+        EXISTS(SELECT 1 FROM task_runs WHERE task_id=tasks.id) AS started,
+        coalesce(title=? AND body=?,0) AS content_matches
+        FROM tasks WHERE idempotency_key=? LIMIT 2`).all(expected?.title ?? null, expected?.body ?? null, key);
       if (rows.length !== 1) return;
-      const row = nativeRowSchema.extend({ assignee: z.string().nullable(), started: z.int() }).parse(rows[0]);
-      return { ...this.#task(row), started: row.started !== 0 };
+      const row = nativeRowSchema.extend({ assignee: z.string().nullable(), started: z.int(), content_matches: z.int() }).parse(rows[0]);
+      return { ...this.#task(row), started: row.started !== 0, contentMatches: row.content_matches === 1 };
     } finally { db.close(); }
   }
 

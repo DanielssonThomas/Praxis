@@ -17,7 +17,7 @@ import { createPraxisMcpServer } from '@praxis/mcp';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { delegationRequest } from '../packages/shell/dist/task-approval.js';
-import { readGitLayout } from "../packages/shell/dist/git-layout.js";
+import { gitDirectoryAnchor, readGitLayout } from "../packages/shell/dist/git-layout.js";
 import { HermesWorktreeService } from "../packages/shell/dist/hermes-worktrees.js";
 import { workerApplicationSource } from "../packages/shell/dist/worker-worktree-git.js";
 import { localDelegationActor, managerDelegationRoutesFromEnv } from "../packages/shell/dist/manager-delegation.js";
@@ -873,6 +873,8 @@ test("the approved held-card dispatch retains its exact adoption when the native
   const { id: intakeKey } = f.store.ticketIntake.reserve(board, { workspaceId, requestId: "intake-fixture", title, requirements });
   const card = "t_aabb1234";
   assert.ok(f.store.ticketIntake.bind(intakeKey, card, true));
+  f.board.readIntake = (_key, expected) => ({ nativeId: card, status: "blocked", started: false, assignee: null,
+    task: { id: "task_original_held", title }, contentMatches: expected?.title === title && expected.body === requirements });
 
   // Seed the server-owned binding that the separate held-card admission route will record.
   const existing = f.store.managerDelegations.request(requestId);
@@ -925,6 +927,41 @@ test("the approved held-card dispatch retains its exact adoption when the native
     assert.deepEqual(recovered.adoption, adoption);
     assert.equal(submissions, 1);
     assert.deepEqual(f.board.submissions, []);
+    const root = join(recovered.source.workspaceRoot, "praxis", "artifacts");
+    const artifactDirectory = "worker-app/" + randomUUID();
+    const artifacts = join(root, artifactDirectory);
+    const reports = join(artifacts, "reports");
+    await mkdir(reports, { recursive: true });
+    const screenshot = join(reports, "praxis-workstation.png");
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==", "base64");
+    await writeFile(screenshot, png);
+    const ownerPid = process.pid, runId = "22";
+    const sourceIdentity = "d".repeat(64);
+    const first = f.store.workerWorktrees.advance(f.store.workerWorktrees.findRequest(requestId), {
+      result: { runId, attempt: 1, ownerPid, status: "review_required", detail: "Fixture first attempt failed." },
+    });
+    assert.ok(first);
+    assert.ok(f.store.workerWorktrees.advance(first, {
+      native: { taskId: card, status: "done", runId, outcome: "completed" }, dispatch: "settled", retention: "review",
+      result: { runId, attempt: 2, ownerPid, status: "complete", sourceIdentity, detail: "Verified exact retained worker.",
+        application: { stage: "post_work", status: "passed", cleanup: "closed", detail: "Owned application verified.",
+          sourceIdentity, artifactDirectory, verifiedPreview: { anchor: await gitDirectoryAnchor(artifacts), sha256: hash(png) },
+          endpoint: "http://127.0.0.1:12345" } },
+    }));
+    const reopened = new HermesWorktreeService(undefined, f.authority, f.database, f.digest, f.board, f.workers);
+    try {
+      const ticket = { nativeId: card, task: { id: recovered.taskId, title }, status: "done", assignee: recovered.assignee, links: [] };
+      const result = reopened.ticketExecution(workspaceId, [ticket], await f.approvals.list()).get(card);
+      assert.deepEqual(result.worker.verification.map(({ attempt, status, previewAvailable }) => [attempt, status, previewAvailable]),
+        [[2, "complete", true], [1, "review_required", false]]);
+      assert.doesNotMatch(JSON.stringify(result), /127\.0\.0\.1|worker-app\/|artifactDirectory/);
+      const input = { kind: "preview", workspaceId, board, nativeId: card, runId, attempt: 2 };
+      assert.deepEqual(await reopened.ticketExecutionAction(input), { kind: "preview", pngBase64: png.toString("base64") });
+      await assert.rejects(reopened.ticketExecutionAction({ ...input, attempt: 1 }), { code: "not_found" });
+      await assert.rejects(reopened.ticketExecutionAction({ ...input, nativeId: "t_1122aa99" }), { code: "not_found" });
+      await writeFile(screenshot, Buffer.concat([png, Buffer.from("changed")]));
+      await assert.rejects(reopened.ticketExecutionAction(input), { code: "not_found" });
+    } finally { reopened.close(); }
   } finally { resumed.close(); }
 });
 
@@ -938,15 +975,21 @@ test("the selected original held ticket requests a separate Manager approval wit
   const { id: intakeKey } = f.store.ticketIntake.reserve(board,
     { workspaceId, requestId: "intake-pax28", title, requirements: "Keep one held ticket." });
   assert.ok(f.store.ticketIntake.bind(intakeKey, nativeId, true));
-  f.board.readIntake = () => ({ nativeId, status: "blocked", started: false, assignee: null,
-    task: { id: "task_original_held", title } });
+  let edited = true;
+  f.board.readIntake = (_key, expected) => ({ nativeId, status: "blocked", started: false, assignee: null,
+    task: { id: "task_original_held", title }, contentMatches: !edited && expected?.title === title && expected.body === "Keep one held ticket." });
   f.board.triageOwner = { preparedCapability: async () => ({ available: true }) };
+  assert.equal((await f.request({ ...f.payload, heldTicket: { board, nativeId } })).status, 409);
+  edited = false;
   const result = await f.request({ ...f.payload, heldTicket: { board, nativeId } });
   assert.equal(result.status, 200, JSON.stringify(result.body));
   const { requestId } = result.body.created;
   const record = f.store.managerDelegations.request(requestId);
   assert.deepEqual(record.heldCard, { board, card: nativeId, intakeKey });
   assert.equal((await f.approvals.inspect(requestId)).action.kind, "task.delegate");
+  assert.deepEqual((await f.approvals.inspect(requestId)).heldTicket, {
+    nativeId, title, refName: "refs/heads/trunk", revision: record.revision, allowedPaths: ["marker.txt"],
+  });
   assert.equal(f.store.workerWorktrees.findRequest(requestId), undefined);
   assert.deepEqual(f.board.submissions, []);
   const duplicate = await f.request({ ...f.payload, heldTicket: { board, nativeId } });
@@ -954,7 +997,12 @@ test("the selected original held ticket requests a separate Manager approval wit
   assert.equal((await f.request({ ...f.payload, submissionId: randomUUID(), heldTicket: { board, nativeId } })).status, 409);
   const approval = await f.approvals.inspect(requestId);
   assert.equal((await f.approvals.decide({ requestId, approvalId: approval.approval.id, decision: "deny" })).state, "denied");
-  assert.equal((await f.request({ ...f.payload, submissionId: randomUUID(), heldTicket: { board, nativeId } })).status, 200);
+  const second = await f.request({ ...f.payload, submissionId: randomUUID(), heldTicket: { board, nativeId } });
+  assert.equal(second.status, 200);
+  const updated = await f.approvals.inspect(second.body.created.requestId);
+  edited = true;
+  await assert.rejects(f.approvals.decide({ requestId: updated.requestId, approvalId: updated.approval.id, decision: "approve" }),
+    { code: "invalidated" });
   assert.deepEqual(f.board.submissions, []);
 });
 

@@ -1,6 +1,6 @@
 use crate::models::kanban::{
-    KanbanBoard, KanbanError, KanbanForecastReceipt, KanbanForecastRequest, KanbanIssueTarget,
-    KanbanLinkReceipt,
+    KanbanBoard, KanbanError, KanbanExecutionReceipt, KanbanExecutionRequest,
+    KanbanForecastReceipt, KanbanForecastRequest, KanbanIssueTarget, KanbanLinkReceipt,
 };
 use crate::services::host_http::HostClient;
 use crate::services::kanban::{KanbanService, open_issue_in_browser};
@@ -56,6 +56,24 @@ pub(crate) async fn kanban_save_forecast(
 ) -> Result<KanbanForecastReceipt, KanbanError> {
     KanbanService::new(&client, &host)
         .save_forecast(sessions.get(SCOPE), request)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn kanban_ticket_execution(
+    request: KanbanExecutionRequest,
+    host: State<'_, ManagedHost>,
+    client: State<'_, HostClient>,
+    sessions: State<'_, OperatorSessions>,
+) -> Result<KanbanExecutionReceipt, KanbanError> {
+    KanbanService::new(&client, &host)
+        .post_intake(
+            sessions.get(SCOPE),
+            "/api/kanban/execution",
+            request,
+            3 * 1024 * 1024,
+        )
         .await
 }
 

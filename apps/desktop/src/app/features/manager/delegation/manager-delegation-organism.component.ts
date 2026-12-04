@@ -1,5 +1,5 @@
-import { Component, DestroyRef, computed, inject, input, signal } from "@angular/core";
-import type { ManagerDelegationRequest_Deserialize, ManagerDelegationView_Serialize } from "../../../../generated/desktop-ipc";
+import { Component, DestroyRef, computed, effect, inject, input, signal, untracked } from "@angular/core";
+import type { HeldTicketSelection, ManagerDelegationRequest_Deserialize, ManagerDelegationView_Serialize } from "../../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../../native/desktop-bridge.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
 import { ManagerCollaborationMolecule } from "./manager-collaboration-molecule.component";
@@ -35,6 +35,7 @@ export class ManagerDelegationOrganism {
   private generation = 0;
   private submitted?: { digest: string; key: string };
   readonly workspaceId = input<string>();
+  readonly heldTicket = input<HeldTicketSelection>();
   protected readonly open = signal(false);
   protected readonly busy = signal(false);
   protected readonly notice = signal("");
@@ -50,7 +51,20 @@ export class ManagerDelegationOrganism {
   });
   protected readonly individualRequests = computed(() => this.data()?.requests.filter(({ collaboration }) => !collaboration) ?? []);
 
-  constructor() { inject(DestroyRef).onDestroy(() => this.generation++); }
+  constructor() {
+    inject(DestroyRef).onDestroy(() => this.generation++);
+    effect(() => {
+      if (this.heldTicket() && this.workspaceId()) {
+        untracked(() => {
+          this.generation++;
+          this.saved.set(null);
+          this.busy.set(false);
+          this.open.set(true);
+          this.refresh();
+        });
+      }
+    });
+  }
 
   protected toggle(): void {
     this.open.update((open) => !open);
@@ -79,9 +93,11 @@ export class ManagerDelegationOrganism {
     const checkout = scope.checkouts.find(({ checkoutId }) => checkoutId === text("checkout"));
     if (!checkout) return;
     const workflow = scope.workflows.find(({ findingKey, revision }) => `${findingKey}/${revision}` === text("workflow"));
+    const heldTicket = this.heldTicket();
     const input = { workspaceId: scope.workspaceId, repositoryId: checkout.repositoryId, checkoutId: checkout.checkoutId,
       objective: text("objective"), base: text("base"), acceptance: lines("acceptance"), ownedPaths: lines("ownedPaths"),
       dependencies: lines("dependencies"), uncertainties: lines("uncertainties"),
+      ...(heldTicket && { heldTicket }),
       ...(workflow && { workflow: { findingKey: workflow.findingKey, revision: workflow.revision, skillDigest: workflow.skill.digest } }) };
     if (!input.acceptance.length || !input.ownedPaths.length) {
       this.error.set("Enter at least one explicit acceptance criterion and one allowed path.");

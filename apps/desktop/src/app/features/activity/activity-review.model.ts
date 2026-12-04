@@ -16,7 +16,8 @@ export function matchesActivityReview(card: ActivityCard | undefined, review: Ac
     && card.actorId === review.actorId
     && card.action.kind === review.action.kind
     && card.action.target.kind === review.action.target.kind
-    && card.action.target.id === review.action.target.id;
+    && card.action.target.id === review.action.target.id
+    && JSON.stringify(card.heldTicket) === JSON.stringify(review.heldTicket);
 }
 
 export function approvalIsOpen(review: ActivityReview, now: number): boolean {

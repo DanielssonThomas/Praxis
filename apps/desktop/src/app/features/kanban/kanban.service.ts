@@ -1,5 +1,5 @@
 import { Injectable, computed, inject, signal } from "@angular/core";
-import type { KanbanBoard, KanbanError, KanbanForecastRequest, KanbanIssueTarget, KanbanLinkReceipt } from "../../../generated/desktop-ipc";
+import type { KanbanBoard, KanbanError, KanbanExecutionRequest, KanbanForecastRequest, KanbanIssueTarget, KanbanLinkReceipt } from "../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
 import { WorkspaceOperatorService } from "../../native/workspace-operator.service";
 import { groupByNativeStatus } from "./kanban.model";
@@ -112,6 +112,35 @@ export class KanbanService {
     } finally {
       this.busy.set(false);
     }
+  }
+
+  async ticketExecution(request: KanbanExecutionRequest): Promise<string | undefined> {
+    if (this.busy() || !this.access.canRead("kanban")) return;
+    this.busy.set(true);
+    this.showTaskFeedback(request.nativeId, request.kind === "preview" ? "Opening retained preview." : "Requesting verification retry.");
+    try {
+      const result = await this.bridge.kanbanTicketExecution(request);
+      if (!this.access.canRead("kanban")) return;
+      if (result.status === "error") {
+        this.showActionFailure(request.nativeId, result.error);
+        return;
+      }
+      if (result.data.kind === "preview") {
+        this.showTaskFeedback(request.nativeId, "");
+        return "data:image/png;base64," + result.data.pngBase64;
+      }
+      const board = await this.bridge.kanbanList();
+      if (!this.access.canRead("kanban")) return;
+      if (board.status === "ok") {
+        this.board.set(board.data);
+        this.showTaskFeedback(request.nativeId, "Checking the retained result again. Refresh for the latest verification.");
+      } else this.showActionFailure(request.nativeId, board.error);
+    } catch {
+      this.showTaskFeedback(request.nativeId, "The retained worker result is unavailable.");
+    } finally {
+      this.busy.set(false);
+    }
+    return undefined;
   }
 
   async open(target: KanbanIssueTarget): Promise<void> {

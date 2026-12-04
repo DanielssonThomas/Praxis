@@ -28,6 +28,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             host::setup_codex_sign_in,
             host::open_setup_provider_page,
             kanban::kanban_list,
+            kanban::kanban_ticket_execution,
             kanban::kanban_unlock,
             kanban::kanban_lock,
             kanban::kanban_link_issue,

@@ -10,6 +10,7 @@ export type WorkerApplicationReceipt = {
   sourceIdentity?: string;
   inputDigest?: string;
   artifactDirectory?: string;
+  verifiedPreview?: { anchor: string; sha256: string };
   endpoint?: string;
   cleanup?: "closed" | "unverified";
   durationMs?: number;

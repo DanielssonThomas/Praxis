@@ -1,16 +1,19 @@
-import { Component, ElementRef, afterRenderEffect, input, output, signal, viewChild } from "@angular/core";
+import { Component, ElementRef, afterRenderEffect, inject, input, output, signal, viewChild } from "@angular/core";
+import { RouterLink } from "@angular/router";
 import type { KanbanForecastRequest, KanbanIssue, KanbanIssueTarget, KanbanTask } from "../../../generated/desktop-ipc";
 import { ButtonAtom } from "../../ui/button/button-atom.component";
 import { nativeStatusLabel, parseIssueTarget } from "./kanban.model";
+import { KanbanService } from "./kanban.service";
 
 @Component({
   selector: "praxis-kanban-details",
-  imports: [ButtonAtom],
+  imports: [ButtonAtom, RouterLink],
   templateUrl: "./kanban-details-molecule.component.html",
   styleUrl: "./kanban-details-molecule.component.css",
 })
 export class KanbanDetailsMolecule {
   private readonly dialog = viewChild.required<ElementRef<HTMLDialogElement>>("dialog");
+  private readonly kanban = inject(KanbanService);
   readonly task = input.required<KanbanTask | null>();
   readonly canLink = input.required<boolean>();
   readonly busy = input.required<boolean>();
@@ -27,6 +30,7 @@ export class KanbanDetailsMolecule {
     { name: "outputTokens", label: "Output tokens", step: "1", required: false },
   ] as const;
   protected readonly forecastError = signal<string | null>(null);
+  protected readonly preview = signal<{ run: string; attempt: number; image: string } | null>(null);
   private forecastRequest?: { key: string; id: string };
   readonly openIssue = output<KanbanIssueTarget>();
   readonly invalidIssue = output<string>();
@@ -38,6 +42,7 @@ export class KanbanDetailsMolecule {
       if (this.task()) {
         if (!dialog.open) {
           this.forecastError.set(null);
+          this.preview.set(null);
           dialog.showModal();
         }
       } else if (dialog.open) {
@@ -47,7 +52,26 @@ export class KanbanDetailsMolecule {
   }
 
   protected close(): void {
+    this.preview.set(null);
     this.dialog().nativeElement.close();
+  }
+
+  protected async openPreview(task: KanbanTask, runId: string, attempt: number): Promise<void> {
+    const execution = task.execution;
+    if (!execution) return;
+    this.preview.set(null);
+    const { workspaceId, board } = execution;
+    const image = await this.kanban.ticketExecution({ kind: "preview", workspaceId, board, nativeId: task.nativeId, runId, attempt });
+    const current = this.task();
+    if (image && current?.nativeId === task.nativeId && current.execution?.workspaceId === workspaceId &&
+        current.execution.board === board) this.preview.set({ image, run: runId, attempt });
+  }
+
+  protected retry(task: KanbanTask, runId: string): void {
+    const execution = task.execution;
+    if (execution) void this.kanban.ticketExecution({
+      kind: "retry", workspaceId: execution.workspaceId, board: execution.board, nativeId: task.nativeId, runId,
+    });
   }
 
   protected submit(event: SubmitEvent, task: KanbanTask, input: HTMLInputElement): void {

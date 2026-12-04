@@ -110,6 +110,41 @@ pub(crate) struct KanbanTicketVerification {
     detail: String,
     cleanup: Option<String>,
     source_identity: Option<String>,
+    preview_available: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize, Type)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(crate) enum KanbanExecutionRequest {
+    Preview {
+        workspace_id: String,
+        board: String,
+        native_id: String,
+        run_id: String,
+        attempt: u32,
+    },
+    Retry {
+        workspace_id: String,
+        board: String,
+        native_id: String,
+        run_id: String,
+    },
+}
+
+#[derive(Debug, Deserialize, Serialize, Type)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum KanbanExecutionReceipt {
+    Preview { png_base64: String },
+    Retry,
 }
 
 #[derive(Debug, Serialize, Deserialize, Type)]

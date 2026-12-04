@@ -17,6 +17,7 @@ export const commands = {
 	setupCodexSignIn: (request: SetupCodexRequest, progress: Channel<SetupProgress>, options?: InvokeOptions) => typedError<SetupCodexStatus_Serialize, IpcError>(__TAURI_INVOKE("setup_codex_sign_in", { request, progress }, options)),
 	openSetupProviderPage: (page: SetupProviderPage, options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("open_setup_provider_page", { page }, options)),
 	kanbanList: (options?: InvokeOptions) => typedError<KanbanBoard_Serialize, KanbanError>(__TAURI_INVOKE("kanban_list", undefined, options)),
+	kanbanTicketExecution: (request: KanbanExecutionRequest, options?: InvokeOptions) => typedError<KanbanExecutionReceipt, KanbanError>(__TAURI_INVOKE("kanban_ticket_execution", { request }, options)),
 	kanbanUnlock: (credential: string, options?: InvokeOptions) => typedError<KanbanBoard_Serialize, KanbanError>(__TAURI_INVOKE("kanban_unlock", { credential }, options)),
 	kanbanLock: (options?: InvokeOptions) => __TAURI_INVOKE<void>("kanban_lock", undefined, options),
 	kanbanLinkIssue: (target: KanbanIssueTarget, options?: InvokeOptions) => typedError<KanbanLinkReceipt, KanbanError>(__TAURI_INVOKE("kanban_link_issue", { target }, options)),
@@ -1020,6 +1021,10 @@ export type KanbanEstimateSection = {
 	rows: KanbanEstimateRow[],
 };
 
+export type KanbanExecutionReceipt = { kind: "preview"; pngBase64: string } | { kind: "retry" };
+
+export type KanbanExecutionRequest = { kind: "preview"; workspaceId: string; board: string; nativeId: string; runId: string; attempt: number } | { kind: "retry"; workspaceId: string; board: string; nativeId: string; runId: string };
+
 export type KanbanForecastEdit = {
 	workspaceId: string,
 	board: string,
@@ -1159,6 +1164,7 @@ export type KanbanTicketVerification_Deserialize = {
 	detail: string,
 	cleanup?: string | null,
 	sourceIdentity?: string | null,
+	previewAvailable: boolean,
 };
 
 export type KanbanTicketVerification_Serialize = {
@@ -1168,6 +1174,7 @@ export type KanbanTicketVerification_Serialize = {
 	detail: string,
 	cleanup: string | null,
 	sourceIdentity: string | null,
+	previewAvailable: boolean,
 };
 
 export type KanbanTicketWorker = KanbanTicketWorker_Serialize | KanbanTicketWorker_Deserialize;

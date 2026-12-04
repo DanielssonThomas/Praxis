@@ -37,7 +37,9 @@ export interface TaskDelegation {
   execute(request: ActionRequest, scopeDigest: string): Promise<RuntimeSessionSnapshot>;
 }
 
-export type ApprovalActivity = ActionRequest & { targetName?: string } & (
+export type ApprovalActivity = ActionRequest & { targetName?: string; heldTicket?: {
+  nativeId: string; title: string; refName: string; revision: string; allowedPaths: string[];
+} } & (
   | { state: "processing" }
   | { state: "attention"; approval: Approval; expiresAt: string }
   | { state: "resolved"; native: RuntimeSessionSnapshot }
@@ -405,7 +407,15 @@ export class ApprovalService {
 
   async #present(request: ActionRequest, activity: ApprovalActivity): Promise<ApprovalActivity> {
     const targetName = await this.#targetName(request, activity.state === "resolved" ? activity.native : undefined);
-    return targetName === undefined ? activity : { ...activity, targetName };
+    const managed = isTaskDelegation(request) && this.#store.managerDelegations.request(request.requestId);
+    const held = managed && managed.heldCard;
+    const confirmed = held && this.#store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId);
+    return { ...activity, ...(targetName !== undefined && { targetName }),
+      ...(managed && held && confirmed && confirmed.intakeKey === held.intakeKey && { heldTicket: {
+        nativeId: held.card, title: confirmed.original.title, refName: managed.base,
+        revision: managed.revision, allowedPaths: managed.ownedPaths,
+      } }),
+    };
   }
 
   #activity(request: ActionRequest, grants: McpGrant[]): ApprovalActivity {
