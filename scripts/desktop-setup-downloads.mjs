@@ -190,6 +190,15 @@ export async function downloadHermes(directory, progress = () => {}) {
         throw new Error("The downloaded Hermes owner capability did not match the reviewed package.");
       }
     }));
+    // The verified release archive has no checkout metadata. Publish its identity in Hermes's native format.
+    await run(join(scripts, "python.exe"), ["-I", "-B", join(source, "scripts", "write_install_stamp.py"),
+      "--output", join(source, "install-stamp.json"), "--commit", hermesRelease.revision,
+      "--base-version", hermesRelease.version, "--display-version", hermesRelease.version, "--distance", "0",
+      "--source", "build", "--update-mechanism", "external", "--dirty"], { ...options, cwd: source });
+    const { stdout } = await run(join(scripts, "hermes.exe"), ["--version"], options);
+    if (!stdout.split(/\r?\n/, 1)[0].startsWith(`Hermes Agent v${hermesRelease.version} (`)) {
+      throw new Error("The downloaded Hermes launcher did not report the verified release version.");
+    }
   }
   return join(scripts, windows ? "hermes.exe" : "hermes");
 }
