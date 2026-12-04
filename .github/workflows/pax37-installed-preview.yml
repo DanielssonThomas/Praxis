@@ -1,0 +1,55 @@
+name: PAX-37 installed Windows preview smoke
+
+on:
+  push:
+    branches: [codex/pax-37-installed-preview]
+
+permissions:
+  contents: read
+
+jobs:
+  installed-preview:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        operation: [direct, update]
+    env:
+      PRAXIS_EXPECTED_RELEASE_SOURCE: '8c31db2614a37e3f407bbc2afaf0bf88854b3090'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: npm ci
+      - name: Verify the exact offered signed installer and installed native UI
+        shell: pwsh
+        run: |
+          $evidence = Join-Path $env:RUNNER_TEMP 'pax37-smoke'
+          $args = @{
+            ExpectedSource = $env:PRAXIS_EXPECTED_RELEASE_SOURCE
+            Evidence = $evidence
+            Observer = './tests/runtime/pax37/observe-preview.mjs'
+            VerifierSource = './tests/runtime/pax37/verify-preview-signature.rs'
+          }
+          if ('${{ matrix.operation }}' -eq 'update') {
+            $args.UpgradeObserver = './tests/runtime/pax37/request-preview-upgrade.mjs'
+          }
+          ./tests/runtime/pax37/run-published-preview.ps1 @args
+      - name: Retain redacted installer and UI provenance
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pax37-windows-preview-${{ matrix.operation }}
+          path: |
+            ${{ runner.temp }}/pax37-smoke/latest.json
+            ${{ runner.temp }}/pax37-smoke/provenance.json
+            ${{ runner.temp }}/pax37-smoke/native-ui.json
+            ${{ runner.temp }}/pax37-smoke/native-updater-request.json
+            ${{ runner.temp }}/pax37-smoke/native-diagnostics.json
+            ${{ runner.temp }}/pax37-smoke/installed-system-health.png
+          if-no-files-found: warn
