@@ -1024,14 +1024,21 @@ test("Daily plan approval holds one native dispatch through loss and restart", {
   const requirements = "Keep the exact original ticket.";
   const { id: intakeKey } = f.store.ticketIntake.reserve(board, { workspaceId, requestId: "intake-pax-35", title, requirements });
   assert.ok(f.store.ticketIntake.bind(intakeKey, nativeId, true));
+  const secondId = "t_aabb1235";
+  const secondTitle = "Wait for the already reserved lane";
+  const secondHold = f.store.ticketIntake.reserve(board, { workspaceId, requestId: "next-pax-35-ticket", title: secondTitle, requirements });
+  assert.ok(f.store.ticketIntake.bind(secondHold.id, secondId, true));
   const ownerIdentity = "a".repeat(16) + ":" + "b".repeat(32);
   f.board.triageOwner = {
     preparedCapability: async () => ({ available: true }), checkoutIdentity: async () => ownerIdentity,
   };
   let nativeStatus = "blocked", releases = 0;
-  f.board.readIntake = (_key, expected) => ({ nativeId, status: nativeStatus, assignee: releases ? f.profile.name : null,
-    started: nativeStatus === "done", task: { id: "task_original_held", title },
-    contentMatches: expected?.title === title && expected.body === requirements });
+  f.board.readIntake = (key, expected) => key === secondHold.id
+    ? { nativeId: secondId, status: "blocked", assignee: null, started: false, task: { id: "task_second_held", title: secondTitle },
+      contentMatches: expected?.title === secondTitle && expected.body === requirements }
+    : { nativeId, status: nativeStatus, assignee: releases ? f.profile.name : null,
+      started: nativeStatus === "done", task: { id: "task_original_held", title },
+      contentMatches: expected?.title === title && expected.body === requirements };
   assert.equal((await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name })).status, 200);
   const planPath = join(dirname(f.database), "daily-plan-dispatch.json");
   const config = { version: 1, enabled: false, workspaceId, zone: "UTC", opensAt: new Date(Date.now() - 60_000).toISOString(),
@@ -1040,6 +1047,7 @@ test("Daily plan approval holds one native dispatch through loss and restart", {
     tickets: [{ ticketId: board + ":" + nativeId, repositoryId: f.payload.repositoryId, checkoutId: f.payload.checkoutId,
       base: f.payload.base, revision, paths: ["marker.txt"], acceptance: ["Preserve the original scope."],
       priority: 1, minutes: 1, costMicros: 2500 }] };
+  config.tickets.push({ ...config.tickets[0], ticketId: board + ":" + secondId, priority: 0 });
   await writeFile(planPath, JSON.stringify(config));
   assert.deepEqual(f.runtime.dailyDispatchPreview().opportunities, []);
   assert.equal(releases, 0);
@@ -1096,14 +1104,19 @@ test("Daily plan approval holds one native dispatch through loss and restart", {
   const submissionId = randomUUID();
   const pending = await submit(submissionId);
   assert.equal((await submit(submissionId)).requestId, pending.requestId);
+  let exitedBeforeOwnerCall = false;
   f.board.adoptPreparedWorktree = async ({ scope }) => {
-    releases++;
     assert.equal(scope.card, nativeId);
     assert.equal(scope.receiver, f.profile.name);
     assert.equal(scope.checkoutIdentity, ownerIdentity);
     const allocation = f.store.workerWorktrees.findRequest(pending.requestId).record;
-    assert.equal(allocation.dispatch, "submitting");
+    assert.ok(["submitting", "uncertain"].includes(allocation.dispatch));
     assert.equal(f.store.dailyPlanReservations.get(pending.requestId).phase, "uncertain");
+    if (!exitedBeforeOwnerCall) {
+      exitedBeforeOwnerCall = true;
+      throw new Error("The fixture ended the dispatch host before invoking native.");
+    }
+    releases++;
     nativeStatus = "todo";
     return { uncertain: "The fixture discarded the native response after commit." };
   };
@@ -1113,9 +1126,17 @@ test("Daily plan approval holds one native dispatch through loss and restart", {
   const decisions = await Promise.allSettled([f.approvals.decide(approval), f.approvals.decide(approval)]);
   assert.equal(decisions.filter(result => result.status === "fulfilled" && result.value.state === "uncertain").length, 1);
   assert.equal(f.store.dailyPlanReservations.get(pending.requestId).phase, "uncertain");
-  assert.equal(releases, 1);
+  assert.equal(releases, 0);
+  const heldPlan = f.runtime.dailyDispatchPreview();
+  assert.equal(heldPlan.view.budget, "USD 0.0025");
+  assert.deepEqual(heldPlan.opportunities, []);
+  assert.match(heldPlan.view.tickets.find(ticket => ticket.title === secondTitle).reason, /worker lane is reserved/);
+  const orphaned = f.store.workerWorktrees.findRequest(pending.requestId);
+  assert.ok(f.store.workerWorktrees.advance(orphaned, { ownerPid: 2147483647 }));
   const restart = new HermesWorktreeService(undefined, f.authority, f.database, f.digest, f.board, f.workers);
   try {
+    await restart.refreshDailyDispatch();
+    assert.equal(releases, 1);
     nativeStatus = "running";
     f.board.observePreparedWorktree = async (scope) => {
       assert.equal(scope.adoption.card, nativeId);
@@ -1127,8 +1148,14 @@ test("Daily plan approval holds one native dispatch through loss and restart", {
     assert.equal(f.store.dailyPlanReservations.get(pending.requestId).phase, "uncertain");
     nativeStatus = "done";
     await restart.refreshDailyDispatch();
+    const saved = f.store.workerWorktrees.findRequest(pending.requestId);
     assert.equal(f.store.dailyPlanReservations.get(pending.requestId).proof.disposition, "completed");
-    assert.equal(f.store.workerWorktrees.findRequest(pending.requestId).record.native.taskId, nativeId);
+    assert.deepEqual(f.store.dailyPlanReservations.get(pending.requestId).proof.native,
+      { card: nativeId, runId: "7", workerId: saved.record.id });
+    assert.equal(saved.record.native.taskId, nativeId);
+    assert.equal(restart.dailyDispatchPreview().opportunities[0]?.heldTicket.nativeId, secondId);
+    assert.ok(f.store.workerWorktrees.advance(saved, { native: { ...saved.record.native, runId: "8" } }));
+    assert.equal(restart.dailyDispatchPreview().view.tickets.find(ticket => ticket.title === title).dispatchReceipt.runId, "7");
     assert.equal(releases, 1);
     assert.deepEqual(f.board.submissions, []);
   } finally { restart.close(); }
