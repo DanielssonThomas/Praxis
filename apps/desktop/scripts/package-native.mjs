@@ -95,7 +95,7 @@ try {
   }
   const owner = join(setup, "vendor", "hermes-owner-recovery");
   await mkdir(owner, { recursive: true });
-  for (const file of ["package.mjs", "pin.json", "owner-extension.py"]) {
+  for (const file of ["package.mjs", "pin.json", "owner-extension.py", "checkout-identity.py"]) {
     await cp(join(repository, "scripts", "vendor", "hermes-owner-recovery", file), join(owner, file));
   }
   await cp(join(repository, "scripts", "hermes-triage-recovery.py"), join(setup, "hermes-triage-recovery.py"));

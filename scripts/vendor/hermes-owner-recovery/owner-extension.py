@@ -1,15 +1,20 @@
+from hermes_cli.praxis_owner_checkout import lock_checkout as lock_triage_checkout
+
+
 def validate_triage_admission(request):
     import re
 
     if not isinstance(request, dict) or set(request) != {'operation', 'scope', 'digest'}:
         return {'denied': 'descriptor'}
     operation, scope = request['operation'], request['scope']
-    keys = {'board', 'card', 'prior', 'title', 'body', 'receiver', 'checkout', 'reason', 'guidance'}
+    keys = {'board', 'card', 'prior', 'title', 'body', 'receiver', 'checkout', 'checkoutIdentity', 'reason', 'guidance'}
     if (not isinstance(operation, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,96}', operation)
             or not isinstance(scope, dict) or set(scope) != keys
             or type(scope['prior']) is not int or scope['prior'] < 1
             or any(not isinstance(scope[k], str) for k in keys - {'prior'})):
         return {'denied': 'descriptor'}
+    if not re.fullmatch('[a-f0-9]{16}:[a-f0-9]{32}', scope['checkoutIdentity']):
+        return {'denied': 'checkout-identity'}
     if not isinstance(request['digest'], str) or not re.fullmatch('[a-f0-9]{64}', request['digest']):
         return {'denied': 'digest'}
     try:
@@ -29,6 +34,7 @@ def resume_admitted_triage(conn, request):
     import json
     import time
     from psutil import pid_exists
+    from contextlib import ExitStack
     from pathlib import Path
     from hermes_cli.kanban_db import _append_event, _host_prefix, _insert_comment, redact_review_value, write_txn
 
@@ -40,7 +46,7 @@ def resume_admitted_triage(conn, request):
     digest = hashlib.sha256(json.dumps(scope, sort_keys=True, ensure_ascii=False,
                                         separators=(',', ':')).encode()).hexdigest()
     card, prior = scope['card'], scope['prior']
-    with write_txn(conn):
+    with ExitStack() as checkout_handles, write_txn(conn):
         if request['digest'] != digest:
             return {'denied': 'digest'}
         board = next(row[2] for row in conn.execute('PRAGMA database_list') if row[1] == 'main')
@@ -59,10 +65,14 @@ def resume_admitted_triage(conn, request):
             return {'denied': 'receiver'}
         if (row['title'], row['body']) != (scope['title'], scope['body']):
             return {'denied': 'scope'}
-        path = Path(scope['checkout'])
-        if (row['workspace_kind'] != 'dir' or scope['checkout'] != row['workspace_path'] or
-                not path.is_absolute() or not path.is_dir() or str(path.resolve(strict=True)) != scope['checkout']):
+        if row['workspace_kind'] != 'dir' or scope['checkout'] != row['workspace_path']:
             return {'denied': 'checkout'}
+        try:
+            identity = lock_triage_checkout(scope['checkout'], checkout_handles)
+        except (OSError, ValueError):
+            return {'denied': 'checkout-unavailable'}
+        if scope['checkoutIdentity'] != identity:
+            return {'denied': 'checkout-identity'}
         run = conn.execute('SELECT * FROM task_runs WHERE task_id=? ORDER BY id DESC LIMIT 1', (card,)).fetchone()
         if (not run or run['id'] != prior or run['ended_at'] is None or run['status'] != 'blocked'
                 or run['outcome'] != 'blocked' or conn.execute('SELECT 1 FROM task_runs WHERE task_id=? '

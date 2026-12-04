@@ -177,7 +177,7 @@ export async function downloadHermes(directory, progress = () => {}) {
       timeout: 15_000, maxBuffer: 8 * 1024, windowsHide: true,
     });
     const observed = JSON.parse(stdout);
-    if (observed.capability !== "conditional-triage-v1" || observed.revision !== hermesRelease.revision ||
+    if (observed.capability !== "conditional-triage-v2" || observed.revision !== hermesRelease.revision ||
         observed.packageRevision !== conditionalTriageOwnerPin.packageRevision ||
         observed.ownerSha256 !== conditionalTriageOwnerPin.sourceSha256["kanban_db.py"]) {
       throw new Error("The downloaded Hermes owner capability did not match the reviewed package.");

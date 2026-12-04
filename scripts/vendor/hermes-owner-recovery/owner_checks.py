@@ -1,5 +1,6 @@
 """Private integration checks; callers must use qualify.py."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -26,8 +27,8 @@ def digest(scope):
     return hashlib.sha256(json.dumps(scope, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
 
 
-def prepare(c, *, historical='exited'):
-    t = owner.create_task(c, title='Fixture', body='Approved scope', assignee='fixture', workspace_kind='dir', workspace_path=str(checkout), project_id='')
+def prepare(c, *, historical='exited', checkout_path=checkout):
+    t = owner.create_task(c, title='Fixture', body='Approved scope', assignee='fixture', workspace_kind='dir', workspace_path=str(checkout_path), project_id='')
     for status in ('blocked', 'triage'):
         run = owner.claim_task(c,t,expect_assignee='fixture').current_run_id
         if status == 'triage' and historical != 'none':
@@ -45,7 +46,9 @@ def prepare(c, *, historical='exited'):
             assert settled[0] is None and settled[1] is not None
         assert owner.get_task(c,t).status == status
         if status == 'blocked': assert owner.unblock_task(c,t)
-    scope = dict(board=str(db.resolve()), card=t, title='Fixture', body='Approved scope', receiver='fixture', checkout=str(checkout), prior=run, reason='Fixture input', guidance='Continue the verified fixture.')
+    with ExitStack() as handles:
+        identity = owner.lock_triage_checkout(str(checkout_path), handles)
+    scope = dict(board=str(db.resolve()), card=t, title='Fixture', body='Approved scope', receiver='fixture', checkout=str(checkout_path), checkoutIdentity=identity, prior=run, reason='Fixture input', guidance='Continue the verified fixture.')
     return dict(operation='operation-'+t, scope=scope, digest=digest(scope))
 
 
@@ -64,6 +67,40 @@ with connect() as a, connect() as b:
         assert owner.resume_admitted_triage(a,dict(request,scope=scope,digest=digest(scope))) == {'denied':reason}
     assert owner.resume_admitted_triage(a,dict(request,digest='0'*64)) == {'denied':'digest'}
     assert owner.get_task(a,t).status == 'triage' and owner.list_runs(a,t) == before
+
+physical_parent = root / 'checkout-parent'
+physical = physical_parent / 'physical'
+physical.mkdir(parents=True)
+with connect() as c:
+    protected = prepare(c, checkout_path=physical)
+    original_card = protected['scope']['card']
+    original_runs = owner.list_runs(c, original_card)
+    with ExitStack() as handles:
+        assert owner.lock_triage_checkout(str(physical), handles) == protected['scope']['checkoutIdentity']
+        for directory in (physical, physical_parent):
+            try:
+                directory.rename(root / 'must-not-move')
+            except PermissionError:
+                pass
+            else:
+                raise AssertionError('The open owner handles permitted a checkout path rename')
+    preserved = physical.rename(root / 'preserved')
+    physical.mkdir()
+    assert owner.resume_admitted_triage(c, protected) == {'denied': 'checkout-identity'}
+    physical.rmdir()
+    assert owner.resume_admitted_triage(c, protected) == {'denied': 'checkout-unavailable'}
+    subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(physical), str(preserved)], capture_output=True, check=True)
+    try:
+        assert owner.resume_admitted_triage(c, protected) == {'denied': 'checkout-unavailable'}
+    finally:
+        physical.rmdir()
+    assert owner.get_task(c, original_card).status == 'triage' and owner.list_runs(c, original_card) == original_runs
+    preserved.rename(physical)
+    accepted = owner.resume_admitted_triage(c, protected)
+    assert accepted['released'] == 'todo' and accepted['card'] == original_card
+    physical.rename(preserved)
+    physical.mkdir()
+    assert owner.resume_admitted_triage(c, protected) == accepted
 
 barrier = Barrier(2)
 def retry(_):
@@ -118,10 +155,12 @@ if os.environ.get('QUALIFICATION_CHECK_ADAPTER') == '1':
         return json.loads(result.stdout)
 
     observed = through_adapter()
-    assert observed['available'] and observed['capability'] == 'conditional-triage-v1', observed
+    assert observed['available'] and observed['capability'] == 'conditional-triage-v2', observed
     with connect() as c:
         request = prepare(c)
         original = owner.list_runs(c, request['scope']['card'])
+    assert through_adapter(str(checkout)) == request['scope']['checkoutIdentity']
+    assert through_adapter(str(root / 'missing')) is None
     other = dict(request['scope'], receiver='other')
     assert through_adapter(dict(request, scope=other, digest=digest(other))) == {'denied': 'receiver'}
     with ThreadPoolExecutor(2) as pool:
@@ -134,4 +173,6 @@ if os.environ.get('QUALIFICATION_CHECK_ADAPTER') == '1':
 
 print(json.dumps(dict(receipt=one, prior=[r.id for r in before], continuation=third, restarted=True,
                       preservedParent=True, workersStarted=0, adapter=adapter_evidence,
+                      physicalCheckout=dict(renameBlocked=True, ancestorRenameBlocked=True,
+                                            refused=['replacement', 'missing', 'junction'], replayed=True),
                       ownerSha256=hashlib.sha256(Path(owner.__file__).read_bytes()).hexdigest())))

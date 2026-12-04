@@ -6,11 +6,11 @@ import { promisify } from "node:util";
 import { z } from "zod";
 
 const run = promisify(execFile);
-const manifestSha256 = "81e25b1bcf39e4c257396c7a755f87d2bf9c0dac9250a3572ff8f370eb9f5711";
+const manifestSha256 = "6241f3ccd95a4107afdd1778fc49dfafce2eda74dc90a78464cb50485fdf99b5";
 const sha256 = (data: string) => createHash("sha256").update(data).digest("hex");
 const checksum = z.string().regex(/^[a-f0-9]{64}$/);
 const capability = z.object({
-  capability: z.literal("conditional-triage-v1"), revision: z.string().regex(/^[a-f0-9]{40}$/),
+  capability: z.literal("conditional-triage-v2"), revision: z.string().regex(/^[a-f0-9]{40}$/),
   packageRevision: z.string(), ownerSha256: checksum,
 });
 const unavailable = {
@@ -36,6 +36,7 @@ export interface HermesTriageAdmission {
     body: string;
     receiver: string;
     checkout: string;
+    checkoutIdentity: string;
     reason: string;
     guidance: string;
   };
@@ -57,6 +58,16 @@ export class HermesTriageOwner {
       }
     } catch { /* Missing or unusable Windows owner. */ }
     return unavailable;
+  }
+
+  async checkoutIdentity(checkout: string) {
+    const owner = await this.#qualifiedPackage();
+    if (!owner || Buffer.byteLength(checkout, "utf8") > 32767) return;
+    try {
+      const schema = z.object({ checkoutIdentity: z.string().regex(/^[a-f0-9]{16}:[a-f0-9]{32}$/) });
+      const result = schema.safeParse(await this.#invoke(owner, ["--checkout-identity"], JSON.stringify(checkout)));
+      if (result.success) return result.data.checkoutIdentity;
+    } catch { /* Missing or nonphysical checkout. */ }
   }
 
   async releaseAdmitted(admission: HermesTriageAdmission): Promise<z.infer<typeof resultSchema>> {

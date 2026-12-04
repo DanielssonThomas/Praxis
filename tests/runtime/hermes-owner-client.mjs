@@ -5,5 +5,7 @@ import { HermesKanban } from "@praxis/kanban";
 const [executable, home] = process.argv.slice(2);
 const { triageOwner } = new HermesKanban({ executable, home });
 const input = readFileSync(0, "utf8");
-const result = input ? await triageOwner.releaseAdmitted(JSON.parse(input)) : await triageOwner.capability();
-console.log(JSON.stringify(result));
+const value = input ? JSON.parse(input) : null;
+const result = value === null ? await triageOwner.capability() :
+  typeof value === "string" ? await triageOwner.checkoutIdentity(value) : await triageOwner.releaseAdmitted(value);
+console.log(JSON.stringify(result ?? null));

@@ -1,5 +1,5 @@
 """Trusted local adapter for a previously admitted descriptor. No generic fallback."""
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 import hashlib
 import json
 import os
@@ -11,9 +11,9 @@ def verified_owner():
     pin = json.loads((source / 'praxis-hermes-owner.json').read_text(encoding='utf-8-sig'))
     if sys.platform != 'win32' or source.name != 'hermes-agent-' + pin['upstreamRevision']:
         return None
-    for name in ('kanban_db.py', 'kanban_db_connect.py', 'kanban_db_dispatch.py'):
+    for name, checksum in pin['sourceSha256'].items():
         module = source / 'hermes_cli' / name
-        if module.resolve(strict=True) != module or hashlib.sha256(module.read_bytes()).hexdigest() != pin['sourceSha256'][name]:
+        if module.resolve(strict=True) != module or hashlib.sha256(module.read_bytes()).hexdigest() != checksum:
             return None
     sys.path.insert(0, str(source))
     return pin
@@ -26,9 +26,19 @@ def invoke():
     from hermes_cli import kanban_db as owner
     from hermes_cli.kanban_db_connect import connect_closing
     if sys.argv[1:] == ['--capability']:
-        return {'capability': 'conditional-triage-v1', 'revision': pin['upstreamRevision'],
+        return {'capability': 'conditional-triage-v2', 'revision': pin['upstreamRevision'],
                 'packageRevision': pin['packageRevision'], 'ownerSha256': pin['sourceSha256']['kanban_db.py']}
     data = sys.stdin.buffer.read(131073)
+    if sys.argv[1:] == ['--checkout-identity']:
+        from hermes_cli.praxis_owner_checkout import lock_checkout
+        try:
+            checkout = json.loads(data)
+            if not isinstance(checkout, str) or len(checkout) > 32767 or len(data) > 131072:
+                return {'unavailable': 'The physical checkout identity is unavailable'}
+            with ExitStack() as handles:
+                return {'checkoutIdentity': lock_checkout(checkout, handles)}
+        except (OSError, ValueError, RecursionError):
+            return {'unavailable': 'The physical checkout identity is unavailable'}
     if len(data) > 131072 or sys.argv[1:]:
         return {'denied': 'descriptor'}
     try:

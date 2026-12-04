@@ -6,6 +6,7 @@ import { basename, join } from "node:path";
 const pinFile = new URL("./pin.json", import.meta.url);
 export const conditionalTriageOwnerPin = JSON.parse((await readFile(pinFile, "utf8")).replace(/^\uFEFF/, ""));
 const ownerModule = "kanban_db.py";
+const checkoutModule = "praxis_owner_checkout.py";
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 
 // The caller owns a fresh extraction of the archive verified by the managed installer.
@@ -18,7 +19,7 @@ export async function prepareConditionalTriageOwner(source) {
   const pristine = await readFile(join(directory, ownerModule));
   if (sha256(pristine) !== pin.pristineOwnerSha256) throw new Error("The pristine Hermes source did not match.");
   for (const [file, hash] of Object.entries(pin.sourceSha256)) {
-    if (file !== ownerModule && sha256(await readFile(join(directory, file))) !== hash) {
+    if (![ownerModule, checkoutModule].includes(file) && sha256(await readFile(join(directory, file))) !== hash) {
       throw new Error("A pinned Hermes owner dependency did not match.");
     }
   }
@@ -27,6 +28,9 @@ export async function prepareConditionalTriageOwner(source) {
   if (sha256(modified) !== pin.sourceSha256[ownerModule]) throw new Error("The reviewed Hermes owner source did not match.");
   const helper = (await readFile(new URL("../../hermes-triage-recovery.py", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
   if (sha256(helper) !== pin.helperSha256) throw new Error("The reviewed Hermes owner helper did not match.");
+  const checkout = (await readFile(new URL("./checkout-identity.py", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
+  if (sha256(checkout) !== pin.sourceSha256[checkoutModule]) throw new Error("The reviewed checkout identity source did not match.");
+  await writeFile(join(directory, checkoutModule), checkout, { flag: "wx" });
   await copyFile(pinFile, join(source, "praxis-hermes-owner.json"), constants.COPYFILE_EXCL);
   await writeFile(join(source, "praxis-hermes-triage-recovery.py"), helper, { flag: "wx" });
   await writeFile(join(directory, ownerModule), modified);
