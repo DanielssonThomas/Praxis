@@ -13,6 +13,10 @@ export function sharedCodexProfileDirectory(state, profile) {
   return join(profileRoot(state), profile);
 }
 
+export async function markSharedCodexProfile(state, directory) {
+  await writeFile(join(directory, ownerFile), owner(state), { flag: "wx", mode: 0o600 });
+}
+
 export async function ownsSharedCodexProfile(state, profile) {
   try {
     const directory = sharedCodexProfileDirectory(state, profile);
@@ -61,7 +65,7 @@ export async function provisionSharedCodexProfile(root, state, binary, profile, 
     await native(["-p", profile, "config", "set", "gateway.standalone", "true"]);
     await native(["-p", profile, "config", "set", "auth.adopt_external_logins", "false"]);
     const stagedProfile = join(staging, "profiles", profile);
-    await writeFile(join(stagedProfile, ownerFile), owner(state), { flag: "wx", mode: 0o600 });
+    await markSharedCodexProfile(state, stagedProfile);
 
     await mkdir(profiles, { recursive: true, mode: 0o700 });
     if (!await isPhysicalPath(profiles)) throw new Error("The Hermes profiles directory was redirected.");

@@ -136,6 +136,10 @@ async function existingHermesModel(homes = existingHermesHomes(), managed = fals
   }
 }
 
+export async function savedWorkerModel(directory) {
+  return existingHermesModel([directory], true);
+}
+
 async function existingProfileChoices(homes, prepared) {
   if (prepared) {
     const [manager, worker] = await Promise.all([
@@ -268,7 +272,7 @@ export async function hostedModelCatalog(kind, apiKey, request = fetch, homes) {
 const unavailable = (message) => ({ status: "unavailable", models: [], message });
 const usable = (models) => ({ status: "usable", models, message: null });
 
-async function probeExistingHermes(existing, apiKey, request) {
+export async function probeExistingHermes(existing, apiKey, request) {
   if (!existing) return unavailable("Praxis could not find a usable existing Hermes configuration. Scan again or select a provider.");
   const { model, effort } = existing;
   const key = apiKey ?? existing.key;

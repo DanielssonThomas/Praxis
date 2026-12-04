@@ -296,11 +296,19 @@ export class OperationalStore {
     });
   }
 
-  selectPreparedWorker(workspaceId: ManagedDelegation["workspaceId"], profile: PreparedWorkerProfile | undefined): void {
+  selectPreparedWorker(workspaceId: ManagedDelegation["workspaceId"], profile: PreparedWorkerProfile | undefined,
+    preserveExisting = false): void {
     const workspaces = this.workspaces;
     const delegations = this.managerDelegations;
     this.#transaction(() => {
       workspaces.requireSelected(workspaceId);
+      if (preserveExisting) {
+        const previous = delegations.profile(workspaceId);
+        if (previous) {
+          if (previous.name === profile?.name && previous.identity === profile.identity) return;
+          throw new OperationalStoreError("identity_conflict", "This workspace already has a selected Worker. Review it in Settings.");
+        }
+      }
       delegations.selectProfile(workspaceId, profile);
     });
   }

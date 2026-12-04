@@ -11,14 +11,14 @@ import {
 const rootMarker = ".praxis-worker-root";
 const profileMarker = ".praxis-worker-seeded";
 const seedVersion = "1\n";
-const toolset = ["mcp-praxis"];
 const workerTools = ["inspect_task", "inspect_worker", "report_worker", "propose_skill", "load_curated_skill"];
 // Desktop provisioning uses this installer on Windows too. Keep other platforms and
 // existing, operator-owned connector configurations unchanged.
 if (process.platform === 'win32') workerTools.push('capture_checkpoint');
 const usage = "node scripts/install-hermes-worker.mjs --hermes-bin PATH --hermes-home PATH --profile NAME [--axiom-root PATH] [--mcp-origin URL] [--replace]";
 
-async function configureProfile(native, profile, endpoint) {
+async function configureProfile(native, profile, endpoint, prepared) {
+  const toolset = prepared ? ["file", "mcp-praxis"] : ["mcp-praxis"];
   const config = [
     ["platform_toolsets", { cli: toolset, api_server: toolset }],
     ["gateway.standalone", true],
@@ -40,7 +40,7 @@ async function configureProfile(native, profile, endpoint) {
   }
 }
 
-export async function installWorkerProfile(home, profile, binary, endpoint, axiom, replace) {
+export async function installWorkerProfile(home, profile, binary, endpoint, axiom, replace, { prepared = false } = {}) {
   const profiles = join(home, "profiles");
   const directory = join(profiles, profile);
   const seed = await readFile(new URL("./hermes-worker-soul.md", import.meta.url));
@@ -76,7 +76,7 @@ export async function installWorkerProfile(home, profile, binary, endpoint, axio
     if (await realpath(stagedProfile) !== stagedProfile) throw new Error("Hermes redirected the new worker profile.");
     await rm(join(stagedProfile, "SOUL.md"), { force: true });
     await writeFile(join(stagedProfile, "SOUL.md"), seed, { flag: "wx", mode: 0o600 });
-    await configureProfile(native, profile, endpoint);
+    await configureProfile(native, profile, endpoint, prepared);
     const policy = applyAxiom(axiom, { home: staging, profile }, false, "--replace");
     await writeFile(join(stagedProfile, profileMarker), seedVersion, { flag: "wx", mode: 0o600 });
     await mkdir(profiles, { recursive: true, mode: 0o700 });
