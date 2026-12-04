@@ -316,6 +316,28 @@ export async function workerChangedPaths(record: Record, ownedPaths: string[]): 
     record.source.revision, "--"), ownedPaths);
 }
 
+export async function workerRecoverySource(record: Record, ownedPaths: string[]) {
+  await inspect(record);
+  const head = (await git(record.path, "rev-parse", "--verify", "HEAD")).trim();
+  await git(record.path, "merge-base", "--is-ancestor", record.source.revision, head);
+  const diff = (format: "--name-only" | "--binary", staged = false) => git(record.path, "diff", format, "-z",
+    "--no-ext-diff", "--no-textconv", "--no-renames", ...(staged ? ["--cached"] : []), record.source.revision, "--");
+  const [workingNames, stagedNames, newNames, working, staged] = await Promise.all([
+    diff("--name-only"), diff("--name-only", true), git(record.path, "ls-files", "--others", "--exclude-standard", "-z"),
+    diff("--binary"), diff("--binary", true),
+  ]);
+  scopedChangedPaths(workingNames, ownedPaths);
+  scopedChangedPaths(stagedNames, ownedPaths);
+  const newPaths = scopedChangedPaths(newNames, ownedPaths);
+  const newSource = await materializedSource(record.path, newPaths.map((path) => `100644 ${"0".repeat(40)} 0\t${path}`).join("\0"));
+  if ((await git(record.path, "rev-parse", "--verify", "HEAD")).trim() !== head ||
+      await diff("--binary") !== working || await diff("--binary", true) !== staged ||
+      await git(record.path, "ls-files", "--others", "--exclude-standard", "-z") !== newNames) {
+    throw new Error("The retained worker source changed during recovery review.");
+  }
+  return createHash("sha256").update(JSON.stringify([head, working, staged, newSource])).digest("hex");
+}
+
 export async function collaborationWorkerChanges(record: Record, ownedPaths: string[], singleCommit: boolean) {
   const { head } = await workerApplicationGitState(record, "post_work", true);
   if (singleCommit && head !== record.source.revision &&

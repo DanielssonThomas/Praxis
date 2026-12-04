@@ -60,7 +60,7 @@ def invoke():
     from hermes_cli import kanban_db as owner
     from hermes_cli.kanban_db_connect import connect_closing
     args = sys.argv[1:]
-    capabilities = {('--capability',): 'conditional-triage-v2',
+    capabilities = {('--capability',): 'conditional-triage-v3',
                     ('--prepared-capability',): 'conditional-prepared-adoption-v1',
                     ('--archive-capability',): 'conditional-settled-archive-v1'}
     archive = args in (['--archive-capability'], ['--archive-settled'])

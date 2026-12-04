@@ -183,6 +183,49 @@ test("prepared Manager intake requires the operator to choose the registered non
   assert.notEqual(repeated.submissionId, sent.submissionId);
 });
 
+test("Manager submits recovery review for the displayed held attempt", async (t) => {
+  const workspaceId = "workspace_manager_fixture";
+  const requestId = "event_prepared_original";
+  const title = "Complete the held fixture marker";
+  const reason = "The marker needs an approved recovery value.";
+  const view = { workspaceId, availability: "ready", workflows: [], checkouts: [], collaborations: [], created: null,
+    profile: { name: "fixture-worker", provider: "custom", model: "fixture-model" },
+    requests: [{ requestId, title, stage: "triage", nativeId: "t_12345678", base: "refs/heads/trunk", revision: "a".repeat(40),
+      resumeReview: { role: "fixture-worker", runId: "46", reason } }] };
+  const unavailable = "Install the reviewed Hermes recovery upgrade in System health.";
+  const older = await open(t, wide, "manager-prepared-resume-unavailable", {
+    deviceOperator: true, workspaceInit: { workspaceId, state: "ready", canRefresh: true },
+    delegationResponses: { list: { ...view, requests: view.requests.map((request) => ({
+      ...request, resumeReview: { ...request.resumeReview, unavailable },
+    })) } },
+  });
+  await older.getByRole("button", { name: "Delegate a task", exact: true }).click();
+  const unavailableRequest = older.getByRole("article", { name: "Prepared task" });
+  await unavailableRequest.getByText(reason, { exact: true }).waitFor();
+  await unavailableRequest.getByText(unavailable, { exact: true }).waitFor();
+  assert.equal(await unavailableRequest.getByRole("button", { name: "Request resume review", exact: true }).count(), 0);
+  assert.equal(await unavailableRequest.getByLabel("Recovery guidance").count(), 0);
+  const page = await open(t, wide, "manager-prepared-resume-review", {
+    deviceOperator: true, workspaceInit: { workspaceId, state: "ready", canRefresh: true },
+    delegationResponses: { list: view, request_resume: { ...view, resumeRequestId: "event_fresh_resume" } },
+  });
+  await page.getByRole("button", { name: "Delegate a task", exact: true }).click();
+  const held = page.getByRole("article", { name: "Prepared task" });
+  await held.getByText(title, { exact: true }).waitFor();
+  await held.getByText(reason, { exact: true }).waitFor();
+  await held.getByText("Held worker fixture-worker · Hermes attempt 46", { exact: true }).waitFor();
+  const guidance = held.getByLabel("Recovery guidance");
+  await guidance.fill("Keep the original marker-only scope.");
+  await held.getByRole("button", { name: "Request resume review", exact: true }).click();
+  await page.getByText("Resume requested. Open Activity to review the held attempt and guidance.", { exact: true }).waitFor();
+  const [list, submitted] = await page.evaluate(() => window.managerFixture.delegationRequests());
+  assert.equal(list.kind, "list");
+  const { submissionId, ...exact } = submitted;
+  assert.match(submissionId, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(exact, { kind: "request_resume", workspaceId, requestId, runId: "46", guidance: "Keep the original marker-only scope." });
+  await screenshot(page, "manager-prepared-resume-review");
+});
+
 test("Manager plans scoped roles and requests each worker through the existing approval entry", async (t) => {
   const workspaceId = "workspace_manager_fixture";
   const checkoutId = "checkout_fixture";

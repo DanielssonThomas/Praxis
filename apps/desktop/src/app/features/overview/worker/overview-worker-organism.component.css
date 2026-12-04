@@ -101,8 +101,10 @@ footer {
 
 .status::before { border-radius: 50%; }
 .status { color: var(--muted); }
-.status[data-status="running"], .status[data-status="completed"], .association { color: var(--accent); }
-.status[data-status="running"]::before, .status[data-status="completed"]::before { background: currentColor; }
+.status[data-status="running"], .status[data-status="completed"]:is(:not([data-verification]), [data-verification="complete"]),
+.association { color: var(--accent); }
+.status[data-status="running"]::before,
+.status[data-status="completed"]:is(:not([data-verification]), [data-verification="complete"])::before { background: currentColor; }
 .association::before { transform: rotate(45deg); }
 
 .disclosure[praxisButton] {
