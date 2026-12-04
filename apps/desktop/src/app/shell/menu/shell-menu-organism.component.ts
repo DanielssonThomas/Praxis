@@ -16,6 +16,7 @@ export class ShellMenuOrganism {
   readonly views = input.required<readonly ShellView[]>();
   readonly activeView = input.required<string>();
   readonly navigationAvailable = input(false);
+  readonly healthEntry = input(false);
   readonly activityAvailable = input(false);
   readonly activityOpened = input(false);
   readonly activityAttentionCount = input(0);

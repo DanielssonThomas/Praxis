@@ -1,4 +1,4 @@
-@if (customChrome() || navigationAvailable()) {
+@if (customChrome() || navigationAvailable() || healthEntry()) {
   <header [class.native]="native">
     @if (navigationAvailable()) {
       <button
@@ -16,6 +16,9 @@
     }
     @if (customChrome()) {
       <div class="window-title" data-tauri-drag-region>Praxis</div>
+    }
+    @if (healthEntry()) {
+      <a routerLink="/health">System health</a>
     }
     @if (navigationAvailable() && activityAvailable()) {
       <button praxisButton #activityToggle type="button" id="activity-toggle" aria-label="Activity"
