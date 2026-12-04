@@ -16,6 +16,12 @@ function install(view) {
   const native = window.__TAURI_INTERNALS__, prior = native.invoke.bind(native);
   window.planCalls = [];
   window.dispatchCalls = [];
+  const candidate = view.tickets.find(t => t.id === 'PAX-26');
+  const originalPreview = candidate.dispatch;
+  window.settleDeniedPlan = () => {
+    delete candidate.dispatchReceipt;
+    candidate.dispatch = originalPreview;
+  };
   native.invoke = async (command,args) => {
     window.planCalls.push(command);
     if (command === 'read_daily_plan') return view;
@@ -78,4 +84,11 @@ test('Daily plan requests one exact Activity review through desktop IPC and read
   assert.match(submitted.request.submissionId, /^[a-f0-9-]{36}$/);
   assert.equal(await plan.getByRole('button',{name:'Request dispatch review'}).count(),0);
   assert.match(await plan.innerText(),/Review and approve it in Activity before work starts/);
+  await page.evaluate(() => window.settleDeniedPlan());
+  await plan.getByRole('button',{name:'Refresh plan'}).click();
+  await plan.getByRole('button',{name:'Request dispatch review'}).click();
+  await plan.getByText('Original Hermes card t_aabb1234').waitFor();
+  const requests = await page.evaluate(() => window.dispatchCalls.map(({ request }) => request));
+  assert.equal(requests.length, 2);
+  assert.notEqual(requests[0].submissionId, requests[1].submissionId);
 });

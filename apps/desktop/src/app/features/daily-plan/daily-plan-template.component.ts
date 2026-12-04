@@ -35,7 +35,13 @@ export class DailyPlanTemplate {
     try {
       const response = await this.bridge.readDailyPlan(this.origin === 'manager');
       if (sequence !== this.loadSequence) return;
-      if (response.status === 'ok') this.plan.set(response.data);
+      if (response.status === 'ok') {
+        const submission = this.submission;
+        if (submission && response.data.tickets.some(ticket => ticket.id === submission.ticketId && ticket.dispatchReceipt)) {
+          this.submission = undefined;
+        }
+        this.plan.set(response.data);
+      }
       else {
         this.plan.set(null);
         this.status.set(response.error.message);
@@ -57,6 +63,7 @@ export class DailyPlanTemplate {
     try {
       const response = await this.bridge.requestDailyDispatch(this.origin === 'manager', request);
       if (response.status === 'ok') {
+        this.submission = undefined;
         this.dispatchNotice.set('Dispatch requested. Review and approve it in Activity before work starts.');
         this.openActivity();
         await this.load();
