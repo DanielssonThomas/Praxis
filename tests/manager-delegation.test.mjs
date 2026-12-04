@@ -1245,6 +1245,9 @@ test("native done needs exact owner settlement and preserves dirty approved work
   assert.equal(settled.retention, "review");
   const current = await f.request({ kind: "list", workspaceId: f.workspaceId });
   assert.equal(current.body.requests[0].result.runId, "11");
+  const [overview] = await f.runtime.list();
+  assert.equal(overview.snapshot.status, "completed");
+  assert.deepEqual(overview.worktree.verification, { runId: "11", status: "review_required", detail: settled.result.detail });
   // An existing pre-launch receipt has no cleanup field: the browser prerequisite
   // was rejected before a capacity lease or native owner could be created.
   const browserFailure = { stage: "post_work", status: "unavailable", sourceIdentity: settled.result.sourceIdentity,

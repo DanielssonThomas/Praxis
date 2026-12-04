@@ -13,7 +13,7 @@
       [class.output-empty]="!terminal().hasOutput">{{ terminal().text }}</pre>
   </div>
   <footer>
-    <span class="status" [attr.data-status]="status()">{{ statusLabel() }}</span>
+    <span class="status" [attr.data-status]="status()" [attr.data-verification]="pane().worktree?.verification?.status">{{ statusLabel() }}</span>
     @if (pane().highlighted) { <span class="association">Manager activity</span> }
     <button praxisButton class="disclosure" type="button" [attr.aria-expanded]="expanded()"
       [attr.aria-label]="(expanded() ? 'Collapse ' : 'Expand ') + sessionName()"
@@ -37,6 +37,10 @@
           <div><dt>Retention</dt><dd>{{ retention[worktree.retention] }}</dd></div>
           <div><dt>Base revision</dt><dd class="identity">{{ worktree.revision }}</dd></div>
           <div><dt>Worker branch</dt><dd class="identity">{{ worktree.branch }}</dd></div>
+          @if (worktree.verification; as verification) {
+            <div><dt>Post-work verification</dt><dd>Run {{ verification.runId }} · {{ verificationLabels[verification.status] }}</dd></div>
+            <div><dt>Verification detail</dt><dd>{{ verification.detail }}</dd></div>
+          }
           @if (worktree.collaboration; as collaboration) {
             <div><dt>Collaboration</dt><dd>{{ collaboration.objective }}</dd></div>
             <div><dt>Role</dt><dd>{{ collaboration.role }} · Attempt {{ collaboration.attempt }}</dd></div>

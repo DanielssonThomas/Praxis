@@ -1588,12 +1588,19 @@ export type OverviewWorker = { runtime: "codex"; runId: string };
 
 export type OverviewWorktree = OverviewWorktree_Serialize | OverviewWorktree_Deserialize;
 
+export type OverviewWorktreeVerification = {
+	runId: string,
+	status: ManagerDelegationResultStatus,
+	detail: string,
+};
+
 export type OverviewWorktree_Deserialize = {
 	preparation: WorktreePreparation,
 	retention: WorktreeRetention,
 	revision: string,
 	branch: string,
 	projectReadiness?: ProjectReadiness_Deserialize | null,
+	verification?: OverviewWorktreeVerification | null,
 	collaboration?: OverviewCollaboration_Deserialize | null,
 };
 
@@ -1603,6 +1610,7 @@ export type OverviewWorktree_Serialize = {
 	revision: string,
 	branch: string,
 	projectReadiness?: ProjectReadiness_Serialize,
+	verification?: OverviewWorktreeVerification,
 	collaboration?: OverviewCollaboration_Serialize,
 };
 

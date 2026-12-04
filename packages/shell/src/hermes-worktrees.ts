@@ -68,16 +68,21 @@ function mayBeAlive(pid: number): boolean {
   catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
 
+function currentVerification(record: Allocation, native = record.native) {
+  return record.retention !== "unverified" && record.dispatch === "settled" &&
+    (native?.status === "done" || native?.status === "archived") && record.result?.runId === native.runId
+    ? record.result : undefined;
+}
+
 function snapshot(record: Allocation, evidence?: NativeEvidence): RuntimeSessionSnapshot {
   const status = record.retention === "unverified" && record.dispatch !== "settled"
     ? undefined : evidence?.status ?? record.native?.status;
   const native = evidence ?? record.native;
-  const result = record.retention !== "unverified" && (status === "done" || status === "archived")
-    && record.result?.runId === native?.runId ? record.result : undefined;
+  const result = currentVerification(record, native);
   return {
     schemaVersion: contractVersion, taskId: record.taskId, sessionId: record.sessionId,
     status: status === "running" ? "running" : status === "ready" || status === "todo" ? "queued"
-      : record.preparedBrief && status === "done" ? "waiting_for_approval"
+      : record.preparedBrief && status === "done" && !result ? "unknown"
       : status === "review" || status === "blocked" ? "waiting_for_approval"
       : native?.outcome === "completed" ? "completed" : native?.outcome === "failed" ? "failed" : "unknown",
     output: result?.summary ? { availability: "available", text: result.summary, truncated: result.summary.length >= 3_000 }
@@ -715,12 +720,12 @@ export class HermesWorktreeService implements TaskDelegation {
       const plan = collaboration && this.store.managerCollaborations.plan(record.source.workspaceId, collaboration.planId);
       const role = plan && [plan.coordinator, ...plan.workers].find(({ id }) => id === collaboration?.roleId);
       const attempt = role && this.store.managerCollaborations.attempt(record.requestId);
-      const currentResult = record.result?.runId === record.native?.runId && record.dispatch === "settled"
-        ? record.result : undefined;
+      const currentResult = currentVerification(record);
       rows.push({ taskId: record.taskId, sessionId: record.sessionId, snapshot: snapshot(record),
         collaborationWorkspace: collaboration ? prior.source.workspaceId : undefined, worktree: {
         preparation: record.preparation, retention: record.retention, revision: record.source.revision, branch: record.branch,
         projectReadiness: record.projectReadiness,
+        ...(currentResult && { verification: { runId: currentResult.runId, status: currentResult.status, detail: currentResult.detail } }),
         ...(plan && role && attempt && { collaboration: {
           objective: plan.objective, role: role.name, integrationOwner: plan.coordinator.name, attempt: attempt.number,
           phase: attempt.phase, detail: currentResult?.detail ?? attempt.detail, runId: record.native?.runId,
