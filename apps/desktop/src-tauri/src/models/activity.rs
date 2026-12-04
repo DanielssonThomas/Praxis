@@ -112,6 +112,7 @@ pub(crate) struct ActivityRecord {
     actor_id: String,
     action: ActivityAction,
     target_name: Option<String>,
+    scope: Option<ActivityBoundScope>,
     ticket: Option<ActivityTicket>,
     #[serde(flatten)]
     phase: ActivityPhase,
@@ -126,6 +127,8 @@ pub(crate) struct ActivityCard {
     #[serde(skip_serializing_if = "Option::is_none")]
     target_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<ActivityBoundScope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     ticket: Option<ActivityTicket>,
     phase: ActivityPhase,
 }
@@ -137,10 +140,25 @@ impl From<ActivityRecord> for ActivityCard {
             actor_id: record.actor_id,
             action: record.action,
             target_name: record.target_name,
+            scope: record.scope,
             ticket: record.ticket,
             phase: record.phase,
         }
     }
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ActivityBoundScope {
+    workspace: String,
+    repository: String,
+    checkout: String,
+    base: String,
+    revision: String,
+    profile: String,
+    provider: String,
+    model: String,
+    owned_paths: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize, Type)]

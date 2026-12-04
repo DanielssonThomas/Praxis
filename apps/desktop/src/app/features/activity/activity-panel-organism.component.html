@@ -14,7 +14,10 @@
     <praxis-operator-unlock formName="Unlock activity" action="Unlock activity"
       [busy]="activity.busy()" (credentialSubmitted)="activity.unlock($event)" />
   }
-  <p class="status" role="status">{{ activity.status() }}</p>
+  @if (!historyOnly() || !activity.unlocked()) {
+    <p class="status" role="status">{{ activity.status() }}</p>
+  }
+  @if (!historyOnly()) {
   <div class="cards">
     @if (activity.unlocked() && activity.selectedRequest()) {
       <button praxisButton type="button" (click)="activity.selectedRequest.set(undefined)">Show all requests</button>
@@ -25,27 +28,28 @@
         (inspectRequested)="activity.inspect($event)" (reviewRequested)="startReview(card, $event)" />
     }
   </div>
-  @if (activity.unlocked()) {
-    @if (activity.operations(); as feed) {
-      @if (feed.operations.length || activity.selectedOperation()) {
-        <section class="cards" aria-label="Operation history">
-          <h3>Operation history</h3>
-          @if (activity.selectedOperation()) {
-            <button praxisButton type="button" (click)="activity.selectOperation()">Show recent operations</button>
-            @if (!feed.operations.length) { <p>This operation is unavailable in the selected workspace.</p> }
-          }
-          @for (observation of feed.operations; track observation.operationId + '/' + observation.attempt + '/' + observation.kind + '/' + $index) {
-            <praxis-operation-observation [observation]="observation" />
-            @if (!activity.selectedOperation()) {
-              <button praxisButton type="button" (click)="activity.selectOperation(observation.operationId)">Open operation history</button>
-            }
-          }
-        </section>
+  }
+  @if (activity.unlocked() && (historyNavigated() || activity.selectedOperation() || activity.operations()?.operations?.length)) {
+    <section class="cards" aria-label="Operation history">
+      <h3 #historyHeading tabindex="-1">Operation history</h3>
+      @let feed = activity.operations();
+      @if (activity.selectedOperation()) {
+        <button praxisButton type="button" (click)="showHistory()">Show recent operations</button>
       }
-    }
+      @if (feed?.operations?.length) {
+        @for (observation of feed?.operations; track observation.operationId + '/' + observation.attempt + '/' + observation.kind + '/' + $index) {
+          <praxis-operation-observation [observation]="observation" />
+          @if (!activity.selectedOperation()) {
+            <button praxisButton type="button" (click)="showHistory(observation.operationId)">Open operation history</button>
+          }
+        }
+      } @else if (activity.selectedOperation() || historyNavigated()) {
+        <p role="status">{{ activity.historyBusy() ? "Reading operation history…" : "No operation history is available in this workspace." }}</p>
+      }
+    </section>
   }
 </aside>
-@if (activity.unlocked()) {
+@if (activity.unlocked() && !historyOnly()) {
   @if (review(); as reviewed) {
     <praxis-activity-review [reviewed]="reviewed" [latest]="latest()" [enabled]="activity.canDecide(reviewed)"
       [notice]="notice()" [status]="activity.status()" (dismissed)="dismissReview()" (decided)="decide($event)" />

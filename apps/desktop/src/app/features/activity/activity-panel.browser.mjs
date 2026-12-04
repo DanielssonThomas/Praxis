@@ -116,7 +116,11 @@ test("Activity identifies delegated Codex work in review and after approval", as
 
 test("operation review shows the exact scope and who can decide when price is unknown", async (t) => {
   const page = await openActivity(t, { width: 1120, height: 760 }, "operation-review-unknown-price");
-  const card = { ...pending(), targetName: "Restore catalog search" };
+  const card = { ...pending(), targetName: "Restore catalog search", scope: {
+    workspace: "workspace_fixture", repository: "repository_fixture", checkout: "checkout_fixture",
+    base: "main", revision: "a".repeat(40), profile: "reviewed-worker",
+    provider: "custom", model: "fixture-model", ownedPaths: ["src/index.ts"],
+  } };
   await setFeed(page, card);
   await unlock(page);
   await inbox(page).getByRole("button", { name: "Review", exact: true }).click();
@@ -125,6 +129,10 @@ test("operation review shows the exact scope and who can decide when price is un
   await dialog.getByText("Unknown price", { exact: true }).waitFor();
   await dialog.getByText("Local operator", { exact: true }).waitFor();
   await dialog.getByText(card.action.target.id, { exact: true }).waitFor();
+  await dialog.getByText(card.scope.revision, { exact: true }).waitFor();
+  await dialog.getByText("Operation details", { exact: true }).click();
+  await dialog.getByText(card.scope.checkout, { exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "Close review" }).focus();
   await setFeed(page, { ...card, ticket: {
     nativeId: "t_11223344", estimate: { currency: "USD", low: 0.1, high: 0.2, revision: 3 },
   } });
@@ -147,7 +155,9 @@ test("operation history retains the same identity and announces recovery without
   await unlock(page);
   const history = inbox(page).getByRole("region", { name: "Operation history", exact: true });
   await history.getByText("Failed", { exact: true }).waitFor();
-  await history.getByRole("button", { name: "Open operation history" }).click();
+  await history.getByRole("button", { name: "Open operation history" }).press("Enter");
+  const heading = history.getByRole("heading", { name: "Operation history", exact: true });
+  await assertFocus(heading);
   await history.getByText("Operation details", { exact: true }).click();
   await history.getByText(id, { exact: true }).waitFor();
   const button = history.getByRole("button", { name: "Show recent operations" });
@@ -159,6 +169,9 @@ test("operation history retains the same identity and announces recovery without
   });
   await history.getByText("Retry started", { exact: true }).waitFor();
   await assertFocus(button);
+  await button.press("Enter");
+  await history.getByRole("button", { name: "Open operation history" }).waitFor();
+  await assertFocus(heading);
   await inbox(page).getByRole("button", { name: "Lock activity" }).click();
   await history.waitFor({ state: "hidden" });
 });

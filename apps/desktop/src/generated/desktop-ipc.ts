@@ -79,6 +79,18 @@ export type ActivityAction = {
 	target: ActivityTarget,
 };
 
+export type ActivityBoundScope = {
+	workspace: string,
+	repository: string,
+	checkout: string,
+	base: string,
+	revision: string,
+	profile: string,
+	provider: string,
+	model: string,
+	ownedPaths: string[],
+};
+
 export type ActivityCard = ActivityCard_Serialize | ActivityCard_Deserialize;
 
 export type ActivityCard_Deserialize = {
@@ -86,6 +98,7 @@ export type ActivityCard_Deserialize = {
 	actorId: string,
 	action: ActivityAction,
 	targetName?: string | null,
+	scope?: ActivityBoundScope | null,
 	ticket?: ActivityTicket_Deserialize | null,
 	phase: ActivityPhase,
 };
@@ -95,6 +108,7 @@ export type ActivityCard_Serialize = {
 	actorId: string,
 	action: ActivityAction,
 	targetName?: string,
+	scope?: ActivityBoundScope,
 	ticket?: ActivityTicket_Serialize,
 	phase: ActivityPhase,
 };

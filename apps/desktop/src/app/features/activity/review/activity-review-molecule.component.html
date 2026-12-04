@@ -26,6 +26,16 @@
       <dt>Requester</dt>
       <dd><code>{{ reviewed().actorId }}</code></dd>
     </div>
+    @if (reviewed().scope; as scope) {
+      <div>
+        <dt>Worker</dt>
+        <dd>{{ scope.profile }} · {{ scope.provider }} · {{ scope.model }}</dd>
+      </div>
+      <div>
+        <dt>Git scope</dt>
+        <dd><code>{{ scope.base }}</code> · <code>{{ scope.revision }}</code></dd>
+      </div>
+    }
     <div>
       <dt>Decision authority</dt>
       <dd>Local operator</dd>
@@ -50,6 +60,12 @@
     <dl>
       <div><dt>Request</dt><dd><code>{{ reviewed().requestId }}</code></dd></div>
       <div><dt>Approval</dt><dd><code>{{ reviewed().phase.approval.id }}</code></dd></div>
+      @if (reviewed().scope; as scope) {
+        <div><dt>Workspace</dt><dd><code>{{ scope.workspace }}</code></dd></div>
+        <div><dt>Repository</dt><dd><code>{{ scope.repository }}</code></dd></div>
+        <div><dt>Checkout</dt><dd><code>{{ scope.checkout }}</code></dd></div>
+        <div><dt>Allowed paths</dt><dd><code>{{ scope.ownedPaths.join(", ") }}</code></dd></div>
+      }
     </dl>
   </details>
 </dialog>

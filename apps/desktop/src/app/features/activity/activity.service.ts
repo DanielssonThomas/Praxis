@@ -22,6 +22,7 @@ export class ActivityService {
   readonly busy = signal(false);
   readonly cards = this.navigation.cards;
   readonly operations = signal<OperationFeed | null>(null);
+  readonly historyBusy = signal(false);
   readonly selectedOperation = signal<string | undefined>(undefined);
   readonly selectedRequest = signal<string | undefined>(undefined);
   readonly visibleCards = computed(() => {
@@ -174,7 +175,9 @@ export class ActivityService {
     const workspace = this.bridge.workspaceRevision();
     const read = ++this.operationsRevision;
     const selected = this.selectedOperation();
+    if (!this.operations()) this.historyBusy.set(true);
     const result = await this.bridge.readActivityOperations(selected).catch(() => undefined);
+    if (read === this.operationsRevision) this.historyBusy.set(false);
     if (revision !== this.revision || selected !== this.selectedOperation()
       || read !== this.operationsRevision || workspace !== this.bridge.workspaceRevision()
       || !this.opened() || !this.access.canRead("activity")) return;
@@ -234,6 +237,7 @@ export class ActivityService {
     this.unlocked.set(false);
     this.cards.set([]);
     this.operations.set(null);
+    this.historyBusy.set(false);
     this.selectedOperation.set(undefined);
     this.selectedRequest.set(undefined);
     this.feedCurrent.set(false);

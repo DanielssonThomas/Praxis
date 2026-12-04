@@ -175,10 +175,15 @@ export class HermesWorktreeService implements TaskDelegation {
     if (managed) return this.store.workspaces.snapshot().selected?.id === managed.workspaceId;
   }
 
-  ticketForDisplay(request: Request): ReturnType<NonNullable<TaskDelegation["ticketForDisplay"]>> {
+  managedForDisplay(request: Request): ReturnType<NonNullable<TaskDelegation["managedForDisplay"]>> {
     try {
       const managed = this.managed(request);
       if (!managed || this.store.workspaces.snapshot().selected?.id !== managed.workspaceId) return;
+      const scope = {
+        workspace: managed.workspaceId, repository: managed.repositoryId, checkout: managed.checkoutId,
+        base: managed.base, revision: managed.revision, profile: managed.profile.name,
+        provider: managed.profile.provider, model: managed.profile.model, ownedPaths: managed.ownedPaths,
+      };
       const record = this.lifecycle.findRequest(request.requestId)?.record;
       const held = managed.heldCard;
       const nativeId = record?.board === this.board.worktreeBoard && record.taskId === managed.taskId
@@ -187,13 +192,17 @@ export class HermesWorktreeService implements TaskDelegation {
         ? this.store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId) : undefined;
       const ticket = nativeId ?? (held && intake?.intakeKey === held.intakeKey ? held.card : undefined);
       if (!ticket || this.store.ticketIntake.forecastScope(this.board.intakeBoard, this.board.worktreeBoard,
-        ticket, managed.workspaceId) !== "selected") return;
+        ticket, managed.workspaceId) !== "selected") return { scope };
       const forecast = this.store.ticketForecasts.history({ board: this.board.forecastBoard, cardId: ticket }).at(-1);
       const cost = forecast?.cost;
       return {
-        nativeId: ticket,
-        ...(forecast && cost?.kind === "priced" && cost.tariff.executor === "hermes" && cost.tariff.model === managed.profile.model &&
-          { estimate: { currency: cost.currency, ...cost.range, revision: forecast.revision } }),
+        scope,
+        ticket: {
+          nativeId: ticket,
+          ...(forecast?.dimensionBasis === "managed_delegation" && forecast.dimensions?.repository === managed.repositoryId &&
+            cost?.kind === "priced" && cost.tariff.executor === "hermes" && cost.tariff.model === managed.profile.model &&
+            { estimate: { currency: cost.currency, ...cost.range, revision: forecast.revision } }),
+        },
       };
     } catch { return; }
   }

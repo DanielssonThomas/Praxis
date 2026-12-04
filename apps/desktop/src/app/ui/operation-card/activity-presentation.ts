@@ -24,10 +24,10 @@ export function activityActionLabel(kind: string): string {
   return actionNames[kind] ?? kind;
 }
 
-export function activityDetail({ action, phase, ticket }: ActivityCard): string {
+export function activityDetail({ action, phase, scope }: ActivityCard): string {
   if (phase.state === "resolved") {
     const status = phase.native.status.replaceAll("_", " ");
-    if (action.kind === "task.delegate" && !ticket) return `Codex reported the run as ${status}.`;
+    if (action.kind === "task.delegate" && !scope) return `Codex reported the run as ${status}.`;
     return phase.native.status === "stopping"
       ? "Stop requested. Hermes has yet to report a settled stop."
       : `Hermes reported the run as ${status}.`;

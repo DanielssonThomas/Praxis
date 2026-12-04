@@ -56,7 +56,7 @@ async function enrolledRuntime(request: Parameters<TaskDelegation["preview"]>[0]
 const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
   authorizesLocal: (request) => hermesWorktrees?.authorizesLocal(request) ?? false,
   localVisibility: (request) => hermesWorktrees?.localVisibility(request),
-  ticketForDisplay: (request) => hermesWorktrees?.ticketForDisplay(request),
+  managedForDisplay: (request) => hermesWorktrees?.managedForDisplay(request),
   async sessionForDisplay(request) {
     try {
       if (codex && await enrolledRuntime(request) === codex) return await codex.sessionForDisplay(request);
