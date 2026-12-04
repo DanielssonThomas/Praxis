@@ -48,7 +48,10 @@ function readTriage(database: DatabaseSync, card: string, run: z.infer<typeof ru
   try {
     const snapshot = z.object({ title: z.string().min(1).max(4000), body: z.string().max(64_000),
       block_kind: recoveryBlockKind, block_recurrences: z.int().positive() })
-      .safeParse(database.prepare("SELECT title,body,block_kind,block_recurrences FROM tasks WHERE id=?").get(card));
+      .safeParse(database.prepare(`SELECT title,body,block_kind,block_recurrences FROM tasks WHERE id=?
+        AND model_override IS NULL AND provider_override IS NULL AND reasoning_effort IS NULL AND skills IS NULL
+        AND goal_mode=0 AND goal_max_turns IS NULL AND max_runtime_seconds IS NULL AND max_retries IS NULL
+        AND workflow_template_id IS NULL AND current_step_key IS NULL AND completion_contract='local-only'`).get(card));
     const reported = database.prepare("SELECT CASE WHEN length(payload)<=16384 THEN payload END AS payload FROM task_events "
       + "WHERE task_id=? AND run_id=? AND kind='block_loop_detected' ORDER BY rowid DESC LIMIT 1").get(card, run.id);
     const event = z.object({ kind: recoveryBlockKind, reason: recoveryReason, source_status: z.enum(["ready", "review"]),

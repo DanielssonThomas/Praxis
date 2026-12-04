@@ -82,6 +82,11 @@ with connect() as connection:
     receipt = owner.resume_admitted_triage(connection, transient)
     assert receipt.get('released') == 'todo', receipt
     assert owner.resume_admitted_triage(connection, transient) == receipt
+    override = prepare(connection, block_kind='transient')
+    with owner.write_txn(connection):
+        connection.execute("UPDATE tasks SET model_override=? WHERE id=?", ("fixture-stale-model", override['scope']['card']))
+    assert owner.resume_admitted_triage(connection, override) == {'denied': 'execution'}
+    assert owner.get_task(connection, override['scope']['card']).status == 'triage'
     assert owner.list_runs(connection, card) == previous_runs
     owner.recompute_ready(connection)
     assert owner.claim_task(connection, card, expect_assignee='fixture').current_run_id != scope['prior']

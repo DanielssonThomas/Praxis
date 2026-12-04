@@ -102,7 +102,7 @@ export class ManagerResumeService {
     const owner = this.board.triageOwner;
     const capability = await owner.capability();
     const blockKind = native.triage.blockKind;
-    if (!capability.available || (blockKind === "transient" && capability.capability !== "conditional-triage-v3")) throw invalidated();
+    if (!capability.available || capability.capability !== "conditional-triage-v3") throw invalidated();
     const checkoutIdentity = await owner.checkoutIdentity(worker.path);
     if (!checkoutIdentity || (expected.adoption && expected.adoption.checkoutIdentity !== checkoutIdentity)) throw invalidated();
     const recoverySource = await workerRecoverySource(worker, original.ownedPaths).catch(() => { throw invalidated(); });
@@ -112,12 +112,12 @@ export class ManagerResumeService {
       board: native.triage.boardPath, card: native.taskId, prior: Number(input.runId), title: native.triage.title,
       body: native.triage.body, receiver: worker.assignee, checkout: worker.path, checkoutIdentity,
       reason: native.triage.reason, guidance: input.guidance,
-      ...(capability.capability === "conditional-triage-v3" && { blockKind }),
+      blockKind,
     };
     const digest = fingerprint(Object.fromEntries((Object.keys(scope) as (keyof OwnerScope)[]).sort().map(key => [key, scope[key]])));
     const scopeDigest = fingerprint([worker.id, worker.scopeDigest, worker.source, original.ownedPaths, recoverySource,
       expected.source, expected.adoption, jira, digest]);
-    return { worker, jira, scope, digest, scopeDigest };
+    return { worker, jira, scope, digest, scopeDigest, recoverySource };
   }
 
   async request(input: BeginResume, verify: () => void) {
@@ -129,7 +129,7 @@ export class ManagerResumeService {
       this.requireScope(recorded.originalRequestId, recorded.workspaceId);
       return requestId;
     }
-    const { worker, jira, scope, digest, scopeDigest } = await this.descriptor(input);
+    const { worker, jira, scope, digest, scopeDigest, recoverySource } = await this.descriptor(input);
     const pending = this.pending(worker.id, scope.prior);
     if (pending) {
       if (pending.scopeDigest === scopeDigest) return pending.requestId;
@@ -138,7 +138,7 @@ export class ManagerResumeService {
     const operation = requestId.replace("event_", "resume_");
     const record = {
       requestId, originalRequestId: input.requestId, workerId: worker.id, workspaceId: input.workspaceId,
-      taskId: worker.taskId, sessionId: worker.sessionId, ...(jira && { jira }), scopeDigest,
+      taskId: worker.taskId, sessionId: worker.sessionId, ...(jira && { jira }), scopeDigest, recoverySource,
       admission: { operation, scope, digest },
     };
     this.store.recordManagerResume(record, eventSchema.parse({
@@ -202,7 +202,19 @@ export class ManagerResumeService {
       if (fingerprint(jira) !== fingerprint(record.jira) ||
           !confirmedTaskApproval(this.store, record.requestId, expected, Date.now(), "task.resume")) throw invalidated();
     })) throw invalidated();
-    const result = await this.board.triageOwner.releaseAdmitted(record.admission);
+    const owner = this.board.triageOwner;
+    try {
+      const { worker, original } = this.requireScope(record.originalRequestId, record.workspaceId);
+      const finalSource = await workerRecoverySource(worker, original.ownedPaths);
+      const final = this.requireScope(record.originalRequestId, record.workspaceId);
+      if (worker.id !== record.workerId || final.worker.id !== record.workerId ||
+          finalSource !== record.recoverySource || fingerprint(final.jira) !== fingerprint(record.jira) ||
+          !confirmedTaskApproval(this.store, record.requestId, expected, Date.now(), "task.resume")) throw invalidated();
+    } catch {
+      this.store.managerResumes.settle(record.requestId, "refused");
+      throw invalidated();
+    }
+    const result = await owner.releaseAdmitted(record.admission);
     if ("released" in result) {
       this.store.managerResumes.settle(record.requestId, "released");
       return this.snapshot(record);

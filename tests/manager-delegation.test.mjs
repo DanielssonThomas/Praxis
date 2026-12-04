@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -316,6 +317,29 @@ test("restart reads a committed matching native resume receipt without repeating
     assert.equal(f.calls.length, 1);
     assert.equal(f.board.submissions.length, 1);
   } finally { runtime.close(); restartedStore.close(); }
+});
+
+test("the final resume admission refuses a retained edit made after the approval claim", async (t) => {
+  const f = await heldResumeFixture(t, "transient");
+  const { body: { resumeRequestId } } = await f.request(f.input);
+  const review = await f.approvals.inspect(resumeRequestId);
+  assert.equal(review.state, "attention");
+  const owner = f.board.triageOwner;
+  f.board.observed = f.held;
+  let edited = false;
+  Object.defineProperty(f.board, "triageOwner", { get() {
+    if (!edited && f.store.managerResumes.request(resumeRequestId)?.phase === "admitted") {
+      writeFileSync(join(f.worker.path, "marker.txt"), "Edited after Activity claimed approval\n");
+      edited = true;
+    }
+    return owner;
+  } });
+  const after = await f.approvals.decide({ requestId: resumeRequestId, approvalId: review.approval.id, decision: "approve" });
+  assert.equal(edited, true);
+  assert.equal(after.state, "invalidated");
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.board.observed.status, "triage");
+  assert.equal(await readFile(join(f.worker.path, "marker.txt"), "utf8"), "Edited after Activity claimed approval\n");
 });
 
 function collaborationPlan(f) {
@@ -1083,13 +1107,15 @@ test("the approved held-card dispatch retains its exact adoption when the native
       return observed;
     };
     let releases = 0;
+    let version = "conditional-triage-v3";
     f.board.triageOwner = {
-      capability: async () => ({ available: true, capability: "conditional-triage-v2" }),
+      capability: async () => ({ available: true, capability: version }),
       checkoutIdentity: async () => checkoutIdentity,
       releaseAdmitted: async (admission) => {
         releases += 1;
         assert.deepEqual(admission.scope, { board: triage.boardPath, card, prior: 22, title, body: requirements,
-          receiver: recovered.assignee, checkout: recovered.path, checkoutIdentity, reason, guidance: "Keep the approved original scope." });
+          receiver: recovered.assignee, checkout: recovered.path, checkoutIdentity, reason, blockKind: "needs_input",
+          guidance: "Keep the approved original scope." });
         return { operation: admission.operation, digest: admission.digest, card, prior: 22, released: "todo" };
       },
     };
@@ -1097,6 +1123,9 @@ test("the approved held-card dispatch retains its exact adoption when the native
       guidance: "Keep the approved original scope." };
     assert.equal((await f.request(input)).status, 409, "The adopted card keeps its intake body, not the prepared instructions");
     observed = held;
+    version = "conditional-triage-v2";
+    assert.equal((await f.request(input)).status, 409, "Legacy owners cannot enforce the final reviewed execution settings");
+    version = "conditional-triage-v3";
     const result = await f.request(input);
     assert.equal(result.status, 200);
     assert.equal((await approveFixtureRequest(f, result.body.resumeRequestId)).state, "resolved");
