@@ -1,4 +1,4 @@
-<dialog #dialog id="kanban-task-details" aria-labelledby="kanban-task-title" (close)="closed.emit()">
+<dialog #dialog id="kanban-task-details" aria-labelledby="kanban-task-title" (close)="dialogClosed()">
   @if (task(); as item) {
     <header>
       <h2 id="kanban-task-title">{{ item.task.title }}</h2>

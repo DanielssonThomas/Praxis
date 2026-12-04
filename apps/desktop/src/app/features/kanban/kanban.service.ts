@@ -153,6 +153,10 @@ export class KanbanService {
     return undefined;
   }
 
+  async dismissInteractivePreview(request: Extract<KanbanExecutionRequest, { kind: "close_preview" }>): Promise<void> {
+    if (this.access.canRead("kanban")) await this.bridge.kanbanTicketExecution(request).catch(() => undefined);
+  }
+
   async open(target: KanbanIssueTarget): Promise<void> {
     if (this.busy() || !this.access.canRead("kanban")) return;
     this.busy.set(true);

@@ -120,7 +120,14 @@ test("the verified ticket opens and closes an interactive application preview", 
   await dialog.getByRole("button", { name: "Open interactive preview" }).click({ timeout: 1_000 });
   await dialog.getByRole("button", { name: "Close interactive preview" }).click();
   await dialog.getByRole("button", { name: "Open interactive preview" }).waitFor();
+  await dialog.getByRole("button", { name: "Open interactive preview" }).click();
+  await dialog.getByRole("button", { name: "Close interactive preview" }).waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await page.waitForFunction(() => window.kanbanFixture.executionRequests.length === 4);
   assert.deepEqual(await page.evaluate(() => window.kanbanFixture.executionRequests), [
+    { kind: "open_preview", runId: "22", workspaceId, board, nativeId },
+    { kind: "close_preview", runId: "22", workspaceId, board, nativeId, previewId: "01234567-89ab-cdef-0123-456789abcdef" },
     { kind: "open_preview", runId: "22", workspaceId, board, nativeId },
     { kind: "close_preview", runId: "22", workspaceId, board, nativeId, previewId: "01234567-89ab-cdef-0123-456789abcdef" },
   ]);

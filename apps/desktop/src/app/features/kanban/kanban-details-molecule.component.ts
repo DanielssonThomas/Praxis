@@ -1,4 +1,4 @@
-import { Component, ElementRef, afterRenderEffect, inject, input, output, signal, viewChild } from "@angular/core";
+import { Component, DestroyRef, ElementRef, afterRenderEffect, effect, inject, input, output, signal, untracked, viewChild } from "@angular/core";
 import { RouterLink } from "@angular/router";
 import type { KanbanExecutionRequest, KanbanForecastRequest, KanbanIssue, KanbanIssueTarget, KanbanTask } from "../../../generated/desktop-ipc";
 import { ButtonAtom } from "../../ui/button/button-atom.component";
@@ -14,6 +14,7 @@ import { KanbanService } from "./kanban.service";
 export class KanbanDetailsMolecule {
   private readonly dialog = viewChild.required<ElementRef<HTMLDialogElement>>("dialog");
   private readonly kanban = inject(KanbanService);
+  private readonly lifetime = inject(DestroyRef);
   readonly task = input.required<KanbanTask | null>();
   readonly canLink = input.required<boolean>();
   readonly busy = input.required<boolean>();
@@ -39,6 +40,12 @@ export class KanbanDetailsMolecule {
   protected readonly nativeStatusLabel = nativeStatusLabel;
 
   constructor() {
+    this.lifetime.onDestroy(() => this.dismissInteractivePreview());
+    effect(() => {
+      const task = this.task(), active = this.interactivePreview();
+      if (active && (task?.nativeId !== active.nativeId || task.execution?.workspaceId !== active.workspaceId ||
+          task.execution.board !== active.board)) untracked(() => this.dismissInteractivePreview());
+    });
     afterRenderEffect({ write: () => {
       const dialog = this.dialog().nativeElement;
       if (this.task()) {
@@ -54,8 +61,20 @@ export class KanbanDetailsMolecule {
   }
 
   protected close(): void {
-    this.preview.set(null);
     this.dialog().nativeElement.close();
+  }
+
+  protected dialogClosed(): void {
+    this.preview.set(null);
+    this.dismissInteractivePreview();
+    this.closed.emit();
+  }
+
+  private dismissInteractivePreview(): void {
+    const preview = this.interactivePreview();
+    if (!preview) return;
+    this.interactivePreview.set(null);
+    void this.kanban.dismissInteractivePreview(preview);
   }
 
   protected async openPreview(task: KanbanTask, runId: string, attempt: number): Promise<void> {
@@ -77,8 +96,10 @@ export class KanbanDetailsMolecule {
     const receipt = await this.kanban.ticketExecution({ ...scope, kind: "open_preview" });
     if (receipt?.kind !== "open_preview") return;
     const close = { ...scope, kind: "close_preview" as const, previewId: receipt.previewId };
-    if (this.task()?.nativeId === nativeId && this.task()?.execution?.workspaceId === workspaceId) this.interactivePreview.set(close);
-    else await this.kanban.ticketExecution(close);
+    const current = this.task();
+    if (!this.lifetime.destroyed && this.dialog().nativeElement.open && current?.nativeId === nativeId &&
+        current.execution?.workspaceId === workspaceId && current.execution.board === board) this.interactivePreview.set(close);
+    else await this.kanban.dismissInteractivePreview(close);
   }
 
   protected async stopInteractivePreview(): Promise<void> {
