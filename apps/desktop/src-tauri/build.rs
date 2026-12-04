@@ -3,6 +3,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "host_status",
         "host_diagnostics",
         "inspect_system_health",
+        "export_system_health",
         "retry_host",
         "setup_environment",
         "inspect_setup",

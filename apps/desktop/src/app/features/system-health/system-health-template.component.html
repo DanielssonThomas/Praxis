@@ -6,11 +6,11 @@
 </header>
 @if (available) {
   <div class="actions">
-    <button praxisButton type="button" [disabled]="checking()" (click)="refresh()">Run checks</button>
+    <button praxisButton type="button" [disabled]="checking() || exporting()" (click)="refresh()">Run checks</button>
     @if (canRetry()) {
-      <button praxisButton type="button" [disabled]="checking()" (click)="refresh(true)">Retry local host</button>
+      <button praxisButton type="button" [disabled]="checking() || exporting()" (click)="refresh(true)">Retry local host</button>
     }
-    <button praxisButton type="button" [disabled]="checking() || !snapshot()" (click)="exportHealth()">Export redacted diagnostics</button>
+    <button praxisButton type="button" [disabled]="checking() || exporting() || !snapshot()" (click)="exportHealth()">Export redacted diagnostics</button>
     <a routerLink="/setup">Open Setup</a>
   </div>
   <p role="status" aria-atomic="true">{{ result() }}</p>

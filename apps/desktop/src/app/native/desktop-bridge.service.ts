@@ -83,6 +83,7 @@ export class DesktopBridge {
   readonly hostStatus = commands.hostStatus;
   readonly hostDiagnostics = commands.hostDiagnostics;
   readonly inspectSystemHealth = commands.inspectSystemHealth;
+  readonly exportSystemHealth = commands.exportSystemHealth;
   readonly retryHost = commands.retryHost;
   readonly setupEnvironment = commands.setupEnvironment;
   readonly inspectSetup = commands.inspectSetup;

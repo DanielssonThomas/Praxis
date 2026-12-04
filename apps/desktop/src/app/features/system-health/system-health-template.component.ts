@@ -1,4 +1,4 @@
-import { DatePipe, DOCUMENT } from "@angular/common";
+import { DatePipe } from "@angular/common";
 import { Component, computed, DestroyRef, inject, signal } from "@angular/core";
 import { RouterLink } from "@angular/router";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
@@ -15,10 +15,10 @@ import { features, states, type Health } from "./system-health.model";
 })
 export class SystemHealthTemplate {
   private readonly desktop = inject(DesktopBridge);
-  private readonly document = inject(DOCUMENT);
   private readonly host = inject(HostLaunchService);
   protected readonly snapshot = signal<Health | undefined>(undefined);
   protected readonly checking = signal(false);
+  protected readonly exporting = signal(false);
   protected readonly result = signal("");
   protected readonly rows = computed(() => this.snapshot()?.checks.map(check => ({
     ...check, ...features[check.id], status: states[check.state],
@@ -81,35 +81,26 @@ export class SystemHealthTemplate {
       ]);
       if (setup?.status !== "ok") return;
       for (const check of report.checks) {
-        if (check.id === "provider") check.state = setup.data.provider === "ready" ? "ready" : "unconfigured";
-        if (check.id === "workers" && setup.data.workerReady) check.state = "ready";
+        if (check.id === "provider" && setup.data.provider !== "ready") check.state = "unconfigured";
       }
     } finally {
       clearTimeout(timer);
     }
   }
 
-  protected exportHealth(): void {
+  protected async exportHealth(): Promise<void> {
     const health = this.snapshot();
-    if (!health) return;
-    const failure = health.lastHostFailure;
-    const exported = {
-      schemaVersion: 1,
-      version: health.version,
-      channel: health.channel,
-      checks: health.checks.map(({ id, state, checkedAt, observedAt }) => ({ id, state, checkedAt, observedAt })),
-      lastHostFailure: failure && {
-        unixSeconds: failure.unixSeconds,
-        phase: failure.phase,
-        cause: failure.cause.kind === "exitCode" ? { kind: "exitCode", value: failure.cause.value } : { kind: failure.cause.kind },
-      },
-    };
-    const link = this.document.createElement("a");
-    const url = URL.createObjectURL(new Blob([JSON.stringify(exported, null, 2)], { type: "application/json" }));
-    link.href = url;
-    link.download = "praxis-system-health.json";
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1_000);
-    this.result.set("Redacted diagnostics are ready to save.");
+    if (!health || this.exporting()) return;
+    this.exporting.set(true);
+    try {
+      const checks = health.checks.map(({ id, state, checkedAt, observedAt }) => ({ id, state, checkedAt, observedAt }));
+      const result = await this.desktop.exportSystemHealth(checks);
+      this.result.set(result.status === "error" ? result.error.message
+        : result.data ? "Redacted diagnostics saved." : "Export canceled.");
+    } catch {
+      this.result.set("Praxis could not save the export. Try again.");
+    } finally {
+      this.exporting.set(false);
+    }
   }
 }

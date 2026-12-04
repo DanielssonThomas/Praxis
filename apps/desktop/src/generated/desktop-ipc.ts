@@ -8,6 +8,7 @@ export const commands = {
 	hostStatus: (options?: InvokeOptions) => typedError<HostStatus_Serialize, IpcError>(__TAURI_INVOKE("host_status", undefined, options)),
 	hostDiagnostics: (options?: InvokeOptions) => __TAURI_INVOKE<HostFailureRecord | null>("host_diagnostics", undefined, options),
 	inspectSystemHealth: (options?: InvokeOptions) => typedError<SystemHealth_Serialize, IpcError>(__TAURI_INVOKE("inspect_system_health", undefined, options)),
+	exportSystemHealth: (checks: HealthCheck_Deserialize[], options?: InvokeOptions) => typedError<boolean, WorkflowError>(__TAURI_INVOKE("export_system_health", { checks }, options)),
 	retryHost: (options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("retry_host", undefined, options)),
 	setupEnvironment: (options?: InvokeOptions) => typedError<SetupEnvironment, IpcError>(__TAURI_INVOKE("setup_environment", undefined, options)),
 	inspectSetup: (options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("inspect_setup", undefined, options)),

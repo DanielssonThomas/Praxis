@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { defaultSettings } from "@praxis/settings";
@@ -260,4 +261,33 @@ test("System health checks the selected repository, Activity history, metering a
   assert.equal(after.sync.state, "unavailable");
   assert.equal(after.sync.observedAt, undefined);
   assert.equal((await fetch(endpoint, { headers: { origin: "https://example.invalid" } })).status, 403);
+});
+
+test("System health never creates a board or invokes Hermes when the existing board is missing or locked", { timeout: 10_000 }, async (t) => {
+  const profile = await mkdtemp(join(tmpdir(), "praxis-health-board-"));
+  t.after(() => rm(profile, { recursive: true, force: true }));
+  const token = "fixture-board-operator";
+  const { origin } = await startOwnedHost(t, {
+    PRAXIS_OPERATOR_TOKEN_DIGEST: createHash("sha256").update(token).digest("hex"),
+    PRAXIS_KANBAN_HERMES_HOME: profile,
+    PRAXIS_KANBAN_HERMES_BIN: join(profile, "missing-hermes"),
+  }, "praxis-manager");
+  async function board() {
+    const response = await fetch(new URL("/api/desktop/system-health", origin), { signal: AbortSignal.timeout(2_000) });
+    const { checks } = await response.json();
+    return checks.find(check => check.id === "board")?.state;
+  }
+  assert.equal(await board(), "unavailable");
+  assert.deepEqual(await readdir(profile), []);
+  const database = new DatabaseSync(join(profile, "kanban.db"));
+  try {
+    database.exec("CREATE TABLE tasks (id TEXT, title TEXT, status TEXT, assignee TEXT)");
+    const before = await readFile(join(profile, "kanban.db"));
+    assert.equal(await board(), "ready");
+    assert.deepEqual(await readFile(join(profile, "kanban.db")), before);
+    database.exec("BEGIN EXCLUSIVE");
+    try { assert.equal(await board(), "unavailable"); }
+    finally { database.exec("ROLLBACK"); }
+  } finally { database.close(); }
+  assert.deepEqual(await readdir(profile), ["kanban.db"]);
 });

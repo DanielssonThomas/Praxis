@@ -5,7 +5,10 @@ use crate::services::host_http::{HostClient, read_json};
 use crate::services::local_host::LaunchStatus;
 use crate::state::host::ManagedHost;
 use reqwest::Method;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::fs::OpenOptions;
+use std::io::{self, Write};
+use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const HOST_CHECKS: [HealthCheckId; 9] = [
@@ -41,17 +44,6 @@ pub(crate) async fn inspect(
         LaunchStatus::Ready(_) => HealthState::Ready,
         LaunchStatus::Failed(..) => HealthState::Unavailable,
     };
-    let channel = if cfg!(debug_assertions) {
-        DesktopChannel::Development
-    } else if !version
-        .split('+')
-        .next()
-        .is_some_and(|number| number.contains('-'))
-    {
-        DesktopChannel::Release
-    } else {
-        DesktopChannel::Preview
-    };
     let mut checks = vec![entry(HealthCheckId::Host, host_state, checked_at)];
     let upstream = match host_state {
         HealthState::Ready => read_host(host, client).await,
@@ -66,10 +58,60 @@ pub(crate) async fn inspect(
         checks.extend(HOST_CHECKS.map(|id| entry(id, HealthState::Unavailable, checked_at)));
     }
     SystemHealth {
+        channel: channel(&version),
         version,
-        channel,
         checks,
         last_host_failure: host.last_failure(),
+    }
+}
+
+pub(crate) fn report_for_export(
+    host: &ManagedHost,
+    version: String,
+    checks: Vec<HealthCheck>,
+) -> Option<SystemHealth> {
+    let (host_check, upstream) = checks.split_first()?;
+    if host_check.id != HealthCheckId::Host || !matches_ids(upstream) {
+        return None;
+    }
+    Some(SystemHealth {
+        channel: channel(&version),
+        version,
+        checks,
+        last_host_failure: host.last_failure(),
+    })
+}
+
+pub(crate) fn save_report(destination: &Path, report: &SystemHealth) -> io::Result<()> {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Export<'a> {
+        schema_version: u8,
+        #[serde(flatten)]
+        report: &'a SystemHealth,
+    }
+    let bytes = serde_json::to_vec_pretty(&Export {
+        schema_version: 1,
+        report,
+    })?;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)?
+        .write_all(&bytes)
+}
+
+fn channel(version: &str) -> DesktopChannel {
+    if cfg!(debug_assertions) {
+        DesktopChannel::Development
+    } else if !version
+        .split('+')
+        .next()
+        .is_some_and(|number| number.contains('-'))
+    {
+        DesktopChannel::Release
+    } else {
+        DesktopChannel::Preview
     }
 }
 
@@ -98,4 +140,43 @@ async fn read_host(host: &ManagedHost, client: &HostClient) -> Option<HostHealth
         return None;
     }
     read_json(response, 4_096).await.ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::host_diagnostics::{HostFailureCause, HostFailurePhase, HostFailureRecord};
+
+    #[test]
+    fn export_serializes_only_the_closed_diagnostic_and_does_not_replace_a_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("diagnostic.json");
+        let report = SystemHealth {
+            version: "0.1.0".into(),
+            channel: DesktopChannel::Development,
+            checks: vec![entry(HealthCheckId::Host, HealthState::Unavailable, 123)],
+            last_host_failure: Some(HostFailureRecord {
+                unix_seconds: 123,
+                phase: HostFailurePhase::Running,
+                cause: HostFailureCause::ExitCode(17),
+            }),
+        };
+        save_report(&destination, &report).unwrap();
+        let saved = std::fs::read(&destination).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&saved).unwrap(),
+            serde_json::json!({
+                "schemaVersion": 1,
+                "version": "0.1.0",
+                "channel": "development",
+                "checks": [{ "id": "host", "state": "unavailable", "checkedAt": 123 }],
+                "lastHostFailure": { "unixSeconds": 123, "phase": "running", "cause": { "kind": "exitCode", "value": 17 } }
+            })
+        );
+        assert_eq!(
+            save_report(&destination, &report).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&destination).unwrap(), saved);
+    }
 }

@@ -7,7 +7,7 @@ export const features: Record<Check["id"], { label: string; impact: string; acti
   host: { label: "Local host", impact: "Manager, tasks, approvals and reports require the local host.", action: "Retry the local host." },
   manager: { label: "Manager", impact: "Manager chat and new delegation require a connected Manager.", action: "Open Setup and check the Manager connection." },
   workers: { label: "Workers and agents", impact: "New assignments require a configured worker.", action: "Open Setup and check the worker profile." },
-  provider: { label: "Provider sign-in", impact: "Provider access is needed for model responses.", action: "Open Setup to check provider access." },
+  provider: { label: "Provider sign-in", impact: "Provider access is needed for model responses.", action: "Open Setup to verify provider sign-in and then run checks again." },
   board: { label: "Kanban board", impact: "Task updates and native board inspection require Hermes Kanban.", action: "Check the managed board connection, then run checks again." },
   repositories: { label: "Repositories", impact: "Project discovery and scoped delegation require a registered repository.", action: "Check that the selected workspace and its repositories are available." },
   worktrees: { label: "Worktrees", impact: "Prepared worker checkouts require the supported native runtime and an available workspace.", action: "Check the workspace and Hermes runtime, then run checks again." },

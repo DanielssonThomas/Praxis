@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
+import { closeSync, lstatSync, openSync, readSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
@@ -90,9 +91,35 @@ export class HermesKanban {
     return nativeRowSchema.extend({ status: z.literal("blocked"), assignee: z.null() }).parse(receipt).id;
   }
 
+  #boardDatabase(): string {
+    return this.#board === "default"
+      ? join(this.#home, "kanban.db") : join(this.#home, "kanban", "boards", this.#board, "kanban.db");
+  }
+
+  canReadBoard(): boolean {
+    const path = this.#boardDatabase();
+    try {
+      if (!lstatSync(path).isFile()) return false;
+      const header = Buffer.alloc(20);
+      const file = openSync(path, "r");
+      try {
+        if (readSync(file, header, 0, header.length, 0) !== header.length) return false;
+      } finally { closeSync(file); }
+      // A WAL reader needs the existing shared index. Leave recovery and creation to Hermes.
+      if ((header[18] === 2 || header[19] === 2)
+        && (!lstatSync(`${path}-wal`).isFile() || !lstatSync(`${path}-shm`).isFile())) return false;
+      const database = new DatabaseSync(path, { readOnly: true, timeout: 250 });
+      try {
+        if (!database.prepare("SELECT 1 FROM sqlite_schema WHERE name='tasks' AND type='table'").get()) return false;
+        database.prepare("SELECT 1 FROM (SELECT id, title, status, assignee FROM tasks LIMIT 1)").get();
+        return true;
+      } finally { database.close(); }
+    } catch { return false; }
+  }
+
   // The CLI's idempotent create excludes archived cards; never use create as a lookup.
   readIntake(key: string) {
-    const path = this.#board === "default" ? join(this.#home, "kanban.db") : join(this.#home, "kanban", "boards", this.#board, "kanban.db");
+    const path = this.#boardDatabase();
     const db = new DatabaseSync(path, { readOnly: true, timeout: 500 });
     try {
       const rows = db.prepare(`SELECT id,title,status,assignee,
