@@ -77,6 +77,8 @@ class ObservedRead {
 export class DesktopBridge {
   observedRead(feature: ReadFeature) { return new ObservedRead(this, feature); }
   readonly available = isTauri();
+  // Match the native Tauri defaults until the window reports its decorations.
+  readonly customChromeByDefault = this.available && !/\bMacintosh\b/.test(navigator.userAgent);
   readonly getVersion = getVersion;
   readonly hostStatus = commands.hostStatus;
   readonly hostDiagnostics = commands.hostDiagnostics;
@@ -134,6 +136,10 @@ export class DesktopBridge {
 
   windowAction(action: "minimize" | "toggleMaximize" | "close"): Promise<void> {
     return getCurrentWindow()[action]();
+  }
+
+  async windowIsDecorated(): Promise<boolean> {
+    return getCurrentWindow().isDecorated();
   }
 
   windowIsMaximized(): Promise<boolean> {

@@ -1,4 +1,4 @@
-@if (native || navigationAvailable()) {
+@if (customChrome() || navigationAvailable()) {
   <header [class.native]="native">
     @if (navigationAvailable()) {
       <button
@@ -14,7 +14,7 @@
         (keydown.arrowdown)="focusNavigation($event)"
       ><span class="menu-icon" aria-hidden="true"></span></button>
     }
-    @if (native) {
+    @if (customChrome()) {
       <div class="window-title" data-tauri-drag-region>Praxis</div>
     }
     @if (navigationAvailable() && activityAvailable()) {
@@ -32,7 +32,7 @@
         }
       </span>
     }
-    @if (native) {
+    @if (customChrome()) {
       <praxis-window-controls />
     }
   </header>
