@@ -23,10 +23,11 @@ async function module(name) {
   });
 }
 
-async function fixture(t) {
+async function fixture(t, closeService) {
   const root = await mkdtemp(join(tmpdir(), "praxis-codex-dispatch-"));
   const store = new OperationalStore(join(root, "operational.sqlite"));
   t.after(async () => {
+    closeService?.();
     store.close();
     await rm(root, { recursive: true, force: true });
   });
@@ -57,7 +58,8 @@ test("detached Codex launch requires an exact durable and unexpired operator app
 });
 
 test("direct Codex approval names the exactly enrolled session and retains the settled identity after re-enrollment", async (t) => {
-  const { root, store } = await fixture(t);
+  let codex;
+  const { root, store } = await fixture(t, () => codex?.close());
   const { CodexDelegationService } = await module("");
   const database = join(root, "operational.sqlite");
   const configFile = join(root, "codex.json");
@@ -76,8 +78,7 @@ test("direct Codex approval names the exactly enrolled session and retains the s
   }));
   await enroll(sessionId);
   await writeFile(mcpFile, JSON.stringify({ schemaVersion: 1, database, grants }));
-  const codex = new CodexDelegationService(configFile, mcpFile, database, "d".repeat(64));
-  t.after(() => codex.close());
+  codex = new CodexDelegationService(configFile, mcpFile, database, "d".repeat(64));
   const service = new ApprovalService({
     store, loadGrants: async () => grants, runtime: {},
     taskDelegation: {
