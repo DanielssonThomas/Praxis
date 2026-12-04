@@ -27,6 +27,85 @@ pub(crate) struct ReadObservation {
     phase: ReadPhase,
 }
 
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum OperationObservationKind {
+    Start,
+    Progress,
+    Success,
+    Warning,
+    Failure,
+    Decision,
+    Recovery,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum OperationStage {
+    Preparation,
+    Discovery,
+    TicketIntake,
+    Approval,
+    Dispatch,
+    BackgroundWork,
+    Verification,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum OperationNextAction {
+    Wait,
+    Inspect,
+    Retry,
+    Approve,
+    None,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum OperationReason {
+    Unavailable,
+    Timeout,
+    InvalidInput,
+    AccessDenied,
+    Cancelled,
+    Conflict,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OperationDetails {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<OperationReason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exit_code: Option<i32>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OperationObservation {
+    sequence: String,
+    operation_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
+    attempt: u32,
+    occurred_at: String,
+    kind: OperationObservationKind,
+    stage: OperationStage,
+    next_action: OperationNextAction,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<OperationDetails>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OperationFeed {
+    workspace_id: Option<String>,
+    operations: Vec<OperationObservation>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ActivityRecord {
@@ -34,6 +113,9 @@ pub(crate) struct ActivityRecord {
     actor_id: String,
     action: ActivityAction,
     target_name: Option<String>,
+    held_ticket: Option<ActivityHeldTicketReview>,
+    scope: Option<ActivityBoundScope>,
+    ticket: Option<ActivityTicket>,
     resume_review: Option<ActivityResumeReview>,
     #[serde(flatten)]
     phase: ActivityPhase,
@@ -48,6 +130,12 @@ pub(crate) struct ActivityCard {
     #[serde(skip_serializing_if = "Option::is_none")]
     target_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    held_ticket: Option<ActivityHeldTicketReview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<ActivityBoundScope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ticket: Option<ActivityTicket>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     resume_review: Option<ActivityResumeReview>,
     phase: ActivityPhase,
 }
@@ -59,6 +147,9 @@ impl From<ActivityRecord> for ActivityCard {
             actor_id: record.actor_id,
             action: record.action,
             target_name: record.target_name,
+            held_ticket: record.held_ticket,
+            scope: record.scope,
+            ticket: record.ticket,
             resume_review: record.resume_review,
             phase: record.phase,
         }
@@ -83,6 +174,59 @@ pub(crate) struct ActivityResumeReview {
 pub(crate) enum ActivityResumeBlockKind {
     NeedsInput,
     Transient,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ActivityHeldTicketReview {
+    native_id: String,
+    title: String,
+    ref_name: String,
+    revision: String,
+    allowed_paths: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    archive_run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verified_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan: Option<ActivityDailyPlanReview>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+pub(crate) struct ActivityDailyPlanReview {
+    lane: String,
+    ceiling: String,
+    resources: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ActivityBoundScope {
+    workspace: String,
+    repository: String,
+    checkout: String,
+    base: String,
+    revision: String,
+    profile: String,
+    provider: String,
+    model: String,
+    owned_paths: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ActivityTicket {
+    native_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    estimate: Option<ActivityEstimate>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+pub(crate) struct ActivityEstimate {
+    currency: String,
+    low: f64,
+    high: f64,
+    revision: u32,
 }
 
 #[derive(Deserialize, Serialize, Type)]

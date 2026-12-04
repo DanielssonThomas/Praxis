@@ -34,15 +34,33 @@ export interface TaskDelegation {
   localVisibility?(request: ActionRequest): boolean | undefined;
   sessionForDisplay?(request: ActionRequest): Promise<SessionId | undefined>;
   reconcilePreparedAction?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
-  preview(request: ActionRequest): Promise<string | DelegationScope | undefined>;
+  reconcileReviewedArchive?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
+  reconcileDailyDispatch?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
+  managedForDisplay?(request: ActionRequest): ManagedActivityScope | undefined;
+  preview(request: ActionRequest): Promise<string | DelegationScope | { refusal: string } | undefined>;
   execute(request: ActionRequest, scopeDigest: string): Promise<RuntimeSessionSnapshot>;
 }
+
+type ActivityTicket = { nativeId: string; estimate?: { currency: string; low: number; high: number; revision: number } };
+
+type ManagedActivityScope = {
+  scope: {
+    workspace: string; repository: string; checkout: string; base: string; revision: string;
+    profile: string; provider: string; model: string; ownedPaths: string[];
+  };
+  ticket?: ActivityTicket;
+};
 
 type ResumeReview = {
   role: string; runId: string; nativeId: string; reason: string; guidance: string; jiraIssueId?: string;
   blockKind: "needs_input" | "transient";
 };
-export type ApprovalActivity = ActionRequest & { targetName?: string; resumeReview?: ResumeReview } & (
+
+export type ApprovalActivity = ActionRequest & { targetName?: string; resumeReview?: ResumeReview; heldTicket?: {
+  nativeId: string; title: string; refName: string; revision: string; allowedPaths: string[];
+  archiveRunId?: string; verifiedSource?: string;
+  plan?: { lane: string; ceiling: string; resources: string[] };
+} } & Partial<ManagedActivityScope> & (
   | { state: "processing" }
   | { state: "attention"; approval: Approval; expiresAt: string }
   | { state: "resolved"; native: RuntimeSessionSnapshot }
@@ -83,7 +101,7 @@ function readRequest(event: Event | undefined): ActionRequest {
 }
 
 function isPreparedTaskAction({ action }: ActionRequest): boolean {
-  return (action.kind === "task.delegate" || action.kind === "task.resume") && action.target.kind === "task";
+  return (action.kind === "task.delegate" || action.kind === "task.archive" || action.kind === "task.resume") && action.target.kind === "task";
 }
 
 function isConflict(error: unknown): boolean {
@@ -207,7 +225,7 @@ export class ApprovalService {
 
   #visible(request: ActionRequest): boolean {
     const visibility = this.#taskDelegation?.localVisibility?.(request);
-    return request.action.kind === "task.resume" ? visibility === true : visibility !== false;
+    return request.action.kind === "task.resume" || request.action.kind === "task.archive" ? visibility === true : visibility !== false;
   }
 
   #requireVisible(request: ActionRequest): void {
@@ -235,9 +253,10 @@ export class ApprovalService {
           && grant.taskIds.includes(target.id)));
   }
 
-  async #delegationScope(request: ActionRequest, grants: McpGrant[]): Promise<DelegationScope | undefined> {
+  async #delegationScope(request: ActionRequest, grants: McpGrant[]): Promise<DelegationScope | { refusal: string } | undefined> {
     if (!this.#canDelegate(request, grants)) return;
     const preview = await this.#taskDelegation?.preview(request);
+    if (preview && typeof preview === "object" && "refusal" in preview) return preview;
     const scope = typeof preview === "string" ? { scopeDigest: preview } : preview;
     if (!scope || !/^[a-f0-9]{64}$/.test(scope.scopeDigest)) return;
     if (scope.sessionId && this.#store.getSession(scope.sessionId)?.taskId !== request.action.target.id) return;
@@ -251,6 +270,8 @@ export class ApprovalService {
     let value: Evaluation;
     if (!scope) {
       value = { mode: "refused", reason: "No trusted runtime scope authorizes this action and target." };
+    } else if ("refusal" in scope) {
+      value = { mode: "refused", reason: scope.refusal };
     } else if (request.action.kind === "session.inspect") {
       value = { mode: "routine", scopeDigest: scope.scopeDigest };
     } else {
@@ -285,6 +306,7 @@ export class ApprovalService {
   async #requireDelegation(request: ActionRequest, review: ActiveEvaluation, grants: McpGrant[]): Promise<void> {
     this.#requireUnexpired(review);
     const scope = await this.#delegationScope(request, grants);
+    if (scope && "refusal" in scope) throw new ApprovalError("invalidated", scope.refusal);
     if (scope?.scopeDigest !== review.scopeDigest
       || (review.mode === "approval" && review.sessionId !== undefined && scope.sessionId !== review.sessionId)) {
       throw new ApprovalError("invalidated", "The approved task delegation scope changed. A new request is required.");
@@ -413,18 +435,46 @@ export class ApprovalService {
   async #present(request: ActionRequest, activity: ApprovalActivity): Promise<ApprovalActivity> {
     const targetName = await this.#targetName(request, activity.state === "resolved" ? activity.native : undefined);
     const resume = request.action.kind === "task.resume" ? this.#store.managerResumes.request(request.requestId)?.record : undefined;
-    const scope = resume?.admission.scope;
-    return { ...activity, ...(targetName !== undefined && { targetName }),
-      ...(scope && { resumeReview: { role: scope.receiver, runId: String(scope.prior), nativeId: scope.card,
-        reason: scope.reason, blockKind: scope.blockKind ?? "needs_input", guidance: scope.guidance,
-        ...(resume.jira && { jiraIssueId: resume.jira.issueId }) } }) };
+    const resumeScope = resume?.admission.scope;
+    const archive = request.action.kind === "task.archive" ? this.#store.workerWorktrees.archiveRequest(request.requestId) : undefined;
+    const record = archive && this.#store.workerWorktrees.find(archive.workerId)?.record;
+    const managed = isPreparedTaskAction(request) && this.#store.managerDelegations.request(record?.requestId ?? request.requestId);
+    const held = managed && managed.heldCard;
+    const confirmed = held && this.#store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId);
+    return { ...activity, ...this.#taskDelegation?.managedForDisplay?.(request), ...(targetName !== undefined && { targetName }),
+      ...(resumeScope && { resumeReview: { role: resumeScope.receiver, runId: String(resumeScope.prior), nativeId: resumeScope.card,
+        reason: resumeScope.reason, blockKind: resumeScope.blockKind ?? "needs_input", guidance: resumeScope.guidance,
+        ...(resume.jira && { jiraIssueId: resume.jira.issueId }) } }),
+      ...(managed && held && confirmed && confirmed.intakeKey === held.intakeKey && { heldTicket: {
+        nativeId: held.card, title: confirmed.original.title, refName: managed.base,
+        revision: managed.revision, allowedPaths: managed.ownedPaths,
+        ...(managed.dailyPlan && { plan: {
+          lane: managed.dailyPlan.hold.workerId,
+          ceiling: `${managed.dailyPlan.hold.budget.currency} ${(managed.dailyPlan.hold.budget.micros / 1_000_000).toFixed(6)}`,
+          resources: Object.entries(managed.dailyPlan.hold.scope).flatMap(([kind, values]) =>
+            kind === "paths" ? [] : (values ?? []).map((value: string) => `${kind} · ${value}`)),
+        } }),
+        ...(archive && { archiveRunId: String(archive.run), verifiedSource: archive.sourceIdentity }),
+      } }),
+    };
   }
 
   #activity(request: ActionRequest, grants: McpGrant[]): ApprovalActivity {
     const settlement = this.#readStage(request, "settlement");
     if (settlement?.outcome === "resolved") return { ...request, state: "resolved", native: settlement.native };
-    if (request.action.kind === "task.resume" && (settlement?.outcome === "uncertain" || settlement === undefined)) {
+    if (request.action.kind === "task.resume" && (settlement?.outcome === "uncertain" ||
+        (!settlement && this.#readStage(request, "decision")?.kind === "approve"))) {
       const native = this.#taskDelegation?.reconcilePreparedAction?.(request);
+      if (native) return { ...request, state: "resolved", native };
+    }
+    if (request.action.kind === "task.archive" && (settlement?.outcome === "uncertain" ||
+        (!settlement && this.#readStage(request, "decision")?.kind === "approve"))) {
+      const native = this.#taskDelegation?.reconcileReviewedArchive?.(request);
+      if (native) return { ...request, state: "resolved", native };
+    }
+    if (request.action.kind === "task.delegate" && (settlement?.outcome === "uncertain" ||
+        (!settlement && this.#readStage(request, "decision")?.kind === "approve"))) {
+      const native = this.#taskDelegation?.reconcileDailyDispatch?.(request);
       if (native) return { ...request, state: "resolved", native };
     }
     if (settlement !== undefined) return { ...request, state: settlement.outcome, reason: settlement.reason };

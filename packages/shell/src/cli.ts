@@ -9,9 +9,9 @@ import { readTicketEstimate } from "./ticket-forecast-queue.js";
 import { readSettings, settingsPath } from "@praxis/settings";
 import { serveSettings } from "@praxis/settings/http";
 import { CodexDelegationError, codexDelegationFromEnv } from "./codex-delegation.js";
-import { hermesWorktreesFromEnv } from "./hermes-worktrees.js";
+import { hermesWorktreesFromEnv, type ReadHeldJiraAdmission } from "./hermes-worktrees.js";
 import { managerForegroundFromEnv } from "./manager-foreground.js";
-import { managerDelegationRoutesFromEnv } from "./manager-delegation.js";
+import { createDailyPlanDelegation, managerDelegationRoutesFromEnv } from "./manager-delegation.js";
 import type { WorkerProfileAuthority } from "./manager-delegation.js";
 import { readManagerInitSettings } from "./manager-onboarding.js";
 import type { ManagerInitDependencies } from "./manager-onboarding.js";
@@ -33,6 +33,7 @@ const desktopConnection: {
   readManagerSkills(): Promise<unknown>;
   renderManagerSkill: RenderManagerSkill;
   workers?: WorkerProfileAuthority;
+  jiraAdmission?: ReadHeldJiraAdmission;
 } | undefined = desktopLaunch && process.env.PRAXIS_MANAGED_HOME
   ? await import(new URL("../../setup/desktop-setup-runtime.mjs", import.meta.url).href)
     .then(({ restoreDesktopConnection }) => restoreDesktopConnection(process.env.PRAXIS_MANAGED_HOME, mirrorChanges))
@@ -47,7 +48,8 @@ const config = settingsPath();
 const managerMemoryChoice = () => readManagerInitSettings(config).memory.enabled;
 const codex = await codexDelegationFromEnv();
 const providerInvestigation = providerInvestigationRoutesFromEnv();
-const hermesWorktrees = await hermesWorktreesFromEnv(desktopConnection?.workers, providerInvestigation?.workflow);
+const hermesWorktrees = await hermesWorktreesFromEnv(desktopConnection?.workers, providerInvestigation?.workflow,
+  desktopConnection?.jiraAdmission);
 async function enrolledRuntime(request: Parameters<TaskDelegation["preview"]>[0]) {
   if (!hermesWorktrees || !await hermesWorktrees.applies(request)) return codex;
   if (await codex?.applies(request)) throw new ApprovalError("invalidated", "The task is enrolled in two worker runtimes.");
@@ -57,6 +59,9 @@ const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
   authorizesLocal: (request) => hermesWorktrees?.authorizesLocal(request) ?? false,
   localVisibility: (request) => hermesWorktrees?.localVisibility(request),
   reconcilePreparedAction: (request) => hermesWorktrees?.reconcilePreparedAction(request),
+  reconcileReviewedArchive: (request) => hermesWorktrees?.reconcileReviewedArchive(request),
+  reconcileDailyDispatch: (request) => hermesWorktrees?.reconcileDailyDispatch(request),
+  managedForDisplay: (request) => hermesWorktrees?.managedForDisplay(request),
   async sessionForDisplay(request) {
     try {
       if (codex && await enrolledRuntime(request) === codex) return await codex.sessionForDisplay(request);
@@ -80,8 +85,19 @@ const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
     }
   },
 });
-const kanban = await kanbanRoutesFromEnv(async () => readTicketEstimate(await readSettings(config).then(s => s.budgets).catch(() => undefined)));
-const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => codex.list()), hermesWorktrees && (() => hermesWorktrees.list()));
+const kanban = await kanbanRoutesFromEnv(async () => readTicketEstimate(await readSettings(config).then(s => s.budgets).catch(() => undefined)),
+  hermesWorktrees && (async (workspaceId, tasks) => hermesWorktrees.retainedTicketExecution(workspaceId, tasks, await activity?.list() ?? [])),
+  hermesWorktrees && ((request) => hermesWorktrees.ticketExecutionAction(request)));
+const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => codex.list()), hermesWorktrees && (() => hermesWorktrees.list()),
+  hermesWorktrees && {
+    preview: () => hermesWorktrees.dailyDispatchPreview(),
+    reconcile: () => hermesWorktrees.refreshDailyDispatch(),
+    request: ({ planned, revision, ...draft }, submissionId, store, database, verify) =>
+      createDailyPlanDelegation(draft, planned, revision, submissionId, store, database, verify, {
+        workers: desktopConnection?.workers,
+        reviewHeldTicket: (workspaceId, ticket) => hermesWorktrees.reviewHeldTicket(workspaceId, ticket),
+      }),
+  });
 const workspaces = workspaceRoutesFromEnv();
 const managerDelegation = managerDelegationRoutesFromEnv({
   workers: desktopConnection?.workers,
@@ -90,6 +106,7 @@ const managerDelegation = managerDelegationRoutesFromEnv({
   activity: activity?.list,
   retryVerification: hermesWorktrees && ((requestId, workspaceId, runId) => hermesWorktrees.retryVerification(requestId, workspaceId, runId)),
   requestResume: hermesWorktrees && ((input, verify) => hermesWorktrees.requestResume(input, verify)),
+  reviewHeldTicket: hermesWorktrees && ((workspaceId, selection) => hermesWorktrees.reviewHeldTicket(workspaceId, selection)),
 });
 const managerInit: ManagerInitDependencies | undefined = desktopConnection && workspaces && {
   async load() {

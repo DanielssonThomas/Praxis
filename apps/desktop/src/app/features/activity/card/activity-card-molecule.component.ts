@@ -1,11 +1,12 @@
 import { Component, computed, ElementRef, input, output, viewChild } from "@angular/core";
 import type { ActivityCard } from "../../../native/desktop-bridge.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
-import { activityActionLabel, activityDetail, activityLabels } from "../activity-presentation";
+import { OperationStatusAtom } from "../../../ui/operation-card/operation-status-atom.component";
+import { activityActionLabel, activityOperation } from "../../../ui/operation-card/activity-presentation";
 
 @Component({
   selector: "praxis-activity-card",
-  imports: [ButtonAtom],
+  imports: [ButtonAtom, OperationStatusAtom],
   templateUrl: "./activity-card-molecule.component.html",
   styleUrl: "./activity-card-molecule.component.css",
 })
@@ -15,9 +16,8 @@ export class ActivityCardMolecule {
   readonly inspectRequested = output<string>();
   readonly reviewRequested = output<HTMLButtonElement>();
 
-  protected readonly label = computed(() => activityLabels[this.card().phase.state]);
   protected readonly title = computed(() => activityActionLabel(this.card().action.kind));
-  protected readonly detail = computed(() => activityDetail(this.card()));
+  protected readonly operation = computed(() => activityOperation(this.card()));
   private readonly reviewButton = viewChild.required("reviewButton", { read: ElementRef<HTMLButtonElement> });
 
   protected startReview(): void {

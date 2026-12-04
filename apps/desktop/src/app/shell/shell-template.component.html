@@ -22,9 +22,9 @@
       }
     </div>
   </main>
-  @if (access.open() && activity.supported) {
+  @if (activityVisible() && activity.supported) {
     @let interactive = activity.opened() && !setupBusy();
-    <praxis-activity-panel [class.open]="activity.opened()"
+    <praxis-activity-panel [class.open]="activity.opened()" [historyOnly]="!access.open()"
       [attr.inert]="interactive ? null : ''" [attr.aria-hidden]="interactive ? null : 'true'"
       (dismissed)="menu.focusActivity()" />
   }
@@ -38,6 +38,7 @@
     [skillCommands]="managerCommands.skillCommands()"
     [placeholder]="navigation.view().id === 'manager' ? 'Message the manager or type /…' : 'Type / for commands…'"
     (skillCommandsRequested)="!setupBusy() && managerCommands.refreshSkillCommands()"
+    (operationRequested)="activity.openOperation($event)"
     (commandSubmitted)="submit($event)"
   />
 }

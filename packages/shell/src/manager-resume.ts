@@ -102,9 +102,10 @@ export class ManagerResumeService {
         native.triage.title !== expected.title || native.triage.body !== expected.body ||
         native.triage.maxRetries !== maxRetries) throw invalidated();
     const owner = this.board.triageOwner;
-    const capability = await owner.capability();
+    const capability = await owner.recoveryCapability();
     const blockKind = native.triage.blockKind;
-    if (!capability.available || capability.capability !== "conditional-triage-v3") throw invalidated();
+    if (!capability.available) throw invalidated();
+    const recoveryBinding = capability.binding;
     const checkoutIdentity = await owner.checkoutIdentity(worker.path);
     if (!checkoutIdentity || (expected.adoption && expected.adoption.checkoutIdentity !== checkoutIdentity)) throw invalidated();
     const recoverySource = await workerRecoverySource(worker, original.ownedPaths).catch(() => { throw invalidated(); });
@@ -118,8 +119,8 @@ export class ManagerResumeService {
     };
     const digest = fingerprint(Object.fromEntries((Object.keys(scope) as (keyof OwnerScope)[]).sort().map(key => [key, scope[key]])));
     const scopeDigest = fingerprint([worker.id, worker.scopeDigest, worker.source, original.ownedPaths, recoverySource,
-      expected.source, expected.adoption, jira, digest]);
-    return { worker, jira, scope, digest, scopeDigest, recoverySource };
+      expected.source, expected.adoption, jira, digest, recoveryBinding]);
+    return { worker, jira, scope, digest, scopeDigest, recoverySource, recoveryBinding };
   }
 
   async request(input: BeginResume, verify: () => void) {
@@ -131,7 +132,7 @@ export class ManagerResumeService {
       this.requireScope(recorded.originalRequestId, recorded.workspaceId);
       return requestId;
     }
-    const { worker, jira, scope, digest, scopeDigest, recoverySource } = await this.descriptor(input);
+    const { worker, jira, scope, digest, scopeDigest, recoverySource, recoveryBinding } = await this.descriptor(input);
     const pending = this.pending(worker.id, scope.prior);
     if (pending) {
       if (pending.scopeDigest === scopeDigest) return pending.requestId;
@@ -140,7 +141,7 @@ export class ManagerResumeService {
     const operation = requestId.replace("event_", "resume_");
     const record = {
       requestId, originalRequestId: input.requestId, workerId: worker.id, workspaceId: input.workspaceId,
-      taskId: worker.taskId, sessionId: worker.sessionId, ...(jira && { jira }), scopeDigest, recoverySource,
+      taskId: worker.taskId, sessionId: worker.sessionId, ...(jira && { jira }), scopeDigest, recoverySource, recoveryBinding,
       admission: { operation, scope, digest },
     };
     this.store.recordManagerResume(record, eventSchema.parse({
@@ -191,7 +192,9 @@ export class ManagerResumeService {
         requestId: record.originalRequestId, workspaceId: record.workspaceId,
         runId: String(record.admission.scope.prior), guidance: record.admission.scope.guidance,
       });
-      if (descriptor.scopeDigest === record.scopeDigest) return { scopeDigest: record.scopeDigest, sessionId: record.sessionId };
+      if (descriptor.scopeDigest === record.scopeDigest && descriptor.recoveryBinding === record.recoveryBinding) {
+        return { scopeDigest: record.scopeDigest, sessionId: record.sessionId };
+      }
     } catch { /* An unread current scope cannot authorize the recovery. */ }
   }
 
@@ -199,6 +202,7 @@ export class ManagerResumeService {
     const row = this.localRecord(request);
     if (!row || (await this.preview(request))?.scopeDigest !== expected) throw invalidated();
     const { record } = row;
+    if (!record.recoveryBinding) throw invalidated();
     if (!this.store.admitManagerResume(record, () => {
       const { jira } = this.requireScope(record.originalRequestId, record.workspaceId);
       if (fingerprint(jira) !== fingerprint(record.jira) ||
@@ -216,7 +220,7 @@ export class ManagerResumeService {
       this.store.managerResumes.settle(record.requestId, "refused");
       throw invalidated();
     }
-    const result = await owner.releaseAdmitted(record.admission);
+    const result = await owner.releaseAdmitted(record.admission, record.recoveryBinding);
     if ("released" in result) {
       this.store.managerResumes.settle(record.requestId, "released");
       return this.snapshot(record);

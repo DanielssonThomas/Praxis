@@ -4,20 +4,22 @@ import { readFile, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { companionCommand, installedRecoveryCommand, installRecoveryCompanion, matchesRecoveryPackage,
+  recoveryManifest, type HermesRecoveryCommand, type HermesRecoveryPayload } from "./recovery-companion.js";
 import { archiveAdmission, archiveReceipt, matchesArchiveReceipt, type HermesArchiveAdmission } from "./settled-archive.js";
 
 const run = promisify(execFile);
 const triageManifestSha256 = "3e650f99be8419c95e5bb63342bf546fef79ae09f1b5c0d04e24f2c707e6816e";
 const preparedManifestSha256 = "b60eabee1addf23041d729d857cb6e285d0f7945b30716eb08aea86e54a08c9a";
 const archiveManifestSha256 = "4e942db09246d829cc910e1ab461d8e00660bd2fbed949f64ecf3cf95382b7e3";
-const transientManifestSha256 = "e1335e0dba4318d862f728226ba19a5f11581823b638fc6eb7070318c99081c3";
 const sha256 = (data: string) => createHash("sha256").update(data).digest("hex");
 const checksum = z.string().regex(/^[a-f0-9]{64}$/);
 const capabilityMetadata = z.object({
   revision: z.string().regex(/^[a-f0-9]{40}$/),
   packageRevision: z.string(), ownerSha256: checksum,
 });
-const triageCapability = capabilityMetadata.extend({ capability: z.enum(["conditional-triage-v2", "conditional-triage-v3"]) });
+const triageCapability = capabilityMetadata.extend({ capability: z.literal("conditional-triage-v2") });
+const recoveryCapability = capabilityMetadata.extend({ capability: z.literal("conditional-triage-v3") });
 const preparedCapability = capabilityMetadata.extend({ capability: z.literal("conditional-prepared-adoption-v1") });
 const archiveCapability = capabilityMetadata.extend({ capability: z.literal("conditional-settled-archive-v1") });
 const unavailable = {
@@ -85,13 +87,42 @@ export class HermesTriageOwner {
     if (!owner) return unavailable;
     try {
       const result = triageCapability.safeParse(await this.#invoke(owner, ["--capability"]));
-      if (result.success && result.data.capability === (owner.transient ? "conditional-triage-v3" : "conditional-triage-v2") &&
-          result.data.revision === owner.pin.upstreamRevision &&
+      if (result.success && result.data.revision === owner.pin.upstreamRevision &&
           result.data.packageRevision === owner.pin.packageRevision &&
           result.data.ownerSha256 === owner.pin.sourceSha256["kanban_db.py"]) {
         return { available: true as const, ...result.data };
       }
     } catch { /* Missing or unusable Windows owner. */ }
+    return unavailable;
+  }
+
+  async #recoveryCommand() {
+    return await installedRecoveryCommand(this.executable, this.env) ?? await companionCommand(this.executable, this.env);
+  }
+
+  async #qualifyRecovery(owner: HermesRecoveryCommand) {
+    const result = recoveryCapability.safeParse(await this.#run(owner, ["--capability"]));
+    if (result.success && matchesRecoveryPackage(result.data)) return result.data;
+  }
+
+  async recoveryCapability() {
+    try {
+      const owner = await this.#recoveryCommand();
+      if (owner) {
+        const result = await this.#qualifyRecovery(owner);
+        if (result) return { available: true as const, ...result, binding: owner.binding };
+      }
+    } catch { /* Missing or unusable Windows recovery package. */ }
+    return unavailable;
+  }
+
+  async installRecovery(payload: HermesRecoveryPayload, authorize: () => Promise<boolean>) {
+    try {
+      const available = await this.recoveryCapability();
+      if (available.available) return available;
+      if (await installRecoveryCompanion(this.executable, this.env, payload, authorize,
+        async candidate => Boolean(await this.#qualifyRecovery(candidate)))) return this.recoveryCapability();
+    } catch { /* The original owner and its local state remain usable. */ }
     return unavailable;
   }
 
@@ -149,13 +180,16 @@ export class HermesTriageOwner {
     } catch { return unresolved; }
   }
 
-  async releaseAdmitted(admission: HermesTriageAdmission): Promise<z.infer<typeof resultSchema>> {
-    const owner = await this.#qualifiedPackage();
-    if (!owner || (admission.scope.blockKind !== undefined && !owner.transient)) return { unavailable: unavailable.reason };
+  async releaseAdmitted(admission: HermesTriageAdmission, recoveryBinding?: string): Promise<z.infer<typeof resultSchema>> {
+    const owner = recoveryBinding === undefined ? await this.#qualifiedPackage() : await this.#recoveryCommand();
+    if (!owner) return { unavailable: unavailable.reason };
+    if ("binding" in owner ? owner.binding !== recoveryBinding : owner.recovery || admission.scope.blockKind !== undefined) {
+      return { unavailable: unavailable.reason };
+    }
     const input = JSON.stringify(admission);
     if (Buffer.byteLength(input, "utf8") > 131_072) return { denied: "descriptor" };
     try {
-      const result = resultSchema.parse(await this.#invoke(owner, [], input));
+      const result = resultSchema.parse("args" in owner ? await this.#run(owner, [], input) : await this.#invoke(owner, [], input));
       if ("released" in result && (result.operation !== admission.operation || result.digest !== admission.digest ||
           result.card !== admission.scope.card || result.prior !== admission.scope.prior)) return unresolved;
       return result;
@@ -188,21 +222,25 @@ export class HermesTriageOwner {
       const source = dirname(venv);
       const manifest = (await readFile(join(source, "praxis-hermes-owner.json"), "utf8")).replace(/\r\n/g, "\n");
       const hash = sha256(manifest);
-      const transient = hash === transientManifestSha256;
-      const archive = transient || hash === archiveManifestSha256;
+      const recovery = hash === recoveryManifest;
+      const archive = hash === archiveManifestSha256 || recovery;
       const prepared = archive || hash === preparedManifestSha256;
       if (!prepared && hash !== triageManifestSha256) return;
       const pin = JSON.parse(manifest);
       if (basename(source) !== `hermes-agent-${pin.upstreamRevision}`) return;
       const helper = join(source, "praxis-hermes-triage-recovery.py");
       if (await realpath(helper) !== helper || sha256(await readFile(helper, "utf8")) !== pin.helperSha256) return;
-      return { python: join(scripts, "python.exe"), helper, pin, prepared, archive, transient };
+      return { python: join(scripts, "python.exe"), helper, pin, prepared, archive, recovery };
     } catch { /* Regular Hermes installs may lack the managed owner package. */ }
   }
 
   async #invoke(owner: { python: string; helper: string }, args: string[], input?: string) {
-    const process = run(owner.python, ["-I", "-B", owner.helper, ...args], {
-      env: this.env, cwd: dirname(owner.helper), timeout: 8_000, maxBuffer: 8 * 1024, windowsHide: true,
+    return this.#run({ python: owner.python, cwd: dirname(owner.helper), args: ["-I", "-B", owner.helper] }, args, input);
+  }
+
+  async #run(owner: { python: string; cwd: string; args: string[] }, args: string[], input?: string) {
+    const process = run(owner.python, [...owner.args, ...args], {
+      env: this.env, cwd: owner.cwd, timeout: 8_000, maxBuffer: 8 * 1024, windowsHide: true,
     });
     process.child.stdin?.on("error", () => {});
     process.child.stdin?.end(input);

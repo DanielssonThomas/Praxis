@@ -1,4 +1,5 @@
-import { Component, DestroyRef, effect, inject, untracked } from "@angular/core";
+import { Component, DestroyRef, computed, effect, inject, untracked } from "@angular/core";
+import { toSignal } from "@angular/core/rxjs-interop";
 import { HostLaunchService } from "../../native/host-launch.service";
 import { TicketIntakeMolecule } from '../../ui/ticket-intake/ticket-intake-molecule.component';
 import { ButtonAtom } from "../../ui/button/button-atom.component";
@@ -6,7 +7,7 @@ import { OperatorUnlockMolecule } from "../../ui/operator-unlock/operator-unlock
 import { ManagerConversationOrganism } from "./conversation/manager-conversation-organism.component";
 import { ManagerDelegationOrganism } from "./delegation/manager-delegation-organism.component";
 import { ManagerService } from "./manager.service";
-import { RouterLink } from '@angular/router';
+import { ActivatedRoute, RouterLink } from '@angular/router';
 import { WorkflowOrganism } from "./workflow/workflow-organism.component";
 
 @Component({
@@ -17,6 +18,14 @@ import { WorkflowOrganism } from "./workflow/workflow-organism.component";
 })
 export class ManagerTemplate {
   protected readonly manager = inject(ManagerService);
+  private readonly query = toSignal(inject(ActivatedRoute).queryParamMap);
+  protected readonly heldTicket = computed(() => {
+    const query = this.query();
+    const workspaceId = this.manager.verifiedWorkspaceId();
+    const board = query?.get("board"), nativeId = query?.get("ticket");
+    if (workspaceId && query?.get("workspaceId") === workspaceId && board && nativeId) return { board, nativeId };
+    return undefined;
+  });
 
   constructor() {
     const host = inject(HostLaunchService);

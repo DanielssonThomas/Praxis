@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { EventId, SessionId, TaskId, WorkspaceId } from "@praxis/contracts";
 import type { CollaborationAttemptScope } from "./manager-collaborations.js";
+import type { ReservationRequest } from "./daily-plan-reservations.js";
 
 export type PreparedWorkerProfile = {
   name: string;
@@ -20,6 +21,15 @@ export type ManagedWorkflowAdoption = {
   inferredCount: number;
 };
 
+export type HeldJiraAdmission = {
+  scope: { cloudId: string; site: string; issueId: string; board: string; cardId: string };
+  boardIdentity: string;
+  held: { workspaceId: string; intakeKey: string; sourceRevision: string };
+  updatedAt: string;
+  statusId: string;
+  statusName: string;
+};
+
 export type ManagedDelegation = {
   workspaceId: WorkspaceId;
   taskId: TaskId;
@@ -35,7 +45,8 @@ export type ManagedDelegation = {
   ownedPaths: string[];
   profile: PreparedWorkerProfile;
   brief: string;
-  heldCard?: { board: string; card: string; intakeKey: string };
+  heldCard?: { board: string; card: string; intakeKey: string; jira?: HeldJiraAdmission };
+  dailyPlan?: { previewId: string; hold: Omit<ReservationRequest, "requestId">; allowance: number };
   knowledgeDigest?: string;
   workflow?: ManagedWorkflowAdoption;
   collaboration?: CollaborationAttemptScope;
@@ -83,6 +94,13 @@ export class ManagerDelegations {
     return this.database.prepare(`SELECT payload FROM manager_delegation WHERE workspace_id = ?
       AND (? = 0 OR json_extract(payload, '$.collaboration') IS NULL) ORDER BY rowid DESC LIMIT 30`)
       .all(workspaceId, Number(individualOnly)).map(({ payload }) => JSON.parse(String(payload)) as ManagedDelegation);
+  }
+
+  latestHeld(workspaceId: WorkspaceId, board: string, card: string): ManagedDelegation | undefined {
+    const row = this.database.prepare(`SELECT payload FROM manager_delegation WHERE workspace_id=?
+      AND json_extract(payload,'$.heldCard.board')=? AND json_extract(payload,'$.heldCard.card')=?
+      ORDER BY rowid DESC LIMIT 1`).get(workspaceId, board, card);
+    if (row) return JSON.parse(String(row.payload)) as ManagedDelegation;
   }
 
   insert(delegation: ManagedDelegation): void {

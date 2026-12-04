@@ -79,11 +79,16 @@ const marker = readFileSync(join(__dirname, "marker.txt"), "utf8");
 if (marker === "startup-fails") process.exit(4);
 const descendant = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
 writeFileSync(join(process.env.PRAXIS_APP_DATA_DIR, "owners.json"), JSON.stringify({ app: process.pid, descendant: descendant.pid }));
+let changes = 0;
 require("node:http").createServer((request, response) => {
   if (request.url === "/download") {
     response.setHeader("Content-Disposition", 'attachment; filename="marker.txt"');
     response.end(marker);
-  } else response.end('<p id="marker">' + marker + '</p><a href="/download">Download</a>');
+  } else {
+    if (request.method === "POST") changes++;
+    response.end('<p id="marker">' + marker + '</p><a href="/download">Download</a>' +
+      '<form method="post"><button>Change preview state</button></form><output>' + changes + '</output>');
+  }
 }).listen(Number(process.env.PORT), process.env.HOST);
 `);
   await writeFile(join(repository, "verification.cjs"), `
@@ -299,6 +304,61 @@ test("post-work verification covers materialized bytes and runs against the stag
     assert.equal(verified.stage, "post_work");
     assert.equal(verified.sourceIdentity, second.fingerprint);
     assert.equal(await readFile(join(fixtureApp.directory(verified), "downloads", "marker.txt"), "utf8"), "changed-worker-source");
+  });
+
+test("the verified worker application supports fresh interactive use and closes across controller restart",
+  { skip, timeout: 100_000 }, async (t) => {
+    const app = await fixture(t);
+    const worker = await app.setupWorker("e", "verified-interactive-source");
+    const original = app.store.workerWorktrees;
+    assert.ok(original.advance(original.find(worker.id), {
+      dispatch: "settled", retention: "review", native: { status: "done", taskId: "t_aabb1234", runId: "22", outcome: "completed" },
+    }));
+    await app.release(worker);
+    const checked = await app.invoke(worker, 1, [], "post_work");
+    assert.equal(checked.status, "passed", JSON.stringify(checked));
+    assert.equal(checked.cleanup, "closed");
+    await assert.rejects(fetch(checked.endpoint, { signal: AbortSignal.timeout(1000) }));
+    const browser = await chromium.launch({ executablePath: process.env.PRAXIS_WORKER_APPLICATION_TEST_BROWSER });
+    t.after(() => browser.close());
+    const open = async (lifecycle) => {
+      const source = await workerApplicationSource(lifecycle.find(worker.id).record, "post_work");
+      assert.equal(source.fingerprint, checked.sourceIdentity);
+      const ready = Promise.withResolvers();
+      const close = new AbortController();
+      const started = verifyWorkerApplication({ lifecycle, workerId: worker.id, capacity: 1, stage: "post_work",
+        sourceIdentity: checked.sourceIdentity, progress: () => {}, authorize: async () => {}, budget: positiveBudget,
+        preview: { signal: close.signal, ready: ready.resolve },
+      });
+      try {
+        const endpoint = await Promise.race([ready.promise, started.then(result => { throw new Error(JSON.stringify(result)); })]);
+        const page = await browser.newPage();
+        try {
+          await page.goto(endpoint);
+          assert.equal(await page.locator("#marker").textContent(), worker.marker);
+          assert.equal(await page.locator("output").textContent(), "0");
+          await page.getByRole("button", { name: "Change preview state" }).click();
+          assert.equal(await page.locator("output").textContent(), "1");
+        } finally { await page.close(); }
+        return endpoint;
+      } finally {
+        close.abort();
+        const closed = await started;
+        assert.equal(closed.cleanup, "closed", JSON.stringify(closed));
+        assert.equal(lifecycle.applications.preventsCleanup(worker.id), false);
+      }
+    };
+    const first = await open(original);
+    await assert.rejects(fetch(first, { signal: AbortSignal.timeout(1000) }));
+    const reopened = new OperationalStore(join(app.root, "operations.sqlite"));
+    try {
+      const second = await open(reopened.workerWorktrees);
+      await assert.rejects(fetch(second, { signal: AbortSignal.timeout(1000) }));
+    } finally { reopened.close(); }
+    assert.notEqual(checked.endpoint, first);
+    assert.equal(await (await fetch(app.neighbourUrl)).text(), "unrelated");
+    t.diagnostic(JSON.stringify({ sameVerifiedSource: checked.sourceIdentity, interactiveClicks: 2,
+      durableReaderReopened: true, exactLeaseClosedBothTimes: true }));
   });
 
 test("interrupting the actual controller before Start releases the registered native guardian after restart",

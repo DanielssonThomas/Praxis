@@ -1,7 +1,11 @@
-import { Component, DestroyRef, computed, inject, input, signal } from "@angular/core";
-import type { ManagerDelegationRequest_Deserialize, ManagerDelegationView_Serialize } from "../../../../generated/desktop-ipc";
+import { Component, DestroyRef, computed, effect, inject, input, signal, untracked } from "@angular/core";
+import type { HeldTicketSelection, ManagerDelegationRequest_Deserialize, ManagerDelegationView_Serialize } from "../../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../../native/desktop-bridge.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
+import { activityOperation } from "../../../ui/operation-card/activity-presentation";
+import type { OperationStatus } from "../../../ui/operation-card/operation-card.model";
+import { OperationStatusAtom } from "../../../ui/operation-card/operation-status-atom.component";
+import { ActivityNavigation } from "../../../native/activity-navigation.service";
 import { ManagerCollaborationMolecule } from "./manager-collaboration-molecule.component";
 import { ManagerResumeMolecule } from "./manager-resume-molecule.component";
 import type { ResumeInput } from "./manager-resume.model";
@@ -27,16 +31,18 @@ const stageMessages: Record<string, string> = {
 @Component({
   selector: "praxis-manager-delegation",
   host: { "[class.panel-open]": "open()" },
-  imports: [ButtonAtom, ManagerCollaborationMolecule, ManagerResumeMolecule],
+  imports: [ButtonAtom, ManagerCollaborationMolecule, ManagerResumeMolecule, OperationStatusAtom],
   templateUrl: "./manager-delegation-organism.component.html",
   styleUrl: "./manager-delegation-organism.component.css",
 })
 export class ManagerDelegationOrganism {
   private readonly bridge = inject(DesktopBridge);
+  protected readonly activity = inject(ActivityNavigation);
   private readonly saved = signal<ManagerDelegationView_Serialize | null>(null);
   private generation = 0;
   private submitted?: { digest: string; key: string };
   readonly workspaceId = input<string>();
+  readonly heldTicket = input<HeldTicketSelection>();
   protected readonly open = signal(false);
   protected readonly busy = signal(false);
   protected readonly notice = signal("");
@@ -52,7 +58,20 @@ export class ManagerDelegationOrganism {
   });
   protected readonly individualRequests = computed(() => this.data()?.requests.filter(({ collaboration }) => !collaboration) ?? []);
 
-  constructor() { inject(DestroyRef).onDestroy(() => this.generation++); }
+  constructor() {
+    inject(DestroyRef).onDestroy(() => this.generation++);
+    effect(() => {
+      if (this.heldTicket() && this.workspaceId()) {
+        untracked(() => {
+          this.generation++;
+          this.saved.set(null);
+          this.busy.set(false);
+          this.open.set(true);
+          this.refresh();
+        });
+      }
+    });
+  }
 
   protected toggle(): void {
     this.open.update((open) => !open);
@@ -81,9 +100,11 @@ export class ManagerDelegationOrganism {
     const checkout = scope.checkouts.find(({ checkoutId }) => checkoutId === text("checkout"));
     if (!checkout) return;
     const workflow = scope.workflows.find(({ findingKey, revision }) => `${findingKey}/${revision}` === text("workflow"));
+    const heldTicket = this.heldTicket();
     const input = { workspaceId: scope.workspaceId, repositoryId: checkout.repositoryId, checkoutId: checkout.checkoutId,
       objective: text("objective"), base: text("base"), acceptance: lines("acceptance"), ownedPaths: lines("ownedPaths"),
       dependencies: lines("dependencies"), uncertainties: lines("uncertainties"),
+      ...(heldTicket && { heldTicket }),
       ...(workflow && { workflow: { findingKey: workflow.findingKey, revision: workflow.revision, skillDigest: workflow.skill.digest } }) };
     if (!input.acceptance.length || !input.ownedPaths.length) {
       this.error.set("Enter at least one explicit acceptance criterion and one allowed path.");
@@ -94,8 +115,21 @@ export class ManagerDelegationOrganism {
     void this.run({ kind: "create", submissionId: this.submitted.key, ...input }, form);
   }
 
-  protected describeStage(stage: string): string {
+  private describeStage(stage: string): string {
     return Object.hasOwn(stageMessages, stage) ? stageMessages[stage] : "Native state " + stage;
+  }
+
+  protected operationStatus(request: ManagerDelegationView_Serialize["requests"][number]): OperationStatus {
+    const { stage, result } = request;
+    const needsReview = stage !== "unverified" && Object.hasOwn(stageMessages, stage);
+    const observed = needsReview && this.activity.cards().find(({ requestId }) => requestId === request.requestId);
+    if (observed) return activityOperation(observed);
+    const warns = needsReview || stage === "unverified" || result?.status === "review_required" || result?.status === "interrupted";
+    return {
+      label: this.describeStage(stage),
+      severity: result?.status === "complete" ? "success" : warns ? "warning" : "information",
+      ...(stage === "pending_approval" && { nextAction: "Open the exact Activity request to review." }),
+    };
   }
 
   protected collaborationAction({ request, form }: { request: ManagerDelegationRequest_Deserialize; form?: HTMLFormElement }): void {

@@ -74,7 +74,16 @@ pub(crate) enum ManagerDelegationRequest {
         uncertainties: Vec<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         workflow: Option<Box<DelegationWorkflowSelection>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        held_ticket: Option<HeldTicketSelection>,
     },
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct HeldTicketSelection {
+    board: String,
+    native_id: String,
 }
 
 impl ManagerDelegationRequest {

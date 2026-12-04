@@ -5,6 +5,8 @@ import { confirmedTaskApproval } from './task-approval.js';
 export interface DailyTicketView {
   id: string; title: string; lane: string; baseline: string; revised: string; start: string | null;
   finish: string | null; decision: string; blocker: string | null; reason: string; carry: string;
+  dispatch?: { previewId: string };
+  dispatchReceipt?: { requestId: string; card: string; runId?: string; state: string };
 }
 export interface DailyPlanView { workspace: string; day: string; zone: string; budget: string; tickets: DailyTicketView[] }
 const missing = 'Not supplied';

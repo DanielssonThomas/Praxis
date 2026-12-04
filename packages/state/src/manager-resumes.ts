@@ -14,6 +14,7 @@ export type ManagerResume = {
   jira?: { site: string; cloudId: string; issueId: string; project: string };
   scopeDigest: string;
   recoverySource: string;
+  recoveryBinding?: string;
   admission: { operation: string; digest: string; scope: ResumeScope };
 };
 

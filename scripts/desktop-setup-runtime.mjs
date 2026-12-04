@@ -16,7 +16,7 @@ import { run } from "./desktop-setup-downloads.mjs";
 import { disableManagedAutoDecomposition, installWorkspaceInitSkill, prepareManagerProfile } from "./desktop-setup-manager-profile.mjs";
 import { installedPolicyDirectory, policyInstalled } from "./desktop-setup-policy.mjs";
 import { hermesEnvironment } from "./hermes-profile-setup.mjs";
-import { installedWorkerReporting, readLocalFile, workerProfile, writeLocalFile } from "./desktop-setup-profiles.mjs";
+import { installedWorkerReporting, profileConnectionReceipt, readLocalFile, workerProfile, writeLocalFile } from "./desktop-setup-profiles.mjs";
 import { ownsSharedCodexProfile, sharedCodexProfileDirectory } from "./desktop-setup-shared-codex.mjs";
 
 const managerPrincipal = "principal_praxis_manager";
@@ -262,7 +262,7 @@ function workerProfileAuthority(binary, releaseRoot, runtimeHome, dispatcherHome
 }
 
 export async function restoreDesktopConnection(root, mirrorChanges) {
-  if (externalWorkspace()) return;
+  if (externalWorkspace() || await readLocalFile(profileConnectionReceipt(root))) return;
   const state = await readConnection(root);
   if (!state?.prepared || !state.managerModelReady) return;
   const { policy } = await readSettings(settingsPath());
@@ -309,11 +309,12 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
     PRAXIS_KANBAN_HERMES_BIN: binary,
     PRAXIS_KANBAN_HERMES_HOME: managerHome(root),
     PRAXIS_KANBAN_HERMES_RUNTIME_HOME: state.sharedCodexHome ?? managerHome(root),
+    PRAXIS_KANBAN_HERMES_RECOVERY_ROOT: root,
     ...(releaseRoot ? { PRAXIS_KANBAN_HERMES_RELEASE_ROOT: releaseRoot } : {}),
   });
   const profileHome = managerProfileHome(root, state);
   const runtimeHome = state.sharedCodexHome ?? managerHome(root);
-  const { startJiraMirror } = await import("./desktop-jira-mirror.mjs");
+  const { readHeldJiraAdmission, startJiraMirror } = await import("./desktop-jira-mirror.mjs");
   startJiraMirror(root, mirrorChanges);
   async function managedSkills(request) {
     const python = await hermesPython(runtimeHome, [binary]);
@@ -334,6 +335,10 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
   return {
     enrollWorkspace: state.enrollWorkspace === true,
     ready: () => mcpAvailable(state),
+    async jiraAdmission(binding, expected) {
+      const result = await readHeldJiraAdmission(root, binding, expected);
+      return result.eligibleForApproval ? { receipt: result.receipt } : { refusal: result.message };
+    },
     workers: guarded ? workerProfileAuthority(binary, releaseRoot, runtimeHome, sharedCodex ? profileHome : runtimeHome,
       ["default", state.managerProfile, workerProfile], gatewayHomes, mcpEndpoint(state)) : undefined,
     async readManagerContext(sessionId) {

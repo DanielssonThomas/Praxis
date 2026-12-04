@@ -1,29 +1,35 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { ApprovalError } from "@praxis/approvals";
-import type { TaskDelegation } from "@praxis/approvals";
-import { contractVersion, sessionIdSchema, taskIdSchema, workspaceIdSchema } from "@praxis/contracts";
+import type { ApprovalActivity, TaskDelegation } from "@praxis/approvals";
+import { contractVersion, eventIdSchema, eventSchema, sessionIdSchema, taskIdSchema, workspaceIdSchema } from "@praxis/contracts";
 import type { RuntimeSessionSnapshot, SessionId, TaskId } from "@praxis/contracts";
-import { HermesKanban, ticketIntakeBody } from "@praxis/kanban";
+import { HermesKanban, KanbanError, ticketIntakeBody } from "@praxis/kanban";
+import type { KanbanTask } from "@praxis/kanban";
+import type { TicketExecutionRequest } from "@praxis/kanban/http";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { observeWorkerScope } from "./worker-scope.js";
 import { rejectRedirects } from "./git-layout.js";
 import { parseSettings, readSettings, settingsPath, type ProjectPreparationMode, type Settings } from "@praxis/settings";
 import { ManagerCollaborationError, OperationalStore, workerDispatchScope as scope, WorkspaceRegistryError } from "@praxis/state";
-import type { CollaborationAttemptScope, CollaborationEntry, CollaborationHandoff, ManagedDelegation } from "@praxis/state";
+import type {
+  CollaborationAttemptScope, CollaborationEntry, CollaborationHandoff, HeldJiraAdmission, ManagedDelegation, WorkerArchiveRequest,
+} from "@praxis/state";
 import { z } from "zod";
-import { confirmedTaskApproval, delegationRequest } from "./task-approval.js";
+import { confirmedTaskApproval, delegationRequest, taskActionRequest } from "./task-approval.js";
 import type { DelegationRequest } from "./task-approval.js";
 import { canRetryVerification, localDelegationActor } from "./manager-delegation.js";
-import type { WorkerProfileAuthority } from "./manager-delegation.js";
+import type { HeldTicketSelection, WorkerProfileAuthority } from "./manager-delegation.js";
 import type { ManagerWorkflow } from "./manager-workflow.js";
 import { ManagerResumeService, originalResumeCard, type BeginResume } from "./manager-resume.js";
 import { workerKnowledgeFacts } from "./project-knowledge.js";
 import { prepareProject, stoppedReadiness } from "./project-preparation/index.js";
 import { workerBrowserDirectory } from "./project-preparation/browser.js";
 import { verifyWorkerApplication } from "./worker-application/index.js";
+import { readOwnedPreview } from "./worker-application/preview.js";
+import { previewDailyDispatch, requireDailyPlanBinding } from "./daily-plan-dispatch.js";
 import {
   alreadyRemoved, collaborationWorkerChanges, inspectWorktreeRetention, prepareWorkerWorktree, removeWorkerWorktree,
   resolveWorkerBase, UntrackedWorkerFilesError, verifyWorkerPreparation, workerApplicationGitState, workerApplicationSource, workerChangedPaths, workerRootFor,
@@ -46,10 +52,35 @@ type Grants = z.infer<typeof mcpAuthoritySchema>["grants"];
 type Allocation = Parameters<OperationalStore["workerWorktrees"]["reserve"]>[0];
 type Stored = NonNullable<ReturnType<OperationalStore["workerWorktrees"]["find"]>>;
 type NativeEvidence = Awaited<ReturnType<HermesKanban["observePreparedWorktree"]>>;
+type HeldJiraBinding = HeldJiraAdmission["held"] & Pick<HeldJiraAdmission, "boardIdentity"> &
+  Pick<HeldJiraAdmission["scope"], "site" | "issueId" | "cardId">;
+type HeldJiraAdmissionResult = { receipt: HeldJiraAdmission } | { refusal: string };
+export type ReadHeldJiraAdmission = (binding: HeldJiraBinding, expected?: HeldJiraAdmission) => Promise<HeldJiraAdmissionResult>;
+
+class HeldJiraRefusal extends ApprovalError {
+  constructor(reason: string) { super("invalidated", reason); }
+}
+type InteractivePreview = {
+  id: string; run: string; controller: AbortController;
+  ready: Promise<string | undefined>; done: Promise<boolean>;
+};
 
 const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const invalidated = () => new ApprovalError("invalidated", "The approved Hermes worktree scope changed. A new request is required.");
+function refuseChangedPlan(error: unknown): never {
+  throw error instanceof HeldJiraRefusal ? error : invalidated();
+}
 const uncertain = () => new Error("The transferred Hermes task could not be verified. See Overview for its retained worktree.");
+const archiveActor = "principal_praxis_local_archive";
+const retentionExplanation: Record<Allocation["retention"], string> = {
+  active: "The workspace is reserved for its prepared worker.",
+  review: "Praxis retained the checkout for operator review.",
+  unpublished: "Praxis retained unpublished changes.",
+  modified: "Praxis retained checkout changes.",
+  unverified: "Praxis retained the checkout because ownership or safety checks are incomplete.",
+  removing: "Hermes released the checkout and Praxis is applying the cleanup checks.",
+  removed: "Hermes released the clean checkout. It had no unpublished work, so Praxis removed it and kept its verification history.",
+};
 
 async function supportsWorkspaceChecks(record: Allocation): Promise<boolean> {
   if (process.platform !== "win32" || !/^[A-Z]:\\/i.test(record.path)) return false;
@@ -96,18 +127,25 @@ export class HermesWorktreeService implements TaskDelegation {
   private readonly resumes: ManagerResumeService;
   private scanning?: ReturnType<HermesWorktreeService["observe"]>;
   private readonly verifying = new Map<string, Promise<void>>();
+  private readonly previews = new Map<string, InteractivePreview>();
   private closing = false;
 
   constructor(private readonly file: string | undefined, private readonly authorityFile: string, private readonly database: string,
     private readonly operatorDigest: string, private readonly board: HermesKanban, private readonly workers?: WorkerProfileAuthority,
-    private readonly workflows?: ManagerWorkflow) {
+    private readonly workflows?: ManagerWorkflow, private readonly jiraAdmission?: ReadHeldJiraAdmission) {
     this.store = new OperationalStore(database);
     this.lifecycle = this.store.workerWorktrees;
     this.resumes = new ManagerResumeService(this.store, database, board,
       () => { this.readGrants(readFileSync(this.authorityFile, "utf8")); }, this.workers);
   }
 
-  close() { this.closing = true; this.store.close(); }
+  close() {
+    this.closing = true;
+    const active = [...this.previews.values()];
+    for (const { controller } of active) controller.abort();
+    if (active.length) void Promise.allSettled(active.map(({ done }) => done)).then(() => this.store.close());
+    else this.store.close();
+  }
 
   /** Headless accounting only: no dispatch, verification or checkout cleanup. */
   collectCompletionActuals() {
@@ -167,6 +205,7 @@ export class HermesWorktreeService implements TaskDelegation {
 
   async applies(request: Request): Promise<boolean> {
     if (request.action.kind === "task.resume") return this.resumes.localRecord(request) !== undefined;
+    if (request.action.kind === "task.archive") return this.archiveBinding(request) !== undefined;
     return request.action.kind === "task.delegate" && request.action.target.kind === "task" &&
       (this.managed(request) !== undefined || await this.enrollment(request.action.target.id) !== undefined);
   }
@@ -185,12 +224,46 @@ export class HermesWorktreeService implements TaskDelegation {
       const resume = this.resumes.localRecord(request);
       return resume !== undefined && this.store.workspaces.snapshot().selected?.id === resume.record.workspaceId;
     }
+    if (request.action.kind === "task.archive") return this.archiveBinding(request) !== undefined;
     const managed = this.managed(request);
     if (managed) return this.store.workspaces.snapshot().selected?.id === managed.workspaceId;
   }
 
+  managedForDisplay(request: Request): ReturnType<NonNullable<TaskDelegation["managedForDisplay"]>> {
+    try {
+      const managed = this.managed(request);
+      if (!managed || this.store.workspaces.snapshot().selected?.id !== managed.workspaceId) return;
+      const scope = {
+        workspace: managed.workspaceId, repository: managed.repositoryId, checkout: managed.checkoutId,
+        base: managed.base, revision: managed.revision, profile: managed.profile.name,
+        provider: managed.profile.provider, model: managed.profile.model, ownedPaths: managed.ownedPaths,
+      };
+      const record = this.lifecycle.findRequest(request.requestId)?.record;
+      const held = managed.heldCard;
+      const nativeId = record?.board === this.board.worktreeBoard && record.taskId === managed.taskId
+        && record.sessionId === managed.sessionId ? record.native?.taskId : undefined;
+      const intake = held?.board === this.board.intakeBoard
+        ? this.store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId) : undefined;
+      const ticket = nativeId ?? (held && intake?.intakeKey === held.intakeKey ? held.card : undefined);
+      if (!ticket || this.store.ticketIntake.forecastScope(this.board.intakeBoard, this.board.worktreeBoard,
+        ticket, managed.workspaceId) !== "selected") return { scope };
+      const forecast = this.store.ticketForecasts.history({ board: this.board.forecastBoard, cardId: ticket }).at(-1);
+      const cost = forecast?.cost;
+      return {
+        scope,
+        ticket: {
+          nativeId: ticket,
+          ...(forecast?.dimensionBasis === "managed_delegation" && forecast.dimensions?.repository === managed.repositoryId &&
+            cost?.kind === "priced" && cost.tariff.executor === "hermes" && cost.tariff.model === managed.profile.model &&
+            { estimate: { currency: cost.currency, ...cost.range, revision: forecast.revision } }),
+        },
+      };
+    } catch { return; }
+  }
+
   authorizesLocal(request: Request): boolean {
     if (request.action.kind === "task.resume") return this.localVisibility(request) === true;
+    if (request.action.kind === "task.archive") return this.archiveBinding(request) !== undefined;
     try {
       const managed = this.managed(request);
       if (!managed) return false;
@@ -216,23 +289,402 @@ export class HermesWorktreeService implements TaskDelegation {
     if (managed) {
       const registered = this.store.workspaces.registeredCheckout(managed.workspaceId, managed.repositoryId, managed.checkoutId);
       if (!registered || fingerprint(registered) !== managed.checkoutIdentity) throw invalidated();
-      if (managed.heldCard && !this.heldIntake(managed)) throw invalidated();
+      const existing = this.lifecycle.findRequest(managed.requestId)?.record;
+      if (managed.heldCard) {
+        const intake = this.heldIntake(managed, insideClaim);
+        if (!intake || ((!existing || existing.dispatch === "unsubmitted") &&
+            !this.matchesHeldCard(managed.heldCard, intake))) throw invalidated();
+      }
       if (managed.knowledgeDigest && (settings?.memory.enabled === false || fingerprint(workerKnowledgeFacts(this.store.workspaces,
         managed.workspaceId, managed.repositoryId, managed.checkoutId, managed.revision)) !== managed.knowledgeDigest)) throw invalidated();
       if (managed.workflow &&
           !this.workflows?.confirmAdoption(this.store, this.database, managed.workspaceId, managed.workflow, insideClaim)) throw invalidated();
       if (managed.collaboration) this.store.managerCollaborations.requireAttempt(managed.workspaceId, managed.collaboration, managed.requestId);
+      if (!existing || existing.dispatch === "unsubmitted") requireDailyPlanBinding(this.store, this.database, this.board, managed);
     }
     return { enrollment, task, session, ...checkout, ...(managed && { managed }), mode,
       applicationCapacity: settings?.workerApplicationCapacity ?? 2 };
   }
 
-  private heldIntake(managed: ManagedDelegation) {
+  private heldIntake(managed: ManagedDelegation, insideClaim = false) {
     const held = managed.heldCard;
     if (held && held.board === this.board.intakeBoard) {
       const current = this.store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId);
-      if (current?.intakeKey === held.intakeKey) return current.original;
+      if (current?.intakeKey !== held.intakeKey) return;
+      if (current.original.source?.provider !== "jira") return held.jira ? undefined : current.original;
+      const binding = this.heldJiraBinding(managed.workspaceId, held, current, insideClaim);
+      if (held.jira && binding && this.matchesJiraReceipt(binding, held.jira)) return current.original;
     }
+  }
+
+  private heldJiraBinding(
+    workspaceId: ManagedDelegation["workspaceId"],
+    held: NonNullable<ManagedDelegation["heldCard"]>,
+    current: NonNullable<ReturnType<OperationalStore["ticketIntake"]["confirmedAdoption"]>>,
+    insideClaim = false,
+  ): HeldJiraBinding | undefined {
+    const { source, revision } = current.original;
+    if (current.intakeKey !== held.intakeKey || source?.provider !== "jira" || !revision || !current.jiraIssueId) return;
+    const preview = this.store.ticketIntake.preview({ workspaceId, source }, insideClaim);
+    if (preview?.revision !== revision || preview.issueId !== current.jiraIssueId) return;
+    return { workspaceId, intakeKey: held.intakeKey, sourceRevision: revision, boardIdentity: held.board,
+      site: source.site, issueId: current.jiraIssueId, cardId: held.card };
+  }
+
+  private matchesJiraReceipt(binding: HeldJiraBinding, receipt: HeldJiraAdmission): boolean {
+    return receipt.boardIdentity === binding.boardIdentity && receipt.scope.site === binding.site &&
+      receipt.scope.issueId === binding.issueId && receipt.scope.cardId === binding.cardId &&
+      receipt.held.workspaceId === binding.workspaceId && receipt.held.intakeKey === binding.intakeKey &&
+      receipt.held.sourceRevision === binding.sourceRevision;
+  }
+
+  private async verifyHeldJira(managed: ManagedDelegation | undefined): Promise<void> {
+    const held = managed?.heldCard;
+    if (!managed || !held?.jira) return;
+    const current = this.store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId);
+    const binding = current && this.heldJiraBinding(managed.workspaceId, held, current);
+    const observed = binding && await this.jiraAdmission?.(binding, held.jira);
+    if (observed && "refusal" in observed) throw new HeldJiraRefusal(observed.refusal);
+    if (!observed || fingerprint(observed.receipt) !== fingerprint(held.jira)) throw invalidated();
+  }
+
+  private matchesHeldCard(held: NonNullable<ManagedDelegation["heldCard"]>, original: NonNullable<ReturnType<HermesWorktreeService["heldIntake"]>>) {
+    const ticket = this.board.readIntake(held.intakeKey, { title: original.title, body: ticketIntakeBody(original) });
+    return ticket?.nativeId === held.card && ticket.status === "blocked" && !ticket.started &&
+      ticket.assignee === null && ticket.contentMatches;
+  }
+
+  async reviewHeldTicket(workspaceId: Allocation["source"]["workspaceId"], selection: HeldTicketSelection) {
+    this.store.workspaces.requireSelected(workspaceId);
+    await this.grants();
+    if (selection.board !== this.board.intakeBoard) return;
+    const confirmed = this.store.ticketIntake.confirmedAdoption(selection.board, selection.nativeId, workspaceId);
+    if (!confirmed) return;
+    const held = { board: selection.board, card: selection.nativeId, intakeKey: confirmed.intakeKey };
+    const binding = this.heldJiraBinding(workspaceId, held, confirmed);
+    if (confirmed.original.source?.provider === "jira" && (!binding || !this.jiraAdmission)) {
+      throw new ApprovalError("invalidated", "This Jira ticket requires current verified Jira admission before it can request dispatch.");
+    }
+    if (!(await this.board.triageOwner.preparedCapability()).available) return;
+    if (!this.matchesHeldCard(held, confirmed.original)) return;
+    const observed = binding && await this.jiraAdmission?.(binding);
+    if (observed && "refusal" in observed) throw new HeldJiraRefusal(observed.refusal);
+    const jira = observed?.receipt;
+    if (confirmed.original.source?.provider === "jira" &&
+        (!binding || !jira || !this.matchesJiraReceipt(binding, jira) || !this.matchesHeldCard(held, confirmed.original))) {
+      throw new ApprovalError("invalidated", "This Jira ticket requires current verified Jira admission before it can request dispatch.");
+    }
+    this.store.workspaces.requireSelected(workspaceId);
+    return { ...held, ...(jira && { jira }) };
+  }
+
+  ticketExecution(workspaceId: Allocation["source"]["workspaceId"], tasks: KanbanTask[], activity: ApprovalActivity[]) {
+    const views = new Map<string, object>();
+    if (this.store.workspaces.snapshot().selected?.id !== workspaceId) return views;
+    const decisions = new Map(activity.map((item) => [item.requestId, item.state]));
+    const board = this.board.intakeBoard;
+    for (const task of tasks) {
+      const card = task.nativeId;
+      const confirmed = this.store.ticketIntake.confirmedAdoption(board, card, workspaceId);
+      if (!confirmed) continue;
+      const latest = this.store.managerDelegations.latestHeld(workspaceId, board, card);
+      const request = latest?.heldCard?.intakeKey === confirmed.intakeKey ? latest : undefined;
+      const candidate = request && this.lifecycle.findRequest(request.requestId)?.record;
+      const record = candidate?.source.workspaceId === workspaceId && candidate.board === this.board.worktreeBoard &&
+        (!candidate.native || candidate.native.taskId === card) ? candidate : undefined;
+      const decision = request && decisions.get(request.requestId);
+      const archive = record?.native?.runId && this.lifecycle.latestArchive(record.id, Number(record.native.runId));
+      const archiveState = archive && decisions.get(archive.requestId);
+      const archiveReceipt = archive && this.board.observeReviewedArchive(archive.admission);
+      const canReapply = !request || Boolean(decision && ["denied", "expired", "invalidated", "refused"].includes(decision) &&
+        (!record || record.dispatch === "unsubmitted"));
+      const jira = confirmed.original.source?.provider === "jira";
+      const jiraReviewable = jira && this.jiraAdmission && this.heldJiraBinding(workspaceId,
+        { board, card, intakeKey: confirmed.intakeKey }, confirmed);
+      let canPrepare = false;
+      if (canReapply && (!jira || jiraReviewable) && task.status === "blocked" && task.assignee === null) {
+        try { canPrepare = this.matchesHeldCard({ board, card, intakeKey: confirmed.intakeKey }, confirmed.original) === true; }
+        catch { /* An unreadable native board cannot confirm eligibility. */ }
+      }
+      const worker = request && (decision || record) && {
+        requestId: request.requestId,
+        stage: archiveReceipt ? "archived" : record?.native?.status ?? decision ?? record?.dispatch,
+        runId: record?.native?.runId,
+        branch: record?.branch,
+        retention: record?.retention,
+        retentionReason: record && retentionExplanation[record.retention],
+        verification: record ? this.verificationHistoryForTicket(record) : [],
+        retryRunId: record?.result?.runId === record?.native?.runId && canRetryVerification(record?.result) &&
+          record && !["removing", "removed", "unverified"].includes(record.retention) ? record.result?.runId : undefined,
+        interactivePreviewRunId: record && this.previewSource(record) ? record.native?.runId : undefined,
+        archiveRunId: record && this.archiveReady(record) && (!archive ||
+          archiveState && ["denied", "expired", "invalidated", "refused"].includes(archiveState)) ? record.native?.runId : undefined,
+        ...(archive && { archiveRequestId: archive.requestId, archiveState: archiveReceipt ? "resolved" : archiveState }),
+        ...(archiveReceipt && { archiveReceipt }),
+      };
+      views.set(card, {
+        workspaceId, board, canPrepare,
+        admissionStatus: canPrepare ? (jira ? "Praxis checks current Jira source evidence before requesting approval." : "Original held Hermes ticket.")
+            : request ? "Review the existing prepared request and result." : "The original held state could not be verified.",
+        ...(worker && { worker }),
+      });
+    }
+    return views;
+  }
+
+  async retainedTicketExecution(workspaceId: Allocation["source"]["workspaceId"], live: KanbanTask[], activity: ApprovalActivity[]) {
+    const tasks = [...live];
+    if (this.store.workspaces.snapshot().selected?.id !== workspaceId) return { tasks, views: new Map<string, object>() };
+    const board = this.board.intakeBoard;
+    const requireScope = () => { this.store.workspaces.requireSelected(workspaceId); };
+    for (const { nativeId, status } of live) {
+      if (status !== "done") continue;
+      const confirmed = this.store.ticketIntake.confirmedAdoption(board, nativeId, workspaceId);
+      const request = this.store.managerDelegations.latestHeld(workspaceId, board, nativeId);
+      if (!confirmed || request?.heldCard?.intakeKey !== confirmed.intakeKey) continue;
+      const state = this.lifecycle.findRequest(request.requestId);
+      const record = state?.record;
+      if (!state || record?.source.workspaceId !== workspaceId || record.board !== this.board.worktreeBoard ||
+          record.adoption?.card !== nativeId || record.adoption.intakeKey !== confirmed.intakeKey) continue;
+      try {
+        requireScope();
+        await this.reconcile(state, requireScope);
+        requireScope();
+      } catch (error) {
+        if (!(error instanceof WorkspaceRegistryError)) throw error;
+        return { tasks, views: new Map<string, object>() };
+      }
+    }
+    const seen = new Set(live.map((task) => task.nativeId));
+    for (const archive of this.lifecycle.reviewedArchiveHistory(workspaceId)) {
+      if (archive.board !== board || seen.has(archive.card)) continue;
+      const current = this.lifecycle.find(archive.workerId)?.record;
+      const confirmed = this.store.ticketIntake.confirmedAdoption(board, archive.card, workspaceId);
+      if (!current || !confirmed || current.adoption?.card !== archive.card || current.adoption.intakeKey !== confirmed.intakeKey ||
+          current.source.workspaceId !== workspaceId || current.board !== this.board.worktreeBoard) continue;
+      try {
+        if (this.boardIdentity(archive.admission.scope.board) !== archive.boardIdentity ||
+            !this.board.observeReviewedArchive(archive.admission)) continue;
+        const ticket = this.board.readIntake(confirmed.intakeKey);
+        if (ticket?.nativeId !== archive.card || ticket.status !== "archived") continue;
+        const { nativeId, status, assignee, task } = ticket;
+        tasks.push({ nativeId, status, assignee, task, links: this.store.eventsFor(task.id)
+          .flatMap(({ details }) => details?.type === "issue_link" ? [details.issue] : []) });
+        seen.add(nativeId);
+      } catch { /* An unreadable native board cannot confirm an archived ticket. */ }
+    }
+    return { tasks, views: this.ticketExecution(workspaceId, tasks, activity) };
+  }
+
+  private verificationHistoryForTicket(record: Allocation) {
+    const history = this.lifecycle.verificationHistory(record.id);
+    if (record.result?.status === "verifying") history.unshift(record.result);
+    return history.map(({ attempt, runId, status, detail, sourceIdentity, application }) => ({
+      attempt: attempt ?? 1, runId, status, detail, sourceIdentity, cleanup: application?.cleanup,
+      previewAvailable: status === "complete" && application?.cleanup === "closed" && Boolean(application.verifiedPreview),
+    }));
+  }
+
+  async ticketExecutionAction(input: TicketExecutionRequest) {
+    const { workspaceId, board, nativeId, runId } = input;
+    await this.grants();
+    const lookup = () => {
+      if (this.store.workspaces.snapshot().selected?.id !== workspaceId || this.board.intakeBoard !== board) return;
+      const current = this.store.ticketIntake.confirmedAdoption(board, nativeId, workspaceId);
+      const request = this.store.managerDelegations.latestHeld(workspaceId, board, nativeId);
+      if (!current || request?.heldCard?.intakeKey !== current.intakeKey) return;
+      const stored = this.lifecycle.findRequest(request.requestId);
+      const record = stored?.record;
+      if (record?.source.workspaceId === workspaceId && record.board === this.board.worktreeBoard &&
+          record.native?.taskId === nativeId && record.adoption?.card === nativeId &&
+          record.adoption.intakeKey === current.intakeKey) return record;
+    };
+    const record = lookup();
+    if (!record) throw new KanbanError("not_found", "The ticket is unavailable in this workspace.");
+    if (input.kind === "close_preview") {
+      const current = this.previews.get(record.id);
+      if (current?.id === input.previewId && current.run === runId) {
+        current.controller.abort();
+        if (!await current.done) throw new KanbanError("unavailable", "Praxis could not confirm the preview application closed.");
+      }
+      return { kind: "close_preview" as const };
+    }
+    if (input.kind === "open_preview") {
+      const current = await this.openInteractivePreview(record, runId, lookup);
+      const endpoint = await current.ready;
+      if (!endpoint || current.controller.signal.aborted || this.previews.get(record.id) !== current ||
+          lookup()?.result?.sourceIdentity !== record.result?.sourceIdentity) {
+        current.controller.abort();
+        throw new KanbanError("unavailable", "Praxis could not open the exact verified worker application.");
+      }
+      return { kind: "open_preview" as const, previewId: current.id, endpoint };
+    }
+    if (input.kind === "archive") {
+      return this.requestArchive(record, input.submissionId, runId, lookup);
+    }
+    if (input.kind === "retry") {
+      await this.retryVerification(record.requestId, workspaceId, runId);
+      return { kind: "retry" as const };
+    }
+    const receipt = this.lifecycle.verificationHistory(record.id).find((attempt) =>
+      attempt.runId === runId && (attempt.attempt ?? 1) === input.attempt && attempt.status === "complete");
+    const application = receipt?.application;
+    const preview = application?.verifiedPreview;
+    if (application?.cleanup === "closed" && application.artifactDirectory && preview &&
+        receipt?.sourceIdentity && receipt.sourceIdentity === application.sourceIdentity) {
+      const file = await readOwnedPreview(join(record.source.workspaceRoot, "praxis", "artifacts"), application.artifactDirectory, preview.anchor);
+      if (file?.sha256 === preview.sha256 && lookup()?.id === record.id) {
+        return { kind: "preview" as const, pngBase64: file.bytes.toString("base64") };
+      }
+    }
+    throw new KanbanError("not_found", "The retained preview could not be verified.");
+  }
+
+  private previewSource(record: Allocation) {
+    const { native, result } = record;
+    return record.dispatch === "settled" && native?.runId && result?.runId === native.runId &&
+      native.outcome === "completed" && ["done", "archived"].includes(native.status) &&
+      result.status === "complete" && result.application?.status === "passed" &&
+      result.application.cleanup === "closed" && result.sourceIdentity === result.application.sourceIdentity &&
+      !["removed", "removing", "unverified"].includes(record.retention) ? result.sourceIdentity : undefined;
+  }
+
+  private archiveReady(record: Allocation) {
+    return record.native?.status === "done" && this.previewSource(record) !== undefined &&
+      !this.lifecycle.applications.preventsCleanup(record.id);
+  }
+
+  private boardIdentity(path: string) {
+    const stat = lstatSync(path, { bigint: true });
+    if (!stat.isFile() || stat.nlink !== 1n) throw invalidated();
+    return fingerprint([stat.dev, stat.ino, stat.birthtimeNs].map(String));
+  }
+
+  private async requestArchive(record: Allocation, submissionId: string, runId: string, lookup: () => Allocation | undefined) {
+    const run = Number(runId);
+    if (!Number.isSafeInteger(run) || runId !== record.native?.runId) throw invalidated();
+    const key = fingerprint([record.id, run, submissionId]);
+    const requestId = eventIdSchema.parse(`event_archive_${key}`);
+    const previous = this.lifecycle.archiveRequest(requestId);
+    if (previous?.workerId === record.id) return { kind: "archive" as const, requestId };
+    const sourceIdentity = this.previewSource(record);
+    if (!sourceIdentity || !this.archiveReady(record)) throw invalidated();
+    const operation = `archive_${key}`;
+    const card = record.native!.taskId;
+    const scopeDigest = fingerprint([operation, record.id, record.source.workspaceId, record.scopeDigest, record.adoption,
+      card, run, sourceIdentity]);
+    const admission = await this.board.prepareReviewedArchive(operation, { approval: scopeDigest, card, run });
+    const archive: WorkerArchiveRequest = { requestId, workerId: record.id, workspaceId: record.source.workspaceId,
+      board: this.board.intakeBoard, boardIdentity: this.boardIdentity(admission.scope.board), card,
+      run, sourceIdentity, scopeDigest, admission };
+    await this.verifyArchiveSource(archive, record);
+    const target = { kind: "task", id: record.taskId };
+    const event = eventSchema.parse({ schemaVersion: contractVersion, id: requestId, occurredAt: new Date().toISOString(),
+      subject: target, kind: "action.requested", details: { type: "action_request", actorId: archiveActor,
+        action: { schemaVersion: contractVersion, id: `action_archive_${key}`, kind: "task.archive", target } } });
+    const saved = this.store.appendEventIf(event, () => {
+      const current = lookup();
+      if (!current || !this.archiveReady(current) || this.previewSource(current) !== sourceIdentity ||
+          current.native?.runId !== runId || this.boardIdentity(admission.scope.board) !== archive.boardIdentity) throw invalidated();
+      const prior = this.lifecycle.latestArchive(record.id, run);
+      if (prior?.requestId === requestId) return false;
+      if (prior && !this.archiveRequestExpired(prior)) throw invalidated();
+      return this.lifecycle.reserveArchive(archive);
+    });
+    if (!saved && !this.lifecycle.archiveRequest(requestId)) throw invalidated();
+    return { kind: "archive" as const, requestId };
+  }
+
+  private archiveRequestExpired(archive: WorkerArchiveRequest) {
+    const request = taskActionRequest(this.store, archive.requestId, "task.archive");
+    return request && this.store.eventsFor(request.action.id).some(({ details }) => {
+      if (details?.type !== "action_lifecycle" || details.requestId !== archive.requestId) return false;
+      const { stage, value } = details.transition;
+      return (stage === "evaluation" && value.mode === "refused") ||
+        (stage === "decision" && ["deny", "invalidated", "expired"].includes(value.kind)) ||
+        (stage === "settlement" && value.outcome === "invalidated");
+    });
+  }
+
+  private archiveBinding(request: Request) {
+    if (request.actorId !== archiveActor || request.action.kind !== "task.archive" || request.action.target.kind !== "task") return;
+    const archived = this.lifecycle.archiveRequest(request.requestId);
+    const event = taskActionRequest(this.store, request.requestId, "task.archive");
+    if (!archived || !event || fingerprint(event) !== fingerprint(request) || archived.board !== this.board.intakeBoard ||
+        this.store.workspaces.snapshot().selected?.id !== archived.workspaceId) return;
+    const current = this.lifecycle.find(archived.workerId)?.record;
+    const adopted = current && this.store.ticketIntake.confirmedAdoption(archived.board, archived.card, archived.workspaceId);
+    if (current?.native?.taskId === archived.card && adopted && current.adoption?.intakeKey === adopted.intakeKey &&
+        current.taskId === request.action.target.id && current.source.workspaceId === archived.workspaceId &&
+        current.board === this.board.worktreeBoard) return { archive: archived, record: current };
+  }
+
+  private async verifyArchiveSource(archive: WorkerArchiveRequest, record: Allocation) {
+    if (!this.archiveReady(record) || this.previewSource(record) !== archive.sourceIdentity ||
+        record.native?.runId !== String(archive.run) || record.native.taskId !== archive.card) throw invalidated();
+    const observed = await this.board.observePreparedWorktree(scope(record));
+    if (!observed?.workerSettled || observed.taskId !== archive.card || observed.runId !== String(archive.run) ||
+        observed.status !== "done" || observed.outcome !== "completed" ||
+        (await workerApplicationSource(record, "post_work")).fingerprint !== archive.sourceIdentity ||
+        this.boardIdentity(archive.admission.scope.board) !== archive.boardIdentity) throw invalidated();
+  }
+
+  reconcileReviewedArchive(request: Request) {
+    const bound = this.archiveBinding(request);
+    try {
+      if (bound && this.boardIdentity(bound.archive.admission.scope.board) === bound.archive.boardIdentity &&
+          this.board.observeReviewedArchive(bound.archive.admission)) return snapshot(bound.record, {
+        taskId: bound.archive.card, status: "archived", outcome: "completed", runId: String(bound.archive.run),
+        workerSettled: true, release: false,
+      });
+    } catch { /* The unavailable native board cannot resolve the archive. */ }
+  }
+
+  private async openInteractivePreview(record: Allocation, run: string, lookup: () => Allocation | undefined) {
+    const sourceIdentity = this.previewSource(record);
+    if (!sourceIdentity || record.native?.runId !== run) {
+      throw new KanbanError("not_found", "The exact verified worker checkout is unavailable for preview.");
+    }
+    const existing = this.previews.get(record.id);
+    if (existing?.run === run && !existing.controller.signal.aborted) return existing;
+    if (existing) throw new KanbanError("unavailable", "The previous preview is still closing.");
+    const controller = new AbortController();
+    const id = randomUUID();
+    let resolveReady!: (value: string | undefined) => void;
+    const ready = new Promise<string | undefined>((resolve) => { resolveReady = resolve; });
+    const timer = setTimeout(() => controller.abort(), 10 * 60_000);
+    timer.unref();
+    const authorize = async () => {
+      if (this.closing || controller.signal.aborted) throw invalidated();
+      const current = lookup();
+      if (!current || this.previewSource(current) !== sourceIdentity) throw invalidated();
+      const observed = await this.board.observePreparedWorktree(scope(current));
+      if (observed?.taskId !== current.native?.taskId || observed?.runId !== run ||
+          observed?.status !== current.native?.status || !observed.workerSettled || observed.outcome !== "completed") throw invalidated();
+      if (lookup()?.id !== current.id) throw invalidated();
+    };
+    const done = (async () => {
+      try {
+        await authorize();
+        const capacity = (await readSettings(settingsPath()).catch(() => undefined))?.workerApplicationCapacity ?? 2;
+        const deadline = performance.now() + 85_000;
+        const receipt = await verifyWorkerApplication({ lifecycle: this.lifecycle, workerId: record.id,
+          capacity, stage: "post_work", sourceIdentity, authorize, progress: () => {},
+          budget: (maximum) => Math.max(1, Math.min(maximum, deadline - performance.now())),
+          preview: { signal: controller.signal, ready: resolveReady },
+        });
+        return receipt.cleanup === "closed";
+      } catch {
+        return !this.closing && !this.lifecycle.applications.preventsCleanup(record.id);
+      } finally {
+        clearTimeout(timer);
+        resolveReady(undefined);
+        this.previews.delete(record.id);
+      }
+    })();
+    const current = { id, run, controller, ready, done };
+    this.previews.set(record.id, current);
+    return current;
   }
 
   private async admit(request: Request) {
@@ -266,6 +718,8 @@ export class HermesWorktreeService implements TaskDelegation {
 
   private async plan(request: Request) {
     const admission = await this.admit(request);
+    const prior = this.lifecycle.findRequest(request.requestId)?.record;
+    if (prior?.dispatch !== "queued") await this.verifyHeldJira(admission.managed);
     const { enrollment, task, session, identity, workspaceRoot } = admission;
     const { workspaceId, repositoryId, checkoutId, base } = enrollment;
     const [revision, worktreeRoot, supported] = await Promise.all([
@@ -291,7 +745,19 @@ export class HermesWorktreeService implements TaskDelegation {
 
   async preview(request: Request): ReturnType<TaskDelegation["preview"]> {
     if (request.action.kind === "task.resume") return this.resumes.preview(request);
-    try { return (await this.plan(request)).scopeDigest; } catch { return undefined; }
+    if (request.action.kind === "task.archive") {
+      try {
+        await this.grants();
+        const bound = this.archiveBinding(request);
+        if (!bound) return;
+        await this.verifyArchiveSource(bound.archive, bound.record);
+        if (this.archiveBinding(request)?.archive.scopeDigest === bound.archive.scopeDigest) return bound.archive.scopeDigest;
+      } catch { return undefined; }
+      return;
+    }
+    try { return (await this.plan(request)).scopeDigest; } catch (error) {
+      if (error instanceof HeldJiraRefusal) return { refusal: error.message };
+    }
   }
 
   private approval(request: Request, scopeDigest: string) {
@@ -321,7 +787,28 @@ export class HermesWorktreeService implements TaskDelegation {
 
   async execute(request: Request, expected: string): Promise<RuntimeSessionSnapshot> {
     if (request.action.kind === "task.resume") return this.resumes.execute(request, expected);
-    const plan = await this.plan(request).catch(() => { throw invalidated(); });
+    if (request.action.kind === "task.archive") {
+      const current = this.archiveBinding(request);
+      if (!current || current.archive.scopeDigest !== expected) throw invalidated();
+      await this.grants();
+      await this.verifyArchiveSource(current.archive, current.record);
+      const fresh = this.archiveBinding(request);
+      if (fresh?.archive.scopeDigest !== expected || !this.archiveReady(fresh.record) ||
+          !confirmedTaskApproval(this.store, request.requestId, expected, Date.now(), "task.archive")) throw invalidated();
+      const receipt = await this.board.archiveReviewedRun(current.archive.admission);
+      if ("denied" in receipt || "unavailable" in receipt) throw invalidated();
+      const resolved = this.reconcileReviewedArchive(request);
+      if (!resolved) throw uncertain();
+      return resolved;
+    }
+    const recorded = this.reconcileDailyDispatch(request, expected);
+    if (recorded) {
+      await this.grants();
+      const current = this.reconcileDailyDispatch(request, expected);
+      if (current) return current;
+      throw invalidated();
+    }
+    const plan = await this.plan(request).catch(refuseChangedPlan);
     if (plan.scopeDigest !== expected) throw invalidated();
     const record: Allocation = {
       schemaVersion: 1, id: plan.id, requestId: request.requestId, taskId: plan.task.id, sessionId: plan.session.id,
@@ -397,33 +884,38 @@ export class HermesWorktreeService implements TaskDelegation {
       const prepared = this.lifecycle.advance(state, { preparation: "ready" });
       if (!prepared) throw uncertain();
       state = prepared;
-      const current = await this.plan(request).catch(() => { throw invalidated(); });
+      const current = await this.plan(request).catch(refuseChangedPlan);
       if (current.scopeDigest !== expected) throw invalidated();
       await reauthorize();
       if (plan.admission.managed?.collaboration?.integration) {
         await this.verifyCollaborationInputs(plan.admission.managed).catch(() => { throw invalidated(); });
       }
-      const application = readiness.application;
-      if (application) {
-        try {
-          if (application.status === "passed") {
-            const latest = await workerApplicationSource(state.record, "pre_assignment", Boolean(collaborative));
-            if (latest.fingerprint !== application.sourceIdentity) throw invalidated();
-          } else {
-            await workerApplicationGitState(state.record, "pre_assignment", Boolean(collaborative));
+      const jira = plan.admission.managed?.heldCard?.jira;
+      const requireCommitted = Boolean(collaborative || jira);
+      const verifyFinalSource = async (ready: Stored) => {
+        const application = readiness.application;
+        if (application) {
+          try {
+            if (application.status === "passed") {
+              const latest = await workerApplicationSource(ready.record, "pre_assignment", requireCommitted);
+              if (latest.fingerprint !== application.sourceIdentity) throw invalidated();
+            } else {
+              await workerApplicationGitState(ready.record, "pre_assignment", requireCommitted);
+            }
+          } catch {
+            const detail = "The approved worker source changed before dispatch. The checkout and prior evidence were preserved.";
+            const interrupted = this.lifecycle.advance(ready, { projectReadiness: {
+              ...readiness, status: "interrupted", detail, application: { ...application, status: "interrupted", detail },
+              phases: readiness.phases.map((phase) => phase.id === "verification" ? { ...phase, status: "failed", detail } : phase),
+            } });
+            if (interrupted) state = interrupted;
+            throw invalidated();
           }
-        } catch {
-          const detail = "The approved worker source changed before dispatch. The checkout and prior evidence were preserved.";
-          const interrupted = this.lifecycle.advance(state, { projectReadiness: {
-            ...readiness, status: "interrupted", detail, application: { ...application, status: "interrupted", detail },
-            phases: readiness.phases.map((phase) => phase.id === "verification" ? { ...phase, status: "failed", detail } : phase),
-          } });
-          if (interrupted) state = interrupted;
-          throw invalidated();
-        }
-      } else if (collaborative) {
-        await workerApplicationGitState(state.record, "pre_assignment", true).catch(() => { throw invalidated(); });
-      } else await verifyWorkerPreparation(state.record);
+        } else if (requireCommitted) {
+          await workerApplicationGitState(ready.record, "pre_assignment", true).catch(() => { throw invalidated(); });
+        } else await verifyWorkerPreparation(ready.record);
+      };
+      if (!jira) await verifyFinalSource(state);
       const confirmReporting = plan.admission.managed && await reporting(plan.admission.managed, false);
       let reportingFailure: ApprovalError | undefined;
       const authorizeClaim = () => {
@@ -467,6 +959,11 @@ export class HermesWorktreeService implements TaskDelegation {
         operation: adoption.operation, digest: adoption.digest, approval: expected, card: adoption.scope.card,
         intakeKey: adoption.scope.intakeKey, branch: record.branch, checkoutIdentity: adoption.scope.checkoutIdentity,
       };
+      if (jira) {
+        if (!adoption) throw invalidated();
+        await this.verifyHeldJira(managed);
+        await verifyFinalSource(state);
+      }
       let submitting;
       try {
         if (managed) submitting = this.store.claimPreparedManagerDispatch(state, brief, authorizeClaim, reconciliation);
@@ -480,6 +977,13 @@ export class HermesWorktreeService implements TaskDelegation {
       let receipt;
       if (adoption) {
         const adopted = await this.board.adoptPreparedWorktree(adoption);
+        if ("denied" in adopted && managed?.dailyPlan && held && intake && this.matchesHeldCard(held, intake)) {
+          const refused = this.store.settleDeclinedDailyPlanDispatch(state,
+            eventIdSchema.parse(`event_${fingerprint([record.requestId, adoption.operation, adoption.digest, adopted.denied])}`));
+          if (!refused) throw uncertain();
+          state = refused;
+          throw invalidated();
+        }
         if (!("released" in adopted)) throw uncertain();
         receipt = { taskId: adopted.card, status: adopted.released };
       } else {
@@ -503,6 +1007,97 @@ export class HermesWorktreeService implements TaskDelegation {
       if (error instanceof ApprovalError) throw error;
       throw new Error("Praxis could not prepare the approved worktree. See Overview for the retained allocation.");
     }
+  }
+
+  dailyDispatchPreview() {
+    return previewDailyDispatch(this.store, this.database, this.board);
+  }
+
+  reconcileDailyDispatch(request: Request, expected?: string): RuntimeSessionSnapshot | undefined {
+    const managed = this.managed(request);
+    if (!managed?.dailyPlan || !this.authorizesLocal(request)) return;
+    const { heldCard } = managed;
+    const worker = this.lifecycle.findRequest(managed.requestId)?.record;
+    const reservation = this.store.dailyPlanReservations.get(managed.requestId);
+    if (!heldCard || !worker?.adoption || !reservation || (expected && worker.scopeDigest !== expected) ||
+        worker.board !== this.board.worktreeBoard || worker.source.workspaceId !== managed.workspaceId ||
+        worker.adoption.card !== heldCard.card || worker.adoption.intakeKey !== heldCard.intakeKey || !this.heldIntake(managed)) return;
+    if (reservation.phase === "reconciled") {
+      const native = reservation.proof.native;
+      if (native?.card === heldCard.card && native.workerId === worker.id) return { ...snapshot(worker), status: "completed" };
+    } else if (worker.native?.taskId === heldCard.card) {
+      return snapshot(worker);
+    }
+  }
+
+  async refreshDailyDispatch() {
+    const selected = this.store.workspaces.snapshot().selected;
+    if (!selected) return;
+    const requireScope = () => { this.store.workspaces.requireSelected(selected.id); };
+    for (const managed of this.store.managerDelegations.forWorkspace(selected.id, true)) {
+      if (!managed.dailyPlan) continue;
+      const hold = this.store.dailyPlanReservations.get(managed.requestId);
+      if (!hold || hold.phase === "reconciled") continue;
+      const worker = this.lifecycle.findRequest(managed.requestId);
+      if (worker?.record.source.workspaceId !== selected.id) continue;
+      requireScope();
+      const checked = await this.reconcile(worker, requireScope);
+      if (!checked.record.native && !mayBeAlive(checked.record.ownerPid) &&
+          ["submitting", "uncertain"].includes(checked.record.dispatch)) await this.replayDailyDispatch(checked, managed, requireScope);
+    }
+    requireScope();
+  }
+
+  private async replayDailyDispatch(current: Stored, managed: ManagedDelegation, requireScope: () => void) {
+    const record = current.record;
+    const { adoption, preparedBrief } = record;
+    const held = managed.heldCard;
+    if (!held || !adoption || !preparedBrief) return;
+    const approved = () => confirmedTaskApproval(this.store, record.requestId, record.scopeDigest, Date.now(), "task.delegate", true);
+    const request = approved();
+    if (!request) return;
+    try {
+      const intake = this.heldIntake(managed);
+      if (!intake || !this.matchesHeldCard(held, intake)) return;
+      const plan = await this.plan(request);
+      if (plan.scopeDigest !== record.scopeDigest || plan.board !== record.board) return;
+      const confirmReporting = await observeWorkerScope(managed, this.workers, this.lifecycle,
+        () => this.readGrants(readFileSync(this.authorityFile, "utf8")), this.operatorDigest, true);
+      const descriptor = await this.board.prepareHeldCardAdoption(adoption.operation, {
+        approval: record.scopeDigest, branch: record.branch, card: held.card, checkout: record.path, intakeKey: held.intakeKey,
+        preparedKey: record.id, receiver: record.assignee, revision: record.source.revision, checkoutIdentity: adoption.checkoutIdentity,
+        title: intake.title, instructions: preparedBrief, body: ticketIntakeBody(intake),
+      });
+      if (descriptor.operation !== adoption.operation || descriptor.digest !== adoption.digest) return;
+      if (await this.board.observePreparedWorktree(scope(record))) return; // A late owner receipt gets read back without replay.
+      const observedCheckout = await verifyWorkerPreparation(record);
+      if (!record.staged || !record.staged.ownerIdentity ||
+          fingerprint({ ...observedCheckout, ownerIdentity: record.staged.ownerIdentity }) !== fingerprint(record.staged) ||
+          await inspectWorktreeRetention(record) !== "clean") return;
+      requireScope();
+      const fresh = this.finalAdmission(request, record.taskId);
+      if (fingerprint(fresh) !== fingerprint(plan.admission) || !approved() || !this.matchesHeldCard(held, intake)) return;
+      requireDailyPlanBinding(this.store, this.database, this.board, managed, record.requestId);
+      confirmReporting();
+      const claimed = this.lifecycle.advance(current, { ownerPid: process.pid, dispatch: "uncertain" });
+      if (!claimed) return;
+      const reply = await this.board.adoptPreparedWorktree(descriptor);
+      if ("released" in reply) this.lifecycle.advance(claimed, { dispatch: "queued", native: { taskId: reply.card, status: reply.released } });
+      if ("denied" in reply && this.matchesHeldCard(held, intake)) {
+        this.store.settleDeclinedDailyPlanDispatch(claimed,
+          eventIdSchema.parse(`event_${fingerprint([record.requestId, adoption.operation, adoption.digest, reply.denied])}`));
+      }
+    } catch { /* The same exact approval remains held when recovery is inconclusive. */ }
+  }
+
+  private reconcileDailyPlan(managed: ManagedDelegation, proof: NonNullable<Allocation["adoption"]>,
+    native: { card: string; runId: string; workerId: string }) {
+    if (!managed.dailyPlan) return;
+    const ledger = this.store.dailyPlanReservations;
+    const reservation = ledger.get(managed.requestId);
+    if (!reservation || reservation.phase === "reconciled") return;
+    ledger.reconcile(managed.requestId, { disposition: "completed", native,
+      evidenceId: eventIdSchema.parse(`event_${fingerprint([managed.requestId, proof, native])}`) });
   }
 
   list() {
@@ -627,7 +1222,8 @@ export class HermesWorktreeService implements TaskDelegation {
     if (this.verifying.has(state.record.id) ||
         (latest?.runId === native.runId && !(retry && canRetryVerification(latest)))) return false;
     const started = {
-      runId: native.runId, status: "verifying" as const, detail: "Checking the exact settled worker's changes.",
+      runId: native.runId, attempt: latest?.runId === native.runId ? (latest.attempt ?? 1) + 1 : 1,
+      status: "verifying" as const, detail: "Checking the exact settled worker's changes.",
       ownerPid: process.pid, ...(native.summary && { summary: native.summary }),
       ...(retry && latest?.sourceIdentity && { sourceIdentity: latest.sourceIdentity }),
     };
@@ -637,7 +1233,8 @@ export class HermesWorktreeService implements TaskDelegation {
     const remember = (change: Partial<NonNullable<Allocation["result"]>>) => {
       if (this.closing) return;
       const current = this.lifecycle.find(record.id);
-      if (!current?.record.result || current.record.result.runId !== started.runId || current.record.result.ownerPid !== process.pid) return;
+      if (!current?.record.result || current.record.result.runId !== started.runId ||
+          current.record.result.attempt !== started.attempt || current.record.result.ownerPid !== process.pid) return;
       this.lifecycle.advance(current, { result: { ...current.record.result, ...change } });
     };
     const verify = async () => {
@@ -791,12 +1388,12 @@ export class HermesWorktreeService implements TaskDelegation {
     const expectedCard = managed && originalResumeCard(this.store, record, managed, this.board.intakeBoard);
     let resumeReview: Allocation["resumeReview"];
     if (managed && native.status === "triage" && native.runId && workerSettled && blockLoop && reason) {
-      const owner = await this.board.triageOwner.capability();
+      const owner = await this.board.triageOwner.recoveryCapability();
       const originalScope = expectedCard && triage && triage.title === expectedCard.title && triage.body === expectedCard.body &&
         triage.maxRetries === (expectedCard.adoption ? null : 1);
       const selectedProfile = this.store.managerDelegations.profile(managed.workspaceId);
-      const unavailable = !owner.available || owner.capability !== "conditional-triage-v3"
-        ? "Reviewed resume requires Hermes owner.5 on Windows."
+      const unavailable = !owner.available
+        ? "Install the reviewed Hermes recovery upgrade in System health."
         : !originalScope || selectedProfile?.identity !== managed.profile.identity || !this.workers?.matches(selectedProfile)
           ? "The original prepared card or worker profile could not be verified."
           : undefined;
@@ -808,6 +1405,11 @@ export class HermesWorktreeService implements TaskDelegation {
       : !settled ? "active" : (record.retention === "active" || record.retention === "unverified") ? "review" : record.retention;
     if (!save({ native, resumeReview, dispatch: settled ? "settled" : "queued", retention })) return state;
     if (settled && workerSettled) this.lifecycle.releaseReporting(record.requestId);
+    if (managed?.dailyPlan && settled && workerSettled && native.outcome === "completed" &&
+        record.adoption?.card === native.taskId && native.runId) {
+      this.reconcileDailyPlan(managed, record.adoption,
+        { card: native.taskId, runId: native.runId, workerId: record.id });
+    }
     if (settledFailure) {
       this.store.managerCollaborations.settle(record.requestId, "failed", "The exact native worker settled without a successful handoff. Request a new approved attempt.");
       return state;
@@ -863,12 +1465,12 @@ export class HermesWorktreeService implements TaskDelegation {
   }
 }
 
-export async function hermesWorktreesFromEnv(workers?: WorkerProfileAuthority, workflows?: ManagerWorkflow) {
+export async function hermesWorktreesFromEnv(workers?: WorkerProfileAuthority, workflows?: ManagerWorkflow, jiraAdmission?: ReadHeldJiraAdmission) {
   const { PRAXIS_HERMES_WORKTREES_FILE: file, PRAXIS_MCP_CONFIG_FILE: authorityFile, PRAXIS_OPERATOR_TOKEN_DIGEST: operatorDigest,
     PRAXIS_KANBAN_HERMES_HOME: home, PRAXIS_KANBAN_HERMES_RUNTIME_HOME: runtimeHome, PRAXIS_KANBAN_BOARD: board,
     PRAXIS_KANBAN_HERMES_RELEASE_ROOT: releaseRoot } = process.env;
   if ((!file && !workers) || (file && !isAbsolute(file)) || !authorityFile || !operatorDigest || !home) return;
   const { database } = mcpAuthoritySchema.parse(JSON.parse(await readFile(authorityFile, "utf8")));
   const kanban = new HermesKanban({ executable: process.env.PRAXIS_KANBAN_HERMES_BIN ?? "hermes", home, runtimeHome, board, releaseRoot });
-  return new HermesWorktreeService(file ? resolve(file) : undefined, resolve(authorityFile), resolve(database), operatorDigest, kanban, workers, workflows);
+  return new HermesWorktreeService(file ? resolve(file) : undefined, resolve(authorityFile), resolve(database), operatorDigest, kanban, workers, workflows, jiraAdmission);
 }

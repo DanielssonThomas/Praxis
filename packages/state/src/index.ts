@@ -26,7 +26,7 @@ import { CompletionActuals } from "./completion-actuals.js";
 export { TicketForecasts } from "./ticket-forecasts.js";
 import { initializeWorkspaces, WorkspaceRegistry, WorkspaceRegistryError } from "./workspaces.js";
 import { initializeWorkerWorktrees, WorkerWorktrees, type WorkerCardAdoption } from "./worker-worktrees.js";
-export type { ManagedWorkerResult } from "./worker-worktrees.js";
+export type { ManagedWorkerResult, WorkerArchiveRequest } from "./worker-worktrees.js";
 export { workerDispatchScope } from "./worker-worktrees.js";
 import { initializeProviderInvestigations, ProviderInvestigations, InvestigationStoreError } from "./provider-investigation.js";
 import { WorkspaceRelocationConflict } from "./workspace-relocations.js";
@@ -42,7 +42,7 @@ export type {
 } from "./manager-collaborations.js";
 import type { ManagedDelegation, PreparedWorkerProfile } from "./manager-delegations.js";
 export { managementWorkSchema } from "./management.js";
-export type { ManagedDelegation, ManagedWorkflowAdoption, PreparedWorkerProfile } from "./manager-delegations.js";
+export type { HeldJiraAdmission, ManagedDelegation, ManagedWorkflowAdoption, PreparedWorkerProfile } from "./manager-delegations.js";
 export type { ManagementClaim, ManagementEntry, ManagementWork } from "./management.js";
 export { WorkspaceRegistryError } from "./workspaces.js";
 export { InvestigationStoreError } from "./provider-investigation.js";
@@ -390,6 +390,7 @@ export class OperationalStore {
       adoption?: WorkerCardAdoption) {
     const delegations = this.managerDelegations;
     const lifecycle = this.workerWorktrees;
+    const reservations = delegations.request(current.record.requestId)?.dailyPlan && this.dailyPlanReservations;
     return this.#transaction(() => {
       const enrollment = delegations.request(current.record.requestId);
       if (!enrollment || enrollment.taskId !== current.record.taskId || enrollment.sessionId !== current.record.sessionId) {
@@ -403,7 +404,31 @@ export class OperationalStore {
         throw new OperationalStoreError("invalid_record", "The prepared dispatch is missing its exact held-card adoption.");
       }
       authorize();
-      return lifecycle.advance(current, { dispatch: "submitting", preparedBrief: brief, ...(adoption && { adoption }) });
+      if (enrollment.dailyPlan && (!held || !reservations?.reserveForDispatch({
+        ...enrollment.dailyPlan.hold, requestId: enrollment.requestId,
+      }, enrollment.dailyPlan.allowance))) return;
+      const submitting = lifecycle.advance(current, { dispatch: "submitting", preparedBrief: brief, ...(adoption && { adoption }) });
+      if (!submitting && enrollment.dailyPlan) {
+        throw new OperationalStoreError("identity_conflict", "The daily plan dispatch claim is no longer current.");
+      }
+      return submitting;
+    });
+  }
+
+  settleDeclinedDailyPlanDispatch(current: Parameters<WorkerWorktrees["advance"]>[0], evidenceId: ReturnType<typeof eventIdSchema.parse>) {
+    const reservations = this.dailyPlanReservations;
+    const lifecycle = this.workerWorktrees;
+    const { requestId, dispatch, adoption } = current.record;
+    if (!adoption || (dispatch !== "submitting" && dispatch !== "uncertain")) return;
+    return this.#transaction(() => {
+      if (reservations.get(requestId)?.phase !== "uncertain") return;
+      const stopped = lifecycle.advance(current, {
+        dispatch: "unsubmitted", adoption: undefined, preparation: "interrupted", retention: "unverified",
+      });
+      if (!stopped) return;
+      reservations.reconcileCurrent(requestId, { disposition: "no-start", evidenceId });
+      lifecycle.releaseReporting(requestId);
+      return stopped;
     });
   }
 

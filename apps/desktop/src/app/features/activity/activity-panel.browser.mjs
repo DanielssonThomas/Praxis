@@ -12,6 +12,7 @@ function installActivityFixture() {
     unlocked: false,
     decisions: [],
     feed: [],
+    operations: [],
   };
   window.__TAURI_INTERNALS__ = {
     async invoke(command, args) {
@@ -27,6 +28,14 @@ function installActivityFixture() {
         case "read_activity":
           if (fixture.unlocked) return structuredClone(fixture.feed);
           throw { code: "locked", message: "Unlock activity first." };
+        case "read_activity_operations":
+          if (!fixture.unlocked) throw { code: "locked", message: "Unlock activity first." };
+          return {
+            workspaceId: "workspace_fixture",
+            operations: structuredClone((args.operationId
+              ? fixture.operations.filter(({ operationId }) => operationId === args.operationId)
+              : [...new Map(fixture.operations.map((entry) => [entry.operationId, entry])).values()]).toReversed()),
+          };
         case "decide_activity": {
           const { request } = args;
           fixture.decisions.push(structuredClone(request));
@@ -34,7 +43,7 @@ function installActivityFixture() {
           if (card?.phase.state !== "attention" || card.phase.approval.id !== request.approvalId) {
             throw { code: "conflict", message: "This approval no longer matches the reviewed action." };
           }
-          const status = { "task.delegate": "running", "task.resume": "queued" }[card.action.kind] ?? "stopping";
+          const status = card.action.kind === "task.resume" ? "queued" : (card.action.kind === "task.delegate" ? "running" : "stopping");
           card.phase = request.decision === "deny" ? { state: "denied" }
             : { state: "resolved", native: { status } };
           return structuredClone(card);
@@ -105,33 +114,78 @@ test("Activity identifies delegated Codex work in review and after approval", as
   assert.deepEqual(await decisions(page), [{ requestId, approvalId, decision: "approve" }]);
 });
 
-test("Activity shows the original transient attempt and exact guidance through resume approval", async (t) => {
-  const page = await openActivity(t, { width: 1120, height: 760 }, "activity-transient-resume");
-  const card = { ...pending(), requestId: "event_transient_resume", targetName: "Complete the held fixture marker",
-    action: { kind: "task.resume", target: { kind: "task", id: "task_fixture_marker" } },
-    resumeReview: { role: "fixture-worker", nativeId: "t_12345678", runId: "46", blockKind: "transient",
-      reason: "The marker needs an approved recovery value.", guidance: "Keep the original marker-only scope.", jiraIssueId: "12345" } };
+test("operation review shows the exact scope and who can decide when price is unknown", async (t) => {
+  const page = await openActivity(t, { width: 1120, height: 760 }, "operation-review-unknown-price");
+  const card = { ...pending(), targetName: "Restore catalog search", scope: {
+    workspace: "workspace_fixture", repository: "repository_fixture", checkout: "checkout_fixture",
+    base: "main", revision: "a".repeat(40), profile: "reviewed-worker",
+    provider: "custom", model: "fixture-model", ownedPaths: ["src/index.ts"],
+  } };
   await setFeed(page, card);
   await unlock(page);
   await inbox(page).getByRole("button", { name: "Review", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Review request", exact: true });
-  await dialog.getByText("Repeated transient block", { exact: true }).waitFor();
-  await dialog.getByText("fixture-worker · Hermes card t_12345678 · attempt 46", { exact: true }).waitFor();
-  await dialog.getByText(card.resumeReview.reason, { exact: true }).waitFor();
-  await dialog.getByText(card.resumeReview.guidance, { exact: true }).waitFor();
-  await dialog.getByText(card.resumeReview.jiraIssueId, { exact: true }).waitFor();
-  await capture(page, "activity-transient-resume");
-  const approval = dialog.getByRole("button", { name: "Approve once", exact: true });
-  await setFeed(page, { ...card, resumeReview: { ...card.resumeReview, guidance: "Different recovery guidance." } });
-  const staleNotice = dialog.getByText("Approval details changed. Close this review and open the current request.", { exact: true });
-  await staleNotice.waitFor();
-  assert.equal(await approval.isDisabled(), true);
-  assert.deepEqual(await decisions(page), []);
-  await setFeed(page, card);
-  await staleNotice.waitFor({ state: "hidden" });
-  await approval.click();
-  await dialog.getByText("Hermes released the original card for its dispatcher.", { exact: true }).waitFor();
-  assert.deepEqual(await decisions(page), [{ requestId: card.requestId, approvalId, decision: "approve" }]);
+  await dialog.getByText("Estimated spend", { exact: true }).waitFor();
+  await dialog.getByText("Unknown price", { exact: true }).waitFor();
+  await dialog.getByText("Local operator", { exact: true }).waitFor();
+  await dialog.getByText(card.action.target.id, { exact: true }).waitFor();
+  await dialog.getByText(card.scope.revision, { exact: true }).waitFor();
+  await dialog.getByText("Operation details", { exact: true }).click();
+  await dialog.getByText(card.scope.checkout, { exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "Close review" }).focus();
+  await setFeed(page, { ...card, ticket: {
+    nativeId: "t_11223344", estimate: { currency: "USD", low: 0.1, high: 0.2, revision: 3 },
+  } });
+  await dialog.getByText(/Forecast revision 3/).waitFor();
+  await assertFocus(dialog.getByRole("button", { name: "Close review" }));
+  await dialog.getByRole("button", { name: "Deny", exact: true }).click();
+  await dialog.getByText("Denied", { exact: true }).waitFor();
+  assert.deepEqual(await decisions(page), [{ requestId, approvalId, decision: "deny" }]);
+});
+
+test("operation history retains the same identity and announces recovery without moving focus", async (t) => {
+  const page = await openActivity(t, { width: 1120, height: 760 }, "operation-history-recovery");
+  const id = "operation_manager_skills_fixture";
+  await page.evaluate((operationId) => {
+    window.activityFixture.operations = [{
+      operationId, sequence: "1", attempt: 1, occurredAt: "2026-12-04T10:00:00Z", kind: "failure", stage: "discovery",
+      details: { reason: "unavailable" }, nextAction: "retry",
+    }];
+  }, id);
+  await unlock(page);
+  const history = inbox(page).getByRole("region", { name: "Operation history", exact: true });
+  await history.getByText("Failed", { exact: true }).waitFor();
+  await history.getByRole("button", { name: "Open operation history" }).press("Enter");
+  const heading = history.getByRole("heading", { name: "Operation history", exact: true });
+  await assertFocus(heading);
+  const details = history.getByText("Operation details", { exact: true }).first();
+  await details.click();
+  await history.getByText(id, { exact: true }).waitFor();
+  const button = history.getByRole("button", { name: "Show recent operations" });
+  await details.focus();
+  await page.evaluate(() => {
+    const prior = window.activityFixture.operations[0];
+    window.activityFixture.operations.push({ ...prior, sequence: "2", attempt: 2, kind: "recovery",
+      occurredAt: "2026-12-04T10:00:01Z", nextAction: "wait", details: undefined });
+  });
+  await history.getByText("Retry started", { exact: true }).waitFor();
+  const original = history.getByRole("article").filter({ hasText: "Failed" });
+  await assertFocus(original.getByText("Operation details", { exact: true }));
+  await original.getByText(id, { exact: true }).waitFor();
+  await button.press("Enter");
+  await history.getByRole("button", { name: "Open operation history" }).waitFor();
+  await assertFocus(heading);
+  const recent = history.getByRole("article").filter({ hasText: "Retry started" });
+  await recent.getByText("Operation details", { exact: true }).click();
+  await page.evaluate(() => {
+    const [prior] = window.activityFixture.operations;
+    window.activityFixture.operations.push({ ...prior, operationId: "operation_preparation_preference_other",
+      sequence: "3", attempt: 1, kind: "success", nextAction: "none", details: undefined });
+  });
+  await history.getByText("Preparation preferences", { exact: true }).waitFor();
+  await assertFocus(recent.getByText("Operation details", { exact: true }));
+  await inbox(page).getByRole("button", { name: "Lock activity" }).click();
+  await history.waitFor({ state: "hidden" });
 });
 
 test("closed Activity announces newly pending approvals across routes and clears them on lock", async (t) => {
@@ -287,4 +341,33 @@ test("the deadline disables both decisions before the authoritative phase catche
   await assertFocus(inbox(page).getByRole("button", { name: "Review", exact: true }));
   assert.equal(await activity(page).getAttribute("aria-describedby"), null);
   assert.deepEqual(await decisions(page), []);
+});
+
+test("Activity shows the original transient attempt and exact guidance through resume approval", async (t) => {
+  const page = await openActivity(t, { width: 1120, height: 760 }, "activity-transient-resume");
+  const card = { ...pending(), requestId: "event_transient_resume", targetName: "Complete the held fixture marker",
+    action: { kind: "task.resume", target: { kind: "task", id: "task_fixture_marker" } },
+    resumeReview: { role: "fixture-worker", nativeId: "t_12345678", runId: "46", blockKind: "transient",
+      reason: "The marker needs an approved recovery value.", guidance: "Keep the original marker-only scope.", jiraIssueId: "12345" } };
+  await setFeed(page, card);
+  await unlock(page);
+  await inbox(page).getByRole("button", { name: "Review", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Review request", exact: true });
+  await dialog.getByText("Repeated transient block", { exact: true }).waitFor();
+  await dialog.getByText("fixture-worker · Hermes card t_12345678 · attempt 46", { exact: true }).waitFor();
+  await dialog.getByText(card.resumeReview.reason, { exact: true }).waitFor();
+  await dialog.getByText(card.resumeReview.guidance, { exact: true }).waitFor();
+  await dialog.getByText(card.resumeReview.jiraIssueId, { exact: true }).waitFor();
+  await capture(page, "activity-transient-resume");
+  const approval = dialog.getByRole("button", { name: "Approve once", exact: true });
+  await setFeed(page, { ...card, resumeReview: { ...card.resumeReview, guidance: "Different recovery guidance." } });
+  const staleNotice = dialog.getByText("Approval details changed. Close this review and open the current request.", { exact: true });
+  await staleNotice.waitFor();
+  assert.equal(await approval.isDisabled(), true);
+  assert.deepEqual(await decisions(page), []);
+  await setFeed(page, card);
+  await staleNotice.waitFor({ state: "hidden" });
+  await approval.click();
+  await dialog.getByText("Hermes released the original card for its dispatcher.", { exact: true }).waitFor();
+  assert.deepEqual(await decisions(page), [{ requestId: card.requestId, approvalId, decision: "approve" }]);
 });

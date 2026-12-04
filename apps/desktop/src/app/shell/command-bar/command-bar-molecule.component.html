@@ -6,6 +6,9 @@
       <details><summary>Skill lookup details</summary>{{ diagnostic }}</details>
       <button praxisButton type="button" (click)="focus(); skillCommandsRequested.emit()">Retry skills</button>
     }
+    @if (managerContext()?.skillOperation; as operation) {
+      <button praxisButton type="button" (click)="operationRequested.emit(operation)">Open skill lookup history in Activity</button>
+    }
     @if (matches().length) {
       <div class="suggestions">
         <div class="suggestion-header">

@@ -11,21 +11,22 @@ import {
 import { isPhysicalPath, present } from "./hermes-profile-setup.mjs";
 import { hermesCodexModelCatalog, hermesCodexSignInStatus } from "./desktop-setup-models.mjs";
 import {
-  providerReady, provisionProfile, readLocalFile,
+  profileConnectionReceipt, providerReady, provisionProfile, readLocalFile, recoverOwnedProfileConnections, updateOwnedProfileConnections,
   workerProfile, writeLocalFile,
 } from "./desktop-setup-profiles.mjs";
 import {
-  detectHermesCodexSignIn, hermesRoots, hostedModelCatalog, installedAgentTools, selectedSetupProfiles,
-  setupProviderOptions, SetupProviderError,
+  detectHermesCodexSignIn, existingHermesHomes, hermesRoots, hostedModelCatalog, installedAgentTools, likelyWorkspaceProjects, selectedSetupProfiles,
+  setupProviderOptions, SetupProviderError, testSetupProviderConnection,
 } from "./desktop-setup-providers.mjs";
 import {
   connectionFile, externalWorkspace, managedPolicyReady, managerHome, mcpEndpoint, newConnection, prepareManagerAccess,
   readConnection, workerHome, writeAuthority,
 } from "./desktop-setup-runtime.mjs";
 import {
-  checkSharedCodexTargets, ownsSharedCodexProfile, provisionSharedCodexProfile, sharedCodexProfileReady,
+  checkSharedCodexTargets, ownsSharedCodexProfile, provisionSharedCodexProfile, sharedCodexProfileDirectory, sharedCodexProfileReady,
 } from "./desktop-setup-shared-codex.mjs";
 import { prepareManagerRoot } from "./install-hermes-manager.mjs";
+import { desktopRecovery } from "./desktop-setup-recovery.mjs";
 import { AgentImportError, approveAgentImport, inspectAgentImport } from "./desktop-setup-import.mjs";
 import {
   applySetupAgentImport, readAgentImportReceipt,
@@ -63,6 +64,24 @@ function validManagerProfile(profile) {
   return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(profile) && !["default", workerProfile].includes(profile) && profile.length <= 64;
 }
 
+function providerHomes(state) {
+  const existing = existingHermesHomes();
+  if (!state?.prepared || state.sharedCodexHome) return { homes: existing };
+  const prepared = { manager: join(managerHome(root), "profiles", state.managerProfile),
+    worker: join(workerHome(root), "profiles", workerProfile) };
+  return { homes: [prepared.manager, ...existing], prepared };
+}
+
+async function qualifiedConnectionProfiles(state) {
+  const dedicated = providerHomes(state).prepared;
+  return Promise.all([["manager", state.managerProfile], ["worker", workerProfile]].map(async ([role, name]) => {
+    const directory = state.sharedCodexHome ? sharedCodexProfileDirectory(state, name) : dedicated[role];
+    const owned = state.sharedCodexHome ? await ownsSharedCodexProfile(state, name)
+      : await isPhysicalPath(directory) && await readLocalFile(join(directory, `.praxis-${role}-seeded`)) === "1\n";
+    if (!owned) throw new SetupProviderError("Praxis could not verify ownership of both managed profiles.");
+    return { role, directory };
+  }));
+}
 function agentImportTargets(profile, sharedHome) {
   if (!validManagerProfile(profile)) return [];
   const paths = sharedHome ? [sharedHome, sharedHome] : [managerHome(root), workerHome(root)];
@@ -77,18 +96,21 @@ async function inspect(problem = null, verifiedProviders = false) {
   const manual = externalWorkspace();
   const state = manual ? undefined : await readConnection(root);
   const codex = manual ? Promise.resolve({ found: false }) : detectCodex(state);
-  const [hermes, systemNodeVersion, axiomReady, installedTools, providers, hermesCodex] = await Promise.all([
+  const [hermes, systemNodeVersion, axiomReady, installedTools, providers, hermesCodex, likelyProjects] = await Promise.all([
     nativeHermesHome().then((home) => inspectHermes(root, state, home)), systemNode(), policyInstalled(bundledPolicy),
     installedAgentTools(), manual ? [] : codex.then(({ sharedHome }) =>
-      setupProviderOptions(fetch, !state?.prepared || state.sharedCodexHome === sharedHome ? sharedHome : undefined)), codex,
+      setupProviderOptions(fetch, !state?.prepared || state.sharedCodexHome === sharedHome ? sharedHome : undefined,
+        providerHomes(state))), codex, likelyWorkspaceProjects(),
   ]);
   const installed = Boolean(state?.prepared);
   const repairPolicy = installed && settings.policy.axiomEnabled && !await managedPolicyReady(root, state);
   const policyProblem = settings.policy.axiomEnabled && !axiomReady ? packagedPolicyProblem
     : repairPolicy ? managedPolicyProblem : null;
   const managerProfile = state?.managerProfile ?? settings.manager.profile;
-  const profilesReady = verifiedProviders || Boolean(state?.managerModelReady && state.workerModelReady &&
-    hermes.ready && (await verifyProviders(state, hermes.binary)).every(Boolean));
+  const [managerModelReady, workerModelReady] = verifiedProviders ? [true, true]
+    : state && hermes.ready && (state.managerModelReady || state.workerModelReady)
+      ? await verifyProviders(state, hermes.binary) : [false, false];
+  const profilesReady = managerModelReady && workerModelReady;
   const provider = profilesReady ? "ready" : "choose";
   const sharedHome = state?.sharedCodexHome ?? (!state?.prepared ? hermesCodex.sharedHome : undefined);
   const [agentImport, linkedAgentImport, agentImportReceipt] = manual ? [null, null, null] : await Promise.all([
@@ -102,8 +124,11 @@ async function inspect(problem = null, verifiedProviders = false) {
     hermesCodexSignIn: hermesCodex.found,
     axiomRequired: settings.policy.axiomEnabled, axiomReady, managerProfile, managerReady: installed,
     workerProfile, workerReady: installed && state.installWorker, localAccessReady: installed && !repairPolicy,
+    managerModelReady, workerModelReady, likelyProjects,
     provider, installedTools, providers, agentImport, linkedAgentImport,
-    useLinkedAgentImport: Boolean(state?.sharedCodexHome), agentImportReceipt, manual, problem: problem ?? policyProblem,
+    useLinkedAgentImport: Boolean(state?.sharedCodexHome), agentImportReceipt, manual,
+    problem: problem ?? policyProblem ?? (state && await readLocalFile(profileConnectionReceipt(root))
+      ? "The previous connection update was interrupted. Approve Setup or a connection update to restore it." : null),
   };
 }
 
@@ -189,23 +214,40 @@ async function readModels(selection) {
       return { models: catalog?.models ?? [], live: false,
         problem: "Hermes could not confirm your account’s model list. Refresh the models to try again." };
     }
-    return { models: await hostedModelCatalog(selection?.kind, selection?.apiKey), live: true, problem: null };
+    const state = await readConnection(root);
+    return { models: await hostedModelCatalog(selection?.kind, selection?.apiKey, fetch, providerHomes(state).homes), live: true, problem: null };
   } catch (error) {
     return { models: [], live: false, problem: error instanceof SetupProviderError ? error.message
       : "The model catalog is temporarily unavailable. Try refreshing the models." };
   }
 }
 
-async function prepareCodexLogin(install, progress) {
+async function testConnection(selection) {
+  const state = await readConnection(root);
+  const checkCodex = async () => {
+    const { sharedHome } = await detectCodex(state);
+    const home = state?.prepared ? state.sharedCodexHome === sharedHome && sharedHome : sharedHome;
+    if (!home) return;
+    return await readCodexModels(home, state) ?? { models: [], live: false };
+  };
+  return testSetupProviderConnection(selection, fetch, checkCodex, providerHomes(state));
+}
+
+async function prepareCodexLogin(install, progress, repair = false) {
   try {
     progress("checkingHermes");
-    if (externalWorkspace() || (await readConnection(root))?.prepared) {
+    const state = await readConnection(root);
+    if (externalWorkspace() || (!repair && state?.prepared)) {
       throw new SetupProviderError("This workspace already has a configured connection.");
     }
-    if ((await detectCodex()).sharedHome) return { signedIn: true };
-    const home = await nativeHermesHome();
+    if (repair && (!state?.prepared || !state.sharedCodexHome ||
+        !(await Promise.all([state.managerProfile, workerProfile].map((profile) => ownsSharedCodexProfile(state, profile)))).every(Boolean))) {
+      throw new SetupProviderError("The existing Praxis connection does not own both linked Hermes Codex profiles.");
+    }
+    if (!repair && (await detectCodex()).sharedHome) return { signedIn: true };
+    const home = repair ? state.sharedCodexHome : await nativeHermesHome();
     if (!home || home === dirname(home)) throw new Error("Invalid Hermes home.");
-    const hermes = await inspectHermes(root, undefined, home);
+    const hermes = await inspectHermes(root, repair ? state : undefined, home);
     const candidates = hermes.binary ? [hermes.binary, ...hermes.candidates] : hermes.candidates;
     let python = await hermesPython(home, candidates);
     if (install && (!python || !hermes.ready)) {
@@ -217,7 +259,7 @@ async function prepareCodexLogin(install, progress) {
     }
     if (!python) throw new SetupProviderError("Praxis could not start sign-in with the existing Hermes tools. Approve installation of a compatible Hermes runtime to continue.");
     progress("preparingSignIn");
-    if (await present(join(home, "auth.json")) && await hermesCodexSignInStatus(python, home)) return { signedIn: true };
+    if (!repair && await present(join(home, "auth.json")) && await hermesCodexSignInStatus(python, home)) return { signedIn: true };
     await mkdir(home, { recursive: true, mode: 0o700 });
     if (!await isPhysicalPath(home)) throw new Error("The Hermes home is redirected.");
     return { python, home };
@@ -226,7 +268,7 @@ async function prepareCodexLogin(install, progress) {
   }
 }
 
-async function apply(selection, agentImport, progress) {
+async function apply(selection, agentImport, progress, connectionUpdate) {
   progress("checkingRequirements");
   if (externalWorkspace()) return inspect("This desktop already uses a manually configured connection.");
   let problem = "Praxis could not prepare the local setup folder.";
@@ -242,20 +284,30 @@ async function apply(selection, agentImport, progress) {
         throw new DesktopPolicyError(packagedPolicyProblem);
       }
       let state = await readConnection(root);
+      if (connectionUpdate && (!state?.prepared || !selection || agentImport)) {
+        throw new SetupProviderError("Choose a provider for the existing managed profiles before approving a connection update.");
+      }
       if (state && state.managerProfile !== profile) {
         problem = "Restore the Manager profile name originally prepared for this device before retrying.";
         throw new Error("Managed profile name changed.");
       }
+      let profiles;
+      if (connectionUpdate || await readLocalFile(profileConnectionReceipt(root))) {
+        problem = "Praxis could not recover the previous managed connection update.";
+        if (!state?.prepared) throw new Error("The recorded update has no prepared profiles.");
+        profiles = await qualifiedConnectionProfiles(state);
+        await recoverOwnedProfileConnections(root, profiles);
+      }
       const codex = selection?.kind === "hermesCodex" ? await detectCodex(state) : undefined;
       const importTargets = agentImportTargets(profile, state?.sharedCodexHome ?? codex?.sharedHome);
-      const importApproval = await approveAgentImport({ root, targets: importTargets, choice: agentImport });
+      const importApproval = connectionUpdate ? null : await approveAgentImport({ root, targets: importTargets, choice: agentImport });
       progress("checkingProvider");
       if (!selection && !(state?.managerModelReady && state.workerModelReady)) {
         throw new SetupProviderError("Choose a model provider for the Manager and Worker.");
       }
       const models = selection ? await selectedSetupProfiles(selection, fetch, codex && {
         sharedHome: codex.sharedHome, models: () => readCodexModels(codex.sharedHome, state),
-      }) : undefined;
+      }, { ...providerHomes(state), requireLive: connectionUpdate }) : undefined;
       const selectedCodexHome = models?.sharedCodexHome;
       if (selection && state?.sharedCodexHome && state.sharedCodexHome !== selectedCodexHome) {
         throw new SetupProviderError("This setup already uses profiles in the linked Hermes home. Restore its saved Codex sign-in to continue.");
@@ -267,6 +319,19 @@ async function apply(selection, agentImport, progress) {
       const hermes = await inspectHermes(root, state, selectedCodexHome ?? await nativeHermesHome());
       let { launcher, binary } = hermes;
       let portableHermes = hermes.portable ?? false;
+      if (connectionUpdate) {
+        if (!hermes.ready || launcher !== state.binary) {
+          throw new SetupProviderError("Restore the Hermes runtime used by these profiles before updating their connection.");
+        }
+        problem = "Praxis could not update both managed model profiles. Check the connection and try again.";
+        await updateOwnedProfileConnections(root, profiles.map(({ role, directory }) => ({ directory, provider: models[role] })), async () => {
+          progress("verifyingProfiles");
+          if (!(await verifyProviders(state, binary)).every(Boolean)) {
+            throw new SetupProviderError("Hermes could not verify both updated profiles. The previous connections were restored.");
+          }
+        });
+        return inspect(null, true);
+      }
       if (!hermes.ready) {
         problem = "Praxis could not download or prepare Hermes Agent. Check the network connection and try again.";
         binary = await prepareHermesRuntime(root, progress);
@@ -361,7 +426,7 @@ async function readSelection(allowImport = false) {
     if (selection.provider !== null && typeof selection.provider?.kind !== "string") {
       throw new Error("The approved setup selection is invalid.");
     }
-    return { provider: selection.provider, agentImport: selection.agentImport };
+    return { provider: selection.provider, agentImport: selection.agentImport, connectionUpdate: selection.connectionUpdate === true };
   }
   if (selection !== null && (typeof selection !== "object" || typeof selection.kind !== "string")) {
     throw new Error("The approved setup selection is invalid.");
@@ -376,13 +441,17 @@ try {
   const progress = stream ? (stage) => console.log(JSON.stringify({ setupProgress: stage })) : () => {};
   if (action === "inspect" && !flags.length) console.log(JSON.stringify(await inspect()));
   else if (action === "models" && !flags.length) console.log(JSON.stringify(await readModels(await readSelection())));
+  else if (action === "test-connection" && !flags.length) console.log(JSON.stringify(await testConnection(await readSelection())));
+  else if (action === "recovery" && (!flags.length || (flags.length === 1 && flags[0] === "--approved"))) {
+    console.log(JSON.stringify(await desktopRecovery(root, flags.length === 1, qualifiedConnectionProfiles)));
+  }
   else if (action === "prepare-codex" && options[0] === "--approved" &&
-    (options.length === 1 || (options.length === 2 && options[1] === "--install"))) {
-    console.log(JSON.stringify(await prepareCodexLogin(options.includes("--install"), progress)));
+    (options.length === 1 || (options.length === 2 && ["--install", "--repair"].includes(options[1])))) {
+    console.log(JSON.stringify(await prepareCodexLogin(options.includes("--install"), progress, options.includes("--repair"))));
   }
   else if (action === "apply" && options.length === 1 && options[0] === "--approved") {
-    const { provider, agentImport } = await readSelection(true);
-    console.log(JSON.stringify(await apply(provider, agentImport, progress)));
+    const { provider, agentImport, connectionUpdate } = await readSelection(true);
+    console.log(JSON.stringify(await apply(provider, agentImport, progress, connectionUpdate)));
   } else {
     console.error("Praxis setup requires explicit approval before it can install or configure anything.");
     process.exitCode = 1;
