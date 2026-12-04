@@ -262,7 +262,7 @@ function workerProfileAuthority(binary, releaseRoot, runtimeHome, dispatcherHome
 }
 
 export async function restoreDesktopConnection(root, mirrorChanges) {
-  if (externalWorkspace()) return;
+  if (externalWorkspace() || await readLocalFile(profileConnectionReceipt(root))) return;
   const state = await readConnection(root);
   if (!state?.prepared || !state.managerModelReady) return;
   const { policy } = await readSettings(settingsPath());

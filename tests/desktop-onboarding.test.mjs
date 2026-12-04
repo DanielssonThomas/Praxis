@@ -13,7 +13,7 @@ import { defaultSettings } from "@praxis/settings";
 import { hermesPython, resolveHermesExecutable } from "../scripts/desktop-setup-hermes.mjs";
 import { detectHermesCodexSignIn, hostedModelCatalog, selectedSetupProfiles, setupProviderOptions } from "../scripts/desktop-setup-providers.mjs";
 import * as setupProviders from "../scripts/desktop-setup-providers.mjs";
-import { prepareManagerAccess } from "../scripts/desktop-setup-runtime.mjs";
+import { prepareManagerAccess, restoreDesktopConnection } from "../scripts/desktop-setup-runtime.mjs";
 import { approveAgentImport, inspectAgentImport, withApprovedAgentImport } from "../scripts/desktop-setup-import.mjs";
 
 const execute = promisify(execFile);
@@ -183,14 +183,25 @@ test("an explicit connection update writes both existing profiles or restores th
     assert.equal(await readFile(join(directory, "config.yaml"), "utf8"), config);
     assert.equal(await readFile(join(directory, ".env"), "utf8"), env);
   }
-  const child = "import { updateOwnedProfileConnections } from " +
-    JSON.stringify(new URL("../scripts/desktop-setup-profiles.mjs", import.meta.url).href) + "; " +
-    "await updateOwnedProfileConnections(" + JSON.stringify(root) + ", " + JSON.stringify(profiles) +
-    ", async () => process.exit(83));";
+  const child = `
+    import fs from "node:fs/promises";
+    import { syncBuiltinESMExports } from "node:module";
+    import { join } from "node:path";
+    const root = ${JSON.stringify(root)};
+    const rename = fs.rename;
+    fs.rename = async (source, destination) => {
+      if (destination === join(root, "worker", ".env")) process.exit(83);
+      return rename(source, destination);
+    };
+    syncBuiltinESMExports();
+    const { updateOwnedProfileConnections } = await import(${JSON.stringify(new URL("../scripts/desktop-setup-profiles.mjs", import.meta.url).href)});
+    await updateOwnedProfileConnections(root, ${JSON.stringify(profiles)}, async () => {});
+  `;
   await assert.rejects(execute(process.execPath, ["--input-type=module", "--eval", child]), { code: 83 });
-  for (const { directory, role } of profiles) {
-    assert.match(await readFile(join(directory, ".env"), "utf8"), new RegExp("next-" + role));
-  }
+  assert.match(await readFile(join(root, "manager", ".env"), "utf8"), /next-manager/);
+  assert.match(await readFile(join(root, "worker", ".env"), "utf8"), /original-worker/);
+  await writeFile(join(root, "connection.json"), "fixture asserts that startup leaves this file unread");
+  assert.equal(await restoreDesktopConnection(root), undefined);
   await recoverOwnedProfileConnections(root, profiles);
   for (const { directory, config, env } of profiles) {
     assert.equal(await readFile(join(directory, "config.yaml"), "utf8"), config);
