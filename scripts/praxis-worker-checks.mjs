@@ -1,6 +1,7 @@
 // Fixed Windows prepared-worker check path. No caller-supplied output path or shell commands.
 import assert from 'node:assert/strict';
 import { checkpointInput } from '../packages/mcp/src/worker-checkpoint.ts';
+import { desktopBrowserSelector, runBrowser } from './praxis-worker-browser-checks.mjs';
 import { runNative } from './praxis-worker-native-checks.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -52,12 +53,20 @@ function materialize(build) {
   assert.equal(pos,data.length);
 }
 
-function run() {
+async function run() {
   assert.ok(process.platform==='win32' && /^[A-Z]:\\/i.test(source), 'Use a prepared local Windows worktree');
-  const native = process.argv.length === 4 && process.argv[3] === '--native';
-  const checkpoint = process.argv.length === 6 && process.argv[3] === '--checkpoint';
-  assert.ok(native || checkpoint || process.argv.length === 3, 'Expected a full revision and optional --native or --checkpoint <capture-id> <input-digest>'); assert.match(revision,/^[0-9a-f]{40}$/);
-  const [captureId, digest] = process.argv.slice(4);
+  const options = process.argv.slice(3);
+  const browser = options.at(-2) === '--browser';
+  const selector = browser ? options.pop() : undefined;
+  if (browser) {
+    options.pop();
+    assert.ok(desktopBrowserSelector(selector), 'Select one desktop .browser.mjs file under apps/desktop/src/app');
+  }
+  const native = !browser && options.length === 1 && options[0] === '--native';
+  const checkpoint = options.length === 3 && options[0] === '--checkpoint';
+  assert.ok(native || checkpoint || options.length === 0, 'Expected a full revision, optionally --native or --checkpoint <capture-id> <input-digest>, and an optional --browser <desktop-test>');
+  assert.match(revision,/^[0-9a-f]{40}$/);
+  const [, captureId, digest] = options;
   if (checkpoint) { assert.match(captureId,/^[0-9a-f]{64}$/); assert.match(digest,/^[0-9a-f]{64}$/); }
   directory(source); assert.match(basename(source),/^worker_[0-9a-f]{64}$/);
   const parent = dirname(source), managed = dirname(parent);
@@ -72,14 +81,25 @@ function run() {
   const identity = lstatSync(run,{bigint:true});
   const owned = () => { directory(run); const current=lstatSync(run,{bigint:true}); assert.ok(identity.ino && current.ino===identity.ino && current.dev===identity.dev,'Validation directory replaced'); };
   const build = join(run,'src'), tmp = join(run,'tmp'), receiptPath = join(run,'receipt.json');
-  const receipt = { revision, ...(checkpoint && {kind:'worker_outcome', captureId, digest}), status:'failed', checks:[] };
+  const receipt = { revision, ...(checkpoint && {kind:'worker_outcome', captureId, digest}),
+    ...(browser && {mode:'browser', selector}), status:'failed', checks:[] };
+  const guard = () => { owned(); directory(build); directory(tmp); head(); };
+  const capture = copy => {
+    try {
+      const actual = checkpointInput(source,new Map(),undefined,copy,['node_modules','.praxis-playwright']);
+      assert.equal(actual.digest,digest,'Worker source differs from the host capture');
+    } catch (error) {
+      if (browser) Object.assign(receipt, { cause: 'browser-capture-stale',
+        repair: 'Capture the current approved draft before retrying this isolated check.' });
+      throw error;
+    }
+  };
   try {
     mkdirSync(build); mkdirSync(tmp);
     if (checkpoint) {
-      const actual=checkpointInput(source,new Map(),undefined,(path,data)=>{
+      capture((path,data)=>{
         const dest=join(build,path); mkdirSync(dirname(dest),{recursive:true}); writeFileSync(dest,data,{flag:'wx'});
-      },['node_modules','.praxis-playwright']);
-      assert.equal(actual.digest,digest,'Worker source differs from the host capture');
+      });
       assert.equal(checkpointInput(build,new Map()).digest,digest,'Sibling input differs from host capture');
     } else materialize(build);
     assert.equal(readFileSync(join(build,'.node-version'),'utf8').trim(),process.versions.node,'Use the pinned Node release');
@@ -87,9 +107,16 @@ function run() {
     const npm = resolve(dirname(process.execPath),'node_modules/npm/bin/npm-cli.js');
     const childEnv = {...env, CI:'true', HOME:tmp, USERPROFILE:tmp, LOCALAPPDATA:tmp, APPDATA:tmp, TEMP:tmp,TMP:tmp,TMPDIR:tmp,
       npm_config_cache:join(run,'npm-cache'),npm_config_userconfig:join(tmp,'user.npmrc'),npm_config_globalconfig:join(tmp,'global.npmrc')};
-    if (native) runNative({build, run, childEnv, receipt, directory, guard() { owned(); directory(build); directory(tmp); head(); }});
+    if (native) runNative({build, run, childEnv, receipt, directory, guard});
+    else if (browser) {
+      try {
+        await runBrowser({source, build, run, npm, childEnv, receipt, selector, directory, guard});
+      } finally {
+        if (checkpoint) capture();
+      }
+    }
     else for (const args of [['ci'],['test'],['run','typecheck'],['run','build']]) {
-      owned(); directory(build); directory(tmp); head(); const log = join(run,args.at(-1)+'.log'), fd = openSync(log,'wx');
+      guard(); const log = join(run,args.at(-1)+'.log'), fd = openSync(log,'wx');
       let result;
       try { result=spawnSync(process.execPath,[npm,...args],{cwd:build,env:childEnv,stdio:['ignore',fd,fd],windowsHide:true}); }
       finally { closeSync(fd); }
@@ -99,4 +126,4 @@ function run() {
     head(); receipt.status='passed';
   } finally { owned(); writeFileSync(receiptPath,JSON.stringify(receipt,null,2)+'\n',{flag:'wx'}); console.log(receiptPath); }
 }
-try { run(); } catch(error) { console.error(error.message); process.exitCode=1; }
+try { await run(); } catch(error) { console.error(error.message); process.exitCode=1; }

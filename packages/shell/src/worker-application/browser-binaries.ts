@@ -28,7 +28,7 @@ export class WorkerBrowserBinaries {
   private readonly files: Binary[] = [];
   private remaining = 24_000;
 
-  constructor(private readonly source: string, readonly path: string) {}
+  constructor(private readonly source: string, readonly path: string, private readonly independent = false) {}
 
   async prepare() {
     await rejectRedirects(this.source);
@@ -58,7 +58,7 @@ export class WorkerBrowserBinaries {
   private async addFile(source: string, target: string) {
     const original = await lstat(source, { bigint: true });
     if (!original.isFile()) throw new Error("The worker browser directory contains a redirected file.");
-    const independent = original.nlink > 1n;
+    const independent = this.independent || original.nlink > 1n;
     if (independent) {
       // An earlier run can retain its links after interruption. Keep them and use a verified independent copy.
       await copyFile(source, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
