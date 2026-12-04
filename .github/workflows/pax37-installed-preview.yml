@@ -52,4 +52,5 @@ jobs:
             ${{ runner.temp }}/pax37-smoke/native-updater-request.json
             ${{ runner.temp }}/pax37-smoke/native-diagnostics.json
             ${{ runner.temp }}/pax37-smoke/installed-system-health.png
+            ${{ runner.temp }}/pax37-smoke/*-window.json
           if-no-files-found: warn

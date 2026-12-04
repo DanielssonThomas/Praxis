@@ -71,12 +71,18 @@ if (!(Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'The NSIS installe
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=49374 --remote-debugging-address=127.0.0.1'
 $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:RUNNER_TEMP 'praxis-pilot-webview'
 $env:HERMES_HOME = Join-Path $env:RUNNER_TEMP 'praxis-pilot-hermes'
+New-Item -ItemType Directory -Path $env:WEBVIEW2_USER_DATA_FOLDER,$env:HERMES_HOME -Force | Out-Null
+$windowInspector = Join-Path $PSScriptRoot 'inspect-native-window.ps1'
 $application = Start-Process -FilePath $binary -WorkingDirectory $destination -PassThru
 try {
   if ($UpgradeObserver) {
     $upgrade.previousExecutableSha256 = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
     node $UpgradeObserver 49374 $previousVersion $version $Evidence (Get-Location).Path
-    if ($LASTEXITCODE -ne 0 -or !$application.WaitForExit(20000)) { throw 'The historical installed preview did not exit through the updater' }
+    $requestedUpdate = $LASTEXITCODE -eq 0
+    if (!$requestedUpdate) {
+      powershell.exe -NoProfile -File $windowInspector -ApplicationId $application.Id -ExpectedBinary $binary -Version $previousVersion -Evidence $Evidence -Name 'previous'
+    }
+    if (!$requestedUpdate -or !$application.WaitForExit(20000)) { throw 'The historical installed preview did not exit through the updater' }
     $replacementHash = $null
     $replacement = $null
     for ($attempt=0; $attempt -lt 160; $attempt++) {
@@ -119,7 +125,10 @@ try {
     installedExecutable = $actual.Path; installedExecutableSha256 = (Get-FileHash -LiteralPath $actual.Path -Algorithm SHA256).Hash.ToLowerInvariant()
   } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Evidence 'provenance.json')
   node $Observer 49374 $version $Evidence (Get-Location).Path
-  if ($LASTEXITCODE -ne 0) { throw 'The installed native renderer smoke failed' }
+  if ($LASTEXITCODE -ne 0) {
+    powershell.exe -NoProfile -File $windowInspector -ApplicationId $application.Id -ExpectedBinary $binary -Version $version -Evidence $Evidence -Name 'installed' -VerifyHealth
+    if ($LASTEXITCODE -ne 0) { throw 'The installed native renderer and accessibility smoke failed' }
+  }
   if (!$application.WaitForExit(20000)) { throw 'The installed native app did not exit after Close' }
 } finally {
   $existing = Get-Process -Id $application.Id -ErrorAction SilentlyContinue
