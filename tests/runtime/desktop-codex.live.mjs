@@ -209,7 +209,7 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
   const open = async () => {
     desktop = await startDesktop(join(installed, "usr/bin/praxis-desktop"), { environment });
     assert.equal((await desktop.handles()).length, 1);
-    await desktop.waitForText("praxis-host-launch [role=status]", "Local Praxis host ready.");
+    await desktop.waitForText("h1", "Manager");
   };
   const click = async (selector) => (await desktop.element(selector)).click();
   const shows = (selector, text) => eventually(() => desktop.execute(
