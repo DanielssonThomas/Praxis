@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { test } from "node:test";
 
 const enabled = process.platform === "win32" && process.arch === "x64";
@@ -35,4 +35,35 @@ test("the approved runtime destination is tied to the exact physical folder and 
   await mkdir(volume);
   await assert.rejects(approveWorkerRuntimeDestination(setup, state, review.approval));
   assert.equal(await readFile(join(previous, "protected.txt"), "utf8"), "preserve the existing file");
+});
+
+test("the reviewed destination publishes and recovers the same verified cross-volume runtime", {
+  skip: !enabled || !process.env.PRAXIS_TEST_WINDOWS_RUNTIME_VOLUME,
+  timeout: 180_000,
+}, async (t) => {
+  const setup = await realpath(await mkdtemp(join(process.env.LOCALAPPDATA, "praxis-runtime-volume-test-")));
+  const volume = await realpath(await mkdtemp(join(resolve(process.env.PRAXIS_TEST_WINDOWS_RUNTIME_VOLUME), "praxis-runtime-volume-test-")));
+  t.after(() => Promise.all([setup, volume].map(path => rm(path, { recursive: true, force: true, maxRetries: 3 }))));
+  assert.notEqual(setup.slice(0, 2).toLowerCase(), volume.slice(0, 2).toLowerCase());
+  const state = {
+    binary: "installed-upstream-hermes.exe", managerProfile: "praxis-manager", manager: { port: 24562 }, prepared: true,
+    operatorToken: randomBytes(32).toString("base64url"),
+  };
+  const protectedFile = join(volume, "protected.txt");
+  await writeFile(protectedFile, "preserve");
+  const { reviewWorkerRuntimeDestination, readExternalRuntimeStage } = await import("../scripts/desktop-setup-runtime-destination.mjs");
+  const { stageHermesWorkerRuntime, stagedHermesWorkerOwner } = await import("../scripts/desktop-setup-hermes.mjs");
+  const { approval } = await reviewWorkerRuntimeDestination(setup, state, volume);
+  assert.ok(approval);
+  const staged = await stageHermesWorkerRuntime(setup, undefined, { state, approval });
+  assert.match(relative(volume, staged), /^hermes-runtime-[a-zA-Z0-9]{6}\\source\\/);
+  assert.equal(await stageHermesWorkerRuntime(setup, undefined, { state, approval }), staged);
+  const pointer = join(setup, "hermes-worker-runtime.json");
+  const receipt = JSON.parse(await readFile(pointer, "utf8"));
+  assert.equal(readExternalRuntimeStage(setup, state, receipt).binary, staged);
+  await rename(pointer, join(setup, "saved-completed-pointer.json"));
+  const restartedReview = await reviewWorkerRuntimeDestination(setup, state, volume);
+  assert.equal(await stageHermesWorkerRuntime(setup, undefined, { state, approval: restartedReview.approval }), staged);
+  assert.equal((await stagedHermesWorkerOwner(setup, state)).binary, staged);
+  assert.equal(await readFile(protectedFile, "utf8"), "preserve");
 });

@@ -1,11 +1,14 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, realpath, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, realpath, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
   downloadHermes, findExecutable, findExecutables, minimumHermesVersion, portableHermesVersion, run,
-  supportsReviewedHermesWorker, verifyReviewedHermesWorker,
+  reviewedHermesWorkerLauncher, supportsReviewedHermesWorker, verifyReviewedHermesWorker,
 } from "./desktop-setup-downloads.mjs";
+import {
+  approveWorkerRuntimeDestination, externalRuntimeStageRecord, readExternalRuntimeStage,
+} from "./desktop-setup-runtime-destination.mjs";
 import { readLocalFile, writeLocalFile } from "./desktop-setup-profiles.mjs";
 import { hermesEnvironment, isPhysicalPath } from "./hermes-profile-setup.mjs";
 
@@ -14,6 +17,7 @@ const portablePaths = [join(homedir(), ".local", "bin"), "/opt/homebrew/bin", "/
 const windowsHermes = windows && process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "hermes", "bin");
 const runtimeRecord = (root) => join(root, "hermes-runtime.json");
 const workerRuntimeRecord = (root) => join(root, "hermes-worker-runtime.json");
+const pendingWorkerRuntime = (root) => join(root, "hermes-worker-runtime-pending.json");
 const minimumVersionParts = minimumHermesVersion.split(".").map(Number);
 
 export async function systemNode() {
@@ -78,7 +82,8 @@ async function installed(launcher) {
 
 async function managedRuntime(root, record = runtimeRecord) {
   try {
-    const { binary } = JSON.parse(await readLocalFile(record(root)));
+    const { binary, schemaVersion } = JSON.parse(await readLocalFile(record(root)));
+    if (schemaVersion === 2) return;
     if (await installed(binary) && inside(root, binary) && await isPhysicalPath(binary)) return binary;
   } catch { /* The approved setup action can prepare a fresh runtime. */ }
 }
@@ -153,22 +158,78 @@ export async function prepareHermesRuntime(root, progress = () => {}) {
   return prepareRuntime(root, runtimeRecord, false, progress);
 }
 
-export async function inspectHermesWorkerRuntime(root, current) {
+export async function inspectHermesWorkerRuntime(root, current, state) {
   if (!supportsReviewedHermesWorker) return null;
   if (current?.ready && await withProbeHome((temp) => verifyReviewedHermesWorker(current.binary, temp))) return { status: "active" };
-  if (await stagedHermesWorkerRuntime(root)) return { status: "staged" };
+  const staged = await stagedHermesWorkerOwner(root, state);
+  if (staged) {
+    const directory = staged.externalStage?.destination.directory;
+    return { status: "staged", ...(directory && { directory }) };
+  }
   return { status: "unavailable" };
 }
 
-export async function stagedHermesWorkerRuntime(root) {
+export async function stagedHermesWorkerOwner(root, state) {
   if (!supportsReviewedHermesWorker) return;
-  const binary = await managedRuntime(root, workerRuntimeRecord);
-  if (binary && await withProbeHome((temp) => verifyReviewedHermesWorker(binary, temp))) return binary;
+  const externalStage = await readExternalStage(root, state, workerRuntimeRecord(root));
+  const binary = externalStage?.binary ?? await managedRuntime(root, workerRuntimeRecord);
+  if (binary && await withProbeHome((temp) => verifyReviewedHermesWorker(binary, temp))) {
+    return { binary, ...(externalStage && { externalStage }) };
+  }
 }
 
-export async function stageHermesWorkerRuntime(root, progress = () => {}) {
+export async function stagedHermesWorkerRuntime(root, state) {
+  return (await stagedHermesWorkerOwner(root, state))?.binary;
+}
+
+export async function stageHermesWorkerRuntime(root, progress = () => {}, externalReview) {
   if (!supportsReviewedHermesWorker) throw new Error("The reviewed worker runtime is unavailable on this platform.");
-  return await stagedHermesWorkerRuntime(root) ?? await prepareRuntime(root, workerRuntimeRecord, true, progress);
+  if (externalReview?.approval) return stageExternalWorkerRuntime(root, externalReview, progress);
+  return await stagedHermesWorkerRuntime(root, externalReview?.state) ?? await prepareRuntime(root, workerRuntimeRecord, true, progress);
+}
+
+async function readExternalStage(root, state, file) {
+  try {
+    const record = JSON.parse(await readLocalFile(file));
+    if (record?.schemaVersion === 2) {
+      const stage = readExternalRuntimeStage(root, state, record);
+      if (stage.binary === null || stage.binary === reviewedHermesWorkerLauncher(stage.folder.directory)) return record;
+    }
+  } catch { /* An absent, changed or inaccessible candidate must be reviewed again. */ }
+}
+
+async function stageExternalWorkerRuntime(root, { approval, state }, progress) {
+  const destination = await approveWorkerRuntimeDestination(root, state, approval);
+  const matches = (entry) => entry && JSON.stringify(entry.destination) === JSON.stringify(destination);
+  const complete = await stagedHermesWorkerOwner(root, state);
+  if (matches(complete?.externalStage)) return complete.binary;
+  const previous = await readExternalStage(root, state, pendingWorkerRuntime(root));
+  if (matches(previous)) {
+    const binary = reviewedHermesWorkerLauncher(previous.folder.directory);
+    if (await withProbeHome((temp) => verifyReviewedHermesWorker(binary, temp))) {
+      const recovered = externalRuntimeStageRecord(root, state, destination, previous.folder.directory, binary);
+      await publishExternalStage(root, state, recovered);
+      return binary;
+    }
+  }
+  // A new unique directory is the only external path the installer may populate.
+  const directory = await mkdtemp(join(destination.directory, "hermes-runtime-"));
+  const pending = externalRuntimeStageRecord(root, state, destination, directory);
+  await writeLocalFile(join(root, "hermes-worker-" + basename(directory) + ".json"), JSON.stringify(pending) + "\n", { exclusive: true });
+  const validate = () => readExternalRuntimeStage(root, state, pending);
+  await writeLocalFile(pendingWorkerRuntime(root), JSON.stringify(pending) + "\n", { beforeCommit: validate });
+  if ((await readdir(directory)).length) throw new Error("The new runtime folder contains unowned files.");
+  const binary = await downloadHermes(directory, progress, validate);
+  progress("verifyingHermes");
+  const record = externalRuntimeStageRecord(root, state, destination, directory, binary);
+  await publishExternalStage(root, state, record);
+  return binary;
+}
+
+async function publishExternalStage(root, state, record) {
+  await writeLocalFile(workerRuntimeRecord(root), JSON.stringify(record) + "\n", {
+    beforeCommit: () => readExternalRuntimeStage(root, state, record),
+  });
 }
 
 async function prepareRuntime(root, record, reviewed, progress) {

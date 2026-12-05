@@ -25,6 +25,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             host::retry_host,
             host::setup_environment,
             host::inspect_setup,
+            host::pick_hermes_worker_destination,
             host::hermes_recovery,
             host::apply_setup,
             host::setup_model_catalog,
