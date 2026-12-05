@@ -117,6 +117,7 @@ test("Jira Settings keeps scoped credential and existing Atlassian sign-in appro
   await panel.getByRole("textbox", { name: "Jira project ID" }).fill("10120");
   await panel.getByRole("textbox", { name: "Jira issue key" }).fill("FIX-4");
   await panel.getByRole("button", { name: "Add Jira resource" }).click();
+  await panel.getByRole("list", { name: "Jira reads proposed for approval" }).getByText("FIX-4", { exact: true }).waitFor();
   assert.equal(await panel.getByRole("button", { name: "Add Jira resource" }).isDisabled(), true);
   await panel.getByRole("radio", { name: "On this device" }).check();
   await panel.getByRole("button", { name: "Approve Jira reads" }).click();

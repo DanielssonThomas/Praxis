@@ -40,9 +40,12 @@ test("an Atlassian sign-in only reads and publishes the approved exact issue", a
     onboarding: { discovery: "ready", managerInit: "waiting" } });
   let accountId = "fixture-account-a";
   let nextAccount;
+  let verifyUnavailable = false;
+  let rejectOpen = false;
   let unexpectedIssue;
   const calls = [];
   const connection = async () => ({ site, cloudId, async open() {
+    if (rejectOpen) { rejectOpen = false; throw new Error("Unavailable app-server fixture"); }
     return { close() {}, async call(tool, args) {
       calls.push({ tool, args });
       if (tool === "getAccessibleAtlassianResources") return { resources: [{ cloudId, url: `https://${site}`, products: ["jira"] }] };
@@ -50,6 +53,7 @@ test("an Atlassian sign-in only reads and publishes the approved exact issue", a
       assert.equal(tool, "getJiraIssue");
       assert.equal(args.cloudId, cloudId);
       if (nextAccount) { accountId = nextAccount; nextAccount = undefined; }
+      if (verifyUnavailable) { verifyUnavailable = false; rejectOpen = true; }
       return { issues: { nodes: [{ id: unexpectedIssue ?? "20004", key: "FIX-4", webUrl: `https://${site}/browse/FIX-4`,
         fields: { project: { id: "10120", name: "Fixture", key: "FIX" }, issuetype: { id: "10131", name: "Task" },
           status: { id: "1", name: "Open" }, summary: "An exact paid-free fixture", description: "## Acceptance criteria\n- Preserve the exact source.\n## Notes\nNo write.",
@@ -95,6 +99,11 @@ test("an Atlassian sign-in only reads and publishes the approved exact issue", a
   assert.equal((await get("/investigate", run)).status, 409);
   assert.equal((await get()).data.issues.length, 0);
   accountId = "fixture-account-a";
+  verifyUnavailable = true;
+  const unavailable = await get("/investigate", run);
+  assert.equal(unavailable.status, 503);
+  assert.equal(unavailable.data.code, "provider_unavailable");
+  assert.equal((await get()).data.issues.length, 0);
   const observed = await get("/investigate", run);
   assert.equal(observed.status, 200);
   assert.deepEqual(observed.data.issues[0].requirements.map(({ text }) => text), ["Preserve the exact source."]);

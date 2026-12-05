@@ -3,6 +3,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { jiraSiteSchema } from "@praxis/contracts";
 import { investigationContext, type ImportTarget, type JiraSource, type WorkspaceRecord } from "@praxis/contracts";
 import type { OperationalStore } from "@praxis/state";
+import { KanbanError } from "@praxis/kanban";
 import { jiraIssueIdentity, JiraReadError } from "./jira-cloud.js";
 import { object, observeIssue } from "./jira-evidence.js";
 import { InvestigationRequestError } from "./provider-investigation-requests.js";
@@ -78,7 +79,8 @@ export async function usingJiraMcpImport<T>(load: LoadJiraMcpImport, workspace: 
     assertCurrent(): void; verifyConnection(): Promise<void>;
     readIssue(scope: Scope, issueId?: string): Promise<ReturnType<typeof evidenceFor>>;
   }) => Promise<T>): Promise<T> {
-  const signal = AbortSignal.timeout(16_000);
+  // Two app-server sessions must fit inside the desktop's request deadline.
+  const signal = AbortSignal.timeout(24_000);
   const config = await load();
   if (!config || !jiraSiteSchema.safeParse(config.site).success || !cloudPattern.test(config.cloudId)) throw unavailable();
   const source: JiraSource = { provider: "jira", site: config.site, connection: "atlassian_mcp" };
@@ -92,16 +94,18 @@ export async function usingJiraMcpImport<T>(load: LoadJiraMcpImport, workspace: 
     const identity = await verifyIdentity(owner, config).catch(() => { throw unavailable(); });
     const revision = hash(["praxis-atlassian-sign-in-v1", target, identity, selected]);
     const assertCurrent = () => {
-      signal.throwIfAborted();
+      if (signal.aborted) throw unavailable();
       if (hash(workspaceIdentity(workspace()) ?? null) !== hash(selected ?? null)) throw scopeChanged();
     };
     const verifyConnection = async () => {
       const current = await load();
       if (!current || target !== hash(configIdentity(current))) throw scopeChanged();
       // Reopen the existing sign-in so a cached app-server session cannot conceal an account switch.
-      const observed = await current.open(signal).catch(() => { throw scopeChanged(); });
+      owner.close();
+      session = undefined;
+      const observed = await current.open(signal).catch(() => { throw unavailable(); });
       try {
-        const currentIdentity = await verifyIdentity(observed, current).catch(() => { throw scopeChanged(); });
+        const currentIdentity = await verifyIdentity(observed, current).catch(() => { throw unavailable(); });
         const latest = await load();
         if (identity !== currentIdentity || !latest || target !== hash(configIdentity(latest))) throw scopeChanged();
       } finally { observed.close(); }
@@ -152,5 +156,10 @@ export async function verifyJiraMcpIntake(load: LoadJiraMcpImport, store: Operat
         try { current.assertCurrent(); return workspace()?.id === workspaceId; } catch { return false; }
       } };
     });
-  } catch { return; }
+  } catch (error) {
+    if ((error instanceof InvestigationRequestError || error instanceof JiraReadError) && error.status === 503) {
+      throw new KanbanError("unavailable", "Atlassian sign-in verification is unavailable. Retry the held import.");
+    }
+    return;
+  }
 }
