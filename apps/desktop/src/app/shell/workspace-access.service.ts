@@ -3,7 +3,6 @@ import type { EffectCleanupRegisterFn } from "@angular/core";
 import { toObservable } from "@angular/core/rxjs-interop";
 import { filter, map, take } from "rxjs";
 import { SetupActivity } from "../features/setup";
-import { OverviewService } from "../features/overview/overview.service";
 import { HostLaunchService } from "../native/host-launch.service";
 import { WorkspaceOperatorService } from "../native/workspace-operator.service";
 import { ShellNavigationService } from "./shell-navigation.service";
@@ -14,7 +13,6 @@ const WORKSPACE_RECHECK_MS = 1_000;
 export class WorkspaceAccessService {
   private readonly host = inject(HostLaunchService);
   private readonly setup = inject(SetupActivity);
-  private readonly overview = inject(OverviewService);
   private readonly operator = inject(WorkspaceOperatorService);
   private readonly navigation = inject(ShellNavigationService);
   private readonly phase = signal<"starting" | "setup" | "enrollment" | "workspace" | "reconnecting">("starting");
@@ -38,7 +36,7 @@ export class WorkspaceAccessService {
         return;
       }
 
-      const retain = this.canRetainOverview() && this.operator.isManaged("overview") && this.overview.managedAccessVerified();
+      const retain = this.canRetainOverview() && this.operator.isManaged("overview") && this.operator.overviewAuthorizationVerified();
       if (phase === "workspace" && status !== "connected") {
         if (status === "unavailable" && retain && this.overviewWorkspace) this.phase.set("reconnecting");
         else this.returnToSetup();
@@ -50,9 +48,9 @@ export class WorkspaceAccessService {
           this.overviewWorkspace = undefined;
           return;
         }
-        if (!this.overview.unlocked()) return;
         this.verifyOverviewWorkspace(onCleanup, () => this.open() && this.canRetainOverview() &&
-          this.overview.unlocked() && this.operator.isManaged("overview"), workspace => { this.overviewWorkspace = workspace; });
+          this.operator.overviewAuthorizationVerified() && this.operator.isManaged("overview"),
+        workspace => { this.overviewWorkspace = workspace; });
       } else if (phase === "reconnecting") {
         if (!retain || status === "unconfigured") {
           this.returnToSetup();
@@ -61,7 +59,7 @@ export class WorkspaceAccessService {
         if (status !== "connected") return;
         const previous = this.overviewWorkspace;
         this.verifyOverviewWorkspace(onCleanup, () => this.reconnecting() && this.host.managerConnection() === "connected" &&
-          this.operator.isManaged("overview") && this.overview.managedAccessVerified(), workspace => {
+          this.operator.isManaged("overview") && this.operator.overviewAuthorizationVerified(), workspace => {
           if (previous && workspace === previous) this.phase.set("workspace");
           else this.returnToSetup();
         });

@@ -1,19 +1,17 @@
-import { computed, effect, inject, Injectable, untracked } from "@angular/core";
-import type { WorkspaceRegistry } from "../../generated/desktop-ipc";
+import { computed, effect, inject, Injectable, signal, untracked } from "@angular/core";
 import { HostLaunchService } from "./host-launch.service";
 import { DesktopBridge } from "./desktop-bridge.service";
-import type { ScopeAccess, WorkspaceScope } from "./workspace-operator.model";
-
-type SelectedWorkspace = { kind: "verified"; selected: WorkspaceRegistry["selected"] }
-  | { kind: "unavailable" | "denied" };
+import type { ScopeAccess, SelectedWorkspace, WorkspaceScope } from "./workspace-operator.model";
 
 @Injectable({ providedIn: "root" })
 export class WorkspaceOperatorService {
   private readonly host = inject(HostLaunchService);
   private readonly desktop = inject(DesktopBridge);
   private readonly scopes = new Map<WorkspaceScope, ScopeAccess>();
+  private readonly overviewAuthorization = signal(false);
   private workspaceCredentialAttempt = 0;
   readonly managedReady = computed(() => this.host.deviceOperator() && this.host.managerConnection() === "connected");
+  readonly overviewAuthorizationVerified = this.overviewAuthorization.asReadonly();
 
   connect(
     scope: WorkspaceScope,
@@ -82,6 +80,11 @@ export class WorkspaceOperatorService {
 
   lock(scope: WorkspaceScope): void {
     this.scopes.set(scope, "locked");
+    if (scope === "overview") this.overviewAuthorization.set(false);
+  }
+
+  recordOverviewAuthorization(accepted: boolean): void {
+    this.overviewAuthorization.set(accepted && this.isManaged("overview"));
   }
 
   isLocked(scope: WorkspaceScope): boolean {
