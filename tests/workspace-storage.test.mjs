@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -9,6 +9,44 @@ import { createPraxisMcpServer } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
 import { observeWorkspaceStorage, settledRetentionElapsed } from "../packages/shell/dist/workspace-storage.js";
 import { startShell, stopProcess } from "./runtime/hermes-fixture.mjs";
+
+test("a workspace observation stays pending after restart and records one reviewed pass", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-storage-review-")));
+  const database = join(root, "operations.sqlite");
+  const workspaceId = "workspace_12345678-2222-4333-8444-555555555555";
+  const receiptId = "operation_storage_review_fixture";
+  const manager = { principalId: "principal_review_fixture", grantDigest: "a".repeat(64) };
+  for (const area of ["worktrees", "artifacts", "cache"]) await mkdir(join(root, "praxis", area), { recursive: true });
+  const cache = join(root, "praxis", "cache", "keep.txt");
+  await writeFile(cache, "retained evidence");
+  let store = new OperationalStore(database);
+  t.after(() => store.close());
+  const workspace = { root, name: "Storage review fixture", kind: "personal", mode: "new" };
+  store.workspaces.register(store.workspaces.beginPreparation(workspace), { ...workspace, schemaVersion: 1, id: workspaceId,
+    onboarding: { discovery: "waiting", managerInit: "waiting" } });
+
+  const reviews = () => store.workspaceStorageReviews;
+  const submit = () => reviews().submit({ workspaceId, receiptId, manager }, () => true);
+  const pending = submit();
+  assert.equal(pending.state, "pending");
+  assert.deepEqual(submit(), pending);
+  assert.equal(store.workspaces.storage.inspect(workspaceId).current, null);
+  store.close();
+  store = new OperationalStore(database);
+  assert.deepEqual(reviews().read(workspaceId, receiptId), pending);
+  assert.equal(store.activityOperations.recent(workspaceId)[0].nextAction, "approve");
+
+  const decision = { workspaceId, receiptId, digest: pending.digest, choice: "approve" };
+  assert.equal(reviews().decide(decision, () => true).state, "observing");
+  assert.equal(reviews().decide(decision, () => true), undefined);
+  const report = await observeWorkspaceStorage(store.workspaces.storage, database, workspaceId,
+    () => [], async () => {}, false);
+  const observed = reviews().complete(workspaceId, receiptId, report.current);
+  assert.equal(observed.state, "observed");
+  assert.equal(observed.observation.status, "complete");
+  assert.equal(store.activityOperations.recent(workspaceId)[0].kind, "success");
+  assert.equal(await readFile(cache, "utf8"), "retained evidence");
+});
 
 test("one large storage target resumes across restart and concurrent observations without adding bytes twice", async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-storage-resume-")));
