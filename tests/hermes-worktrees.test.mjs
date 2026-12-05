@@ -243,9 +243,9 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
         assert.deepEqual(await exited, [0, null]);
       },
       async request(path, body) {
-        // The npm cases perform real preparation and cleanup through the same bounded routes as the desktop.
-        const timeout = !npmRetention ? 10_000 : path === "/api/overview" ? 15_000
-          : path === "/api/activity/decision" ? 270_000 : path.startsWith("/api/activity/") ? 25_000 : 10_000;
+        // Match the native route budgets while each test retains its own overall deadline.
+        const timeout = path === "/api/activity/decision" ? 270_000 : path.startsWith("/api/activity/") ? 25_000
+          : path === "/api/overview" ? 15_000 : 10_000;
         const response = await fetch(new URL(path, base), {
           method: body === undefined ? "GET" : "POST",
           headers: { authorization: "Bearer " + operator, origin: base.origin, "content-type": "application/json" },
