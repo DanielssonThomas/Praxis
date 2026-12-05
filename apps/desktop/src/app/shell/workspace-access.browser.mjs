@@ -12,7 +12,7 @@ const views = {
 };
 const disposableToken = "disposable-workspace-fixture";
 
-function installWorkspaceAccess({ connection, managed, acceptManaged, disposableToken }) {
+function installWorkspaceAccess({ connection, managed, acceptManaged, disposableToken, initialWorkspaceUnavailable = false }) {
   const model = "fixture-local-model";
   const authorized = new Set();
   const calls = [];
@@ -24,12 +24,29 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
     reports: { collectionEnabled: true, retentionDays: 90, visibleMetrics: ["tokens"], allowExport: false, allowClearHistory: false },
   };
   let approved = false;
+  let selectedWorkspace = "workspace_fixture";
+  let deferredWorkspace;
+  let waitingForWorkspace = false;
+  let temporaryWorkspaceFailure = initialWorkspaceUnavailable;
+  let workspaceReadFailures = 0;
+  let observedWorkspace = false;
+  let overviewReadFailure;
   let statusChecks = 0;
   let diagnosticsCalls = 0;
   window.workspaceFixture = {
     calls,
-    restoreManagerConnection() { connection = "connected"; },
+    disconnectManager() { connection = "unavailable"; authorized.clear(); },
+    restoreManagerConnection(workspace = selectedWorkspace) { selectedWorkspace = workspace; connection = "connected"; },
     removeManagedAccess() { managed = false; },
+    delayWorkspaceRead() {
+      deferredWorkspace = Promise.withResolvers();
+    },
+    releaseWorkspaceRead() { deferredWorkspace?.resolve(); },
+    failNextWorkspaceRead() { temporaryWorkspaceFailure = true; },
+    failNextOverviewRead(code) { overviewReadFailure = code; },
+    get waitingForWorkspace() { return waitingForWorkspace; },
+    get workspaceReadFailures() { return workspaceReadFailures; },
+    get observedWorkspace() { return observedWorkspace; },
     get approved() { return approved; },
     get statusChecks() { return statusChecks; },
     get diagnosticsCalls() { return diagnosticsCalls; },
@@ -73,6 +90,26 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
           managed = true;
           return { ...inventory, managerReady: true, workerReady: true, localAccessReady: true, provider: "ready" };
         case "read_settings": return settings;
+        case "read_workspace_registry":
+        case "unlock_workspace_registry": {
+          if (temporaryWorkspaceFailure) {
+            temporaryWorkspaceFailure = false;
+            workspaceReadFailures += 1;
+            throw { code: "unavailable", message: "The workspace registry is warming up." };
+          }
+          const opening = command === "unlock_workspace_registry";
+          if (opening && connected && managed && args.credential === "") authorized.add("workspaces");
+          if (!connected || !managed || !authorized.has("workspaces")) throw { code: "locked", message: "Workspace access is required." };
+          const selected = selectedWorkspace === null ? null : { id: selectedWorkspace };
+          if (deferredWorkspace) {
+            waitingForWorkspace = true;
+            await deferredWorkspace.promise;
+            deferredWorkspace = undefined;
+            waitingForWorkspace = false;
+          }
+          observedWorkspace = true;
+          return { selected };
+        }
         case "unlock_manager": return { messages: [], context: null };
       }
       const [verb, scope] = command.startsWith("kanban_")
@@ -80,6 +117,11 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
         : command.split("_");
       const credential = args?.token ?? args?.request?.credential ?? args?.credential;
       calls.push({ verb, scope, credentialKind: credential === "" ? "device" : credential ? "manual" : null });
+      if (verb === "read" && scope === "overview" && overviewReadFailure) {
+        const code = overviewReadFailure;
+        overviewReadFailure = undefined;
+        throw { code, message: "The Overview read failed." };
+      }
       if (verb === "lock") {
         authorized.delete(scope);
         return;
@@ -223,6 +265,140 @@ test("losing verified managed access removes already rendered protected content"
   await content(page, "Activity").waitFor({ state: "hidden" });
   await form(page, "Overview").getByLabel("Operator token").waitFor();
   await form(page, "Activity").getByLabel("Operator token").waitFor();
+});
+
+test("Overview holds its route and automatically reopens the same workspace after Manager returns", async (t) => {
+  const route = "#/overview";
+  const page = await start(t, "overview-reconnect-same-workspace", route);
+  await content(page, "Overview").waitFor();
+  await page.waitForFunction(() => window.workspaceFixture.statusChecks > 1);
+  await navigate(page, "Activity");
+  await content(page, "Activity").waitFor();
+  await page.evaluate(() => window.workspaceFixture.disconnectManager());
+  await page.getByText("Reconnecting to the Hermes Manager…", { exact: true }).waitFor({ timeout: 5000 });
+  assert.equal(new URL(page.url()).hash, route);
+  await page.getByRole("heading", { level: 1, name: "Overview", exact: true }).waitFor();
+  assert.equal(await content(page, "Overview").count(), 0);
+  assert.equal(await content(page, "Activity").count(), 0);
+  assert.equal(await page.getByRole("textbox", { name: "Command" }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Lock overview" }).count(), 0);
+  await capture(page, "overview-reconnecting");
+  await page.evaluate(() => window.workspaceFixture.restoreManagerConnection());
+  await content(page, "Overview").waitFor();
+  assert.equal(new URL(page.url()).hash, route);
+  assert.equal(await form(page, "Overview").count(), 0);
+});
+
+for (const workspace of ["workspace_other", null]) test(
+  `Overview refuses automatic reopening with ${workspace ? "a different" : "no"} selected workspace`, async (t) => {
+  const page = await start(t, `overview-reconnect-scope-${workspace ?? "missing"}`, "#/overview");
+  await content(page, "Overview").waitFor();
+  await page.waitForFunction(() => window.workspaceFixture.statusChecks > 1);
+  await page.evaluate(() => window.workspaceFixture.disconnectManager());
+  await page.getByText("Reconnecting to the Hermes Manager…", { exact: true }).waitFor({ timeout: 5000 });
+  await page.evaluate((selected) => window.workspaceFixture.restoreManagerConnection(selected), workspace);
+  await page.getByRole("heading", { level: 1, name: "Setup", exact: true }).waitFor();
+  assert.equal(await content(page, "Overview").count(), 0);
+  assert.equal(await page.evaluate(() => window.workspaceFixture.calls.filter(
+    ({ verb, scope }) => verb === "unlock" && scope === "overview",
+  ).length), 1);
+});
+
+test("Overview discards a pending reconnect after the operator opens System health", async (t) => {
+  const page = await start(t, "overview-reconnect-navigates-away", "#/overview");
+  await content(page, "Overview").waitFor();
+  await page.waitForFunction(() => window.workspaceFixture.statusChecks > 1);
+  await page.evaluate(() => window.workspaceFixture.disconnectManager());
+  await page.getByText("Reconnecting to the Hermes Manager…", { exact: true }).waitFor();
+  await page.evaluate(() => {
+    window.workspaceFixture.delayWorkspaceRead();
+    window.workspaceFixture.restoreManagerConnection();
+  });
+  await page.waitForFunction(() => window.workspaceFixture.waitingForWorkspace);
+  await page.getByRole("banner").getByRole("link", { name: "System health", exact: true }).click();
+  await page.getByRole("heading", { level: 1, name: "System health", exact: true }).waitFor();
+  await page.evaluate(() => window.workspaceFixture.releaseWorkspaceRead());
+  await page.waitForFunction(() => !window.workspaceFixture.waitingForWorkspace);
+  assert.equal(new URL(page.url()).hash, "#/health");
+  assert.equal(await content(page, "Overview").count(), 0);
+  assert.equal(await page.getByRole("textbox", { name: "Command" }).count(), 0);
+  await page.goBack();
+  await page.getByRole("button", { name: "Open workspace", exact: true }).click();
+  await navigate(page, "Overview");
+  await content(page, "Overview").waitFor();
+  assert.equal(await page.evaluate(() => window.workspaceFixture.approved), false);
+});
+
+test("Overview retries an unavailable workspace read while keeping protected content hidden", async (t) => {
+  const page = await start(t, "overview-reconnect-registry-warming-up", "#/overview");
+  await content(page, "Overview").waitFor();
+  await page.waitForFunction(() => window.workspaceFixture.statusChecks > 1);
+  await page.evaluate(() => window.workspaceFixture.disconnectManager());
+  const reconnect = page.getByText("Reconnecting to the Hermes Manager…", { exact: true });
+  await reconnect.waitFor();
+  await page.evaluate(() => {
+    window.workspaceFixture.failNextWorkspaceRead();
+    window.workspaceFixture.restoreManagerConnection();
+  });
+  await page.waitForFunction(() => window.workspaceFixture.workspaceReadFailures === 1);
+  await reconnect.waitFor({ timeout: 500 });
+  assert.equal(await content(page, "Overview").count(), 0);
+  await content(page, "Overview").waitFor({ timeout: 5000 });
+  assert.equal(new URL(page.url()).hash, "#/overview");
+});
+
+test("Overview retries its first workspace observation before a later Manager interruption", async (t) => {
+  const page = await start(t, "overview-reconnect-first-workspace-observation", "#/overview", { initialWorkspaceUnavailable: true });
+  await content(page, "Overview").waitFor();
+  await page.waitForFunction(() => window.workspaceFixture.workspaceReadFailures === 1);
+  await page.waitForFunction(() => window.workspaceFixture.observedWorkspace, undefined, { timeout: 5000 });
+  await page.evaluate(() => window.workspaceFixture.disconnectManager());
+  await page.getByText("Reconnecting to the Hermes Manager…", { exact: true }).waitFor({ timeout: 5000 });
+  await page.evaluate(() => window.workspaceFixture.restoreManagerConnection());
+  await content(page, "Overview").waitFor();
+});
+
+for (const code of ["unavailable", "denied"]) test(
+  `Overview ${code === "unavailable" ? "retains" : "forgets"} verified scope when projection reports ${code} before host polling`, async (t) => {
+  const page = await start(t, `overview-reconnect-projection-${code}`, "#/overview");
+  await content(page, "Overview").waitFor();
+  await page.waitForFunction(() => window.workspaceFixture.statusChecks > 1);
+  await page.evaluate((failure) => window.workspaceFixture.failNextOverviewRead(failure), code);
+  await page.getByText("The Overview read failed.", { exact: true }).waitFor();
+  assert.equal(await content(page, "Overview").count(), 0);
+  await page.evaluate(() => window.workspaceFixture.disconnectManager());
+  if (code === "unavailable") {
+    await page.getByText("Reconnecting to the Hermes Manager…", { exact: true }).waitFor({ timeout: 5000 });
+    await page.evaluate(() => window.workspaceFixture.restoreManagerConnection());
+    await content(page, "Overview").waitFor();
+  } else {
+    await page.getByRole("heading", { level: 1, name: "Setup", exact: true }).waitFor();
+  }
+});
+
+test("Overview stops automatic recovery when device operator access disappears", async (t) => {
+  const page = await start(t, "overview-reconnect-device-loss", "#/overview");
+  await content(page, "Overview").waitFor();
+  await page.waitForFunction(() => window.workspaceFixture.statusChecks > 1);
+  await page.evaluate(() => window.workspaceFixture.disconnectManager());
+  await page.getByText("Reconnecting to the Hermes Manager…", { exact: true }).waitFor();
+  await page.evaluate(() => window.workspaceFixture.removeManagedAccess());
+  await page.getByRole("heading", { level: 1, name: "Setup", exact: true }).waitFor();
+  await page.evaluate(() => window.workspaceFixture.restoreManagerConnection());
+  await page.getByRole("heading", { level: 1, name: "Setup", exact: true }).waitFor();
+  assert.equal(await content(page, "Overview").count(), 0);
+});
+
+test("a transient Manager disconnect does not reopen explicitly locked Overview", async (t) => {
+  const page = await start(t, "overview-reconnect-preserves-lock", "#/overview");
+  await content(page, "Overview").waitFor();
+  await page.getByRole("button", { name: "Lock overview", exact: true }).click();
+  await form(page, "Overview").waitFor();
+  await page.evaluate(() => window.workspaceFixture.disconnectManager());
+  await page.getByRole("heading", { level: 1, name: "Setup", exact: true }).waitFor();
+  await page.evaluate(() => window.workspaceFixture.restoreManagerConnection());
+  await page.getByRole("heading", { level: 1, name: "Setup", exact: true }).waitFor();
+  assert.equal(await content(page, "Overview").count(), 0);
 });
 
 for (const reopenBeforeGo of [false, true, "scan", "resume scan"]) test(

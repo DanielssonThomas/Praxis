@@ -1,7 +1,11 @@
 import { computed, effect, inject, Injectable, untracked } from "@angular/core";
+import type { WorkspaceRegistry } from "../../generated/desktop-ipc";
 import { HostLaunchService } from "./host-launch.service";
 import { DesktopBridge } from "./desktop-bridge.service";
 import type { ScopeAccess, WorkspaceScope } from "./workspace-operator.model";
+
+type SelectedWorkspace = { kind: "verified"; selected: WorkspaceRegistry["selected"] }
+  | { kind: "unavailable" | "denied" };
 
 @Injectable({ providedIn: "root" })
 export class WorkspaceOperatorService {
@@ -38,19 +42,29 @@ export class WorkspaceOperatorService {
   }
 
   async readSelectedWorkspace() {
+    const result = await this.observeSelectedWorkspace();
+    if (result.kind === "verified") return result.selected;
+  }
+
+  async observeSelectedWorkspace(): Promise<SelectedWorkspace> {
     const scope = "workspaces";
-    if (!this.canRead(scope)) return;
+    if (!this.canRead(scope)) return { kind: "denied" };
     const attempt = this.workspaceCredentialAttempt;
-    let registry = await this.desktop.readWorkspaceRegistry();
-    if (attempt !== this.workspaceCredentialAttempt) return;
-    if (registry.status === "error" && registry.error.code === "locked" &&
-        this.managedReady() && this.canRead(scope) && this.scopes.get(scope) !== "manual") {
-      this.beginUnlock(scope, "");
-      registry = await this.desktop.unlockWorkspaceRegistry("");
-      if (attempt !== this.workspaceCredentialAttempt || registry.status !== "ok" ||
-          !this.canRead(scope) || !this.acceptUnlock(scope, "")) return;
+    try {
+      let registry = await this.desktop.readWorkspaceRegistry();
+      if (attempt !== this.workspaceCredentialAttempt || !this.canRead(scope)) return { kind: "denied" };
+      if (registry.status === "error" && registry.error.code === "locked" &&
+          this.managedReady() && this.scopes.get(scope) !== "manual") {
+        this.beginUnlock(scope, "");
+        registry = await this.desktop.unlockWorkspaceRegistry("");
+        if (attempt !== this.workspaceCredentialAttempt || !this.canRead(scope)) return { kind: "denied" };
+        if (registry.status === "ok" && !this.acceptUnlock(scope, "")) return { kind: "denied" };
+      }
+      if (registry.status === "ok") return { kind: "verified", selected: registry.data.selected };
+      return { kind: registry.error.code === "unavailable" || registry.error.code === "busy" ? "unavailable" : "denied" };
+    } catch {
+      return { kind: "unavailable" };
     }
-    if (registry.status === "ok" && this.canRead(scope)) return registry.data.selected;
   }
 
   beginUnlock(scope: WorkspaceScope, credential: string): void {

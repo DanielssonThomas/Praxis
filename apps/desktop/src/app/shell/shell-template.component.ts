@@ -49,7 +49,8 @@ export class ShellTemplate {
     });
     effect(() => {
       if (!this.activityVisible()) untracked(() => this.activity.close());
-      if (!this.access.open()) {
+      if (this.access.reconnecting()) this.title.setTitle("Overview — Praxis");
+      else if (!this.access.open()) {
         if (this.navigation.view().id !== "health") this.title.setTitle("Setup — Praxis");
       }
     });

@@ -14,6 +14,7 @@ export class OverviewService {
   readonly projection = signal<OverviewProjection | null>(null);
   readonly expanded = signal<string | null>(null);
   readonly unlocked = signal(false);
+  readonly managedAccessVerified = signal(false);
   readonly unlocking = signal(false);
   readonly paging = signal(false);
   readonly canUnlock = signal(this.native.available);
@@ -55,6 +56,7 @@ export class OverviewService {
   async lock(): Promise<void> {
     if (this.unlocking()) return;
     this.access.lock("overview");
+    this.managedAccessVerified.set(false);
     this.unlocking.set(true);
     ++this.revision;
     this.clearProjection();
@@ -144,6 +146,7 @@ export class OverviewService {
   private accept(projection: OverviewProjection): void {
     if (this.projection()?.page.number !== projection.page.number) this.expanded.set(null);
     this.unlocked.set(true);
+    this.managedAccessVerified.set(this.access.isManaged("overview"));
     this.projection.set(projection);
     if (!projection.panes.some((pane) => pane.session.id === this.expanded())) this.expanded.set(null);
     this.status.set(projection.panes.length ? "" : "No native session assignments are registered.");
@@ -151,7 +154,9 @@ export class OverviewService {
 
   private failure(error: WorkflowError | undefined): void {
     const managedUnavailable = this.access.isManaged("overview") && (!error?.code || error.code === "unavailable");
-    if (managedUnavailable || error?.code === "locked" || error?.code === "denied" || error?.code === "setup_required") {
+    const accessLost = error?.code === "locked" || error?.code === "denied" || error?.code === "setup_required";
+    if (accessLost) this.managedAccessVerified.set(false);
+    if (managedUnavailable || accessLost) {
       this.clearProjection();
       this.canUnlock.set(error?.code !== "setup_required");
     }
