@@ -250,7 +250,7 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     if (write === undefined) throw changed();
     return write;
   };
-  if (settingsPath && grant.settings) registerSettingsTools(mcp, settingsPath, grant.settings, answer);
+  if (settingsPath && grant.settings) registerSettingsTools(mcp, settingsPath, grant.settings, answer, authorize);
   if (!managed && workspaceBoard && grant.principalId === workspaceManager) {
     mcp.registerTool("list_workspace_workers", {
       description: "Discover active or historical prepared worker sessions in the selected workspace. Keep the same view and continue with nextOffset after an empty page.",
