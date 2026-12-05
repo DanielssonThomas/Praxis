@@ -2,6 +2,7 @@ import { Component, effect, inject, signal, untracked } from "@angular/core";
 import type { PortableSettings } from "../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
 import { HostLaunchService } from "../../native/host-launch.service";
+import { DesktopThemeService } from "../../ui/theme/desktop-theme.service";
 import { SettingsFormOrganism } from "./form/settings-form-organism.component";
 import { JiraInvestigationOrganism } from "./integrations/jira-investigation-organism.component";
 import { ProviderInvestigationOrganism } from "./integrations/provider-investigation-organism.component";
@@ -19,6 +20,9 @@ export class SettingsTemplate {
   private readonly host = inject(HostLaunchService);
   protected readonly settings = signal<PortableSettings | null>(null);
   protected readonly busy = signal(false);
+  protected readonly appearance = inject(DesktopThemeService);
+  protected readonly themeBusy = signal(false);
+  protected readonly themeStatus = signal("");
   protected readonly selectedWorkspace = signal<string | null | undefined>(undefined);
   protected readonly status = signal(this.bridge.available
     ? "Waiting for the local settings."
@@ -48,6 +52,22 @@ export class SettingsTemplate {
       this.status.set("The local settings could not be saved.");
     } finally {
       this.busy.set(false);
+    }
+  }
+
+  protected async saveTheme(control: HTMLSelectElement): Promise<void> {
+    const theme = control.value;
+    if (this.themeBusy() || (theme !== "dark" && theme !== "light")) return;
+    this.themeBusy.set(true);
+    this.themeStatus.set("Saving theme…");
+    try {
+      await this.appearance.save(theme);
+      this.themeStatus.set("Theme saved.");
+    } catch (error) {
+      this.themeStatus.set(error instanceof Error ? error.message : "The display theme could not be saved.");
+    } finally {
+      control.value = this.appearance.theme();
+      this.themeBusy.set(false);
     }
   }
 

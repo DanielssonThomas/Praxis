@@ -21,3 +21,13 @@ test("only macOS opts into system window decorations", async () => {
     decorations: true,
   })));
 });
+
+test("the packaged Settings theme command has a main-window capability", async () => {
+  const [capability, manifest] = await Promise.all([
+    config("capabilities/main.json"),
+    readFile(new URL("build.rs", directory), "utf8"),
+  ]);
+  assert.deepEqual(capability.windows, ["main"]);
+  assert.ok(capability.permissions.includes("allow-save-display-theme"));
+  assert.match(manifest, /"save_display_theme"/);
+});

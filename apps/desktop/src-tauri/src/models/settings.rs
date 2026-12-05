@@ -82,6 +82,15 @@ pub(crate) struct MemoryPreferences {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DisplayPreferences {
     pub(crate) auto_present: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) theme: Option<DisplayTheme>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum DisplayTheme {
+    Dark,
+    Light,
 }
 
 #[cfg(test)]
@@ -102,6 +111,7 @@ mod tests {
         .unwrap();
         let output = to_value(settings).unwrap();
         assert!(output.get("reports").is_none());
+        assert!(output["display"].get("theme").is_none());
         assert!(output["budgets"]["maxTaskUsd"].is_null());
         assert_eq!(
             output["budgets"]["maxTaskTokens"].as_f64(),

@@ -83,7 +83,7 @@ In this example, `read_setting` accepts a `field` and returns its `value` and wh
 | --- | --- |
 | `display.autoPresent` | Boolean. Changes automatic contextual cards in Manager. |
 | `reports.visibleMetrics` | A list of distinct supported report metric IDs. The tool schema enumerates them. |
-| `display.theme` | Read-only. The current native desktop scheme is dark. |
+| `display.theme` | `dark` or `light`. Defaults to `dark` when the settings file has no saved theme. Include it in `write` to allow a principal to change it. |
 
 These settings are portable display preferences. The [settings service](settings.md) validates and serializes edits from the MCP process and the application. The operator owns the grant, and clients can use an independent Manager profile with its own approved token. Policy, authority grants, credentials, data-retention controls and model preferences are outside these tools.
 
