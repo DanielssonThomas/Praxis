@@ -235,10 +235,10 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, workspaceManage
   const mcp = new McpServer({ name: "praxis", version: "1.0.0" });
   if (!managed && workspaceBoard && grant.principalId === workspaceManager) {
     mcp.registerTool("list_workspace_workers", {
-      description: "Discover approved prepared worker sessions in the selected workspace. Continue with nextOffset even if a page has no verified workers.",
-      inputSchema: z.strictObject({ offset: z.int().nonnegative().optional() }),
+      description: "Discover active or historical prepared worker sessions in the selected workspace. Keep the same view and continue with nextOffset after an empty page.",
+      inputSchema: z.strictObject({ offset: z.int().nonnegative().optional(), view: z.enum(["active", "history"]).default("active") }),
       annotations: { readOnlyHint: true },
-    }, ({ offset }) => answer(() => listWorkspaceWorkers(store, workspaceBoard, offset)));
+    }, ({ offset, view }) => answer(() => listWorkspaceWorkers(store, workspaceBoard, offset, view)));
     mcp.registerTool("inspect_workspace_worker", {
       description: "Read the exact approved worker and its latest available Hermes observation. Use a sessionId from list_workspace_workers.",
       inputSchema: z.strictObject({ sessionId: sessionIdSchema }),

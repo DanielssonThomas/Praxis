@@ -36,7 +36,7 @@ For native inspection, set `PRAXIS_HERMES_ORIGIN` and `PRAXIS_HERMES_API_KEY` in
 | --- | --- |
 | `inspect_task` | Read a canonical task in the principal's task scope. |
 | `inspect_worker` | Read a scoped worker session and its native runtime snapshot when available. |
-| `list_workspace_workers` | Managed Manager only. Discover approved prepared sessions in the selected workspace. Continue with `offset` set to `nextOffset`, including after an empty page. |
+| `list_workspace_workers` | Managed Manager only. Discover `active` prepared sessions by default. Choose `view: "history"` for retired sessions. Continue with `offset` set to `nextOffset` and the same view, including after an empty page. |
 | `inspect_workspace_worker` | Managed Manager only. Use a session ID from discovery to read its assignment, approval, preparation, allowed paths and workspace-relative work location. Returns the exact observed Hermes card and current run when verified. |
 | `report_worker` | Record a progress, result or blocked event for a session with `canReport`. |
 | `list_worker_reports` | Read a bounded page of recorded progress, questions, blockers and results for a granted task and session. [Worker reports and controls](worker-controls.md#read-recorded-reports) |
@@ -45,6 +45,8 @@ For native inspection, set `PRAXIS_HERMES_ORIGIN` and `PRAXIS_HERMES_API_KEY` in
 Each operational write carries a caller-generated `submissionId` using the event ID format. Retry with the same identifier, timestamp and data to reuse the original record. The server derives the durable identity from the authenticated principal. Reusing the identifier with different content produces a conflict. The caller supplies `occurredAt` as reported event time. Approval enforcement and expiry require their own server-owned time.
 
 Manager discovery uses the desktop-configured Manager principal and the selected workspace's approved worktree enrollment. The task and session IDs match Overview worker panes. Use the session ID when issue labels repeat. A live read includes `observedAt`, bounded native attempt history, and verified blocker details when available. A cached receipt carries the recorded card status with no current run or fresh timestamp. After an owner or package change, the configured Hermes board must freshly confirm the exact card, checkout, receiver, and prepared key or adoption receipt. Each page reports how many of its approved earlier attempts could not be verified. The Manager tools provide read-only access. The existing per-session worker reporting grant and Activity approvals still govern writes.
+
+Manager and Overview use the same retirement decision. An attempt moves to history when native state confirms the exact settled successful run and Praxis has verified that run, or when the retained record confirms release of that completed, archived checkout. Blocked attempts and attempts awaiting current native settlement evidence stay active when their workspace ownership can be established.
 
 Run `npm test` for the MCP protocol round trip and scope checks. Run `npm run test:mcp:live` with `PRAXIS_HERMES_BIN` set to an installed Hermes executable to exercise the built MCP entry point from a native Hermes run. The live fixture was verified with Hermes Agent v0.23.3 on Linux at `caafe5389ae585ef77387a962aee05b1bcf17029`.
 

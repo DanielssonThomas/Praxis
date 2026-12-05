@@ -125,6 +125,10 @@ function snapshot(record: Allocation, evidence?: NativeEvidence): RuntimeSession
 
 function overviewSnapshot(record: Allocation, live: NativeEvidence): RuntimeSessionSnapshot {
   const view = snapshot(record, live);
+  if (record.dispatch === "unsubmitted" && !record.native && !record.adoption) {
+    return { ...view, status: "unknown", output: { availability: "unavailable",
+      reason: "The approved worker has not been submitted to Hermes." } };
+  }
   if (!live || live.taskId !== record.native?.taskId) {
     if (!record.native || record.retention === "removed") return view;
     return { ...view, status: "unknown", output: { availability: "unavailable",
@@ -1367,9 +1371,13 @@ export class HermesWorktreeService implements TaskDelegation {
       const role = plan && [plan.coordinator, ...plan.workers].find(({ id }) => id === collaboration?.roleId);
       const attempt = role && this.store.managerCollaborations.attempt(record.requestId);
       const currentResult = currentVerification(record);
-      const retired = record.retention === "removed" || Boolean(nativeReceipt?.workerSettled &&
-        nativeReceipt.outcome === "completed" && currentResult?.status === "complete" &&
-        currentResult.runId === nativeReceipt.runId && record.native?.taskId === nativeReceipt.taskId);
+      // Prior owner identities permit exact readback on the configured board, never reconciliation or cleanup.
+      if (!nativeReceipt && managed && record.board !== this.board.worktreeBoard && record.native?.taskId) {
+        nativeReceipt = await this.board.observePreparedWorktree(scope(record));
+        if (this.store.workspaces.snapshot().selected?.id !== prior.source.workspaceId ||
+            this.lifecycle.find(record.id)?.revision !== observed.revision) continue;
+      }
+      const retired = this.lifecycle.workload(record, nativeReceipt) === "history";
       rows.push({ taskId: record.taskId, sessionId: record.sessionId, snapshot: overviewSnapshot(record, nativeReceipt), retired,
         managedWorkspace: managed ? prior.source.workspaceId : undefined, worktree: {
         preparation: record.preparation, retention: record.retention, revision: record.source.revision, branch: record.branch,
