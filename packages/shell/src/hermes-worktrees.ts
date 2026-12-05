@@ -897,6 +897,10 @@ export class HermesWorktreeService implements TaskDelegation {
       let checkedClean = false;
       const readiness = await prepareProject({
         checkout: record.path, workspace: record.source.workspaceRoot, revision: record.source.revision, mode: plan.admission.mode,
+        recordNpmInstall: (inventory) => {
+          if (!state) throw uncertain();
+          this.lifecycle.npmInstalls.record(record.id, state.revision, inventory);
+        },
         runApplication: (authorize, budget, progress) => verifyWorkerApplication({
           lifecycle: this.lifecycle, workerId: record.id, capacity: plan.admission.applicationCapacity,
           stage: "pre_assignment", authorize, budget, progress,

@@ -5,6 +5,7 @@ import type { ProjectPreparationMode } from "@praxis/settings";
 import { gitDirectoryAnchor, rejectRedirects } from "../git-layout.js";
 import { prepareBrowsers } from "./browser.js";
 import { cacheKey, removeManagedRegistration, withDownloadStore } from "./cache.js";
+import { absentNpmInstall, captureNpmInventory } from "./npm-inventory.js";
 import { inspectProject, PreparationUnavailable, projectInputsUnchanged, qualifyProject } from "./project.js";
 import { preparationEnvironment, PreparationInterrupted, runTool, runtimeLibc } from "./tools.js";
 
@@ -16,6 +17,7 @@ type Input = {
   checkout: string; workspace: string; revision: string; mode: ProjectPreparationMode;
   runApplication?: (authorize: () => Promise<void>, budget: (cap: number) => number,
     progress: (receipt: Application) => void) => Promise<Application>;
+  recordNpmInstall?: (inventory: Awaited<ReturnType<typeof captureNpmInventory>>) => void;
 };
 type Progress = (result: Readiness) => void;
 const elapsed = (start: number) => Math.round(performance.now() - start);
@@ -101,6 +103,7 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
   let scratch: string | undefined;
   let scratchAnchor: string | null = null;
   let keepScratch = false;
+  let captureInstall = false;
   let authorized = true;
   const check = async () => {
     if (!await projectInputsUnchanged(project)) throw new Error("The declared project inputs changed before preparation.");
@@ -123,6 +126,7 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
       await check();
       phase("install", "running", "Running the declared manager in this worker checkout.");
       const start = performance.now();
+      captureInstall = manager === "npm" && Boolean(input.recordNpmInstall) && await absentNpmInstall(checkout);
       const args = manager === "npm" ? ["ci", "--timing"] : ["install", "--frozen-lockfile", "--reporter=ndjson", "--store-dir", downloads];
       const result = await runTool(tool, args, checkout, {
         ...env, NPM_CONFIG_CACHE: manager === "npm" ? downloads : join(scratch!, "npm"),
@@ -151,6 +155,14 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
       phase("downloads", "failed", "The failed installation did not publish a cache entry.");
       update({ status: "failed", detail: "The installation failed. Start a newly authorized worker session to prepare a fresh checkout." });
       return state;
+    }
+    if (captureInstall) {
+      const npmLock = project.inputs["npm-shrinkwrap.json"] ?? project.inputs["package-lock.json"];
+      const inventory = npmLock && await captureNpmInventory(checkout, JSON.parse(npmLock), budget(15_000)).catch(() => undefined);
+      if (inventory) {
+        await check();
+        input.recordNpmInstall?.(inventory);
+      }
     }
     let readyBrowser = false;
     if (project.browsers.length) {

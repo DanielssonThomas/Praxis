@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import filesystem from "node:fs/promises";
-import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -10,8 +10,11 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { promisify } from "node:util";
+import { OperationalStore } from "@praxis/state";
 import { withDownloadStore } from "../packages/shell/dist/project-preparation/cache.js";
 import { prepareProject } from "../packages/shell/dist/project-preparation/index.js";
+import { planNpmCleanup } from "../packages/shell/dist/project-preparation/npm-cleanup.js";
+import { captureNpmInventory } from "../packages/shell/dist/project-preparation/npm-inventory.js";
 import { inspectProject } from "../packages/shell/dist/project-preparation/project.js";
 import { findManager, npmArgumentParser, preparationEnvironment, runTool } from "../packages/shell/dist/project-preparation/tools.js";
 
@@ -125,6 +128,88 @@ test("successful approved npm preparation can retain the private inventory of it
   assert.doesNotMatch(JSON.stringify(owned[0]), /fixture lifecycle|[A-Za-z]:\\\\/);
   assert.deepEqual(await readFile(join(path, lockName)), lock);
   assert.equal(result.npmInstall, undefined, "private filesystem identifiers must not enter the readiness response");
+});
+
+test("npm cleanup requires the exact recorded install and only resumes a known deletion intent", async (t) => {
+  const { base } = await disposable(t);
+  const checkout = join(base, "owned-worker");
+  const install = join(checkout, "node_modules");
+  const packageDir = join(install, "dependency");
+  await mkdir(packageDir, { recursive: true });
+  const first = join(packageDir, "first.js"), second = join(packageDir, "second.js");
+  await writeFile(first, "a".repeat(32_768));
+  await writeFile(second, "b".repeat(65_536));
+  const protectedFile = join(checkout, "keep.txt");
+  await writeFile(protectedFile, "Unrelated checkout content");
+  const inventory = await captureNpmInventory(checkout, {}, 5_000);
+  assert.equal(inventory.logicalBytes, 98_304);
+  const unexpected = join(packageDir, "unverified.js");
+  await writeFile(unexpected, "unknown");
+  await assert.rejects(planNpmCleanup(checkout, {}, inventory, "ready"), /changed/);
+  await assert.rejects(planNpmCleanup(checkout, {}, inventory, "deleting"), /changed/);
+  await unlink(unexpected);
+
+  const hardlink = join(checkout, "shared-hardlink");
+  await link(second, hardlink);
+  await assert.rejects(planNpmCleanup(checkout, {}, inventory, "deleting"), /shared/);
+  assert.equal(await readFile(hardlink, "utf8"), "b".repeat(65_536));
+  await unlink(hardlink);
+  // Sharing changed the physical file metadata. Establish a new fixture for the separately verified retry behavior.
+  const independent = await captureNpmInventory(checkout, {}, 5_000);
+  const planned = await planNpmCleanup(checkout, {}, independent, "ready");
+  await assert.rejects(planned.apply(async () => { throw new Error("Run is active"); }), /active/);
+  assert.equal((await lstat(first)).size, 32_768);
+  await unlink(first);
+  await assert.rejects(planNpmCleanup(checkout, {}, independent, "ready"), /changed/);
+  const interrupted = await planNpmCleanup(checkout, {}, independent, "deleting");
+  const evidence = await interrupted.apply(async () => {});
+  assert.equal(evidence.removedLogicalBytes, 65_536);
+  assert.equal(await readFile(protectedFile, "utf8"), "Unrelated checkout content");
+  const done = await planNpmCleanup(checkout, {}, independent, "deleting");
+  assert.equal((await done.apply(async () => {})).removedLogicalBytes, 0);
+});
+
+test("worker npm cleanup intent survives store restart and stays fenced to the archived run and physical checkout", async (t) => {
+  const { base } = await disposable(t);
+  const path = join(base, "operation.sqlite");
+  const record = { schemaVersion: 1, id: "owned-worker", requestId: "event_owned_npm", taskId: "task_owned_npm",
+    sessionId: "session_owned_npm", path: join(base, "checkout"), preparation: "preparing", dispatch: "unsubmitted",
+    staged: { rootAnchor: "own-root", gitAnchor: "own-git" }, retention: "active" };
+  const inventory = { version: 1, rootIdentity: "private-install", logicalBytes: 16,
+    entries: [{ path: "test.js", kind: "file", identity: "own-file", logicalBytes: 16 }] };
+  const run = "run_own_worker";
+  const store = new OperationalStore(path);
+  try {
+    const workers = store.workerWorktrees;
+    assert.equal(workers.reserve(record), true);
+    assert.equal(workers.npmInstalls.record(record.id, 0, inventory), false);
+    const stored = workers.find(record.id);
+    assert.equal(workers.npmInstalls.record(record.id, stored.revision, inventory), true);
+    assert.equal(workers.npmInstalls.claim(record.id, stored.revision, run), false, "preparation is active");
+    const change = { preparation: "ready", dispatch: "settled", retention: "removing",
+      native: { taskId: "t_aabb1234", status: "archived", outcome: "completed", runId: run },
+      result: { status: "complete", runId: run } };
+    const settled = workers.advance(stored, change);
+    assert.equal(workers.npmInstalls.claim(record.id, settled.revision, "other-run"), false);
+    const replaced = workers.advance(settled, { staged: { rootAnchor: "changed-root", gitAnchor: "own-git" } });
+    assert.equal(workers.npmInstalls.claim(record.id, replaced.revision, run), false);
+    const restored = workers.advance(replaced, { staged: record.staged });
+    assert.equal(workers.npmInstalls.claim(record.id, restored.revision, run), true);
+  } finally { store.close(); }
+  const restarted = new OperationalStore(path);
+  try {
+    const workers = restarted.workerWorktrees;
+    const pending = workers.npmInstalls.read(record.id);
+    assert.equal(pending.phase, "deleting");
+    assert.equal(pending.runId, run);
+    assert.deepEqual(pending.inventory, inventory);
+    const stored = workers.find(record.id);
+    const outcome = { removedLogicalBytes: 16, volume: "fixture" };
+    assert.equal(workers.npmInstalls.finish(record.id, stored.revision, "other-run", outcome), false);
+    assert.equal(workers.npmInstalls.finish(record.id, stored.revision, run, outcome), true);
+    assert.equal(workers.npmInstalls.read(record.id), undefined);
+    assert.equal(workers.npmInstalls.claim(record.id, stored.revision, run), false);
+  } finally { restarted.close(); }
 });
 
 for (const tool of ["npm", "pnpm"]) {
