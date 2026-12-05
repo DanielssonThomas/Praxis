@@ -34,7 +34,9 @@ An approved [direct Codex assignment](codex-worker.md) appears on the same Overv
 
 ## Daily plan dispatch
 
-Open **Daily plan** from Manager or Overview. The operator can enable dispatch for the selected local workspace by placing `daily-plan-dispatch.json` beside the operational database named in the host's MCP authority file. Keep the file in the operator-controlled application directory outside the worker workspace. When the file is absent or invalid, the plan stays read-only.
+In an unlocked Manager, enter `/daily` to open the plan beside chat. The current-time marker and observed run times use the plan's configured time zone, or the host's local zone when no plan is configured. Expected finishes are labeled as forecasts. **Refresh plan** reads the latest workspace observations. Close the panel with its button or Escape while focused inside it to return to the composer. The full **Daily plan** page remains available from Overview.
+
+The operator can enable dispatch for the selected local workspace by placing `daily-plan-dispatch.json` beside the operational database named in the host's MCP authority file. Keep the file in the operator-controlled application directory outside the worker workspace. When the file is absent or invalid, the plan stays read-only.
 
 The version 1 file takes the following trusted inputs. Use exact identifiers from the registered workspace and its local ticket intake receipts.
 

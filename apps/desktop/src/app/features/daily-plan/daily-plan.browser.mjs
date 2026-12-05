@@ -71,7 +71,11 @@ test('/daily opens a local-time plan beside the live Manager chat and restores c
   await marker.getByText(/00:12/).waitFor();
   await panel.getByRole('button', { name: 'PAX-26' }).click();
   const detail = panel.getByRole('region', { name: 'Selected ticket detail' });
+  await detail.getByRole('heading', { name: 'PAX-26' }).waitFor();
   assert.match(await detail.innerText(), /Expected finish \(forecast\)\s+3 Dec 2026.*00:45/);
+  await panel.getByRole('button', { name: 'PAX-32' }).click();
+  await detail.getByRole('heading', { name: 'PAX-32' }).waitFor();
+  assert.match(await detail.innerText(), /Expected finish \(forecast\)\s+Not established/);
   assert.match(await panel.getByRole('region', { name: /Observed native runs/ }).innerText(), /Finished .*00:09/);
   assert.deepEqual(await page.evaluate(() => window.planSources), [true]);
   assert.deepEqual(await page.evaluate(() => window.dispatchCalls), []);
@@ -95,7 +99,9 @@ test('/daily opens a local-time plan beside the live Manager chat and restores c
 
 for (const failure of [null, 'Workspace plan unavailable']) test(`/daily reports an ${failure ? 'unavailable' : 'empty'} plan`, async t => {
   const initialize = `(${installManagerFixture})({deviceOperator:true});(${install})(${JSON.stringify({ ...view, tickets: [] })},${JSON.stringify(failure)});`;
-  const page = await suite.open(t, { width: 390, height: 720 }, 'daily-plan-status', '#/manager', { initialize });
+  const page = await suite.open(t, { width: 390, height: 720 }, failure ? 'daily-plan-unavailable' : 'daily-plan-empty',
+    '#/manager', { initialize });
+  await page.getByRole('heading', { name: 'What are we working on?' }).waitFor();
   const composer = page.getByRole('textbox', { name: 'Command', exact: true });
   await composer.fill('/daily');
   await composer.press('Enter');
@@ -109,6 +115,7 @@ for (const failure of [null, 'Workspace plan unavailable']) test(`/daily reports
   await panel.waitFor({ state: 'detached' });
   await composer.fill('/manager');
   await composer.press('Enter');
+  await page.waitForURL('**/#/manager');
   assert.equal(await panel.count(), 0);
 });
 for (const origin of ['manager','overview']) test(`${origin}: keyboard Daily plan preview, revised local lanes and return focus`, async t => {

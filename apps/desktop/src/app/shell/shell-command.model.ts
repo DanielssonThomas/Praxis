@@ -24,6 +24,7 @@ export type ShellCommand =
   | { kind: "help" }
   | { kind: "manager-reset" }
   | { kind: "manager-toolsets" }
+  | { kind: "manager-daily-plan" }
   | { kind: "update" }
   | { kind: "unknown" }
   | { kind: "manager-prompt"; text: string };

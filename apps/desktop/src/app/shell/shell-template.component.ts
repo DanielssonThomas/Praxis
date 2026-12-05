@@ -4,6 +4,7 @@ import { NavigationEnd, Router, RouterOutlet } from "@angular/router";
 import { DOCUMENT } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivityPanelOrganism, ActivityService } from "../features/activity";
+import { DailyPlanOrganism } from "../features/daily-plan";
 import { SetupActivity, SetupGuideOrganism, WorkspaceEnrollmentOrganism } from "../features/setup";
 import { DesktopBridge } from "../native/desktop-bridge.service";
 import { CommandBarMolecule } from "./command-bar/command-bar-molecule.component";
@@ -16,7 +17,7 @@ import { WorkspaceAccessService } from "./workspace-access.service";
 
 @Component({
   selector: "praxis-shell",
-  imports: [RouterOutlet, ActivityPanelOrganism, CommandBarMolecule, HostLaunchMolecule, SetupGuideOrganism, ShellMenuOrganism, WorkspaceEnrollmentOrganism],
+  imports: [RouterOutlet, ActivityPanelOrganism, CommandBarMolecule, DailyPlanOrganism, HostLaunchMolecule, SetupGuideOrganism, ShellMenuOrganism, WorkspaceEnrollmentOrganism],
   templateUrl: "./shell-template.component.html",
   styleUrl: "./shell-template.component.css",
 })
@@ -25,12 +26,16 @@ export class ShellTemplate {
   private readonly setup = inject(SetupActivity);
   private readonly injector = inject(Injector);
   private readonly composer = viewChild(CommandBarMolecule);
+  private readonly dailyPlan = viewChild(DailyPlanOrganism);
   protected readonly handingOff = signal(false);
   protected readonly setupBusy = computed(() => this.setup.busy() || this.handingOff());
   protected readonly managerCommands = inject(MANAGER_COMMANDS);
   private readonly title = inject(Title);
   protected readonly access = inject(WorkspaceAccessService);
   protected readonly navigation = inject(ShellNavigationService);
+  protected readonly dailyPlanOpen = signal(false);
+  private readonly dailyPlanAvailable = computed(() => this.access.open() && this.navigation.view().id === managerView.id
+    && this.managerCommands.composerContext() !== null);
   protected readonly activity = inject(ActivityService);
   protected readonly activityVisible = computed(() => this.access.open() || this.access.enrolling());
   protected readonly views = views;
@@ -49,6 +54,7 @@ export class ShellTemplate {
     });
     effect(() => {
       if (!this.activityVisible()) untracked(() => this.activity.close());
+      if (!this.dailyPlanAvailable()) this.dailyPlanOpen.set(false);
       if (this.access.reconnecting()) this.title.setTitle("Overview — Praxis");
       else if (!this.access.open()) {
         if (this.navigation.view().id !== "health") this.title.setTitle("Setup — Praxis");
@@ -72,6 +78,11 @@ export class ShellTemplate {
     if (!this.setupBusy()) this.activity.toggle();
   }
 
+  protected closeDailyPlan(): void {
+    this.dailyPlanOpen.set(false);
+    this.composer()?.focus();
+  }
+
   protected async submit(value: string): Promise<void> {
     if (!this.access.open() || this.setupBusy()) return;
     const command = resolveCommand(value, this.navigation.view().id, this.managerCommands.composerContext() !== null);
@@ -86,6 +97,18 @@ export class ShellTemplate {
       case "help":
         this.navigation.command.reset();
         this.feedback.set(commandHelp);
+        return;
+      case "manager-daily-plan":
+        if (!this.dailyPlanAvailable()) {
+          this.feedback.set(this.navigation.view().id === managerView.id
+            ? "Unlock Manager to view its Daily plan."
+            : "Open Manager to view its Daily plan beside chat.");
+          return;
+        }
+        this.navigation.command.reset();
+        this.feedback.set("");
+        this.dailyPlanOpen.set(true);
+        this.dailyPlan()?.focusHeading();
         return;
       case "update":
         this.navigation.command.reset();

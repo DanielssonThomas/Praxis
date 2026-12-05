@@ -23,10 +23,19 @@
   --activity-panel-inline-size: clamp(17rem, 29vw, 25rem);
   grid-area: main;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   min-block-size: 0;
   min-inline-size: 0;
   container-type: size;
+}
+
+.daily-plan-panel {
+  inline-size: clamp(17rem, 34vw, 29rem);
+  min-block-size: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  border-inline-start: 1px solid var(--border);
+  background: var(--surface);
 }
 
 praxis-activity-panel {
@@ -75,10 +84,17 @@ praxis-command-bar { grid-area: composer; }
 @media (max-width: 60rem) {
   .workspace {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-rows: minmax(0, 1fr) auto auto;
     --activity-panel-inline-size: auto;
     --activity-panel-block-size: auto;
     --activity-panel-max-block-size: min(14rem, 45cqh);
+  }
+
+  .daily-plan-panel {
+    inline-size: auto;
+    max-block-size: 40cqh;
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--border);
   }
 
   praxis-activity-panel, praxis-activity-panel.open { inline-size: auto; }

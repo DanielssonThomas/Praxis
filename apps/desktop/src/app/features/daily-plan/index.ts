@@ -1,1 +1,1 @@
-export { DailyPlanTemplate } from './daily-plan-template.component';
+export { DailyPlanOrganism } from './daily-plan-organism.component';
