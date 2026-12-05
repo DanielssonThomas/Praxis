@@ -1,0 +1,57 @@
+name: PAX-75 Linux native retirement evidence
+on:
+  push:
+    branches: [codex/pax-75-linux-native-evidence]
+permissions:
+  contents: read
+jobs:
+  installed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install native build and WebKit automation prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev webkit2gtk-driver xvfb xauth dbus-x11 python3-venv
+      - name: Build Praxis and install the exact package
+        run: |
+          npm ci
+          npm run package:native --workspace @praxis/desktop -- --release
+          shopt -s nullglob
+          packages=(apps/desktop/src-tauri/target/release/bundle/deb/*.deb)
+          [[ ${#packages[@]} == 1 ]]
+          sha256sum "${packages[0]}"
+          sudo dpkg -i "${packages[0]}"
+          echo "PRAXIS_DESKTOP_DEB=$PWD/${packages[0]}" >> "$GITHUB_ENV"
+      - name: Install pinned Axiom, Codex and named Hermes fixture
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git init -q axiom
+          git -C axiom fetch --depth 1 https://github.com/DanielssonThomas/Axiom.git 96014e73ca14111be83c448898e41559f0f87f88
+          git -C axiom checkout -q --detach FETCH_HEAD
+          npm install -g pnpm@11.25.0
+          (cd axiom && pnpm install --frozen-lockfile && pnpm build)
+          git init -q hermes
+          git -C hermes fetch --depth 1 https://github.com/NousResearch/hermes-agent.git caafe5389ae585ef77387a962aee05b1bcf17029
+          git -C hermes checkout -q --detach FETCH_HEAD
+          python3 -m venv "$RUNNER_TEMP/hermes/.venv"
+          "$RUNNER_TEMP/hermes/.venv/bin/pip" install -e "$RUNNER_TEMP/hermes[mcp]" aiohttp fastapi uvicorn
+          curl -fsSL --retry 3 'https://github.com/openai/codex/releases/download/rust-v0.172.0-alpha.2/codex-package-x86_64-unknown-linux-musl.tar.gz' -o codex.tar.gz
+          echo 'cd756626f89bf80521807c40d543d0b6953fde556195ff115e1b0d08c3df6150  codex.tar.gz' | sha256sum -c
+          mkdir codex && tar -xzf codex.tar.gz -C codex
+          program=$(find "$RUNNER_TEMP/codex" -type f -path '*/bin/codex' -print -quit)
+          test -x "$program"
+          echo "PRAXIS_CODEX_BIN=$program" >> "$GITHUB_ENV"
+          echo "PRAXIS_AXIOM_ROOT=$RUNNER_TEMP/axiom" >> "$GITHUB_ENV"
+          echo "PRAXIS_HERMES_BIN=$RUNNER_TEMP/hermes/.venv/bin/hermes" >> "$GITHUB_ENV"
+      - name: Exercise installed Linux application through WebKit
+        env:
+          PRAXIS_DESKTOP_USE_INSTALLED: '1'
+          WEBKIT_DISABLE_COMPOSITING_MODE: '1'
+        run: dbus-run-session -- xvfb-run -a node --test tests/runtime/desktop-codex.live.mjs
