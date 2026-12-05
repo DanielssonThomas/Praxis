@@ -112,7 +112,7 @@ const managerDelegation = managerDelegationRoutesFromEnv({
 const managerInit: ManagerInitDependencies | undefined = desktopConnection && workspaces && {
   async load() {
     if (!await desktopConnection.ready()) return;
-    const workspace = await workspaces.selectedForManager();
+    const workspace = await workspaces.desktopSelectedForManager();
     if (!workspace) return;
     const { registry, selected, ready, verify } = workspace;
     const { id, mode, onboarding } = selected;

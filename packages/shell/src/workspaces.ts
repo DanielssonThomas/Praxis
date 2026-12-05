@@ -4,13 +4,14 @@ import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir } from "node:os";
 import { isAbsolute, join, parse, resolve } from "node:path";
+import { readFileSync as readAuthorityFileSync } from "node:fs";
 import { ApprovalError } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { contractVersion, createWorkspaceSchema, relocationDigestSchema, relocationIdSchema, workspaceIdSchema } from "@praxis/contracts";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { OperationalStore, WorkspaceRegistryError, WorkspaceRelocationConflict } from "@praxis/state";
 import { z } from "zod";
-import { gitDirectoryAnchor, readGitLayout } from "./git-layout.js";
+import { gitDirectoryAnchor, gitDirectoryAnchorSync, readGitLayout } from "./git-layout.js";
 import { DiscoveryRequestError, WorkspaceDiscovery } from "./workspace-discovery.js";
 import { decideRelocation, proposeRelocation, recoverRelocation, RelocationError } from "./workspace-relocation.js";
 
@@ -117,50 +118,86 @@ export function workspaceRoutesFromEnv() {
   const { PRAXIS_OPERATOR_TOKEN_DIGEST: digest, PRAXIS_MCP_CONFIG_FILE: authorityFile } = process.env;
   if (!digest || !authorityFile) return;
   const operator = localOperatorGuard(digest);
-  const loadAuthority = async () => mcpAuthoritySchema.parse(JSON.parse(await readFile(authorityFile, "utf8")));
+  const configuredAuthority = authorityFile;
   let active: { database: string; store: OperationalStore } | undefined;
   const discovery = new WorkspaceDiscovery();
 
-  async function loadRegistry() {
-    const current = await loadAuthority();
+  function authorityDatabase(content: string) {
+    const current = mcpAuthoritySchema.parse(JSON.parse(content));
     const database = resolve(current.database);
     if ((active && active.database !== database) || current.grants.some(({ tokenDigest }) => tokenDigest === digest)) {
       throw new WorkspaceRequestError(503, "The workspace authority is unavailable.");
     }
+    return database;
+  }
+
+  async function loadRegistry() {
+    const database = authorityDatabase(await readFile(configuredAuthority, "utf8"));
     active ??= { database, store: new OperationalStore(database) };
     return active.store.workspaces;
   }
 
-  async function desktopEnrollmentPending(): Promise<boolean> {
-    const registry = await loadRegistry();
-    if (!registry.enrollmentPending()) return false;
+  async function establishedExistingWorkspace(registry: OperationalStore["workspaces"]) {
     const { selected } = registry.snapshot();
-    if (selected?.mode !== "existing" || selected.onboarding.discovery !== "ready") return true;
+    if (selected?.mode !== "existing" || selected.onboarding.discovery !== "ready") return;
     const { id, root } = selected;
-    if (!await rootReady(root)) return true;
+    if (!await rootReady(root)) return;
     const rootAnchor = await gitDirectoryAnchor(root);
-    if (!rootAnchor) return true;
+    if (!rootAnchor) return;
     const checkouts = registry.repositoriesFor(id).flatMap(({ id: repositoryId, checkouts }) =>
       checkouts.map(({ id: checkoutId }) => ({ repositoryId, checkoutId })));
     const deadline = AbortSignal.timeout(700);
     for (const { repositoryId, checkoutId } of checkouts.slice(0, registrationLimit)) {
-      if (deadline.aborted) return true;
+      if (deadline.aborted) return;
       const checkout = registry.registeredCheckout(id, repositoryId, checkoutId);
       if (!checkout?.checkoutAnchor || !checkout.repositoryAnchor) continue;
       const { path, repositoryAnchor, checkoutAnchor, checkoutRootAnchor } = checkout;
-      const verified = await readGitLayout(path, ".git", [path], deadline, {
-        repositoryAnchor, checkoutAnchor, checkoutRootAnchor,
-      }).catch(() => undefined);
-      if (!verified) continue;
-      if (!await rootReady(root) || await gitDirectoryAnchor(root) !== rootAnchor) return true;
-      if (await loadRegistry() !== registry || deadline.aborted) return true;
-      const current = registry.requireSelected(id);
-      const registered = registry.registeredCheckout(id, repositoryId, checkoutId);
-      return current.root !== root || current.onboarding.discovery !== "ready" ||
-        registered?.path !== path || registered.checkoutRootAnchor !== checkoutRootAnchor ||
-        registered.checkoutAnchor !== checkoutAnchor || registered.repositoryAnchor !== repositoryAnchor;
+      const markerPath = join(path, ".git");
+      const marker = await lstat(markerPath, { bigint: true }).catch(() => undefined);
+      if (!marker) continue;
+      const layout = await readGitLayout(path, ".git", [path], deadline, { repositoryAnchor, checkoutAnchor, checkoutRootAnchor })
+        .catch(() => undefined);
+      if (!layout) continue;
+      if (deadline.aborted) return;
+      const directories = [
+        [root, rootAnchor], [path, checkoutRootAnchor], [layout.gitDirectory, checkoutAnchor], [layout.commonDirectory, repositoryAnchor],
+      ] as const;
+      const { managed, folders } = locations(root);
+      const verify = () => {
+        authorityDatabase(readAuthorityFileSync(configuredAuthority, "utf8"));
+        const current = registry.requireSelected(id);
+        const registered = registry.registeredCheckout(id, repositoryId, checkoutId);
+        const currentMarker = lstatSync(markerPath, { bigint: true });
+        if (current.root !== root || current.onboarding.discovery !== "ready" ||
+            registered?.path !== path || registered.checkoutRootAnchor !== checkoutRootAnchor ||
+            registered.checkoutAnchor !== checkoutAnchor || registered.repositoryAnchor !== repositoryAnchor ||
+            currentMarker.dev !== marker.dev || currentMarker.ino !== marker.ino ||
+            currentMarker.birthtimeNs !== marker.birthtimeNs || (marker.isFile() &&
+              (currentMarker.ctimeNs !== marker.ctimeNs || currentMarker.mtimeNs !== marker.mtimeNs || currentMarker.size !== marker.size)) ||
+            directories.some(([directory, anchor]) =>
+              realpathSync(directory) !== directory || gitDirectoryAnchorSync(directory) !== anchor) ||
+            ![managed, ...Object.values(folders)].every((directory) => lstatSync(directory).isDirectory())) {
+          throw new WorkspaceRequestError(409, "The selected workspace or registered checkout changed. Reopen Manager.");
+        }
+      };
+      verify();
+      return {
+        registry, selected, ready: true, verify,
+        workerProfile() {
+          verify();
+          return active?.store.managerDelegations.profile(id);
+        },
+        checkActivityHistory() {
+          verify();
+          return active?.store.activityOperations.replay({ workspaceId: id, limit: 1 }) !== undefined;
+        },
+      };
     }
-    return true;
+  }
+
+  async function desktopEnrollmentPending(): Promise<boolean> {
+    const registry = await loadRegistry();
+    return registry.enrollmentPending() && !await establishedExistingWorkspace(registry);
   }
 
   async function discover(path: string, body: unknown, registry: OperationalStore["workspaces"], response: ServerResponse) {
@@ -294,6 +331,9 @@ export function workspaceRoutesFromEnv() {
   return {
     close: () => active?.store.close(), serve,
     desktopEnrollmentPending,
+    async desktopSelectedForManager() {
+      return await this.selectedForManager() ?? establishedExistingWorkspace(await loadRegistry());
+    },
     enrollmentPending: async () => (await loadRegistry()).enrollmentPending(),
     async selectedForManager() {
       const registry = await loadRegistry();
