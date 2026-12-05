@@ -11,6 +11,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { HermesKanban } from "@praxis/kanban";
 import { managerOwnerBinding, managerOwnerProof } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
+import { defaultReportPreferences, updateSettings } from "@praxis/settings";
 import { startShell, stopProcess } from "./runtime/hermes-fixture.mjs";
 
 test("the detached managed layout scopes worker review and retains the native Manager owner proof", async (t) => {
@@ -198,4 +199,27 @@ test("the detached managed layout scopes worker review and retains the native Ma
   const revokedDecision = await decideStorage({ ...approval, receiptId: revoked.receiptId, digest: revoked.digest });
   assert.equal((await revokedDecision.json()).receipts[0].state, "changed");
   assert.equal((await observation()).current.scanId, newer);
+
+  const reportTool = "inspect_installation_reports";
+  assert.equal((await managerClient.listTools()).tools.some(({ name }) => name === reportTool), false);
+  const config = JSON.parse(await readFile(authority));
+  config.grants[1].installationReportMetrics = ["tokens", "taskMinutes"];
+  await writeFile(authority, JSON.stringify(config));
+  const settings = join(managed, "settings.json");
+  await updateSettings(settings, current => ({ ...current, reports: { ...defaultReportPreferences(),
+    retentionDays: 7, visibleMetrics: ["tokens", "costUsd"] } }));
+  const reports = () => observer.callTool({ name: reportTool, arguments: { days: 30 } });
+  const response = await reports();
+  assert.notEqual(response.isError, true, "The separately granted principal can read Reports");
+  const data = response.structuredContent;
+  assert.equal(data.scope, "installation");
+  assert.equal(data.days, 7);
+  assert.equal(data.buckets.length, 7);
+  for (const bucket of data.buckets) assert.deepEqual(bucket.metrics, { tokens: null });
+  await updateSettings(settings, current => ({ ...current, reports: { ...current.reports, collectionEnabled: false } }));
+  assert.deepEqual((await reports()).structuredContent.buckets, []);
+  delete config.grants[1].installationReportMetrics;
+  await writeFile(authority, JSON.stringify(config));
+  assert.equal((await reports()).isError, true);
+
 });
