@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { chmod, link, lstat, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { readSettings, saveSettings, settingsPath } from "@praxis/settings";
+import { readSettings, settingsPath, setWorkerRuntime } from "@praxis/settings";
 import { minimumHermesVersion } from "./desktop-setup-downloads.mjs";
 import { hermesLaunchers, hermesPython, inspectHermes, prepareHermesRuntime, systemNode } from "./desktop-setup-hermes.mjs";
 import {
@@ -405,7 +405,7 @@ async function apply(selection, agentImport, progress, connectionUpdate) {
       progress("savingLocalAccess");
       await writeAuthority(root, state, addWorker);
       if (settings.worker.runtime !== "hermes") {
-        await saveSettings(settingsPath(), { ...settings, worker: { ...settings.worker, runtime: "hermes" } });
+        await setWorkerRuntime(settingsPath(), "hermes");
       }
       if (!state.prepared) state.enrollWorkspace = true;
       state.prepared = true;

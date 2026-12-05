@@ -122,12 +122,12 @@ test("the documented settings editor serves real data and keeps its write bounda
   assert.deepEqual(await get(), settings);
 });
 
-async function pauseWriter(t, path) {
+async function pauseWriter(t, path, field = "memory") {
   const release = path + ".release-fixture";
   const program = `
     import { existsSync } from "node:fs";
     import { updateSettings } from "@praxis/settings";
-    const [path, release] = process.argv.slice(1);
+    const [path, release, field] = process.argv.slice(1);
     await updateSettings(path, (current) => {
       process.send("read-current");
       const paused = new Int32Array(new SharedArrayBuffer(4));
@@ -136,10 +136,12 @@ async function pauseWriter(t, path) {
         if (Date.now() >= deadline) throw new Error("The fixture writer was not released");
         Atomics.wait(paused, 0, 0, 20);
       }
-      return { ...current, memory: { enabled: false } };
+      return field === "display"
+        ? { ...current, display: { autoPresent: true } }
+        : { ...current, memory: { enabled: false } };
     });
   `;
-  const writer = spawn(process.execPath, ["--input-type=module", "--eval", program, path, release], {
+  const writer = spawn(process.execPath, ["--input-type=module", "--eval", program, path, release, field], {
     stdio: ["ignore", "ignore", "inherit", "ipc"],
   });
   const exit = once(writer, "exit");
@@ -174,4 +176,20 @@ test("a terminated writer relinquishes the lock without replacing settings", { t
   const next = await updateSettings(path, current => ({ ...current, display: { autoPresent: false } }));
   assert.deepEqual(next.display, { autoPresent: false });
   assert.deepEqual(next.memory, { enabled: true });
+});
+
+test("the setup worker preference retains a concurrent update to another settings field", { timeout: 15_000 }, async (t) => {
+  const { setWorkerRuntime } = await import("@praxis/settings");
+  assert.equal(typeof setWorkerRuntime, "function", "Setup needs a worker runtime update through the settings owner");
+  const path = await fixture(t);
+  await saveSettings(path, settings);
+  const first = await pauseWriter(t, path, "display");
+  const setup = setWorkerRuntime(path, "hermes");
+  await Promise.race([setup, delay(900)]);
+  await first.release();
+  await setup;
+  assert.deepEqual(await first.exit, [0, null]);
+  const retained = await readSettings(path);
+  assert.deepEqual(retained.worker, { runtime: "hermes", model: settings.worker.model });
+  assert.deepEqual(retained.display, { autoPresent: true });
 });
