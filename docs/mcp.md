@@ -144,3 +144,7 @@ Verify the native Hermes path after building with `PRAXIS_AXIOM_ROOT` and `PRAXI
 ```sh
 node --test tests/runtime/skill-curation.live.mjs
 ```
+
+## Inspect workspace storage
+
+Add an explicit `storageWorkspaces` array of workspace IDs to the intended Manager grant in the operator-owned authority file. Restart the local MCP process after editing the authority. The `inspect_workspace_storage` tool accepts one granted `workspaceId` and reads the persisted observation for the selected, physically verified workspace. Its response contains byte totals by area, the last observation time, configured warning results and scan progress. The tool does not advance scans or modify storage. An operator advances observations through the [local storage route](operational-state.md#workspace-storage).

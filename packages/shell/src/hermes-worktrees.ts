@@ -28,6 +28,7 @@ import { workerKnowledgeFacts } from "./project-knowledge.js";
 import { prepareProject, stoppedReadiness } from "./project-preparation/index.js";
 import { workerBrowserDirectory } from "./project-preparation/browser.js";
 import { prepareBrowserCleanup } from "./project-preparation/browser-cleanup.js";
+import { readWorkspaceStoragePolicy, settledRetentionElapsed } from "./workspace-storage.js";
 import { verifyWorkerApplication } from "./worker-application/index.js";
 import { readOwnedPreview } from "./worker-application/preview.js";
 import { dailyPlanLanes, previewDailyDispatch, requireDailyPlanBinding, requireDailyPlanScope,
@@ -1506,6 +1507,9 @@ export class HermesWorktreeService implements TaskDelegation {
     try {
       const checkout = this.store.workspaces.registeredCheckout(record.source.workspaceId, record.source.repositoryId, record.source.checkoutId);
       if (checkout?.path !== record.source.path) throw new Error("The source checkout registration changed.");
+      const policy = await readWorkspaceStoragePolicy(this.store.workspaces.storage, this.database);
+      const endedAt = attempts?.find(({ runId }) => runId === native.runId)?.endedAt;
+      if (!settledRetentionElapsed(policy.minimumSettledDays, endedAt)) return state;
       let retention = await inspectWorktreeRetention(record);
       const browserAttempt = record.id + ":" + native.runId;
       let cleanBrowsers: Awaited<ReturnType<typeof prepareBrowserCleanup>>;
@@ -1527,7 +1531,11 @@ export class HermesWorktreeService implements TaskDelegation {
       const stillReleased = async () => {
         const fresh = await this.board.observePreparedWorktree(scope(state.record));
         requireScope?.();
-        return fresh?.release && fresh.taskId === observed.taskId && fresh.runId === observed.runId ? fresh : undefined;
+        if (!fresh?.release || fresh.taskId !== observed.taskId || fresh.runId !== observed.runId) return;
+        const currentPolicy = await readWorkspaceStoragePolicy(this.store.workspaces.storage, this.database);
+        const endedAt = fresh.attempts?.find(({ runId }) => runId === fresh.runId)?.endedAt;
+        requireScope?.();
+        return settledRetentionElapsed(currentPolicy.minimumSettledDays, endedAt) ? fresh : undefined;
       };
       requireScope?.();
       const cleanup = this.lifecycle.advance(state, { retention: "removing", ownerPid: process.pid });
