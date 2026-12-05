@@ -119,6 +119,33 @@
       </li>
     }
     }
+    @if (current.hermesWorkerRuntime; as runtime) {
+    <li [class.ready]="runtime.status === 'active'">
+      <span aria-hidden="true">{{ runtime.status === 'active' ? '✓' : '○' }}</span>
+      <div>
+        <strong>Hermes prepared work</strong>
+        @switch (runtime.status) {
+          @case ('active') { <p>The selected Hermes runtime supports reviewed worker controls.</p> }
+          @case ('staged') {
+            <p>The verified Hermes worker runtime is staged.
+              @if (current.managerReady) { Activation requires a separate review. }
+            </p>
+          }
+          @default { <p>The reviewed Hermes worker runtime is needed for prepared Jira work and native worker controls.</p> }
+        }
+        @if (current.managerReady && runtime.status === 'unavailable') {
+          <button praxisButton type="button" [disabled]="busy()" (click)="stageReviewedHermes()">Approve staging the worker runtime</button>
+        }
+        @if (!current.managerReady && runtime.status !== 'active' && current.hermesReady) {
+          <label>
+            <input type="checkbox" [checked]="useReviewedHermes()" [disabled]="busy()"
+              (change)="useReviewedHermes.set($any($event.target).checked)">
+            Use the verified Hermes worker runtime for this connection
+          </label>
+        }
+      </div>
+    </li>
+    }
     <li [class.ready]="providerReady()">
       <span aria-hidden="true">{{ providerReady() ? '✓' : '○' }}</span>
       <div>

@@ -804,6 +804,14 @@ export type HeldTicketSelection = {
 
 export type HermesRecoveryStatus = "unavailable" | "available" | "ready" | "failed";
 
+export type HermesWorkerRuntimeChoice = "stage" | "use";
+
+export type HermesWorkerRuntimeReview = {
+	status: HermesWorkerRuntimeStatus,
+};
+
+export type HermesWorkerRuntimeStatus = "unavailable" | "staged" | "active";
+
 export type HostFailureCause = { kind: "exitCode"; value: number } | { kind: "terminated" } | { kind: "resourcesMissing" } | { kind: "runtimePreparation" } | { kind: "spawn" } | { kind: "monitor" } | { kind: "readiness" } | { kind: "timeout" };
 
 export type HostFailurePhase = "startup" | "running";
@@ -2804,6 +2812,7 @@ export type SetupInventory_Deserialize = {
 	systemNodeVersion?: string | null,
 	hermesVersion?: string | null,
 	hermesMinimumVersion: string,
+	hermesWorkerRuntime?: HermesWorkerRuntimeReview | null,
 	hermesReady: boolean,
 	hermesUpdateRequired: boolean,
 	hermesCodexSignIn: boolean,
@@ -2834,6 +2843,7 @@ export type SetupInventory_Serialize = {
 	systemNodeVersion: string | null,
 	hermesVersion: string | null,
 	hermesMinimumVersion: string,
+	hermesWorkerRuntime: HermesWorkerRuntimeReview | null,
 	hermesReady: boolean,
 	hermesUpdateRequired: boolean,
 	hermesCodexSignIn: boolean,
@@ -2934,6 +2944,7 @@ export type SetupRequest_Deserialize = {
 	agentImport?: SetupAgentImportChoice | null,
 	connectionUpdate?: boolean | null,
 	guidedWorker?: string | null,
+	hermesWorkerRuntime?: HermesWorkerRuntimeChoice | null,
 };
 
 export type SetupRequest_Serialize = {
@@ -2942,6 +2953,7 @@ export type SetupRequest_Serialize = {
 	agentImport: SetupAgentImportChoice | null,
 	connectionUpdate?: boolean,
 	guidedWorker?: string,
+	hermesWorkerRuntime?: HermesWorkerRuntimeChoice,
 };
 
 export type StorageObservationStatus = "scanning" | "partial" | "complete";
