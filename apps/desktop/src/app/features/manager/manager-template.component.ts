@@ -7,13 +7,14 @@ import { ButtonAtom } from "../../ui/button/button-atom.component";
 import { OperatorUnlockMolecule } from "../../ui/operator-unlock/operator-unlock-molecule.component";
 import { ManagerConversationOrganism } from "./conversation/manager-conversation-organism.component";
 import { ManagerDelegationOrganism } from "./delegation/manager-delegation-organism.component";
+import { ManagerBriefingMolecule } from "./briefing/manager-briefing-molecule.component";
 import { ManagerService } from "./manager.service";
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { WorkflowOrganism } from "./workflow/workflow-organism.component";
 
 @Component({
   selector: "praxis-manager",
-  imports: [ButtonAtom, RouterLink, OperatorUnlockMolecule, ManagerConversationOrganism, ManagerDelegationOrganism, WorkflowOrganism, TicketIntakeMolecule],
+  imports: [ManagerBriefingMolecule, ButtonAtom, RouterLink, OperatorUnlockMolecule, ManagerConversationOrganism, ManagerDelegationOrganism, WorkflowOrganism, TicketIntakeMolecule],
   templateUrl: "./manager-template.component.html",
   styleUrl: "./manager-template.component.css",
 })

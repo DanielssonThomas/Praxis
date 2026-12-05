@@ -24,6 +24,9 @@
     @let hasConversation = manager.hasConversation();
     @let toolsets = manager.toolsets();
     <div class="manager-content" [class.empty]="!hasConversation && !toolsets">
+      @if (manager.verifiedWorkspaceId(); as workspaceId) {
+        <praxis-manager-briefing [workspaceId]="workspaceId" />
+      }
       @if (!hasConversation && !toolsets) {
         <section class="start" aria-labelledby="manager-start">
           <span class="mark" aria-hidden="true"></span>
