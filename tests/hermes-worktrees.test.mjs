@@ -29,7 +29,8 @@ const request = {
 };
 
 async function prepare(t, { loseReceipt = false, holdVerification = false, launchNative, projectPreparation,
-  applicationVerification = false, browserPreparation = false, changeTrackedSource = false, holdFinalAuthorization = false, holdFinalSource = false } = {}) {
+  applicationVerification = false, browserPreparation = false, changeTrackedSource = false, holdFinalAuthorization = false,
+  holdFinalSource = false, npmRetention = false } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-approved-worktree-")));
   const hosts = [];
   let runtime;
@@ -46,7 +47,7 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
     env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(root, "empty-git-config") },
   })).stdout.trim();
   await git(repository, "init", "--initial-branch=trunk", "--quiet");
-  await writeFile(join(repository, ".gitignore"), "ignored-cache.txt\n");
+  await writeFile(join(repository, ".gitignore"), npmRetention ? "ignored-cache.txt\nnode_modules/\n" : "ignored-cache.txt\n");
   await writeFile(join(repository, "base.txt"), "trunk contents\n");
   if (projectPreparation) {
     const manifest = { name: "praxis-prepared-project", version: "1.0.0", private: true,
@@ -70,7 +71,9 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
       packages: { "": { name: manifest.name, version: manifest.version, hasInstallScript: true } },
     }));
     await writeFile(join(repository, ".npmrc"), "audit=false\nfund=false\n");
-    await writeFile(join(repository, "materialize.cjs"), 'require("node:fs").writeFileSync("prepared.marker", "native npm lifecycle");\n');
+    await writeFile(join(repository, "materialize.cjs"), npmRetention
+      ? 'const fs = require("node:fs"); fs.mkdirSync("node_modules", { recursive: true }); fs.writeFileSync("node_modules/owned.bin", Buffer.alloc(1048576, 5));\n'
+      : 'require("node:fs").writeFileSync("prepared.marker", "native npm lifecycle");\n');
     await writeFile(join(root, "settings.json"), JSON.stringify({
       schemaVersion: 1, policy: { axiomEnabled: true, profiles: [] },
       manager: { runtime: "hermes", profile: "praxis-manager", model: null },
@@ -586,6 +589,72 @@ for (const kind of ["ignored", "unpublished", "clean"]) {
     assert.equal(await readFile(cache, "utf8"), "Keep across worktree cleanup");
     assert.equal(await git(repository, "branch", "--show-current"), "other");
     assert.equal((await git(repository, "worktree", "list", "--porcelain")).match(/^worktree /gm).length, kind === "clean" ? 1 : 2);
+  });
+}
+
+for (const kind of ["released", "dirty", "added-file", "interrupted"]) {
+  test(`archived worker reclaims only its exact host npm install: ${kind}`, { timeout: 30_000 }, async (t) => {
+    const { host, open, native, repository, git, selected, boardDatabase, database } = await prepare(t, {
+      projectPreparation: "compatible_downloads", npmRetention: true,
+    });
+    assert.equal((await host.request("/api/activity/decision", await approval(host))).body.state, "resolved");
+    const checkout = JSON.parse(await readFile(native, "utf8")).workspace_path;
+    const installed = join(checkout, "node_modules", "owned.bin");
+    const unrelated = join(selected.locations.cache, "shared-receipt.txt");
+    await writeFile(unrelated, "Keep shared workspace data");
+    assert.equal((await stat(installed)).size, 1_048_576);
+    const worker = spawn(process.execPath, ["-e", "setInterval(() => {}, 200)"], { stdio: "ignore", windowsHide: true });
+    const exited = once(worker, "exit");
+    try {
+      publishNativeAttempt(boardDatabase, worker.pid, "archived", { rowPid: worker.pid });
+      await pane(host);
+      assert.equal((await stat(installed)).size, 1_048_576, "a running native claim retains its install");
+    } finally { worker.kill(); await exited; }
+    publishNativeAttempt(boardDatabase, worker.pid, "done");
+    await pane(host);
+    assert.equal((await stat(installed)).size, 1_048_576, "native review still holds the install");
+    await host.close();
+    const state = new OperationalStore(database);
+    try {
+      const current = state.workerWorktrees.list()[0];
+      const runId = current.record.native.runId;
+      assert.ok(state.workerWorktrees.npmInstalls.read(current.record.id));
+      const complete = { status: "complete", runId, ownerPid: worker.pid, detail: "Fixture retained verification" };
+      if (kind === "interrupted") {
+        const claimed = state.workerWorktrees.advance(current, { retention: "removing", ownerPid: worker.pid, result: complete,
+          native: { ...current.record.native, status: "archived" } });
+        assert.ok(state.workerWorktrees.npmInstalls.claim(current.record.id, claimed.revision, runId));
+        await rm(installed);
+      } else assert.ok(state.workerWorktrees.advance(current, { result: complete }));
+    } finally { state.close(); }
+    if (kind === "dirty") await writeFile(join(checkout, "base.txt"), "Keep dirty source");
+    if (kind === "added-file") await writeFile(join(checkout, "node_modules", "keep.txt"), "Keep unverified data");
+    publishNativeAttempt(boardDatabase, worker.pid);
+    const reopened = await open();
+    if (kind === "released" || kind === "interrupted") {
+      if (kind === "interrupted") assert.equal((await reopened.request("/api/overview")).status, 200);
+      await assertRetired(reopened, database);
+      await assert.rejects(access(checkout), { code: "ENOENT" });
+      assert.equal((await git(repository, "worktree", "list", "--porcelain")).match(/^worktree /gm).length, 1);
+      const history = new DatabaseSync(database, { readOnly: true });
+      try {
+        const row = history.prepare("SELECT phase, outcome FROM worker_npm_install").get();
+        assert.equal(row.phase, "removed");
+        const measured = JSON.parse(row.outcome);
+        assert.ok(measured.volume);
+        assert.ok(Number.isSafeInteger(measured.removedLogicalBytes));
+        if (kind === "released") assert.ok(measured.removedLogicalBytes >= 1_048_576);
+        assert.ok(Number.isSafeInteger(measured.beforeFreeBytes));
+        assert.ok(Number.isSafeInteger(measured.afterFreeBytes));
+        t.diagnostic(`npm removal on ${measured.volume}: ${measured.removedLogicalBytes} logical bytes. Free space observed before ${measured.beforeFreeBytes}, after ${measured.afterFreeBytes}.`);
+      } finally { history.close(); }
+    } else {
+      assert.equal((await reopened.request("/api/overview")).status, 200);
+      assert.equal((await stat(installed)).size, 1_048_576);
+      if (kind === "dirty") assert.equal(await readFile(join(checkout, "base.txt"), "utf8"), "Keep dirty source");
+      if (kind === "added-file") assert.equal(await readFile(join(checkout, "node_modules", "keep.txt"), "utf8"), "Keep unverified data");
+    }
+    assert.equal(await readFile(unrelated, "utf8"), "Keep shared workspace data");
   });
 }
 

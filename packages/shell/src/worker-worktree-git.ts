@@ -372,9 +372,9 @@ async function inspectRetention(record: Record, excludeOwnedNpm: boolean): Promi
   const staged = (await git(record.path, "ls-files", "--stage", "-z")).split("\0");
   if (staged.some((entry) => entry.startsWith("160000 "))) return "modified";
   if (excludeOwnedNpm && await git(record.path, "ls-files", "-z", "--", ":(icase,literal)node_modules")) return "modified";
-  const status = await git(record.path, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none",
-    ...(excludeOwnedNpm ? ["--", ".", ":(exclude,icase,literal)node_modules"] : []));
-  if (status) return "modified";
+  const status = await git(record.path, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none");
+  // Git's ignored-directory entries are still emitted when the folder is excluded with a pathspec.
+  if (status.split("\0").some((entry) => entry && (!excludeOwnedNpm || !/^[!?] node_modules\//.test(entry)))) return "modified";
   const head = (await git(record.path, "rev-parse", "--verify", "HEAD")).trim();
   const seen = (await git(record.path, "reflog", "show", "--format=%H", "HEAD")).trim().split(/\r?\n/);
   if (head !== record.source.revision || seen.some((revision) => revision !== record.source.revision)) return "unpublished";
