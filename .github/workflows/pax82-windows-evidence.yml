@@ -29,8 +29,35 @@ jobs:
           node --version
           node --test tests/jira-reconciliation.test.mjs tests/jira-mirror.test.mjs
           exit $LASTEXITCODE
+      - name: Configure the private preview qualification build
+        shell: pwsh
+        run: |
+          $version = "0.1.1-preview.8.1.qa.$env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT"
+          $path = (Resolve-Path 'apps/desktop/src-tauri/tauri.conf.json').Path
+          $config = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+          $config.version = $version
+          if (!$config.plugins) { $config.plugins = @{} }
+          $config.plugins.updater = Get-Content 'apps/desktop/src-tauri/windows-preview.json' -Raw | ConvertFrom-Json -AsHashtable
+          if (!$config.plugins.updater.requireSignedVersion -or $config.plugins.updater.allowDowngrades) { throw 'Preview updater policy differs' }
+          [IO.File]::WriteAllText($path, ($config | ConvertTo-Json -Depth 100))
+          "PRAXIS_QA_VERSION=$version" >> $env:GITHUB_ENV
       - run: npm run package:native --workspace @praxis/desktop -- --release
       - run: node --test tests/desktop-host.test.mjs tests/hermes-manager-install.test.mjs tests/desktop-window-config.test.mjs
+      - name: Install the verified personal preview baseline on the disposable runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $baseline = 'Praxis_0.1.1-preview.8.1_x64-setup.exe'
+          $saved = Join-Path $env:RUNNER_TEMP $baseline
+          gh release download windows-preview --pattern $baseline --dir $env:RUNNER_TEMP --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $saved).Hash -ne '442CEB1E3006CCA8C1452221081D4FAB7A6783E382862F4710CEFF4775202705') { throw 'Prior installer differs from verified rollback' }
+          $root = Join-Path $env:RUNNER_TEMP 'praxis-installed-validation'
+          $install = Join-Path $root 'install'
+          New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+          $previous = Start-Process -FilePath $saved -ArgumentList "/S /D=$install" -WindowStyle Hidden -Wait -PassThru
+          if ($previous.ExitCode -or !(Test-Path -LiteralPath "$install/praxis-desktop.exe" -PathType Leaf)) { throw 'Baseline installation failed' }
+          "PRAXIS_PRIOR_BINARY=$((Get-FileHash -LiteralPath "$install/praxis-desktop.exe").Hash)" >> $env:GITHUB_ENV
       - name: Exercise installed Windows package
         if: runner.os == 'Windows'
         shell: pwsh
@@ -39,10 +66,11 @@ jobs:
           if ($packages.Count -ne 1) { throw 'Expected one NSIS package.' }
           $root = Join-Path $env:RUNNER_TEMP 'praxis-installed-validation'
           $install = Join-Path $root 'install'
-          New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+          if ($packages[0].Name -ne "Praxis_${env:PRAXIS_QA_VERSION}_x64-setup.exe") { throw 'Unexpected qualification version' }
           $installer = Start-Process -FilePath $packages[0].FullName -ArgumentList "/S /D=$install" -WindowStyle Hidden -Wait -PassThru
           if ($installer.ExitCode) { throw "Installer exited with $($installer.ExitCode)." }
           $env:PRAXIS_TEST_WINDOWS_INSTALL = (Resolve-Path "$install/praxis-desktop.exe").Path
+          if ((Get-FileHash -LiteralPath $env:PRAXIS_TEST_WINDOWS_INSTALL).Hash -eq $env:PRAXIS_PRIOR_BINARY) { throw 'Installer did not replace the baseline executable' }
           Get-FileHash -Algorithm SHA256 $packages[0].FullName
           git rev-parse HEAD
           & "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive -STA -File tests/runtime/installed-windows-health.ps1
