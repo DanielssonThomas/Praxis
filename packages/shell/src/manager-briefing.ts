@@ -23,7 +23,7 @@ type Preview = NonNullable<ReturnType<typeof previewDailyDispatch>>;
 type Scope = BriefingActivityScope & {
   repositoryCount: number;
   initialization: WorkspaceStatus;
-  verify(): Promise<void>;
+  verify(): void | Promise<void>;
 };
 export type ManagerBriefingDependencies = {
   scope(): Promise<Scope | undefined>;

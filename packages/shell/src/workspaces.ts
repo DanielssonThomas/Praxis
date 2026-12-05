@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { lstatSync, realpathSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir } from "node:os";
@@ -10,8 +10,8 @@ import { contractVersion, createWorkspaceSchema, relocationDigestSchema, relocat
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { OperationalStore, WorkspaceRegistryError, WorkspaceRelocationConflict } from "@praxis/state";
 import { z } from "zod";
-import { gitDirectoryAnchor } from "./git-layout.js";
 import { DiscoveryRequestError, WorkspaceDiscovery } from "./workspace-discovery.js";
+import type { ReadManagerResetScope } from "./manager-reset.js";
 import { decideRelocation, proposeRelocation, recoverRelocation, RelocationError } from "./workspace-relocation.js";
 
 const route = "/api/workspaces";
@@ -116,16 +116,21 @@ export function workspaceRoutesFromEnv() {
   const { PRAXIS_OPERATOR_TOKEN_DIGEST: digest, PRAXIS_MCP_CONFIG_FILE: authorityFile } = process.env;
   if (!digest || !authorityFile) return;
   const operator = localOperatorGuard(digest);
-  const loadAuthority = async () => mcpAuthoritySchema.parse(JSON.parse(await readFile(authorityFile, "utf8")));
+  const configuredAuthority = authorityFile;
   let active: { database: string; store: OperationalStore } | undefined;
   const discovery = new WorkspaceDiscovery();
 
-  async function loadRegistry() {
-    const current = await loadAuthority();
+  function authorityDatabase(content: string) {
+    const current = mcpAuthoritySchema.parse(JSON.parse(content));
     const database = resolve(current.database);
     if ((active && active.database !== database) || current.grants.some(({ tokenDigest }) => tokenDigest === digest)) {
       throw new WorkspaceRequestError(503, "The workspace authority is unavailable.");
     }
+    return database;
+  }
+
+  async function loadRegistry() {
+    const database = authorityDatabase(await readFile(configuredAuthority, "utf8"));
     active ??= { database, store: new OperationalStore(database) };
     return active.store.workspaces;
   }
@@ -258,60 +263,83 @@ export function workspaceRoutesFromEnv() {
     return true;
   }
 
+  async function observeManagerWorkspace(allowEstablishedExisting: boolean) {
+    const registry = await loadRegistry();
+    const { selected } = registry.snapshot();
+    if (!selected) return;
+    const enrollmentPending = registry.enrollmentPending();
+    // Existing workspace discovery registers checkouts independently of first-run enrollment.
+    const establishedExisting = (workspace: typeof selected) =>
+      allowEstablishedExisting && workspace.mode === "existing" && workspace.onboarding.discovery === "ready"
+      && registry.repositoriesFor(workspace.id).some(({ checkouts }) => checkouts.length > 0);
+    if (enrollmentPending && !establishedExisting(selected)) return;
+    const ready = await rootReady(selected.root);
+    const identity = ready ? await lstat(selected.root, { bigint: true }) : undefined;
+    const verify = () => {
+      const current = registry.requireSelected(selected.id);
+      if (current.onboarding.discovery !== selected.onboarding.discovery ||
+          registry.enrollmentPending() !== enrollmentPending || (enrollmentPending && !establishedExisting(current))) {
+        throw new WorkspaceRequestError(409, "The workspace onboarding decisions changed. Reopen Manager.");
+      }
+      if (identity) {
+        const root = lstatSync(current.root, { bigint: true });
+        if (!root.isDirectory() || realpathSync(current.root) !== current.root
+          || root.dev !== identity.dev || root.ino !== identity.ino || root.birthtimeNs !== identity.birthtimeNs) {
+          throw new WorkspaceRequestError(409, "The selected workspace folder changed. Reopen Manager.");
+        }
+      }
+    };
+    verify();
+    return {
+      registry, selected, ready, verify,
+      identity,
+      workerProfile() {
+        verify();
+        return active?.store.managerDelegations.profile(selected.id);
+      },
+      checkActivityHistory() {
+        verify();
+        return active?.store.activityOperations.replay({ workspaceId: selected.id, limit: 1 }) !== undefined;
+      },
+    };
+  }
+  const selectedForManager = () => observeManagerWorkspace(false);
+  const resetScope: ReadManagerResetScope = async () => {
+    const registry = await loadRegistry();
+    const { selected } = registry.snapshot();
+    const changed = () => new WorkspaceRequestError(409, "Reopen Manager after checking the selected workspace.");
+    if (!selected) {
+      return {
+        binding: "no-selected-workspace",
+        verify() {
+          authorityDatabase(readFileSync(configuredAuthority, "utf8"));
+          if (registry.snapshot().selected) throw changed();
+        },
+      };
+    }
+    const current = await observeManagerWorkspace(true);
+    if (current?.selected.id !== selected.id || !current.ready || !current.identity?.ino) throw changed();
+    const { identity, verify } = current;
+    const binding = createHash("sha256").update([selected.id, identity.dev, identity.ino, identity.birthtimeNs].join("/")).digest("hex");
+    const handover = {
+      workspaceId: selected.id,
+      repositories: Math.min(1_000, registry.repositoriesFor(selected.id).length),
+      initialization: current.selected.onboarding.managerInit,
+    };
+    return {
+      binding, handover,
+      verify() {
+        authorityDatabase(readFileSync(configuredAuthority, "utf8"));
+        verify();
+        if (registry.requireSelected(selected.id).onboarding.managerInit !== handover.initialization ||
+            Math.min(1_000, registry.repositoriesFor(selected.id).length) !== handover.repositories) throw changed();
+      },
+    };
+  };
+
   return {
     close: () => active?.store.close(), serve,
     enrollmentPending: async () => (await loadRegistry()).enrollmentPending(),
-    async briefingScope() {
-      const workspace = await this.selectedForManager();
-      if (!workspace?.ready) return;
-      const { registry, selected } = workspace;
-      const { id, root, onboarding } = selected;
-      const anchor = await gitDirectoryAnchor(root);
-      if (!anchor) return;
-      const repositoryCount = Math.min(1_000, registry.repositoriesFor(id).length);
-      const verify = async () => {
-        const registryNow = await loadRegistry();
-        const physical = await rootReady(root) && await gitDirectoryAnchor(root) === anchor;
-        workspace.verify();
-        if (registryNow !== registry || !physical || registry.requireSelected(id).onboarding.managerInit !== onboarding.managerInit
-            || Math.min(1_000, registry.repositoriesFor(id).length) !== repositoryCount) {
-          throw new WorkspaceRequestError(409, "The selected workspace changed during Manager briefing.");
-        }
-      };
-      await verify();
-      return { workspaceId: id, anchor, repositoryCount, initialization: onboarding.managerInit, verify };
-    },
-    async selectedForManager() {
-      const registry = await loadRegistry();
-      const { selected } = registry.snapshot();
-      if (!selected || registry.enrollmentPending()) return;
-      const ready = await rootReady(selected.root);
-      const identity = ready ? await lstat(selected.root, { bigint: true }) : undefined;
-      const verify = () => {
-        const current = registry.requireSelected(selected.id);
-        if (current.onboarding.discovery !== selected.onboarding.discovery || registry.enrollmentPending()) {
-          throw new WorkspaceRequestError(409, "The workspace onboarding decisions changed. Reopen Manager.");
-        }
-        if (identity) {
-          const root = lstatSync(current.root, { bigint: true });
-          if (!root.isDirectory() || realpathSync(current.root) !== current.root
-            || root.dev !== identity.dev || root.ino !== identity.ino || root.birthtimeNs !== identity.birthtimeNs) {
-            throw new WorkspaceRequestError(409, "The selected workspace folder changed. Reopen Manager.");
-          }
-        }
-      };
-      verify();
-      return {
-        registry, selected, ready, verify,
-        workerProfile() {
-          verify();
-          return active?.store.managerDelegations.profile(selected.id);
-        },
-        checkActivityHistory() {
-          verify();
-          return active?.store.activityOperations.replay({ workspaceId: selected.id, limit: 1 }) !== undefined;
-        },
-      };
-    },
+    selectedForManager, resetScope,
   };
 }

@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { defaultSettings, readSettings, saveSettings } from "@praxis/settings";
+import { defaultSettings, readSettings, saveSettings, updateSettings } from "@praxis/settings";
 import { createSettingsServer } from "@praxis/settings/http";
 
 const execute = promisify(execFile);
@@ -119,4 +120,76 @@ test("the documented settings editor serves real data and keeps its write bounda
   assert.equal(invalid.status, 400);
   assert.match((await invalid.json()).error, /budgets\.maxTaskTokens/);
   assert.deepEqual(await get(), settings);
+});
+
+async function pauseWriter(t, path, field = "memory") {
+  const release = path + ".release-fixture";
+  const program = `
+    import { existsSync } from "node:fs";
+    import { updateSettings } from "@praxis/settings";
+    const [path, release, field] = process.argv.slice(1);
+    await updateSettings(path, (current) => {
+      process.send("read-current");
+      const paused = new Int32Array(new SharedArrayBuffer(4));
+      const deadline = Date.now() + 8_000;
+      while (!existsSync(release)) {
+        if (Date.now() >= deadline) throw new Error("The fixture writer was not released");
+        Atomics.wait(paused, 0, 0, 20);
+      }
+      return field === "display"
+        ? { ...current, display: { autoPresent: true } }
+        : { ...current, memory: { enabled: false } };
+    });
+  `;
+  const writer = spawn(process.execPath, ["--input-type=module", "--eval", program, path, release, field], {
+    stdio: ["ignore", "ignore", "inherit", "ipc"],
+  });
+  const exit = once(writer, "exit");
+  t.after(async () => {
+    if (writer.exitCode === null && writer.signalCode === null) writer.kill();
+    await exit;
+  });
+  const [message] = await Promise.race([once(writer, "message"), exit]);
+  assert.equal(message, "read-current");
+  return { writer, exit, release: () => writeFile(release, "continue") };
+}
+
+test("independent writers preserve field updates from the latest settings", { timeout: 15_000 }, async (t) => {
+  const path = await fixture(t);
+  const first = await pauseWriter(t, path);
+  const second = updateSettings(path, current => ({ ...current, display: { autoPresent: false } }));
+  await Promise.race([second, delay(900)]);
+  await first.release();
+  await second;
+  assert.deepEqual(await first.exit, [0, null]);
+  const retained = await readSettings(path);
+  assert.deepEqual(retained.memory, { enabled: false });
+  assert.deepEqual(retained.display, { autoPresent: false });
+});
+
+test("a terminated writer relinquishes the lock without replacing settings", { timeout: 15_000 }, async (t) => {
+  const path = await fixture(t);
+  const first = await pauseWriter(t, path);
+  first.writer.kill();
+  await first.exit;
+  assert.deepEqual(await readSettings(path), defaultSettings());
+  const next = await updateSettings(path, current => ({ ...current, display: { autoPresent: false } }));
+  assert.deepEqual(next.display, { autoPresent: false });
+  assert.deepEqual(next.memory, { enabled: true });
+});
+
+test("the setup worker preference retains a concurrent update to another settings field", { timeout: 15_000 }, async (t) => {
+  const { setWorkerRuntime } = await import("@praxis/settings");
+  assert.equal(typeof setWorkerRuntime, "function", "Setup needs a worker runtime update through the settings owner");
+  const path = await fixture(t);
+  await saveSettings(path, settings);
+  const first = await pauseWriter(t, path, "display");
+  const setup = setWorkerRuntime(path, "hermes");
+  await Promise.race([setup, delay(900)]);
+  await first.release();
+  await setup;
+  assert.deepEqual(await first.exit, [0, null]);
+  const retained = await readSettings(path);
+  assert.deepEqual(retained.worker, { runtime: "hermes", model: settings.worker.model });
+  assert.deepEqual(retained.display, { autoPresent: true });
 });

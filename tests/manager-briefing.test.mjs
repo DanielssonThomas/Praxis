@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { startShell, stopProcess } from "./runtime/hermes-fixture.mjs";
-import { gitDirectoryAnchor } from "../packages/shell/dist/git-layout.js";
 import { ManagerBriefing, projectManagerBriefing } from "../packages/shell/dist/manager-briefing.js";
 import { ManagerConversation } from "../packages/shell/dist/manager-conversation.js";
 
@@ -117,7 +116,9 @@ test("the authenticated Manager briefing is read-only and optional", async (t) =
   assert.equal((await workspaceRequest("/onboarding", { id: selected.id, decision: "defer" })).status, 200);
   await writeFile(join(root, "manager-briefing.json"), JSON.stringify(
     { version: 1, workspaceId: selected.id, zone: "Europe/Mariehamn", afterDayChange: false, inactivityMinutes: 20 }));
-  const scope = { workspaceId: selected.id, anchor: await gitDirectoryAnchor(workspace) };
+  const identity = await lstat(workspace, { bigint: true });
+  const anchor = createHash("sha256").update([selected.id, identity.dev, identity.ino, identity.birthtimeNs].join("/")).digest("hex");
+  const scope = { workspaceId: selected.id, anchor };
   const ledger = join(root, "settings.json.manager.sqlite");
   const conversation = new ManagerConversation(ledger, profile);
   const lastActivity = Date.now() - 3_600_000;
@@ -146,6 +147,14 @@ test("the authenticated Manager briefing is read-only and optional", async (t) =
   await rename(workspace, join(root, "replacement"));
   await rename(join(root, "original"), workspace);
   assert.equal((await (await request("GET")).json()).reason, "inactivity");
+
+  const priorSession = reopened.current().id;
+  const reset = await fetch(new URL("/api/manager/reset", host.origin), {
+    method: "POST", headers: { Authorization: "Bearer " + token, Origin: new URL(host.origin).origin },
+  });
+  assert.equal(reset.status, 204);
+  assert.notEqual(reopened.current().id, priorSession);
+  assert.equal((await (await request("GET")).json()).reason, "inactivity", "Reset preserves the workspace activity clock");
 
   const submit = () => fetch(new URL("/api/manager/turn", host.origin), {
     method: "POST", headers: { Authorization: "Bearer " + token, Origin: new URL(host.origin).origin,
