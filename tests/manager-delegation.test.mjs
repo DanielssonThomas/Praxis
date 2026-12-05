@@ -2272,3 +2272,28 @@ test("a separate SQLite profile update committed while dispatch waits invalidate
   }
   assert.ok(writer, "the separate writer must interleave after preparation");
 });
+
+test("Overview distinguishes native triage, a blocked card and a disconnected receipt", async t => {
+  const f = await fixture(t);
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const created = await f.request(f.payload);
+  const { requestId } = created.body.created;
+  const review = await f.approvals.inspect(requestId);
+  await f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
+  const read = async () => (await f.runtime.list())[0].snapshot;
+  f.board.observed = { taskId: "t_abcdef01", runId: "8", status: "blocked", outcome: "failed",
+    workerSettled: true, release: false, summary: "Review the fixture output location." };
+  const blocked = await read();
+  assert.equal(blocked.status, "blocked");
+  assert.match(blocked.output.text, /Review the fixture output location/);
+  f.board.observed = { ...f.board.observed, status: "triage", summary: undefined };
+  const triage = await read();
+  assert.equal(triage.status, "blocked");
+  assert.match(triage.output.reason, /triage/i);
+  f.board.observed = { ...f.board.observed, status: "archived", outcome: "completed", workerSettled: false };
+  await read();
+  f.board.observed = undefined;
+  const disconnected = await read();
+  assert.equal(disconnected.status, "unknown");
+  assert.match(disconnected.output.reason, /current native state/i);
+});

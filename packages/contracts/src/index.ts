@@ -108,7 +108,7 @@ export const sessionSchema = z.strictObject({
 export type Session = z.infer<typeof sessionSchema>;
 
 export const runtimeSessionStatusSchema = z.enum([
-  "queued", "running", "waiting_for_approval", "stopping", "stopped",
+  "queued", "running", "blocked", "waiting_for_approval", "stopping", "stopped",
   "completed", "failed", "interrupted", "unknown",
 ]);
 export type RuntimeSessionStatus = z.infer<typeof runtimeSessionStatusSchema>;

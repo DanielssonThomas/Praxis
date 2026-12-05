@@ -123,6 +123,27 @@ function snapshot(record: Allocation, evidence?: NativeEvidence): RuntimeSession
   };
 }
 
+function overviewSnapshot(record: Allocation, live: NativeEvidence): RuntimeSessionSnapshot {
+  const view = snapshot(record, live);
+  if (!live || live.taskId !== record.native?.taskId) {
+    if (!record.native || record.retention === "removed") return view;
+    return { ...view, status: "unknown", output: { availability: "unavailable",
+      reason: "The current native state is unavailable. Reconnect to Hermes and refresh this attempt." } };
+  }
+  if (live.status === "blocked" || live.status === "triage") {
+    const reason = live.triage?.reason || live.summary;
+    const maxLength = 3_000;
+    return { ...view, status: "blocked", output: reason
+      ? { availability: "available", text: reason.slice(0, maxLength), truncated: reason.length > maxLength }
+      : { availability: "unavailable", reason: "Review the " + live.status + " card in Hermes to determine the next action." } };
+  }
+  if ((live.status === "done" || live.status === "archived") && !live.workerSettled) {
+    return { ...view, status: "unknown", output: { availability: "unavailable",
+      reason: "Hermes has a terminal card. Worker exit is awaiting confirmation." } };
+  }
+  return view;
+}
+
 export class HermesWorktreeService implements TaskDelegation {
   private readonly store: OperationalStore;
   private readonly lifecycle: OperationalStore["workerWorktrees"];
@@ -1349,7 +1370,7 @@ export class HermesWorktreeService implements TaskDelegation {
       const retired = record.retention === "removed" || Boolean(nativeReceipt?.workerSettled &&
         nativeReceipt.outcome === "completed" && currentResult?.status === "complete" &&
         currentResult.runId === nativeReceipt.runId && record.native?.taskId === nativeReceipt.taskId);
-      rows.push({ taskId: record.taskId, sessionId: record.sessionId, snapshot: snapshot(record), retired,
+      rows.push({ taskId: record.taskId, sessionId: record.sessionId, snapshot: overviewSnapshot(record, nativeReceipt), retired,
         managedWorkspace: managed ? prior.source.workspaceId : undefined, worktree: {
         preparation: record.preparation, retention: record.retention, revision: record.source.revision, branch: record.branch,
         projectReadiness: record.projectReadiness,
