@@ -265,8 +265,11 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
   grant: Grant, curator: Grant | undefined, managed: boolean, isCurrent: () => boolean): McpServer {
   const mcp = new McpServer({ name: "praxis", version: "1.0.0" });
   const changed = () => new ToolError("forbidden", "The MCP authority changed. Reconnect with the current grant.");
-  const answer = (operation: ToolOperation) => answerTool(() => {
+  const authorize = () => {
     if (!isCurrent()) throw changed();
+  };
+  const answer = (operation: ToolOperation) => answerTool(() => {
+    authorize();
     return operation();
   });
   const append = (event: Event) => {
@@ -274,7 +277,7 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     if (write === undefined) throw changed();
     return write;
   };
-  if (settingsPath && grant.settings) registerSettingsTools(mcp, settingsPath, grant.settings, answer);
+  if (settingsPath && grant.settings) registerSettingsTools(mcp, settingsPath, grant.settings, answer, authorize);
   if (!managed && workspaceBoard && grant.principalId === workspaceManager) {
     mcp.registerTool("list_workspace_workers", {
       description: "Discover active or historical prepared worker sessions in the selected workspace. Keep the same view and continue with nextOffset after an empty page.",
