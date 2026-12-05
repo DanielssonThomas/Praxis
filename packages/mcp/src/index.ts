@@ -39,6 +39,10 @@ import {
 } from "./skills.js";
 import type { CuratedSkills } from "./skills.js";
 import { cardStatus, inspectWorkspaceWorker, listWorkspaceWorkers } from "./workspace-workers.js";
+import { canRequestWorkerReview, preparedWorkerReviewInput, workerControlGrant, workerReviewGrantDigest } from "./prepared-worker-review.js";
+import type { RequestPreparedWorkerReview } from "./prepared-worker-review.js";
+export { canRequestWorkerReview, workerReviewGrantDigest } from "./prepared-worker-review.js";
+export type { PreparedWorkerReviewInput, RequestPreparedWorkerReview } from "./prepared-worker-review.js";
 export { CuratedSkills, SkillCurationError, skillSelectionSchema } from "./skills.js";
 export type { PublishedSkill, SkillSelection } from "./skills.js";
 export { loadSkillValidator } from "./skills-axiom.js";
@@ -66,6 +70,7 @@ const grantSchema = z.strictObject({
     "Granted session IDs must be unique",
   ),
   actionKinds: z.array(actionSchema.shape.kind),
+  workerControl: workerControlGrant.optional(),
   storageWorkspaces: z.array(workspaceIdSchema).max(16).refine(
     (ids) => new Set(ids).size === ids.length, "Storage workspace grants must be unique",
   ).optional(),
@@ -113,6 +118,7 @@ interface Options {
   memory?: { service?: ProjectMemory; enabled: () => Promise<boolean> };
   skills?: { service: CuratedSkills; curatorPrincipalId: string };
   settingsPath?: string;
+  requestPreparedWorkerReview?: RequestPreparedWorkerReview;
   readDailyPlan?: (workspaceId: WorkspaceId) => Promise<Record<string, unknown> | undefined>;
 }
 type ToolErrorCode = "forbidden" | "not_found" | "unavailable";
@@ -251,7 +257,8 @@ async function captureManaged(store: OperationalStore, board: NonNullable<Option
   return {id,...receipt};
 }
 
-function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, workspaceManager, workspaceBoard, readDailyPlan }: Options,
+function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, workspaceManager, workspaceBoard, readDailyPlan,
+  ownerHandoff, requestPreparedWorkerReview }: Options,
   grant: Grant, curator: Grant | undefined, managed: boolean, isCurrent: () => boolean): McpServer {
   const mcp = new McpServer({ name: "praxis", version: "1.0.0" });
   const changed = () => new ToolError("forbidden", "The MCP authority changed. Reconnect with the current grant.");
@@ -268,6 +275,22 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     return write;
   };
   if (settingsPath && grant.settings) registerSettingsTools(mcp, settingsPath, grant.settings, answer, authorize);
+  if (!managed && ownerHandoff && requestPreparedWorkerReview && grant.principalId === workspaceManager && grant.workerControl?.length) {
+    mcp.registerTool("request_prepared_worker_review", {
+      description: "Request local operator review of a message or stop for the exact prepared worker run in the selected workspace. Reuse the same submission ID to retry.",
+      inputSchema: preparedWorkerReviewInput,
+      annotations: { destructiveHint: false, idempotentHint: true },
+    }, input => answer(async () => {
+      if (!canRequestWorkerReview(grant.workerControl, input.workspaceId, input.kind) ||
+          store.workspaces.snapshot().selected?.id !== input.workspaceId) {
+        throw new ToolError("forbidden", "The operation is outside the Manager's current workspace grant.");
+      }
+      const manager = { principalId: grant.principalId, grantDigest: workerReviewGrantDigest(grant) };
+      const receipt = await requestPreparedWorkerReview(input, manager, authorize);
+      if (!receipt) throw new ToolError("forbidden", "The exact prepared worker review is unavailable.");
+      return receipt;
+    }));
+  }
   if (!managed && grant.dailyPlanWorkspaces?.length) mcp.registerTool("inspect_daily_plan", {
     description: "Read a bounded Daily plan for an explicitly granted selected workspace, including forecast and observed timing.",
     inputSchema: z.strictObject({ workspaceId: workspaceIdSchema }),
@@ -372,6 +395,9 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     }),
     annotations: { destructiveHint: false, idempotentHint: true },
   }, ({ target, kind, occurredAt, submissionId }) => answer(() => {
+    if (kind === "task.stop" || kind === "task.message") {
+      throw new ToolError("forbidden", "Prepared worker control requires an exact worker review.");
+    }
     if (!grant.actionKinds.includes(kind)) throw new ToolError("forbidden", "This principal cannot request that action kind.");
     if (target.kind === "task") {
       permitTask(grant, target.id);
