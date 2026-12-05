@@ -259,7 +259,8 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
     assert.equal(phase(intent, "evaluation").mode, "approval",
       "The packaged Activity must open an exact Codex delegation approval for the native Manager request.");
     await click(card + ' [data-action="review"]');
-    await shows(dialog, "Delegate task to Codex");
+    await shows(dialog, "Delegate task");
+    await shows(dialog, "task.delegate");
     await shows(dialog, item.task.id);
     await shows(dialog, grant.principalId);
   };
