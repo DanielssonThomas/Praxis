@@ -57,6 +57,18 @@ async function openDesktop(binary, environment) {
     page.setDefaultTimeout(40_000);
     return { page, close, webview: details.Browser };
   } catch (error) {
+    if (process.env.GITHUB_ACTIONS === "true" && app.pid && process.platform === "win32") {
+      const probe = [
+        "$ErrorActionPreference='Stop'",
+        "$all=Get-CimInstance Win32_Process",
+        "$owned=@(" + app.pid + ")",
+        "for($n=0;$n -lt 3;$n++){ $owned+=@($all|Where-Object { $_.ParentProcessId -in $owned }|ForEach-Object ProcessId) }",
+        "$all|Where-Object { $_.ProcessId -in $owned }|Select-Object Name,SessionId,@{n='debugPort';e={ if($_.CommandLine -match '--remote-debugging-port=([0-9]+)'){$Matches[1]} }},@{n='role';e={if($_.CommandLine -match '--type=([a-z-]+)'){$Matches[1]} }}|ConvertTo-Json -Compress",
+      ].join("\n");
+      const diagnostics = await execute(join(environment.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe"),
+        ["-NoProfile", "-NonInteractive", "-Command", probe], { windowsHide: true, timeout: 10_000 }).catch(() => undefined);
+      if (diagnostics?.stdout) console.error("Installed fixture processes:", diagnostics.stdout.trim());
+    }
     await close();
     throw error;
   }
