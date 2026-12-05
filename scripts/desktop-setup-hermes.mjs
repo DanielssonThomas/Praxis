@@ -18,6 +18,8 @@ const windowsHermes = windows && process.env.LOCALAPPDATA && join(process.env.LO
 const runtimeRecord = (root) => join(root, "hermes-runtime.json");
 const workerRuntimeRecord = (root) => join(root, "hermes-worker-runtime.json");
 const pendingWorkerRuntime = (root) => join(root, "hermes-worker-runtime-pending.json");
+const maxSetupEntriesForArchiveLookup = 512;
+const maxHistoricalArchiveReceipts = 16;
 const minimumVersionParts = minimumHermesVersion.split(".").map(Number);
 
 export async function systemNode() {
@@ -204,13 +206,13 @@ async function retainedArchiveReader(root, state, destination, previous) {
   const history = [];
   let scanned = 0;
   for await (const entry of await opendir(root)) {
-    if (++scanned > 512) {
+    if (++scanned > maxSetupEntriesForArchiveLookup) {
       history.length = 0;
       break;
     }
     if (entry.isFile() && /^hermes-worker-hermes-runtime-[a-zA-Z0-9]{6}\.json$/.test(entry.name)) history.push(entry.name);
   }
-  for (const name of history.sort().slice(0, 16)) names.add(name);
+  for (const name of history.sort().slice(0, maxHistoricalArchiveReceipts)) names.add(name);
   const candidates = [];
   for (const name of names) {
     const file = join(root, name);
