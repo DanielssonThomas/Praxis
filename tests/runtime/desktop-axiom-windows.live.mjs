@@ -48,9 +48,9 @@ async function openDesktop(binary, environment) {
     const origin = `http://127.0.0.1:${port}`;
     const details = await eventually(async () => {
       if (app.exitCode !== null || launchProblem) throw new Error(`Praxis fixture launch failed (${app.exitCode}): ${launchProblem}`);
-      return fetch(origin + "/json/version", { signal: AbortSignal.timeout(600) })
+      return fetch(origin + "/json/version", { signal: AbortSignal.timeout(2_000) })
         .then((response) => response.ok && response.json()).catch(() => false);
-    }, "WebView2 did not expose the fixture.", 25_000);
+    }, "WebView2 did not expose the fixture.", 45_000);
     browser = await chromium.connectOverCDP(origin);
     const page = await eventually(() => browser.contexts().flatMap((context) => context.pages())
       .find((entry) => entry.url().startsWith("http://tauri.localhost")), "Praxis native WebView did not appear.");

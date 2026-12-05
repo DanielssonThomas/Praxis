@@ -133,8 +133,8 @@ jobs:
           git rev-parse HEAD
           node --test --test-name-pattern="installed Windows package opens" tests/runtime/desktop-axiom-windows.live.mjs
           exit $LASTEXITCODE
-      - name: Retain verified Windows installer for local qualification
-        if: runner.os == 'Windows' && github.ref == 'refs/heads/main'
+      - name: Retain Windows installer for local qualification
+        if: always() && runner.os == 'Windows' && (github.ref == 'refs/heads/main' || github.head_ref == 'codex/pax-82-windows-package')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: praxis-windows-x64-${{ github.sha }}
