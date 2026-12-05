@@ -148,7 +148,7 @@ export class WorkerStopReview {
     if (stop?.outcome !== "confirmed" || String(stop.run) !== runId || stop.card !== record.native?.taskId) return;
     try {
       const request = taskActionRequest(this.store, stop.requestId, "task.stop");
-      if (request) return this.verify(request, stop.scopeDigest).saved;
+      if (request) return this.verify(request, stop.scopeDigest, false).saved;
     } catch { /* The historical receipt must still match the exact owner and board. */ }
   }
 
