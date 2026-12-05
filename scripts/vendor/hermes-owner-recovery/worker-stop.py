@@ -13,6 +13,7 @@ from hermes_cli.kanban_db_dispatch import _process_fingerprint
 
 
 _REQUESTED = "admitted_worker_stop"
+_ACCEPTED = "accepted_worker_stop"
 _SETTLED = "settled_worker_stop"
 _SCOPE_KEYS = {"approval", "board", "card", "claim", "generation", "identity", "run"}
 _DIGEST = r"[a-f0-9]{64}"
@@ -126,6 +127,29 @@ def _session(evidence):
     return {key: evidence.get(key) for key in ("session", "admission", "generation")}
 
 
+def accepted_stop(conn, request):
+    scope = request["scope"]
+    observed = _event(conn, scope["card"], scope["run"], _ACCEPTED)
+    return isinstance(observed, dict) and observed == _receipt(request)
+
+
+def record_stop_accepted(conn, request):
+    with owner.write_txn(conn):
+        saved, state = _previous(conn, request)
+        if saved and state["state"] == "requested" and not accepted_stop(conn, request):
+            owner._append_event(conn, state["card"], _ACCEPTED, state, run_id=state["run"])
+
+
+def read_stop_request(conn, request):
+    invalid = validate_stop_admission(request)
+    if invalid:
+        return invalid
+    if not _same_board(conn, request["scope"]):
+        return {"denied": "board"}
+    _, prior = _previous(conn, request)
+    return prior
+
+
 def reserve_stop(conn, request, evidence):
     """Commit the reservation for a session owner's already authorized effective admission."""
     invalid = validate_stop_admission(request)
@@ -192,14 +216,14 @@ def reconcile_stop(conn, request, evidence):
             return {"denied": "generation"}
         if evidence.get("status") != "terminal":
             return prior
-        task, attempt = _active_pair(conn, card, run)
-        if (task is None or not isinstance(task["claim_lock"], str) or task["claim_lock"] != attempt["claim_lock"]
-                or _recorded_processes(conn, task, attempt, task["claim_lock"]) != saved["processes"]
-                or hashlib.sha256(task["claim_lock"].encode("utf-8")).hexdigest() != scope["claim"]):
-            return {"denied": "active-run"}
         if not all(_exact_process_exited(pid, birth) for pid, birth in saved["processes"]):
             return prior
-        if evidence.get("outcome") != "interrupted":
+        task, attempt = _active_pair(conn, card, run)
+        claim = task["claim_lock"] if task else None
+        same_claim = (isinstance(claim, str) and claim == attempt["claim_lock"]
+                      and hashlib.sha256(claim.encode("utf-8")).hexdigest() == scope["claim"]
+                      and _recorded_processes(conn, task, attempt, claim) == saved["processes"])
+        if evidence.get("outcome") != "interrupted" or not same_claim:
             settled = {**prior, "state": "superseded"}
         else:
             reason = "Operator stopped this worker. Review the retained checkout before resuming."
