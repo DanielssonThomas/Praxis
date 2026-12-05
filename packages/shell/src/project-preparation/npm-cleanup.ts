@@ -22,8 +22,9 @@ export async function planNpmCleanup(checkout: string, lockfile: unknown, origin
   const root = join(checkout, npmInstallDirectory);
   const volume = parse(checkout).root;
   if (phase === "deleting" && await absentNpmInstall(checkout)) {
-    return { async apply(authorize: () => Promise<void>) {
+    return { async apply(authorize: () => Promise<void>, currentScope?: () => void) {
       await authorize();
+      currentScope?.();
       if (!await absentNpmInstall(checkout)) throw new Error("A dependency root was created after cleanup.");
       return { removedLogicalBytes: 0, volume };
     } };
@@ -38,7 +39,7 @@ export async function planNpmCleanup(checkout: string, lockfile: unknown, origin
       })) throw new Error("The npm inventory changed after approved preparation.");
   const { dev } = await lstat(root, { bigint: true });
 
-  return { async apply(authorize: () => Promise<void>) {
+  return { async apply(authorize: () => Promise<void>, currentScope?: () => void) {
     await authorize();
     if (original.rootIdentity !== await gitDirectoryAnchor(root) || await realpath(root) !== root) {
       throw new Error("The npm install root changed before cleanup.");
@@ -46,8 +47,10 @@ export async function planNpmCleanup(checkout: string, lockfile: unknown, origin
     const before = await availableBytes(checkout);
     const deadline = performance.now() + 22_000;
     let activeParent = "";
+    let checked = 0;
     const verify = async (entry: Entry) => {
       if (performance.now() >= deadline) throw new Error("The npm cleanup reached its time limit.");
+      if (checked++ % 128 === 0) currentScope?.();
       const path = join(root, entry.path);
       if (path === root || !isWithin(root, path)) throw new Error("An npm cleanup entry left its root.");
       const parent = dirname(path);
@@ -67,6 +70,7 @@ export async function planNpmCleanup(checkout: string, lockfile: unknown, origin
     for (const entry of current.entries) if (entry.kind === "link") await unlink(await verify(entry));
     for (const entry of current.entries) if (entry.kind === "file") await unlink(await verify(entry));
     for (const entry of [...current.entries].reverse()) if (entry.kind === "directory") await rmdir(await verify(entry));
+    currentScope?.();
     if (original.rootIdentity !== await gitDirectoryAnchor(root)) throw new Error("The remaining npm root changed during cleanup.");
     await rmdir(root);
     const after = await availableBytes(checkout);

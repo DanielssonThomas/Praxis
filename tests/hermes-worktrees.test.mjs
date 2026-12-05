@@ -245,6 +245,7 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
     assert.match(output, /^Praxis at http:\/\/127\.0\.0\.1:\d+\//);
     const base = new URL(output.slice("Praxis at ".length).trim());
     const host = {
+      pid: child.pid,
       async close() {
         if (!child.stdin.writableEnded) child.stdin.end();
         assert.deepEqual(await exited, [0, null]);
@@ -709,6 +710,20 @@ test("Overview returns within budget while two hosts observe an archived npm ins
   const projectionMs = Math.round(performance.now() - began);
   assert.ok(reads.every(({ status }) => status === 200));
   assert.ok(projectionMs < 15_000, `The real desktop route returned in ${projectionMs} ms`);
+  const active = new DatabaseSync(database, { readOnly: true });
+  let duringDeletionMs;
+  try {
+    const readOwner = active.prepare(`SELECT w.revision, json_extract(w.payload, '$.ownerPid') AS pid
+      FROM worker_worktree w JOIN worker_npm_install npm ON npm.worker_id=w.id
+      WHERE json_extract(w.payload, '$.retention')='removing' AND npm.phase='deleting'`);
+    const owner = await until(() => readOwner.get(), "No live retention owner reached the durable deleting phase.");
+    assert.ok([first.pid, second.pid].includes(owner.pid));
+    const observer = first.pid === owner.pid ? second : first;
+    const observed = performance.now();
+    assert.equal((await observer.request("/api/overview")).status, 200);
+    duringDeletionMs = Math.round(performance.now() - observed);
+    assert.deepEqual(readOwner.get(), owner, "An independent read retained the same live owner and revision.");
+  } finally { active.close(); }
   await until(() => access(checkout).then(() => false, (error) => {
     assert.equal(error.code, "ENOENT");
     return true;
@@ -725,7 +740,7 @@ test("Overview returns within budget while two hosts observe an archived npm ins
     assert.equal(rows[0].phase, "removed");
     const outcome = JSON.parse(rows[0].outcome);
     assert.ok(outcome.removedLogicalBytes >= 268_227_120);
-    t.diagnostic(JSON.stringify({ projectionMs, owners: rows.length, ...outcome }));
+    t.diagnostic(JSON.stringify({ projectionMs, duringDeletionMs, owners: rows.length, ...outcome }));
   } finally { outcomes.close(); }
 });
 
