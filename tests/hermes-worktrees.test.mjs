@@ -71,7 +71,14 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
       packages: { "": { name: manifest.name, version: manifest.version, hasInstallScript: true } },
     }));
     await writeFile(join(repository, ".npmrc"), "audit=false\nfund=false\n");
-    await writeFile(join(repository, "materialize.cjs"), npmRetention
+    await writeFile(join(repository, "materialize.cjs"), npmRetention === "scale" ? `
+      const fs = require("node:fs");
+      for (let index = 0; index < 23779; index++) {
+        const path = "node_modules/bundle-" + Math.floor(index / 16);
+        if (index % 16 === 0) fs.mkdirSync(path, { recursive: true });
+        fs.writeFileSync(path + "/output-" + index + ".bin", Buffer.alloc(11280, 5));
+      }
+    ` : npmRetention
       ? 'const fs = require("node:fs"); fs.mkdirSync("node_modules", { recursive: true }); fs.writeFileSync("node_modules/owned.bin", Buffer.alloc(1048576, 5)); fs.writeFileSync("node_modules/proof.txt", "Qualified npm fixture");\n'
       : 'require("node:fs").writeFileSync("prepared.marker", "native npm lifecycle");\n');
     await writeFile(join(root, "settings.json"), JSON.stringify({
@@ -669,6 +676,58 @@ for (const kind of ["released", "dirty", "added-file", "interrupted"]) {
     assert.equal(await readFile(unrelated, "utf8"), "Keep shared workspace data");
   });
 }
+
+test("Overview returns within budget while two hosts observe an archived npm install of ordinary size", {
+  skip: process.env.PRAXIS_HERMES_NPM_RETENTION_SCALE !== "1", timeout: 125_000,
+}, async (t) => {
+  const { host, open, native, repository, git, selected, boardDatabase, database } = await prepare(t, {
+    projectPreparation: "compatible_downloads", npmRetention: "scale",
+  });
+  assert.equal((await host.request("/api/activity/decision", await approval(host))).body.state, "resolved");
+  const checkout = JSON.parse(await readFile(native, "utf8")).workspace_path;
+  const worker = spawn(process.execPath, ["-e", ""], { stdio: "ignore", windowsHide: true });
+  await once(worker, "exit");
+  publishNativeAttempt(boardDatabase, worker.pid, "done");
+  await pane(host);
+  await host.close();
+  const state = new OperationalStore(database);
+  try {
+    const current = state.workerWorktrees.list()[0];
+    const inventory = state.workerWorktrees.npmInstalls.read(current.record.id)?.inventory;
+    assert.ok(inventory && inventory.entries.length >= 23_779);
+    assert.ok(inventory.logicalBytes >= 268_227_120);
+    const runId = current.record.native.runId;
+    assert.ok(state.workerWorktrees.advance(current, { result: { status: "complete", runId, ownerPid: worker.pid,
+      detail: "Fixture retained verification" } }));
+  } finally { state.close(); }
+  const shared = join(selected.locations.cache, "observer-evidence.txt");
+  await writeFile(shared, "Keep shared workspace evidence");
+  publishNativeAttempt(boardDatabase, worker.pid);
+  const [first, second] = await Promise.all([open(), open()]);
+  const began = performance.now();
+  const reads = await Promise.all([first.request("/api/overview"), second.request("/api/overview"), first.request("/api/overview")]);
+  const projectionMs = Math.round(performance.now() - began);
+  assert.ok(reads.every(({ status }) => status === 200));
+  assert.ok(projectionMs < 15_000, `The real desktop route returned in ${projectionMs} ms`);
+  await until(() => access(checkout).then(() => false, (error) => {
+    assert.equal(error.code, "ENOENT");
+    return true;
+  }), "The one claimed retention owner did not remove the independently owned checkout.", 45_000);
+  await first.close();
+  await second.close();
+  await assertRetired(await open(), database);
+  assert.equal((await git(repository, "worktree", "list", "--porcelain")).match(/^worktree /gm).length, 1);
+  assert.equal(await readFile(shared, "utf8"), "Keep shared workspace evidence");
+  const outcomes = new DatabaseSync(database, { readOnly: true });
+  try {
+    const rows = outcomes.prepare("SELECT phase, outcome FROM worker_npm_install").all();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].phase, "removed");
+    const outcome = JSON.parse(rows[0].outcome);
+    assert.ok(outcome.removedLogicalBytes >= 268_227_120);
+    t.diagnostic(JSON.stringify({ projectionMs, owners: rows.length, ...outcome }));
+  } finally { outcomes.close(); }
+});
 
 for (const kind of ["duplicate", "leased", "interrupted", "changed", "extra", "redirected", "tracked", "unqualified"]) {
   test("archive reclaims only qualified browser downloads: " + kind, { timeout: 30_000 }, async (t) => {
