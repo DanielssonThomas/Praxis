@@ -77,6 +77,23 @@ async function completeEntry(root: string, key: string, name: string | null) {
   } catch { return; }
 }
 
+/** Read a published entry without creating a reservation, lease, or directory. */
+export async function publishedDownloads(workspaceCache: string, key: string) {
+  if (!/^[a-f0-9]{64}$/.test(key)) return;
+  const root = join(workspaceCache, "project-preparation-v1");
+  try {
+    await inspectDirectory(root);
+    const database = join(root, "entries.sqlite");
+    if (!await ordinary(database)) return;
+    await Promise.all(["-journal", "-wal", "-shm"].map((suffix) => ordinary(database + suffix)));
+    const db = new DatabaseSync(database, { readOnly: true, timeout: 1_000 });
+    let row: Pick<Entry, "complete"> | undefined;
+    try {
+      row = db.prepare("SELECT complete FROM download_entry WHERE key=? AND owner IS NULL AND lease IS NULL").get(key) as Pick<Entry, "complete"> | undefined;
+    } finally { db.close(); }
+    return await completeEntry(root, key, row?.complete ?? null);
+  } catch { return; }
+}
 function claim(db: DatabaseSync, key: string, observed: Entry | undefined, lease: string) {
   if (!observed) return db.prepare("INSERT INTO download_entry (key, owner, lease) VALUES (?, ?, ?) ON CONFLICT DO NOTHING")
     .run(key, process.pid, lease).changes === 1;

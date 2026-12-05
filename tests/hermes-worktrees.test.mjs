@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { access, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -29,7 +29,7 @@ const request = {
 };
 
 async function prepare(t, { loseReceipt = false, holdVerification = false, launchNative, projectPreparation,
-  applicationVerification = false, changeTrackedSource = false, holdFinalAuthorization = false, holdFinalSource = false } = {}) {
+  applicationVerification = false, browserPreparation = false, changeTrackedSource = false, holdFinalAuthorization = false, holdFinalSource = false } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-approved-worktree-")));
   const hosts = [];
   let runtime;
@@ -58,6 +58,7 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
       await writeFile(join(repository, "app.cjs"), "throw new Error('This fixture does not supply an owned application runner.');\n");
       await writeFile(join(repository, "verify.cjs"), 'require("node:fs").writeFileSync("premature.marker", "unowned verification");\n');
     }
+    if (browserPreparation) manifest.praxisPreparation = { browsers: ["chromium"], headlessChromium: true };
     if (changeTrackedSource) {
       manifest.scripts.postinstall = "node change-tracked.cjs";
       await writeFile(join(repository, "change-tracked.cjs"),
@@ -581,6 +582,126 @@ for (const kind of ["ignored", "unpublished", "clean"]) {
   });
 }
 
+for (const kind of ["duplicate", "leased", "interrupted", "changed", "extra", "redirected", "tracked", "unqualified"]) {
+  test("archive reclaims only qualified browser downloads: " + kind, { timeout: 30_000 }, async (t) => {
+    const { root, host, open, native, git, selected, boardDatabase, database } = await prepare(t, {
+      projectPreparation: "on_demand", browserPreparation: true,
+    });
+    const { cacheKey, withDownloadStore } = await import("../packages/shell/dist/project-preparation/cache.js");
+    const { runtimeLibc } = await import("../packages/shell/dist/project-preparation/tools.js");
+    assert.equal((await host.request("/api/activity/decision", await approval(host))).body.state, "resolved");
+    const checkout = JSON.parse(await readFile(native, "utf8")).workspace_path;
+    const manifest = JSON.stringify({ browsers: [{ name: "chromium-headless-shell", revision: "1000" }] });
+    const version = "1.65.1";
+    const key = cacheKey(["playwright", 1, version, manifest, process.platform, process.arch, runtimeLibc ?? null,
+      ["chromium"], "headless-chromium"]);
+    const binary = "fixture-browser.exe";
+    const original = Buffer.alloc(1024 * 1024, 17);
+    await withDownloadStore(selected.locations.cache, key, async (downloads) => {
+      await writeFile(join(downloads, binary), original);
+      if (kind === "interrupted") await writeFile(join(downloads, "already-reclaimed.txt"), "A previously reclaimed download");
+    });
+    const readShared = () => withDownloadStore(selected.locations.cache, key, async (downloads, _staging, mode) => {
+      assert.equal(mode, "warm");
+      return readFile(join(downloads, binary));
+    });
+    const browsers = join(checkout, ".praxis-playwright");
+    const browserFile = join(browsers, binary);
+    const dependencies = join(checkout, "node_modules");
+    await mkdir(browsers);
+    const playwright = join(dependencies, "playwright-core");
+    await mkdir(playwright, { recursive: true });
+    await writeFile(join(playwright, "package.json"), JSON.stringify({ name: "playwright-core", version }));
+    await writeFile(join(playwright, "cli.js"), "// This fixture does not launch a browser.");
+    await writeFile(join(playwright, "browsers.json"), manifest);
+    await writeFile(join(dependencies, "local.txt"), "Keep installed dependencies");
+    const marker = join(browsers, "praxis-browser-compatibility.json");
+    await writeFile(marker, key);
+    await writeFile(browserFile, kind === "changed" ? Buffer.alloc(original.length, 23) : original);
+    if (kind === "extra") await writeFile(join(browsers, "worker-data.txt"), "Keep unexplained worker data");
+    if (kind === "redirected") {
+      const neighbor = join(root, "neighbor");
+      await mkdir(neighbor);
+      await writeFile(join(neighbor, "owned.txt"), "Keep redirected data");
+      await symlink(neighbor, join(browsers, "linked"), process.platform === "win32" ? "junction" : "dir");
+    }
+    if (kind === "tracked") await git(checkout, "add", "--", ".praxis-playwright/" + binary);
+    // A worker's unpublished result remains available after browser cleanup.
+    await writeFile(join(checkout, "base.txt"), "Unpublished worker source");
+    await git(checkout, "commit", "-am", "Keep worker result", "--quiet");
+    const commit = await git(checkout, "rev-parse", "HEAD");
+    await writeFile(join(checkout, "base.txt"), "Keep dirty source over the commit");
+    const baselineBytes = (await stat(browserFile)).size;
+    const markerBytes = (await stat(marker)).size;
+    const store = new OperationalStore(database);
+    try {
+      const current = store.workerWorktrees.list()[0];
+      assert.ok(store.workerWorktrees.advance(current, { projectReadiness: {
+        mode: "compatible_downloads", status: "prepared", detail: "Fixture preparation receipt",
+        phases: [{ id: "browser", status: kind === "unqualified" ? "failed" : "completed", detail: "Fixture browser phase" }],
+      } }));
+    } finally { store.close(); }
+    const worker = spawn(process.execPath, ["-e", "setInterval(() => {}, 200)"], { stdio: "ignore" });
+    const exited = once(worker, "exit");
+    try {
+      publishNativeAttempt(boardDatabase, worker.pid, "archived", { rowPid: worker.pid });
+      await pane(host);
+      assert.equal((await stat(browserFile)).size, baselineBytes, "a live native worker retains its browsers");
+    } finally { worker.kill(); await exited; }
+
+    publishNativeAttempt(boardDatabase, worker.pid, "done");
+    await pane(host);
+    assert.equal((await stat(browserFile)).size, baselineBytes, "finished work awaiting archive keeps its browsers");
+    publishNativeAttempt(boardDatabase, worker.pid);
+    await host.close();
+    if (kind === "interrupted") {
+      const abandoned = new OperationalStore(database);
+      try {
+        const current = abandoned.workerWorktrees.list()[0];
+        assert.ok(abandoned.workerWorktrees.advance(current, { retention: "removing", ownerPid: worker.pid }));
+      } finally { abandoned.close(); }
+    }
+    const leaseId = "fixture-browser-lease";
+    if (kind === "leased") {
+      const current = new OperationalStore(database);
+      try {
+        const { record, revision } = current.workerWorktrees.list()[0];
+        assert.ok(current.workerWorktrees.applications.reserve({
+          id: leaseId, workerId: record.id, revision, sourceIdentity: "fixture-source", inputDigest: "fixture-input",
+        }, 1));
+      } finally { current.close(); }
+    }
+    const restarted = await open();
+    await pane(restarted);
+    if (kind === "interrupted") await pane(restarted);
+    if (kind === "leased") {
+      assert.equal((await stat(browserFile)).size, baselineBytes, "the archived worker still holds an application lease");
+      const current = new OperationalStore(database);
+      try { assert.ok(current.workerWorktrees.applications.settle(leaseId, true)); }
+      finally { current.close(); }
+      await pane(restarted);
+    }
+    if (["duplicate", "leased", "interrupted"].includes(kind)) {
+      const afterBytes = await stat(browserFile).then(({ size }) => size, (error) => {
+        assert.equal(error.code, "ENOENT");
+        return 0;
+      });
+      t.diagnostic("Browser copy and receipt before " + (baselineBytes + markerBytes) + " bytes, after " + afterBytes + " bytes.");
+      assert.equal(afterBytes, 0, "restart reclaims the qualified browser copy");
+      await assert.rejects(access(browsers), { code: "ENOENT" });
+      await pane(restarted);
+    } else {
+      assert.equal((await stat(browserFile)).size, baselineBytes, "an altered or unqualified copy is retained");
+      assert.deepEqual(await readFile(browserFile), kind === "changed" ? Buffer.alloc(original.length, 23) : original);
+    }
+    assert.equal(await git(checkout, "rev-parse", "HEAD"), commit);
+    assert.equal(await readFile(join(checkout, "base.txt"), "utf8"), "Keep dirty source over the commit");
+    assert.equal(await readFile(join(dependencies, "local.txt"), "utf8"), "Keep installed dependencies");
+    assert.deepEqual(await readShared(), original);
+    if (kind === "extra") assert.equal(await readFile(join(browsers, "worker-data.txt"), "utf8"), "Keep unexplained worker data");
+    if (kind === "redirected") assert.equal(await readFile(join(root, "neighbor", "owned.txt"), "utf8"), "Keep redirected data");
+  });
+}
 for (const lost of ["grant", "selected workspace"]) {
   test("the native handoff refuses a changed " + lost + " during final checkout verification", { timeout: 30_000 }, async (t) => {
     const { root, host, authority, verificationStarted, verificationReleased, native, database } =

@@ -6,7 +6,7 @@ import { cacheKey, removeManagedRegistration, validateCacheTree, withDownloadSto
 import { runTool, runtimeLibc } from "./tools.js";
 
 export const workerBrowserDirectory = ".praxis-playwright";
-const browserReceipt = "praxis-browser-compatibility.json";
+export const browserReceipt = "praxis-browser-compatibility.json";
 const launch = `
 const [modulePath, ...browsers] = process.argv.slice(1);
 const playwright = require(modulePath);
