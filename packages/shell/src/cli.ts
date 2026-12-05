@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { ApprovalError } from "@praxis/approvals";
 import type { TaskDelegation } from "@praxis/approvals";
 import { approvalRoutesFromEnv } from "@praxis/approvals/http";
+import { workspaceIdSchema } from "@praxis/contracts";
 import { kanbanRoutesFromEnv } from "@praxis/kanban/http";
 import { readTicketEstimate } from "./ticket-forecast-queue.js";
 import { readSettings, settingsPath } from "@praxis/settings";
@@ -11,6 +12,7 @@ import { serveSettings } from "@praxis/settings/http";
 import { CodexDelegationError, codexDelegationFromEnv } from "./codex-delegation.js";
 import { hermesWorktreesFromEnv, type ReadHeldJiraAdmission } from "./hermes-worktrees.js";
 import { managerForegroundFromEnv } from "./manager-foreground.js";
+import { ManagerBriefing } from "./manager-briefing.js";
 import { createDailyPlanDelegation, managerDelegationRoutesFromEnv } from "./manager-delegation.js";
 import type { WorkerProfileAuthority } from "./manager-delegation.js";
 import { readManagerInitSettings } from "./manager-onboarding.js";
@@ -139,7 +141,15 @@ const managerInit: ManagerInitDependencies | undefined = desktopConnection && wo
 };
 const managerForeground = managerForegroundFromEnv(
   config, overview?.readManagerResources, desktopConnection?.readManagerContext, desktopConnection?.readManagerSkills,
-  desktopConnection?.renderManagerSkill, managerInit, workspaces?.resetScope,
+  desktopConnection?.renderManagerSkill, managerInit, workspaces?.resetScope, workspaces && new ManagerBriefing(config, {
+    async scope() {
+      const { binding, handover, verify } = await workspaces.resetScope();
+      if (!handover) return;
+      return { workspaceId: workspaceIdSchema.parse(handover.workspaceId), anchor: binding, repositoryCount: handover.repositories,
+        initialization: handover.initialization, verify };
+    },
+    preview: async () => hermesWorktrees?.dailyDispatchPreview(),
+  }),
 );
 const reports = await reportsRoutesFromEnv(config);
 const projectKnowledge = projectKnowledgeRoutesFromEnv();
