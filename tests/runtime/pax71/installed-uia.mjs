@@ -24,7 +24,7 @@ const fromPackage=name=>import(pathToFileURL(join(host,"node_modules","@praxis",
 const { defaultSettings }=await fromPackage("settings");
 const { OperationalStore }=await fromPackage("state");
 const { HermesRuntime }=await fromPackage("hermes-runtime");
-const { mcpAuthoritySchema }=await fromPackage("contracts");
+const { mcpAuthoritySchema }=await fromPackage("mcp");
 const execute=promisify(execFile);
 const provider=await providerFixture(()=>({message:{role:"assistant",content:"Disposable Overview recovery fixture result"}}));
 const inherited=Object.fromEntries(Object.entries(process.env).filter(([name])=>
