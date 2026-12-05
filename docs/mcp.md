@@ -103,7 +103,7 @@ Sourced facts and their recent superseded inspections live in the workspace’s 
 
 The `inspect_daily_plan` tool uses an explicit `dailyPlanWorkspaces` array of workspace IDs in the principal's grant. Its `workspaceId` must match the selected physical workspace before and after the application reads the plan. The opt-in reader reports whether a plan is configured, and returns bounded ticket forecasts and observed native run times. The control tokens for review and dispatch remain in the existing application flows. [Daily plan authority](overview.md#daily-plan-dispatch)
 
-The tool requires a host configured with the app's Daily plan reader. A standalone MCP host with the grant returns `unavailable` when that reader is absent.
+The bundled desktop starts a managed MCP host with the app's Daily plan reader. A standalone MCP host returns `unavailable` for this tool when the reader is absent.
 
 ## Curated skills
 

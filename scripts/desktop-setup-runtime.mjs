@@ -339,8 +339,8 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
   // These detached services can serve ongoing Hermes work after the window closes.
   if (!activating) void (async () => {
     if (!await mcpAvailable(state)) {
-      const cli = fileURLToPath(new URL("./cli.js", import.meta.resolve("@praxis/mcp")));
-      launch(process.execPath, [cli], {
+      const cli = fileURLToPath(new URL("../app/dist/managed-mcp.js", import.meta.url));
+      launch(process.execPath, guarded ? [cli, "--qualify-workers"] : [cli], {
         ...hermesEnvironment(managerHome(root)), ...access, ...kanban, PRAXIS_MANAGED_HOME: root,
         PRAXIS_MCP_PORT: String(state.mcpPort), PRAXIS_MANAGED_REPORTING: '1',
         ...(activation && { PRAXIS_MANAGED_ACTIVATION_KEY: operatorDigest }),

@@ -278,6 +278,7 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     }
     if (!readDailyPlan) throw new ToolError("unavailable", "The app's Daily plan reader is unavailable.");
     const plan = await readDailyPlan(workspaceId);
+      authorize();
     if (!plan) throw new ToolError("forbidden", "The Daily plan is outside the current workspace scope.");
     return plan;
   }));
