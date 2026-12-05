@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -53,9 +55,33 @@ test("briefing selects one exact active Daily plan preview after local day chang
 test("the authenticated Manager briefing is read-only and optional", async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-manager-briefing-")));
   const token = "disposable-manager-briefing-operator";
+  let nativeTurn;
+  const nativeKeys = [];
+  const gateway = createServer(async (request, response) => {
+    const path = request.url.replace("/p/praxis-manager", "");
+    const send = (status, data) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(data));
+    if (path === "/v1/capabilities") return send(200, {
+      platform: "hermes-agent", auth: { type: "bearer", required: true },
+      features: { run_submission: true, run_status: true, runs_idempotency: { supported: true, durable: true, retention_seconds: 86400 } },
+    });
+    if (path === "/v1/runs" && request.method === "POST") {
+      const body = [];
+      for await (const chunk of request) body.push(chunk);
+      nativeKeys.push(request.headers["idempotency-key"]);
+      const { session_id: sessionId } = JSON.parse(Buffer.concat(body));
+      nativeTurn ??= { run_id: "run_briefing_native", session_id: sessionId, status: "completed", output: "Acknowledged." };
+      return send(202, nativeKeys.length === 1 ? {} : { run_id: nativeTurn.run_id });
+    }
+    if (path === "/v1/runs/" + nativeTurn?.run_id) return send(200, nativeTurn);
+    return send(404, {});
+  });
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
   let host;
   t.after(async () => {
     await stopProcess(host?.processHandle);
+    gateway.closeAllConnections();
+    await new Promise((resolve) => gateway.close(resolve));
     await rm(root, { recursive: true, force: true });
   });
   const authority = join(root, "authority.json");
@@ -66,7 +92,7 @@ test("the authenticated Manager briefing is read-only and optional", async (t) =
   const open = async () => startShell(root, {
     PRAXIS_MCP_CONFIG_FILE: authority,
     PRAXIS_OPERATOR_TOKEN_DIGEST: createHash("sha256").update(token).digest("hex"),
-    PRAXIS_HERMES_ORIGIN: "http://127.0.0.1:9/p/praxis-manager",
+    PRAXIS_HERMES_ORIGIN: "http://127.0.0.1:" + gateway.address().port + "/p/praxis-manager",
     PRAXIS_HERMES_API_KEY: "disposable-native-key",
   });
   host = await open();
@@ -117,6 +143,26 @@ test("the authenticated Manager briefing is read-only and optional", async (t) =
   }
   assert.deepEqual(await (await request("GET")).json(), { availability: "current" },
     "A different physical root does not inherit the previous Manager activity");
+  await rename(workspace, join(root, "replacement"));
+  await rename(join(root, "original"), workspace);
+  assert.equal((await (await request("GET")).json()).reason, "inactivity");
+
+  const submit = () => fetch(new URL("/api/manager/turn", host.origin), {
+    method: "POST", headers: { Authorization: "Bearer " + token, Origin: new URL(host.origin).origin,
+      "Content-Type": "application/json" }, body: JSON.stringify({ turnId: "native-ack", prompt: "Check current status." }),
+  });
+  assert.equal((await submit()).status, 503, "Uncertain acceptance has no confirmed activity");
+  assert.equal(reopened.briefingActivity(scope), lastActivity);
+  await stopProcess(host.processHandle);
+  host = await open();
+  const recovered = await submit();
+  assert.equal(recovered.status, 200);
+  assert.match(await recovered.text(), /Acknowledged/);
+  assert.equal(nativeKeys.length, 2);
+  assert.match(nativeKeys[0], /^praxis-turn-[a-f0-9]{64}$/);
+  assert.equal(nativeKeys[0], nativeKeys[1], "Recovered activity comes from the same native turn");
+  assert.ok(reopened.briefingActivity(scope) > lastActivity);
+  assert.deepEqual(await (await request("GET")).json(), { availability: "current" });
 });
 
 test("a workspace change during Daily preview refuses the briefing", async (t) => {
