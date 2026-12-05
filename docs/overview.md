@@ -34,6 +34,8 @@ For a prepared worker, expand its card to see the Git source, preparation phases
 
 An approved [direct Codex assignment](codex-worker.md) appears on the same Overview pages. Its expanded details show the Codex run identity and any reported usage. The independent worker records the latest bounded observation so the window can reopen to the same run. Codex uses a read-only pane with its control availability shown explicitly.
 
+An exact completed Codex run leaves the active pages once Praxis has retained any reported usage. Its recorded result remains available for review. A usage storage error keeps the pane visible for investigation. Failed, interrupted and unknown runs also stay visible.
+
 ## Daily plan dispatch
 
 In an unlocked Manager, enter `/daily` to open the plan beside chat. The current-time marker and observed run times use the plan's configured time zone, or the host's local zone when no plan is configured. Expected finishes are labeled as forecasts. **Refresh plan** reads the latest workspace observations. Close the panel with its button or Escape while focused inside it to return to the composer. The full **Daily plan** page remains available from Overview.

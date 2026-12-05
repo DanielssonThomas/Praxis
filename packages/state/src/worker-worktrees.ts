@@ -67,6 +67,9 @@ export type WorkerWorktreeRecord = {
 type Transition = Partial<Pick<WorkerWorktreeRecord,
   "preparation" | "dispatch" | "retention" | "staged" | "projectReadiness" | "preparedBrief" | "adoption" | "result" | "native" | "ownerPid" | "resumeReview">>;
 
+type WorkloadObservation = { taskId: string; runId?: string; status: string;
+  outcome?: "completed" | "failed" | "unknown"; workerSettled: boolean };
+
 export function workerDispatchScope(record: WorkerWorktreeRecord) {
   return { key: record.id, path: record.path, assignee: record.assignee, taskId: record.native?.taskId,
     ...(record.adoption && { adoption: record.adoption }) };
@@ -217,6 +220,17 @@ export class WorkerWorktrees {
 
   list() {
     return (this.database.prepare("SELECT revision, payload FROM worker_worktree ORDER BY rowid").all() as Stored[]).map(decode);
+  }
+
+  workload(record: WorkerWorktreeRecord, observed?: WorkloadObservation): "active" | "history" {
+    const { native, result } = record;
+    if (record.dispatch !== "settled" || native?.outcome !== "completed" || !native.runId ||
+        (native.status !== "done" && native.status !== "archived")) return "active";
+    if (record.retention === "removed" && native.status === "archived") return "history";
+    return record.retention !== "unverified" && result?.status === "complete" && result.runId === native.runId &&
+      observed?.workerSettled && observed.outcome === "completed" &&
+      (observed.status === "done" || observed.status === "archived") &&
+      observed.taskId === native.taskId && observed.runId === native.runId ? "history" : "active";
   }
 
   advance(current: ReturnType<typeof decode>, change: Transition) {
