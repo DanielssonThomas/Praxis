@@ -422,7 +422,9 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     }));
   }
 
-  if (skills && curator) registerSkillTools(mcp, store, grant, curator, skills.service, answer);
+  if (skills && curator) registerSkillTools(mcp, store, grant, curator, skills.service, answer, () => {
+    if (!isCurrent()) throw changed();
+  });
 
   return mcp;
 }
@@ -440,7 +442,7 @@ export function queueSkillReview(store: OperationalStore, skills: CuratedSkills,
 }
 
 function registerSkillTools(mcp: McpServer, store: OperationalStore, grant: Grant, curator: Grant, skills: CuratedSkills,
-  answer: typeof answerTool): void {
+  answer: typeof answerTool, authorizeCommit: () => void): void {
   const canCurate = grant.principalId === curator.principalId;
   if (!canCurate && grant.sessions.some(({ canReport }) => canReport)) {
     mcp.registerTool("propose_skill", {
@@ -482,7 +484,7 @@ function registerSkillTools(mcp: McpServer, store: OperationalStore, grant: Gran
         + "Create and update require verified generic Markdown, owner and maintenance lifecycle. Update requires the current version.",
       inputSchema: decideProposalInputSchema,
       annotations: { idempotentHint: true },
-    }, (input) => answer(() => skills.decide(decideProposalSchema.parse(input), grant.principalId, grant.taskIds)));
+    }, (input) => answer(() => skills.decide(decideProposalSchema.parse(input), grant.principalId, grant.taskIds, undefined, authorizeCommit)));
   }
 
   if (grant.sessions.some(({ curatedSkills }) => curatedSkills?.length)) {
