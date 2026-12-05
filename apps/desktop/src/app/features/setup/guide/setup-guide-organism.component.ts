@@ -14,6 +14,8 @@ import { SetupAgentImportMolecule } from "./setup-agent-import-molecule.componen
 import { SetupOperationMolecule } from "./setup-operation-molecule.component";
 import type { SetupOperation } from "./setup-operation.model";
 
+const setupScanRetryMs = 1_000;
+const codexSignInPollMs = 1_000;
 @Component({
   selector: "praxis-setup",
   imports: [ButtonAtom, NgTemplateOutlet, SetupOperationMolecule, SetupAgentImportMolecule],
@@ -234,7 +236,7 @@ export class SetupGuideOrganism {
           this.waitingForSetup.set(true);
           afterNextRender({ write: () => this.waitingTitle()?.nativeElement.focus() }, { injector: this.injector });
         }
-        await new Promise<void>((resolve) => window.setTimeout(resolve, 1000));
+        await new Promise<void>((resolve) => window.setTimeout(resolve, setupScanRetryMs));
       }
     } finally {
       this.waitingForSetup.set(false);
@@ -557,7 +559,7 @@ export class SetupGuideOrganism {
       this.codexVerifying.set(verifying);
       while (this.current(attempt) && await this.scan(attempt) === "busy") {
         this.activity.recover(attempt);
-        await new Promise<void>((resolve) => window.setTimeout(resolve, 1000));
+        await new Promise<void>((resolve) => window.setTimeout(resolve, setupScanRetryMs));
       }
       if (!this.current(attempt)) return;
       if (resuming && this.inventory()?.provider !== "ready") {
@@ -577,7 +579,7 @@ export class SetupGuideOrganism {
 
   private scheduleSignInPoll(attempt: SetupAttempt): void {
     window.clearTimeout(this.signInTimer);
-    this.signInTimer = window.setTimeout(() => { void this.pollSignIn(attempt); }, 1000);
+    this.signInTimer = window.setTimeout(() => { void this.pollSignIn(attempt); }, codexSignInPollMs);
   }
 
   private async pollSignIn(attempt: SetupAttempt): Promise<void> {
