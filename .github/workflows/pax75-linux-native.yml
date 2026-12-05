@@ -60,11 +60,10 @@ jobs:
           echo "PRAXIS_AXIOM_ROOT=$RUNNER_TEMP/axiom" >> "$GITHUB_ENV"
           echo "PRAXIS_HERMES_BIN=$RUNNER_TEMP/hermes/.venv/bin/hermes" >> "$GITHUB_ENV"
       - name: Exercise installed Linux application through WebKit
-        timeout-minutes: 7
+        timeout-minutes: 10
         env:
           PRAXIS_DESKTOP_USE_INSTALLED: '1'
           PRAXIS_RUN_CODEX_ACCOUNT: '0'
-          WEBKIT_DISABLE_COMPOSITING_MODE: '1'
         run: |
           (
             for delay in 50 60 60; do
@@ -79,11 +78,20 @@ jobs:
           ) &
           sampler=$!
           trap 'kill "$sampler" 2>/dev/null || true' EXIT
-          started=$(date +%s)
-          result=0
-          timeout --signal=TERM --kill-after=20s 360s dbus-run-session -- xvfb-run -a node --test --test-force-exit tests/runtime/desktop-codex.live.mjs || result=$?
-          if [[ "$result" != 0 ]]; then
-            sudo python3 - "$started" <<'PY' || true
+          native_test() (
+            mode=$1
+            budget=$2
+            if [[ "$mode" == "disabled-compositing" ]]; then
+              export WEBKIT_DISABLE_COMPOSITING_MODE=1
+            else
+              export WEBKIT_DMABUF_RENDERER_FORCE_SHM=1 LIBGL_ALWAYS_SOFTWARE=1
+            fi
+            echo "WebKit transport: $mode"
+            started=$(date +%s)
+            result=0
+            timeout --signal=TERM --kill-after=20s "$budget" dbus-run-session -- xvfb-run -a node --test --test-force-exit tests/runtime/desktop-codex.live.mjs || result=$?
+            if [[ "$result" != 0 ]]; then
+              sudo python3 - "$started" <<'PY' || true
           import json, pathlib, re, sys
           for report in pathlib.Path('/var/crash').glob('*.crash'):
               if report.stat().st_mtime < int(sys.argv[1]):
@@ -95,8 +103,14 @@ jobs:
               if executable and signal and re.search(r'webkit|praxis|codex|hermes|xvfb', executable[1], re.I):
                   print('Native crash category ' + json.dumps({'program': executable[1], 'signal': int(signal[1])}))
           PY
-            sudo timeout 3s journalctl -k --since "@$started" --no-pager -o cat \
-              | sed -nE 's/^([A-Za-z0-9._-]+)\[[0-9]+\]: (segfault|trap).*/Native kernel failure: \1 \2/p' \
-              | grep -Ei 'webkit|praxis|codex|hermes|xvfb' || true
-          fi
-          exit "$result"
+              sudo timeout 3s journalctl -k --since "@$started" --no-pager -o cat \
+                | sed -nE 's/^([A-Za-z0-9._-]+)\[[0-9]+\]: (segfault|trap).*/Native kernel failure: \1 \2/p' \
+                | grep -Ei 'webkit|praxis|codex|hermes|xvfb' || true
+            fi
+            exit "$result"
+          )
+          # Compare the original Xvfb transport and shared-memory rendering against the same installed package.
+          baseline=0
+          native_test disabled-compositing 120s || baseline=$?
+          echo "Disabled-compositing comparison exit: $baseline"
+          native_test shared-memory 360s

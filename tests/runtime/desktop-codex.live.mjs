@@ -106,7 +106,7 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
     process.stderr.write("[PAX-75 native] " + stage + "\n");
   };
   t.signal.addEventListener("abort", () => {
-    process.stderr.write("[PAX-75 native] test deadline at " + stage + "; resources "
+    process.stderr.write("[PAX-75 native] test signal at " + stage + "; resources "
       + process.getActiveResourcesInfo().join(",") + "\n");
   }, { once: true });
   checkpoint("validate package and fixture prerequisites");
@@ -243,6 +243,15 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
   const open = async () => {
     desktop = await startDesktop(join(installed, "usr/bin/praxis-desktop"), { environment, pageLoadStrategy: "none", traceNative: true });
     assert.equal((await desktop.handles()).length, 1);
+    await eventually(async () => {
+      try {
+        return await desktop.execute("return document.querySelector('h1')?.textContent?.trim() === 'Manager';");
+      } catch (error) {
+        // The session can be returned before WebKit has attached its first frame.
+        if (error.code === "no such frame") return false;
+        throw error;
+      }
+    }, "The installed Manager frame did not become ready.");
     await desktop.waitForText("h1", "Manager");
   };
   const click = async (selector) => {

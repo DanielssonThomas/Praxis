@@ -9,7 +9,8 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const desktopEnvironmentKeys = ['PATH', 'HOME', 'LANG', 'LC_ALL', 'DISPLAY', 'XAUTHORITY',
-  'GDK_BACKEND', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'WEBKIT_DISABLE_COMPOSITING_MODE'];
+  'GDK_BACKEND', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'WEBKIT_DISABLE_COMPOSITING_MODE',
+  'WEBKIT_DMABUF_RENDERER_FORCE_SHM', 'LIBGL_ALWAYS_SOFTWARE'];
 const elementKey = 'element-6066-11e4-a52e-4f735466cecf';
 export const enter = '\uE007';
 export const tab = '\uE004';
@@ -114,6 +115,7 @@ export async function startDesktop(binary, { environment = {}, args = [], startu
     for (const [pattern, category] of [
       [/segmentation fault|sigsegv|segfault/i, 'segmentation fault'], [/web(process|kit).*crash/i, 'WebKit process crash'],
       [/fatal|abort trap|sigabrt/i, 'fatal or abort'], [/gtk.*critical/i, 'GTK critical'], [/glib.*critical/i, 'GLib critical'],
+      [/accelerated.*composit|DrawingAreaCoordinated|AcceleratedBackingStore/i, 'WebKit compositing'],
       [/timed out|terminated session|invalid session/i, 'driver session or timeout'],
     ]) if (pattern.test(text)) nativeErrors.add(category);
   });
