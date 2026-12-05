@@ -36,17 +36,9 @@ jobs:
       - name: Observe an actual Manager gateway interruption from the installed Overview
         shell: pwsh
         run: |
-          if ($env:GITHUB_ACTIONS -cne 'true') { throw 'This fixture requires a disposable hosted Windows machine.' }
-          $policy = 'HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
-          New-Item -Path $policy -Force | Out-Null
-          New-ItemProperty -LiteralPath $policy -Name 'praxis-desktop.exe' -Value '--remote-debugging-port=49375' -Force | Out-Null
-          $fixture = Join-Path $env:RUNNER_TEMP 'overview-reconnect-fixture'
           $binary = Join-Path $env:RUNNER_TEMP 'praxis-pilot-installed/praxis-desktop.exe'
           $evidence = Join-Path $env:RUNNER_TEMP 'pax71-published-overview'
-          New-Item -ItemType Directory -Path $evidence -Force | Out-Null
-          node ./tests/runtime/pax71/seed.mjs (Get-Location).Path $fixture $binary $evidence
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node ./tests/runtime/pax71/verify.mjs $binary $env:PRAXIS_EXPECTED_RELEASE_SOURCE $env:PRAXIS_EXPECTED_OUTCOME $evidence
+          node ./tests/runtime/pax71/installed-uia.mjs $binary $env:PRAXIS_EXPECTED_RELEASE_SOURCE $env:PRAXIS_EXPECTED_OUTCOME $evidence
           exit $LASTEXITCODE
       - name: Retain redacted installer and renderer evidence
         if: always()
