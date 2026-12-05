@@ -9,6 +9,19 @@
   <main [attr.data-view]="access.open() || access.reconnecting() || access.retainingDispatcher() || navigation.view().id === 'health' ? navigation.view().id : 'setup'"
     [attr.data-view-arrival]="navigation.viewArrival()">
     <div class="page-content">
+      @if (presentation.pending(); as request) {
+        <aside class="presentation-request" aria-label="Manager presentation request">
+          <span>{{ presentation.title(request) }} requested</span>
+          <button type="button" (click)="presentation.open()">Open</button>
+          <button type="button" (click)="presentation.dismiss(request)">Dismiss</button>
+          @if (presentation.message()) { <span role="status">{{ presentation.message() }}</span> }
+        </aside>
+      } @else if (presentation.recent(); as request) {
+        <aside class="presentation-request" aria-label="Manager presentation">
+          <span>Opened {{ presentation.title(request) }}</span>
+          <button type="button" (click)="presentation.dismiss(request)">Dismiss</button>
+        </aside>
+      }
       @if (navigation.view().id !== 'health' && !(access.open() && navigation.view().id === 'manager')) {
         <praxis-host-launch [historyOnly]="!access.open() || navigation.view().id === 'setup'" />
       }

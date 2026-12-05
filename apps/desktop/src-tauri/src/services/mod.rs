@@ -1,5 +1,6 @@
 pub(crate) mod activity;
 mod browser;
+pub(crate) mod desktop_presentation;
 pub(crate) mod dispatcher_transfer;
 pub(crate) mod host_diagnostics;
 pub(crate) mod host_http;

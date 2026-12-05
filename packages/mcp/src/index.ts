@@ -22,8 +22,8 @@ import {
 import type { Action, Event, SessionId, TaskId } from "@praxis/contracts";
 import { hermesAssignmentSchema, inspectNativeWorktree } from "@praxis/hermes-runtime";
 import type { HermesRuntime } from "@praxis/hermes-runtime";
-import { OperationalStoreError, workerReportPageSchema } from "@praxis/state";
-import type { OperationalStore } from "@praxis/state";
+import { desktopPresentationSchema, desktopTargetSchema, OperationalStoreError, workerReportPageSchema } from "@praxis/state";
+import type { DesktopPresentationRequest, OperationalStore } from "@praxis/state";
 import { z } from "zod";
 import { MemoryError, memoryId, recordMemorySchema, retrieveMemorySchema } from "./memory.js";
 import { ProjectMemory } from "./memory.js";
@@ -69,6 +69,10 @@ const grantSchema = z.strictObject({
   storageWorkspaces: z.array(workspaceIdSchema).max(16).refine(
     (ids) => new Set(ids).size === ids.length, "Storage workspace grants must be unique",
   ).optional(),
+  presentation: z.array(z.strictObject({ workspaceId: workspaceIdSchema,
+    targets: z.array(desktopTargetSchema).min(1).max(desktopTargetSchema.options.length)
+      .refine((targets) => new Set(targets).size === targets.length),
+  })).max(16).refine((scopes) => new Set(scopes.map(({ workspaceId }) => workspaceId)).size === scopes.length).optional(),
   canReviewSkills: z.boolean().optional(),
   settings: settingsGrantSchema.optional(),
   memoryProjects: z.array(z.strictObject({ projectId: memoryId, canWrite: z.boolean(), knowledge: knowledgeScopeSchema.optional() })).refine(
@@ -78,6 +82,17 @@ const grantSchema = z.strictObject({
 });
 export type McpGrant = z.infer<typeof grantSchema>;
 type Grant = McpGrant;
+
+export function desktopPresentationAllowed(store: OperationalStore, grant: Grant, input: DesktopPresentationRequest): boolean {
+  if (!grant.presentation?.some(({ workspaceId, targets }) => workspaceId === input.workspaceId && targets.includes(input.target))
+    || store.workspaces.snapshot().selected?.id !== input.workspaceId) return false;
+  if (!input.reviewId) return true;
+  const event = store.getEvent(input.reviewId);
+  const delegation = store.managerDelegations.request(input.reviewId);
+  return delegation?.workspaceId === input.workspaceId && event?.kind === "action.requested"
+    && event.details?.type === "action_request" && event.details.action.kind === "task.delegate"
+    && event.details.action.target.kind === "task" && event.details.action.target.id === delegation.taskId;
+}
 
 export const mcpGrantsSchema = z.array(grantSchema).min(1).refine(
   (grants) => new Set(grants.map(({ principalId }) => principalId)).size === grants.length
@@ -290,6 +305,29 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     }
     return store.workspaces.storage.inspect(workspaceId);
   }));
+  if (grant.presentation?.length) {
+    const mayPresent = (input: DesktopPresentationRequest) => isCurrent() && desktopPresentationAllowed(store, grant, input);
+    const forbidden = () => new ToolError("forbidden", "The presentation is outside the principal's current workspace and target scope.");
+    mcp.registerTool("request_desktop_presentation", {
+      description: "Request an explicitly granted view, Activity panel or exact scoped Activity review in the open operator desktop.",
+      inputSchema: desktopPresentationSchema,
+      annotations: { idempotentHint: true },
+    }, (input) => answer(() => {
+      const owner = store.desktopPresentation;
+      const receipt = owner.submit(grant, input, () => mayPresent(input));
+      if (!receipt) throw forbidden();
+      return receipt;
+    }));
+    mcp.registerTool("read_desktop_presentation", {
+      description: "Read the current receipt for your exact desktop presentation request.",
+      inputSchema: z.strictObject({ workspaceId: workspaceIdSchema, submissionId: z.uuid() }),
+      annotations: { readOnlyHint: true },
+    }, ({ workspaceId, submissionId }) => answer(() => {
+      const receipt = store.desktopPresentation.read(grant, workspaceId, submissionId, mayPresent);
+      if (!receipt) throw forbidden();
+      return receipt;
+    }));
+  }
   mcp.registerTool("inspect_task", {
     description: "Read a task in the authenticated principal's scope.",
     inputSchema: z.strictObject({ taskId: taskIdSchema }),

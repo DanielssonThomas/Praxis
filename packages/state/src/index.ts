@@ -6,6 +6,9 @@ export type { DailyDecisionObservation, DailyPlanRevision } from "./daily-plan-j
 export { planResourceScope, planResourceConflict } from './daily-plan-reservations.js';
 export type { PlanResourceScope, ReservationRequest } from './daily-plan-reservations.js';
 import { ActivityOperations, initializeActivityOperations } from "./activity-operations.js";
+import { DesktopPresentation, initializeDesktopPresentation } from "./desktop-presentation.js";
+export { desktopPresentationSchema, desktopTargetSchema } from "./desktop-presentation.js";
+export type { DesktopPresentationRequest } from "./desktop-presentation.js";
 import { initializeIntake, TicketIntakeLedger } from "./ticket-intake.js";
 import {
   actionIdSchema,
@@ -179,6 +182,17 @@ export class OperationalStore {
   #ticketIntake?: TicketIntakeLedger;
 
   #activityOperations?: ActivityOperations;
+  #desktopPresentation?: DesktopPresentation;
+
+  get desktopPresentation(): DesktopPresentation {
+    if (!this.#desktopPresentation) {
+      void this.workspaces;
+      void this.managerDelegations;
+      this.#transaction(() => initializeDesktopPresentation(this.#database));
+      this.#desktopPresentation = new DesktopPresentation(this.#database, (write) => this.#transaction(write));
+    }
+    return this.#desktopPresentation;
+  }
   get activityOperations(): ActivityOperations {
     if (!this.#activityOperations) {
       void this.workspaces;

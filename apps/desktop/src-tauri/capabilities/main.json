@@ -16,6 +16,7 @@
     "allow-unlock-activity", "allow-lock-activity", "allow-read-activity", "allow-read-activity-operations",
     "allow-inspect-activity", "allow-decide-activity",
     "allow-observe-read",
+    "allow-exchange-desktop-presentation",
     "allow-kanban-list", "allow-kanban-unlock", "allow-kanban-lock",
     "allow-kanban-link-issue", "allow-kanban-open-issue",
     "allow-kanban-import-preview", "allow-kanban-intake", "allow-kanban-save-forecast",

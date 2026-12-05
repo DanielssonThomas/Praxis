@@ -48,6 +48,7 @@ export const commands = {
 	observeRead: (observation: ReadObservation_Deserialize, options?: InvokeOptions) => typedError<string | null, WorkflowError>(__TAURI_INVOKE("observe_read", { observation }, options)),
 	inspectActivity: (request: InspectActivityRequest, options?: InvokeOptions) => typedError<ActivityCard_Serialize, WorkflowError>(__TAURI_INVOKE("inspect_activity", { request }, options)),
 	decideActivity: (request: DecideActivityRequest, options?: InvokeOptions) => typedError<ActivityCard_Serialize, WorkflowError>(__TAURI_INVOKE("decide_activity", { request }, options)),
+	exchangeDesktopPresentation: (operation: PresentationOperation, options?: InvokeOptions) => typedError<PresentationState_Serialize, WorkflowError>(__TAURI_INVOKE("exchange_desktop_presentation", { operation }, options)),
 	unlockReports: (request: ReportUnlock, options?: InvokeOptions) => typedError<ReportResult_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_reports", { request }, options)),
 	lockReports: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_reports", undefined, options),
 	readReports: (days: number, options?: InvokeOptions) => typedError<ReportResult_Serialize, WorkflowError>(__TAURI_INVOKE("read_reports", { days }, options)),
@@ -2056,6 +2057,42 @@ export type PreparedWorkerProfile = {
 	provider: string,
 	model: string,
 };
+
+export type PresentationAcknowledgment = "displayed" | "dismissed";
+
+export type PresentationOffer = PresentationOffer_Serialize | PresentationOffer_Deserialize;
+
+export type PresentationOffer_Deserialize = {
+	workspaceId: string,
+	submissionId: string,
+	target: PresentationTarget,
+	reviewId?: string | null,
+};
+
+export type PresentationOffer_Serialize = {
+	workspaceId: string,
+	submissionId: string,
+	target: PresentationTarget,
+	reviewId: string | null,
+};
+
+export type PresentationOperation = { kind: "poll"; desktopId: string } | { kind: "leave"; desktopId: string } | { kind: "acknowledge"; desktopId: string; submissionId: string; status: PresentationAcknowledgment };
+
+export type PresentationState = PresentationState_Serialize | PresentationState_Deserialize;
+
+export type PresentationState_Deserialize = {
+	offer?: PresentationOffer_Deserialize | null,
+	automatic: boolean,
+	accepted: boolean,
+};
+
+export type PresentationState_Serialize = {
+	offer: PresentationOffer_Serialize | null,
+	automatic: boolean,
+	accepted: boolean,
+};
+
+export type PresentationTarget = "manager" | "overview" | "today" | "kanban" | "reports" | "setup" | "health" | "settings" | "activity" | "activity_review";
 
 export type ProjectCacheUse = "cold" | "warm";
 
