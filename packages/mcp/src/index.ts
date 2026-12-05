@@ -24,6 +24,7 @@ import {
 import type { Action, Event, SessionId, TaskId, WorkerQuestionScope, WorkspaceId } from "@praxis/contracts";
 import { hermesAssignmentSchema, inspectNativeWorktree } from "@praxis/hermes-runtime";
 import type { HermesRuntime } from "@praxis/hermes-runtime";
+import { reportDaysSchema, reportMetrics, type ReportDays, type ReportMetric } from "@praxis/settings";
 import { desktopPresentationSchema, desktopTargetSchema, OperationalStoreError, workerReportPageSchema } from "@praxis/state";
 import type { DesktopPresentationRequest, OperationalStore, StorageReviewReceipt, WorkerReviewManager } from "@praxis/state";
 import { z } from "zod";
@@ -64,6 +65,8 @@ const sessionGrant = z.strictObject({
 );
 
 const grantSchema = z.strictObject({
+  installationReportMetrics: z.array(z.enum(reportMetrics)).max(reportMetrics.length)
+    .refine(metrics => new Set(metrics).size === metrics.length).optional(),
   principalId: principalIdSchema,
   tokenDigest: z.string().regex(/^[0-9a-f]{64}$/),
   taskIds: z.array(taskIdSchema),
@@ -189,6 +192,7 @@ interface Options {
   requestWorkspaceStorageReview?: (input: { workspaceId: WorkspaceId; receiptId: ReturnType<typeof operationIdSchema.parse>;
     manager: WorkerReviewManager }, authorize: () => void) => StorageReviewReceipt | undefined;
   readDailyPlan?: (workspaceId: WorkspaceId) => Promise<Record<string, unknown> | undefined>;
+  readInstallationReports?: (days: ReportDays, metrics: ReportMetric[]) => Promise<Record<string, unknown>>;
 }
 type ToolErrorCode = "forbidden" | "not_found" | "unavailable";
 
@@ -336,7 +340,7 @@ async function captureManaged(store: OperationalStore, board: NonNullable<Option
   return {id,...receipt};
 }
 
-function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, workspaceManager, workspaceBoard, readDailyPlan,
+function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, workspaceManager, workspaceBoard, readDailyPlan, readInstallationReports,
   ownerHandoff, requestPreparedWorkerReview, requestWorkspaceStorageReview, managedQuestions }: Options,
   grant: Grant, curator: Grant | undefined, managed: boolean, managedReporter: boolean, isCurrent: () => boolean): McpServer {
   const mcp = new McpServer({ name: "praxis", version: "1.0.0" });
@@ -371,6 +375,17 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
       return receipt;
     }));
   }
+  const metrics = grant.installationReportMetrics;
+  if (!managed && metrics?.length) mcp.registerTool("inspect_installation_reports", {
+    description: "Read approved visible metrics from installation-wide Reports, grouped by UTC day.",
+    inputSchema: z.strictObject({ days: reportDaysSchema }),
+    annotations: { readOnlyHint: true },
+  }, ({ days }) => answer(async () => {
+    if (!readInstallationReports) throw new ToolError("unavailable", "The installation Reports reader is unavailable.");
+    const report = await readInstallationReports(days, metrics);
+    authorize();
+    return report;
+  }));
   if (!managed && grant.dailyPlanWorkspaces?.length) mcp.registerTool("inspect_daily_plan", {
     description: "Read a bounded Daily plan for an explicitly granted selected workspace, including forecast and observed timing.",
     inputSchema: z.strictObject({ workspaceId: workspaceIdSchema }),

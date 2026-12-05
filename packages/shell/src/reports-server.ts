@@ -4,11 +4,9 @@ import { resolve } from "node:path";
 import { ApprovalError } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { mcpAuthoritySchema } from "@praxis/mcp";
-import { defaultReportPreferences, readSettings, reportDaysSchema, reportPreferencesSchema, updateSettings } from "@praxis/settings";
-import type { ReportDays } from "@praxis/settings";
+import { defaultReportPreferences, reportDaysSchema, reportPreferencesSchema, updateSettings } from "@praxis/settings";
 import { OperationalStore } from "@praxis/state";
-import { projectReports } from "./report-projection.js";
-import type { ReportResult } from "./report-projection.js";
+import { readReport } from "./report-projection.js";
 
 const route = "/api/reports";
 const preferencesRoute = `${route}/preferences`;
@@ -42,11 +40,6 @@ export async function reportsRoutesFromEnv(settingsFile: string) {
   }
 
   const store = new OperationalStore(database);
-
-  async function report(days: ReportDays): Promise<ReportResult> {
-    const preferences = (await readSettings(settingsFile)).reports ?? defaultReportPreferences();
-    return { preferences, ...projectReports(store, preferences, days, new Date()) };
-  }
 
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
@@ -92,7 +85,7 @@ export async function reportsRoutesFromEnv(settingsFile: string) {
         });
       }
 
-      send(response, 200, await report(days.data));
+      send(response, 200, await readReport(store, settingsFile, days.data));
     } catch (error) {
       if (error instanceof ReportsError || error instanceof ApprovalError) {
         send(response, error instanceof ReportsError ? error.status : 400, { error: error.message });

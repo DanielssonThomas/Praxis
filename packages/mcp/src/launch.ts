@@ -20,7 +20,7 @@ type Options = Parameters<typeof createPraxisMcpServer>[0];
 type ConfigureManagedTools = (source: {
   store: OperationalStore; database: string; authorityFile: string; board: NonNullable<Options["workspaceBoard"]>;
   managedOwner: boolean;
-}) => Promise<(Pick<Options, "readDailyPlan" | "requestPreparedWorkerReview" | "requestWorkspaceStorageReview" | "managedQuestions">
+}) => Promise<(Pick<Options, "readDailyPlan" | "readInstallationReports" | "requestPreparedWorkerReview" | "requestWorkspaceStorageReview" | "managedQuestions">
   & { close?: () => void }) | undefined>;
 
 async function manageMemory(args: string[], memory: ProjectMemory | undefined): Promise<void> {
@@ -87,6 +87,7 @@ async function serve({ authorityFile, config, memory }: Startup, configureManage
     store, grants: config.grants, loadGrants, ownerHandoff, runtime, skills, managedReporting, managedBoard, workspaceManager, workspaceBoard,
     memory: { service: memory, enabled: async () => (await readSettings(path)).memory.enabled },
     settingsPath: path, readDailyPlan: managedTools?.readDailyPlan, requestPreparedWorkerReview: managedTools?.requestPreparedWorkerReview,
+    readInstallationReports: managedTools?.readInstallationReports,
     managedQuestions: managedTools?.managedQuestions,
     requestWorkspaceStorageReview: managedTools?.requestWorkspaceStorageReview,
   });
