@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { desktopPresentationAllowed, desktopPresentationQuestion } from "@praxis/mcp";
+import type { ManagedQuestionTools } from "@praxis/mcp";
 import { readSettings } from "@praxis/settings";
 import type { DesktopPresentationRequest } from "@praxis/state";
 import { z } from "zod";
@@ -21,7 +22,7 @@ function send(response: ServerResponse, status: number, body: unknown) {
 }
 
 export function desktopPresentationRoutes(settings: string, workspaces: ReturnType<typeof workspaceRoutesFromEnv>,
-  connected: () => Promise<string>) {
+  connected: () => Promise<string>, questions?: Pick<ManagedQuestionTools, "mayRead">) {
   const digest = process.env.PRAXIS_OPERATOR_TOKEN_DIGEST;
   if (!digest || !workspaces) return;
   const guard = localOperatorGuard(digest);
@@ -55,7 +56,7 @@ export function desktopPresentationRoutes(settings: string, workspaces: ReturnTy
       verify();
       const authorized = (actor: { principalId: string; tokenDigest: string }, candidate: DesktopPresentationRequest) => {
         const grant = currentAuthority().find(({ principalId, tokenDigest }) => principalId === actor.principalId && tokenDigest === actor.tokenDigest);
-        return grant !== undefined && desktopPresentationAllowed(store, grant, candidate);
+        return grant !== undefined && desktopPresentationAllowed(store, grant, candidate, questions);
       };
       const presentation = store.desktopPresentation;
       // Prepare lazy owner tables before the presentation transaction revalidates a question.

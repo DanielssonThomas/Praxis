@@ -27,7 +27,8 @@ import type { ManagerWorkflow } from "./manager-workflow.js";
 import { ManagerResumeService, matchesResumeProfile, originalResumeCard, type BeginResume } from "./manager-resume.js";
 import { WorkerStopReview } from "./worker-stop-review.js";
 import { WorkerMessageReview } from "./worker-message-review.js";
-import { managerReviewFence } from "./worker-review-scope.js";
+import { managerReviewFence, publishedManagerGrant } from "./worker-review-scope.js";
+import { WorkerQuestions } from "./worker-questions.js";
 import { workerKnowledgeFacts } from "./project-knowledge.js";
 import { prepareProject, stoppedReadiness } from "./project-preparation/index.js";
 import { workerBrowserDirectory } from "./project-preparation/browser.js";
@@ -158,6 +159,7 @@ export class HermesWorktreeService implements TaskDelegation {
   private readonly resumes: ManagerResumeService;
   private readonly stops: WorkerStopReview;
   private readonly messages: WorkerMessageReview;
+  readonly questions: WorkerQuestions;
   private readonly retention: SettledWorktreeRetention;
   private scanning?: ReturnType<HermesWorktreeService["observe"]>;
   private readonly verifying = new Map<string, Promise<void>>();
@@ -176,6 +178,7 @@ export class HermesWorktreeService implements TaskDelegation {
     const currentManager = managerReviewFence(authorityFile, database, operatorDigest);
     this.stops = new WorkerStopReview(this.store, board, operatorAuthority, currentManager);
     this.messages = new WorkerMessageReview(this.store, board, operatorAuthority, currentManager);
+    this.questions = new WorkerQuestions(this.store, board, publishedManagerGrant(authorityFile, database, operatorDigest));
   }
 
   close() {
@@ -557,7 +560,7 @@ export class HermesWorktreeService implements TaskDelegation {
     try {
       const submitter = { manager, authorize };
       const review = input.kind === "message"
-        ? await this.messages.request(record, input.submissionId, input.runId, input.message, lookup, submitter)
+        ? await this.messages.request(record, input.submissionId, input.runId, input.message, lookup, submitter, input.questionId)
         : await this.stops.request(record, input.submissionId, input.runId, lookup, submitter);
       return { status: "pending", requestId: review.requestId };
     } catch (error) {
