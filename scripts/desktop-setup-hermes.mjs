@@ -4,6 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
   downloadHermes, findExecutable, findExecutables, minimumHermesVersion, portableHermesVersion, run,
+  supportsReviewedHermesWorker, verifyReviewedHermesWorker,
 } from "./desktop-setup-downloads.mjs";
 import { readLocalFile, writeLocalFile } from "./desktop-setup-profiles.mjs";
 import { hermesEnvironment, isPhysicalPath } from "./hermes-profile-setup.mjs";
@@ -12,6 +13,7 @@ const windows = process.platform === "win32";
 const portablePaths = [join(homedir(), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"];
 const windowsHermes = windows && process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "hermes", "bin");
 const runtimeRecord = (root) => join(root, "hermes-runtime.json");
+const workerRuntimeRecord = (root) => join(root, "hermes-worker-runtime.json");
 const minimumVersionParts = minimumHermesVersion.split(".").map(Number);
 
 export async function systemNode() {
@@ -74,9 +76,9 @@ async function installed(launcher) {
   return isAbsolute(launcher ?? "") && (await stat(launcher).catch(() => undefined))?.isFile();
 }
 
-async function managedRuntime(root) {
+async function managedRuntime(root, record = runtimeRecord) {
   try {
-    const { binary } = JSON.parse(await readLocalFile(runtimeRecord(root)));
+    const { binary } = JSON.parse(await readLocalFile(record(root)));
     if (await installed(binary) && inside(root, binary) && await isPhysicalPath(binary)) return binary;
   } catch { /* The approved setup action can prepare a fresh runtime. */ }
 }
@@ -148,14 +150,36 @@ export async function inspectHermes(root, state, home) {
 }
 
 export async function prepareHermesRuntime(root, progress = () => {}) {
+  return prepareRuntime(root, runtimeRecord, false, progress);
+}
+
+export async function inspectHermesWorkerRuntime(root, current) {
+  if (!supportsReviewedHermesWorker) return null;
+  if (current?.ready && await withProbeHome((temp) => verifyReviewedHermesWorker(current.binary, temp))) return { status: "active" };
+  if (await stagedHermesWorkerRuntime(root)) return { status: "staged" };
+  return { status: "unavailable" };
+}
+
+export async function stagedHermesWorkerRuntime(root) {
+  if (!supportsReviewedHermesWorker) return;
+  const binary = await managedRuntime(root, workerRuntimeRecord);
+  if (binary && await withProbeHome((temp) => verifyReviewedHermesWorker(binary, temp))) return binary;
+}
+
+export async function stageHermesWorkerRuntime(root, progress = () => {}) {
+  if (!supportsReviewedHermesWorker) throw new Error("The reviewed worker runtime is unavailable on this platform.");
+  return await stagedHermesWorkerRuntime(root) ?? await prepareRuntime(root, workerRuntimeRecord, true, progress);
+}
+
+async function prepareRuntime(root, record, reviewed, progress) {
   const directory = await mkdtemp(join(root, "hermes-runtime-"));
   try {
     const binary = await downloadHermes(directory, progress);
     progress("verifyingHermes");
-    if (await probeHermes(binary, join(directory, "probe-home"), { portable: true }) !== minimumHermesVersion) {
+    if (!reviewed && await probeHermes(binary, join(directory, "probe-home"), { portable: true }) !== minimumHermesVersion) {
       throw new Error("The downloaded Hermes launcher could not be verified.");
     }
-    await writeLocalFile(runtimeRecord(root), JSON.stringify({ binary }) + "\n");
+    await writeLocalFile(record(root), JSON.stringify({ binary }) + "\n");
     return binary;
   } catch (error) {
     if (inside(root, directory) && await isPhysicalPath(directory).catch(() => false)) {

@@ -35,7 +35,10 @@
             <button praxisButton type="button" [disabled]="busy()" (click)="retry(item, run)">Retry verification</button>
           }
           @if (worker.archiveRunId; as run) {
-            <button praxisButton type="button" [disabled]="busy()" (click)="archive(item, run)">Request archive review</button>
+            <button praxisButton type="button" [disabled]="busy()" (click)="requestReview(item, run, 'archive')">Request archive review</button>
+          }
+          @if (worker.stopRunId; as run) {
+            <button praxisButton type="button" [disabled]="busy()" (click)="requestReview(item, run, 'stop')">Request stop review</button>
           }
           @if (worker.archiveReceipt; as receipt) {
             <details>

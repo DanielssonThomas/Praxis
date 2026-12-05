@@ -158,6 +158,9 @@ impl<'a> KanbanService<'a> {
                 KanbanExecutionRequest::Archive { .. },
                 HostExecutionReply::Archive { request_id },
             ) => Ok(KanbanExecutionReceipt::Archive { request_id }),
+            (KanbanExecutionRequest::Stop { .. }, HostExecutionReply::Stop { request_id }) => {
+                Ok(KanbanExecutionReceipt::Stop { request_id })
+            }
             (
                 KanbanExecutionRequest::OpenPreview {
                     workspace_id,
@@ -171,13 +174,11 @@ impl<'a> KanbanService<'a> {
                 },
             ) => {
                 let opened = match owned_preview_url(&endpoint) {
-                    Some(url) => {
-                        tokio::task::spawn_blocking(move || browser::open(url.as_str()))
-                            .await
-                            .ok()
-                            .and_then(Result::ok)
-                            .is_some()
-                    }
+                    Some(url) => tokio::task::spawn_blocking(move || browser::open(url.as_str()))
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .is_some(),
                     None => false,
                 };
                 if opened {
@@ -250,6 +251,9 @@ enum HostExecutionReply {
     },
     ClosePreview,
     Archive {
+        request_id: String,
+    },
+    Stop {
         request_id: String,
     },
 }

@@ -1,0 +1,19 @@
+<details>
+  <summary>Prepared dispatcher</summary>
+  <p>Move prepared dispatch from the Hermes Manager to the managed Worker. Both profiles briefly restart after their work settles.</p>
+  @if (review(); as observed) {
+    @if (observed.status === "complete") {
+      <p role="status">Prepared dispatch is assigned to the managed Worker.</p>
+    } @else {
+      @if (observed.status === "pending") {
+        <p>Resume the approved transfer from its last verified step.</p>
+      }
+      <button praxisButton type="button" [disabled]="managerBusy() || transferBusy()" (click)="approve()">
+        {{ observed.status === "pending" ? "Resume approved transfer" : "Approve and transfer dispatch" }}
+      </button>
+    }
+  } @else {
+    <button praxisButton type="button" [disabled]="managerBusy() || transferBusy()" (click)="check()">Review transfer</button>
+  }
+  @if (notice()) { <p role="status">{{ notice() }}</p> }
+</details>

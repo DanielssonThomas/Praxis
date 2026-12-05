@@ -130,3 +130,26 @@ test("an unverified replacement cannot publish, and a later retry does not resub
 test("shared-Codex admission is refused before reading its profile or credentials", () => {
   assert.equal(managedManagerActivation({ state: { sharedCodexHome: "/external-owner" } }), undefined);
 });
+
+test("a standalone successor is admitted only by the approved receipt and same prepared dispatcher", async () => {
+  const f = fixture();
+  f.changeOwner({ dispatcher: "exact-worker-process" });
+  f.ports.owner.acceptSuccessor = (previous, current) =>
+    previous.binding === current.binding && previous.incarnation !== current.incarnation && current.intentOwner === true;
+  f.ports.owner.serve = async () => {
+    f.changes.push("serve");
+    f.changeOwner({ state: "served", incarnation: "received-new-process", intentOwner: true });
+    throw Error("Lost standalone start reply.");
+  };
+  await assert.rejects(f.run(), /Lost standalone start/);
+  assert.equal(f.phase(), "staged");
+  f.changeOwner({ intentOwner: false });
+  await assert.rejects(f.run());
+  assert.equal(f.phase(), "staged");
+  f.changeOwner({ intentOwner: true, dispatcher: "different-worker-process" });
+  await assert.rejects(f.run());
+  assert.deepEqual(f.changes, ["park", "stage", "serve"]);
+  f.changeOwner({ dispatcher: "exact-worker-process" });
+  assert.equal((await f.run()).binding, "owned-profile");
+  assert.deepEqual(f.changes, ["park", "stage", "serve", "publish"]);
+});

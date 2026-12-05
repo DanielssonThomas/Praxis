@@ -63,6 +63,9 @@
           <dd><code>{{ ticket.archiveRunId }}</code> · <code>{{ ticket.verifiedSource }}</code></dd>
         </div>
       }
+      @if (ticket.stopRunId) {
+        <div><dt>Active run to stop</dt><dd><code>{{ ticket.stopRunId }}</code></dd></div>
+      }
       <div>
         <dt>Allowed paths</dt>
         <dd><ul>@for (path of ticket.allowedPaths; track path) { <li><code>{{ path }}</code></li> }</ul></dd>

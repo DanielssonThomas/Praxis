@@ -20,7 +20,7 @@ function grant(assignments = []) {
   };
 }
 
-function prepare(t, beforeInspect, loadCodex) {
+function prepare(t, beforeInspect, loadCodex, controlMode = () => "read_only") {
   const store = new OperationalStore(":memory:");
   t.after(() => store.close());
   const assignments = Array.from({ length: 11 }, (_, index) => {
@@ -37,17 +37,17 @@ function prepare(t, beforeInspect, loadCodex) {
     store,
     loadCodex,
     loadGrants: async () => [grant(registered)],
-    controls: { view: () => ({ mode: "read_only" }) },
+    controls: { view: (binding) => ({ mode: controlMode(binding) }) },
     runtime: {
       async inspectLiveAssignment(assignment, previous) {
         const { taskId, sessionId, runId } = assignment;
         calls.push({ runId, previous });
-        await beforeInspect?.(runId);
+        const status = (await beforeInspect?.(runId)) ?? "running";
         const seq = (previous?.seq ?? -1) + 1;
         const output = { availability: "available", text: runId + ":" + seq, truncated: false };
         return {
-          snapshot: { taskId, sessionId, status: "running", output },
-          usage: { sessionId, metering: "unknown", reason: "Fixture usage unavailable." },
+          snapshot: { taskId, sessionId, status, output },
+          usage: { id: "usage_" + runId, sessionId, metering: "unknown", reason: "Fixture usage unavailable." },
           cursor: { runId, seq, output, truncated: false },
         };
       },
@@ -57,6 +57,37 @@ function prepare(t, beforeInspect, loadCodex) {
 }
 
 const sessionIds = (projection) => projection.panes.map(({ session }) => session.id);
+
+test("Overview retires only an observed completed Hermes assignment and repages a replacement run", async (t) => {
+  const { overview, assignments, register, calls } = prepare(t, runId => {
+    if (runId === "run_page_1") return "completed";
+    if (runId === "run_page_2") throw new Error("Native owner disconnected");
+    if (runId === "run_page_3") return "waiting_for_approval";
+    if (runId === "run_page_4") return "failed";
+  });
+  await overview.list();
+  const page = await overview.list();
+  assert.deepEqual(sessionIds(page), assignments.slice(1).map(a => a.sessionId));
+  assert.deepEqual(page.page, { number: 1, count: 1 });
+  assert.equal(page.panes[0].runtime.availability, "unavailable");
+  assert.equal(page.panes[1].runtime.snapshot.status, "waiting_for_approval");
+  assert.equal(page.panes[2].runtime.snapshot.status, "failed");
+  assert.equal(calls.filter(c => c.runId === "run_page_1").length, 1);
+  register([{ ...assignments[0], runId: "run_replacement" }]);
+  assert.deepEqual(sessionIds(await overview.list()), [assignments[0].sessionId]);
+});
+
+test("completed Hermes sessions remain accessible while manual control or a write fence is held", async (t) => {
+  let mode = "manual";
+  const { overview, assignments, register } = prepare(t, () => "completed", undefined, () => mode);
+  register([assignments[0]]);
+  await overview.list();
+  assert.deepEqual(sessionIds(await overview.list()), [assignments[0].sessionId]);
+  mode = "automated_write";
+  assert.deepEqual(sessionIds(await overview.list()), [assignments[0].sessionId]);
+  mode = "read_only";
+  assert.deepEqual(sessionIds(await overview.list()), []);
+});
 
 test("Overview prefers a saved session name and falls back to the linked ticket for opaque legacy labels", async (t) => {
   const { overview, register, store } = prepare(t);
