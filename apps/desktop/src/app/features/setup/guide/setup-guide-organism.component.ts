@@ -131,6 +131,7 @@ export class SetupGuideOrganism {
   protected readonly catalogLoading = signal(false);
   protected readonly catalogProblem = signal("");
   protected readonly allowHermesInstall = signal(false);
+  protected readonly useReviewedHermes = signal(false);
   protected readonly codexStarting = signal(false);
   protected readonly codexVerifying = signal(false);
   protected readonly codexActing = signal(false);
@@ -302,6 +303,7 @@ export class SetupGuideOrganism {
         approved: true,
         agentImport: this.connectionSettings() || updating ? null : this.importSelection()?.choice() ?? null,
         ...(updating && { connectionUpdate: true }),
+        ...(!this.inventory()?.managerReady && this.useReviewedHermes() && { hermesWorkerRuntime: "use" as const }),
         provider: providerKind && (this.inventory()?.provider !== "ready" || this.changingProvider()) ? {
           kind: providerKind,
           managerModel: this.roleModels.Manager(),
@@ -334,6 +336,29 @@ export class SetupGuideOrganism {
       const problem = "Praxis could not finish setting up this device.";
       if (updating && this.activity.current(attempt)) this.connectionFeedback.set(problem);
       if (this.current(attempt)) this.operation.set({ kind: "error", problem });
+    } finally {
+      this.end(attempt);
+    }
+  }
+
+  protected async stageReviewedHermes(): Promise<void> {
+    if (!this.inventory()?.managerReady || this.inventory()?.hermesWorkerRuntime?.status !== "unavailable") return;
+    const attempt = this.begin("workerRuntimeStage");
+    if (!attempt) return;
+    this.operation.set({ kind: "working", stage: "checkingHermes" });
+    this.setupStatus.set("");
+    const failure = "Praxis could not stage the reviewed Hermes worker runtime.";
+    try {
+      const result = await this.bridge.applySetup({ approved: true, provider: null, agentImport: null, hermesWorkerRuntime: "stage" },
+        (stage) => this.updateProgress(attempt, stage));
+      if (!this.current(attempt)) return;
+      if (result.status === "error") this.operation.set({ kind: "error", problem: result.error.message });
+      else {
+        this.inventory.set(result.data);
+        this.operation.set(result.data.hermesWorkerRuntime?.status === "staged" ? null : { kind: "error", problem: result.data.problem ?? failure });
+      }
+    } catch {
+      if (this.current(attempt)) this.operation.set({ kind: "error", problem: failure });
     } finally {
       this.end(attempt);
     }

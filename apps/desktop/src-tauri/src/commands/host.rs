@@ -2,9 +2,9 @@ use crate::models::host_diagnostics::HostFailureRecord;
 use crate::models::host_status::{HostStatus, SetupEnvironment};
 use crate::models::ipc_error::{IpcError, IpcErrorCode};
 use crate::models::setup::{
-    HermesRecoveryStatus, SetupCatalogRequest, SetupCodexRequest, SetupCodexStatus,
-    SetupConnectionTest, SetupInventory, SetupModelCatalog, SetupProgress, SetupProviderPage,
-    SetupRequest,
+    HermesRecoveryStatus, HermesWorkerRuntimeChoice, SetupCatalogRequest, SetupCodexRequest,
+    SetupCodexStatus, SetupConnectionTest, SetupInventory, SetupModelCatalog, SetupProgress,
+    SetupProviderPage, SetupRequest,
 };
 use crate::models::system_health::{HealthCheck, SystemHealth};
 use crate::models::workflow_error::{WorkflowError, WorkflowErrorCode};
@@ -144,7 +144,8 @@ pub(crate) async fn apply_setup(
 ) -> Result<SetupInventory, IpcError> {
     let setup = setup.inner().clone();
     let setup_progress = progress.clone();
-    let reconnect = request.guided_worker.is_none();
+    let reconnect = request.guided_worker.is_none()
+        && request.hermes_worker_runtime != Some(HermesWorkerRuntimeChoice::Stage);
     let (result, lease) = tauri::async_runtime::spawn_blocking(move || {
         setup.apply(request, |stage| {
             let _ = setup_progress.send(stage);
