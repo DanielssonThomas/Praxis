@@ -400,3 +400,29 @@ test("fresh Windows desktop retries an invalid provider, downloads Hermes, and o
   t.diagnostic(`Windows ${process.arch}, ${desktop.webview}, downloaded Hermes ${hermesVersion}.`);
   t.diagnostic("Observed provider failure, retry, hidden Setup controls during download, settled success and an authenticated Manager turn.");
 });
+
+test("installed Windows package opens first-launch health and returns to Setup", {
+  skip: process.platform !== "win32" || !process.env.PRAXIS_TEST_WINDOWS_INSTALL, timeout: 120_000,
+}, async (t) => {
+  const binary = process.env.PRAXIS_TEST_WINDOWS_INSTALL;
+  assert.equal(process.env.GITHUB_ACTIONS, "true", "Use the disposable Windows CI runner.");
+  const directory = join(await realpath(process.env.RUNNER_TEMP), "praxis-installed-validation");
+  assert.equal(relative(await realpath(join(directory, "install", "praxis-desktop.exe")), await realpath(binary)), "");
+  const environment = await fixtureEnvironment({
+    directory, source: join(directory, "fixture-hermes"), settings: join(directory, "settings.json"),
+  });
+  const bundledNode = join(dirname(binary), "host", "bin", "node.exe");
+  const nodeVersion = (await execute(bundledNode, ["--version"], { env: environment })).stdout.trim();
+  assert.equal(nodeVersion, "v24.22.3");
+  const desktop = await openDesktop(binary, environment);
+  t.after(() => desktop.close());
+  const { page } = desktop;
+  await page.getByRole("heading", { name: "Setup", exact: true }).waitFor();
+  await page.getByRole("link", { name: "System health", exact: true }).click();
+  await page.getByRole("heading", { name: "System health", exact: true }).waitFor();
+  // Export becomes available only after the Tauri command returns a health snapshot.
+  await page.getByRole("button", { name: "Export redacted diagnostics" }).and(page.locator(":enabled")).waitFor();
+  await page.getByRole("link", { name: "Open Setup" }).click();
+  await page.getByRole("heading", { name: "Setup", exact: true }).waitFor();
+  t.diagnostic(`Observed Setup, native health snapshot and return to Setup using ${desktop.webview}, bundled Node ${nodeVersion}.`);
+});
