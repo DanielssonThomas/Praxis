@@ -28,9 +28,12 @@ import { managerKnowledgeBriefing, projectKnowledgeRoutesFromEnv } from "./proje
 import { desktopSystemHealth } from "./system-health.js";
 import { mirrorChanges } from "./jira-investigation.js";
 
+import type { ManagerWorkspaceAccess } from "./manager-resources.js";
+
 const desktopLaunch = process.env.PRAXIS_DESKTOP_HOST === "1";
 const desktopConnection: {
   enrollWorkspace?: boolean;
+  workspaceManager?: ManagerWorkspaceAccess;
   activation?: ManagedManagerActivation;
   ready(): Promise<boolean>;
   readManagerContext(sessionId: string): Promise<unknown>;
@@ -143,7 +146,7 @@ const managerInit: ManagerInitDependencies | undefined = desktopConnection && wo
   },
 };
 const managerForeground = managerForegroundFromEnv(
-  config, overview?.readManagerResources, desktopConnection?.readManagerContext, desktopConnection?.readManagerSkills,
+  config, overview && (references => overview.readManagerResources(references, desktopConnection?.workspaceManager)), desktopConnection?.readManagerContext, desktopConnection?.readManagerSkills,
   desktopConnection?.renderManagerSkill, managerInit, workspaces?.resetScope, desktopConnection?.activation, workspaces && new ManagerBriefing(config, {
     async scope() {
       const { binding, handover, verify } = await workspaces.resetScope();

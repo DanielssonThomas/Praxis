@@ -15,7 +15,7 @@ import { mcpAuthoritySchema } from "@praxis/mcp";
 import type { McpGrant } from "@praxis/mcp";
 import { OperationalStore, OperationalStoreError } from "@praxis/state";
 import { resolveManagerResource, unavailableManagerResources } from "./manager-resources.js";
-import type { ReadManagerResources } from "./manager-resources.js";
+import type { ManagerReference, ManagerWorkspaceAccess } from "./manager-resources.js";
 import { SessionControlError, SessionControlService } from "./session-control.js";
 import type { HermesWorktreeService } from "./hermes-worktrees.js";
 import type { ControlBinding, SessionControlView } from "./session-control.js";
@@ -403,10 +403,16 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
     return true;
   }
 
-  const readManagerResources: ReadManagerResources = async (references) => {
+  const readManagerResources = async (references: ManagerReference[], workspace?: ManagerWorkspaceAccess) => {
     const grant = (await loadGrants()).find(({ principalId }) => principalId === managerPrincipal);
     if (!grant) return unavailableManagerResources(references);
-    return Promise.all(references.map((reference) => resolveManagerResource(store, runtime, grant, reference)));
+    const selected = workspace && store.workspaces.snapshot().selected?.id;
+    const resources = await Promise.all(references.map(reference => resolveManagerResource(store, runtime, grant, reference, workspace)));
+    const current = (await loadGrants()).find(entry => entry.principalId === managerPrincipal);
+    if (JSON.stringify(current) !== JSON.stringify(grant) || (workspace && store.workspaces.snapshot().selected?.id !== selected)) {
+      return unavailableManagerResources(references);
+    }
+    return resources;
   };
   return { serve, readManagerResources, collectUsage, close: () => { closed = true; store.close(); } };
 }
