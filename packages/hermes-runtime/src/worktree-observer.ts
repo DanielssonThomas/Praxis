@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -35,24 +36,30 @@ export type NativeWorktreeObservation = {
   taskId: string; status: string; runId?: string; outcome?: "completed" | "failed" | "unknown";
   workerSettled: boolean; release: boolean; summary?: string;
   blockLoop?: true;
-  triage?: { boardPath: string; title: string; body: string; reason: string; blockKind: "needs_input" | "transient";
-    maxRetries: 1 | null };
+  triage?: NativeRecovery;
+  blockedQuestion?: NativeRecovery & { claim: string; questionId: string };
   collaboration?: z.infer<typeof collaborationShape>;
 };
+type NativeRecovery = { boardPath: string; title: string; body: string; reason: string;
+  blockKind: "needs_input" | "transient"; maxRetries: 1 | null };
 const handoffItems = z.array(z.string().trim().min(1).max(350).refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value))).max(8).optional();
 const collaborationShape = z.strictObject({ facts: handoffItems, decisions: handoffItems, messages: handoffItems, evidence: handoffItems });
 const collaborationMetadata = z.object({ praxisCollaboration: collaborationShape });
 const recoveryReason = z.string().min(1).max(3000).refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value));
 const recoveryBlockKind = z.enum(["needs_input", "transient"]);
 
-function readTriage(database: DatabaseSync, card: string, run: z.infer<typeof runShape>, boardPath: string) {
-  try {
-    const snapshot = z.object({ title: z.string().min(1).max(4000), body: z.string().max(64_000),
+function readRecoverySnapshot(database: DatabaseSync, card: string) {
+  return z.object({ title: z.string().min(1).max(4000), body: z.string().max(64_000),
       block_kind: recoveryBlockKind, block_recurrences: z.int().positive(), max_retries: z.union([z.literal(1), z.null()]) })
       .safeParse(database.prepare(`SELECT title,body,block_kind,block_recurrences,max_retries FROM tasks WHERE id=?
         AND model_override IS NULL AND provider_override IS NULL AND reasoning_effort IS NULL AND skills IS NULL
         AND goal_mode=0 AND goal_max_turns IS NULL AND max_runtime_seconds IS NULL
         AND workflow_template_id IS NULL AND current_step_key IS NULL AND completion_contract='local-only'`).get(card));
+}
+
+function readTriage(database: DatabaseSync, card: string, run: z.infer<typeof runShape>, boardPath: string) {
+  try {
+    const snapshot = readRecoverySnapshot(database, card);
     const reported = database.prepare("SELECT CASE WHEN length(payload)<=16384 THEN payload END AS payload FROM task_events "
       + "WHERE task_id=? AND run_id=? AND kind='block_loop_detected' ORDER BY rowid DESC LIMIT 1").get(card, run.id);
     const event = z.object({ kind: recoveryBlockKind, reason: recoveryReason, source_status: z.enum(["ready", "review"]),
@@ -67,6 +74,23 @@ function readTriage(database: DatabaseSync, card: string, run: z.infer<typeof ru
   } catch { /* Older native boards may have no recovery evidence. */ }
 }
 
+function readBlockedQuestion(database: DatabaseSync, card: string, run: z.infer<typeof runShape>, boardPath: string) {
+  try {
+    const snapshot = readRecoverySnapshot(database, card);
+    const rows = database.prepare(`SELECT CASE WHEN length(payload)<=16384 THEN payload END AS payload
+      FROM task_events WHERE task_id=? AND run_id=? AND kind IN ('blocked','block_loop_detected') LIMIT 2`).all(card, run.id);
+    const event = z.strictObject({ kind: z.literal("needs_input"), reason: recoveryReason,
+      source_status: z.literal("ready"), recurrences: z.literal(1) })
+      .safeParse(parseEvent(typeof rows[0]?.payload === "string" ? rows[0].payload : null));
+    if (rows.length !== 1 || !snapshot.success || !event.success || !run.claim_lock || run.summary !== event.data.reason ||
+        snapshot.data.block_kind !== "needs_input" || snapshot.data.block_recurrences !== 1) return;
+    const questions = event.data.reason.match(/(?<![A-Za-z0-9_])event_[a-f0-9]{64}(?![A-Za-z0-9_])/g);
+    if (questions?.length !== 1) return;
+    return { boardPath, title: snapshot.data.title, body: snapshot.data.body, reason: event.data.reason,
+      blockKind: event.data.kind, maxRetries: snapshot.data.max_retries,
+      questionId: questions[0], claim: createHash("sha256").update(run.claim_lock).digest("hex") };
+  } catch { /* Older native boards may have no recovery evidence. */ }
+}
 function mayBeAlive(pid: number, startedAt: string, deadline: number): boolean {
   try { process.kill(pid, 0); }
   catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
@@ -178,6 +202,10 @@ function readNativeWorktree(database: DatabaseSync, boardPath: string, scope: Na
       observation.blockLoop = true;
       observation.triage = triage;
     }
+  }
+  if (task.status === "blocked" && observation.workerSettled && latest.status === "blocked" && latest.outcome === "blocked") {
+    const question = readBlockedQuestion(database, task.id, latest, boardPath);
+    if (question) observation.blockedQuestion = question;
   }
   if (observation.workerSettled && observation.outcome === "completed") {
     const metadata = collaborationMetadata.safeParse(parseEvent(latest.metadata));

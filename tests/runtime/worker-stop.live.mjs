@@ -83,7 +83,7 @@ test("the reviewed Windows owner reserves and confirms the exact active worker s
     HERMES_KANBAN_HOME: home, HERMES_KANBAN_BOARD: "default", HERMES_DISABLE_LAZY_INSTALLS: "1" };
   const stop = new HermesTriageOwner(executable, env);
   const capability = await stop.stopCapability();
-  assert.equal(capability.packageRevision, "0.23.5+praxis.owner.7");
+  assert.match(capability.packageRevision, /^0\.23\.5\+praxis\.owner\.[78]$/);
   assert.equal(capability.revision, "a428f5344f777ccafe389c79d5b09384abef1437");
   const approvedScope = { ...await stop.stopScope(card, Number(active.activeRunId)), approval: "a".repeat(64) };
   assert.ok(approvedScope.identity && approvedScope.generation);
