@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { managedNativeKey } from "./managed-native-key.js";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { HermesRuntime } from "@praxis/hermes-runtime";
@@ -21,17 +21,6 @@ type ConfigureManagedTools = (source: {
   store: OperationalStore; database: string; authorityFile: string; board: NonNullable<Options["workspaceBoard"]>;
   managedOwner: boolean;
 }) => Promise<(Pick<Options, "readDailyPlan" | "requestPreparedWorkerReview"> & { close?: () => void }) | undefined>;
-
-function managedNativeKey(path: string, origin: string, operatorDigest: string): string {
-  const info = lstatSync(path);
-  if (!info.isFile() || info.size > 1_048_576 || realpathSync.native(path) !== path) throw new Error("Unqualified managed connection.");
-  const state = JSON.parse(readFileSync(path, "utf8"));
-  if (state.schemaVersion !== 1 || state.prepared !== true || state.sharedCodexHome !== undefined ||
-      typeof state.operatorToken !== "string" || createHash("sha256").update(state.operatorToken).digest("hex") !== operatorDigest ||
-      origin !== `http://127.0.0.1:${state.manager?.port}/p/${state.managerProfile}` ||
-      !/^[A-Za-z0-9_-]{43}$/.test(state.manager?.gateway)) throw new Error("Unqualified managed connection.");
-  return state.manager.gateway;
-}
 
 async function manageMemory(args: string[], memory: ProjectMemory | undefined): Promise<void> {
   const [resource, operation, value] = args;
