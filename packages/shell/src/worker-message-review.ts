@@ -11,7 +11,7 @@ type WorkerRecord = Parameters<OperationalStore["workerWorktrees"]["reserve"]>[0
 const messageActor = principalIdSchema.parse("principal_local_worker_message");
 const changed = () => new ApprovalError("invalidated", "The exact active worker message scope changed. Request a new review.");
 const reviewedScope = (record: WorkerRecord, physicalBoard: string, facts: object) =>
-  digest([record.id, record.source.workspaceId, record.scopeDigest, record.adoption, physicalBoard, facts]);
+  digest([record.id, record.sessionId, record.source.workspaceId, record.scopeDigest, record.adoption, physicalBoard, facts]);
 
 export class WorkerMessageReview {
   constructor(private readonly store: OperationalStore, private readonly board: HermesKanban,
@@ -28,17 +28,18 @@ export class WorkerMessageReview {
     if (!card || !Number.isSafeInteger(run) || run <= 0 || !reviewedWorkerMessageText.safeParse(text).success) throw changed();
     const key = digest([record.id, run, submissionId]);
     const requestId = eventIdSchema.parse(`event_message_${key}`);
-    const previous = this.store.workerWorktrees.messageRequest(requestId);
-    if (previous) {
-      if (previous.workerId !== record.id || previous.admission.scope.text !== text) throw changed();
-      return { kind: "message" as const, requestId };
-    }
     if (!(await this.board.triageOwner.messageCapability()).available) throw changed();
     const base = this.board.reviewedMessageClaim(workerDispatchScope(record), run);
     const physicalBoard = base && boardIdentity(base.board);
     if (!base || !physicalBoard) throw changed();
     const facts = { ...base, author: messageActor, text };
     const scopeDigest = reviewedScope(record, physicalBoard, facts);
+    this.checkOperatorAuthority();
+    const previous = this.store.workerWorktrees.messageRequest(requestId);
+    if (previous) {
+      if (previous.workerId !== record.id || previous.scopeDigest !== scopeDigest) throw changed();
+      return { kind: "message" as const, requestId };
+    }
     const scope = { ...facts, approval: scopeDigest };
     const saved: WorkerMessageRequest = { requestId, workerId: record.id, workspaceId: record.source.workspaceId,
       board: this.board.intakeBoard, boardIdentity: physicalBoard, card, run, scopeDigest,
