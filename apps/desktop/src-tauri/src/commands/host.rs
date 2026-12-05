@@ -2,16 +2,18 @@ use crate::models::host_diagnostics::HostFailureRecord;
 use crate::models::host_status::{HostStatus, SetupEnvironment};
 use crate::models::ipc_error::{IpcError, IpcErrorCode};
 use crate::models::setup::{
-    HermesRecoveryStatus, HermesWorkerRuntimeChoice, SetupCatalogRequest, SetupCodexRequest,
-    SetupCodexStatus, SetupConnectionTest, SetupInventory, SetupModelCatalog, SetupProgress,
-    SetupProviderPage, SetupRequest,
+    HermesRecoveryStatus, HermesWorkerDestinationReview, HermesWorkerRuntimeChoice,
+    SetupCatalogRequest, SetupCodexRequest, SetupCodexStatus, SetupConnectionTest, SetupInventory,
+    SetupModelCatalog, SetupProgress, SetupProviderPage, SetupRequest,
 };
 use crate::models::system_health::{HealthCheck, SystemHealth};
 use crate::models::workflow_error::{WorkflowError, WorkflowErrorCode};
 use crate::services::host_http::HostClient;
 use crate::services::setup::{DesktopSetup, open_provider_page, settle_manager, setup_failed};
 use crate::services::system_health;
+use crate::services::workspaces;
 use crate::state::host::ManagedHost;
+use crate::state::operator::OperatorSessions;
 use std::time::Duration;
 use tauri::{AppHandle, Manager, State, WebviewWindow, ipc::Channel};
 use tauri_plugin_dialog::DialogExt;
@@ -131,6 +133,55 @@ pub(crate) async fn hermes_recovery(
     tauri::async_runtime::spawn_blocking(move || setup.hermes_recovery(approved))
         .await
         .map_err(setup_failed)?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn pick_hermes_worker_destination(
+    window: WebviewWindow,
+    sessions: State<'_, OperatorSessions>,
+    setup: State<'_, DesktopSetup>,
+) -> Result<Option<HermesWorkerDestinationReview>, WorkflowError> {
+    workspaces::require_session(&sessions)?;
+    let (send, receive) = oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Choose a folder for the Hermes worker runtime")
+        .pick_folder(move |selection| {
+            let _ = send.send(selection);
+        });
+    let Some(selection) = receive.await.map_err(|_| {
+        WorkflowError::new(
+            WorkflowErrorCode::Unavailable,
+            "Praxis could not open the runtime folder picker.",
+        )
+    })?
+    else {
+        return Ok(None);
+    };
+    let directory = selection
+        .into_path()
+        .ok()
+        .and_then(|path| path.into_os_string().into_string().ok())
+        .ok_or_else(|| {
+            WorkflowError::new(
+                WorkflowErrorCode::InvalidInput,
+                "Choose a local runtime folder with a supported path.",
+            )
+        })?;
+    let setup = setup.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || setup.review_worker_runtime_destination(directory))
+        .await
+        .map_err(|_| {
+            WorkflowError::new(
+                WorkflowErrorCode::Unavailable,
+                "Praxis could not review the selected runtime folder.",
+            )
+        })?
+        .map(Some)
+        .map_err(|error| WorkflowError::new(WorkflowErrorCode::InvalidInput, error.message))
 }
 
 #[tauri::command]

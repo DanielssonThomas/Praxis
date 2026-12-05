@@ -7,6 +7,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "retry_host",
         "setup_environment",
         "inspect_setup",
+        "pick_hermes_worker_destination",
         "hermes_recovery",
         "apply_setup",
         "setup_model_catalog",

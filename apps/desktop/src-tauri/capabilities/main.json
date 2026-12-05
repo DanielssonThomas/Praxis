@@ -8,7 +8,7 @@
     "core:window:allow-is-decorated", "core:window:allow-is-maximized", "core:window:allow-toggle-maximize",
     "core:window:allow-minimize", "core:window:allow-close",
     "allow-host-status", "allow-host-diagnostics", "allow-inspect-system-health", "allow-export-system-health", "allow-retry-host", "allow-setup-environment",
-    "allow-inspect-setup", "allow-apply-setup", "allow-open-setup-provider-page",
+    "allow-inspect-setup", "allow-pick-hermes-worker-destination", "allow-apply-setup", "allow-open-setup-provider-page",
     "allow-hermes-recovery",
     "allow-setup-model-catalog", "allow-test-setup-connection", "allow-setup-codex-sign-in",
     "allow-unlock-manager", "allow-manager-catalog", "allow-manager-dispatcher-transfer", "allow-manager-workflow", "allow-manager-delegation", "allow-lock-manager", "allow-manager-turn", "allow-reset-manager",

@@ -1,5 +1,6 @@
 import { Component, DestroyRef, ElementRef, Injector, afterNextRender, computed, effect, inject, input, output, signal, untracked, viewChild } from "@angular/core";
 import { NgTemplateOutlet } from "@angular/common";
+import type { HermesWorkerDestinationReview } from "../../../../generated/desktop-ipc";
 import {
   DesktopBridge, type SetupCodexStatus, type SetupConnectionTest, type SetupEffort, type SetupEnvironment, type SetupInventory, type SetupModelChoice,
   type SetupProgress, type SetupProviderKind, type SetupProviderPage,
@@ -132,6 +133,7 @@ export class SetupGuideOrganism {
   protected readonly catalogProblem = signal("");
   protected readonly allowHermesInstall = signal(false);
   protected readonly useReviewedHermes = signal(false);
+  protected readonly runtimeDestination = signal<HermesWorkerDestinationReview | null>(null);
   protected readonly codexStarting = signal(false);
   protected readonly codexVerifying = signal(false);
   protected readonly codexActing = signal(false);
@@ -341,21 +343,49 @@ export class SetupGuideOrganism {
     }
   }
 
-  protected async stageReviewedHermes(): Promise<void> {
-    if (!this.inventory()?.managerReady || this.inventory()?.hermesWorkerRuntime?.status !== "unavailable") return;
+  protected async chooseHermesRuntimeFolder(): Promise<void> {
+    if (!this.inventory()?.managerReady || this.inventory()?.hermesWorkerRuntime?.status === "active") return;
+    const attempt = this.begin("workerRuntimeStage");
+    if (!attempt) return;
+    this.runtimeDestination.set(null);
+    this.setupStatus.set("");
+    try {
+      const result = await this.bridge.pickHermesWorkerDestination();
+      if (!this.current(attempt)) return;
+      if (result.status === "ok") this.runtimeDestination.set(result.data);
+      else this.setupStatus.set(result.error.message);
+    } catch {
+      if (this.current(attempt)) this.setupStatus.set("Praxis could not review the selected runtime folder.");
+    } finally {
+      this.end(attempt);
+    }
+  }
+
+  protected runtimeSpace(bytes: string): string {
+    return new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(Number(bytes) / 1_000_000_000) + " GB";
+  }
+
+  protected async stageReviewedHermes(destination?: HermesWorkerDestinationReview): Promise<void> {
+    const inventory = this.inventory();
+    if (!inventory?.managerReady || inventory.hermesWorkerRuntime?.status === "active" ||
+      (destination ? !destination.approval : inventory.hermesWorkerRuntime?.status !== "unavailable")) return;
     const attempt = this.begin("workerRuntimeStage");
     if (!attempt) return;
     this.operation.set({ kind: "working", stage: "checkingHermes" });
     this.setupStatus.set("");
     const failure = "Praxis could not stage the reviewed Hermes worker runtime.";
     try {
-      const result = await this.bridge.applySetup({ approved: true, provider: null, agentImport: null, hermesWorkerRuntime: "stage" },
+      const result = await this.bridge.applySetup({ approved: true, provider: null, agentImport: null, hermesWorkerRuntime: "stage",
+        ...(destination?.approval && { hermesWorkerDestination: destination.approval }) },
         (stage) => this.updateProgress(attempt, stage));
       if (!this.current(attempt)) return;
       if (result.status === "error") this.operation.set({ kind: "error", problem: result.error.message });
       else {
         this.inventory.set(result.data);
-        this.operation.set(result.data.hermesWorkerRuntime?.status === "staged" ? null : { kind: "error", problem: result.data.problem ?? failure });
+        const staged = result.data.hermesWorkerRuntime;
+        const successful = !result.data.problem && staged?.status === "staged" && (!destination || staged.directory === destination.directory);
+        if (successful) this.runtimeDestination.set(null);
+        this.operation.set(successful ? null : { kind: "error", problem: result.data.problem ?? failure });
       }
     } catch {
       if (this.current(attempt)) this.operation.set({ kind: "error", problem: failure });
