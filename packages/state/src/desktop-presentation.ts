@@ -4,14 +4,16 @@ import type { WorkspaceId } from "@praxis/contracts";
 import { z } from "zod";
 
 export const desktopTargetSchema = z.enum([
-  "manager", "overview", "today", "kanban", "reports", "setup", "health", "settings", "activity", "activity_review",
+  "manager", "overview", "today", "kanban", "reports", "setup", "health", "settings", "activity", "activity_review", "worker_question",
 ]);
 export const desktopPresentationSchema = z.strictObject({
   workspaceId: workspaceIdSchema,
   submissionId: z.uuid(),
   target: desktopTargetSchema,
   reviewId: eventIdSchema.optional(),
-}).refine(({ target, reviewId }) => (target === "activity_review") === (reviewId !== undefined));
+  questionId: eventIdSchema.optional(),
+}).refine(({ target, reviewId, questionId }) => (target === "activity_review") === (reviewId !== undefined)
+  && (target === "worker_question") === (questionId !== undefined));
 export type DesktopPresentationRequest = z.infer<typeof desktopPresentationSchema>;
 type Status = "pending" | "displayed" | "dismissed" | "replaced" | "expired" | "unavailable";
 type Actor = { principalId: string; tokenDigest: string };
@@ -94,14 +96,25 @@ export class DesktopPresentation {
           binding = excluded.binding, expires = excluded.expires`).run(desktop, workspace, binding, now + leaseMs);
       }
       const row = this.database.prepare(`SELECT input, principal, credential, desktop, status, expires
-        FROM desktop_presentation_receipts WHERE desktop = ? AND status = 'pending' AND expires > ?`).get(desktop, now) as Row | undefined;
+        FROM desktop_presentation_receipts WHERE desktop = ? AND status IN ('pending', 'displayed') AND expires > ?`).get(desktop, now) as Row | undefined;
       if (!row) return { offer: null };
       const input = this.input(row);
-      if (input.workspaceId !== workspace || !authorized({ principalId: row.principal, tokenDigest: row.credential }, input)) {
+      const actor = { principalId: row.principal, tokenDigest: row.credential };
+      if (row.status === "displayed") {
+        if (input.target !== "worker_question") return { offer: null };
+        if (input.workspaceId === workspace && authorized(actor, input)) {
+          return { offer: null, displayedQuestion: input.submissionId };
+        }
+        this.database.prepare("UPDATE desktop_presentation_receipts SET status = 'unavailable' WHERE principal = ? AND submission = ?")
+          .run(row.principal, input.submissionId);
+        return { offer: null };
+      }
+      if (input.workspaceId !== workspace || !authorized(actor, input)) {
         this.unavailable(desktop);
         return { offer: null };
       }
-      return { offer: { workspaceId: workspace, submissionId: input.submissionId, target: input.target, reviewId: input.reviewId } };
+      return { offer: { workspaceId: workspace, submissionId: input.submissionId, target: input.target,
+        reviewId: input.reviewId, questionId: input.questionId } };
     });
   }
 
@@ -128,7 +141,8 @@ export class DesktopPresentation {
   }
 
   private unavailable(desktop: string) {
-    this.database.prepare("UPDATE desktop_presentation_receipts SET status = 'unavailable' WHERE desktop = ? AND status = 'pending'").run(desktop);
+    this.database.prepare(`UPDATE desktop_presentation_receipts SET status = 'unavailable' WHERE desktop = ?
+      AND (status = 'pending' OR (status = 'displayed' AND json_extract(input, '$.target') = 'worker_question'))`).run(desktop);
   }
 
   private row(actor: Actor, submissionId: string) {
