@@ -40,7 +40,13 @@ jobs:
           git init -q hermes
           git -C hermes fetch --depth 1 https://github.com/NousResearch/hermes-agent.git caafe5389ae585ef77387a962aee05b1bcf17029
           git -C hermes checkout -q --detach FETCH_HEAD
-          python3 -m venv "$RUNNER_TEMP/hermes/.venv"
+          git -C hermes fetch --depth 1 https://github.com/NousResearch/hermes-agent.git refs/tags/v0.23.3:refs/tags/v0.23.3
+          test "$(git -C hermes rev-parse HEAD)" = "$(git -C hermes rev-list -n1 v0.23.3)"
+          python3 -m venv "$RUNNER_TEMP/uv-tools"
+          "$RUNNER_TEMP/uv-tools/bin/pip" install uv
+          export PATH="$RUNNER_TEMP/uv-tools/bin:$PATH"
+          uv python install 3.14
+          uv venv --seed --python 3.14 "$RUNNER_TEMP/hermes/.venv"
           "$RUNNER_TEMP/hermes/.venv/bin/pip" install -e "$RUNNER_TEMP/hermes[mcp]" aiohttp fastapi uvicorn
           curl -fsSL --retry 3 'https://github.com/openai/codex/releases/download/rust-v0.172.0-alpha.2/codex-package-x86_64-unknown-linux-musl.tar.gz' -o codex.tar.gz
           echo 'cd756626f89bf80521807c40d543d0b6953fde556195ff115e1b0d08c3df6150  codex.tar.gz' | sha256sum -c
