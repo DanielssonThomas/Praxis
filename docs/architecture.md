@@ -24,3 +24,5 @@ The contracts cover Praxis operational records. Axiom owns task briefs, effectiv
 | Measured usage and reporting policy | Native adapters and reporting service |
 
 See the [Hermes feasibility review](hermes-feasibility.md) for the native surfaces under consideration and their verification requirements.
+
+See the [revision-bound maintenance review](maintenance-review.md) for the workspace source inventory and stabilization findings.
