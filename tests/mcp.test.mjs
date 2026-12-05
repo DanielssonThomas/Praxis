@@ -104,16 +104,34 @@ async function fixture(t, runtime, { additionalGrants = [], ...options } = {}) {
 
 test("desktop presentation requires the exact live grant, workspace, target and open operator desktop", async (t) => {
   const token = "fixture-presentation-credential-long-enough";
+  const sharedToken = "fixture-shared-presentation-credential-long-enough";
   const operator = "fixture-desktop-operator-credential-long-enough";
   const workspaceId = "workspace_00000000-0000-4000-8000-000000000001";
   const otherWorkspace = "workspace_00000000-0000-4000-8000-000000000002";
   let live;
+  let sharedCurrent = false;
+  let managedScope;
+  let onSharedRead;
+  const sharedPrincipal = "principal_shared_presenter";
+  const managedQuestions = {
+    async readScope(grant, target, id) {
+      if (grant.principalId === sharedPrincipal && sharedCurrent && target === workspaceId && id === session.id && managedScope) {
+        await onSharedRead?.();
+        return { scope: managedScope, current: () => sharedCurrent };
+      }
+    },
+  };
   const owned = [];
   t.after(async () => { for (const close of owned.reverse()) await close(); });
-  const { connect, store, database, grants } = await fixture(t, undefined, { loadGrants: () => live ?? grants, additionalGrants: [{
+  const { connect, store, database, grants } = await fixture(t, undefined, { loadGrants: () => live ?? grants,
+    workspaceManager: sharedPrincipal, ownerHandoff: { binding: "a".repeat(64), secret: "b".repeat(64) }, managedQuestions,
+    additionalGrants: [{
     principalId: "principal_presenter", tokenDigest: digest(token), taskIds: [task.id],
     sessions: [{ sessionId: session.id, canReport: false }], actionKinds: [],
     presentation: [{ workspaceId, targets: ["overview", "reports", "activity_review", "worker_question"] }],
+  }, {
+    principalId: sharedPrincipal, tokenDigest: digest(sharedToken), taskIds: [], sessions: [], actionKinds: [],
+    presentation: [{ workspaceId, targets: ["worker_question"] }],
   }] });
   for (const id of [workspaceId, otherWorkspace]) {
     const draft = { name: id === workspaceId ? "Presentation" : "Another workspace", root: join(dirname(database), id),
@@ -154,7 +172,7 @@ test("desktop presentation requires the exact live grant, workspace, target and 
       return { workspaceId: id, store: desktopStore, binding: anchor,
         verify: () => desktopStore.workspaces.requireSelected(id), currentAuthority: () => live ?? grants };
     },
-  }, async () => connection);
+  }, async () => connection, managedQuestions);
   if (savedDigest === undefined) delete process.env.PRAXIS_OPERATOR_TOKEN_DIGEST;
   else process.env.PRAXIS_OPERATOR_TOKEN_DIGEST = savedDigest;
   const server = createServer((req, res) => void presentation.serve(req, res));
@@ -237,6 +255,46 @@ test("desktop presentation requires the exact live grant, workspace, target and 
   assert.equal((await read(23)).code, "forbidden");
   assert.deepEqual(store.getEvent(question.id), question);
   live = undefined;
+
+  managedScope = { workspaceId, requestId, workerId: "fixture-question-worker", boardIdentity: "3".repeat(64),
+    card: "t_11223344", run: 1, claim: "4".repeat(64) };
+  const scopedQuestion = { ...question, id: "event_shared_presentation_question",
+    details: { ...question.details, questionScope: managedScope } };
+  store.appendEvent(scopedQuestion);
+  const shared = await connect(sharedToken);
+  const sharedRequest = (number) => call(shared, "request_desktop_presentation", {
+    workspaceId, submissionId: uuid(number), target: "worker_question", questionId: scopedQuestion.id,
+  });
+  assert.equal((await sharedRequest(24)).structuredContent.code, "forbidden");
+  sharedCurrent = true;
+  assert.equal((await sharedRequest(24)).structuredContent.status, "pending");
+  const sharedOffer = await poll();
+  assert.equal(sharedOffer.offer.questionId, scopedQuestion.id);
+  assert.equal((await acknowledge(24, "displayed")).accepted, true);
+  assert.equal((await poll()).displayedQuestion, uuid(24));
+  const sharedReceipt = await call(shared, "read_desktop_presentation", { workspaceId, submissionId: uuid(24) });
+  assert.equal(sharedReceipt.structuredContent.status, "displayed");
+  sharedCurrent = false;
+  assert.equal((await poll()).displayedQuestion, undefined);
+  assert.equal((await acknowledge(24, "dismissed")).accepted, false);
+  assert.equal((await call(shared, "read_desktop_presentation", { workspaceId, submissionId: uuid(24) })).structuredContent.code, "forbidden");
+  sharedCurrent = true;
+  assert.equal((await sharedRequest(25)).structuredContent.status, "pending");
+  const insideRead = Promise.withResolvers();
+  const releaseRead = Promise.withResolvers();
+  onSharedRead = async () => {
+    insideRead.resolve();
+    await releaseRead.promise;
+  };
+  const interruptedPoll = poll();
+  try {
+    await Promise.race([insideRead.promise, once(AbortSignal.timeout(4_000), "abort").then(() => assert.fail("the desktop did not begin its exact proof"))]);
+    onSharedRead = undefined;
+    assert.equal((await sharedRequest(26)).structuredContent.status, "pending");
+  } finally { releaseRead.resolve(); }
+  assert.equal((await interruptedPoll).offer, null);
+  assert.equal((await poll()).offer.submissionId, uuid(26), "a new receipt needs its own fresh exact proof");
+  assert.equal((await acknowledge(26, "dismissed")).accepted, true);
 
   assert.equal(await status(5), "pending");
   anchor = "replaced-physical-root";
@@ -329,7 +387,6 @@ test("the selected Manager can inspect a live managed question without owning th
       bind: () => live ? proof : undefined,
       readScope: async (grant, target, id) => grant.principalId === principalId && target === workspaceId && id === otherSession.id && live
         ? { scope: proof, current: () => live } : undefined,
-      mayRead: (grant, target, recorded) => grant.principalId === principalId && target === workspaceId && live && recorded.run === proof.run,
       delivery: () => "unresolved",
     } });
   const proposed = { name: "Managed question fixture", root: dirname(database), kind: "work", mode: "existing" };

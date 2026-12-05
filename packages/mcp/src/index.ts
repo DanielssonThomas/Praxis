@@ -21,7 +21,7 @@ import {
   workerQuestionScopeSchema,
   workspaceIdSchema,
 } from "@praxis/contracts";
-import type { Action, Event, SessionId, TaskId, WorkspaceId } from "@praxis/contracts";
+import type { Action, Event, SessionId, TaskId, WorkerQuestionScope, WorkspaceId } from "@praxis/contracts";
 import { hermesAssignmentSchema, inspectNativeWorktree } from "@praxis/hermes-runtime";
 import type { HermesRuntime } from "@praxis/hermes-runtime";
 import { reportDaysSchema, reportMetrics, type ReportDays, type ReportMetric } from "@praxis/settings";
@@ -124,17 +124,21 @@ export function desktopPresentationQuestion(store: OperationalStore, input: Desk
   return { taskId: task.id, question: { sessionId: session.id, worker: store.workerName(task, session), message: report.details.message } };
 }
 
+function presentationGranted(store: OperationalStore, grant: Grant, input: DesktopPresentationRequest) {
+  return store.workspaces.snapshot().selected?.id === input.workspaceId &&
+    grant.presentation?.some(({ workspaceId, targets }) => workspaceId === input.workspaceId && targets.includes(input.target)) === true;
+}
+
 export function desktopPresentationAllowed(store: OperationalStore, grant: Grant, input: DesktopPresentationRequest,
-  managedQuestions?: Pick<ManagedQuestionTools, "mayRead">): boolean {
-  if (!grant.presentation?.some(({ workspaceId, targets }) => workspaceId === input.workspaceId && targets.includes(input.target))
-    || store.workspaces.snapshot().selected?.id !== input.workspaceId) return false;
+  activeQuestion?: (scope: WorkerQuestionScope, sessionId: SessionId) => boolean): boolean {
+  if (!presentationGranted(store, grant, input)) return false;
   if (input.target === "worker_question") {
     const report = desktopPresentationQuestion(store, input);
     if (!report || !input.questionId) return false;
     if (grant.taskIds.includes(report.taskId) && grant.sessions.some(({ sessionId }) => sessionId === report.question.sessionId)) return true;
     const details = store.getEvent(input.questionId)?.details;
     return details?.type === "worker_report" && details.questionScope !== undefined &&
-      managedQuestions?.mayRead(grant, input.workspaceId, details.questionScope, report.question.sessionId) === true;
+      activeQuestion?.(details.questionScope, report.question.sessionId) === true;
   }
   if (!input.reviewId) return true;
   const event = store.getEvent(input.reviewId);
@@ -142,6 +146,21 @@ export function desktopPresentationAllowed(store: OperationalStore, grant: Grant
   return delegation?.workspaceId === input.workspaceId && event?.kind === "action.requested"
     && event.details?.type === "action_request" && event.details.action.kind === "task.delegate"
     && event.details.action.target.kind === "task" && event.details.action.target.id === delegation.taskId;
+}
+
+export async function prepareDesktopPresentation(store: OperationalStore, grant: Grant, input: DesktopPresentationRequest,
+  questions?: Pick<ManagedQuestionTools, "readScope">): Promise<() => boolean> {
+  const legacy = () => desktopPresentationAllowed(store, grant, input);
+  if (input.target !== "worker_question" || legacy() || !questions || !presentationGranted(store, grant, input)) return legacy;
+  const report = desktopPresentationQuestion(store, input);
+  const details = input.questionId && store.getEvent(input.questionId)?.details;
+  if (!report || !details || details.type !== "worker_report" || !details.questionScope) return legacy;
+  const sessionId = report.question.sessionId;
+  const presentedScope = JSON.stringify(details.questionScope);
+  const read = await questions.readScope(grant, input.workspaceId, sessionId);
+  if (!read || JSON.stringify(read.scope) !== presentedScope) return legacy;
+  return () => desktopPresentationAllowed(store, grant, input, (scope, session) =>
+    session === sessionId && JSON.stringify(scope) === presentedScope && read.current());
 }
 
 export const mcpGrantsSchema = z.array(grantSchema).min(1).refine(
@@ -440,16 +459,15 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     return store.workspaces.storage.inspect(workspaceId);
   }));
   if (grant.presentation?.length) {
-    const mayPresent = (input: DesktopPresentationRequest) => isCurrent() && desktopPresentationAllowed(store, grant, input, managerQuestions);
     const forbidden = () => new ToolError("forbidden", "The presentation is outside the principal's current workspace and target scope.");
     mcp.registerTool("request_desktop_presentation", {
       description: "Request an explicitly granted view, Activity panel, exact Activity review or exact recorded worker question in the open operator desktop.",
       inputSchema: desktopPresentationSchema,
       annotations: { idempotentHint: true },
-    }, (input) => answer(() => {
+    }, (input) => answer(async () => {
       const owner = store.desktopPresentation;
-      if (input.target === "worker_question" && !mayPresent(input)) throw forbidden();
-      const receipt = owner.submit(grant, input, () => mayPresent(input));
+      const prepared = await prepareDesktopPresentation(store, grant, input, managerQuestions);
+      const receipt = owner.submit(grant, input, () => isCurrent() && prepared());
       if (!receipt) throw forbidden();
       return receipt;
     }));
@@ -457,8 +475,12 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
       description: "Read the current receipt for your exact desktop presentation request.",
       inputSchema: z.strictObject({ workspaceId: workspaceIdSchema, submissionId: z.uuid() }),
       annotations: { readOnlyHint: true },
-    }, ({ workspaceId, submissionId }) => answer(() => {
-      const receipt = store.desktopPresentation.read(grant, workspaceId, submissionId, mayPresent);
+    }, ({ workspaceId, submissionId }) => answer(async () => {
+      const owner = store.desktopPresentation;
+      const question = owner.questionForReader(grant, workspaceId, submissionId);
+      const prepared = question && await prepareDesktopPresentation(store, grant, question, managerQuestions);
+      const receipt = owner.read(grant, workspaceId, submissionId, (input) => isCurrent() &&
+        (question && JSON.stringify(question) === JSON.stringify(input) ? prepared?.() === true : desktopPresentationAllowed(store, grant, input)));
       if (!receipt) throw forbidden();
       return receipt;
     }));

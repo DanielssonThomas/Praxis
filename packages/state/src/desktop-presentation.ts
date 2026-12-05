@@ -83,7 +83,25 @@ export class DesktopPresentation {
     if (input.workspaceId === workspaceId && mayPresent(input)) return this.receipt(row, now);
   }
 
-  poll(desktop: string, workspace: WorkspaceId, binding: string, authorized: (actor: Actor, input: DesktopPresentationRequest) => boolean,
+  questionForReader(actor: Actor, workspaceId: WorkspaceId, submissionId: string, now = Date.now()) {
+    const row = this.row(actor, submissionId);
+    if (!row || row.credential !== actor.tokenDigest || now > row.expires + receiptMs) return;
+    const input = this.input(row);
+    if (input.workspaceId === workspaceId && input.target === "worker_question") return input;
+  }
+
+  questionForDesktop(desktop: string, workspace: WorkspaceId, binding: string, submissionId?: string, now = Date.now()) {
+    const lease = this.lease();
+    if (!lease || lease.desktop !== desktop || lease.workspace !== workspace || lease.binding !== binding || lease.expires <= now) return;
+    const row = this.activeRow(desktop, now, submissionId);
+    if (!row) return;
+    const input = this.input(row);
+    if (input.workspaceId === workspace && input.target === "worker_question") {
+      return { actor: { principalId: row.principal, tokenDigest: row.credential }, input };
+    }
+  }
+
+  poll(desktop: string, workspace: WorkspaceId, binding: string, authorized: (actor: Actor, input: DesktopPresentationRequest) => boolean | undefined,
     now = Date.now()) {
     return this.transaction(() => {
       const lease = this.lease();
@@ -95,21 +113,24 @@ export class DesktopPresentation {
           ON CONFLICT(singleton) DO UPDATE SET desktop = excluded.desktop, workspace = excluded.workspace,
           binding = excluded.binding, expires = excluded.expires`).run(desktop, workspace, binding, now + leaseMs);
       }
-      const row = this.database.prepare(`SELECT input, principal, credential, desktop, status, expires
-        FROM desktop_presentation_receipts WHERE desktop = ? AND status IN ('pending', 'displayed') AND expires > ?`).get(desktop, now) as Row | undefined;
+      const row = this.activeRow(desktop, now);
       if (!row) return { offer: null };
       const input = this.input(row);
       const actor = { principalId: row.principal, tokenDigest: row.credential };
-      if (row.status === "displayed") {
-        if (input.target !== "worker_question") return { offer: null };
-        if (input.workspaceId === workspace && authorized(actor, input)) {
+      const displayed = row.status === "displayed";
+      if (displayed && input.target !== "worker_question") return { offer: null };
+      const allowed = input.workspaceId === workspace ? authorized(actor, input) : false;
+      // Another submission may arrive while the host proves the previous native question.
+      if (allowed === undefined) return { offer: null };
+      if (displayed) {
+        if (allowed) {
           return { offer: null, displayedQuestion: input.submissionId };
         }
         this.database.prepare("UPDATE desktop_presentation_receipts SET status = 'unavailable' WHERE principal = ? AND submission = ?")
           .run(row.principal, input.submissionId);
         return { offer: null };
       }
-      if (input.workspaceId !== workspace || !authorized(actor, input)) {
+      if (!allowed) {
         this.unavailable(desktop);
         return { offer: null };
       }
@@ -119,13 +140,11 @@ export class DesktopPresentation {
   }
 
   acknowledge(desktop: string, workspace: WorkspaceId, binding: string, submissionId: string, status: "displayed" | "dismissed",
-    authorized: (actor: Actor, input: DesktopPresentationRequest) => boolean, now = Date.now()) {
+    authorized: (actor: Actor, input: DesktopPresentationRequest) => boolean | undefined, now = Date.now()) {
     return this.transaction(() => {
       const lease = this.lease();
       if (!lease || lease.desktop !== desktop || lease.workspace !== workspace || lease.binding !== binding || lease.expires <= now) return false;
-      const row = this.database.prepare(`SELECT input, principal, credential, desktop, status, expires
-        FROM desktop_presentation_receipts WHERE desktop = ? AND submission = ? AND status IN ('pending', 'displayed') AND expires > ?`)
-        .get(desktop, submissionId, now) as Row | undefined;
+      const row = this.activeRow(desktop, now, submissionId);
       if (!row || !authorized({ principalId: row.principal, tokenDigest: row.credential }, this.input(row))) return false;
       this.database.prepare(`UPDATE desktop_presentation_receipts SET status = ? WHERE principal = ? AND submission = ?`)
         .run(status, row.principal, submissionId);
@@ -148,6 +167,12 @@ export class DesktopPresentation {
   private row(actor: Actor, submissionId: string) {
     return this.database.prepare(`SELECT input, principal, credential, desktop, status, expires
       FROM desktop_presentation_receipts WHERE principal = ? AND submission = ?`).get(actor.principalId, submissionId) as Row | undefined;
+  }
+
+  private activeRow(desktop: string, now: number, submissionId?: string) {
+    return this.database.prepare(`SELECT input, principal, credential, desktop, status, expires
+      FROM desktop_presentation_receipts WHERE desktop = ? AND status IN ('pending', 'displayed') AND expires > ?
+        AND (? IS NULL OR submission = ?)`).get(desktop, now, submissionId ?? null, submissionId ?? null) as Row | undefined;
   }
 
   private input(row: Row) {

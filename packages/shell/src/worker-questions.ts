@@ -1,10 +1,10 @@
 import type { EventId, SessionId, WorkerQuestionScope, WorkspaceId } from "@praxis/contracts";
 import type { HermesKanban } from "@praxis/kanban";
-import { canRequestWorkerReview, workerReplyAcknowledgementId, workerReviewGrantDigest } from "@praxis/mcp";
+import { workerReplyAcknowledgementId, workerReviewGrantDigest } from "@praxis/mcp";
 import type { ManagedQuestionTools, McpGrant } from "@praxis/mcp";
 import { workerDispatchScope, type OperationalStore } from "@praxis/state";
 import { workerReviewBoardIdentity, workerReviewDigest } from "./worker-review-scope.js";
-import type { ManagerReviewFence, publishedManagerGrant } from "./worker-review-scope.js";
+import type { ManagerReviewFence } from "./worker-review-scope.js";
 
 type WorkerRecord = Parameters<OperationalStore["workerWorktrees"]["reserve"]>[0];
 type MessageClaim = NonNullable<ReturnType<HermesKanban["reviewedMessageClaim"]>>;
@@ -26,7 +26,7 @@ export function exactWorkerQuestion(store: OperationalStore, questionId: EventId
 
 export class WorkerQuestions implements ManagedQuestionTools {
   constructor(private readonly store: OperationalStore, private readonly board: HermesKanban,
-    private readonly manager: ReturnType<typeof publishedManagerGrant>, private readonly review?: ManagerReviewFence) {}
+    private readonly review?: ManagerReviewFence) {}
 
   private live(sessionId: SessionId) {
     const session = this.store.getSession(sessionId);
@@ -53,12 +53,6 @@ export class WorkerQuestions implements ManagedQuestionTools {
     if (current?.record.requestId === reporter.requestId && current.record.taskId === reporter.taskId) return current.scope;
   }
 
-  private reader(grant: McpGrant, workspaceId: WorkspaceId) {
-    const current = this.manager({ principalId: grant.principalId, grantDigest: workerReviewGrantDigest(grant) });
-    return current !== undefined && (canRequestWorkerReview(current.workerControl, workspaceId, "message") ||
-      current.presentation?.some(scope => scope.workspaceId === workspaceId && scope.targets.includes("worker_question")) === true);
-  }
-
   async readScope(grant: McpGrant, workspaceId: WorkspaceId, sessionId: SessionId) {
     if (this.store.workspaces.snapshot().selected?.id !== workspaceId) return;
     const authorize = await this.review?.prepare({ principalId: grant.principalId, grantDigest: workerReviewGrantDigest(grant) },
@@ -71,12 +65,6 @@ export class WorkerQuestions implements ManagedQuestionTools {
     const scope = currentScope();
     if (!scope) return;
     return { scope, current: () => JSON.stringify(currentScope()) === JSON.stringify(scope) };
-  }
-
-  mayRead(grant: McpGrant, workspaceId: WorkspaceId, recorded: WorkerQuestionScope, sessionId: SessionId): boolean {
-    if (this.store.workspaces.snapshot().selected?.id !== workspaceId || !this.reader(grant, workspaceId)) return false;
-    const current = this.live(sessionId)?.scope;
-    return current?.workspaceId === workspaceId && workerReviewDigest(recorded) === workerReviewDigest(current);
   }
 
   delivery(questionId: EventId) {
