@@ -316,7 +316,21 @@ pub(crate) enum IntakeSource {
         site: String,
         project_id: String,
         issue_key: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        connection: Option<crate::models::jira_investigation::JiraConnection>,
     },
+}
+
+impl IntakeSource {
+    fn existing_atlassian_sign_in(&self) -> bool {
+        matches!(
+            self,
+            Self::Jira {
+                connection: Some(crate::models::jira_investigation::JiraConnection::AtlassianMcp),
+                ..
+            }
+        )
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, Type)]
@@ -324,6 +338,12 @@ pub(crate) enum IntakeSource {
 pub(crate) struct ImportTarget {
     workspace_id: String,
     source: IntakeSource,
+}
+
+impl ImportTarget {
+    pub(crate) fn existing_atlassian_sign_in(&self) -> bool {
+        self.source.existing_atlassian_sign_in()
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, Type)]
@@ -351,6 +371,14 @@ pub(crate) struct HeldIntakeRequest {
     revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     first_run: Option<bool>,
+}
+
+impl HeldIntakeRequest {
+    pub(crate) fn existing_atlassian_sign_in(&self) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(IntakeSource::existing_atlassian_sign_in)
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, Type)]

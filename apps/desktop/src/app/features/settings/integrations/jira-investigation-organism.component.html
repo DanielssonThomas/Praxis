@@ -17,11 +17,20 @@
             <p role="status">{{ view.mirrorStatus }}</p>
           }
           @if (view.workspace; as workspace) {
+            @if ((view.connections?.length ?? 0) > 1) {
+              <label>Jira connection
+                <select #jiraConnection [disabled]="!!busy()" (change)="chooseConnection(jiraConnection.value)">
+                  @for (connection of view.connections; track connection) {
+                    <option [value]="connection" [selected]="view.connection === connection">{{ connectionLabel(connection) }}</option>
+                  }
+                </select>
+              </label>
+            }
             <dl class="source">
               <dt>Workspace</dt><dd>{{ workspace.name }}</dd>
               <dt>Site</dt><dd>{{ view.site ?? "Unavailable" }}</dd>
               <dt>Principal</dt><dd>{{ view.principal }}</dd>
-              <dt>Investigation connection</dt><dd>{{ view.connected ? "Configured" : "Unavailable" }}</dd>
+              <dt>Investigation connection</dt><dd>{{ connectionLabel(view.connection) }} · {{ !view.connected ? "Unavailable" : view.connection === "atlassian_mcp" ? "Verified" : "Configured" }}</dd>
             </dl>
             @if (view.consent; as consent) {
               <section class="details" aria-label="Saved Jira decision">
@@ -52,7 +61,7 @@
               <section class="details" aria-label="Proposed Jira scope">
                 <h3>Review Jira scope</h3>
                 <form class="resource-form" (submit)="addResource($event, project.value, target.value)">
-                  <fieldset [disabled]="!!busy() || draft().length >= 8">
+                  <fieldset [disabled]="!!busy() || draft().length >= (view.connection === 'atlassian_mcp' ? 1 : 8)">
                     <legend>Add an approved read</legend>
                     <label><span>Jira project ID</span>
                       <input #project required maxlength="19" inputmode="numeric" spellcheck="false">
@@ -60,9 +69,11 @@
                     <label><span>Read scope</span>
                       <select #readScope (change)="chooseKind(readScope.value)">
                         <option value="jira_issue">Exact issue</option>
-                        <option value="jira_fields">Project and issue type fields</option>
-                        <option value="jira_transitions">Issue transitions</option>
-                        <option value="jira_links">Issue repository links</option>
+                        @if (view.connection !== 'atlassian_mcp') {
+                          <option value="jira_fields">Project and issue type fields</option>
+                          <option value="jira_transitions">Issue transitions</option>
+                          <option value="jira_links">Issue repository links</option>
+                        }
                       </select>
                     </label>
                     <label><span>{{ kind() === "jira_fields" ? "Jira issue type ID" : "Jira issue key" }}</span>
@@ -110,7 +121,7 @@
             @if (view.canInvestigate && view.site) {
               @for (issue of view.issues; track issue.url) {
                 <praxis-ticket-import [workspaceId]="workspace.id" [label]="issue.key"
-                  [source]="{provider: 'jira', site: view.site, projectId: issue.project.id, issueKey: issue.key}" />
+                  [source]="importSource(view, view.site, issue)" />
               }
             }
           } @else {

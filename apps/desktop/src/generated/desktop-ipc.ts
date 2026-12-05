@@ -23,7 +23,7 @@ export const commands = {
 	kanbanUnlock: (credential: string, options?: InvokeOptions) => typedError<KanbanBoard_Serialize, KanbanError>(__TAURI_INVOKE("kanban_unlock", { credential }, options)),
 	kanbanLock: (options?: InvokeOptions) => __TAURI_INVOKE<void>("kanban_lock", undefined, options),
 	kanbanLinkIssue: (target: KanbanIssueTarget, options?: InvokeOptions) => typedError<KanbanLinkReceipt, KanbanError>(__TAURI_INVOKE("kanban_link_issue", { target }, options)),
-	kanbanImportPreview: (target: ImportTarget, options?: InvokeOptions) => typedError<ImportPreview, KanbanError>(__TAURI_INVOKE("kanban_import_preview", { target }, options)),
+	kanbanImportPreview: (target: ImportTarget_Deserialize, options?: InvokeOptions) => typedError<ImportPreview, KanbanError>(__TAURI_INVOKE("kanban_import_preview", { target }, options)),
 	kanbanIntake: (request: HeldIntakeOperation_Deserialize, options?: InvokeOptions) => typedError<HeldReceipt, KanbanError>(__TAURI_INVOKE("kanban_intake", { request }, options)),
 	kanbanSaveForecast: (request: KanbanForecastRequest_Deserialize, options?: InvokeOptions) => typedError<KanbanForecastReceipt, KanbanError>(__TAURI_INVOKE("kanban_save_forecast", { request }, options)),
 	kanbanOpenIssue: (target: KanbanIssueTarget, options?: InvokeOptions) => typedError<null, KanbanError>(__TAURI_INVOKE("kanban_open_issue", { target }, options)),
@@ -70,12 +70,12 @@ export const commands = {
 	decideProviderInvestigation: (decision: InvestigationDecision, options?: InvokeOptions) => typedError<ProviderInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("decide_provider_investigation", { decision }, options)),
 	revokeProviderInvestigation: (revocation: InvestigationRevoke, options?: InvokeOptions) => typedError<ProviderInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("revoke_provider_investigation", { revocation }, options)),
 	runProviderInvestigation: (run: InvestigationRun, options?: InvokeOptions) => typedError<ProviderInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("run_provider_investigation", { run }, options)),
-	readJiraInvestigation: (options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("read_jira_investigation", undefined, options)),
-	setJiraMirrorEnabled: (enabled: boolean, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("set_jira_mirror_enabled", { enabled }, options)),
+	readJiraInvestigation: (connection: JiraConnection | null, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("read_jira_investigation", { connection }, options)),
+	setJiraMirrorEnabled: (enabled: boolean, connection: JiraConnection | null, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("set_jira_mirror_enabled", { enabled, connection }, options)),
 	unlockJiraInvestigation: (credential: string, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_jira_investigation", { credential }, options)),
-	decideJiraInvestigation: (decision: JiraDecision, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("decide_jira_investigation", { decision }, options)),
-	revokeJiraInvestigation: (revocation: InvestigationRevoke, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("revoke_jira_investigation", { revocation }, options)),
-	runJiraInvestigation: (run: JiraRun, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("run_jira_investigation", { run }, options)),
+	decideJiraInvestigation: (decision: JiraDecision_Deserialize, connection: JiraConnection | null, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("decide_jira_investigation", { decision, connection }, options)),
+	revokeJiraInvestigation: (revocation: InvestigationRevoke, connection: JiraConnection | null, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("revoke_jira_investigation", { revocation, connection }, options)),
+	runJiraInvestigation: (run: JiraRun, connection: JiraConnection | null, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("run_jira_investigation", { run, connection }, options)),
 	updateDesktop: (progress: Channel<DesktopUpdateProgress>, options?: InvokeOptions) => typedError<DesktopUpdateResult, WorkflowError>(__TAURI_INVOKE("update_desktop", { progress }, options)),
 };
 
@@ -710,7 +710,7 @@ export type HeldIntakeRequest_Deserialize = {
 	requestId: string,
 	title: string,
 	requirements: string,
-	source?: IntakeSource | null,
+	source?: IntakeSource_Deserialize | null,
 	revision?: string | null,
 	firstRun?: boolean | null,
 };
@@ -720,7 +720,7 @@ export type HeldIntakeRequest_Serialize = {
 	requestId: string,
 	title: string,
 	requirements: string,
-	source?: IntakeSource,
+	source?: IntakeSource_Serialize,
 	revision?: string,
 	firstRun?: boolean,
 };
@@ -799,9 +799,16 @@ export type ImportPreview = {
 	revision: string,
 };
 
-export type ImportTarget = {
+export type ImportTarget = ImportTarget_Serialize | ImportTarget_Deserialize;
+
+export type ImportTarget_Deserialize = {
 	workspaceId: string,
-	source: IntakeSource,
+	source: IntakeSource_Deserialize,
+};
+
+export type ImportTarget_Serialize = {
+	workspaceId: string,
+	source: IntakeSource_Serialize,
 };
 
 export type InspectActivityRequest = {
@@ -810,7 +817,11 @@ export type InspectActivityRequest = {
 
 export type InstalledAgentTool = "codex" | "claudeCode";
 
-export type IntakeSource = { provider: "github"; site: string; repository: string; issueNumber: IssueNumber } | { provider: "jira"; site: string; projectId: string; issueKey: string };
+export type IntakeSource = IntakeSource_Serialize | IntakeSource_Deserialize;
+
+export type IntakeSource_Deserialize = { provider: "github"; site: string; repository: string; issueNumber: IssueNumber } | { provider: "jira"; site: string; projectId: string; issueKey: string; connection?: JiraConnection | null };
+
+export type IntakeSource_Serialize = { provider: "github"; site: string; repository: string; issueNumber: IssueNumber } | { provider: "jira"; site: string; projectId: string; issueKey: string; connection?: JiraConnection };
 
 export type InvestigationAvailability = "available" | "unavailable";
 
@@ -939,6 +950,8 @@ export type JiraAdministrativeContext = "unknown";
 
 export type JiraAvailability = "available" | "permission_denied" | "unavailable";
 
+export type JiraConnection = "bearer" | "atlassian_mcp";
+
 export type JiraConsent = JiraConsent_Serialize | JiraConsent_Deserialize;
 
 export type JiraConsent_Deserialize = {
@@ -947,6 +960,7 @@ export type JiraConsent_Deserialize = {
 	workspaceId: string,
 	provider: JiraProvider,
 	site: string,
+	connection?: JiraConnection | null,
 	context: InvestigationContext,
 	resources: JiraResource[],
 	operations: JiraOperation[],
@@ -961,6 +975,7 @@ export type JiraConsent_Serialize = {
 	workspaceId: string,
 	provider: JiraProvider,
 	site: string,
+	connection?: JiraConnection,
 	context: InvestigationContext,
 	resources: JiraResource[],
 	operations: JiraOperation[],
@@ -969,11 +984,24 @@ export type JiraConsent_Serialize = {
 	revokedAt: string | null,
 };
 
-export type JiraDecision = {
+export type JiraDecision = JiraDecision_Serialize | JiraDecision_Deserialize;
+
+export type JiraDecision_Deserialize = {
 	workspaceId: string,
 	provider: JiraProvider,
 	site: string,
 	contextId: string,
+	connectionRevision?: string | null,
+	decision: InvestigationDecisionKind,
+	resources: JiraResource[],
+};
+
+export type JiraDecision_Serialize = {
+	workspaceId: string,
+	provider: JiraProvider,
+	site: string,
+	contextId: string,
+	connectionRevision?: string,
 	decision: InvestigationDecisionKind,
 	resources: JiraResource[],
 };
@@ -1024,6 +1052,9 @@ export type JiraInvestigation_Deserialize = {
 	site?: string | null,
 	principal: string,
 	connected: boolean,
+	connection?: JiraConnection | null,
+	connections?: JiraConnection[] | null,
+	connectionRevision?: string | null,
 	context: InvestigationContext,
 	modelAssisted: InvestigationAvailability,
 	canInvestigate: boolean,
@@ -1043,6 +1074,9 @@ export type JiraInvestigation_Serialize = {
 	site: string | null,
 	principal: string,
 	connected: boolean,
+	connection?: JiraConnection,
+	connections?: JiraConnection[],
+	connectionRevision?: string,
 	context: InvestigationContext,
 	modelAssisted: InvestigationAvailability,
 	canInvestigate: boolean,

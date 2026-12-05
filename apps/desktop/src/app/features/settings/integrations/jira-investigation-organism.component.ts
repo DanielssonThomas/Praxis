@@ -1,5 +1,5 @@
 import { Component, effect, inject, input, signal, untracked } from "@angular/core";
-import type { InvestigationDecisionKind, JiraInvestigation, JiraResource } from "../../../../generated/desktop-ipc";
+import type { IntakeSource, InvestigationDecisionKind, JiraConnection, JiraInvestigation, JiraIssueSnapshot, JiraResource } from "../../../../generated/desktop-ipc";
 import { DesktopBridge } from "../../../native/desktop-bridge.service";
 import { WorkspaceOperatorService } from "../../../native/workspace-operator.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
@@ -30,6 +30,7 @@ export class JiraInvestigationOrganism {
   protected readonly kind = signal<JiraResource["kind"]>("jira_issue");
   protected readonly draft = signal<JiraResource[]>([]);
   protected readonly onDevice = signal(false);
+  private readonly connection = signal<JiraConnection | null>(null);
   protected readonly operations = jiraOperations;
   protected readonly name = jiraResourceName;
   protected readonly key = jiraResourceKey;
@@ -67,7 +68,23 @@ export class JiraInvestigationOrganism {
   }
 
   protected reload(): void {
-    void this.request("load", () => this.bridge.readJiraInvestigation());
+    void this.request("load", () => this.bridge.readJiraInvestigation(this.connection()));
+  }
+
+  protected chooseConnection(value: string): void {
+    if (value !== "bearer" && value !== "atlassian_mcp") return;
+    this.reset();
+    this.connection.set(value);
+    this.reload();
+  }
+
+  protected connectionLabel(connection: JiraConnection | null | undefined): string {
+    return connection === "atlassian_mcp" ? "Existing Atlassian sign-in" : "Scoped Jira credential";
+  }
+
+  protected importSource(view: JiraInvestigation, site: string, issue: JiraIssueSnapshot): IntakeSource {
+    return { provider: "jira", site, projectId: issue.project.id, issueKey: issue.key,
+      ...(view.connection === "atlassian_mcp" && { connection: view.connection }) };
   }
 
   protected chooseKind(value: string): void {
@@ -90,7 +107,7 @@ export class JiraInvestigationOrganism {
       this.feedback.set("That read is already in the proposed scope.");
       return;
     }
-    if (this.draft().length >= 8) return;
+    if (this.draft().length >= (this.current()?.connection === "atlassian_mcp" ? 1 : 8)) return;
     this.draft.update((resources) => [...resources, resource]);
     this.feedback.set("");
   }
@@ -107,19 +124,21 @@ export class JiraInvestigationOrganism {
     void this.request("decision", () => this.bridge.decideJiraInvestigation({
       workspaceId: workspace.id, provider: view.provider, site,
       contextId: view.context.id, resources: this.scopeComplete(this.draft()) ? this.draft() : [], decision,
-    }), decision === "approve" ? "Jira approval saved." : "Jira decline saved.");
+      ...(view.connectionRevision && { connectionRevision: view.connectionRevision }),
+    }, view.connection ?? null), decision === "approve" ? "Jira approval saved." : "Jira decline saved.");
   }
 
   protected setMirror(enabled: boolean): void {
-    void this.request("mirror", () => this.bridge.setJiraMirrorEnabled(enabled));
+    void this.request("mirror", () => this.bridge.setJiraMirrorEnabled(enabled, this.current()?.connection ?? null));
   }
 
   protected revoke(): void {
-    const consent = this.current()?.consent;
+    const view = this.current();
+    const consent = view?.consent;
     if (!consent || consent.status !== "approved") return;
     void this.request("revoke", () => this.bridge.revokeJiraInvestigation({
       workspaceId: consent.workspaceId, consentId: consent.id,
-    }), "Jira approval revoked.");
+    }, view.connection ?? null), "Jira approval revoked.");
   }
 
   protected investigate(resource: JiraResource): void {
@@ -129,7 +148,7 @@ export class JiraInvestigationOrganism {
     void this.request("investigate", () => this.bridge.runJiraInvestigation({
       workspaceId: consent.workspaceId, consentId: consent.id, contextId: consent.context.id,
       operation: this.operations[resource.kind].code, resource,
-    }), "Jira evidence updated.");
+    }, view.connection ?? null), "Jira evidence updated.");
   }
 
   private reset(): void {
@@ -163,6 +182,7 @@ export class JiraInvestigationOrganism {
       }
       if (credential !== undefined && !this.operator.acceptUnlock(scope, credential)) return;
       this.current.set(result.data);
+      this.connection.set(result.data.connection ?? null);
       if (action === "decision") {
         this.draft.set([]);
         this.onDevice.set(false);
