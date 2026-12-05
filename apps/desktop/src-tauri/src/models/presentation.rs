@@ -6,6 +6,7 @@ use specta::Type;
 pub(crate) enum SessionStatus {
     Queued,
     Running,
+    Blocked,
     WaitingForApproval,
     Stopping,
     Stopped,

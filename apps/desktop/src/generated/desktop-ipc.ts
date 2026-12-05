@@ -2491,7 +2491,7 @@ export type SessionSnapshot = {
 	output: SessionOutput,
 };
 
-export type SessionStatus = "queued" | "running" | "waiting_for_approval" | "stopping" | "stopped" | "completed" | "failed" | "interrupted" | "unknown";
+export type SessionStatus = "queued" | "running" | "blocked" | "waiting_for_approval" | "stopping" | "stopped" | "completed" | "failed" | "interrupted" | "unknown";
 
 export type SessionSummary = {
 	id: string,
