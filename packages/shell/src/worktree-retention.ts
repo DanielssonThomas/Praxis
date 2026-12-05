@@ -2,8 +2,11 @@ import type { HermesKanban } from "@praxis/kanban";
 import { workerDispatchScope, type OperationalStore } from "@praxis/state";
 import { workerBrowserDirectory } from "./project-preparation/browser.js";
 import { prepareBrowserCleanup } from "./project-preparation/browser-cleanup.js";
+import { planNpmCleanup } from "./project-preparation/npm-cleanup.js";
+import { inspectProject } from "./project-preparation/project.js";
 import {
-  alreadyRemoved, hasTrackedWorkerPath, inspectWorktreeRetention, removeWorkerWorktree, workerApplicationSource,
+  alreadyRemoved, hasTrackedWorkerPath, inspectWorktreeBeforeNpmCleanup, inspectWorktreeRetention,
+  removeWorkerWorktree, workerApplicationSource,
 } from "./worker-worktree-git.js";
 import { readWorkspaceStoragePolicy, settledRetentionElapsed } from "./workspace-storage.js";
 
@@ -15,6 +18,7 @@ type Retention = Stored["record"]["retention"];
 
 export class SettledWorktreeRetention {
   private readonly checkedBrowserCleanup = new Set<string>();
+  private readonly checkedNpmCleanup = new Set<string>();
 
   constructor(private readonly store: OperationalStore, private readonly database: string, private readonly owner: Owner) {}
 
@@ -45,7 +49,8 @@ export class SettledWorktreeRetention {
 
       let retention = await inspectWorktreeRetention(record);
       const cleanBrowsers = await this.browserCleanup(record, observed);
-      if (retention !== "clean" && !cleanBrowsers) {
+      const npm = this.npmCandidate(record, observed);
+      if (retention !== "clean" && !cleanBrowsers && !npm) {
         saveRetention(retention);
         return state;
       }
@@ -73,11 +78,22 @@ export class SettledWorktreeRetention {
           if (options.managed) this.store.workspaces.requireSelected(workspaceId);
         });
         retention = await inspectWorktreeRetention(record);
-        if (retention !== "clean") {
-          saveRetention(retention);
-          return state;
-        }
       }
+      if (npm) {
+        retention = await inspectWorktreeBeforeNpmCleanup(record);
+        if (retention !== "clean") { saveRetention(retention); return state; }
+        await this.reclaimNpm(state, npm, async () => {
+          const fresh = await stillReleased();
+          this.store.workspaces.requireSelected(workspaceId);
+          if (fresh?.status !== "archived" || fresh.outcome !== "completed" || !fresh.workerSettled ||
+              lifecycle.applications.preventsCleanup(record.id) || await inspectWorktreeBeforeNpmCleanup(record) !== "clean") {
+            throw new Error("The npm cleanup authorization changed.");
+          }
+          options.requireScope?.();
+        });
+        retention = await inspectWorktreeRetention(record);
+      }
+      if (retention !== "clean") { saveRetention(retention); return state; }
       await removeWorkerWorktree(state.record, async () => Boolean(await stillReleased()));
       return this.updateRetention(state, "removed");
     } catch {
@@ -106,5 +122,38 @@ export class SettledWorktreeRetention {
     this.checkedBrowserCleanup.add(attempt);
     if (await hasTrackedWorkerPath(record, workerBrowserDirectory)) return;
     return prepareBrowserCleanup(record.path, record.source.workspaceRoot).catch(() => undefined);
+  }
+
+  private npmCandidate(record: Stored["record"], observed: NativeEvidence) {
+    const runId = observed.runId;
+    if (observed.status !== "archived" || !observed.workerSettled || !runId || record.preparation !== "ready" ||
+        record.result?.status !== "complete" || record.result.runId !== runId) return;
+    const owned = this.store.workerWorktrees.npmInstalls.read(record.id);
+    if (!owned || owned.rootAnchor !== record.staged?.rootAnchor || owned.gitAnchor !== record.staged.gitAnchor ||
+        (owned.phase === "deleting" && owned.runId !== runId)) return;
+    const attempt = `${record.id}:${runId}:${owned.phase}`;
+    if (this.checkedNpmCleanup.has(attempt)) return;
+    return { runId, owned, attempt };
+  }
+
+  private async reclaimNpm(state: Stored, candidate: NonNullable<ReturnType<SettledWorktreeRetention["npmCandidate"]>>,
+    authorize: () => Promise<void>) {
+    const { record, revision } = state;
+    const { runId, owned, attempt } = candidate;
+    if (this.checkedNpmCleanup.size >= 256) {
+      const oldest = this.checkedNpmCleanup.values().next();
+      if (!oldest.done) this.checkedNpmCleanup.delete(oldest.value);
+    }
+    this.checkedNpmCleanup.add(attempt);
+    const { manager, inputs } = await inspectProject(record.path, record.source.workspaceRoot);
+    const lockfile = inputs["npm-shrinkwrap.json"] ?? inputs["package-lock.json"];
+    if (manager !== "npm" || !lockfile) throw new Error("The approved npm inputs are no longer available.");
+    const plan = await planNpmCleanup(record.path, JSON.parse(lockfile), owned.inventory, owned.phase);
+    const ledger = this.store.workerWorktrees.npmInstalls;
+    const outcome = await plan.apply(async () => {
+      await authorize();
+      if (!ledger.claim(record.id, revision, runId)) throw new Error("The npm cleanup claim changed.");
+    });
+    if (!ledger.finish(record.id, revision, runId, outcome)) throw new Error("The npm cleanup result could not be recorded.");
   }
 }

@@ -27,6 +27,7 @@ type NpmCleanupOutcome = {
 
 const removingWorker = `EXISTS (SELECT 1 FROM worker_worktree w WHERE w.id=worker_npm_install.worker_id AND w.revision=?
   AND json_extract(w.payload,'$.retention')='removing' AND json_extract(w.payload,'$.dispatch')='settled'
+  AND json_extract(w.payload,'$.preparation')='ready'
   AND json_extract(w.payload,'$.native.status')='archived' AND json_extract(w.payload,'$.native.outcome')='completed'
   AND json_extract(w.payload,'$.native.runId')=? AND json_extract(w.payload,'$.result.runId')=?
   AND json_extract(w.payload,'$.result.status')='complete'
