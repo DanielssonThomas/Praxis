@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { HermesRuntime } from "@praxis/hermes-runtime";
+import { principalIdSchema } from "@praxis/contracts";
 import { readSettings, settingsPath } from "@praxis/settings";
 import { OperationalStore } from "@praxis/state";
 import { createPraxisMcpServer, mcpAuthoritySchema } from "./index.js";
@@ -48,8 +49,10 @@ async function serve(): Promise<void> {
   const slug = process.env.PRAXIS_KANBAN_BOARD;
   const managedBoard = managedReporting && root && home === resolve(root, 'hermes-manager') && slug
     ? { home, slug } : undefined;
+  const workspaceManager = managedBoard
+    ? principalIdSchema.safeParse(process.env.PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID).data : undefined;
   const server = createPraxisMcpServer({
-    store, grants: config.grants, runtime, skills, managedReporting, managedBoard,
+    store, grants: config.grants, runtime, skills, managedReporting, managedBoard, workspaceManager,
     memory: { service: memory, enabled: async () => (await readSettings(path)).memory.enabled },
   });
   server.once("close", () => {
