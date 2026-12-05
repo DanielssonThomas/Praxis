@@ -494,8 +494,8 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
       + "The managed Manager can supply its selected workspaceId to read exact active questions and their reply state. Reports are newest first.",
     inputSchema: workerReportPageSchema.extend({ sessionId: sessionIdSchema, workspaceId: workspaceIdSchema.optional() }),
     annotations: { readOnlyHint: true },
-  }, ({ sessionId, workspaceId, ...page }) => answer(() => {
-    const active = workspaceId && managerQuestions?.readScope(grant, workspaceId, sessionId);
+  }, ({ sessionId, workspaceId, ...page }) => answer(async () => {
+    const active = workspaceId && await managerQuestions?.readScope(grant, workspaceId, sessionId);
     if (workspaceId) {
       if (!active) throw new ToolError("forbidden", "The active worker is outside this Manager's selected workspace.");
     } else permitSession(grant, sessionId);
@@ -504,11 +504,12 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     const { events, nextBefore } = required(store.workerReportsFor(sessionId, page));
     const reports = events.flatMap(({ id, kind, occurredAt, details }) => {
       if (details?.type !== "worker_report") return [];
-      if (active && JSON.stringify(details.questionScope) !== JSON.stringify(active)) return [];
+      if (active && JSON.stringify(details.questionScope) !== JSON.stringify(active.scope)) return [];
       return [{ id, phase: kind.slice("worker.".length), occurredAt, message: details.message,
         ...(workspaceId && managerQuestions && { reply: managerQuestions.delivery(id) }) }];
     });
-    if (workspaceId && active && JSON.stringify(managerQuestions?.readScope(grant, workspaceId, sessionId)) !== JSON.stringify(active)) throw changed();
+    if (active && !active.current()) throw changed();
+    authorize();
     return { sessionId, taskId, reports, ...(nextBefore && { nextBefore }) };
   }));
 

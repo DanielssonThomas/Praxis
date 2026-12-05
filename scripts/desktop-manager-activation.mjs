@@ -286,6 +286,32 @@ export function managedManagerActivation({ root, home, state, origin, endpoint, 
       const owner = sharedOwner ? await sharedOwner().read() : await native("observe");
       return owner?.state === "served" && owner.idle && await credentials.published();
     },
+    async publishedSharedSuccessor(tokenDigest) {
+      if (!sharedOwner || !safeDigest.test(tokenDigest)) return;
+      try {
+        const record = journal.read();
+        const connection = readConnection();
+        if (record?.phase !== "complete" || !record.successor?.dispatcher ||
+            record.successor.binding !== record.owner.binding ||
+            record.successor.incarnation === record.owner.incarnation ||
+            connection.state.managerResetBinding !== binding || digest(connection.state.manager.mcp) !== tokenDigest) return;
+        const intent = digest(JSON.stringify([record.request.key, record.request.generation, record.request.scope]));
+        const owner = sharedOwner(intent);
+        const dispatcherCurrent = owner.retainDispatcher();
+        if (!dispatcherCurrent) return;
+        const [live, published] = await Promise.all([owner.read(record.successor), credentials.published()]);
+        // The exact native process carries the intent from its reviewed start.
+        if (!published || live?.state !== "served" || !live.intentOwner || !sameOwner(live, record.successor)) return;
+        const retained = JSON.stringify(record);
+        const current = () => {
+          try {
+            return dispatcherCurrent() && readConnection().contents === connection.contents &&
+              JSON.stringify(journal.read()) === retained;
+          } catch { return false; }
+        };
+        if (current()) return current;
+      } catch { /* Missing or changed managed owner cannot authorize a worker review. */ }
+    },
     activate(request, verifyScope) {
       const intent = digest(JSON.stringify([request.key, request.generation, request.scope]));
       const owner = sharedOwner ? sharedOwner(intent) : { read: () => native("observe", undefined, intent), park: proof => lifecycle("park", proof, "parked", intent),

@@ -4,7 +4,7 @@ import { canRequestWorkerReview, workerReplyAcknowledgementId, workerReviewGrant
 import type { ManagedQuestionTools, McpGrant } from "@praxis/mcp";
 import { workerDispatchScope, type OperationalStore } from "@praxis/state";
 import { workerReviewBoardIdentity, workerReviewDigest } from "./worker-review-scope.js";
-import type { publishedManagerGrant } from "./worker-review-scope.js";
+import type { ManagerReviewFence, publishedManagerGrant } from "./worker-review-scope.js";
 
 type WorkerRecord = Parameters<OperationalStore["workerWorktrees"]["reserve"]>[0];
 type MessageClaim = NonNullable<ReturnType<HermesKanban["reviewedMessageClaim"]>>;
@@ -26,7 +26,7 @@ export function exactWorkerQuestion(store: OperationalStore, questionId: EventId
 
 export class WorkerQuestions implements ManagedQuestionTools {
   constructor(private readonly store: OperationalStore, private readonly board: HermesKanban,
-    private readonly manager: ReturnType<typeof publishedManagerGrant>) {}
+    private readonly manager: ReturnType<typeof publishedManagerGrant>, private readonly review?: ManagerReviewFence) {}
 
   private live(sessionId: SessionId) {
     const session = this.store.getSession(sessionId);
@@ -59,15 +59,24 @@ export class WorkerQuestions implements ManagedQuestionTools {
       current.presentation?.some(scope => scope.workspaceId === workspaceId && scope.targets.includes("worker_question")) === true);
   }
 
-  readScope(grant: McpGrant, workspaceId: WorkspaceId, sessionId: SessionId) {
-    if (this.store.workspaces.snapshot().selected?.id !== workspaceId || !this.reader(grant, workspaceId)) return;
-    const { scope } = this.live(sessionId) ?? {};
-    return scope?.workspaceId === workspaceId ? scope : undefined;
+  async readScope(grant: McpGrant, workspaceId: WorkspaceId, sessionId: SessionId) {
+    if (this.store.workspaces.snapshot().selected?.id !== workspaceId) return;
+    const authorize = await this.review?.prepare({ principalId: grant.principalId, grantDigest: workerReviewGrantDigest(grant) },
+      workspaceId, "question");
+    const currentScope = () => {
+      if (!authorize?.() || this.store.workspaces.snapshot().selected?.id !== workspaceId) return;
+      const { scope } = this.live(sessionId) ?? {};
+      if (scope?.workspaceId === workspaceId) return scope;
+    };
+    const scope = currentScope();
+    if (!scope) return;
+    return { scope, current: () => JSON.stringify(currentScope()) === JSON.stringify(scope) };
   }
 
   mayRead(grant: McpGrant, workspaceId: WorkspaceId, recorded: WorkerQuestionScope, sessionId: SessionId): boolean {
-    const current = this.readScope(grant, workspaceId, sessionId);
-    return current !== undefined && workerReviewDigest(recorded) === workerReviewDigest(current);
+    if (this.store.workspaces.snapshot().selected?.id !== workspaceId || !this.reader(grant, workspaceId)) return false;
+    const current = this.live(sessionId)?.scope;
+    return current?.workspaceId === workspaceId && workerReviewDigest(recorded) === workerReviewDigest(current);
   }
 
   delivery(questionId: EventId) {

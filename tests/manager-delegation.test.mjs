@@ -76,10 +76,17 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
   const restore = new Map();
   const managerToken = "m".repeat(43);
   const managerPrincipal = "principal_workspace_manager";
-  if (managedQuestions) await writeFile(join(root, "connection.json"), JSON.stringify({
-    schemaVersion: 1, prepared: true, managerModelReady: true, operatorToken: operator,
-    managerProfile: "praxis-manager", manager: { port: 43219, mcp: managerToken },
-  }));
+  let sharedReviewOwner = true;
+  const proveShared = managedQuestions ? async (tokenDigest) => {
+    if (sharedReviewOwner && tokenDigest === hash(managerToken)) return () => sharedReviewOwner;
+  } : undefined;
+  if (managedQuestions) {
+    await writeFile(join(root, "connection.json"), JSON.stringify({
+      schemaVersion: 1, prepared: true, managerModelReady: true, operatorToken: operator,
+      sharedCodexHome: join(root, "shared-codex"), managerProfile: "praxis-manager", manager: { port: 43219, mcp: managerToken },
+    }));
+    await writeFile(join(root, "manager-activation.json"), JSON.stringify({ schemaVersion: 1, phase: "complete" }));
+  }
   for (const [key, value] of Object.entries({ PRAXIS_MCP_CONFIG_FILE: authority, PRAXIS_OPERATOR_TOKEN_DIGEST: digest,
     PRAXIS_CONFIG_FILE: join(root, "missing-settings.json"),
     ...(managedQuestions && { PRAXIS_MANAGED_HOME: root, PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID: managerPrincipal,
@@ -111,7 +118,7 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
     loadValidator: async () => () => {}, refreshEvidence: async () => {},
   }) : undefined;
   const runtime = new HermesWorktreeService(legacy ? enrollment : undefined, authority, database, digest, board,
-    legacy ? undefined : workers, workflows, jiraAdmission);
+    legacy ? undefined : workers, workflows, jiraAdmission, proveShared);
   const manager = managerDelegationRoutesFromEnv({ workers, workflows, refresh: (workspaceId, planId) => runtime.refreshManaged(workspaceId, planId),
     activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId),
     requestResume: (input, verify) => runtime.requestResume(input, verify),
@@ -198,6 +205,7 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
     base: "refs/heads/trunk", objective: "Change the fixture marker", acceptance: ["Keep the marker one line."],
     ownedPaths: ["marker.txt"], dependencies: ["Local fixture checkout."], uncertainties: [] };
   return { store, request, approvals, board, workspaceId, addWorkspace, profile, second, tokenFor, mcpUrl, mcp, authority, workers, digest, operator, payload, configure, enrollment, runtime, database, workflows, git, managerToken, managerPrincipal,
+    proveShared, setSharedReviewOwner: value => { sharedReviewOwner = value; },
     discoveryPrincipal, managedBoard, managedKanban, repository, layout,
     currentGrants: () => grants,
     excludeTerminal() { terminalGit = false; },
@@ -1462,7 +1470,7 @@ test("the approved held-card dispatch retains its exact adoption when the native
   assert.equal(recordedIdentities, 1);
   assert.deepEqual(f.board.submissions, []);
   const { adoption } = f.store.workerWorktrees.findRequest(requestId).record;
-  const resumed = new HermesWorktreeService(undefined, f.authority, f.database, f.digest, f.board, f.workers);
+  const resumed = new HermesWorktreeService(undefined, f.authority, f.database, f.digest, f.board, f.workers, undefined, undefined, f.proveShared);
   try {
     f.board.observePreparedWorktree = async (scope) => {
       assert.deepEqual(scope.adoption, adoption);
@@ -1616,6 +1624,12 @@ test("the approved held-card dispatch retains its exact adoption when the native
           runId: activeRunId, kind: "message", message: "Proceed with the existing scope.", submissionId: "event_reply_" + randomUUID(), ...extra });
         const ack = (replyId, extra = {}) => workerCall("report_worker", { ...report, phase: "progress", replyId,
           submissionId: "event_question_ack", ...extra });
+        f.setSharedReviewOwner(false);
+        assert.equal((await managerCall("list_worker_reports", base)).isError, true,
+          "the shared Manager needs a live publication proof even for its explicitly granted question read");
+        assert.equal((await reply()).isError, true);
+        assert.equal(messageRequests, 1, "an unproved manager cannot reach the native message owner");
+        f.setSharedReviewOwner(true);
         assert.equal((await read())[0].reply, "unresolved", "A generic queued note is unrelated.");
         assert.equal((await reply({ questionId: "event_foreign_question" })).isError, true);
         assert.equal((await reply({ runId: "22" })).isError, true);
@@ -1636,6 +1650,15 @@ test("the approved held-card dispatch retains its exact adoption when the native
         assert.equal(sentText, reviewedReply.heldTicket.messageReview.text);
         assert.equal(messageRequests, 2);
         assert.equal((await read())[0].reply, "queued");
+        const observePending = f.board.observeReviewedMessage;
+        f.board.observeReviewedMessage = admission => {
+          f.setSharedReviewOwner(false);
+          return observePending(admission);
+        };
+        assert.equal((await managerCall("list_worker_reports", base)).isError, true,
+          "the same shared publication is rechecked after reading delivery");
+        f.board.observeReviewedMessage = observePending;
+        f.setSharedReviewOwner(true);
         await workerCall("report_worker", { ...report, phase: "progress", submissionId: "event_plain_progress" });
         assert.equal((await read())[0].reply, "queued");
         const accepted = (await ack(pending.requestId)).structuredContent;

@@ -1,4 +1,10 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { activateManagedManager, managedManagerActivation } from "../scripts/desktop-manager-activation.mjs";
 
@@ -152,4 +158,71 @@ test("a standalone successor is admitted only by the approved receipt and same p
   f.changeOwner({ dispatcher: "exact-worker-process" });
   assert.equal((await f.run()).binding, "owned-profile");
   assert.deepEqual(f.changes, ["park", "stage", "serve", "publish"]);
+});
+
+test("a shared successor proves its own replacement intent, current signed access and exact dispatcher before worker review", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-shared-review-publication-")));
+  const next = { gateway: "G".repeat(43), mcp: "M".repeat(43) };
+  const hash = value => createHash("sha256").update(value).digest("hex");
+  const bearer = value => "Bearer " + value;
+  const listener = createServer((incoming, response) => {
+    if (incoming.url === "/p/praxis-manager/v1/capabilities" && incoming.headers.authorization === bearer(next.gateway)) {
+      response.writeHead(200).end();
+    } else if (incoming.url === "/mcp" && incoming.headers.authorization === bearer(next.mcp)) {
+      incoming.resume();
+      response.writeHead(200, { "Content-Type": "application/json" })
+        .end(JSON.stringify({ result: { serverInfo: { name: "praxis" } } }));
+    } else response.writeHead(401).end();
+  }).listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  t.after(async () => {
+    listener.closeAllConnections();
+    await new Promise(resolve => listener.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  });
+  const port = listener.address().port;
+  const endpoint = "http://127.0.0.1:" + port;
+  const state = { schemaVersion: 1, prepared: true, managerModelReady: true, managerProfile: "praxis-manager",
+    binary: process.execPath, sharedCodexHome: join(root, "shared"), mcpPort: port, manager: { ...next, port },
+    managerResetBinding: "9".repeat(64) };
+  const transition = { schemaVersion: 1, phase: "complete",
+    request: { key: "shared-review-replacement", generation: "a".repeat(64), scope: "b".repeat(64) },
+    owner: { binding: "c".repeat(64), incarnation: "d".repeat(64), dispatcher: "e".repeat(64) },
+    successor: { binding: "c".repeat(64), incarnation: "f".repeat(64), dispatcher: "e".repeat(64) } };
+  const intent = hash(JSON.stringify([transition.request.key, transition.request.generation, transition.request.scope]));
+  const connection = join(root, "connection.json");
+  const journal = join(root, "manager-activation.json");
+  await writeFile(connection, JSON.stringify(state));
+  let live = { ...transition.successor, state: "served", idle: false };
+  let proofAllowed = true;
+  let intentOwner = false;
+  const activation = managedManagerActivation({ root, home: join(root, "home"), state,
+    origin: endpoint + "/p/praxis-manager", endpoint: endpoint + "/mcp", principalId: "principal_praxis_manager",
+    detachProof: async token => proofAllowed && token === next.mcp,
+    sharedOwner: expectedIntent => ({
+      retainDispatcher: () => {
+        const dispatcher = live.dispatcher;
+        return () => live.dispatcher === dispatcher;
+      },
+      read: async () => ({ ...live, intentOwner: intentOwner && expectedIntent === intent }),
+    }) });
+
+  assert.equal(await activation.publishedSharedSuccessor(hash(next.mcp)), undefined, "a missing handoff cannot authorize");
+  await writeFile(journal, JSON.stringify(transition));
+  assert.equal(await activation.publishedSharedSuccessor(hash(next.mcp)), undefined, "a completed-looking file is insufficient");
+  intentOwner = true;
+  const guard = await activation.publishedSharedSuccessor(hash(next.mcp));
+  assert.equal(typeof guard, "function", "the live shared successor can now authorize an independently reviewed request");
+  assert.equal(guard(), true);
+  assert.equal(await activation.publishedSharedSuccessor("2".repeat(64)), undefined, "the old Manager credential is ineligible");
+  const prior = live;
+  live = { ...live, dispatcher: "1".repeat(64) };
+  assert.equal(guard(), false, "an admitted request cannot cross dispatcher replacement");
+  assert.equal(await activation.publishedSharedSuccessor(hash(next.mcp)), undefined, "the changed dispatcher is ineligible");
+  live = prior;
+  proofAllowed = false;
+  assert.equal(await activation.publishedSharedSuccessor(hash(next.mcp)), undefined, "an unsigned bearer listener is ineligible");
+  proofAllowed = true;
+  await writeFile(journal, JSON.stringify({ ...transition, phase: "verified", credential: { previous: next, next } }));
+  assert.equal(guard(), false, "an admitted request cannot cross a staged replacement");
 });

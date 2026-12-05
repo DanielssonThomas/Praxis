@@ -33,12 +33,13 @@ import { mirrorChanges } from "./jira-investigation.js";
 import { verifyJiraMcpIntake, type LoadJiraMcpImport } from "./jira-mcp-import.js";
 
 import type { ManagerWorkspaceAccess } from "./manager-resources.js";
+import type { ProveSharedManagerReview } from "./worker-review-scope.js";
 
 const desktopLaunch = process.env.PRAXIS_DESKTOP_HOST === "1";
 const desktopConnection: {
   enrollWorkspace?: boolean;
   workspaceManager?: ManagerWorkspaceAccess;
-  activation?: ManagedManagerActivation;
+  activation?: ManagedManagerActivation & { publishedSharedSuccessor?: ProveSharedManagerReview };
   ready(): Promise<boolean>;
   readManagerContext(sessionId: string): Promise<unknown>;
   readManagerSkills(): Promise<unknown>;
@@ -67,7 +68,7 @@ const loadJiraMcp: LoadJiraMcpImport | undefined = desktopLaunch && managedHome 
 } : undefined;
 const providerInvestigation = providerInvestigationRoutesFromEnv(loadJiraMcp);
 const hermesWorktrees = await hermesWorktreesFromEnv(desktopConnection?.workers, providerInvestigation?.workflow,
-  desktopConnection?.jiraAdmission, desktopConnection?.reviewedWorkerRuntime);
+  desktopConnection?.jiraAdmission, desktopConnection?.reviewedWorkerRuntime, desktopConnection?.activation?.publishedSharedSuccessor);
 async function enrolledRuntime(request: Parameters<TaskDelegation["preview"]>[0]) {
   if (!hermesWorktrees || !await hermesWorktrees.applies(request)) return codex;
   if (await codex?.applies(request)) throw new ApprovalError("invalidated", "The task is enrolled in two worker runtimes.");
