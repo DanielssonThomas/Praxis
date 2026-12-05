@@ -144,6 +144,7 @@ export class OverviewService {
   private accept(projection: OverviewProjection): void {
     if (this.projection()?.page.number !== projection.page.number) this.expanded.set(null);
     this.unlocked.set(true);
+    this.access.recordOverviewAuthorization(true);
     this.projection.set(projection);
     if (!projection.panes.some((pane) => pane.session.id === this.expanded())) this.expanded.set(null);
     this.status.set(projection.panes.length ? "" : "No native session assignments are registered.");
@@ -151,7 +152,9 @@ export class OverviewService {
 
   private failure(error: WorkflowError | undefined): void {
     const managedUnavailable = this.access.isManaged("overview") && (!error?.code || error.code === "unavailable");
-    if (managedUnavailable || error?.code === "locked" || error?.code === "denied" || error?.code === "setup_required") {
+    const accessLost = error?.code === "locked" || error?.code === "denied" || error?.code === "setup_required";
+    if (accessLost) this.access.recordOverviewAuthorization(false);
+    if (managedUnavailable || accessLost) {
       this.clearProjection();
       this.canUnlock.set(error?.code !== "setup_required");
     }
