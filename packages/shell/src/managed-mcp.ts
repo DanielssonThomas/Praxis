@@ -44,7 +44,7 @@ await runPraxisMcp([], async ({ store, database, authorityFile, board: registere
   return {
     readDailyPlan: (workspaceId) => readDailyPlanInsight(store, workspaceId, () => readAuthoritativeDailyPlan(store, database, board, workers)),
     requestPreparedWorkerReview: review?.requestPreparedWorkerReview,
-    managedQuestions: review?.questions ?? new WorkerQuestions(store, board, currentManager ?? (() => undefined)),
+    managedQuestions: review?.questions ?? new WorkerQuestions(store, board),
     requestWorkspaceStorageReview: currentManager && ((input, authorize) => store.workspaceStorageReviews.submit(input, manager => {
       authorize();
       return currentManager(manager)?.storageReviewWorkspaces?.includes(input.workspaceId) === true;

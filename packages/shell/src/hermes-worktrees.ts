@@ -27,7 +27,7 @@ import type { ManagerWorkflow } from "./manager-workflow.js";
 import { ManagerResumeService, matchesResumeProfile, originalResumeCard, type BeginResume } from "./manager-resume.js";
 import { WorkerStopReview } from "./worker-stop-review.js";
 import { WorkerMessageReview } from "./worker-message-review.js";
-import { managerReviewFence, publishedManagerGrant } from "./worker-review-scope.js";
+import { managerReviewFence } from "./worker-review-scope.js";
 import { WorkerQuestions } from "./worker-questions.js";
 import type { ProveSharedManagerReview } from "./worker-review-scope.js";
 import { workerKnowledgeFacts } from "./project-knowledge.js";
@@ -179,7 +179,7 @@ export class HermesWorktreeService implements TaskDelegation {
     const currentManager = managerReviewFence(authorityFile, database, operatorDigest, proveShared);
     this.stops = new WorkerStopReview(this.store, board, operatorAuthority, currentManager);
     this.messages = new WorkerMessageReview(this.store, board, operatorAuthority, currentManager);
-    this.questions = new WorkerQuestions(this.store, board, publishedManagerGrant(authorityFile, database, operatorDigest), currentManager);
+    this.questions = new WorkerQuestions(this.store, board, currentManager);
   }
 
   close() {
