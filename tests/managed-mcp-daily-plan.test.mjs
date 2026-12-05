@@ -215,4 +215,14 @@ test("the detached managed layout scopes planner, installation reports and signe
   delete config.grants[1].installationReportMetrics;
   await writeFile(authority, JSON.stringify(config));
   assert.equal((await reports()).isError, true);
+
+  const revoked = (await storageRequest(managerClient, { ...requestedStorage, submissionId: "event_storage_review_revoked" })).structuredContent;
+  assert.equal(revoked.state, "pending");
+  const rotated = JSON.parse(await readFile(authority, "utf8"));
+  const granted = rotated.grants.find(grant => grant.principalId === principalId);
+  granted.storageReviewWorkspaces = [];
+  await writeFile(authority, JSON.stringify(rotated));
+  const revokedDecision = await decideStorage({ ...approval, receiptId: revoked.receiptId, digest: revoked.digest });
+  assert.equal((await revokedDecision.json()).receipts[0].state, "changed");
+  assert.equal((await observation()).current.scanId, newer);
 });
