@@ -5,8 +5,9 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { companionCommand, installedRecoveryCommand, installRecoveryCompanion, matchesRecoveryPackage,
-  messageOwnerManifest, recoveryManifest, type HermesRecoveryCommand, type HermesRecoveryPayload } from "./recovery-companion.js";
+  messageOwnerManifest, recoveryManifest, stopOwnerManifest, type HermesRecoveryCommand, type HermesRecoveryPayload } from "./recovery-companion.js";
 import { archiveAdmission, archiveReceipt, matchesArchiveReceipt, type HermesArchiveAdmission } from "./settled-archive.js";
+import { matchesStopReceipt, workerStopAdmission, workerStopReceipt, workerStopScope, type HermesStopAdmission } from "./worker-stop.js";
 
 const run = promisify(execFile);
 const triageManifestSha256 = "3e650f99be8419c95e5bb63342bf546fef79ae09f1b5c0d04e24f2c707e6816e";
@@ -22,12 +23,14 @@ const triageCapability = capabilityMetadata.extend({ capability: z.literal("cond
 const recoveryCapability = capabilityMetadata.extend({ capability: z.literal("conditional-triage-v3") });
 const preparedCapability = capabilityMetadata.extend({ capability: z.literal("conditional-prepared-adoption-v1") });
 const archiveCapability = capabilityMetadata.extend({ capability: z.literal("conditional-settled-archive-v1") });
+const stopCapability = capabilityMetadata.extend({ capability: z.literal("conditional-worker-stop-v1") });
 const unavailable = {
   available: false as const,
   reason: "The configured Hermes installation does not provide the reviewed Windows triage owner.",
 };
 const preparedUnavailable = "The configured Hermes installation does not provide reviewed held-card adoption.";
 const archiveUnavailable = "The configured Hermes installation does not provide reviewed settled-run archive.";
+const stopUnavailable = "The configured Hermes installation does not provide reviewed worker stop.";
 const unresolved = { uncertain: "Reconcile the same operation before another admission." };
 const unavailableResults = [
   z.strictObject({ denied: z.string().regex(/^[a-z-]+$/).max(64) }),
@@ -44,6 +47,7 @@ const preparedReceipt = z.strictObject({
 });
 const preparedResult = z.union([preparedReceipt, ...unavailableResults]);
 const archiveResult = z.union([archiveReceipt, ...unavailableResults]);
+const stopResult = z.union([workerStopReceipt, ...unavailableResults]);
 
 export interface HermesTriageAdmission {
   operation: string;
@@ -181,6 +185,48 @@ export class HermesTriageOwner {
     } catch { return unresolved; }
   }
 
+  async stopCapability() {
+    const owner = await this.#qualifiedPackage();
+    if (owner?.stop) {
+      try {
+        const result = stopCapability.parse(await this.#invoke(owner, ["--stop-capability"]));
+        if (result.revision === owner.pin.upstreamRevision && result.packageRevision === owner.pin.packageRevision &&
+            result.ownerSha256 === owner.pin.sourceSha256["kanban_db.py"]) return { available: true as const, ...result };
+      } catch { /* Missing or unusable Windows stop owner. */ }
+    }
+    return { available: false as const, reason: stopUnavailable };
+  }
+
+  async stopScope(card: string, run: number) {
+    const owner = await this.#qualifiedPackage();
+    if (!owner?.stop) return { unavailable: stopUnavailable };
+    try {
+      const result = z.union([workerStopScope, ...unavailableResults]).parse(
+        await this.#invoke(owner, ["--stop-scope"], JSON.stringify({ card, run })));
+      return "card" in result && (result.card !== card || result.run !== run) ? unresolved : result;
+    } catch { return unresolved; }
+  }
+
+  async requestStop(input: HermesStopAdmission, authorize: () => void) {
+    return this.#stopOperation("--request-stop", input, authorize);
+  }
+
+  async observeStop(input: HermesStopAdmission, authorize: () => void) {
+    return this.#stopOperation("--observe-stop", input, authorize);
+  }
+
+  async #stopOperation(flag: "--request-stop" | "--observe-stop", input: HermesStopAdmission, authorize: () => void) {
+    const owner = await this.#qualifiedPackage();
+    if (!owner?.stop) return { unavailable: stopUnavailable };
+    const parsed = workerStopAdmission.safeParse(input);
+    if (!parsed.success) return { denied: "descriptor" };
+    authorize();
+    try {
+      const result = stopResult.parse(await this.#invoke(owner, [flag], JSON.stringify(parsed.data), 18_000));
+      return "state" in result && !matchesStopReceipt(result, parsed.data) ? unresolved : result;
+    } catch { return unresolved; }
+  }
+
   async releaseAdmitted(admission: HermesTriageAdmission, recoveryBinding?: string): Promise<z.infer<typeof resultSchema>> {
     const owner = recoveryBinding === undefined ? await this.#qualifiedPackage() : await this.#recoveryCommand();
     if (!owner) return { unavailable: unavailable.reason };
@@ -223,7 +269,8 @@ export class HermesTriageOwner {
       const source = dirname(venv);
       const manifest = (await readFile(join(source, "praxis-hermes-owner.json"), "utf8")).replace(/\r\n/g, "\n");
       const hash = sha256(manifest);
-      const recovery = hash === recoveryManifest || hash === messageOwnerManifest;
+      const stop = hash === stopOwnerManifest;
+      const recovery = stop || hash === recoveryManifest || hash === messageOwnerManifest;
       const archive = hash === archiveManifestSha256 || recovery;
       const prepared = archive || hash === preparedManifestSha256;
       if (!prepared && hash !== triageManifestSha256) return;
@@ -231,17 +278,17 @@ export class HermesTriageOwner {
       if (basename(source) !== `hermes-agent-${pin.upstreamRevision}`) return;
       const helper = join(source, "praxis-hermes-triage-recovery.py");
       if (await realpath(helper) !== helper || sha256(await readFile(helper, "utf8")) !== pin.helperSha256) return;
-      return { python: join(scripts, "python.exe"), helper, pin, prepared, archive, recovery };
+      return { python: join(scripts, "python.exe"), helper, pin, prepared, archive, recovery, stop };
     } catch { /* Regular Hermes installs may lack the managed owner package. */ }
   }
 
-  async #invoke(owner: { python: string; helper: string }, args: string[], input?: string) {
-    return this.#run({ python: owner.python, cwd: dirname(owner.helper), args: ["-I", "-B", owner.helper] }, args, input);
+  async #invoke(owner: { python: string; helper: string }, args: string[], input?: string, timeout?: number) {
+    return this.#run({ python: owner.python, cwd: dirname(owner.helper), args: ["-I", "-B", owner.helper] }, args, input, timeout);
   }
 
-  async #run(owner: { python: string; cwd: string; args: string[] }, args: string[], input?: string) {
+  async #run(owner: { python: string; cwd: string; args: string[] }, args: string[], input?: string, timeout = 8_000) {
     const process = run(owner.python, [...owner.args, ...args], {
-      env: this.env, cwd: owner.cwd, timeout: 8_000, maxBuffer: 8 * 1024, windowsHide: true,
+      env: this.env, cwd: owner.cwd, timeout, maxBuffer: 8 * 1024, windowsHide: true,
     });
     process.child.stdin?.on("error", () => {});
     process.child.stdin?.end(input);

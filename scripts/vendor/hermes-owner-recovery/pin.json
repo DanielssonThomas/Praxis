@@ -1,15 +1,19 @@
 {
-  "packageRevision": "0.23.5+praxis.owner.6",
+  "packageRevision": "0.23.5+praxis.owner.7",
   "upstreamRevision": "a428f5344f777ccafe389c79d5b09384abef1437",
   "archiveSha256": "8feafc6ad484d69363c34e6f9f071ab08af8dc6933b5892951b9221a99d8dc78",
   "pristineOwnerSha256": "9988bf3353a7fe84e1c61aba8fc1ed110f8d4fab30564fe2eea13915a9407e0d",
+  "pristineRecoverySha256": "863de33f8becd9c064acee396d3f08d1b7e5c628fb6f31d930b44b97db5c9ea7",
   "sourceSha256": {
     "kanban_db.py": "2d2e602130c4ef35ec83aa43d7b38411e45dec3b894ada61467b85aeab3b9868",
     "kanban_db_connect.py": "d5ca3ae950197cfdb7f6f0ab71623b7c01e8d1c8c92efaab94e0ed629db2d855",
     "kanban_db_dispatch.py": "d85172a0351687c2fb2b634deadd12b651e459e54ef0849cb5faa5867aed5eec",
     "praxis_owner_checkout.py": "e00f068eb06bd907cbeb61905b23d348394fe6c7bf773130ee7fddee4d8cf9f2",
     "praxis_owner_archive.py": "1ceaaaaf761eb50fecb15e901d54383517daf62651165a08e95009997fe3ffa9",
-    "praxis_owner_message.py": "0a291ffe018badb8d285d3c36fd8c919d7d12be72a924797ae15f9d18e9a7677"
+    "praxis_owner_message.py": "0a291ffe018badb8d285d3c36fd8c919d7d12be72a924797ae15f9d18e9a7677",
+    "kanban_owner_recovery.py": "c643b42094478900fbc0dd0abec80cce9ed46dd43e9b138e8d3ab4e76f497e50",
+    "praxis_owner_stop.py": "4d2182fc37cf052446113103d9c25a7afac80fd608405a2f706ecb88a9c5152a",
+    "praxis_owner_stop_control.py": "1e595b52f5f2ef265cc607d89280129f45cbc680aa9cca86054b633053478dde"
   },
-  "helperSha256": "4afc315655cc60857c32cc89d3b485f0e8173fa539a57fdeba123f62688a7239"
+  "helperSha256": "cf0c776a169a0d2cff6cccdb63a33c4f9e4c1eebb9e1fd9d63103ee1c91373c8"
 }

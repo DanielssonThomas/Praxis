@@ -6,6 +6,7 @@ from importlib.util import spec_from_file_location
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 
@@ -63,13 +64,18 @@ def invoke():
     capabilities = {('--capability',): 'conditional-triage-v3',
                     ('--prepared-capability',): 'conditional-prepared-adoption-v1',
                     ('--archive-capability',): 'conditional-settled-archive-v1',
-                    ('--message-capability',): 'conditional-worker-message-v1'}
+                    ('--message-capability',): 'conditional-worker-message-v1',
+                    ('--stop-capability',): 'conditional-worker-stop-v1'}
     archive = args in (['--archive-capability'], ['--archive-settled'])
     if archive:
         from hermes_cli.praxis_owner_archive import archive_reviewed_run, validate_archive_admission
     message = args in (['--message-capability'], ['--append-message'])
     if message:
         from hermes_cli.praxis_owner_message import append_reviewed_message, validate_message_admission
+    stop = args in (['--stop-capability'], ['--stop-scope'], ['--request-stop'], ['--observe-stop'])
+    if stop:
+        from hermes_cli.praxis_owner_stop import validate_stop_admission
+        from hermes_cli.praxis_owner_stop_control import apply_reviewed_stop, observe_reviewed_stop, reviewed_stop_scope
     if tuple(args) in capabilities:
         capability = capabilities[tuple(args)]
         return {'capability': capability, 'revision': pin['upstreamRevision'],
@@ -85,12 +91,32 @@ def invoke():
                 return {'checkoutIdentity': lock_checkout(checkout, handles)}
         except (OSError, ValueError, RecursionError):
             return {'unavailable': 'The physical checkout identity is unavailable'}
-    if len(data) > 131072 or args not in ([], ['--adopt-prepared'], ['--archive-settled'], ['--append-message']):
+    if len(data) > 131072 or (not stop and args not in ([], ['--adopt-prepared'], ['--archive-settled'], ['--append-message'])):
         return {'denied': 'descriptor'}
     try:
         request = json.loads(data)
     except (ValueError, RecursionError):
         return {'denied': 'descriptor'}
+    board_name = os.environ.get('HERMES_KANBAN_BOARD', 'default')
+    if stop:
+        if args == ['--stop-scope']:
+            if (not isinstance(request, dict) or set(request) != {'card', 'run'}
+                    or not isinstance(request['card'], str) or not re.fullmatch(r't_[a-f0-9]{8,64}', request['card'])
+                    or type(request['run']) is not int or not 1 <= request['run'] <= (2 ** 53) - 1):
+                return {'denied': 'descriptor'}
+            with connect_closing(db_path=owner.kanban_db_path(board=board_name).resolve(strict=True)) as conn:
+                return reviewed_stop_scope(conn, board_name, request['card'], request['run'])
+        invalid = validate_stop_admission(request)
+        if invalid:
+            return invalid
+        board = owner.kanban_db_path(board=board_name).resolve(strict=True)
+        if str(board) != request['scope']['board']:
+            return {'denied': 'board'}
+        with connect_closing(db_path=board) as conn:
+            if args == ['--observe-stop']:
+                return observe_reviewed_stop(conn, board_name, request)
+            import asyncio
+            return asyncio.run(apply_reviewed_stop(conn, board_name, request))
     if archive:
         validate, apply = validate_archive_admission, archive_reviewed_run
     elif message:
@@ -102,7 +128,7 @@ def invoke():
     invalid = validate(request)
     if invalid:
         return invalid
-    board = owner.kanban_db_path(board=os.environ.get('HERMES_KANBAN_BOARD', 'default')).resolve(strict=True)
+    board = owner.kanban_db_path(board=board_name).resolve(strict=True)
     if str(board) != request['scope']['board']:
         return {'denied': 'board'}
     with connect_closing(db_path=board) as conn:
