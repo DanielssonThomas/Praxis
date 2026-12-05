@@ -68,7 +68,7 @@ The operator can grant either action for a specific workspace using the authenti
 ```
 
 Call `request_prepared_worker_review` with that selected `workspaceId`, the exact observed `sessionId` and active `runId`, a unique `submissionId`, and `kind: "message"` or `kind: "stop"`. A message also requires plain text in `message`. Retry the same submission with the original ID and exact scope. Activity requires a separate local operator approval and rechecks the grant and the native attempt before dispatch. [Worker controls](worker-controls.md)
-=======
+
 ## Requests to the open desktop
 
 Add `presentation` to an individual grant in the operator-owned authority file. Each entry lists one exact `workspaceId` and its permitted `targets`. Targets are `manager`, `overview`, `today`, `kanban`, `reports`, `setup`, `health`, `settings`, `activity`, and `activity_review`.
