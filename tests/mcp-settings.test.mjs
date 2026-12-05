@@ -1,0 +1,142 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { defaultSettings } from "@praxis/settings";
+import { createSettingsServer } from "@praxis/settings/http";
+
+const editorToken = "fixture-permitted-settings-manager-token";
+const observerToken = "fixture-read-only-settings-manager-token";
+const workerToken = "fixture-ungranted-settings-worker-token";
+const cards = "display.autoPresent";
+const metrics = "reports.visibleMetrics";
+const theme = "display.theme";
+
+function grant(principalId, token, settings) {
+  return {
+    principalId, tokenDigest: createHash("sha256").update(token).digest("hex"),
+    taskIds: [], sessions: [], actionKinds: [], ...(settings && { settings }),
+  };
+}
+
+async function setup(t) {
+  const root = await mkdtemp(join(tmpdir(), "praxis-mcp-settings-"));
+  const settings = join(root, "settings.json");
+  const authority = join(root, "authority.json");
+  const initial = { ...defaultSettings(), policy: { axiomEnabled: false, profiles: ["fixture"] } };
+  await writeFile(settings, JSON.stringify(initial));
+  await writeFile(authority, JSON.stringify({
+    schemaVersion: 1, database: join(root, "operational.sqlite"),
+    grants: [
+      grant("principal_replacement", editorToken, { read: [cards, metrics, theme], write: [cards, metrics] }),
+      grant("principal_observer", observerToken, { read: [cards], write: [] }),
+      grant("principal_worker", workerToken),
+    ],
+  }));
+  const http = createSettingsServer(settings).listen(0, "127.0.0.1");
+  await once(http, "listening");
+  const origin = `http://127.0.0.1:${http.address().port}`;
+  const clients = new Set();
+  let running;
+  async function stop() {
+    await Promise.all([...clients].map(client => client.close()));
+    clients.clear();
+    if (running?.exitCode === null && running.signalCode === null) {
+      const exited = once(running, "exit");
+      running.kill();
+      await exited;
+    }
+    running = undefined;
+  }
+  t.after(async () => {
+    await stop();
+    http.closeAllConnections();
+    await new Promise(resolve => http.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  });
+  return {
+    root, initial, stop,
+    async start() {
+      running = spawn(process.execPath, ["packages/mcp/dist/cli.js"], {
+        stdio: ["ignore", "pipe", "pipe"],
+        env: {
+          ...process.env, PRAXIS_CONFIG_FILE: settings, PRAXIS_MCP_CONFIG_FILE: authority, PRAXIS_MCP_PORT: "0",
+          PRAXIS_HERMES_ORIGIN: "", PRAXIS_HERMES_API_KEY: "", PRAXIS_MANAGED_HOME: "",
+        },
+      });
+      let diagnostics = "";
+      running.stderr.on("data", chunk => { diagnostics += chunk; });
+      const url = await Promise.race([
+        once(running.stdout, "data").then(([chunk]) => /http:\/\/127\.0\.0\.1:\d+\/mcp/.exec(String(chunk))?.[0]),
+        once(running, "close").then(() => assert.fail("MCP exited before listening\n" + diagnostics)),
+      ]);
+      assert.ok(url);
+      return async token => {
+        const client = new Client({ name: "independent-settings-manager", version: "1.0" });
+        clients.add(client);
+        await client.connect(new StreamableHTTPClientTransport(new URL(url), {
+          requestInit: { headers: { Authorization: "Bearer " + token } },
+        }));
+        return client;
+      };
+    },
+    get: async () => (await fetch(origin + "/api/settings")).json(),
+    put: async value => fetch(origin + "/api/settings", {
+      method: "PUT", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(value),
+    }),
+  };
+}
+
+const call = (client, name, args) => client.callTool({ name, arguments: args });
+const get = (client, field) => call(client, "read_setting", { field });
+const set = (client, field, value) => call(client, "update_setting", { field, value });
+
+test("the built MCP gives a replacement manager only operator-granted settings operations", { timeout: 20_000 }, async t => {
+  const fixture = await setup(t);
+  let connect = await fixture.start();
+  let editor = await connect(editorToken);
+  const observer = await connect(observerToken);
+  const worker = await connect(workerToken);
+  const tools = async client => (await client.listTools()).tools.map(({ name }) => name).filter(name => name.endsWith("_setting")).sort();
+  assert.deepEqual(await tools(editor), ["read_setting", "update_setting"]);
+  assert.deepEqual(await tools(observer), ["read_setting"]);
+  assert.deepEqual(await tools(worker), []);
+
+  assert.deepEqual((await get(editor, theme)).structuredContent, { field: theme, value: "dark", writable: false });
+  assert.deepEqual((await get(observer, cards)).structuredContent, { field: cards, value: true, writable: false });
+  assert.equal((await get(observer, metrics)).structuredContent?.code, "forbidden");
+  assert.equal((await get(worker, cards)).isError, true);
+  assert.equal((await set(observer, cards, false)).isError, true);
+  assert.equal((await set(editor, theme, "light")).isError, true);
+  assert.equal((await set(editor, "policy.axiomEnabled", true)).isError, true);
+  assert.equal((await set(editor, "__proto__", { settings: { write: [theme] } })).isError, true);
+  assert.equal((await set(editor, metrics, ["taskMinutes", "taskMinutes"])).isError, true);
+  assert.deepEqual(await fixture.get(), fixture.initial);
+  assert.equal((await readdir(fixture.root)).some(name => name.includes("writer-lock")), false);
+
+  assert.deepEqual((await set(editor, cards, false)).structuredContent, { field: cards, value: false, writable: true });
+  assert.deepEqual((await set(editor, metrics, ["taskMinutes"])).structuredContent, {
+    field: metrics, value: ["taskMinutes"], writable: true,
+  });
+  assert.equal((await set(editor, cards, false)).isError, false);
+  let current = await fixture.get();
+  assert.deepEqual(current.display, { autoPresent: false });
+  assert.deepEqual(current.reports.visibleMetrics, ["taskMinutes"]);
+  assert.deepEqual(current.policy, fixture.initial.policy);
+
+  const saved = await fixture.put({ ...current, worker: { runtime: "hermes", model: null } });
+  assert.equal(saved.status, 200);
+  await fixture.stop();
+  connect = await fixture.start();
+  editor = await connect(editorToken);
+  assert.equal((await get(editor, cards)).structuredContent?.value, false);
+  assert.deepEqual((await get(editor, metrics)).structuredContent?.value, ["taskMinutes"]);
+  current = await fixture.get();
+  assert.deepEqual(current.worker, { runtime: "hermes", model: null });
+});
