@@ -30,7 +30,7 @@ import { workerBrowserDirectory } from "./project-preparation/browser.js";
 import { prepareBrowserCleanup } from "./project-preparation/browser-cleanup.js";
 import { verifyWorkerApplication } from "./worker-application/index.js";
 import { readOwnedPreview } from "./worker-application/preview.js";
-import { dailyPlanLanes, previewDailyDispatch, requireDailyPlanBinding, requireDailyPlanScope,
+import { readAuthoritativeDailyPlan, requireDailyPlanBinding, requireDailyPlanScope,
   type DailyDispatchDraft } from "./daily-plan-dispatch.js";
 import {
   alreadyRemoved, collaborationWorkerChanges, hasTrackedWorkerPath, inspectWorktreeRetention, prepareWorkerWorktree, removeWorkerWorktree,
@@ -1044,12 +1044,7 @@ export class HermesWorktreeService implements TaskDelegation {
   }
 
   async dailyDispatchPreview(authorizeJournal?: () => void) {
-    const workspaceId = this.store.workspaces.snapshot().selected?.id;
-    const lanes = dailyPlanLanes(this.store, this.database);
-    const profiles = await Promise.all(lanes.map(name => this.workers?.qualify(name)));
-    if (this.store.workspaces.snapshot().selected?.id !== workspaceId) return;
-    const qualified = profiles.flatMap(profile => profile && this.workers?.matches(profile) ? [profile] : []);
-    const preview = previewDailyDispatch(this.store, this.database, this.board, { qualified });
+    const preview = await readAuthoritativeDailyPlan(this.store, this.database, this.board, this.workers);
     if (authorizeJournal && preview?.journal) {
       const { scope, entries } = preview.journal;
       authorizeJournal();

@@ -9,6 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { createPraxisMcpServer } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
+import { readAuthoritativeDailyPlan } from "../packages/shell/dist/daily-plan-dispatch.js";
 import { previewDay } from "../packages/shell/dist/daily-plan-view.js";
 import { startShell, stopProcess } from "./runtime/hermes-fixture.mjs";
 
@@ -101,6 +102,25 @@ test("MCP reads the selected workspace's authoritative Daily plan through an exp
   assert.equal(noPlan.workspace, desktop.workspace);
   assert.equal(noPlan.zone, desktop.zone);
   assert.deepEqual(noPlan.tickets, desktop.tickets);
+
+  const now = Date.now();
+  await writeFile(join(root, "daily-plan-dispatch.json"), JSON.stringify({
+    version: 1, workspaceId, zone: "Europe/Mariehamn", enabled: false, lane: "fixture-worker",
+    opensAt: new Date(now - 60_000).toISOString(), closesAt: new Date(now + 3_600_000).toISOString(),
+    budget: { period: "fixture-period", currency: "USD", allowanceMicros: 1_000_000 },
+    tickets: [{ ticketId: "fixture:t_aabbccdd", repositoryId: "repository_12345678-2222-4333-8444-555555555555",
+      checkoutId: "checkout_12345678-2222-4333-8444-555555555555", base: "refs/heads/main", revision: "a".repeat(40),
+      paths: ["private-config-path"], acceptance: ["Fixture criterion"], priority: 1, minutes: 20, costMicros: 0 }],
+  }));
+  const emptyBoard = { intakeBoard: "fixture", worktreeBoard: "fixture", observePreparedWorktrees: () => new Map() };
+  project = () => readAuthoritativeDailyPlan(store, database, emptyBoard);
+  const configured = await read(workspaceId);
+  const ownerView = (await project()).view;
+  assert.equal(configured.availability, "configured", "An advisory plan is visible with dispatch disabled");
+  assert.equal(configured.zone, ownerView.zone);
+  assert.deepEqual(configured.tickets.map(({ id, decision }) => ({ id, decision })),
+    ownerView.tickets.map(({ id, decision }) => ({ id, decision })));
+  assert.doesNotMatch(JSON.stringify(configured), /private-config-path|Fixture criterion/);
 
   const origin = Date.parse("2026-12-05T07:00:00Z");
   const scheduled = previewDay("Dashboard workspace", origin, "Europe/Mariehamn", {

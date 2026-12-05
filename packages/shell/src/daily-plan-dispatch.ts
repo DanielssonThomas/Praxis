@@ -9,6 +9,7 @@ import { planResourceConflict, planResourceScope, workerDispatchScope, type Mana
 import { z } from "zod";
 import { formatPlanForecast, previewDay, type DailyNativeRun, type DailyPlanView } from "./daily-plan-view.js";
 import { planDay, type DayInput, type PlanTicket } from "./daily-plan.js";
+import type { WorkerProfileAuthority } from "./manager-delegation.js";
 import { delegationRequest } from "./task-approval.js";
 
 const localId = z.string().regex(/^[A-Za-z0-9_-]{1,96}$/);
@@ -57,10 +58,20 @@ function readAuthority(database: string, workspaceRoot: string): Authority | und
   } catch { return; }
 }
 
-export function dailyPlanLanes(store: OperationalStore, database: string): string[] {
+function dailyPlanLanes(store: OperationalStore, database: string): string[] {
   const selected = store.workspaces.snapshot().selected;
   const authority = selected && readAuthority(database, selected.root);
   return authority?.version === 2 && authority.workspaceId === selected?.id && authority.enabled ? authority.lanes : [];
+}
+
+export async function readAuthoritativeDailyPlan(store: OperationalStore, database: string, board: Board,
+  workers?: Pick<WorkerProfileAuthority, "qualify" | "matches">) {
+  const workspaceId = store.workspaces.snapshot().selected?.id;
+  if (!workspaceId) return;
+  const profiles = await Promise.all(dailyPlanLanes(store, database).map((name) => workers?.qualify(name)));
+  if (store.workspaces.snapshot().selected?.id !== workspaceId) return;
+  const qualified = profiles.flatMap((profile) => profile && workers?.matches(profile) ? [profile] : []);
+  return previewDailyDispatch(store, database, board, { qualified });
 }
 
 function boundTicket(store: OperationalStore, board: Board, workspaceId: string, id: string) {
