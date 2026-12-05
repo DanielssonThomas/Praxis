@@ -11,6 +11,7 @@ import {
   contractVersion,
   eventIdSchema,
   eventSchema,
+  operationIdSchema,
   principalIdSchema,
   runtimeSessionSnapshotSchema,
   sessionIdSchema,
@@ -24,7 +25,7 @@ import { hermesAssignmentSchema, inspectNativeWorktree } from "@praxis/hermes-ru
 import type { HermesRuntime } from "@praxis/hermes-runtime";
 import { reportDaysSchema, reportMetrics, type ReportDays, type ReportMetric } from "@praxis/settings";
 import { desktopPresentationSchema, desktopTargetSchema, OperationalStoreError, workerReportPageSchema } from "@praxis/state";
-import type { DesktopPresentationRequest, OperationalStore } from "@praxis/state";
+import type { DesktopPresentationRequest, OperationalStore, StorageReviewReceipt, WorkerReviewManager } from "@praxis/state";
 import { z } from "zod";
 import { MemoryError, memoryId, recordMemorySchema, retrieveMemorySchema } from "./memory.js";
 import { ProjectMemory } from "./memory.js";
@@ -77,6 +78,7 @@ const grantSchema = z.strictObject({
   storageWorkspaces: z.array(workspaceIdSchema).max(16).refine(
     (ids) => new Set(ids).size === ids.length, "Storage workspace grants must be unique",
   ).optional(),
+  storageReviewWorkspaces: z.array(workspaceIdSchema).max(16).refine(ids => new Set(ids).size === ids.length).optional(),
   presentation: z.array(z.strictObject({ workspaceId: workspaceIdSchema,
     targets: z.array(desktopTargetSchema).min(1).max(desktopTargetSchema.options.length)
       .refine((targets) => new Set(targets).size === targets.length),
@@ -162,6 +164,8 @@ interface Options {
   skills?: { service: CuratedSkills; curatorPrincipalId: string };
   settingsPath?: string;
   requestPreparedWorkerReview?: RequestPreparedWorkerReview;
+  requestWorkspaceStorageReview?: (input: { workspaceId: WorkspaceId; receiptId: ReturnType<typeof operationIdSchema.parse>;
+    manager: WorkerReviewManager }, authorize: () => void) => StorageReviewReceipt | undefined;
   readDailyPlan?: (workspaceId: WorkspaceId) => Promise<Record<string, unknown> | undefined>;
   readInstallationReports?: (days: ReportDays, metrics: ReportMetric[]) => Promise<Record<string, unknown>>;
 }
@@ -312,7 +316,7 @@ async function captureManaged(store: OperationalStore, board: NonNullable<Option
 }
 
 function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, workspaceManager, workspaceBoard, readDailyPlan,
-  ownerHandoff, requestPreparedWorkerReview, readInstallationReports }: Options,
+  ownerHandoff, requestPreparedWorkerReview, readInstallationReports, requestWorkspaceStorageReview }: Options,
   grant: Grant, curator: Grant | undefined, managed: boolean, isCurrent: () => boolean): McpServer {
   const mcp = new McpServer({ name: "praxis", version: "1.0.0" });
   const changed = () => new ToolError("forbidden", "The MCP authority changed. Reconnect with the current grant.");
@@ -422,6 +426,34 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
       const receipt = store.desktopPresentation.read(grant, workspaceId, submissionId, mayPresent);
       if (!receipt) throw forbidden();
       return receipt;
+    }));
+  }
+  if (!managed && ownerHandoff && requestWorkspaceStorageReview && grant.principalId === workspaceManager &&
+      grant.storageReviewWorkspaces?.length) {
+    const authorizeWorkspace = (workspaceId: WorkspaceId) => {
+      if (!grant.storageReviewWorkspaces?.includes(workspaceId) || store.workspaces.snapshot().selected?.id !== workspaceId) {
+        throw new ToolError("forbidden", "Workspace storage review is outside the current Manager grant.");
+      }
+    };
+    mcp.registerTool("request_workspace_storage_review", {
+      description: "Request operator review for one bounded observation of the selected workspace's storage. No files are changed.",
+      inputSchema: z.strictObject({ workspaceId: workspaceIdSchema, submissionId: eventIdSchema }),
+      annotations: { destructiveHint: false, idempotentHint: true },
+    }, ({ workspaceId, submissionId }) => answer(() => {
+      authorizeWorkspace(workspaceId);
+      const manager = { principalId: grant.principalId, grantDigest: workerReviewGrantDigest(grant) };
+      const receiptId = operationIdSchema.parse("operation_storage_review_" + workerReviewGrantDigest([manager, workspaceId, submissionId]));
+      const review = requestWorkspaceStorageReview({ workspaceId, receiptId, manager }, authorize);
+      if (!review) throw new ToolError("unavailable", "The workspace observation review could not be recorded.");
+      return review;
+    }));
+    mcp.registerTool("read_workspace_storage_review", {
+      description: "Read a recorded workspace storage review receipt without advancing the observation.",
+      inputSchema: z.strictObject({ workspaceId: workspaceIdSchema, receiptId: operationIdSchema }),
+      annotations: { readOnlyHint: true },
+    }, ({ workspaceId, receiptId }) => answer(() => {
+      authorizeWorkspace(workspaceId);
+      return required(store.workspaceStorageReviews.read(workspaceId, receiptId));
     }));
   }
   mcp.registerTool("inspect_task", {

@@ -12,7 +12,7 @@ import { HermesKanban } from "@praxis/kanban";
 import { managerOwnerBinding, managerOwnerProof } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
 import { defaultReportPreferences, updateSettings } from "@praxis/settings";
-import { stopProcess } from "./runtime/hermes-fixture.mjs";
+import { startShell, stopProcess } from "./runtime/hermes-fixture.mjs";
 import { populateReports } from "./fixtures/reports.mjs";
 
 test("the detached managed layout scopes planner, installation reports and signed Manager worker reviews", async (t) => {
@@ -22,12 +22,17 @@ test("the detached managed layout scopes planner, installation reports and signe
   const home = join(managed, "hermes-manager");
   const workspace = join(root, "workspace");
   for (const directory of [join(host, "app"), home, workspace]) await mkdir(directory, { recursive: true });
+  for (const area of ["worktrees", "artifacts", "cache"]) await mkdir(join(workspace, "praxis", area), { recursive: true });
+  const retained = join(workspace, "praxis", "cache", "retain.txt");
+  await writeFile(retained, "preserve");
   const links = [[resolve("scripts"), join(host, "setup")], [resolve("node_modules"), join(host, "node_modules")]];
   let child;
+  let localHost;
   const clients = [];
   t.after(async () => {
     await Promise.all(clients.map((client) => client.close()));
     await stopProcess(child);
+    await stopProcess(localHost?.processHandle);
     for (const [, path] of links) {
       await unlink(path).catch((error) => { if (error.code !== "ENOENT") throw error; });
     }
@@ -58,7 +63,7 @@ test("the detached managed layout scopes planner, installation reports and signe
   await writeFile(authority, JSON.stringify({
     schemaVersion: 1, database, grants: [
       { principalId, tokenDigest: digest(managerToken), taskIds: [], sessions: [], actionKinds: [], dailyPlanWorkspaces: [workspaceId],
-        workerControl: [{ workspaceId, actions: ["message"] }] },
+        workerControl: [{ workspaceId, actions: ["message"] }], storageWorkspaces: [workspaceId], storageReviewWorkspaces: [workspaceId] },
       { principalId: "principal_observer", tokenDigest: digest(observerToken), taskIds: [], sessions: [], actionKinds: [],
         workerControl: [{ workspaceId, actions: ["message", "stop"] }] },
     ],
@@ -114,6 +119,49 @@ test("the detached managed layout scopes planner, installation reports and signe
   assert.equal(plan.tickets[0].id, "default:t_aabbccdd");
   assert.doesNotMatch(JSON.stringify(plan), /private-config-path|Private criterion|"dispatch"/);
   assert.equal((await read(observer)).isError, true);
+
+  const requestedStorage = { workspaceId, submissionId: "event_storage_review_fixture" };
+  const storageRequest = (client, args = requestedStorage) => client.callTool({ name: "request_workspace_storage_review", arguments: args });
+  assert.equal((await storageRequest(observer)).isError, true);
+  assert.equal((await storageRequest(managerClient, { ...requestedStorage, workspaceId: "workspace_foreign" })).structuredContent?.code, "forbidden");
+  const storageReview = (await storageRequest(managerClient)).structuredContent;
+  assert.equal(storageReview.state, "pending");
+  assert.deepEqual((await storageRequest(managerClient)).structuredContent, storageReview);
+  const observation = async () => (await managerClient.callTool({ name: "inspect_workspace_storage", arguments: { workspaceId } })).structuredContent;
+  assert.equal((await observation()).current, null);
+  const startLocal = () => startShell(root, { PRAXIS_MCP_CONFIG_FILE: authority, PRAXIS_OPERATOR_TOKEN_DIGEST: ownerSecret,
+    PRAXIS_MANAGED_HOME: managed, PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID: principalId, PRAXIS_HERMES_ORIGIN: origin,
+    PRAXIS_HERMES_API_KEY: manager.gateway });
+  localHost = await startLocal();
+  const decideStorage = (body, credential = operatorToken) => fetch(new URL("/api/workspaces/storage/review", localHost.origin), {
+    method: body === undefined ? "GET" : "POST",
+    headers: { Authorization: "Bearer " + credential, Origin: new URL(localHost.origin).origin, "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  assert.equal((await decideStorage(undefined, managerToken)).status, 401);
+  assert.deepEqual((await (await decideStorage()).json()).receipts, [storageReview]);
+  await stopProcess(localHost.processHandle);
+  localHost = await startLocal();
+  assert.deepEqual((await (await decideStorage()).json()).receipts, [storageReview]);
+  const approval = { workspaceId, receiptId: storageReview.receiptId, digest: storageReview.digest, choice: "approve" };
+  const decision = await decideStorage(approval);
+  assert.equal(decision.status, 200);
+  assert.equal((await decision.json()).receipts[0].state, "observed");
+  assert.equal((await decideStorage(approval)).status, 409);
+  assert.equal((await observation()).current.protectedBytes, 8);
+  assert.equal(await readFile(retained, "utf8"), "preserve");
+  const secondReview = (await storageRequest(managerClient, { ...requestedStorage, submissionId: "event_storage_review_changed" })).structuredContent;
+  assert.equal(secondReview.state, "pending");
+  const refresh = await fetch(new URL("/api/workspaces/storage", localHost.origin), {
+    method: "POST",
+    headers: { Authorization: "Bearer " + operatorToken, Origin: new URL(localHost.origin).origin, "Content-Type": "application/json" },
+    body: JSON.stringify({ workspaceId, refresh: true }),
+  });
+  assert.equal(refresh.status, 200);
+  const newer = (await refresh.json()).current.scanId;
+  const changedDecision = await decideStorage({ ...approval, receiptId: secondReview.receiptId, digest: secondReview.digest });
+  assert.equal((await changedDecision.json()).receipts[0].state, "changed");
+  assert.equal((await observation()).current.scanId, newer);
 
   const reviewTool = "request_prepared_worker_review";
   assert.ok((await managerClient.listTools()).tools.some(({ name }) => name === reviewTool));

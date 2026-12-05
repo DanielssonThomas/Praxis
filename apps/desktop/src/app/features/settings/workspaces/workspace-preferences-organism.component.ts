@@ -9,11 +9,12 @@ import { ProjectPreparationMolecule } from "../../../ui/project-preparation/proj
 import { RepositoryDiscoveryMolecule } from "../../../ui/repository-discovery/repository-discovery-molecule.component";
 import { RepositoryRelocationMolecule } from "../../../ui/repository-relocation/repository-relocation-molecule.component";
 import { ProjectKnowledgeMolecule } from "./project-knowledge-molecule.component";
+import { WorkspaceStorageReviewMolecule } from "./workspace-storage-review-molecule.component";
 
 @Component({
   selector: "praxis-workspace-preferences",
   imports: [ButtonAtom, OperatorUnlockMolecule, RepositoryDiscoveryMolecule, RepositoryRelocationMolecule,
-    ProjectKnowledgeMolecule, ProjectPreparationMolecule, PreparedWorkerMolecule],
+    ProjectKnowledgeMolecule, ProjectPreparationMolecule, PreparedWorkerMolecule, WorkspaceStorageReviewMolecule],
   templateUrl: "./workspace-preferences-organism.component.html",
   styleUrl: "./workspace-preferences-organism.component.css",
 })

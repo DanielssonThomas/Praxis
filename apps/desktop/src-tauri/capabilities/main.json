@@ -28,7 +28,7 @@
     "allow-workspace-project-knowledge",
     "allow-read-workspace-registry", "allow-unlock-workspace-registry",
     "allow-create-workspace", "allow-select-workspace", "allow-choose-workspace-onboarding",
-    "allow-workspace-relocation",
+    "allow-workspace-relocation", "allow-workspace-storage-review",
     "allow-pick-workspace-root",
     "allow-read-provider-investigation", "allow-unlock-provider-investigation",
     "allow-decide-provider-investigation", "allow-revoke-provider-investigation", "allow-run-provider-investigation",

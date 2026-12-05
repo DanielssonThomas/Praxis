@@ -1,0 +1,26 @@
+<button praxisButton type="button" [disabled]="busy()" [attr.aria-expanded]="expanded()"
+  (click)="toggle()">{{ expanded() ? "Hide storage observations" : "Review storage observations" }}</button>
+@if (expanded()) {
+  <section aria-label="Workspace storage observations">
+    <button praxisButton type="button" [disabled]="busy()" (click)="refresh()">Refresh storage reviews</button>
+    <p role="status">{{ status() }}</p>
+    @for (receipt of receipts(); track receipt.receiptId) {
+      @if (receipt.workspaceId === workspaceId()) {
+        <article>
+          <strong>{{ labels[receipt.state] }}</strong>
+          <p>Requested by <code>{{ receipt.requestedBy }}</code></p>
+          @if (receipt.observation; as observation) {
+            <p>{{ observation.measuredTargets }} of {{ observation.totalTargets }} targets measured · {{ observation.status }}</p>
+          }
+          @if (receipt.state === "pending") {
+            <p>Observe one bounded pass of this workspace's recorded worktree, artifact and cache storage.</p>
+            <button praxisButton type="button" [disabled]="busy()" (click)="decide(receipt, 'approve')">Approve observation pass</button>
+            <button praxisButton type="button" [disabled]="busy()" (click)="decide(receipt, 'deny')">Deny observation</button>
+          }
+        </article>
+      }
+    } @empty {
+      @if (!busy() && !status()) { <p>No storage observations requested for this workspace.</p> }
+    }
+  </section>
+}

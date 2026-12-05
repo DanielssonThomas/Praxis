@@ -9,6 +9,8 @@ import { ActivityOperations, initializeActivityOperations } from "./activity-ope
 import { DesktopPresentation, initializeDesktopPresentation } from "./desktop-presentation.js";
 export { desktopPresentationSchema, desktopTargetSchema } from "./desktop-presentation.js";
 export type { DesktopPresentationRequest } from "./desktop-presentation.js";
+import { initializeWorkspaceStorageReviews, WorkspaceStorageReviews } from "./workspace-storage-review.js";
+export type { StorageReviewReceipt } from "./workspace-storage-review.js";
 import { initializeIntake, TicketIntakeLedger } from "./ticket-intake.js";
 import {
   actionIdSchema,
@@ -200,6 +202,18 @@ export class OperationalStore {
       this.#activityOperations = new ActivityOperations(this.#database, fn => this.#transaction(fn));
     }
     return this.#activityOperations;
+  }
+
+  #workspaceStorageReviews?: WorkspaceStorageReviews;
+  get workspaceStorageReviews(): WorkspaceStorageReviews {
+    if (!this.#workspaceStorageReviews) {
+      const storage = this.workspaces.storage;
+      const activity = this.activityOperations;
+      this.#transaction(() => initializeWorkspaceStorageReviews(this.#database));
+      this.#workspaceStorageReviews = new WorkspaceStorageReviews(this.#database, fn => this.#transaction(fn), storage,
+        activity, id => this.workspaces.snapshot().selected?.id === id);
+    }
+    return this.#workspaceStorageReviews;
   }
 
   get ticketIntake(): TicketIntakeLedger {

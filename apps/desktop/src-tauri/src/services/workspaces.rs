@@ -1,4 +1,7 @@
 use crate::models::workflow_error::{WorkflowError, WorkflowErrorCode};
+use crate::models::workspace_storage_review::{
+    WorkspaceStorageReviewRequest, WorkspaceStorageReviewView,
+};
 use crate::models::workspaces::{
     ChooseWorkspaceOnboarding, CreateWorkspace, SelectWorkspace, WorkspaceFailure,
     WorkspaceRegistry,
@@ -71,6 +74,42 @@ pub(crate) fn require_session(sessions: &OperatorSessions) -> Result<HeaderValue
             "Enter the operator credential to manage workspaces.",
         )
     })
+}
+
+pub(crate) async fn review_storage(
+    client: &HostClient,
+    host: &ManagedHost,
+    sessions: &OperatorSessions,
+    request: WorkspaceStorageReviewRequest,
+) -> Result<WorkspaceStorageReviewView, WorkflowError> {
+    let method = match request {
+        WorkspaceStorageReviewRequest::Read => Method::GET,
+        WorkspaceStorageReviewRequest::Decide { .. } => Method::POST,
+    };
+    let builder = client
+        .request(host, method, "/api/workspaces/storage/review")?
+        .header(AUTHORIZATION, require_session(sessions)?)
+        .timeout(Duration::from_secs(30));
+    let builder = match request {
+        WorkspaceStorageReviewRequest::Read => builder,
+        WorkspaceStorageReviewRequest::Decide { decision } => builder.json(&decision),
+    };
+    let response = builder.send().await.map_err(transport_error)?;
+    match response.status() {
+        StatusCode::OK => Ok(read_json(response, RESPONSE_LIMIT).await?),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            sessions.clear(SCOPE);
+            Err(rejected_credential())
+        }
+        StatusCode::CONFLICT => Err(WorkflowError::new(
+            WorkflowErrorCode::Conflict,
+            "The storage observation review changed. Refresh the selected workspace.",
+        )),
+        _ => Err(WorkflowError::new(
+            WorkflowErrorCode::Unavailable,
+            "The workspace storage review is unavailable.",
+        )),
+    }
 }
 
 async fn request(
