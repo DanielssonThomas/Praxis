@@ -130,11 +130,32 @@
             <p>The verified Hermes worker runtime is staged.
               @if (current.managerReady) { Activation requires a separate review. }
             </p>
+            @if (runtime.directory; as directory) { <p>Runtime folder <code>{{ directory }}</code></p> }
           }
           @default { <p>The reviewed Hermes worker runtime is needed for prepared Jira work and native worker controls.</p> }
         }
-        @if (current.managerReady && runtime.status === 'unavailable') {
+        @if (current.managerReady && runtime.status === 'unavailable' && !runtimeDestination()) {
           <button praxisButton type="button" [disabled]="busy()" (click)="stageReviewedHermes()">Approve staging the worker runtime</button>
+        }
+        @if (current.managerReady && runtime.status !== 'active') {
+          <button praxisButton type="button" [disabled]="busy()" (click)="chooseHermesRuntimeFolder()">Choose runtime folder</button>
+          @if (runtimeDestination(); as destination) {
+            <section aria-label="Review runtime storage">
+              <p>Runtime folder <code>{{ destination.directory }}</code></p>
+              <dl>
+                <dt>Available space</dt><dd>{{ runtimeSpace(destination.availableBytes) }}</dd>
+                <dt>Required runtime space</dt><dd>{{ runtimeSpace(destination.requiredBytes) }}</dd>
+                <dt>Estimated peak during installation</dt><dd>{{ runtimeSpace(destination.temporaryPeakBytes) }}</dd>
+              </dl>
+              @if (destination.approval) {
+                <button praxisButton type="button" [disabled]="busy()" (click)="stageReviewedHermes(destination)">
+                  Approve staging in this folder
+                </button>
+              } @else {
+                <p>Choose a volume with enough space for the installation peak.</p>
+              }
+            </section>
+          }
         }
         @if (!current.managerReady && runtime.status !== 'active' && current.hermesReady) {
           <label>

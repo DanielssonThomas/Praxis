@@ -7,7 +7,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isMap, parseDocument } from "yaml";
 import { applyDispatcherTransfer, reviewDispatcherTransfer } from "./desktop-dispatcher-transfer.mjs";
-import { hermesPython, stagedHermesWorkerRuntime } from "./desktop-setup-hermes.mjs";
+import { hermesPython, stagedHermesWorkerOwner } from "./desktop-setup-hermes.mjs";
+import { readExternalRuntimeStage } from "./desktop-setup-runtime-destination.mjs";
 import { run } from "./desktop-setup-downloads.mjs";
 import { workerProfile } from "./desktop-setup-profiles.mjs";
 import { ownsSharedCodexProfile, sharedCodexProfileDirectory } from "./desktop-setup-shared-codex.mjs";
@@ -35,9 +36,11 @@ function installationBinding(root, state) {
     state.managerProfile, state.manager?.port, state.worker?.port, state.operatorToken])).digest("hex");
 }
 
-function workerRuntimeIdentity(root, binary) {
+function workerRuntimeIdentity(root, binary, state, externalStage) {
   if (typeof binary !== "string" || !isAbsolute(binary)) throw unavailable();
-  const child = relative(root, binary);
+  const stage = externalStage && readExternalRuntimeStage(root, state, externalStage);
+  if (stage && stage.binary !== binary) throw unavailable();
+  const child = relative(stage?.folder.directory ?? root, binary);
   if (!child || isAbsolute(child) || child === ".." || child.startsWith(".." + sep)) throw unavailable();
   const scripts = dirname(binary);
   const source = dirname(dirname(scripts));
@@ -52,7 +55,9 @@ function workerRuntimeIdentity(root, binary) {
     if (path !== source) identity.push(stat.size, stat.mtimeNs, stat.ctimeNs);
     return identity.map(String);
   });
-  return { binary, python, image, source, identity: createHash("sha256").update(JSON.stringify(files)).digest("hex") };
+  return { binary, python, image, source,
+    identity: createHash("sha256").update(JSON.stringify(stage ? [files, externalStage] : files)).digest("hex"),
+    ...(stage && { externalStage }) };
 }
 
 function sealRuntime(root, state, row, runtime) {
@@ -63,7 +68,7 @@ function sealRuntime(root, state, row, runtime) {
 
 function journalRuntime(root, state, row) {
   if (!row?.workerRuntime) return;
-  const runtime = workerRuntimeIdentity(root, row.runtimeBinary);
+  const runtime = workerRuntimeIdentity(root, row.runtimeBinary, state, row.runtimeExternalStage);
   if (runtime.identity !== row.workerRuntime || sealRuntime(root, state, row, runtime) !== row.runtimeSeal) throw unavailable();
   return runtime;
 }
@@ -103,7 +108,7 @@ function readJournal(root, installation) {
   if (row.schemaVersion !== 1 || row.installation !== installation || !digest.test(row.id) || !digest.test(row.scope) || !digest.test(row.proof) ||
       !phases.has(row.phase) || !digest.test(row.owners?.board) ||
       (row.workerRuntime !== undefined && (!digest.test(row.workerRuntime) || !digest.test(row.runtimeSeal))) ||
-      (row.workerRuntime === undefined && (row.runtimeBinary !== undefined || row.runtimeSeal !== undefined)) ||
+      (row.workerRuntime === undefined && (row.runtimeBinary !== undefined || row.runtimeSeal !== undefined || row.runtimeExternalStage !== undefined)) ||
       (row.owners.queue !== undefined && !digest.test(row.owners.queue)) || !roles.every(role =>
         digest.test(row.owners?.[role]?.binding) && digest.test(row.owners?.[role]?.incarnation))) throw unavailable();
   return row;
@@ -135,6 +140,7 @@ function buildJournal(root, state, verify, installation, runtime) {
     async write(row) {
       const sealed = { ...row, schemaVersion: 1, installation,
         ...(runtime && { runtimeBinary: runtime.binary, runtimeSeal: sealRuntime(root, state, row, runtime) }) };
+      if (runtime?.externalStage) sealed.runtimeExternalStage = runtime.externalStage;
       await replaceFile(path, readFile(path, true), JSON.stringify(sealed) + "\n", verify);
       current = sealed;
     },
@@ -191,14 +197,15 @@ export function managedDispatcherTransfer({ root, boardHome, state, binary, rele
         current.operatorToken !== state.operatorToken) throw unavailable();
     const installation = installationBinding(root, current);
     const existing = readJournal(root, installation);
-    const staged = existing ? undefined : await stagedHermesWorkerRuntime(root);
-    const runtime = existing ? journalRuntime(root, current, existing) : staged && workerRuntimeIdentity(root, staged);
+    const staged = existing ? undefined : await stagedHermesWorkerOwner(root, current);
+    const runtime = existing ? journalRuntime(root, current, existing)
+      : staged && workerRuntimeIdentity(root, staged.binary, current, staged.externalStage);
     const owners = roles.map(role => join(directories[role], ".praxis-codex-owner"));
     const ownerSnapshots = owners.map(path => readFile(path));
     function verify() {
       workspace.verify();
       if (readFile(connection) !== snapshot || owners.some((path, index) => readFile(path) !== ownerSnapshots[index])) throw unavailable();
-      if (runtime && workerRuntimeIdentity(root, runtime.binary).identity !== runtime.identity) throw unavailable();
+      if (runtime && workerRuntimeIdentity(root, runtime.binary, current, runtime.externalStage).identity !== runtime.identity) throw unavailable();
     }
     const verified = await Promise.all(roles.map(role => ownsSharedCodexProfile(current, profiles[role])));
     if (!verified.every(Boolean)) throw unavailable();

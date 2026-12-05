@@ -12,6 +12,7 @@ export const commands = {
 	retryHost: (options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("retry_host", undefined, options)),
 	setupEnvironment: (options?: InvokeOptions) => typedError<SetupEnvironment, IpcError>(__TAURI_INVOKE("setup_environment", undefined, options)),
 	inspectSetup: (options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("inspect_setup", undefined, options)),
+	pickHermesWorkerDestination: (options?: InvokeOptions) => typedError<HermesWorkerDestinationReview_Serialize | null, WorkflowError>(__TAURI_INVOKE("pick_hermes_worker_destination", undefined, options)),
 	hermesRecovery: (approved: boolean, options?: InvokeOptions) => typedError<HermesRecoveryStatus, IpcError>(__TAURI_INVOKE("hermes_recovery", { approved }, options)),
 	applySetup: (request: SetupRequest_Deserialize, progress: Channel<SetupProgress>, options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("apply_setup", { request, progress }, options)),
 	setupModelCatalog: (request: SetupCatalogRequest_Deserialize, options?: InvokeOptions) => typedError<SetupModelCatalog_Serialize, IpcError>(__TAURI_INVOKE("setup_model_catalog", { request }, options)),
@@ -808,10 +809,36 @@ export type HeldTicketSelection = {
 
 export type HermesRecoveryStatus = "unavailable" | "available" | "ready" | "failed";
 
+export type HermesWorkerDestinationReview = HermesWorkerDestinationReview_Serialize | HermesWorkerDestinationReview_Deserialize;
+
+export type HermesWorkerDestinationReview_Deserialize = {
+	directory: string,
+	availableBytes: string,
+	requiredBytes: string,
+	temporaryPeakBytes: string,
+	approval?: string | null,
+};
+
+export type HermesWorkerDestinationReview_Serialize = {
+	directory: string,
+	availableBytes: string,
+	requiredBytes: string,
+	temporaryPeakBytes: string,
+	approval: string | null,
+};
+
 export type HermesWorkerRuntimeChoice = "stage" | "use";
 
-export type HermesWorkerRuntimeReview = {
+export type HermesWorkerRuntimeReview = HermesWorkerRuntimeReview_Serialize | HermesWorkerRuntimeReview_Deserialize;
+
+export type HermesWorkerRuntimeReview_Deserialize = {
 	status: HermesWorkerRuntimeStatus,
+	directory?: string | null,
+};
+
+export type HermesWorkerRuntimeReview_Serialize = {
+	status: HermesWorkerRuntimeStatus,
+	directory?: string,
 };
 
 export type HermesWorkerRuntimeStatus = "unavailable" | "staged" | "active";
@@ -2816,7 +2843,7 @@ export type SetupInventory_Deserialize = {
 	systemNodeVersion?: string | null,
 	hermesVersion?: string | null,
 	hermesMinimumVersion: string,
-	hermesWorkerRuntime?: HermesWorkerRuntimeReview | null,
+	hermesWorkerRuntime?: HermesWorkerRuntimeReview_Deserialize | null,
 	hermesReady: boolean,
 	hermesUpdateRequired: boolean,
 	hermesCodexSignIn: boolean,
@@ -2847,7 +2874,7 @@ export type SetupInventory_Serialize = {
 	systemNodeVersion: string | null,
 	hermesVersion: string | null,
 	hermesMinimumVersion: string,
-	hermesWorkerRuntime: HermesWorkerRuntimeReview | null,
+	hermesWorkerRuntime: HermesWorkerRuntimeReview_Serialize | null,
 	hermesReady: boolean,
 	hermesUpdateRequired: boolean,
 	hermesCodexSignIn: boolean,
@@ -2949,6 +2976,7 @@ export type SetupRequest_Deserialize = {
 	connectionUpdate?: boolean | null,
 	guidedWorker?: string | null,
 	hermesWorkerRuntime?: HermesWorkerRuntimeChoice | null,
+	hermesWorkerDestination?: string | null,
 };
 
 export type SetupRequest_Serialize = {
@@ -2958,6 +2986,7 @@ export type SetupRequest_Serialize = {
 	connectionUpdate?: boolean,
 	guidedWorker?: string,
 	hermesWorkerRuntime?: HermesWorkerRuntimeChoice,
+	hermesWorkerDestination?: string,
 };
 
 export type StorageObservationStatus = "scanning" | "partial" | "complete";

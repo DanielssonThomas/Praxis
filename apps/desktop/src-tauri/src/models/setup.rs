@@ -22,6 +22,18 @@ pub(crate) struct SetupRequest {
     pub(crate) guided_worker: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) hermes_worker_runtime: Option<HermesWorkerRuntimeChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) hermes_worker_destination: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct HermesWorkerDestinationReview {
+    directory: String,
+    available_bytes: String,
+    required_bytes: String,
+    temporary_peak_bytes: String,
+    pub(crate) approval: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize, Type)]
@@ -35,6 +47,8 @@ pub(crate) enum HermesWorkerRuntimeChoice {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct HermesWorkerRuntimeReview {
     status: HermesWorkerRuntimeStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    directory: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Type)]

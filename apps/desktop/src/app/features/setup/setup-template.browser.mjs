@@ -45,6 +45,8 @@ function installFixture(options = {}) {
   let setupRequest = null;
   const setupProgress = [];
   let finishSetup;
+  let runtimeDestination;
+  const runtimeDestinations = [...(options.runtimeDestinations ?? [])];
   let settleConnection;
   let signInProgress;
   let finishSignIn;
@@ -100,6 +102,8 @@ function installFixture(options = {}) {
           }
           if (inventory) return inventory;
           throw new Error("Fixture uses manual setup");
+        case "pick_hermes_worker_destination":
+          return runtimeDestination = runtimeDestinations.shift() ?? null;
         case "test_setup_connection":
           if (args.request.kind === "ollama") {
             return { status: "usable", models: [{ id: "local-a:latest", efforts: [] }], message: null };
@@ -114,7 +118,8 @@ function installFixture(options = {}) {
           }
           setupProgress.push(args.progress);
           if (setupRequest.hermesWorkerRuntime === "stage") {
-            inventory = { ...inventory, hermesWorkerRuntime: { status: "staged" } };
+            const directory = setupRequest.hermesWorkerDestination && runtimeDestination?.directory;
+            inventory = { ...inventory, hermesWorkerRuntime: { status: "staged", ...(directory && { directory }) } };
             return inventory;
           }
           if (!inventory.hermesReady) args.progress?.onmessage("downloadingHermes");
@@ -1075,6 +1080,39 @@ test("Windows Setup keeps worker runtime staging separate from an existing conne
   await choice.check();
   await fresh.getByRole("button", { name: "Approve and set up" }).click();
   assert.equal(await fresh.evaluate(() => window.setupFixture.setupRequest().hermesWorkerRuntime), "use");
+});
+
+test("Windows runtime storage shows available and peak space before signing off on the chosen volume", async (t) => {
+  const site = "D:\\Praxis runtime files";
+  const estimate = { directory: site, requiredBytes: "1100000000", temporaryPeakBytes: "1500000000" };
+  const page = await open(t, wide, "setup-select-runtime-storage", "", {
+    initialize: installFixture, workspaceConnected: false, initializeArg: {
+      inventory: { ...onboardingInventory, hermesVersion: "0.23.5", hermesReady: true,
+        hermesWorkerRuntime: { status: "unavailable" }, managerReady: true, workerReady: true, localAccessReady: true, provider: "ready" },
+      runtimeDestinations: [
+        { ...estimate, availableBytes: "1000000000", approval: null },
+        { ...estimate, availableBytes: "150000000000", approval: "signed-local-runtime-review" },
+      ],
+      host: "ready",
+    },
+  });
+  const choose = page.getByRole("button", { name: "Choose runtime folder", exact: true });
+  await choose.click();
+  const review = page.getByRole("region", { name: "Review runtime storage" });
+  await review.getByText("Choose a volume with enough space for the installation peak.").waitFor();
+  assert.equal(await review.getByRole("button", { name: "Approve staging in this folder" }).count(), 0);
+  assert.equal(await page.evaluate(() => window.setupFixture.setupCount), 0);
+  await choose.click();
+  await review.getByText(site, { exact: true }).waitFor();
+  await review.getByText("Available space", { exact: true }).waitFor();
+  await review.getByText("Required runtime space", { exact: true }).waitFor();
+  await review.getByText("Estimated peak during installation", { exact: true }).waitFor();
+  await review.getByRole("button", { name: "Approve staging in this folder" }).click();
+  await page.getByText(/verified Hermes worker runtime is staged/).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.setupFixture.setupRequest()), {
+    approved: true, provider: null, agentImport: null, hermesWorkerRuntime: "stage", hermesWorkerDestination: "signed-local-runtime-review",
+  });
+  assert.equal(await page.evaluate(() => window.setupFixture.setupCount), 1);
 });
 
 test("Setup reviews and clears imports before ordinary approval", async (t) => {

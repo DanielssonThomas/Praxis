@@ -18,6 +18,10 @@ const hermesRelease = {
 export const minimumHermesVersion = hermesRelease.version;
 const hermesSourceDirectory = (revision) => `hermes-agent-${revision}`;
 export const supportsReviewedHermesWorker = process.platform === "win32" && process.arch === "x64";
+
+export function reviewedHermesWorkerLauncher(directory) {
+  return join(directory, "source", hermesSourceDirectory(hermesRelease.revision), ".venv", "Scripts", "hermes.exe");
+}
 const portableHermesVersions = new Map([
   [hermesSourceDirectory(hermesRelease.revision), hermesRelease.version],
   [hermesSourceDirectory("caafe5389ae585ef77387a962aee05b1bcf17029"), "0.23.3"],
@@ -52,7 +56,7 @@ export async function findExecutable(name, extraDirectories = [], includePath = 
   return (await findExecutables(name, extraDirectories, includePath))[0];
 }
 
-async function download(artifact, target, limit) {
+async function download(artifact, target, limit, verifyOwner) {
   const url = new URL(artifact.url);
   if (url.protocol !== "https:" || !["github.com", "codeload.github.com"].includes(url.hostname)
       || !/^[0-9a-f]{64}$/.test(artifact.sha256)) throw new Error("Invalid pinned setup download.");
@@ -60,6 +64,7 @@ async function download(artifact, target, limit) {
   if (!response.ok || !response.body || new URL(response.url).protocol !== "https:") {
     throw new Error("The pinned setup download is unavailable.");
   }
+  verifyOwner?.();
   const hash = createHash("sha256");
   let size = 0;
   await pipeline(response.body, new Transform({
@@ -73,9 +78,11 @@ async function download(artifact, target, limit) {
   if (hash.digest("hex") !== artifact.sha256) throw new Error("The setup archive checksum did not match.");
 }
 
-async function unpack(artifact, temporary, destination, tar, limit) {
-  await download(artifact, temporary, limit);
+async function unpack(artifact, temporary, destination, tar, limit, verifyOwner) {
+  await download(artifact, temporary, limit, verifyOwner);
+  verifyOwner?.();
   await mkdir(destination, { recursive: true, mode: 0o700 });
+  if (verifyOwner && await realpath(destination) !== destination) throw new Error("The runtime extraction directory changed.");
   await run(tar, ["-xf", temporary, "-C", destination], { timeout: 120_000, windowsHide: true });
 }
 
@@ -189,15 +196,16 @@ export async function verifyReviewedHermesWorker(binary, probe) {
   }
 }
 
-export async function downloadHermes(directory, progress = () => {}) {
+export async function downloadHermes(directory, progress = () => {}, verifyOwner) {
   const tar = await tarExecutable();
   const sourceRoot = join(directory, "source");
   progress("downloadingHermes");
-  await unpack(hermesSourceArtifact, join(directory, "hermes.tar.gz"), sourceRoot, tar, 128 * 1024 * 1024);
+  await unpack(hermesSourceArtifact, join(directory, "hermes.tar.gz"), sourceRoot, tar, 128 * 1024 * 1024, verifyOwner);
   const source = join(sourceRoot, hermesSourceDirectory(hermesRelease.revision));
   const { packages } = JSON.parse(await readFile(join(source, "pm", "lock.json"), "utf8"));
   const platform = `${process.platform}-${process.arch}`;
   const conditionalOwner = supportsReviewedHermesWorker;
+  verifyOwner?.();
   if (conditionalOwner) await prepareConditionalTriageOwner(source);
   const uvArtifact = packages.uv.artifacts[platform];
   const pythonArtifact = packages.python.artifacts[platform];
@@ -206,8 +214,8 @@ export async function downloadHermes(directory, progress = () => {}) {
   const uvRoot = join(directory, "uv");
   const windows = process.platform === "win32";
   progress("downloadingPython");
-  await unpack(uvArtifact, join(directory, windows ? "uv.zip" : "uv.tar.gz"), uvRoot, tar, 64 * 1024 * 1024);
-  await unpack(pythonArtifact, join(directory, "python.tar.gz"), directory, tar, 128 * 1024 * 1024);
+  await unpack(uvArtifact, join(directory, windows ? "uv.zip" : "uv.tar.gz"), uvRoot, tar, 64 * 1024 * 1024, verifyOwner);
+  await unpack(pythonArtifact, join(directory, "python.tar.gz"), directory, tar, 128 * 1024 * 1024, verifyOwner);
   const uv = await findExecutable("uv", [uvRoot, ...(await readdir(uvRoot, { withFileTypes: true }))
     .filter((entry) => entry.isDirectory()).map((entry) => join(uvRoot, entry.name))], false);
   if (!uv) throw new Error("The pinned uv launcher was not found.");
@@ -215,11 +223,13 @@ export async function downloadHermes(directory, progress = () => {}) {
   const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(UV_|PYTHON|VIRTUAL_ENV)/i.test(name))),
     UV_NO_CONFIG: "1", UV_CACHE_DIR: join(directory, "cache") };
   progress("installingDependencies");
+  verifyOwner?.();
   await run(uv, ["sync", "--frozen", "--no-dev", "--python", python, "--no-python-downloads",
     "--extra", "messaging", "--extra", "mcp"], { cwd: source, env, timeout: 600_000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 });
   const scripts = join(source, ".venv", windows ? "Scripts" : "bin");
   const launcher = join(scripts, windows ? "hermes.exe" : "hermes");
   if (conditionalOwner) {
+    verifyOwner?.();
     const probe = join(directory, "owner-probe");
     const options = {
       env: { ...Object.fromEntries(Object.entries(env).filter(([name]) => !/^HERMES_/i.test(name))),
