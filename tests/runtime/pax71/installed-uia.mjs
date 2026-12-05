@@ -93,6 +93,7 @@ try {
   await writeFile(join(hermesHome,"config.yaml"),JSON.stringify({model:{provider:"custom",default:"fake-model",base_url:provider.origin,api_key:"${FIXTURE_KEY}"}}));
   await writeFile(join(hermesHome,".env"),"FIXTURE_KEY="+randomBytes(32).toString("base64url")+"\n");
   await runSetup();
+  console.log("Bundled Setup prepared both disposable role profiles.");
   state=await readJson(join(setup,"connection.json"));
   assert.equal(state.prepared,true);
   assert.equal(state.portableHermes,true);
@@ -106,9 +107,11 @@ try {
   await until(gatewayAvailable,"Packaged Hermes Manager gateway did not become available",45000);
   const assignment=await runtime.createAssignment(session,"Return the disposable one-line Overview result.");
   await until(async()=> (await runtime.inspectAssignment(assignment)).status==="completed","Native disposable assignment did not settle",60000);
+  console.log("The native Manager gateway completed the disposable assignment.");
   const store=new OperationalStore(join(setup,"operations.sqlite"));
   try {
-    store.workspaces.register(store.workspaces.beginPreparation(workspace),{...workspace,schemaVersion:1,
+    const {id,...registration}=workspace;
+    store.workspaces.register(store.workspaces.beginPreparation(registration),{...registration,id,schemaVersion:1,
       onboarding:{discovery:"waiting",managerInit:"skipped"}});
     store.workspaces.chooseDiscovery(workspace.id,"defer");
     assert.equal(store.workspaces.enrollmentPending(),false);
@@ -123,7 +126,8 @@ try {
   await writeFile(authorityPath,JSON.stringify(mcpAuthoritySchema.parse(authority)));
 
   app=spawn(binary,[],{cwd:dirname(binary),env,windowsHide:true,stdio:"ignore"});
-  await until(async()=>observe("open").then(()=>true).catch(()=>false),"The signed app did not open Overview",60000);
+  await until(async()=>observe("sample").then(result=>result.command).catch(()=>false),"The signed app did not open the disposable workspace",60000);
+  await observe("open");
   await until(async()=> (await observe("sample")).pane,"A live installed Overview did not show the native assignment",35000);
   await pause(4500);
   const before=await sample("connected", "01-connected.png");
