@@ -123,7 +123,7 @@ const managerDelegation = managerDelegationRoutesFromEnv({
 const managerInit: ManagerInitDependencies | undefined = desktopConnection && workspaces && {
   async load() {
     if (!await desktopConnection.ready()) return;
-    const workspace = await workspaces.selectedForManager();
+    const workspace = await workspaces.desktopSelectedForManager();
     if (!workspace) return;
     const { registry, selected, ready, verify } = workspace;
     const { id, mode, onboarding } = selected;
@@ -191,16 +191,19 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
       response.writeHead(405, { Allow: "GET" }).end();
       return;
     }
-    const managerConnection = await managerStatus();
+    const [managerConnection, enrollment] = await Promise.all([
+      managerStatus(),
+      desktopConnection?.enrollWorkspace
+        ? workspaces?.desktopEnrollmentPending().catch(() => true) ?? true
+        : undefined,
+    ]);
     response.writeHead(200, {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
     }).end(JSON.stringify({
       protocolVersion: 1, nodeVersion: process.versions.node, managerConnection,
       ...(desktopConnection ? { deviceOperator: true } : {}),
-      ...(desktopConnection?.enrollWorkspace ? {
-        workspaceEnrollmentPending: await workspaces?.enrollmentPending().catch(() => true) ?? true,
-      } : {}),
+      ...(enrollment === undefined ? {} : { workspaceEnrollmentPending: enrollment }),
     }));
     return;
   }

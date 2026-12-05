@@ -81,7 +81,7 @@ export function desktopSystemHealth(dependencies: Dependencies) {
 
   function inspect() {
     const manager = Promise.resolve().then(dependencies.managerStatus);
-    const workspace = Promise.resolve().then(() => dependencies.workspaces?.selectedForManager());
+    const workspace = Promise.resolve().then(() => dependencies.workspaces?.desktopSelectedForManager());
     const boardHealth = () => home && new HermesKanban({ home, executable, runtimeHome, releaseRoot, board }).canReadBoard();
     return Promise.all([
       check("manager", async () => {
