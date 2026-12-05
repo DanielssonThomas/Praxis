@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import { renameSync } from "node:fs";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
@@ -120,16 +121,20 @@ export async function readSettings(path: string): Promise<Settings> {
   return parseSettings(value);
 }
 
-async function replaceSettings(path: string, settings: Settings): Promise<Settings> {
+async function replaceSettings(path: string, settings: Settings, authorizeReplacement?: () => void): Promise<Settings> {
   const directory = dirname(path);
   const temporary = join(directory, `.${basename(path)}.${randomUUID()}.tmp`);
+  const writeFailed = (cause: unknown) => new SettingsError("write_failed", "Could not save settings. Check the file and directory permissions.", { cause });
 
   try {
-    await writeFile(temporary, `${JSON.stringify(settings, null, 2)}\n`, { flag: "wx", mode: 0o600 });
-    await rename(temporary, path);
+    await writeFile(temporary, `${JSON.stringify(settings, null, 2)}\n`, { flag: "wx", mode: 0o600 })
+      .catch(error => { throw writeFailed(error); });
+    // The writer holds the lock. Commit without yielding after the final authority check.
+    authorizeReplacement?.();
+    try { renameSync(temporary, path); } catch (error) { throw writeFailed(error); }
   } catch (error) {
     await rm(temporary, { force: true }).catch(() => {});
-    throw new SettingsError("write_failed", "Could not save settings. Check the file and directory permissions.", { cause: error });
+    throw error;
   }
   return settings;
 }
@@ -148,8 +153,8 @@ export async function saveSettings(path: string, value: unknown): Promise<Settin
   return writeSettings(path, file => replaceSettings(file, settings));
 }
 
-export function updateSettings(path: string, update: (current: Settings) => Settings): Promise<Settings> {
-  return writeSettings(path, async file => replaceSettings(file, parseSettings(update(await readSettings(file)))));
+export function updateSettings(path: string, update: (current: Settings) => Settings, authorizeReplacement?: () => void): Promise<Settings> {
+  return writeSettings(path, async file => replaceSettings(file, parseSettings(update(await readSettings(file))), authorizeReplacement));
 }
 
 export function setWorkerRuntime(path: string, runtime: Settings["worker"]["runtime"]): Promise<Settings> {
