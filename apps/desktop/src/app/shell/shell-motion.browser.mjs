@@ -261,7 +261,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
       await page.getByRole("button", { name: "Menu", exact: true }).focus();
       await region.waitFor({ state: "hidden" });
       record("rapid open close reopen", await sample(page, selector, { activations: 3 }, () => rapidToggle(button)),
-        [/^Manager context/, /^Manager context/]);
+        [/^manager-context-toggle$/, /^manager-context-toggle$/]);
       assert.equal(await button.getAttribute("aria-expanded"), "true");
     });
   }
