@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { EventId, SessionId, TaskId, WorkspaceId, principalIdSchema } from "@praxis/contracts";
 import { initializeWorkerApplications, WorkerApplications, type WorkerApplicationReceipt } from "./worker-applications.js";
+import { initializeWorkerNpmInstalls, WorkerNpmInstalls } from "./worker-npm-installs.js";
 
 type Source = {
   workspaceId: WorkspaceId; repositoryId: string; checkoutId: string;
@@ -149,6 +150,7 @@ export function initializeWorkerWorktrees(database: DatabaseSync): void {
     ON CONFLICT DO NOTHING;
   `);
   initializeWorkerApplications(database);
+  initializeWorkerNpmInstalls(database);
 }
 
 type Stored = { payload: string; revision: number };
@@ -158,8 +160,10 @@ function decode(row: Stored) {
 
 export class WorkerWorktrees {
   readonly applications: WorkerApplications;
+  readonly npmInstalls: WorkerNpmInstalls;
   constructor(private readonly database: DatabaseSync) {
     this.applications = new WorkerApplications(database);
+    this.npmInstalls = new WorkerNpmInstalls(database);
   }
 
   reserve(entry: WorkerWorktreeRecord) {

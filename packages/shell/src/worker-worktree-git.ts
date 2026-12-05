@@ -365,18 +365,28 @@ export async function hasTrackedWorkerPath(record: Record, path: string) {
   await inspect(record);
   return Boolean(await git(record.path, "ls-files", "-z", "--", ":(icase,literal)" + path));
 }
-export async function inspectWorktreeRetention(record: Record): Promise<"modified" | "unpublished" | "clean"> {
+async function inspectRetention(record: Record, excludeOwnedNpm: boolean): Promise<"modified" | "unpublished" | "clean"> {
   await inspect(record);
   const index = (await git(record.path, "ls-files", "-v", "-z")).split("\0").filter(Boolean);
   if (index.some((entry) => !entry.startsWith("H "))) return "modified";
   const staged = (await git(record.path, "ls-files", "--stage", "-z")).split("\0");
   if (staged.some((entry) => entry.startsWith("160000 "))) return "modified";
-  const status = await git(record.path, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none");
+  if (excludeOwnedNpm && await git(record.path, "ls-files", "-z", "--", ":(icase,literal)node_modules")) return "modified";
+  const status = await git(record.path, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none",
+    ...(excludeOwnedNpm ? ["--", ".", ":(exclude,icase,literal)node_modules"] : []));
   if (status) return "modified";
   const head = (await git(record.path, "rev-parse", "--verify", "HEAD")).trim();
   const seen = (await git(record.path, "reflog", "show", "--format=%H", "HEAD")).trim().split(/\r?\n/);
   if (head !== record.source.revision || seen.some((revision) => revision !== record.source.revision)) return "unpublished";
   return "clean";
+}
+
+export function inspectWorktreeRetention(record: Record) {
+  return inspectRetention(record, false);
+}
+
+export function inspectWorktreeBeforeNpmCleanup(record: Record) {
+  return inspectRetention(record, true);
 }
 
 export async function alreadyRemoved(record: Record) {
