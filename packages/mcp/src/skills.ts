@@ -338,7 +338,8 @@ export class CuratedSkills {
     return reviewId(findingKey, expected);
   }
 
-  async decide(decision: Decision, curator: string, taskIds: readonly string[], workflowCommit?: WorkflowCommit): Promise<SkillDecisionReceipt> {
+  async decide(decision: Decision, curator: string, taskIds: readonly string[], workflowCommit?: WorkflowCommit,
+    authorizeCommit?: () => void): Promise<SkillDecisionReceipt> {
     const { findingKey, revision: expected } = decision;
     if (workflowKey.test(findingKey) && !workflowCommit) {
       throw new SkillCurationError("forbidden", "Review and decide this exact local workflow evidence in Manager.");
@@ -370,7 +371,7 @@ export class CuratedSkills {
         "INSERT INTO skill_decisions (finding_key, revision, payload, curator, decided_at) VALUES (?, ?, ?, ?, ?)",
       ).run(findingKey, expected, payload, curator, new Date().toISOString());
       return { ...receipt, write: "inserted" as const };
-    });
+    }, authorizeCommit);
     return workflowCommit ? workflowCommit(commit) : commit();
   }
 
@@ -423,10 +424,11 @@ export class CuratedSkills {
     }
   }
 
-  #write<T>(operation: () => T): T {
+  #write<T>(operation: () => T, authorizeCommit?: () => void): T {
     this.#database.exec("BEGIN IMMEDIATE");
     try {
       const result = operation();
+      authorizeCommit?.();
       this.#database.exec("COMMIT");
       return result;
     } catch (error) {
