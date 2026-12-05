@@ -6,6 +6,9 @@ const originalManifest = "4e942db09246d829cc910e1ab461d8e00660bd2fbed949f64ecf3c
 export const recoveryManifest = "e1335e0dba4318d862f728226ba19a5f11581823b638fc6eb7070318c99081c3";
 export const messageOwnerManifest = "a0a9330eca0fe9ba534aa34faf70a37c98793ce3d4d2ee8a2bdc61af0c54996a";
 export const stopOwnerManifest = "ede421f3caa3fe40064206202836f274191948454059ec7d34ddfafcd470c0ba";
+export const answerOwnerManifest = "0c9422781b7f3196cfbd78e92b2ef8c7bfb4cd78c9d0ff88db4774bd1d36ee04";
+export const answerOwnerRevision = "0.23.5+praxis.owner.8";
+const answerOwnerChecksum = "4fd91605325d552d461424961de9b10428765886cdd968b5ee55fe6e406457b5";
 const ownerModule = "kanban_db.py";
 const ownerRevision = "0.23.5+praxis.owner.5";
 const messageOwnerRevision = "0.23.5+praxis.owner.6";
@@ -74,14 +77,18 @@ async function companionLocation(executable: string, env: NodeJS.ProcessEnv) {
   const releaseRoot = env.HERMES_INSTALL_ROOT;
   if (!root || !home || !runtimeHome || relative(root, home) !== "hermes-manager") return;
   const runtime = await locate(executable);
-  if (!runtime || runtime.manifestHash !== originalManifest ||
+  const upgrade = runtime?.manifestHash === stopOwnerManifest
+    ? { base: stopOwnerManifest, target: answerOwnerManifest, checksum: answerOwnerChecksum }
+    : runtime?.manifestHash === originalManifest
+      ? { base: originalManifest, target: recoveryManifest, checksum: ownerChecksum } : undefined;
+  if (!runtime || !upgrade ||
       hash(await readFile(runtime.ownerFile)) !== runtime.manifest.sourceSha256[ownerModule]) return;
   const board = await boardIdentity(env);
   if (!board) return;
   const scope = await Promise.all([physicalIdentity(root, true), physicalIdentity(home, true),
     physicalIdentity(runtimeHome, true), ...(releaseRoot ? [physicalIdentity(releaseRoot, true)] : [])]);
-  const binding = hash(JSON.stringify([runtime.identities, scope, board, recoveryManifest]));
-  return { ...runtime, binding, board, bundle: join(root, `hermes-recovery-${binding}.json`) };
+  const binding = hash(JSON.stringify([runtime.identities, scope, board, upgrade.target]));
+  return { ...runtime, upgrade, binding, board, bundle: join(root, `hermes-recovery-${binding}.json`) };
 }
 
 const bootstrap = String.raw`
@@ -190,9 +197,9 @@ print(json.dumps(result))
 `;
 
 function command(runtime: { source: string; python: string }, binding: string,
-  board: NonNullable<Awaited<ReturnType<typeof boardIdentity>>>, { bundle = "", manifestHash = recoveryManifest } = {}): HermesRecoveryCommand {
+  board: NonNullable<Awaited<ReturnType<typeof boardIdentity>>>, { bundle = "", manifestHash = recoveryManifest, base = originalManifest } = {}): HermesRecoveryCommand {
   return { binding, board, python: runtime.python, cwd: runtime.source,
-    args: ["-I", "-B", "-c", bootstrap, bundle, runtime.source, binding, manifestHash, originalManifest, JSON.stringify(board)] };
+    args: ["-I", "-B", "-c", bootstrap, bundle, runtime.source, binding, manifestHash, base, JSON.stringify(board)] };
 }
 
 export async function companionCommand(executable: string, env: NodeJS.ProcessEnv) {
@@ -200,14 +207,14 @@ export async function companionCommand(executable: string, env: NodeJS.ProcessEn
     const companion = await companionLocation(executable, env);
     if (!companion) return;
     await physicalIdentity(companion.bundle);
-    return command(companion, companion.binding, companion.board, { bundle: companion.bundle });
+    return command(companion, companion.binding, companion.board, { bundle: companion.bundle, manifestHash: companion.upgrade.target, base: companion.upgrade.base });
   } catch { /* Missing, replaced or nonphysical runtime or companion. */ }
 }
 
 export async function installedRecoveryCommand(executable: string, env: NodeJS.ProcessEnv) {
   try {
     const runtime = await locate(executable);
-    if (!runtime || ![recoveryManifest, messageOwnerManifest, stopOwnerManifest].includes(runtime.manifestHash)) return;
+    if (!runtime || ![recoveryManifest, messageOwnerManifest, stopOwnerManifest, answerOwnerManifest].includes(runtime.manifestHash)) return;
     const helper = join(runtime.source, "praxis-hermes-triage-recovery.py");
     const helperIdentity = await physicalIdentity(helper);
     if (hash(normalize(await readFile(helper, "utf8"))) !== runtime.manifest.helperSha256) return;
@@ -224,7 +231,7 @@ export async function installRecoveryCompanion(executable: string, env: NodeJS.P
   if (!location) return false;
   const manifest = normalize(payload.manifest);
   const helper = normalize(payload.helper);
-  if (hash(manifest) !== recoveryManifest) return false;
+  if (hash(manifest) !== location.upgrade.target) return false;
   const pin = JSON.parse(manifest);
   if (hash(helper) !== pin.helperSha256) return false;
   const originalOwner = await readFile(location.ownerFile);
@@ -232,7 +239,7 @@ export async function installRecoveryCompanion(executable: string, env: NodeJS.P
   const pristine = originalOwner.subarray(0, pristineOwnerSize);
   if (hash(pristine) !== pin.pristineOwnerSha256) return false;
   const owner = Buffer.concat([pristine, Buffer.from(`\n\n${normalize(payload.recoveryExtension)}`)]);
-  if (hash(owner) !== ownerChecksum || hash(Buffer.from(owner.toString("utf8"))) !== ownerChecksum) return false;
+  if (hash(owner) !== location.upgrade.checksum || hash(Buffer.from(owner.toString("utf8"))) !== location.upgrade.checksum) return false;
   for (const [file, digest] of Object.entries(pin.sourceSha256)) {
     if (file === ownerModule) continue;
     const path = join(location.source, "hermes_cli", file);
@@ -243,7 +250,7 @@ export async function installRecoveryCompanion(executable: string, env: NodeJS.P
   try {
     await writeFile(candidate, JSON.stringify({ binding: location.binding, manifest, helper, owner: owner.toString("utf8") }),
       { encoding: "utf8", flag: "wx", mode: 0o600 });
-    if (!await qualify(command(location, location.binding, location.board, { bundle: candidate })) ||
+    if (!await qualify(command(location, location.binding, location.board, { bundle: candidate, manifestHash: location.upgrade.target, base: location.upgrade.base })) ||
         !await authorize() || (await companionLocation(executable, env))?.binding !== location.binding) return false;
     try { await link(candidate, location.bundle); }
     catch (error) {
@@ -254,6 +261,7 @@ export async function installRecoveryCompanion(executable: string, env: NodeJS.P
 }
 
 export function matchesRecoveryPackage(pin: { revision: string; packageRevision: string; ownerSha256: string }) {
-  return pin.revision === upstreamRevision && [ownerRevision, messageOwnerRevision, stopOwnerRevision].includes(pin.packageRevision) &&
-    pin.ownerSha256 === ownerChecksum;
+  if (pin.revision !== upstreamRevision) return false;
+  if (pin.packageRevision === answerOwnerRevision) return pin.ownerSha256 === answerOwnerChecksum;
+  return [ownerRevision, messageOwnerRevision, stopOwnerRevision].includes(pin.packageRevision) && pin.ownerSha256 === ownerChecksum;
 }

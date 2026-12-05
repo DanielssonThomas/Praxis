@@ -452,7 +452,10 @@ export class ApprovalService {
     const confirmed = held && this.#store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId);
     return { ...observed, ...this.#taskDelegation?.managedForDisplay?.(request), ...(targetName !== undefined && { targetName }),
       ...(resumeScope && { resumeReview: { role: resumeScope.receiver, runId: String(resumeScope.prior), nativeId: resumeScope.card,
-        reason: resumeScope.reason, blockKind: resumeScope.blockKind ?? "needs_input", guidance: resumeScope.guidance,
+        reason: resumeScope.reason, blockKind: resumeScope.blockKind ?? "needs_input",
+        guidance: resume.questionText && resumeScope.answer
+          ? `Worker question\n${resume.questionText}\n\nProposed answer\n${resumeScope.answer}\n\nRecovery guidance\n${resumeScope.guidance}`
+          : resumeScope.guidance,
         ...(resume.jira && { jiraIssueId: resume.jira.issueId }) } }),
       ...(managed && held && confirmed && confirmed.intakeKey === held.intakeKey && { heldTicket: {
         nativeId: held.card, title: confirmed.original.title, refName: managed.base,
