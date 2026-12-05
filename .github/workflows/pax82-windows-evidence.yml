@@ -49,16 +49,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $baseline = 'Praxis_0.1.1-preview.8.1.qa.19.1_x64-setup.exe'
+          $baseline = 'Praxis_0.1.1-preview.8.1.qa.22.1_x64-setup.exe'
           $saved = Join-Path $env:RUNNER_TEMP $baseline
-          gh run download 47561570251 -n praxis-windows-x64-39e5ecb8740fb677cae09cad488a72a92537c482 --dir $env:RUNNER_TEMP --repo $env:GITHUB_REPOSITORY
-          if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $saved).Hash -ne 'B04076ABD65861984CCD1609F33558D55C40A4D78EC3A3B465E7A93FF80F41BB') { throw 'Prior installer differs from verified rollback' }
+          gh run download 47568501236 -n praxis-windows-x64-db4365f9d7a7b00d34a5f6e1cf3f2974c6c2280c --dir $env:RUNNER_TEMP --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $saved).Hash -ne 'E8F729AABD27F60EBD97132649A10EF31E4ED6D649692CE243309C63FB04B39A') { throw 'Prior installer differs from verified rollback' }
           $root = Join-Path $env:RUNNER_TEMP 'praxis-installed-validation'
           $install = Join-Path $root 'install'
           New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
           $previous = Start-Process -FilePath $saved -ArgumentList "/S /D=$install" -WindowStyle Hidden -Wait -PassThru
           if ($previous.ExitCode -or !(Test-Path -LiteralPath "$install/praxis-desktop.exe" -PathType Leaf)) { throw 'Baseline installation failed' }
-          "PRAXIS_PRIOR_BINARY=$((Get-FileHash -LiteralPath "$install/praxis-desktop.exe").Hash)" >> $env:GITHUB_ENV
+          $priorBinary = (Get-FileHash -LiteralPath "$install/praxis-desktop.exe").Hash
+          if ($priorBinary -ne 'A7FA2701E980B99BDF7B970A378EFC0FB6A64CAE1D075075E333D158E8C90307') { throw 'Prior executable differs from personal QA22' }
+          "PRAXIS_PRIOR_BINARY=$priorBinary" >> $env:GITHUB_ENV
       - name: Exercise installed Windows package
         if: runner.os == 'Windows'
         shell: pwsh
