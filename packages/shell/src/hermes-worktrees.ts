@@ -1495,6 +1495,10 @@ export class HermesWorktreeService implements TaskDelegation {
     if (!save({ native, resumeReview, dispatch: settled ? "settled" : "queued", retention })) return state;
     onObservation?.(observed);
     if (settled && workerSettled) this.lifecycle.releaseReporting(record.requestId);
+    else if (workerSettled && native.status === "blocked" && native.outcome === "failed" && native.runId) {
+      const stop = this.stops.confirmedStop(state.record, native.runId);
+      if (stop) this.lifecycle.releaseStoppedReporting(state, stop);
+    }
     if (managed?.dailyPlan && settled && workerSettled && (native.outcome === "completed" || dailyFailure) &&
         record.adoption?.card === native.taskId && native.runId) {
       const interval = attempts?.find(entry => entry.runId === native.runId);
