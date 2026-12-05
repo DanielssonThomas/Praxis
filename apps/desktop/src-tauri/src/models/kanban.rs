@@ -102,9 +102,19 @@ pub(crate) struct KanbanTicketWorker {
     interactive_preview_run_id: Option<String>,
     archive_run_id: Option<String>,
     stop_run_id: Option<String>,
+    message_run_id: Option<String>,
+    held_review: Option<KanbanHeldWorkerReview>,
     archive_request_id: Option<String>,
     archive_state: Option<String>,
     archive_receipt: Option<KanbanArchiveReceipt>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KanbanHeldWorkerReview {
+    run_id: String,
+    reason: String,
+    unavailable: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Type)]
@@ -177,6 +187,14 @@ pub(crate) enum KanbanExecutionRequest {
         run_id: String,
         submission_id: String,
     },
+    Message {
+        workspace_id: String,
+        board: String,
+        native_id: String,
+        run_id: String,
+        submission_id: String,
+        message: String,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize, Type)]
@@ -192,6 +210,7 @@ pub(crate) enum KanbanExecutionReceipt {
     ClosePreview,
     Archive { request_id: String },
     Stop { request_id: String },
+    Message { request_id: String },
 }
 
 #[derive(Debug, Serialize, Deserialize, Type)]

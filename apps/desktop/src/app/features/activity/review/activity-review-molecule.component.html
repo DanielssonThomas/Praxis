@@ -66,6 +66,10 @@
       @if (ticket.stopRunId) {
         <div><dt>Active run to stop</dt><dd><code>{{ ticket.stopRunId }}</code></dd></div>
       }
+      @if (ticket.messageReview; as note) {
+        <div><dt>Active run to message</dt><dd><code>{{ note.runId }}</code></dd></div>
+        <div class="worker-message-review"><dt>Worker message</dt><dd><pre>{{ note.text }}</pre></dd></div>
+      }
       <div>
         <dt>Allowed paths</dt>
         <dd><ul>@for (path of ticket.allowedPaths; track path) { <li><code>{{ path }}</code></li> }</ul></dd>

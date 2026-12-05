@@ -43,7 +43,8 @@ function installActivityFixture() {
           if (card?.phase.state !== "attention" || card.phase.approval.id !== request.approvalId) {
             throw { code: "conflict", message: "This approval no longer matches the reviewed action." };
           }
-          const status = card.action.kind === "task.resume" ? "queued" : (card.action.kind === "task.delegate" ? "running" : "stopping");
+          const outcomes = { "task.resume": "queued", "task.message": "queued", "task.delegate": "running" };
+          const status = outcomes[card.action.kind] ?? "stopping";
           card.phase = request.decision === "deny" ? { state: "denied" }
             : { state: "resolved", native: { status } };
           return structuredClone(card);
@@ -111,6 +112,24 @@ test("Activity identifies delegated Codex work in review and after approval", as
   await dialog.getByText(card.targetName, { exact: true }).waitFor();
   await dialog.getByRole("button", { name: "Approve once" }).click();
   await dialog.getByText("Codex reported the run as running.", { exact: true }).waitFor();
+  assert.deepEqual(await decisions(page), [{ requestId, approvalId, decision: "approve" }]);
+});
+
+test("Activity shows the exact message and distinguishes queueing from delivery", async (t) => {
+  const page = await openActivity(t, { width: 1120, height: 760 }, "activity-worker-message");
+  const note = { runId: "24", text: "Continue the approved work.\nUse the résumé." };
+  await setFeed(page, { ...pending(), targetName: "Review the retained output",
+    action: { kind: "task.message", target: { kind: "task", id: "task_fixture_worker" } },
+    heldTicket: { board: "b".repeat(64), card: "t_aabb1234", messageReview: note },
+  });
+  await unlock(page);
+  await inbox(page).getByRole("button", { name: "Review", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Review request", exact: true });
+  await dialog.getByText(note.runId, { exact: true }).waitFor();
+  assert.equal(await dialog.getByText(note.text, { exact: true }).textContent(), note.text);
+  await dialog.getByRole("button", { name: "Approve once" }).click();
+  await dialog.getByText("Message queued", { exact: true }).first().waitFor();
+  await dialog.getByText("Hermes recorded the note. Worker delivery is unverified.", { exact: true }).waitFor();
   assert.deepEqual(await decisions(page), [{ requestId, approvalId, decision: "approve" }]);
 });
 

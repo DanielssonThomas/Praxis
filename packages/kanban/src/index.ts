@@ -11,7 +11,8 @@ import {
 import type { GitHubIssueReference, ImportTarget, Task, TaskId, TicketIntakeReceipt, TicketIntakeRequest } from "@praxis/contracts";
 import {
   archiveReceipt, digestArchiveAdmission, digestPreparedAdmission, hermesEnvironment, HermesTriageOwner, matchesArchiveReceipt,
-  type HermesArchiveAdmission, type HermesPreparedAdmission,
+  digestReviewedMessage, matchesMessageReceipt, workerMessageReceipt,
+  type HermesArchiveAdmission, type HermesMessageAdmission, type HermesPreparedAdmission,
 } from "@praxis/hermes-runtime";
 import { OperationalStoreError } from "@praxis/state";
 import type { OperationalStore } from "@praxis/state";
@@ -223,6 +224,43 @@ export class HermesKanban {
         if (parsed.success && matchesArchiveReceipt(parsed.data, admission)) return parsed.data;
       } finally { db.close(); }
     } catch { /* Missing, inaccessible or changed board cannot confirm an archive receipt. */ }
+  }
+
+  reviewedMessageClaim(worker: NativeWorktreeScope, run: number) {
+    try {
+      const observed = this.observePreparedWorktrees([worker]).get(worker.key);
+      if (!worker.taskId || observed?.taskId !== worker.taskId || observed.activeRunId !== String(run)) return;
+      const board = realpathSync(this.#boardDatabase());
+      const db = new DatabaseSync(board, { readOnly: true, timeout: 500 });
+      try {
+        const row = db.prepare(`SELECT t.claim_lock FROM tasks t JOIN task_runs r ON r.id=t.current_run_id AND r.task_id=t.id
+          WHERE t.id=? AND t.current_run_id=? AND t.status='running' AND r.status='running' AND r.ended_at IS NULL
+          AND t.assignee=? AND t.workspace_kind='dir' AND t.workspace_path=? AND t.claim_lock=r.claim_lock
+          AND t.claim_expires>unixepoch() AND r.id=(SELECT max(id) FROM task_runs WHERE task_id=t.id)`)
+          .get(worker.taskId, run, worker.assignee, worker.path);
+        if (typeof row?.claim_lock === "string" && row.claim_lock) return { board, card: worker.taskId, run,
+          claim: createHash("sha256").update(row.claim_lock).digest("hex") };
+      } finally { db.close(); }
+    } catch { /* Missing or changed native scope is ineligible for a message. */ }
+  }
+
+  observeReviewedMessage(admission: HermesMessageAdmission) {
+    try {
+      const path = realpathSync(this.#boardDatabase());
+      const { scope } = admission;
+      if (path !== scope.board || digestReviewedMessage(scope) !== admission.digest) return;
+      const db = new DatabaseSync(path, { readOnly: true, timeout: 500 });
+      try {
+        const rows = db.prepare(`SELECT e.payload FROM task_events e JOIN task_comments m
+          ON m.task_id=e.task_id AND m.id=json_extract(e.payload,'$.commentId')
+          WHERE e.kind='admitted_worker_message' AND json_valid(e.payload) AND json_extract(e.payload,'$.operation')=?
+            AND e.task_id=? AND e.run_id=? AND m.author=? AND m.body=? LIMIT 2`)
+          .all(admission.operation, scope.card, scope.run, scope.author, scope.text);
+        if (rows.length !== 1 || typeof rows[0].payload !== "string" || rows[0].payload.length > 1024) return;
+        const parsed = workerMessageReceipt.safeParse(JSON.parse(rows[0].payload));
+        if (parsed.success && matchesMessageReceipt(parsed.data, admission)) return parsed.data;
+      } finally { db.close(); }
+    } catch { /* Missing or changed native history cannot corroborate a queued receipt. */ }
   }
 
   observePreparedAdoption({ operation, digest, scope }: HermesPreparedAdmission) {
