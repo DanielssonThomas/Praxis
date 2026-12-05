@@ -4,6 +4,7 @@ on:
     branches: [codex/pax-82-native-candidate]
 permissions:
   contents: read
+  actions: read
 jobs:
   qualification:
     runs-on: windows-2025
@@ -48,10 +49,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $baseline = 'Praxis_0.1.1-preview.8.1_x64-setup.exe'
+          $baseline = 'Praxis_0.1.1-preview.8.1.qa.19.1_x64-setup.exe'
           $saved = Join-Path $env:RUNNER_TEMP $baseline
-          gh release download windows-preview --pattern $baseline --dir $env:RUNNER_TEMP --repo $env:GITHUB_REPOSITORY
-          if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $saved).Hash -ne '442CEB1E3006CCA8C1452221081D4FAB7A6783E382862F4710CEFF4775202705') { throw 'Prior installer differs from verified rollback' }
+          gh run download 47561570251 -n praxis-windows-x64-39e5ecb8740fb677cae09cad488a72a92537c482 --dir $env:RUNNER_TEMP --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $saved).Hash -ne 'B04076ABD65861984CCD1609F33558D55C40A4D78EC3A3B465E7A93FF80F41BB') { throw 'Prior installer differs from verified rollback' }
           $root = Join-Path $env:RUNNER_TEMP 'praxis-installed-validation'
           $install = Join-Path $root 'install'
           New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
