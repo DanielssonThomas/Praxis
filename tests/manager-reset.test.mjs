@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
@@ -11,6 +12,7 @@ import { OperationalStore } from "@praxis/state";
 import { ManagerConversation } from "../packages/shell/dist/manager-conversation.js";
 import { test } from "node:test";
 import { managerForegroundFromEnv } from "../packages/shell/dist/manager-foreground.js";
+import { readGitLayout } from "../packages/shell/dist/git-layout.js";
 import { workspaceRoutesFromEnv } from "../packages/shell/dist/workspaces.js";
 
 const generationHeader = "praxis-manager-generation";
@@ -242,23 +244,38 @@ test("keyed foreground reset commits once and replays its receipt after restart"
   assert.equal(submissions.length, nativeAttempts);
 });
 
-test("the reset projection proves the registered physical root and current authority", async (t) => {
+test("the reset scope recognizes an established existing workspace and protects enrollment, init and authority", async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-manager-reset-scope-")));
   const workspace = join(root, "registered");
-  const prepareWorkspace = () => Promise.all(["worktrees", "cache", "knowledge", "state", "artifacts"]
-    .map((name) => mkdir(join(workspace, "praxis", name), { recursive: true })));
-  await prepareWorkspace();
+  const prepareWorkspace = (folder) => Promise.all(["worktrees", "cache", "knowledge", "state", "artifacts"]
+    .map((name) => mkdir(join(folder, "praxis", name), { recursive: true })));
+  const firstRun = join(root, "first-run");
+  const emptyExisting = join(root, "empty-existing");
+  await Promise.all([workspace, firstRun, emptyExisting].map(prepareWorkspace));
+  const checkout = join(workspace, "checkout");
+  execFileSync("git", ["init", "--quiet", checkout]);
+  const { label, checkoutRootAnchor, repositoryAnchor, checkoutAnchor, remoteKey } =
+    await readGitLayout(checkout, ".git", [workspace]);
   const registryPath = join(root, "operations.sqlite");
   const registry = new OperationalStore(registryPath);
-  try {
-    const input = { root: workspace, name: "Reset scope fixture", kind: "personal", mode: "new" };
-    const id = "workspace_12345678-2222-4333-8444-555555555555";
+  t.after(() => registry.close());
+  const id = "workspace_12345678-2222-4333-8444-555555555555";
+  const firstRunId = "workspace_22345678-2222-4333-8444-555555555555";
+  const emptyId = "workspace_32345678-2222-4333-8444-555555555555";
+  const register = (id, folder, mode) => {
+    const input = { root: folder, name: "Reset scope fixture", kind: "personal", mode };
     const preparation = registry.workspaces.beginPreparation(input);
     registry.workspaces.register(preparation, {
       ...input, schemaVersion: 1, id, onboarding: { discovery: "waiting", managerInit: "waiting" },
     });
-    registry.workspaces.chooseDiscovery(id, "defer");
-  } finally { registry.close(); }
+  };
+  register(firstRunId, firstRun, "new");
+  register(emptyId, emptyExisting, "existing");
+  registry.workspaces.registerRepositories(emptyId, []);
+  register(id, workspace, "existing");
+  registry.workspaces.registerRepositories(id, [{
+    path: checkout, label, alias: label, checkoutRootAnchor, repositoryAnchor, checkoutAnchor, remoteKey,
+  }]);
 
   const authority = join(root, "authority.json");
   const writeAuthority = (database) => writeFile(authority, JSON.stringify({
@@ -280,12 +297,32 @@ test("the reset projection proves the registered physical root and current autho
   });
   const first = await routes.resetScope();
   assert.deepEqual(first.handover, {
-    workspaceId: "workspace_12345678-2222-4333-8444-555555555555", repositories: 0, initialization: "waiting",
+    workspaceId: id, repositories: 1, initialization: "waiting",
   });
+  first.verify();
+  assert.equal(await routes.selectedForManager(), undefined, "Normal first-run access retains its enrollment gate");
+  assert.equal(await routes.enrollmentPending(), true);
+
+  const ledger = join(root, "manager.sqlite");
+  const manager = new ManagerConversation(ledger, "praxis-manager");
+  const initializer = new ManagerConversation(ledger, "praxis-manager", id);
+  const reset = { key: "established-existing-reset", generation: manager.resetGeneration(first.binding, manager.current().id) };
+  assert.ok(initializer.beginWorkspaceInit("still-preparing", "refresh", "fixture-gateway"));
+  assert.deepEqual(manager.reset(reset, first), { kind: "busy" });
+  initializer.finishWorkspaceInit("still-preparing", "completed");
+  assert.equal(manager.reset(reset, first).kind, "completed");
+  assert.equal(await routes.enrollmentPending(), true, "Recognition never writes first-run enrollment");
+
+  registry.workspaces.select(firstRunId);
+  assert.throws(() => first.verify());
+  await assert.rejects(routes.resetScope(), /checking the selected workspace/);
+  registry.workspaces.select(emptyId);
+  await assert.rejects(routes.resetScope(), /checking the selected workspace/);
+  registry.workspaces.select(id);
   first.verify();
 
   await rename(workspace, join(root, "original-registered"));
-  await prepareWorkspace();
+  await prepareWorkspace(workspace);
   assert.throws(() => first.verify(), /workspace folder changed/);
   const replacement = await routes.resetScope();
   assert.notEqual(replacement.binding, first.binding, "Same workspace ID is insufficient to revalidate an old reset");

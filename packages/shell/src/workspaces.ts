@@ -263,15 +263,22 @@ export function workspaceRoutesFromEnv() {
     return true;
   }
 
-  async function selectedForManager() {
+  async function observeManagerWorkspace(allowEstablishedExisting: boolean) {
     const registry = await loadRegistry();
     const { selected } = registry.snapshot();
-    if (!selected || registry.enrollmentPending()) return;
+    if (!selected) return;
+    const enrollmentPending = registry.enrollmentPending();
+    // Existing workspace discovery registers checkouts independently of first-run enrollment.
+    const establishedExisting = (workspace: typeof selected) =>
+      allowEstablishedExisting && workspace.mode === "existing" && workspace.onboarding.discovery === "ready"
+      && registry.repositoriesFor(workspace.id).some(({ checkouts }) => checkouts.length > 0);
+    if (enrollmentPending && !establishedExisting(selected)) return;
     const ready = await rootReady(selected.root);
     const identity = ready ? await lstat(selected.root, { bigint: true }) : undefined;
     const verify = () => {
       const current = registry.requireSelected(selected.id);
-      if (current.onboarding.discovery !== selected.onboarding.discovery || registry.enrollmentPending()) {
+      if (current.onboarding.discovery !== selected.onboarding.discovery ||
+          registry.enrollmentPending() !== enrollmentPending || (enrollmentPending && !establishedExisting(current))) {
         throw new WorkspaceRequestError(409, "The workspace onboarding decisions changed. Reopen Manager.");
       }
       if (identity) {
@@ -296,6 +303,7 @@ export function workspaceRoutesFromEnv() {
       },
     };
   }
+  const selectedForManager = () => observeManagerWorkspace(false);
   const resetScope: ReadManagerResetScope = async () => {
     const registry = await loadRegistry();
     const { selected } = registry.snapshot();
@@ -309,7 +317,7 @@ export function workspaceRoutesFromEnv() {
         },
       };
     }
-    const current = await selectedForManager();
+    const current = await observeManagerWorkspace(true);
     if (current?.selected.id !== selected.id || !current.ready || !current.identity?.ino) throw changed();
     const { identity, verify } = current;
     const binding = createHash("sha256").update([selected.id, identity.dev, identity.ino, identity.birthtimeNs].join("/")).digest("hex");
