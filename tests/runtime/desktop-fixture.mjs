@@ -93,7 +93,7 @@ export function desktopPackageRoot(deb, directory) {
   return extracted;
 }
 
-export async function startDesktop(binary, { environment = {}, args = [], startupTimeout = 25_000 } = {}) {
+export async function startDesktop(binary, { environment = {}, args = [], startupTimeout = 25_000, pageLoadStrategy = 'normal' } = {}) {
   const port = await loopbackPort();
   const origin = `http://127.0.0.1:${port}`;
   const hostDesktop = Object.fromEntries(desktopEnvironmentKeys.flatMap((key) =>
@@ -156,7 +156,7 @@ export async function startDesktop(binary, { environment = {}, args = [], startu
       }
     }, 'WebKitWebDriver did not become ready.');
     const opened = await request(origin, 'POST', '/session', {
-      capabilities: { alwaysMatch: { 'webkitgtk:browserOptions': { binary, args } } },
+      capabilities: { alwaysMatch: { pageLoadStrategy, 'webkitgtk:browserOptions': { binary, args } } },
     }, startupTimeout);
     session = opened.sessionId;
     assert.equal(typeof session, 'string');

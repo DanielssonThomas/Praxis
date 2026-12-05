@@ -225,7 +225,7 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
     XDG_CONFIG_HOME: join(directory, "config"), XDG_DATA_HOME: join(directory, "data"), XDG_CACHE_HOME: join(directory, "cache"),
   };
   const open = async () => {
-    desktop = await startDesktop(join(installed, "usr/bin/praxis-desktop"), { environment });
+    desktop = await startDesktop(join(installed, "usr/bin/praxis-desktop"), { environment, pageLoadStrategy: "none" });
     assert.equal((await desktop.handles()).length, 1);
     await desktop.waitForText("h1", "Manager");
   };

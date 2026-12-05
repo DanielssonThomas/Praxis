@@ -64,4 +64,18 @@ jobs:
         env:
           PRAXIS_DESKTOP_USE_INSTALLED: '1'
           WEBKIT_DISABLE_COMPOSITING_MODE: '1'
-        run: timeout --signal=TERM --kill-after=20s 360s dbus-run-session -- xvfb-run -a node --test tests/runtime/desktop-codex.live.mjs
+        run: |
+          (
+            for delay in 50 60 60; do
+              sleep "$delay"
+              echo "Disposable native runner resource sample"
+              df -BM /tmp
+              ps -eo comm=,pcpu=,rss=,stat= --sort=-pcpu | head -n 10 || true
+              for root in /tmp/praxis-desktop-codex-*; do
+                if [[ -d "$root" ]]; then timeout 5s du -sm "$root" || true; fi
+              done
+            done
+          ) &
+          sampler=$!
+          trap 'kill "$sampler" 2>/dev/null || true' EXIT
+          timeout --signal=TERM --kill-after=20s 360s dbus-run-session -- xvfb-run -a node --test tests/runtime/desktop-codex.live.mjs
