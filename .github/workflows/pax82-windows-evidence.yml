@@ -1,0 +1,57 @@
+name: PAX-82 Windows candidate
+on:
+  push:
+    branches: [codex/pax-82-native-candidate]
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: windows-2025
+    timeout-minutes: 70
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: npm ci
+      - name: Verify read-only Jira reconciliation on Windows
+        if: runner.os == 'Windows'
+        run: |
+          Write-Output ("Windows {0} ({1})" -f [System.Environment]::OSVersion.Version, [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)
+          node --version
+          node --test tests/jira-reconciliation.test.mjs tests/jira-mirror.test.mjs
+          exit $LASTEXITCODE
+      - run: npm run package:native --workspace @praxis/desktop -- --release
+      - run: node --test tests/desktop-host.test.mjs tests/hermes-manager-install.test.mjs tests/desktop-window-config.test.mjs
+      - name: Exercise installed Windows package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $packages = @(Get-ChildItem 'apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe')
+          if ($packages.Count -ne 1) { throw 'Expected one NSIS package.' }
+          $root = Join-Path $env:RUNNER_TEMP 'praxis-installed-validation'
+          $install = Join-Path $root 'install'
+          New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+          $installer = Start-Process -FilePath $packages[0].FullName -ArgumentList "/S /D=$install" -WindowStyle Hidden -Wait -PassThru
+          if ($installer.ExitCode) { throw "Installer exited with $($installer.ExitCode)." }
+          $env:PRAXIS_TEST_WINDOWS_INSTALL = (Resolve-Path "$install/praxis-desktop.exe").Path
+          Get-FileHash -Algorithm SHA256 $packages[0].FullName
+          git rev-parse HEAD
+          & "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive -STA -File tests/runtime/installed-windows-health.ps1
+          exit $LASTEXITCODE
+      - name: Retain Windows installer for local qualification
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: praxis-windows-x64-${{ github.sha }}
+          path: apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 2
