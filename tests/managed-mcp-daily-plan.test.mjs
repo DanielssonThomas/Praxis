@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { cp, mkdir, mkdtemp, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { HermesKanban } from "@praxis/kanban";
+import { OperationalStore } from "@praxis/state";
+import { stopProcess } from "./runtime/hermes-fixture.mjs";
+
+test("the detached managed layout serves the granted workspace planner", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-managed-mcp-plan-")));
+  const host = join(root, "host");
+  const managed = join(root, "managed");
+  const home = join(managed, "hermes-manager");
+  const workspace = join(root, "workspace");
+  for (const directory of [join(host, "app"), home, workspace]) await mkdir(directory, { recursive: true });
+  const links = [[resolve("scripts"), join(host, "setup")], [resolve("node_modules"), join(host, "node_modules")]];
+  let child;
+  const clients = [];
+  t.after(async () => {
+    await Promise.all(clients.map((client) => client.close()));
+    await stopProcess(child);
+    for (const [, path] of links) {
+      await unlink(path).catch((error) => { if (error.code !== "ENOENT") throw error; });
+    }
+    await rm(root, { force: true, recursive: true });
+  });
+  await cp(resolve("packages/shell/dist"), join(host, "app", "dist"), { recursive: true });
+  await cp(resolve("packages/shell/package.json"), join(host, "app", "package.json"));
+  for (const [source, path] of links) await symlink(source, path, process.platform === "win32" ? "junction" : "dir");
+
+  const database = join(managed, "operations.sqlite");
+  const authority = join(managed, "authority.json");
+  const workspaceId = "workspace_12345678-2222-4333-8444-555555555555";
+  const principalId = "principal_praxis_manager";
+  const managerToken = "M".repeat(43);
+  const observerToken = "W".repeat(43);
+  const digest = (token) => createHash("sha256").update(token).digest("hex");
+  const operatorToken = "P".repeat(43);
+  const manager = { port: 22410, gateway: "G".repeat(43), mcp: managerToken, defaultGateway: "D".repeat(43) };
+  const origin = "http://127.0.0.1:" + manager.port + "/p/praxis-manager";
+  const executable = process.execPath;
+  const board = new HermesKanban({ home, executable, runtimeHome: home });
+  await writeFile(join(managed, "connection.json"), JSON.stringify({
+    schemaVersion: 1, binary: executable, managerProfile: "praxis-manager", operatorToken, portableHermes: false,
+    prepared: true, managerModelReady: true, installWorker: false, workerModelReady: false, mcpPort: 22411,
+    manager, worker: { port: 22412, gateway: "H".repeat(43), mcp: observerToken, defaultGateway: "E".repeat(43) },
+  }));
+  await writeFile(authority, JSON.stringify({
+    schemaVersion: 1, database, grants: [
+      { principalId, tokenDigest: digest(managerToken), taskIds: [], sessions: [], actionKinds: [], dailyPlanWorkspaces: [workspaceId] },
+      { principalId: "principal_observer", tokenDigest: digest(observerToken), taskIds: [], sessions: [], actionKinds: [] },
+    ],
+  }));
+  const store = new OperationalStore(database);
+  try {
+    const proposed = { name: "Managed plan fixture", root: workspace, kind: "personal", mode: "existing" };
+    const preparation = store.workspaces.beginPreparation(proposed);
+    store.workspaces.register(preparation, { ...proposed, schemaVersion: 1, id: workspaceId,
+      onboarding: { discovery: "waiting", managerInit: "waiting" } });
+  } finally { store.close(); }
+  const now = Date.now();
+  await writeFile(join(managed, "daily-plan-dispatch.json"), JSON.stringify({
+    version: 1, workspaceId, zone: "Europe/Mariehamn", enabled: false, lane: "fixture-worker",
+    opensAt: new Date(now - 60_000).toISOString(), closesAt: new Date(now + 3_600_000).toISOString(),
+    budget: { period: "fixture-period", currency: "USD", allowanceMicros: 1_000_000 },
+    tickets: [{ ticketId: "default:t_aabbccdd", repositoryId: "repository_12345678-2222-4333-8444-555555555555",
+      checkoutId: "checkout_12345678-2222-4333-8444-555555555555", base: "refs/heads/main", revision: "a".repeat(40),
+      paths: ["private-config-path"], acceptance: ["Private criterion"], priority: 1, minutes: 20, costMicros: 0 }],
+  }));
+  child = spawn(process.execPath, [join(host, "app", "dist", "managed-mcp.js")], {
+    env: { ...process.env, PRAXIS_MCP_CONFIG_FILE: authority, PRAXIS_MCP_PORT: "0", PRAXIS_MANAGED_HOME: managed,
+      PRAXIS_MANAGED_REPORTING: "1",
+      PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID: principalId, PRAXIS_HERMES_ORIGIN: origin, PRAXIS_HERMES_API_KEY: manager.gateway,
+      PRAXIS_KANBAN_HERMES_BIN: executable, PRAXIS_KANBAN_HERMES_HOME: home,
+      PRAXIS_KANBAN_HERMES_RUNTIME_HOME: home, PRAXIS_KANBAN_BOARD: "default", PRAXIS_KANBAN_WORKTREE_IDENTITY: board.worktreeBoard,
+      PRAXIS_KANBAN_HERMES_RELEASE_ROOT: "", PRAXIS_CONFIG_FILE: join(managed, "settings.json") },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const address = await Promise.race([
+    once(child.stdout, "data").then(([chunk]) => /^Praxis MCP at (\S+)/.exec(chunk.toString())?.[1]),
+    once(child, "exit").then(() => undefined),
+  ]);
+  assert.ok(address, "The same packaged entrypoint starts a separate MCP process");
+  const open = async (token) => {
+    const client = new Client({ name: "managed-plan-smoke", version: "1.0.0" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(address), {
+      requestInit: { headers: { authorization: "Bearer " + token } },
+    }));
+    clients.push(client);
+    return client;
+  };
+  const managerClient = await open(managerToken);
+  const observer = await open(observerToken);
+  const read = (client) => client.callTool({ name: "inspect_daily_plan", arguments: { workspaceId } });
+  const result = await read(managerClient);
+  assert.notEqual(result.isError, true, JSON.stringify(result.structuredContent));
+  const plan = result.structuredContent;
+  assert.equal(plan.availability, "configured");
+  assert.equal(plan.workspace, "Managed plan fixture");
+  assert.equal(plan.tickets[0].id, "default:t_aabbccdd");
+  assert.doesNotMatch(JSON.stringify(plan), /private-config-path|Private criterion|"dispatch"/);
+  assert.equal((await read(observer)).isError, true);
+
+});

@@ -113,6 +113,12 @@ Call `retrieve_memory` with `projectId`, a task-related `query`, and `knowledge`
 
 Sourced facts and their recent superseded inspections live in the workspace’s `praxis/knowledge` location. The legacy note export and prune commands operate on the manually configured Markdown vault. [Workspace Settings](settings.md#workspaces)
 
+## Read Daily plan insight
+
+The `inspect_daily_plan` tool uses an explicit `dailyPlanWorkspaces` array of workspace IDs in the principal's grant. Its `workspaceId` must match the selected physical workspace before and after the application reads the plan. The opt-in reader reports whether a plan is configured, and returns bounded ticket forecasts and observed native run times. The control tokens for review and dispatch remain in the existing application flows. [Daily plan authority](overview.md#daily-plan-dispatch)
+
+The bundled desktop starts a managed MCP host with the app's Daily plan reader. A standalone MCP host returns `unavailable` for this tool when the reader is absent.
+
 ## Curated skills
 
 Opt in through the local MCP authority file by adding the following fields. Use a locally owned directory outside worker workspaces and private session directories. Relative paths resolve from the authority file. Set `PRAXIS_AXIOM_ROOT` to the trusted clean checkout used by the manager installer and build that checkout before restarting MCP. [Pinned Axiom setup](hermes-manager.md#install)

@@ -12,6 +12,7 @@
       "@praxis/kanban/http": ["./packages/kanban/src/http.ts"],
       "@praxis/management": ["./packages/management/src/index.ts"],
       "@praxis/mcp": ["./packages/mcp/src/index.ts"],
+      "@praxis/mcp/launch": ["./packages/mcp/src/launch.ts"],
       "@praxis/settings": ["./packages/settings/src/index.ts"],
       "@praxis/settings/http": ["./packages/settings/src/http.ts"],
       "@praxis/state": ["./packages/state/src/index.ts"]
