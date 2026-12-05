@@ -172,7 +172,7 @@ test("ten real native sessions show live output, exclusive expansion and scoped 
   assert.equal(await primary.getByRole("button", { name: "Collapse" }).getAttribute("aria-expanded"), "true");
   await secondary.getByRole("button", { name: "Expand" }).click();
   assert.equal(await page.locator('.session-pane[data-expanded="true"]').count(), 1);
-  await secondary.getByText(workers[1].session.id, { exact: true }).waitFor();
+  await secondary.locator("p").filter({ hasText: workers[1].session.id }).waitFor();
 
   await page.reload();
   await openOverview();
