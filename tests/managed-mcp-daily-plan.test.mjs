@@ -12,6 +12,7 @@ import { HermesKanban } from "@praxis/kanban";
 import { OperationalStore } from "@praxis/state";
 import { defaultReportPreferences, updateSettings } from "@praxis/settings";
 import { stopProcess } from "./runtime/hermes-fixture.mjs";
+import { populateReports } from "./fixtures/reports.mjs";
 
 test("the detached managed layout serves the granted workspace planner", async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-managed-mcp-plan-")));
@@ -59,7 +60,9 @@ test("the detached managed layout serves the granted workspace planner", async (
     ],
   }));
   const store = new OperationalStore(database);
+  const reportedDay = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
   try {
+    populateReports(store, reportedDay);
     const proposed = { name: "Managed plan fixture", root: workspace, kind: "personal", mode: "existing" };
     const preparation = store.workspaces.beginPreparation(proposed);
     store.workspaces.register(preparation, { ...proposed, schemaVersion: 1, id: workspaceId,
@@ -123,7 +126,8 @@ test("the detached managed layout serves the granted workspace planner", async (
   assert.equal(data.scope, "installation");
   assert.equal(data.days, 7);
   assert.equal(data.buckets.length, 7);
-  for (const bucket of data.buckets) assert.deepEqual(bucket.metrics, { tokens: null });
+  assert.ok(data.buckets.some(bucket => bucket.day === reportedDay));
+  for (const bucket of data.buckets) assert.deepEqual(bucket.metrics, { tokens: bucket.day === reportedDay ? 20 : null });
   await updateSettings(settings, current => ({ ...current, reports: { ...current.reports, collectionEnabled: false } }));
   assert.deepEqual((await reports()).structuredContent.buckets, []);
   delete config.grants[1].installationReportMetrics;
