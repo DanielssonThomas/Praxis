@@ -1,15 +1,19 @@
-<header>
-  <h1 #heading tabindex="-1">Daily plan</h1>
-  @if (embedded()) {
-    <button type="button" (click)="dismissed.emit()">Close daily plan</button>
-  } @else {
-    <a [routerLink]="['/', origin()]">Back to {{ origin() === 'manager' ? 'Manager' : 'Overview' }}</a>
+<div class="plan-header" [class.pinned]="embedded()">
+  <header>
+    <h1 #heading tabindex="-1">Daily plan</h1>
+    @if (embedded()) {
+      <button praxisButton type="button" (click)="dismissed.emit()">Close daily plan</button>
+    } @else {
+      <a [routerLink]="['/', origin()]">Back to {{ origin() === 'manager' ? 'Manager' : 'Overview' }}</a>
+    }
+  </header>
+  @if (embedded() && plan(); as view) {
+    <p class="now"><strong>Current time</strong> <time [attr.datetime]="currentTime().iso">{{ currentTime().label }}</time> ({{ view.zone }})</p>
   }
-</header>
+</div>
 @if (!embedded()) { <p>Opening a ticket does not reserve a lane or start work.</p> }
 @if (plan(); as view) {
   @if (embedded()) {
-    <p class="now"><strong>Current time</strong> <time [attr.datetime]="currentTime().iso">{{ currentTime().label }}</time> ({{ view.zone }})</p>
     <p>{{ view.workspace }} · Plan window {{ view.day }} · Budget remaining {{ view.budget }}</p>
   } @else {
     <p>{{ view.workspace }} · {{ view.day }} ({{ view.zone }}) · Remaining budget: {{ view.budget }}</p>
@@ -87,4 +91,4 @@
     </details>
   }
 } @else { <p role="status">{{ status() }}</p> }
-@if (embedded()) { <button type="button" [disabled]="requesting()" (click)="load()">Refresh plan</button> }
+@if (embedded()) { <button praxisButton type="button" [disabled]="requesting()" (click)="load()">Refresh plan</button> }

@@ -118,10 +118,10 @@ for (const failure of [null, 'Workspace plan unavailable']) test(`/daily reports
   await page.waitForURL('**/#/manager');
   assert.equal(await panel.count(), 0);
 });
-for (const origin of ['manager','overview']) test(`${origin}: keyboard Daily plan preview, revised local lanes and return focus`, async t => {
+test('Overview: keyboard Daily plan preview, revised local lanes and return focus', async t => {
   const initialize = `(${installManagerFixture})({deviceOperator:true,workspaceInit:{workspaceId:'workspace_local',state:'ready'}});(${install})(${JSON.stringify(view)});`;
-  const page = await suite.open(t,{width:1280,height:800},`daily-plan-${origin}`,`#/${origin}`,{initialize});
-  const entry = page.locator(`#${origin}-daily-plan`);
+  const page = await suite.open(t, { width: 1280, height: 800 }, 'daily-plan-overview', '#/overview', { initialize });
+  const entry = page.locator('#overview-daily-plan');
   await entry.focus(); await page.evaluate(() => window.planCalls.length = 0); await entry.press('Enter');
   const plan = page.locator('praxis-daily-plan');
   await plan.getByRole('button',{name:'PAX-32'}).waitFor();
@@ -140,22 +140,25 @@ for (const origin of ['manager','overview']) test(`${origin}: keyboard Daily pla
   await plan.getByRole('button',{name:'PAX-32'}).press('Enter');
   await detail.getByRole('heading',{name:'PAX-32'}).waitFor();
   assert.match(await detail.innerText(),/Blocker\s+PAX-17/); assert.match(await detail.innerText(),/contract verification.*next working day/s);
-  await suite.capture(page,`daily-plan-${origin}-blocked`);
+  await suite.capture(page, 'daily-plan-overview-blocked');
   const calls = await page.evaluate(() => window.planCalls);
   assert.equal(calls.filter(c=>c==='read_daily_plan').length,1);
   assert.deepEqual(calls.filter(c=>!['read_daily_plan','host_status','read_overview','read_activity','unlock_overview','manager_catalog','plugin:window|is_maximized'].includes(c)),[]);
   await plan.getByRole('link',{name:/Back to/}).press('Enter');
-  await page.waitForFunction(id => document.activeElement?.id === id, `${origin}-daily-plan`);
+  await page.waitForFunction(() => document.activeElement?.id === 'overview-daily-plan');
 });
 
-test('Daily plan requests one exact Activity review through desktop IPC and reads its durable card', async t => {
+test('Manager /daily requests one exact Activity review through desktop IPC and reads its durable card', async t => {
   const offered = structuredClone(view);
   const previewId = 'c'.repeat(64);
   offered.tickets.find(t => t.id === 'PAX-26').dispatch = { previewId };
   const initialize = `(${installManagerFixture})({deviceOperator:true,workspaceInit:{workspaceId:'workspace_local',state:'ready'}});(${install})(${JSON.stringify(offered)});`;
   const page = await suite.open(t,{width:1280,height:800},'daily-plan-dispatch','#/manager',{initialize});
-  await page.locator('#manager-daily-plan').click();
-  const plan = page.locator('praxis-daily-plan');
+  await page.getByRole('heading', { name: 'What are we working on?' }).waitFor();
+  const composer = page.getByRole('textbox', { name: 'Command', exact: true });
+  await composer.fill('/daily');
+  await composer.press('Enter');
+  const plan = page.getByRole('complementary', { name: 'Daily plan' });
   await plan.getByRole('button',{name:'PAX-26'}).click();
   assert.deepEqual(await page.evaluate(() => window.dispatchCalls), []);
   await plan.getByRole('button',{name:'Request dispatch review'}).click();
@@ -166,6 +169,7 @@ test('Daily plan requests one exact Activity review through desktop IPC and read
   assert.match(submitted.request.submissionId, /^[a-f0-9-]{36}$/);
   assert.equal(await plan.getByRole('button',{name:'Request dispatch review'}).count(),0);
   assert.match(await plan.innerText(),/Review and approve it in Activity before work starts/);
+  assert.equal(await composer.isVisible(), true);
   await page.evaluate(() => window.settleDeniedPlan());
   await plan.getByRole('button',{name:'Refresh plan'}).click();
   await plan.getByRole('button',{name:'Request dispatch review'}).click();

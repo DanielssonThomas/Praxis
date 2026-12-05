@@ -1,13 +1,14 @@
 import { afterNextRender, Component, computed, DestroyRef, ElementRef, inject, input, output, signal, viewChild } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { DesktopBridge } from '../../native/desktop-bridge.service';
+import { ButtonAtom } from '../../ui/button/button-atom.component';
 import type { DailyPlanView_Serialize } from '../../../generated/desktop-ipc';
 
 const CLOCK_MINUTE_MS = 60_000;
 
 @Component({
   selector: 'praxis-daily-plan',
-  imports: [RouterLink],
+  imports: [ButtonAtom, RouterLink],
   templateUrl: './daily-plan-organism.component.html',
   styleUrl: './daily-plan-organism.component.css',
 })

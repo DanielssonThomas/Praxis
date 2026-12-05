@@ -49,7 +49,10 @@ export class ShellTemplate {
       const previous = router.currentNavigation()?.previousNavigation?.finalUrl;
       const origin = previous?.queryParams['from'];
       if (previous?.root.children['primary']?.segments[0]?.path === 'today' && (origin === 'overview' || origin === 'manager') && event.urlAfterRedirects === '/' + origin) {
-        afterNextRender(() => document.getElementById(origin + '-daily-plan')?.focus(), { injector: this.injector });
+        afterNextRender(() => {
+          if (origin === 'manager') this.composer()?.focus();
+          else document.getElementById('overview-daily-plan')?.focus();
+        }, { injector: this.injector });
       }
     });
     effect(() => {
