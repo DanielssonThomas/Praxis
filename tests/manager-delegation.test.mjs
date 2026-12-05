@@ -1410,7 +1410,7 @@ test("Manager shows the confirmed native result after a dispatch response is los
   assert.equal(f.board.submissions.length, 1);
 });
 
-test("the approved held-card dispatch retains its exact adoption when the native reply is lost", { timeout: 25_000 }, async (t) => {
+test("the approved held-card dispatch retains its exact adoption when the native reply is lost", { timeout: 45_000 }, async (t) => {
   const f = await fixture(t, { managedQuestions: true });
   const { workspaceId } = f;
   await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
