@@ -17,6 +17,7 @@ import {
   taskIdSchema,
   workerReportMessageSchema,
   workerReportPhaseSchema,
+  workspaceIdSchema,
 } from "@praxis/contracts";
 import type { Action, SessionId, TaskId } from "@praxis/contracts";
 import { hermesAssignmentSchema, inspectNativeWorktree } from "@praxis/hermes-runtime";
@@ -63,6 +64,9 @@ const grantSchema = z.strictObject({
     "Granted session IDs must be unique",
   ),
   actionKinds: z.array(actionSchema.shape.kind),
+  storageWorkspaces: z.array(workspaceIdSchema).max(16).refine(
+    (ids) => new Set(ids).size === ids.length, "Storage workspace grants must be unique",
+  ).optional(),
   canReviewSkills: z.boolean().optional(),
   memoryProjects: z.array(z.strictObject({ projectId: memoryId, canWrite: z.boolean(), knowledge: knowledgeScopeSchema.optional() })).refine(
     (projects) => new Set(projects.map(({ projectId }) => projectId)).size === projects.length,
@@ -232,6 +236,16 @@ function makeMcp({ store, runtime, managedBoard, memory, skills }: Options, gran
     description:'Attest the approved changed input of the active prepared Windows worker. Does not execute a check.',
     inputSchema:z.strictObject({sessionId:sessionIdSchema, check:z.literal('workspace')}),
   }, ({sessionId}) => answer(()=>captureManaged(store,managedBoard,grant,sessionId)));
+  if (grant.storageWorkspaces?.length) mcp.registerTool("inspect_workspace_storage", {
+    description: "Read the recorded logical-byte observation for the selected, explicitly granted Praxis workspace.",
+    inputSchema: z.strictObject({ workspaceId: workspaceIdSchema }),
+    annotations: { readOnlyHint: true },
+  }, ({ workspaceId }) => answer(() => {
+    if (!grant.storageWorkspaces?.includes(workspaceId)) {
+      throw new ToolError("forbidden", "Workspace storage is outside the principal's scope.");
+    }
+    return store.workspaces.storage.inspect(workspaceId);
+  }));
   mcp.registerTool("inspect_task", {
     description: "Read a task in the authenticated principal's scope.",
     inputSchema: z.strictObject({ taskId: taskIdSchema }),
