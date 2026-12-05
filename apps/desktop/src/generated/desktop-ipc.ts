@@ -144,6 +144,7 @@ export type ActivityHeldTicketReview_Deserialize = {
 	allowedPaths: string[],
 	archiveRunId?: string | null,
 	stopRunId?: string | null,
+	messageReview?: ActivityWorkerMessageReview | null,
 	verifiedSource?: string | null,
 	plan?: ActivityDailyPlanReview | null,
 };
@@ -156,6 +157,7 @@ export type ActivityHeldTicketReview_Serialize = {
 	allowedPaths: string[],
 	archiveRunId?: string,
 	stopRunId?: string,
+	messageReview?: ActivityWorkerMessageReview,
 	verifiedSource?: string,
 	plan?: ActivityDailyPlanReview,
 };
@@ -203,6 +205,11 @@ export type ActivityTicket_Deserialize = {
 export type ActivityTicket_Serialize = {
 	nativeId: string,
 	estimate?: ActivityEstimate,
+};
+
+export type ActivityWorkerMessageReview = {
+	runId: string,
+	text: string,
 };
 
 export type ApprovalReference = {
@@ -1288,9 +1295,9 @@ export type KanbanEstimateSection = {
 	rows: KanbanEstimateRow[],
 };
 
-export type KanbanExecutionReceipt = { kind: "preview"; pngBase64: string } | { kind: "retry" } | { kind: "open_preview"; previewId: string } | { kind: "close_preview" } | { kind: "archive"; requestId: string } | { kind: "stop"; requestId: string };
+export type KanbanExecutionReceipt = { kind: "preview"; pngBase64: string } | { kind: "retry" } | { kind: "open_preview"; previewId: string } | { kind: "close_preview" } | { kind: "archive"; requestId: string } | { kind: "stop"; requestId: string } | { kind: "message"; requestId: string };
 
-export type KanbanExecutionRequest = { kind: "preview"; workspaceId: string; board: string; nativeId: string; runId: string; attempt: number } | { kind: "retry"; workspaceId: string; board: string; nativeId: string; runId: string } | { kind: "open_preview"; workspaceId: string; board: string; nativeId: string; runId: string } | { kind: "close_preview"; workspaceId: string; board: string; nativeId: string; runId: string; previewId: string } | { kind: "archive"; workspaceId: string; board: string; nativeId: string; runId: string; submissionId: string } | { kind: "stop"; workspaceId: string; board: string; nativeId: string; runId: string; submissionId: string };
+export type KanbanExecutionRequest = { kind: "preview"; workspaceId: string; board: string; nativeId: string; runId: string; attempt: number } | { kind: "retry"; workspaceId: string; board: string; nativeId: string; runId: string } | { kind: "open_preview"; workspaceId: string; board: string; nativeId: string; runId: string } | { kind: "close_preview"; workspaceId: string; board: string; nativeId: string; runId: string; previewId: string } | { kind: "archive"; workspaceId: string; board: string; nativeId: string; runId: string; submissionId: string } | { kind: "stop"; workspaceId: string; board: string; nativeId: string; runId: string; submissionId: string } | { kind: "message"; workspaceId: string; board: string; nativeId: string; runId: string; submissionId: string; message: string };
 
 export type KanbanForecastEdit = {
 	workspaceId: string,
@@ -1344,6 +1351,20 @@ export type KanbanForecastRequest_Serialize = {
 	requestId: string,
 	basis: string,
 	ranges: KanbanForecastRanges_Serialize,
+};
+
+export type KanbanHeldWorkerReview = KanbanHeldWorkerReview_Serialize | KanbanHeldWorkerReview_Deserialize;
+
+export type KanbanHeldWorkerReview_Deserialize = {
+	runId: string,
+	reason: string,
+	unavailable?: string | null,
+};
+
+export type KanbanHeldWorkerReview_Serialize = {
+	runId: string,
+	reason: string,
+	unavailable: string | null,
 };
 
 export type KanbanIssue = {
@@ -1458,6 +1479,8 @@ export type KanbanTicketWorker_Deserialize = {
 	interactivePreviewRunId?: string | null,
 	archiveRunId?: string | null,
 	stopRunId?: string | null,
+	messageRunId?: string | null,
+	heldReview?: KanbanHeldWorkerReview_Deserialize | null,
 	archiveRequestId?: string | null,
 	archiveState?: string | null,
 	archiveReceipt?: KanbanArchiveReceipt | null,
@@ -1475,6 +1498,8 @@ export type KanbanTicketWorker_Serialize = {
 	interactivePreviewRunId: string | null,
 	archiveRunId: string | null,
 	stopRunId: string | null,
+	messageRunId: string | null,
+	heldReview: KanbanHeldWorkerReview_Serialize | null,
 	archiveRequestId: string | null,
 	archiveState: string | null,
 	archiveReceipt: KanbanArchiveReceipt | null,

@@ -6,6 +6,8 @@ export { archiveReceipt, digestArchiveAdmission, matchesArchiveReceipt } from ".
 export type { HermesArchiveAdmission, HermesArchiveReceipt } from "./settled-archive.js";
 export { digestReviewedStop } from "./worker-stop.js";
 export type { HermesStopAdmission, HermesStopReceipt, HermesStopScope } from "./worker-stop.js";
+export { digestReviewedMessage, matchesMessageReceipt, reviewedWorkerMessageText, workerMessageReceipt } from "./worker-message.js";
+export type { HermesMessageAdmission, HermesMessageReceipt } from "./worker-message.js";
 export { differentWindowsProcessBirth } from "./windows-process-identity.js";
 import { homedir } from "node:os";
 import {

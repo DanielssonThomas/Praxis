@@ -2,7 +2,7 @@ import type { Action, EventId, principalIdSchema } from "@praxis/contracts";
 import type { OperationalStore } from "@praxis/state";
 
 export type DelegationRequest = { requestId: EventId; action: Action; actorId: ReturnType<typeof principalIdSchema.parse> };
-type ReviewedTaskAction = "task.delegate" | "task.archive" | "task.resume" | "task.stop";
+type ReviewedTaskAction = "task.delegate" | "task.archive" | "task.resume" | "task.stop" | "task.message";
 
 export function taskActionRequest(store: OperationalStore, requestId: string, kind: ReviewedTaskAction): DelegationRequest | undefined {
   const record = store.getEvent(requestId);

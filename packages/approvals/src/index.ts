@@ -36,6 +36,7 @@ export interface TaskDelegation {
   reconcilePreparedAction?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
   reconcileReviewedArchive?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
   reconcileReviewedStop?(request: ActionRequest): Promise<RuntimeSessionSnapshot | { refusal: string } | undefined>;
+  reconcileReviewedMessage?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
   reconcileDailyDispatch?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
   managedForDisplay?(request: ActionRequest): ManagedActivityScope | undefined;
   preview(request: ActionRequest): Promise<string | DelegationScope | { refusal: string } | undefined>;
@@ -60,6 +61,7 @@ type ResumeReview = {
 export type ApprovalActivity = ActionRequest & { targetName?: string; resumeReview?: ResumeReview; heldTicket?: {
   nativeId: string; title: string; refName: string; revision: string; allowedPaths: string[];
   archiveRunId?: string; verifiedSource?: string; stopRunId?: string;
+  messageReview?: { runId: string; text: string };
   plan?: { lane: string; ceiling: string; resources: string[] };
 } } & Partial<ManagedActivityScope> & (
   | { state: "processing" }
@@ -102,7 +104,7 @@ function readRequest(event: Event | undefined): ActionRequest {
 }
 
 function isPreparedTaskAction({ action }: ActionRequest): boolean {
-  return ["task.delegate", "task.archive", "task.resume", "task.stop"].includes(action.kind) && action.target.kind === "task";
+  return ["task.delegate", "task.archive", "task.resume", "task.stop", "task.message"].includes(action.kind) && action.target.kind === "task";
 }
 
 function isConflict(error: unknown): boolean {
@@ -228,7 +230,7 @@ export class ApprovalService {
 
   #visible(request: ActionRequest): boolean {
     const visibility = this.#taskDelegation?.localVisibility?.(request);
-    return ["task.resume", "task.archive", "task.stop"].includes(request.action.kind) ? visibility === true : visibility !== false;
+    return ["task.resume", "task.archive", "task.stop", "task.message"].includes(request.action.kind) ? visibility === true : visibility !== false;
   }
 
   #requireVisible(request: ActionRequest): void {
@@ -442,7 +444,8 @@ export class ApprovalService {
     const resumeScope = resume?.admission.scope;
     const archive = request.action.kind === "task.archive" ? this.#store.workerWorktrees.archiveRequest(request.requestId) : undefined;
     const stop = request.action.kind === "task.stop" ? this.#store.workerWorktrees.stopRequest(request.requestId) : undefined;
-    const workerId = archive?.workerId ?? stop?.workerId;
+    const message = request.action.kind === "task.message" ? this.#store.workerWorktrees.messageRequest(request.requestId) : undefined;
+    const workerId = archive?.workerId ?? stop?.workerId ?? message?.workerId;
     const record = workerId ? this.#store.workerWorktrees.find(workerId)?.record : undefined;
     const managed = isPreparedTaskAction(request) && this.#store.managerDelegations.request(record?.requestId ?? request.requestId);
     const held = managed && managed.heldCard;
@@ -462,6 +465,7 @@ export class ApprovalService {
         } }),
         ...(archive && { archiveRunId: String(archive.run), verifiedSource: archive.sourceIdentity }),
         ...(stop && { stopRunId: String(stop.run) }),
+        ...(message && { messageReview: { runId: String(message.run), text: message.admission.scope.text } }),
       } }),
     };
   }
@@ -491,6 +495,11 @@ export class ApprovalService {
     if (request.action.kind === "task.archive" && (settlement?.outcome === "uncertain" ||
         (!settlement && this.#readStage(request, "decision")?.kind === "approve"))) {
       const native = this.#taskDelegation?.reconcileReviewedArchive?.(request);
+      if (native) return { ...request, state: "resolved", native };
+    }
+    if (request.action.kind === "task.message" && (settlement?.outcome === "uncertain" ||
+        (!settlement && this.#readStage(request, "decision")?.kind === "approve"))) {
+      const native = this.#taskDelegation?.reconcileReviewedMessage?.(request);
       if (native) return { ...request, state: "resolved", native };
     }
     if (request.action.kind === "task.delegate" && (settlement?.outcome === "uncertain" ||

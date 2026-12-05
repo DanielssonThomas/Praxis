@@ -21,6 +21,7 @@ const actionNames: Record<string, string> = {
   "task.resume": "Resume prepared worker",
   "task.archive": "Archive original ticket",
   "task.stop": "Stop prepared worker",
+  "task.message": "Message prepared worker",
 };
 
 export function activityActionLabel(kind: string): string {
@@ -60,6 +61,9 @@ export function activityOperation(card: ActivityCard): OperationStatus {
   const { state } = card.phase;
   if (card.action.kind === "task.stop" && state === "resolved" && card.phase.native.status === "stopping") {
     return { label: "Stop requested", severity: "information", detail: "Waiting for Hermes to confirm the exact worker exited." };
+  }
+  if (card.action.kind === "task.message" && state === "resolved" && card.phase.native.status === "queued") {
+    return { label: "Message queued", severity: "information", detail: "Hermes recorded the note. Worker delivery is unverified." };
   }
   return {
     label: activityLabels[state],

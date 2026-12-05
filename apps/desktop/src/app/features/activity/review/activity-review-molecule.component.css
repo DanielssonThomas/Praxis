@@ -59,6 +59,8 @@ dl {
 dt { color: var(--muted); font-size: 0.73rem; }
 dd { margin: 0.1rem 0 0; }
 code { display: block; color: var(--accent); }
+.worker-message-review { grid-column: 1 / -1; }
+.worker-message-review pre { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 details { margin-block: 0.75rem; }
 summary { cursor: pointer; }
