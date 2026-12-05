@@ -7,7 +7,7 @@ import {
   reviewedHermesWorkerLauncher, supportsReviewedHermesWorker, verifyReviewedHermesWorker,
 } from "./desktop-setup-downloads.mjs";
 import {
-  approveWorkerRuntimeDestination, externalRuntimeStageRecord, readExternalRuntimeStage,
+  approveWorkerRuntimeDestination, externalRuntimeStageRecord, readExternalRuntimeStage, reviewedRuntimeArchives,
 } from "./desktop-setup-runtime-destination.mjs";
 import { readLocalFile, writeLocalFile } from "./desktop-setup-profiles.mjs";
 import { hermesEnvironment, isPhysicalPath } from "./hermes-profile-setup.mjs";
@@ -199,7 +199,8 @@ async function readExternalStage(root, state, file) {
 }
 
 async function stageExternalWorkerRuntime(root, { approval, state }, progress) {
-  const destination = await approveWorkerRuntimeDestination(root, state, approval);
+  const { archiveSource, ...destination } = await approveWorkerRuntimeDestination(root, state, approval);
+  const offlineArchives = reviewedRuntimeArchives(archiveSource);
   const matches = (entry) => entry && JSON.stringify(entry.destination) === JSON.stringify(destination);
   const complete = await stagedHermesWorkerOwner(root, state);
   if (matches(complete?.externalStage)) return complete.binary;
@@ -219,7 +220,7 @@ async function stageExternalWorkerRuntime(root, { approval, state }, progress) {
   const validate = () => readExternalRuntimeStage(root, state, pending);
   await writeLocalFile(pendingWorkerRuntime(root), JSON.stringify(pending) + "\n", { beforeCommit: validate });
   if ((await readdir(directory)).length) throw new Error("The new runtime folder contains unowned files.");
-  const binary = await downloadHermes(directory, progress, validate);
+  const binary = await downloadHermes(directory, progress, validate, undefined, offlineArchives);
   progress("verifyingHermes");
   const record = externalRuntimeStageRecord(root, state, destination, directory, binary);
   await publishExternalStage(root, state, record);
