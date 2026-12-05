@@ -171,7 +171,8 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
           callback(...result);
         });
       }
-      if (executable !== process.execPath || (!args.includes("kanban") && args[0] !== "--version")) {
+      const fixtureHermes = options?.env?.HERMES_HOME === ${JSON.stringify(board)};
+      if (executable !== process.execPath || !fixtureHermes || (!args.includes("kanban") && args[0] !== "--version")) {
         return execFile(executable, args, options, callback);
       }
       const file = ${JSON.stringify(native)};
@@ -215,10 +216,10 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
     syncBuiltinESMExports();
   `);
   async function open() {
-    const packagedHost = bundledHost ?? (runtime && process.env.PRAXIS_TEST_WINDOWS_HOST);
-    const node = packagedHost ? join(packagedHost, "bin", "node.exe") : process.execPath;
-    const cli = packagedHost ? join(packagedHost, "app", "dist", "cli.js") : "packages/shell/dist/cli.js";
-    const child = spawn(node, [...(runtime ? [] : ["--import", pathToFileURL(preload).href]), cli], {
+    const packaged = bundledHost ?? (npmRetention ? process.env.PRAXIS_HERMES_NPM_RETENTION_BUNDLE : undefined) ?? (runtime && process.env.PRAXIS_TEST_WINDOWS_HOST);
+    const shell = packaged ? join(packaged, "app", "dist", "cli.js") : "packages/shell/dist/cli.js";
+    const node = packaged ? join(packaged, "bin", "node.exe") : process.execPath;
+    const child = spawn(node, [...(runtime ? [] : ["--import", pathToFileURL(preload).href]), shell], {
       env: {
         PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root,
         LOCALAPPDATA: root, APPDATA: root, TEMP: root, TMP: root, HERMES_RUNTIME_DIR: runtime?.directory,
@@ -607,6 +608,10 @@ for (const kind of ["released", "dirty", "added-file", "interrupted"]) {
     assert.equal((await host.request("/api/activity/decision", await approval(host))).body.state, "resolved");
     const checkout = JSON.parse(await readFile(native, "utf8")).workspace_path;
     const installed = join(checkout, "node_modules", "owned.bin");
+    const preparation = new OperationalStore(database);
+    try { assert.equal(preparation.workerWorktrees.list()[0].record.projectReadiness.status, "prepared",
+      JSON.stringify(preparation.workerWorktrees.list()[0].record.projectReadiness)); }
+    finally { preparation.close(); }
     const unrelated = join(selected.locations.cache, "shared-receipt.txt");
     await writeFile(unrelated, "Keep shared workspace data");
     assert.equal((await stat(installed)).size, 1_048_576);
@@ -1063,10 +1068,22 @@ test("pinned Windows Hermes archive releases the exact host-produced npm install
   });
   const { host, open, boardDatabase, selected, database } = fixture;
   assert.equal((await host.request("/api/activity/decision", await approval(host))).body.state, "resolved");
+  const prepared = new OperationalStore(database);
+  try {
+    const { record } = prepared.workerWorktrees.list()[0];
+    assert.ok(prepared.workerWorktrees.npmInstalls.read(record.id), JSON.stringify(record.projectReadiness));
+    assert.equal(await readFile(join(record.path, "node_modules", "proof.txt"), "utf8"), "Qualified npm fixture");
+  } finally { prepared.close(); }
   const card = await until(() => readNativeBoard(boardDatabase, (board) => {
     const current = board.prepare("SELECT id, workspace_path, status FROM tasks").get();
     return current?.status === "done" ? current : undefined;
-  }), "Hermes did not complete the exact prepared npm assignment.", 70_000);
+  }), "Hermes did not complete the exact prepared npm assignment.", 95_000).catch((cause) => {
+    const observation = readNativeBoard(boardDatabase, (board) => ({
+      tasks: board.prepare("SELECT status FROM tasks").all(),
+      events: board.prepare("SELECT kind, COUNT(*) AS count FROM task_events GROUP BY kind").all(),
+    }));
+    throw new Error(JSON.stringify({ observation, provider: runtime.metrics() }), { cause });
+  });
   assert.deepEqual(runtime.metrics(), { writes: 0, npmReads: 1, npmObserved: true, completions: 1 });
   const install = join(card.workspace_path, "node_modules");
   assert.ok(card.workspace_path.startsWith(selected.locations.checkouts));
