@@ -74,6 +74,45 @@ const worker = { kind: "session", session: { id: "session_fixture", taskId: task
 const wide = { width: 1280, height: 800 };
 const narrow = { width: 360, height: 620 };
 
+test("Manager withholds cross-workspace and expired briefing actions", async (t) => {
+  const workspaceId = "workspace_manager_fixture";
+  for (const sameWorkspace of [false, true]) {
+    const page = await open(t, wide, "manager-briefing-scope-" + sameWorkspace, {
+      deviceOperator: true, workspaceInit: { workspaceId, state: "ready", canRefresh: true },
+      briefing: { availability: "briefing", reason: "new_day", day: "2026-12-05", zone: "Europe/Mariehamn",
+        handover: { workspaceId: sameWorkspace ? workspaceId : "workspace_foreign", repositoryCount: 1, initialization: "ready" },
+        proposal: { previewId: "a".repeat(64), proposalId: "b".repeat(64), generation: "c".repeat(64),
+          title: "Out of scope proposal", ticketId: "PAX-82", expiresAt: new Date(Date.now() - 5_000).toISOString() } },
+    });
+    await page.getByRole("heading", { name: "What are we working on?" }).waitFor();
+    const region = page.getByRole("region", { name: "Manager briefing" });
+    if (sameWorkspace) await region.getByRole("heading", { name: "New day briefing" }).waitFor();
+    else assert.equal(await region.count(), 0);
+    assert.equal(await page.getByText("Out of scope proposal").count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Yes, request review" }).count(), 0);
+  }
+});
+
+test("Manager briefing requests Activity review only for the displayed proposal", async (t) => {
+  const workspaceId = "workspace_manager_fixture";
+  const proposal = { previewId: "a".repeat(64), proposalId: "b".repeat(64), generation: "c".repeat(64),
+    title: "Verify packaged Manager", ticketId: "PAX-82", expiresAt: new Date(Date.now() + 60_000).toISOString() };
+  const page = await open(t, wide, "manager-briefing", {
+    deviceOperator: true, workspaceInit: { workspaceId, state: "ready", canRefresh: true },
+    briefing: { availability: "briefing", reason: "inactivity", day: "2026-12-05", zone: "Europe/Mariehamn",
+      handover: { workspaceId, repositoryCount: 2, initialization: "ready" }, proposal },
+  });
+  const briefing = page.getByRole("region", { name: "Manager briefing" });
+  await briefing.getByText(proposal.title, { exact: true }).waitFor();
+  await briefing.getByRole("button", { name: "Yes, request review" }).click();
+  await briefing.getByText(/queued in Activity/i).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.managerFixture.briefingRequests()), [{
+    decision: "yes", previewId: proposal.previewId, proposalId: proposal.proposalId, generation: proposal.generation,
+  }]);
+  assert.equal(await briefing.getByRole("button", { name: "Yes, request review" }).count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.managerFixture.requests()), []);
+});
+
 test("Manager locally inspects classified workflow evidence, requests review, and shows the exact decision", async (t) => {
   const workspaceId = "workspace_manager_fixture";
   const evidenceDigest = "a".repeat(64);

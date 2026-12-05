@@ -1,5 +1,6 @@
 export function installManagerFixture({
   history = [], context = null, setupRequired = false, skills = [], tools = [], refusedPrompts = [],
+  briefing = { availability: "current" },
   deviceOperator = false, workspaceInit = null, workspaceHistory = [], failFirstWorkspaceInit = false,
   workflowResponses = {}, delegationResponses = {}, activityCards = [],
 } = {}) {
@@ -8,6 +9,7 @@ export function installManagerFixture({
   const initRequests = [];
   const workflowRequests = [];
   const delegationRequests = [];
+  const briefingRequests = [];
   let nextWorkspace;
   let pendingWorkspace;
   let callbackId = 0;
@@ -33,6 +35,10 @@ export function installManagerFixture({
           }
           return { messages: history, context, workspaceInit, workspaceHistory };
         case "lock_manager": return;
+        case "read_manager_briefing": return structuredClone(briefing);
+        case "confirm_manager_briefing":
+          briefingRequests.push(args.request);
+          return { requestId: "event_briefing_fixture" };
         case "manager_catalog": return args.kind === "skills" ? skills : tools;
         case "manager_workflow":
           workflowRequests.push(args.request);
@@ -67,6 +73,7 @@ export function installManagerFixture({
   // Fixtures supply the same IPC frames as Tauri, without a native host or an operator credential.
   window.managerFixture = {
     requests: () => streams.map(({ request }) => request),
+    briefingRequests: () => briefingRequests,
     initRequests: () => initRequests,
     workflowRequests: () => workflowRequests,
     delegationRequests: () => delegationRequests,
