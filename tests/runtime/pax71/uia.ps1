@@ -25,14 +25,48 @@ function Wait-Control([string]$Text,$Kind) {
   for($i=0;$i -lt 30;$i++) { $control=Find-Control $Text $Kind; if($control){return $control}; Start-Sleep -Milliseconds 400 }
   throw "Native fixture control unavailable: $Text"
 }
-function Invoke-Control($Control) { $Control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class FixturePointer {
+  [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point point);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr handle, uint order);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+}
+"@
+function Invoke-Control($Control) {
+  $pattern=$null
+  if($Control.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)){
+    $pattern.Invoke(); return
+  }
+  $pattern=$null
+  if($Control.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern)){
+    $pattern.Expand(); return
+  }
+  $ownedHwnd=[IntPtr]$window.Current.NativeWindowHandle
+  if($ownedHwnd -eq [IntPtr]::Zero){throw 'Missing the owned fixture window handle'}
+  $shell=New-Object -ComObject WScript.Shell
+  $null=$shell.AppActivate($AppPid)
+  Start-Sleep -Milliseconds 400
+  if([FixturePointer]::GetForegroundWindow() -ne $ownedHwnd){throw 'The private fixture did not take foreground for native click'}
+  $rect=$Control.Current.BoundingRectangle
+  if($rect.Width -lt 2 -or $rect.Height -lt 2){throw 'The native fixture control has no visible hit target'}
+  $point=[FixturePointer+Point]::new()
+  $point.X=[int]($rect.X+$rect.Width/2)
+  $point.Y=[int]($rect.Y+$rect.Height/2)
+  $hit=[FixturePointer]::WindowFromPoint($point)
+  if($hit -eq [IntPtr]::Zero -or [FixturePointer]::GetAncestor($hit,2) -ne $ownedHwnd){throw 'The target control is outside the owned app window'}
+  if(![FixturePointer]::SetCursorPos($point.X,$point.Y)){throw 'Failed to place the native fixture pointer'}
+  [FixturePointer]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+  [FixturePointer]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+}
 switch($Operation) {
   'open' {
-     $field=Wait-Control 'Command' $types::Edit
-     $field.SetFocus()
-     if(![Windows.Automation.AutomationElement]::FocusedElement.Equals($field)){throw 'The installed fixture command did not receive focus'}
-     Add-Type -AssemblyName System.Windows.Forms
-     [Windows.Forms.SendKeys]::SendWait('/overview{ENTER}')
+     Invoke-Control (Wait-Control 'Menu' $types::Button)
+     Invoke-Control (Wait-Control 'Overview' $types::Hyperlink)
   }
   'lock' { Invoke-Control (Wait-Control 'Lock overview' $types::Button) }
   'close' { Invoke-Control (Wait-Control 'Close window' $types::Button) }
