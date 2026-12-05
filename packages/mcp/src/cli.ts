@@ -51,6 +51,7 @@ async function serve(): Promise<void> {
   const server = createPraxisMcpServer({
     store, grants: config.grants, runtime, skills, managedReporting, managedBoard,
     memory: { service: memory, enabled: async () => (await readSettings(path)).memory.enabled },
+    settingsPath: path,
   });
   server.once("close", () => {
     skills?.service.close();

@@ -2,6 +2,8 @@
 
 Praxis MCP is a local Streamable HTTP interface for inspecting operational state, recording worker reports and submitting scoped action requests. It reuses the local SQLite store and the native Hermes runtime adapter.
 
+See the [application operation inventory](mcp-operations.md) for existing entry points and tracked capability gaps.
+
 ## Start the local service
 
 After building, run `npm run mcp` with `PRAXIS_MCP_CONFIG_FILE` set to a user-owned authority file. The default endpoint is `http://127.0.0.1:3211/mcp`. Set `PRAXIS_MCP_PORT` to change the loopback port.
@@ -41,6 +43,27 @@ For native inspection, set `PRAXIS_HERMES_ORIGIN` and `PRAXIS_HERMES_API_KEY` in
 Each operational write carries a caller-generated `submissionId` using the event ID format. Retry with the same identifier, timestamp and data to reuse the original record. The server derives the durable identity from the authenticated principal. Reusing the identifier with different content produces a conflict. The caller supplies `occurredAt` as reported event time. Approval enforcement and expiry require their own server-owned time.
 
 Run `npm test` for the MCP protocol round trip and scope checks. Run `npm run test:mcp:live` with `PRAXIS_HERMES_BIN` set to an installed Hermes executable to exercise the built MCP entry point from a native Hermes run. The live fixture was verified with Hermes Agent v0.23.3 on Linux at `caafe5389ae585ef77387a962aee05b1bcf17029`.
+
+## Presentation settings
+
+The operator can add a `settings` field to the individual grant for a Manager or other trusted integration. For example:
+
+```json
+{
+  "read": ["display.autoPresent", "reports.visibleMetrics", "display.theme"],
+  "write": ["display.autoPresent"]
+}
+```
+
+In this example, `read_setting` accepts a `field` and returns its `value` and whether this grant can write it. `update_setting` accepts a granted `field` and its desired `value`, then returns the persisted value. An empty list disables that operation for this principal. An omitted `settings` grant keeps both tools hidden. Restart MCP after changing the operator-owned authority file.
+
+| Field | Values |
+| --- | --- |
+| `display.autoPresent` | Boolean. Changes automatic contextual cards in Manager. |
+| `reports.visibleMetrics` | A list of distinct supported report metric IDs. The tool schema enumerates them. |
+| `display.theme` | Read-only. The current native desktop scheme is dark. |
+
+These settings are portable display preferences. The [settings service](settings.md) validates and serializes edits from the MCP process and the application. The operator owns the grant, and clients can use an independent Manager profile with its own approved token. Policy, authority grants, credentials, data-retention controls and model preferences are outside these tools.
 
 ## Project memory
 

@@ -26,6 +26,7 @@ import type { OperationalStore } from "@praxis/state";
 import { z } from "zod";
 import { MemoryError, memoryId, recordMemorySchema, retrieveMemorySchema } from "./memory.js";
 import { ProjectMemory } from "./memory.js";
+import { registerSettingsTools, settingsGrantSchema, SettingsToolError } from "./settings-tools.js";
 import { knowledgeScopeSchema, relevantKnowledge, workspaceKnowledgeDirectory } from "./project-knowledge.js";
 import { currentKnowledgeEvidence } from "./project-knowledge-source.js";
 export { MemoryError, ProjectMemory } from "./memory.js";
@@ -64,6 +65,7 @@ const grantSchema = z.strictObject({
   ),
   actionKinds: z.array(actionSchema.shape.kind),
   canReviewSkills: z.boolean().optional(),
+  settings: settingsGrantSchema.optional(),
   memoryProjects: z.array(z.strictObject({ projectId: memoryId, canWrite: z.boolean(), knowledge: knowledgeScopeSchema.optional() })).refine(
     (projects) => new Set(projects.map(({ projectId }) => projectId)).size === projects.length,
     "Granted memory projects must be unique",
@@ -97,6 +99,7 @@ interface Options {
   runtime?: Pick<HermesRuntime, "inspectAssignment">;
   memory?: { service?: ProjectMemory; enabled: () => Promise<boolean> };
   skills?: { service: CuratedSkills; curatorPrincipalId: string };
+  settingsPath?: string;
 }
 type ToolErrorCode = "forbidden" | "not_found";
 
@@ -138,7 +141,7 @@ async function answer(operation: () => Record<string, unknown> | Promise<Record<
     return result(await operation());
   } catch (error) {
     if (error instanceof ToolError) return result({ code: error.code, message: error.message }, true);
-    if (error instanceof MemoryError || error instanceof SkillCurationError) {
+    if (error instanceof MemoryError || error instanceof SkillCurationError || error instanceof SettingsToolError) {
       return result({ code: error.code, message: error.message }, true);
     }
     if (error instanceof OperationalStoreError && error.code === "identity_conflict") {
@@ -500,6 +503,7 @@ export function createPraxisMcpServer(options: Options) {
     }
 
     const mcp = makeMcp(options, grant, curator, Boolean(binding && binding.dispatch === 'queued'));
+    if (options.settingsPath && grant.settings) registerSettingsTools(mcp, options.settingsPath, grant.settings, answer);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     response.setHeader("Cache-Control", "no-store");
     response.once("close", () => { void mcp.close().catch(() => {}); });
