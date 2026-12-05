@@ -282,7 +282,7 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     if (write === undefined) throw changed();
     return write;
   };
-  if (settingsPath && grant.settings) registerSettingsTools(mcp, settingsPath, grant.settings, answer);
+  if (settingsPath && grant.settings) registerSettingsTools(mcp, settingsPath, grant.settings, answer, authorize);
   if (!managed && grant.dailyPlanWorkspaces?.length) mcp.registerTool("inspect_daily_plan", {
     description: "Read a bounded Daily plan for an explicitly granted selected workspace, including forecast and observed timing.",
     inputSchema: z.strictObject({ workspaceId: workspaceIdSchema }),
