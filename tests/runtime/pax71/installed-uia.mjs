@@ -87,6 +87,8 @@ try {
   await mkdir(hermesHome,{recursive:true});
   await mkdir(workspace.root,{recursive:true});
   workspace.root=await realpath(workspace.root);
+  await Promise.all(["worktrees","cache","knowledge","state","artifacts"].map(name=>
+    mkdir(join(workspace.root,"praxis",name),{recursive:true})));
   await assert.rejects(readFile(join(setup,"connection.json")),{code:"ENOENT"});
   const settings=defaultSettings();
   await writeFile(settingsPath,JSON.stringify({...settings,policy:{...settings.policy,axiomEnabled:false}}));

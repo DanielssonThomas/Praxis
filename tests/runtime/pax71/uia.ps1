@@ -28,8 +28,11 @@ function Wait-Control([string]$Text,$Kind) {
 function Invoke-Control($Control) { $Control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
 switch($Operation) {
   'open' {
-     Invoke-Control (Wait-Control 'Menu' $types::Button)
-     Invoke-Control (Wait-Control 'Overview' $types::Hyperlink)
+     $field=Wait-Control 'Command' $types::Edit
+     $field.SetFocus()
+     if(![Windows.Automation.AutomationElement]::FocusedElement.Equals($field)){throw 'The installed fixture command did not receive focus'}
+     Add-Type -AssemblyName System.Windows.Forms
+     [Windows.Forms.SendKeys]::SendWait('/overview{ENTER}')
   }
   'lock' { Invoke-Control (Wait-Control 'Lock overview' $types::Button) }
   'close' { Invoke-Control (Wait-Control 'Close window' $types::Button) }
