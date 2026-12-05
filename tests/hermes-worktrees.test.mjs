@@ -652,7 +652,24 @@ for (const kind of ["released", "dirty", "added-file", "interrupted"]) {
     publishNativeAttempt(boardDatabase, worker.pid);
     const reopened = await open();
     if (kind === "released" || kind === "interrupted") {
-      if (kind === "interrupted") assert.equal((await reopened.request("/api/overview")).status, 200);
+      if (kind === "interrupted") {
+        // A read can share the startup pass that observes the dead claim. Later reads drive its replay.
+        const recovery = new DatabaseSync(database, { readOnly: true });
+        const observed = new Set();
+        try {
+          const retention = recovery.prepare(`SELECT json_extract(payload, '$.retention') AS state
+            FROM worker_worktree WHERE json_extract(payload, '$.sessionId')=?`);
+          await until(async () => {
+            assert.equal((await reopened.request("/api/overview")).status, 200);
+            const state = retention.get(session.id)?.state;
+            if (state) observed.add(state);
+            return state === "removed";
+          }, "The interrupted receipt did not reach durable removal after host restart.", 12_000);
+        } finally {
+          recovery.close();
+          t.diagnostic(`Interrupted npm retention after restart: ${[...observed].join(", ")}.`);
+        }
+      }
       await assertRetired(reopened, database);
       await assert.rejects(access(checkout), { code: "ENOENT" });
       assert.equal((await git(repository, "worktree", "list", "--porcelain")).match(/^worktree /gm).length, 1);
