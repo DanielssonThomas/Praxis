@@ -33,7 +33,10 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP"
           git init -q axiom
-          git -C axiom fetch --depth 1 https://github.com/DanielssonThomas/Axiom.git 96014e73ca14111be83c448898e41559f0f87f88
+          # The product worker runtime has its own qualified pin, separate from contributor policy.
+          runtime_pin=$(sed -n 's/^export const axiomRevision = "\([a-f0-9]\{40\}\)";$/\1/p' "$GITHUB_WORKSPACE/packages/management/src/effective-policy-axiom.ts")
+          test "$runtime_pin" = ef35e6f5fb881db878a9547f124f8c28a08b414e
+          git -C axiom fetch --depth 1 https://github.com/DanielssonThomas/Axiom.git "$runtime_pin"
           git -C axiom checkout -q --detach FETCH_HEAD
           npm install -g pnpm@11.25.0
           (cd axiom && pnpm install --frozen-lockfile && pnpm build)

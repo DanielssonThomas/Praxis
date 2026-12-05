@@ -173,14 +173,12 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
     const index = body.messages.findLastIndex(({ role }) => role === "user");
     const prompt = body.messages[index]?.content;
     const item = prompts.get(prompt);
-    t.diagnostic(JSON.stringify({ knownPrompt: Boolean(item), structuredPrompt: Array.isArray(prompt), userMessageCount: body.messages.filter(m => m.role === "user").length }));
     if (!item) return reply("Fixture manager response.");
     const tool = body.messages.slice(index + 1).findLast(({ role }) => role === "tool");
     const args = { submissionId: item.submissionId, occurredAt, kind: "task.delegate",
       target: { kind: "task", id: item.task.id } };
     if (!tool) return toolReply(body, args);
     const output = JSON.stringify(tool.content);
-    t.diagnostic(JSON.stringify({ pending: output.includes("pending"), forbidden: output.includes("forbidden"), toolError: output.includes("error"), requests: store.eventsOfKind("action.requested").length }));
     if (output.includes("forbidden")) return reply("The fixture request was outside the Manager scope.");
     if (output.includes("pending")) return reply(prompt === replayPrompt ? "The original request was replayed." : "Pending fixture " + item.task.id);
     return reply("The fixture request received an unexpected response.");
@@ -258,27 +256,6 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
     const card = cardFor(intent);
     await click(card + ' [data-action="inspect"]');
     await eventually(() => phase(intent, "evaluation"), "The exact request was not evaluated.");
-    if (phase(intent, "evaluation").mode === "refused") {
-      const fixtureDist = new URL("../../packages/shell/dist/", import.meta.url);
-      const source = await readFile(new URL("codex-delegation.js", fixtureDist), "utf8");
-      const start = source.indexOf("async preview(request)");
-      const end = source.indexOf("async execute(", start);
-      assert.ok(start >= 0 && end > start);
-      const part = source.slice(start, end).replace(/catch\s*\{\s*return undefined;/, "catch (error) { throw error;");
-      assert.notEqual(source.slice(start, end), part);
-      const diagnostic = new URL("codex-delegation-diagnostic.js", fixtureDist);
-      await writeFile(diagnostic, source.slice(0, start) + part + source.slice(end));
-      const { CodexDelegationService } = await import(diagnostic);
-      const { delegationRequest } = await import(new URL("task-approval.js", fixtureDist));
-      const service = new CodexDelegationService(config, authority, database, digest(operator));
-      try {
-        t.diagnostic("Source preflight received scope: " + Boolean(await service.preview(delegationRequest(store, intent.id))));
-      } catch (error) {
-        const frames = String(error.stack).split("\n").filter(line => /^\s+at /.test(line))
-          .slice(0, 7).map(line => line.replace(/file:\/\/[^ )]*\//g, ""));
-        t.diagnostic(JSON.stringify({ diagnosticFrames: frames, validation: error.issues?.map(issue => [issue.path, issue.code]) }));
-      } finally { service.close(); await rm(diagnostic); }
-    }
     assert.equal(phase(intent, "evaluation").mode, "approval",
       "The packaged Activity must open an exact Codex delegation approval for the native Manager request.");
     await click(card + ' [data-action="review"]');
