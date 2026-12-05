@@ -32,11 +32,13 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
   let observedWorkspace = false;
   let overviewReadFailure;
   let statusChecks = 0;
+  let enrollmentPending = false;
   let diagnosticsCalls = 0;
   window.workspaceFixture = {
     calls,
     disconnectManager() { connection = "unavailable"; authorized.clear(); },
     restoreManagerConnection(workspace = selectedWorkspace) { selectedWorkspace = workspace; connection = "connected"; },
+    selectWorkspaceAwaitingEnrollment() { selectedWorkspace = "workspace_unfinished"; enrollmentPending = true; },
     removeManagedAccess() { managed = false; },
     delayWorkspaceRead() {
       deferredWorkspace = Promise.withResolvers();
@@ -73,7 +75,8 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
           return null;
         case "host_status":
           statusChecks += 1;
-          return { stage: "ready", nodeVersion: "24.22.3", managerConnection: connection, deviceOperator: managed, retryAfterMs: 120 };
+          return { stage: "ready", nodeVersion: "24.22.3", managerConnection: connection, deviceOperator: managed,
+            workspaceEnrollmentPending: enrollmentPending, retryAfterMs: 120 };
         case "plugin:window|is_decorated":
         case "plugin:window|is_maximized": return false;
         case "setup_environment": return { os: "windows", architecture: "x64", hostDirectory: "C:/fixture/host" };
@@ -229,6 +232,15 @@ test("a direct route waits for its existing managed connection during startup", 
   await content(page, "Reports").waitFor();
   assert.equal(new URL(page.url()).hash, route);
   assert.equal(await form(page, "Reports").count(), 0);
+});
+
+test("pending enrollment replaces the previously open workspace even when Manager stays connected", async (t) => {
+  const page = await start(t, "workspace-enrollment-after-selection", "#/overview");
+  await content(page, "Overview").waitFor();
+  await page.evaluate(() => window.workspaceFixture.selectWorkspaceAwaitingEnrollment());
+  await page.getByRole("region", { name: "Workspace enrollment" }).waitFor();
+  assert.equal(await content(page, "Overview").count(), 0);
+  assert.equal(await page.getByRole("textbox", { name: "Command", exact: true }).count(), 0);
 });
 
 test("manual configuration still validates an operator token", async (t) => {
