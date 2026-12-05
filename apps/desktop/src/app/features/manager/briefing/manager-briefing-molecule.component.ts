@@ -1,5 +1,6 @@
 import { Component, effect, inject, input, signal } from "@angular/core";
 import { DesktopBridge } from "../../../native/desktop-bridge.service";
+import { ActivityNavigation } from "../../../native/activity-navigation.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
 import type { Briefing } from "./manager-briefing.model";
 
@@ -11,13 +12,15 @@ import type { Briefing } from "./manager-briefing.model";
 })
 export class ManagerBriefingMolecule {
   private readonly native = inject(DesktopBridge);
+  protected readonly activity = inject(ActivityNavigation);
   readonly workspaceId = input.required<string>();
   protected readonly view = signal<Briefing | null>(null);
-  protected readonly receipt = signal<string | null>(null);
+  protected readonly receipt = signal<{ proposalId: string; requestId: string } | null>(null);
   protected readonly busy = signal(false);
   protected readonly notice = signal("");
   private epoch = 0;
   private readSequence = 0;
+  private dismissed?: string;
   private refresh: () => void = () => {};
 
   constructor() {
@@ -26,6 +29,7 @@ export class ManagerBriefingMolecule {
       const epoch = ++this.epoch;
       this.view.set(null);
       this.receipt.set(null);
+      this.dismissed = undefined;
       this.notice.set("");
       this.busy.set(false);
       let expiry: ReturnType<typeof setTimeout>;
@@ -41,6 +45,10 @@ export class ManagerBriefingMolecule {
           return;
         }
         const remaining = Date.parse(view.proposal?.expiresAt ?? "") - Date.now();
+        if (view.proposal && view.proposal.proposalId === this.dismissed) {
+          this.view.set(null);
+          return;
+        }
         this.view.set(remaining > 0 ? view : { ...view, proposal: null });
         if (remaining > 0) expiry = setTimeout(() => this.view.set({ ...view, proposal: null }), Math.min(remaining, 2147483647));
       };
@@ -57,11 +65,22 @@ export class ManagerBriefingMolecule {
     });
   }
 
+  protected dismiss(proposalId: string) {
+    if (this.busy() || this.view()?.proposal?.proposalId !== proposalId) return;
+    this.dismissed = proposalId;
+    this.view.set(null);
+  }
+
+  protected expiry(instant: string, zone: string): string {
+    return new Intl.DateTimeFormat(undefined, { timeZone: zone, hour: "numeric", minute: "2-digit",
+      timeZoneName: "short", month: "short", day: "numeric" }).format(new Date(instant));
+  }
+
   protected async confirm() {
     const view = this.view();
     const proposal = view?.proposal;
     if (!view || view.handover.workspaceId !== this.workspaceId() || !proposal?.generation ||
-        this.busy() || this.receipt() === proposal.proposalId) return;
+        this.busy() || this.receipt()?.proposalId === proposal.proposalId) return;
     if (Date.parse(proposal.expiresAt) <= Date.now()) {
       this.view.set({ ...view, proposal: null });
       return;
@@ -76,7 +95,7 @@ export class ManagerBriefingMolecule {
     if (epoch !== this.epoch) return;
     this.busy.set(false);
     if (result?.status === "ok") {
-      this.receipt.set(proposalId);
+      this.receipt.set({ proposalId, requestId: result.data.requestId });
       this.notice.set("Review queued in Activity.");
     } else {
       this.notice.set("Check Activity and the current proposal before trying again.");

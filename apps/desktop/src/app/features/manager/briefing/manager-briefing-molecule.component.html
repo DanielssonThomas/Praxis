@@ -5,10 +5,15 @@
     @if (briefing.proposal; as proposal) {
       <p>{{ proposal.ticketId }}</p>
       <strong>{{ proposal.title }}</strong>
-      @if (proposal.generation && receipt() !== proposal.proposalId) {
+      <p>Available until <time [attr.datetime]="proposal.expiresAt">{{ expiry(proposal.expiresAt, briefing.zone) }}</time></p>
+      @if (proposal.generation && receipt()?.proposalId !== proposal.proposalId) {
         <button praxisButton type="button" [disabled]="busy()" (click)="confirm()">Yes, request review</button>
+        <button praxisButton type="button" [disabled]="busy()" (click)="dismiss(proposal.proposalId)">Not now</button>
       }
     }
     @if (notice()) { <p role="status">{{ notice() }}</p> }
+    @if (receipt(); as review) {
+      <button praxisButton type="button" (click)="activity.open('request', review.requestId)">Open request in Activity</button>
+    }
   </section>
 }
