@@ -47,7 +47,7 @@ jobs:
           export PATH="$RUNNER_TEMP/uv-tools/bin:$PATH"
           uv python install 3.14
 
-          (cd hermes && uv sync --frozen --python 3.14 --no-dev --extra mcp)
+          (cd hermes && uv sync --frozen --python 3.14 --no-dev --extra mcp --extra web --extra messaging)
           curl -fsSL --retry 3 'https://github.com/openai/codex/releases/download/rust-v0.172.0-alpha.2/codex-package-x86_64-unknown-linux-musl.tar.gz' -o codex.tar.gz
           echo 'cd756626f89bf80521807c40d543d0b6953fde556195ff115e1b0d08c3df6150  codex.tar.gz' | sha256sum -c
           mkdir codex && tar -xzf codex.tar.gz -C codex
