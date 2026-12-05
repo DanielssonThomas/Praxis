@@ -9,15 +9,32 @@ const WRITER_TIMEOUT_MS = 5_000;
 const WRITER_RETRY_MS = 25;
 const pendingWriters = new Map<string, Promise<unknown>>();
 
-export async function withSettingsWriter<T>(path: string, operation: (file: string) => Promise<T>): Promise<T> {
+export class SettingsWriterError extends Error {}
+
+async function writerFile(path: string): Promise<string> {
   const file = resolve(path);
   const directory = dirname(file);
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  const canonical = await realpath(directory);
-  const resolvedFile = join(canonical, basename(file));
-  const key = process.platform === "win32" ? resolvedFile.toLowerCase() : resolvedFile;
+  try {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    return join(await realpath(directory), basename(file));
+  } catch (cause) {
+    throw new SettingsWriterError("The settings directory is unavailable.", { cause });
+  }
+}
+
+export async function withSettingsWriter<T>(path: string, operation: (file: string) => Promise<T>): Promise<T> {
+  const file = await writerFile(path);
+  const key = process.platform === "win32" ? file.toLowerCase() : file;
   const next = Promise.resolve(pendingWriters.get(key)).catch(() => undefined)
-    .then(() => withFileLock(resolvedFile, operation));
+    .then(async () => {
+      const lock = await acquireWriter(file);
+      try {
+        return await operation(file);
+      } finally {
+        // Closing releases the lock even after validation or a failed replacement. SQLite releases it on process exit.
+        lock.close();
+      }
+    });
   pendingWriters.set(key, next);
   try {
     return await next;
@@ -26,33 +43,33 @@ export async function withSettingsWriter<T>(path: string, operation: (file: stri
   }
 }
 
-async function withFileLock<T>(file: string, operation: (file: string) => Promise<T>): Promise<T> {
+async function acquireWriter(file: string): Promise<DatabaseSync> {
   const lockPath = join(dirname(file), `.${basename(file)}.writer-lock`);
   const flags = constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK;
-  const descriptor = await open(lockPath, flags, 0o600);
+  let lock: DatabaseSync | undefined;
   try {
-    if (!(await descriptor.stat()).isFile()) throw new Error("The settings writer lock is unavailable.");
-  } finally {
-    await descriptor.close();
-  }
+    const descriptor = await open(lockPath, flags, 0o600);
+    try {
+      if (!(await descriptor.stat()).isFile()) throw new Error("The settings writer lock is unavailable.");
+    } finally {
+      await descriptor.close();
+    }
 
-  // The SQLite transaction coordinates the detached MCP and app processes. Its file contains no settings.
-  const lock = new DatabaseSync(lockPath, { timeout: 0 });
-  const deadline = performance.now() + WRITER_TIMEOUT_MS;
-  try {
+    // The SQLite transaction coordinates the detached MCP and app processes. Its file contains no settings.
+    lock = new DatabaseSync(lockPath, { timeout: 0 });
+    const deadline = performance.now() + WRITER_TIMEOUT_MS;
     for (;;) {
       try {
         lock.exec("BEGIN IMMEDIATE");
-        break;
+        return lock;
       } catch (error) {
         if (!(error instanceof Error && "errcode" in error && error.errcode === SQLITE_BUSY)) throw error;
         if (performance.now() >= deadline) throw new Error("Another Praxis process is saving settings.");
         await delay(WRITER_RETRY_MS);
       }
     }
-    return await operation(file);
-  } finally {
-    // Close releases the lock even after validation or a failed replacement. SQLite releases it on process exit.
-    lock.close();
+  } catch (cause) {
+    lock?.close();
+    throw new SettingsWriterError("The settings writer is unavailable.", { cause });
   }
 }

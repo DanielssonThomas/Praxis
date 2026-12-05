@@ -3,7 +3,7 @@ import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
-import { withSettingsWriter } from "./writer-lock.js";
+import { SettingsWriterError, withSettingsWriter } from "./writer-lock.js";
 
 const identifier = z.string().max(80).regex(
   /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/,
@@ -135,7 +135,7 @@ async function writeSettings(path: string, operation: (file: string) => Promise<
   try {
     return await withSettingsWriter(path, operation);
   } catch (error) {
-    if (error instanceof SettingsError) throw error;
+    if (!(error instanceof SettingsWriterError)) throw error;
     throw new SettingsError("write_failed", "Could not save settings. Check the file and directory permissions or retry shortly.", { cause: error });
   }
 }
