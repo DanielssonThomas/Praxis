@@ -17,8 +17,9 @@ import {
   taskIdSchema,
   workerReportMessageSchema,
   workerReportPhaseSchema,
+  workspaceIdSchema,
 } from "@praxis/contracts";
-import type { Action, SessionId, TaskId } from "@praxis/contracts";
+import type { Action, SessionId, TaskId, WorkspaceId } from "@praxis/contracts";
 import { hermesAssignmentSchema, inspectNativeWorktree } from "@praxis/hermes-runtime";
 import type { HermesRuntime } from "@praxis/hermes-runtime";
 import { OperationalStoreError, workerReportPageSchema } from "@praxis/state";
@@ -66,6 +67,10 @@ const grantSchema = z.strictObject({
   ),
   actionKinds: z.array(actionSchema.shape.kind),
   canReviewSkills: z.boolean().optional(),
+  dailyPlanWorkspaces: z.array(workspaceIdSchema).max(64).refine(
+    (workspaces) => new Set(workspaces).size === workspaces.length,
+    "Granted Daily plan workspaces must be unique",
+  ).optional(),
   settings: settingsGrantSchema.optional(),
   memoryProjects: z.array(z.strictObject({ projectId: memoryId, canWrite: z.boolean(), knowledge: knowledgeScopeSchema.optional() })).refine(
     (projects) => new Set(projects.map(({ projectId }) => projectId)).size === projects.length,
@@ -103,8 +108,9 @@ interface Options {
   memory?: { service?: ProjectMemory; enabled: () => Promise<boolean> };
   skills?: { service: CuratedSkills; curatorPrincipalId: string };
   settingsPath?: string;
+  readDailyPlan?: (workspaceId: WorkspaceId) => Promise<Record<string, unknown> | undefined>;
 }
-type ToolErrorCode = "forbidden" | "not_found";
+type ToolErrorCode = "forbidden" | "not_found" | "unavailable";
 
 class ToolError extends Error {
   constructor(readonly code: ToolErrorCode, message: string) {
@@ -230,9 +236,22 @@ async function captureManaged(store: OperationalStore, board: NonNullable<Option
   return {id,...receipt};
 }
 
-function makeMcp({ store, runtime, managedBoard, memory, skills, workspaceManager, workspaceBoard }: Options,
+function makeMcp({ store, runtime, managedBoard, memory, skills, workspaceManager, workspaceBoard, readDailyPlan }: Options,
   grant: Grant, curator: Grant | undefined, managed = false): McpServer {
   const mcp = new McpServer({ name: "praxis", version: "1.0.0" });
+  if (!managed && grant.dailyPlanWorkspaces?.length) mcp.registerTool("inspect_daily_plan", {
+    description: "Read a bounded Daily plan for an explicitly granted selected workspace, including forecast and observed timing.",
+    inputSchema: z.strictObject({ workspaceId: workspaceIdSchema }),
+    annotations: { readOnlyHint: true },
+  }, ({ workspaceId }) => answer(async () => {
+    if (!grant.dailyPlanWorkspaces?.includes(workspaceId)) {
+      throw new ToolError("forbidden", "The Daily plan is outside the principal's scope.");
+    }
+    if (!readDailyPlan) throw new ToolError("unavailable", "The app's Daily plan reader is unavailable.");
+    const plan = await readDailyPlan(workspaceId);
+    if (!plan) throw new ToolError("forbidden", "The Daily plan is outside the current workspace scope.");
+    return plan;
+  }));
   if (!managed && workspaceBoard && grant.principalId === workspaceManager) {
     mcp.registerTool("list_workspace_workers", {
       description: "Discover approved prepared worker sessions in the selected workspace. Continue with nextOffset even if a page has no verified workers.",
