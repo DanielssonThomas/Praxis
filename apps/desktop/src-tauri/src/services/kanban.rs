@@ -162,6 +162,10 @@ impl<'a> KanbanService<'a> {
                 Ok(KanbanExecutionReceipt::Stop { request_id })
             }
             (
+                KanbanExecutionRequest::Message { .. },
+                HostExecutionReply::Message { request_id },
+            ) => Ok(KanbanExecutionReceipt::Message { request_id }),
+            (
                 KanbanExecutionRequest::OpenPreview {
                     workspace_id,
                     board,
@@ -254,6 +258,9 @@ enum HostExecutionReply {
         request_id: String,
     },
     Stop {
+        request_id: String,
+    },
+    Message {
         request_id: String,
     },
 }

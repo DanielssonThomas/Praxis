@@ -65,6 +65,7 @@ const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
   reconcilePreparedAction: (request) => hermesWorktrees?.reconcilePreparedAction(request),
   reconcileReviewedArchive: (request) => hermesWorktrees?.reconcileReviewedArchive(request),
   async reconcileReviewedStop(request) { return hermesWorktrees?.reconcileReviewedStop(request); },
+  reconcileReviewedMessage: (request) => hermesWorktrees?.reconcileReviewedMessage(request),
   reconcileDailyDispatch: (request) => hermesWorktrees?.reconcileDailyDispatch(request),
   managedForDisplay: (request) => hermesWorktrees?.managedForDisplay(request),
   async sessionForDisplay(request) {

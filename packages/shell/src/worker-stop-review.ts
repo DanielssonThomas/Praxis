@@ -1,24 +1,16 @@
-import { createHash } from "node:crypto";
-import { lstatSync } from "node:fs";
 import { ApprovalError, type TaskDelegation } from "@praxis/approvals";
 import { contractVersion, eventIdSchema, eventSchema, principalIdSchema, type RuntimeSessionSnapshot } from "@praxis/contracts";
 import { digestReviewedStop } from "@praxis/hermes-runtime";
 import type { HermesKanban } from "@praxis/kanban";
 import { workerDispatchScope, type OperationalStore, type WorkerStopRequest } from "@praxis/state";
 import { confirmedTaskApproval, taskActionRequest } from "./task-approval.js";
+import { selectedWorkerReview, workerReviewBoardIdentity as boardIdentity, workerReviewDigest as digest } from "./worker-review-scope.js";
 
 type Request = Parameters<TaskDelegation["preview"]>[0];
 type WorkerRecord = Parameters<OperationalStore["workerWorktrees"]["reserve"]>[0];
 const stopActor = principalIdSchema.parse("principal_local_worker_stop");
 const releasableReviews = new Set(["denied", "expired", "invalidated", "refused"]);
-const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const changed = () => new ApprovalError("invalidated", "The exact active worker stop scope changed. Request a new review.");
-
-function boardIdentity(path: string) {
-  const file = lstatSync(path, { bigint: true });
-  if (!file.isFile() || file.nlink !== 1n) throw changed();
-  return digest([file.dev, file.ino, file.birthtimeNs].map(String));
-}
 
 const reviewDigest = (record: WorkerRecord, physicalBoard: string, facts: object) =>
   digest([record.id, record.source.workspaceId, record.scopeDigest, record.adoption, physicalBoard, facts]);
@@ -28,16 +20,8 @@ export class WorkerStopReview {
     private readonly checkOperatorAuthority: () => void) {}
 
   binding(request: Request) {
-    if (request.actorId !== stopActor || request.action.kind !== "task.stop" || request.action.target.kind !== "task") return;
-    const saved = this.store.workerWorktrees.stopRequest(request.requestId);
-    const event = taskActionRequest(this.store, request.requestId, "task.stop");
-    if (!saved || !event || digest(event) !== digest(request) || saved.board !== this.board.intakeBoard ||
-        this.store.workspaces.snapshot().selected?.id !== saved.workspaceId) return;
-    const record = this.store.workerWorktrees.find(saved.workerId)?.record;
-    const confirmed = record && this.store.ticketIntake.confirmedAdoption(saved.board, saved.card, saved.workspaceId);
-    if (record && confirmed && record.adoption?.intakeKey === confirmed.intakeKey && record.adoption.card === saved.card &&
-        record.taskId === request.action.target.id && record.native?.taskId === saved.card &&
-        record.source.workspaceId === saved.workspaceId && record.board === this.board.worktreeBoard) return { saved, record };
+    return selectedWorkerReview(this.store, this.board, request, stopActor, "task.stop",
+      this.store.workerWorktrees.stopRequest(request.requestId));
   }
 
   private reviewReleased(saved: WorkerStopRequest) {
@@ -68,6 +52,7 @@ export class WorkerStopReview {
     const base = await this.board.triageOwner.stopScope(card, run);
     if (!("card" in base)) throw changed();
     const physicalBoard = boardIdentity(base.board);
+    if (!physicalBoard) throw changed();
     const scopeDigest = reviewDigest(record, physicalBoard, base);
     const scope = { ...base, approval: scopeDigest };
     const saved: WorkerStopRequest = { requestId, workerId: record.id, workspaceId: record.source.workspaceId,
