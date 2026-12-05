@@ -1,7 +1,8 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { lstatSync, realpathSync, statfsSync } from "node:fs";
 import { hostname } from "node:os";
-import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { windowsWorkerArchivePins, withVerifiedSetupArchive, WorkerRuntimeStageError } from "./desktop-setup-downloads.mjs";
 
 const requiredBytes = 1_100_000_000n;
 const temporaryPeakBytes = 1_500_000_000n;
@@ -55,17 +56,73 @@ function freeSpace(destination) {
   return info.bsize * info.bavail;
 }
 
-export async function reviewWorkerRuntimeDestination(root, state, path) {
+function runtimeReview(root, state, destination, archiveSource) {
   installation(root, state);
-  const destination = directoryIdentity(path);
   const available = freeSpace(destination);
-  const content = Buffer.from(JSON.stringify({ destination, expiresAt: Date.now() + reviewLifetime }), "utf8").toString("base64url");
+  const content = Buffer.from(JSON.stringify({ destination, archiveSource, expiresAt: Date.now() + reviewLifetime }), "utf8").toString("base64url");
   return {
     directory: destination.directory,
+    ...(archiveSource && { archiveDirectory: archiveSource.folder.directory, archiveFiles: Object.keys(windowsWorkerArchivePins) }),
     availableBytes: String(available),
     requiredBytes: String(requiredBytes),
     temporaryPeakBytes: String(temporaryPeakBytes),
     approval: available >= temporaryPeakBytes ? content + "." + sign(root, state, "review", content) : null,
+  };
+}
+
+export async function reviewWorkerRuntimeDestination(root, state, path) {
+  return runtimeReview(root, state, directoryIdentity(path));
+}
+
+function containsDirectory(parent, child) {
+  const path = relative(parent.directory, child.directory);
+  return path === "" || (!isAbsolute(path) && path !== ".." && !path.startsWith(".." + sep));
+}
+
+function archiveIdentity(folder, name) {
+  const path = join(folder.directory, name);
+  try {
+    const file = lstatSync(path, { bigint: true });
+    if (!file.isFile() || file.nlink !== 1n || !file.ino || String(file.dev) !== folder.identity[0] ||
+        realpathSync.native(path) !== path) throw new Error();
+    return [name, file.dev, file.ino, file.size, file.birthtimeNs, file.mtimeNs, file.ctimeNs].map(String);
+  } catch (error) {
+    if (error?.code === "ENOENT") throw new WorkerRuntimeStageError("The reviewed archive folder is missing " + name + ".", "missingArchive");
+    throw new WorkerRuntimeStageError("The reviewed archive folder does not contain a verified physical " + name + " file.");
+  }
+}
+
+function verifyArchiveSource(source) {
+  matchingDirectory(source.folder);
+  const current = Object.keys(windowsWorkerArchivePins).map(name => archiveIdentity(source.folder, name));
+  if (JSON.stringify(current) !== JSON.stringify(source.entries)) {
+    throw new WorkerRuntimeStageError("The reviewed archive files changed. Select the local archive folder again.");
+  }
+}
+
+export async function reviewWorkerRuntimeArchiveSource(root, state, targetApproval, path) {
+  const { archiveSource: ignored, ...destination } = await approveWorkerRuntimeDestination(root, state, targetApproval);
+  const folder = directoryIdentity(path);
+  if (containsDirectory(folder, destination) || containsDirectory(destination, folder)) {
+    throw new WorkerRuntimeStageError("Choose separate folders for the local archives and runtime destination.", "overlappingFolders");
+  }
+  const archiveSource = { folder, entries: Object.keys(windowsWorkerArchivePins).map(name => archiveIdentity(folder, name)) };
+  const verify = () => verifyArchiveSource(archiveSource);
+  for (const [name, pin] of Object.entries(windowsWorkerArchivePins)) {
+    if (!await withVerifiedSetupArchive(join(folder.directory, name), pin.limit, pin.sha256, verify)) {
+      throw new WorkerRuntimeStageError("The reviewed " + name + " archive did not match its pinned checksum.", "invalidArchive");
+    }
+  }
+  verify();
+  return runtimeReview(root, state, destination, archiveSource);
+}
+
+export function reviewedRuntimeArchives(source) {
+  if (!source) return;
+  verifyArchiveSource(source);
+  return (name) => {
+    if (!Object.hasOwn(windowsWorkerArchivePins, name)) return;
+    return { archive: join(source.folder.directory, name), verifyOwner: () => verifyArchiveSource(source) };
   };
 }
 
@@ -75,10 +132,11 @@ export async function approveWorkerRuntimeDestination(root, state, token) {
   if (extra !== undefined || !hasSignature(root, state, "review", content, proof)) {
     throw new Error("The runtime destination approval does not match this installation.");
   }
-  const { destination, expiresAt } = JSON.parse(Buffer.from(content, "base64url").toString("utf8"));
+  const { destination, archiveSource, expiresAt } = JSON.parse(Buffer.from(content, "base64url").toString("utf8"));
   if (Date.now() > expiresAt) throw new Error("The runtime destination review expired. Choose the folder again.");
   if (freeSpace(destination) < temporaryPeakBytes) throw new Error("The selected runtime volume no longer has enough installation space.");
-  return destination;
+  if (archiveSource) verifyArchiveSource(archiveSource);
+  return archiveSource ? { ...destination, archiveSource } : destination;
 }
 
 export function externalRuntimeStageRecord(root, state, destination, folder, binary = null) {

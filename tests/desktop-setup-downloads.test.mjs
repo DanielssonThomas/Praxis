@@ -36,7 +36,7 @@ async function failedDownload(t, modify) {
       throw new Error("The regression fixture never observed the written fragment.");
     })()),
   }));
-  await assert.rejects(downloads.downloadHermes(root), /download transport was interrupted/);
+  await assert.rejects(downloads.downloadHermes(root), /could not finish acquiring the pinned Hermes source archive/);
   assert.deepEqual(await readFile(sentinel), userData);
   return archive;
 }
