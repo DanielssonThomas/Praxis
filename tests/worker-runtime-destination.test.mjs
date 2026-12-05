@@ -28,9 +28,14 @@ test("normal Setup retry streams signed historical archives across an empty inte
   for (const name of names) await copyFile(join(process.env.PRAXIS_TEST_WINDOWS_OFFLINE_ARCHIVES, name), join(prior, name));
   const receipt = JSON.stringify(externalRuntimeStageRecord(setup, state, destination, prior));
   const history = join(setup, "hermes-worker-hermes-runtime-aaaaaa.json");
-  await writeFile(history, receipt);
+  const invalid = { ...JSON.parse(receipt), proof: "0".repeat(64) };
+  await writeFile(history, JSON.stringify(invalid));
   await writeFile(join(setup, "hermes-worker-runtime-pending.json"), JSON.stringify(externalRuntimeStageRecord(setup, state, destination, empty)));
   const blocked = t.mock.method(globalThis, "fetch", () => assert.fail("Setup retry fetched a retained pinned archive"));
+  await assert.rejects(stageHermesWorkerRuntime(setup, undefined, { state, approval }), /Setup retry fetched a retained pinned archive/);
+  assert.equal(blocked.mock.callCount(), 1);
+  await writeFile(history, receipt);
+  blocked.mock.resetCalls();
   await stageHermesWorkerRuntime(setup, undefined, { state, approval });
   assert.equal(blocked.mock.callCount(), 0);
   const published = JSON.parse(await readFile(join(setup, "hermes-worker-runtime.json")));

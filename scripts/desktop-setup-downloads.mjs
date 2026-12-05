@@ -218,7 +218,10 @@ export async function extractVerifiedSetupArchive({ archive, verifyOwner }, tar,
 
 async function unpack(artifact, temporary, destination, tar, limit, verifyOwner, reuseArchive) {
   const previous = await reuseArchive?.(basename(temporary));
-  if (previous && await extractVerifiedSetupArchive(previous, tar, destination, limit, artifact.sha256, verifyOwner)) return;
+  const candidates = Array.isArray(previous) ? previous : [previous].filter(Boolean);
+  for (const candidate of candidates) {
+    if (await extractVerifiedSetupArchive(candidate, tar, destination, limit, artifact.sha256, verifyOwner)) return;
+  }
   await download(artifact, temporary, limit, verifyOwner);
   await prepareExtraction(destination, verifyOwner);
   await run(tar, ["-xf", temporary, "-C", destination], { timeout: 120_000, windowsHide: true });
