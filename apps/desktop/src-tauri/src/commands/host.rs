@@ -11,7 +11,6 @@ use crate::models::workflow_error::{WorkflowError, WorkflowErrorCode};
 use crate::services::host_http::HostClient;
 use crate::services::setup::{DesktopSetup, open_provider_page, settle_manager, setup_failed};
 use crate::services::system_health;
-use crate::services::workspaces;
 use crate::state::host::ManagedHost;
 use crate::state::operator::OperatorSessions;
 use std::time::Duration;
@@ -142,7 +141,12 @@ pub(crate) async fn pick_hermes_worker_destination(
     sessions: State<'_, OperatorSessions>,
     setup: State<'_, DesktopSetup>,
 ) -> Result<Option<HermesWorkerDestinationReview>, WorkflowError> {
-    workspaces::require_session(&sessions)?;
+    sessions.resolve("").ok_or_else(|| {
+        WorkflowError::new(
+            WorkflowErrorCode::Locked,
+            "Open the prepared local connection before choosing runtime storage.",
+        )
+    })?;
     let (send, receive) = oneshot::channel();
     window
         .dialog()
