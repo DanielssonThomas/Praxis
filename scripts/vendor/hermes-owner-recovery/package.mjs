@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { copyFile, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 
 const pinFile = new URL("./pin.json", import.meta.url);
@@ -9,7 +9,17 @@ const ownerModule = "kanban_db.py";
 const checkoutModule = "praxis_owner_checkout.py";
 const archiveModule = "praxis_owner_archive.py";
 const messageModule = "praxis_owner_message.py";
+const helperSource = new URL("../../hermes-triage-recovery.py", import.meta.url);
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
+
+export async function stageConditionalTriageOwner(setup) {
+  const owner = join(setup, "vendor", "hermes-owner-recovery");
+  await mkdir(owner, { recursive: true });
+  for (const file of ["package.mjs", "pin.json", "owner-extension.py", "checkout-identity.py", "settled-archive.py", "worker-message.py"]) {
+    await copyFile(new URL(file, import.meta.url), join(owner, file));
+  }
+  await copyFile(helperSource, join(setup, "hermes-triage-recovery.py"));
+}
 
 // The caller owns a fresh extraction of the archive verified by the managed installer.
 export async function prepareConditionalTriageOwner(source) {
@@ -28,7 +38,7 @@ export async function prepareConditionalTriageOwner(source) {
   const extension = (await readFile(new URL("./owner-extension.py", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
   const modified = Buffer.concat([pristine, Buffer.from(`\n\n${extension}`)]);
   if (sha256(modified) !== pin.sourceSha256[ownerModule]) throw new Error("The reviewed Hermes owner source did not match.");
-  const helper = (await readFile(new URL("../../hermes-triage-recovery.py", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
+  const helper = (await readFile(helperSource, "utf8")).replace(/\r\n/g, "\n");
   if (sha256(helper) !== pin.helperSha256) throw new Error("The reviewed Hermes owner helper did not match.");
   const checkout = (await readFile(new URL("./checkout-identity.py", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
   if (sha256(checkout) !== pin.sourceSha256[checkoutModule]) throw new Error("The reviewed checkout identity source did not match.");

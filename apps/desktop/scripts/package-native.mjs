@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { stageConditionalTriageOwner } from "../../../scripts/vendor/hermes-owner-recovery/package.mjs";
 import { nativeReleaseConfig } from "./native-release.mjs";
 import { windowsPreviewVersion } from "./windows-preview.mjs";
 
@@ -95,12 +96,7 @@ try {
   for (const file of ["importer.py", "sync.py", "LICENSE", "PIN"]) {
     await cp(join(repository, "scripts", "vendor", "hermes-agent-importers", file), join(importer, file));
   }
-  const owner = join(setup, "vendor", "hermes-owner-recovery");
-  await mkdir(owner, { recursive: true });
-  for (const file of ["package.mjs", "pin.json", "owner-extension.py", "checkout-identity.py", "settled-archive.py"]) {
-    await cp(join(repository, "scripts", "vendor", "hermes-owner-recovery", file), join(owner, file));
-  }
-  await cp(join(repository, "scripts", "hermes-triage-recovery.py"), join(setup, "hermes-triage-recovery.py"));
+  await stageConditionalTriageOwner(setup);
   const companion = join(setup, "vendor", "hermes-recovery-companion");
   await mkdir(companion);
   for (const file of ["pin.json", "helper.py", "owner-extension.py"]) {
