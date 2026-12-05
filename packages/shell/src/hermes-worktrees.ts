@@ -175,7 +175,10 @@ export class HermesWorktreeService implements TaskDelegation {
     this.closing = true;
     const active = [...this.previews.values()];
     for (const { controller } of active) controller.abort();
-    if (active.length) void Promise.allSettled(active.map(({ done }) => done)).then(() => this.store.close());
+    const pending: Promise<unknown>[] = active.map(({ done }) => done);
+    const retention = this.retention.close();
+    if (retention) pending.push(retention);
+    if (pending.length) void Promise.allSettled(pending).then(() => this.store.close());
     else this.store.close();
   }
 
@@ -916,6 +919,10 @@ export class HermesWorktreeService implements TaskDelegation {
       let checkedClean = false;
       const readiness = await prepareProject({
         checkout: record.path, workspace: record.source.workspaceRoot, revision: record.source.revision, mode: plan.admission.mode,
+        recordNpmInstall: (inventory) => {
+          if (!state) throw uncertain();
+          this.lifecycle.npmInstalls.record(record.id, state.revision, inventory);
+        },
         runApplication: (authorize, budget, progress) => verifyWorkerApplication({
           lifecycle: this.lifecycle, workerId: record.id, capacity: plan.admission.applicationCapacity,
           stage: "pre_assignment", authorize, budget, progress,
@@ -1530,7 +1537,15 @@ export class HermesWorktreeService implements TaskDelegation {
       if (state.record.result?.status !== "complete" || state.record.result.runId !== native.runId) return state;
       retainedSource = state.record.result.sourceIdentity;
     }
-    return this.retention.apply(state, observed, { managed: Boolean(managed), retainedSource, requireScope });
+    return this.retention.apply(state, observed, { managed: Boolean(managed), retainedSource, requireScope,
+      requireNpmAuthority: () => {
+        const grants = this.readGrants(readFileSync(this.authorityFile, "utf8"));
+        if (managed) return;
+        const details = this.store.getEvent(record.requestId)?.details;
+        if (details?.type !== "action_request" || !grants.some((grant) => grant.principalId === details.actorId &&
+            grant.taskIds.includes(record.taskId) && grant.actionKinds.includes("task.delegate"))) throw invalidated();
+      },
+    });
   }
 }
 
