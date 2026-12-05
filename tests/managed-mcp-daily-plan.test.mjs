@@ -13,7 +13,7 @@ import { managerOwnerBinding, managerOwnerProof } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
 import { stopProcess } from "./runtime/hermes-fixture.mjs";
 
-test("the detached managed layout serves the granted planner and retains the native Manager owner proof", async (t) => {
+test("the detached managed layout scopes worker review and retains the native Manager owner proof", async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-managed-mcp-plan-")));
   const host = join(root, "host");
   const managed = join(root, "managed");
@@ -55,8 +55,10 @@ test("the detached managed layout serves the granted planner and retains the nat
   }));
   await writeFile(authority, JSON.stringify({
     schemaVersion: 1, database, grants: [
-      { principalId, tokenDigest: digest(managerToken), taskIds: [], sessions: [], actionKinds: [], dailyPlanWorkspaces: [workspaceId] },
-      { principalId: "principal_observer", tokenDigest: digest(observerToken), taskIds: [], sessions: [], actionKinds: [] },
+      { principalId, tokenDigest: digest(managerToken), taskIds: [], sessions: [], actionKinds: [], dailyPlanWorkspaces: [workspaceId],
+        workerControl: [{ workspaceId, actions: ["message"] }] },
+      { principalId: "principal_observer", tokenDigest: digest(observerToken), taskIds: [], sessions: [], actionKinds: [],
+        workerControl: [{ workspaceId, actions: ["message", "stop"] }] },
     ],
   }));
   const store = new OperationalStore(database);
@@ -108,6 +110,19 @@ test("the detached managed layout serves the granted planner and retains the nat
   assert.equal(plan.tickets[0].id, "default:t_aabbccdd");
   assert.doesNotMatch(JSON.stringify(plan), /private-config-path|Private criterion|"dispatch"/);
   assert.equal((await read(observer)).isError, true);
+
+  const tool = "request_prepared_worker_review";
+  assert.ok((await managerClient.listTools()).tools.some(({ name }) => name === tool));
+  assert.equal((await observer.listTools()).tools.some(({ name }) => name === tool), false);
+  const requested = { workspaceId, sessionId: "session_unavailable", runId: "1", submissionId: "event_worker_review_fixture" };
+  const stop = await managerClient.callTool({ name: tool, arguments: { ...requested, kind: "stop" } });
+  assert.equal(stop.structuredContent?.code, "forbidden");
+  const foreign = await managerClient.callTool({ name: tool, arguments: {
+    ...requested, workspaceId: "workspace_12345678-2222-4333-8444-555555555556", kind: "message", message: "Review the test output.",
+  } });
+  assert.equal(foreign.structuredContent?.code, "forbidden");
+  const unavailable = await managerClient.callTool({ name: tool, arguments: { ...requested, kind: "message", message: "Review the test output." } });
+  assert.equal(unavailable.structuredContent?.code, "forbidden");
 
   const challenge = "a".repeat(64);
   const proof = await fetch(address, { method: "HEAD", headers: {
