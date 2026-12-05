@@ -54,6 +54,7 @@ export const commands = {
 	clearReportHistory: (days: number, confirmation: ReportHistoryConfirmation, options?: InvokeOptions) => typedError<ReportResult_Serialize, WorkflowError>(__TAURI_INVOKE("clear_report_history", { days, confirmation }, options)),
 	readSettings: (options?: InvokeOptions) => typedError<PortableSettings_Serialize, WorkflowError>(__TAURI_INVOKE("read_settings", undefined, options)),
 	saveSettings: (settings: PortableSettings_Deserialize, options?: InvokeOptions) => typedError<PortableSettings_Serialize, WorkflowError>(__TAURI_INVOKE("save_settings", { settings }, options)),
+	saveDisplayTheme: (theme: DisplayTheme, options?: InvokeOptions) => typedError<DisplayTheme, WorkflowError>(__TAURI_INVOKE("save_display_theme", { theme }, options)),
 	workspaceRepositoryDiscovery: (request: DiscoveryRequest, options?: InvokeOptions) => typedError<DiscoveryResult_Serialize, WorkflowError>(__TAURI_INVOKE("workspace_repository_discovery", { request }, options)),
 	workspaceProjectKnowledge: (request: ProjectKnowledgeRequest_Deserialize, options?: InvokeOptions) => typedError<ProjectKnowledgeView_Serialize, WorkflowError>(__TAURI_INVOKE("workspace_project_knowledge", { request }, options)),
 	readWorkspaceRegistry: (options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("read_workspace_registry", undefined, options)),
@@ -610,9 +611,19 @@ export type DiscoveryWorkspace = {
 	id: string,
 };
 
-export type DisplayPreferences = {
+export type DisplayPreferences = DisplayPreferences_Serialize | DisplayPreferences_Deserialize;
+
+export type DisplayPreferences_Deserialize = {
 	autoPresent: boolean,
+	theme?: DisplayTheme | null,
 };
+
+export type DisplayPreferences_Serialize = {
+	autoPresent: boolean,
+	theme?: DisplayTheme,
+};
+
+export type DisplayTheme = "dark" | "light";
 
 export type FirstTicket = FirstTicket_Serialize | FirstTicket_Deserialize;
 
@@ -2023,7 +2034,7 @@ export type PortableSettings_Deserialize = {
 	worker: WorkerPreferences_Deserialize,
 	budgets: BudgetPreferences_Deserialize,
 	memory: MemoryPreferences,
-	display: DisplayPreferences,
+	display: DisplayPreferences_Deserialize,
 	projectPreparation?: ProjectPreparationMode | null,
 	workerApplicationCapacity?: number | null,
 	reports?: ReportPreferences_Deserialize | null,
@@ -2036,7 +2047,7 @@ export type PortableSettings_Serialize = {
 	worker: WorkerPreferences_Serialize,
 	budgets: BudgetPreferences_Serialize,
 	memory: MemoryPreferences,
-	display: DisplayPreferences,
+	display: DisplayPreferences_Serialize,
 	projectPreparation?: ProjectPreparationMode,
 	workerApplicationCapacity?: number,
 	reports?: ReportPreferences_Serialize,

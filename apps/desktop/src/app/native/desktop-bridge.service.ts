@@ -123,6 +123,7 @@ export class DesktopBridge {
   readonly kanbanOpenIssue = commands.kanbanOpenIssue;
   readonly readSettings = commands.readSettings;
   readonly saveSettings = commands.saveSettings;
+  readonly saveDisplayTheme = commands.saveDisplayTheme;
   readonly workspaceRepositoryDiscovery = commands.workspaceRepositoryDiscovery;
   readonly workspaceProjectKnowledge = commands.workspaceProjectKnowledge;
   readonly readWorkspaceRegistry = commands.readWorkspaceRegistry;

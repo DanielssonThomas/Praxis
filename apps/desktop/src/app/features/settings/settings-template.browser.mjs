@@ -119,6 +119,11 @@ test("desktop appearance uses the legacy dark palette and restores a saved light
   assert.ok(contrast(colors.foreground, colors.background) >= 4.5);
   assert.ok(contrast(colors.muted, colors.panel) >= 4.5);
   assert.ok(contrast(colors.accent, colors.panel) >= 3);
+  await page.evaluate(() => { window.settingsFixture.display.theme = "dark"; });
+  await page.waitForFunction(() => getComputedStyle(document.documentElement).colorScheme === "dark");
+  assert.equal(await theme.inputValue(), "dark");
+  await theme.selectOption("light");
+  await page.waitForFunction(() => getComputedStyle(document.documentElement).colorScheme === "light");
   await page.reload();
   await page.waitForFunction(() => getComputedStyle(document.documentElement).colorScheme === "light");
   assert.equal(await theme.inputValue(), "light");

@@ -157,12 +157,15 @@ test("theme persists via independent desktop and replacement MCP writes with an 
   assert.equal(await fixture.persisted(), legacy);
   assert.equal((await set(observer, theme, "light")).isError, true);
   assert.equal((await set(editor, theme, "unsupported")).isError, true);
+  assert.equal((await fixture.scheme("unsupported")).status, 400);
   assert.equal(await fixture.persisted(), legacy);
   assert.deepEqual((await set(editor, theme, "light")).structuredContent, { field: theme, value: "light", writable: true });
   assert.equal((await fixture.get()).display.theme, "light");
   assert.equal((await fixture.put(fixture.initial)).status, 200);
   assert.equal((await fixture.get()).display.theme, "light");
-  assert.equal((await fixture.scheme("dark")).status, 200);
+  const savedTheme = await fixture.scheme("dark");
+  assert.equal(savedTheme.status, 200);
+  assert.equal(await savedTheme.json(), "dark");
   await fixture.stop();
   connect = await fixture.start();
   assert.equal((await get(await connect(editorToken), theme)).structuredContent?.value, "dark");

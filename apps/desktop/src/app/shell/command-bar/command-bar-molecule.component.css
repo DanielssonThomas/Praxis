@@ -67,8 +67,8 @@ form {
   background: conic-gradient(var(--ring-color) var(--context-fill), var(--border) 0);
 }
 
-.context-button[data-level="near"] .context-ring { --ring-color: #edba72; }
-.context-button[data-level="full"] .context-ring { --ring-color: #f09189; }
+.context-button[data-level="near"] .context-ring { --ring-color: var(--capacity-warning); }
+.context-button[data-level="full"] .context-ring { --ring-color: var(--capacity-limit); }
 
 .context-glyph {
   display: grid;
@@ -110,8 +110,8 @@ form {
 .context-panel p { margin: 0.3rem 0 0; color: var(--muted); }
 .context-tokens { display: flex; flex-wrap: wrap; gap: 0.25rem 0.65rem; justify-content: space-between; }
 .context-tokens span { color: var(--accent); }
-.context-tokens [data-level="near"] { color: #edba72; }
-.context-tokens [data-level="full"] { color: #f09189; }
+.context-tokens [data-level="near"] { color: var(--capacity-warning); }
+.context-tokens [data-level="full"] { color: var(--capacity-limit); }
 .context-panel dl { margin: 0.7rem 0 0; padding-block-start: 0.65rem; border-block-start: 1px solid var(--border); }
 .context-panel dt { color: var(--muted); }
 .context-panel dd { margin-inline-start: 0; }
