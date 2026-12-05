@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, createWriteStream } from "node:fs";
-import { access, mkdir, readFile, readdir, realpath, stat } from "node:fs/promises";
-import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
-import { Transform } from "node:stream";
+import { constants } from "node:fs";
+import { access, lstat, mkdir, open, readFile, readdir, realpath, stat, unlink } from "node:fs/promises";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { policyInstalled } from "./desktop-setup-policy.mjs";
@@ -56,6 +56,127 @@ export async function findExecutable(name, extraDirectories = [], includePath = 
   return (await findExecutables(name, extraDirectories, includePath))[0];
 }
 
+const statOptions = { bigint: true };
+const reuseBlockBytes = 1024 * 1024;
+
+const sameEntry = (left, right) => left.ino !== 0n && left.dev === right.dev && left.ino === right.ino &&
+  left.birthtimeNs === right.birthtimeNs;
+const sameFile = (left, right) => left.isFile() && right.isFile() && left.nlink === 1n && right.nlink === 1n &&
+  sameEntry(left, right) && left.size === right.size && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
+
+async function physicalDirectory(folder) {
+  const identity = await lstat(folder, statOptions);
+  return identity.isDirectory() && relative(folder, await realpath(folder)) === "" ? identity : undefined;
+}
+
+async function sameDirectory(folder, directory) {
+  const current = await physicalDirectory(folder);
+  return current && directory && sameEntry(directory, current);
+}
+
+async function removeOwnedFragment(handle, target, owner, size, written, verifyOwner) {
+  if (!owner.directory || !owner.file) return;
+  const file = await handle.stat(statOptions);
+  if (!sameEntry(owner.file, file) || file.size !== BigInt(size) || !sameFile(file, await lstat(target, statOptions))) return;
+
+  const content = createHash("sha256");
+  if (size) {
+    for await (const chunk of handle.createReadStream({ start: 0, end: size - 1, autoClose: false })) content.update(chunk);
+  }
+  if (content.digest("hex") !== written.copy().digest("hex")) return;
+
+  await verifyOwner?.();
+  if (!await sameDirectory(dirname(target), owner.directory) || !sameFile(file, await lstat(target, statOptions))) return;
+  await unlink(target);
+}
+
+async function writeSetupArchive(body, target, limit, expectedSHA, verifyOwner) {
+  await verifyOwner?.();
+  const folder = dirname(target);
+  const directory = await physicalDirectory(folder);
+  const handle = await open(target, "wx+", 0o600);
+  const written = createHash("sha256");
+  let size = 0;
+  let file;
+  try {
+    file = await handle.stat(statOptions);
+    if (verifyOwner) {
+      await verifyOwner();
+      if (!await sameDirectory(folder, directory) || !sameFile(file, await lstat(target, statOptions))) {
+        throw new Error("The download destination changed before writing.");
+      }
+    }
+    for await (const chunk of body) {
+      if (size + chunk.length > limit) throw new Error("The setup archive exceeded its expected size.");
+      await handle.writeFile(chunk);
+      size += chunk.length;
+      written.update(chunk);
+    }
+    if (written.copy().digest("hex") !== expectedSHA) throw new Error("The setup archive checksum did not match.");
+  } catch (error) {
+    // Unknown or changed data remains available to the operator even when the download fails.
+    await removeOwnedFragment(handle, target, { directory, file }, size, written, verifyOwner).catch(() => undefined);
+    throw error;
+  } finally { await handle.close(); }
+}
+
+async function readArchiveBlock(handle, position, size) {
+  const length = Math.min(reuseBlockBytes, size - position);
+  const { bytesRead, buffer } = await handle.read(Buffer.alloc(length), 0, length, position);
+  if (bytesRead !== length) throw new Error("The reused Setup archive changed during verification.");
+  return buffer;
+}
+
+const blockHash = (block) => createHash("sha256").update(block).digest("hex");
+
+export async function withVerifiedSetupArchive(archive, limit, expectedSHA, verifyOwner, consume) {
+  const folder = dirname(archive);
+  let handle;
+  let consuming = false;
+  try {
+    await verifyOwner();
+    const directory = await physicalDirectory(folder);
+    const file = await lstat(archive, statOptions);
+    if (!directory || !file.isFile() || file.nlink !== 1n || file.dev !== directory.dev || file.size <= 0n || file.size > BigInt(limit)) return false;
+    handle = await open(archive, "r");
+    const unchanged = async () => {
+      await verifyOwner();
+      if (!await sameDirectory(folder, directory) || !sameFile(file, await handle.stat(statOptions)) ||
+          !sameFile(file, await lstat(archive, statOptions))) throw new Error("The reused Setup archive changed.");
+    };
+    await unchanged();
+
+    const size = Number(file.size);
+    const hash = createHash("sha256");
+    const blocks = [];
+    for (let position = 0; position < size; position += reuseBlockBytes) {
+      const block = await readArchiveBlock(handle, position, size);
+      hash.update(block);
+      blocks.push(blockHash(block));
+    }
+    if (hash.digest("hex") !== expectedSHA) return false;
+    await unchanged();
+
+    let consumed = false;
+    const content = async function* () {
+      for (const [index, digest] of blocks.entries()) {
+        await unchanged();
+        const block = await readArchiveBlock(handle, index * reuseBlockBytes, size);
+        if (blockHash(block) !== digest) throw new Error("The reused Setup archive changed during extraction.");
+        yield block;
+      }
+      consumed = true;
+    };
+    consuming = true;
+    await consume(content());
+    if (!consumed) throw new Error("Setup stopped before consuming the verified archive.");
+    return true;
+  } catch (error) {
+    if (consuming) throw error;
+    return false;
+  } finally { await handle?.close(); }
+}
+
 async function download(artifact, target, limit, verifyOwner) {
   const url = new URL(artifact.url);
   if (url.protocol !== "https:" || !["github.com", "codeload.github.com"].includes(url.hostname)
@@ -64,25 +185,42 @@ async function download(artifact, target, limit, verifyOwner) {
   if (!response.ok || !response.body || new URL(response.url).protocol !== "https:") {
     throw new Error("The pinned setup download is unavailable.");
   }
-  verifyOwner?.();
-  const hash = createHash("sha256");
-  let size = 0;
-  await pipeline(response.body, new Transform({
-    transform(chunk, _encoding, callback) {
-      size += chunk.length;
-      if (size > limit) return callback(new Error("The setup archive exceeded its expected size."));
-      hash.update(chunk);
-      callback(null, chunk);
-    },
-  }), createWriteStream(target, { flags: "wx", mode: 0o600 }));
-  if (hash.digest("hex") !== artifact.sha256) throw new Error("The setup archive checksum did not match.");
+  try { await writeSetupArchive(response.body, target, limit, artifact.sha256, verifyOwner); }
+  catch (error) {
+    await response.body.cancel?.().catch(() => undefined);
+    throw error;
+  }
 }
 
-async function unpack(artifact, temporary, destination, tar, limit, verifyOwner) {
-  await download(artifact, temporary, limit, verifyOwner);
-  verifyOwner?.();
+async function prepareExtraction(destination, verifyOwner) {
+  await verifyOwner?.();
   await mkdir(destination, { recursive: true, mode: 0o700 });
-  if (verifyOwner && await realpath(destination) !== destination) throw new Error("The runtime extraction directory changed.");
+  if (verifyOwner && !await physicalDirectory(destination)) throw new Error("The runtime extraction directory changed.");
+}
+
+export async function extractVerifiedSetupArchive({ archive, verifyOwner }, tar, destination, limit, checksum, verifyDestination) {
+  const verify = async () => {
+    await verifyOwner();
+    await verifyDestination?.();
+  };
+  return withVerifiedSetupArchive(archive, limit, checksum, verify, async (chunks) => {
+    await prepareExtraction(destination, verifyDestination);
+    const extraction = run(tar, ["-xf", "-", "-C", destination], { timeout: 120_000, windowsHide: true });
+    const input = pipeline(Readable.from(chunks), extraction.child.stdin);
+    try { await Promise.all([input, extraction]); }
+    catch (error) {
+      extraction.child.kill();
+      await Promise.allSettled([input, extraction]);
+      throw error;
+    }
+  });
+}
+
+async function unpack(artifact, temporary, destination, tar, limit, verifyOwner, reuseArchive) {
+  const previous = await reuseArchive?.(basename(temporary));
+  if (previous && await extractVerifiedSetupArchive(previous, tar, destination, limit, artifact.sha256, verifyOwner)) return;
+  await download(artifact, temporary, limit, verifyOwner);
+  await prepareExtraction(destination, verifyOwner);
   await run(tar, ["-xf", temporary, "-C", destination], { timeout: 120_000, windowsHide: true });
 }
 
@@ -196,11 +334,11 @@ export async function verifyReviewedHermesWorker(binary, probe) {
   }
 }
 
-export async function downloadHermes(directory, progress = () => {}, verifyOwner) {
+export async function downloadHermes(directory, progress = () => {}, verifyOwner, reuseArchive) {
   const tar = await tarExecutable();
   const sourceRoot = join(directory, "source");
   progress("downloadingHermes");
-  await unpack(hermesSourceArtifact, join(directory, "hermes.tar.gz"), sourceRoot, tar, 128 * 1024 * 1024, verifyOwner);
+  await unpack(hermesSourceArtifact, join(directory, "hermes.tar.gz"), sourceRoot, tar, 128 * 1024 * 1024, verifyOwner, reuseArchive);
   const source = join(sourceRoot, hermesSourceDirectory(hermesRelease.revision));
   const { packages } = JSON.parse(await readFile(join(source, "pm", "lock.json"), "utf8"));
   const platform = `${process.platform}-${process.arch}`;
@@ -214,8 +352,8 @@ export async function downloadHermes(directory, progress = () => {}, verifyOwner
   const uvRoot = join(directory, "uv");
   const windows = process.platform === "win32";
   progress("downloadingPython");
-  await unpack(uvArtifact, join(directory, windows ? "uv.zip" : "uv.tar.gz"), uvRoot, tar, 64 * 1024 * 1024, verifyOwner);
-  await unpack(pythonArtifact, join(directory, "python.tar.gz"), directory, tar, 128 * 1024 * 1024, verifyOwner);
+  await unpack(uvArtifact, join(directory, windows ? "uv.zip" : "uv.tar.gz"), uvRoot, tar, 64 * 1024 * 1024, verifyOwner, reuseArchive);
+  await unpack(pythonArtifact, join(directory, "python.tar.gz"), directory, tar, 128 * 1024 * 1024, verifyOwner, reuseArchive);
   const uv = await findExecutable("uv", [uvRoot, ...(await readdir(uvRoot, { withFileTypes: true }))
     .filter((entry) => entry.isDirectory()).map((entry) => join(uvRoot, entry.name))], false);
   if (!uv) throw new Error("The pinned uv launcher was not found.");
