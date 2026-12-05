@@ -241,11 +241,14 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
         assert.deepEqual(await exited, [0, null]);
       },
       async request(path, body) {
+        // The npm cases perform real preparation and cleanup through the same bounded routes as the desktop.
+        const timeout = !npmRetention ? 10_000 : path === "/api/overview" ? 15_000
+          : path === "/api/activity/decision" ? 270_000 : path.startsWith("/api/activity/") ? 25_000 : 10_000;
         const response = await fetch(new URL(path, base), {
           method: body === undefined ? "GET" : "POST",
           headers: { authorization: "Bearer " + operator, origin: base.origin, "content-type": "application/json" },
-          body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10_000),
-        });
+          body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeout),
+        }).catch((cause) => { throw new Error(`The fixture host request to ${path} failed within its ${timeout} ms budget.`, { cause }); });
         return { status: response.status, body: await response.json() };
       },
     };
@@ -596,7 +599,7 @@ for (const kind of ["ignored", "unpublished", "clean"]) {
 }
 
 for (const kind of ["released", "dirty", "added-file", "interrupted"]) {
-  test(`archived worker reclaims only its exact host npm install: ${kind}`, { timeout: 30_000 }, async (t) => {
+  test(`archived worker reclaims only its exact host npm install: ${kind}`, { timeout: 45_000 }, async (t) => {
     const { host, open, native, repository, git, selected, boardDatabase, database } = await prepare(t, {
       projectPreparation: "compatible_downloads", npmRetention: true,
     });
