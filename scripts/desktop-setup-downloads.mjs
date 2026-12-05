@@ -181,6 +181,7 @@ export async function downloadHermes(directory, progress = () => {}) {
       ["--capability", "conditional-triage-v3"],
       ["--prepared-capability", "conditional-prepared-adoption-v1"],
       ["--archive-capability", "conditional-settled-archive-v1"],
+      ["--message-capability", "conditional-worker-message-v1"],
     ].map(async ([flag, capability]) => {
       const { stdout } = await run(join(scripts, "python.exe"), ["-I", "-B", helper, flag], options);
       const observed = JSON.parse(stdout);

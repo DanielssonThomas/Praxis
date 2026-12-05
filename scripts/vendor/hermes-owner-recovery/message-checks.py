@@ -1,4 +1,5 @@
 """Verify the conditional message owner using a disposable native Windows board."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -73,7 +74,11 @@ def exercise(invoke, baseline=False):
         assert state(connection, card) == original
 
         expected = request(card, run, claim)
-        receipt = invoke(connection, expected)
+        with ThreadPoolExecutor(max_workers=2) as writers:
+            initial = writers.submit(invoke, None, expected)
+            duplicate = writers.submit(invoke, None, expected)
+            receipt = initial.result()
+            assert duplicate.result() == receipt
         comments = owner.list_comments(connection, card)
         assert len(comments) == 1
         comment = comments[0]
@@ -90,7 +95,7 @@ def exercise(invoke, baseline=False):
         assert len(events) == 1 and events[0]["run_id"] == run and json.loads(events[0]["payload"]) == receipt
         assert state(reopened, card) == original
         assert len(owner.list_comments(reopened, card)) == 1
-    print("worker message: stale claims refused, one queued receipt replayed, and native history preserved")
+    print("worker message: stale claims refused, concurrent writers shared one queued receipt, and native history preserved")
 
 
 if __name__ == "__main__":

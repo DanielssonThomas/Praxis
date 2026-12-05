@@ -8,6 +8,7 @@ export const conditionalTriageOwnerPin = JSON.parse((await readFile(pinFile, "ut
 const ownerModule = "kanban_db.py";
 const checkoutModule = "praxis_owner_checkout.py";
 const archiveModule = "praxis_owner_archive.py";
+const messageModule = "praxis_owner_message.py";
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 
 // The caller owns a fresh extraction of the archive verified by the managed installer.
@@ -20,7 +21,7 @@ export async function prepareConditionalTriageOwner(source) {
   const pristine = await readFile(join(directory, ownerModule));
   if (sha256(pristine) !== pin.pristineOwnerSha256) throw new Error("The pristine Hermes source did not match.");
   for (const [file, hash] of Object.entries(pin.sourceSha256)) {
-    if (![ownerModule, checkoutModule, archiveModule].includes(file) && sha256(await readFile(join(directory, file))) !== hash) {
+    if (![ownerModule, checkoutModule, archiveModule, messageModule].includes(file) && sha256(await readFile(join(directory, file))) !== hash) {
       throw new Error("A pinned Hermes owner dependency did not match.");
     }
   }
@@ -33,8 +34,11 @@ export async function prepareConditionalTriageOwner(source) {
   if (sha256(checkout) !== pin.sourceSha256[checkoutModule]) throw new Error("The reviewed checkout identity source did not match.");
   const archive = (await readFile(new URL("./settled-archive.py", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
   if (sha256(archive) !== pin.sourceSha256[archiveModule]) throw new Error("The reviewed settled archive source did not match.");
+  const message = (await readFile(new URL("./worker-message.py", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
+  if (sha256(message) !== pin.sourceSha256[messageModule]) throw new Error("The reviewed worker message source did not match.");
   await writeFile(join(directory, checkoutModule), checkout, { flag: "wx" });
   await writeFile(join(directory, archiveModule), archive, { flag: "wx" });
+  await writeFile(join(directory, messageModule), message, { flag: "wx" });
   await copyFile(pinFile, join(source, "praxis-hermes-owner.json"), constants.COPYFILE_EXCL);
   await writeFile(join(source, "praxis-hermes-triage-recovery.py"), helper, { flag: "wx" });
   await writeFile(join(directory, ownerModule), modified);
