@@ -11,7 +11,7 @@ pub(crate) enum ManagerBriefing {
         day: String,
         zone: String,
         handover: BriefingHandover,
-        proposal: Option<BriefingProposal>,
+        proposal: Option<Box<BriefingProposal>>,
     },
 }
 
