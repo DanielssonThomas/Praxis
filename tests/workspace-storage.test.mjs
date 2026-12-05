@@ -1,14 +1,83 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createPraxisMcpServer } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
-import { settledRetentionElapsed } from "../packages/shell/dist/workspace-storage.js";
+import { observeWorkspaceStorage, settledRetentionElapsed } from "../packages/shell/dist/workspace-storage.js";
 import { startShell, stopProcess } from "./runtime/hermes-fixture.mjs";
+
+test("one large storage target resumes across restart and concurrent observations without adding bytes twice", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-storage-resume-")));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
+  const database = join(root, "operations.sqlite");
+  const id = "workspace_12345678-2222-4333-8444-555555555555";
+  const target = join(root, "praxis", "cache", "large");
+  for (const area of ["worktrees", "artifacts", "cache"]) {
+    await mkdir(join(root, "praxis", area), { recursive: true });
+  }
+  for (const directory of ["alpha", "beta"]) {
+    await mkdir(join(target, directory), { recursive: true });
+    for (let file = 0; file < 9; file++) await writeFile(join(target, directory, file + ".bin"), Buffer.alloc(file + 1));
+  }
+  const withStore = async (operation) => {
+    const store = new OperationalStore(database);
+    try { return await operation(store); }
+    finally { store.close(); }
+  };
+  await withStore(({ workspaces }) => {
+    const input = { root, name: "Storage resume", kind: "personal", mode: "new" };
+    workspaces.register(workspaces.beginPreparation(input), {
+      ...input, schemaVersion: 1, id, onboarding: { discovery: "waiting", managerInit: "waiting" },
+    });
+  });
+  const advance = (refresh = false, verify = async () => {}) =>
+    withStore(({ workspaces }) => observeWorkspaceStorage(workspaces.storage, database, id, () => [], verify, refresh,
+      { entriesPerPass: 4 }));
+
+  const first = await advance();
+  assert.equal(first.current.status, "scanning", "A work budget does not settle a partially read target");
+  assert.equal(first.current.measuredTargets, 0);
+  assert.ok(first.current.inProgressBytes > 0);
+  const reopened = await withStore(({ workspaces }) => workspaces.storage.inspect(id));
+  assert.deepEqual(reopened, first);
+  await assert.rejects(advance(false, async () => { throw new Error("Observation interrupted before commit."); }), /interrupted/);
+  assert.deepEqual(await withStore(({ workspaces }) => workspaces.storage.inspect(id)), first);
+
+  const gate = Promise.withResolvers();
+  let arrived = 0;
+  const verify = async () => {
+    if (++arrived === 2) gate.resolve();
+    await gate.promise;
+  };
+  const raced = await Promise.all([advance(false, verify), advance(false, verify)]);
+  assert.equal(raced[0].current.inProgressBytes, raced[1].current.inProgressBytes, "A concurrent retry commits one checkpoint");
+  let report = raced[1];
+  for (let step = 0; report.current.status === "scanning"; step++) {
+    assert.ok(step < 12, "Multilevel traversal progresses with a small per-request budget");
+    report = await advance();
+  }
+  assert.equal(report.current.status, "complete");
+  assert.equal(report.current.measuredTargets, 1);
+  assert.equal(report.current.protectedBytes, 90);
+  assert.equal(report.current.unknownBytes, 0);
+  assert.equal(report.current.inProgressBytes, 0);
+  assert.equal(report.latest.scanId, first.current.scanId);
+
+  const changed = await advance(true);
+  assert.equal(changed.current.status, "scanning");
+  await writeFile(join(target, "new-file.bin"), Buffer.alloc(1000));
+  const uncertain = await advance();
+  assert.equal(uncertain.current.status, "partial");
+  assert.equal(uncertain.current.incompleteTargets, 1);
+  assert.deepEqual(uncertain.current.measurementIssues, { changed: 1, unavailable: 0, limit: 0 });
+  assert.equal(uncertain.current.protectedBytes, 0);
+  assert.equal(uncertain.current.unknownBytes, changed.current.inProgressBytes);
+  assert.equal(uncertain.latest.scanId, report.latest.scanId);
+});
 
 test("workspace storage counts managed evidence and resumes a bounded observation after restart", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "praxis-storage-accounting-"));

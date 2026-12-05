@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { BigIntStats } from "node:fs";
 import { lstat, opendir, realpath, statfs } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import type { OperationalStore } from "@praxis/state";
@@ -7,10 +9,17 @@ import { readGitMetadata, rejectRedirects } from "./git-layout.js";
 type Ledger = OperationalStore["workspaces"]["storage"];
 type Target = Parameters<Ledger["begin"]>[2][number];
 type Owner = ReturnType<OperationalStore["workerWorktrees"]["list"]>[number]["record"];
+type Measurement = NonNullable<NonNullable<ReturnType<Ledger["next"]>>["measurement"]>;
+type Frame = Measurement["frames"][number];
+type MeasurementResult = Parameters<Ledger["record"]>[5];
+type MeasurementIssue = NonNullable<Measurement["issue"]>;
 
 const areas = ["worktrees", "artifacts", "cache"] as const;
 const targetLimit = 256;
-const measurementLimit = 80_000;
+const entriesPerObservation = 12_000;
+const entriesPerDirectory = 8_192;
+const cachedDirectories = 8;
+const maxDepth = 64;
 const msPerObservation = 10_000;
 
 function safeName(name: string) {
@@ -80,45 +89,127 @@ async function inventory(root: string, workspaceId: WorkspaceId, owners: Owner[]
   return { targets, incomplete };
 }
 
-async function measure(root: string, target: Target) {
-  if (!safeName(target.name)) return { bytes: 0, complete: false };
+function directoryStamp(info: BigIntStats) {
+  if (!info.isDirectory() || !info.ino) throw new Error("The observation directory could not be verified.");
+  return createHash("sha256").update([info.dev, info.ino, info.birthtimeNs, info.ctimeNs, info.mtimeNs].join("/")).digest("hex");
+}
+
+async function verifyDirectory(path: string, expectedStamp: string) {
+  if (await realpath(path) !== path || directoryStamp(await lstat(path, { bigint: true })) !== expectedStamp) {
+    throw new MeasurementError("changed");
+  }
+}
+
+class MeasurementError extends Error {
+  constructor(readonly issue: MeasurementIssue) { super(issue); }
+}
+
+const timeBudgetReached = Symbol("workspace storage time budget");
+async function directoryNames(path: string, expectedStamp: string, deadline: number) {
+  await verifyDirectory(path, expectedStamp);
+  const names: string[] = [];
+  for await (const entry of await opendir(path, { bufferSize: 128 })) {
+    if (performance.now() >= deadline) throw timeBudgetReached;
+    if (names.length >= entriesPerDirectory || !safeName(entry.name)) {
+      throw new MeasurementError("limit");
+    }
+    names.push(entry.name);
+  }
+  await verifyDirectory(path, expectedStamp);
+  return names.sort();
+}
+
+async function measure(root: string, target: Target, previous: Measurement | undefined,
+  entryBudget: number): Promise<MeasurementResult> {
+  let bytes = previous?.bytes ?? 0;
+  let issue = previous?.issue ?? null;
+  const incomplete = (problem: MeasurementIssue = "unavailable") => ({ bytes: previous?.bytes ?? 0, issue: problem });
+  if (!safeName(target.name)) return incomplete();
   const directory = join(root, "praxis", target.area);
   const path = join(directory, target.name);
-  if (relative(directory, path) !== target.name) return { bytes: 0, complete: false };
-  let logicalBytes = 0;
-  let entries = 0;
+  if (relative(directory, path) !== target.name) return incomplete();
   const deadline = performance.now() + msPerObservation;
-  async function visit(candidate: string, depth: number) {
-    if (++entries > measurementLimit || performance.now() >= deadline || depth > 64) {
-      throw new Error("The observation reached its collection limit.");
+  const frames: Frame[] = previous?.frames.map((frame) => ({ ...frame })) ?? [];
+  const paths = [path];
+  const listings = new Map<Frame, { names: string[]; next: number }>();
+  async function checkpoint() {
+    for (const [index, frame] of frames.entries()) await verifyDirectory(paths[index], frame.stamp);
+    return { pending: { bytes, issue, frames } };
+  }
+  let visited = 0;
+  function recordFile(size: bigint) {
+    const total = bytes + Number(size);
+    if (!Number.isSafeInteger(total)) throw new MeasurementError("limit");
+    bytes = total;
+  }
+  async function listing(frame: Frame, current: string) {
+    const cached = listings.get(frame);
+    if (cached) return cached;
+    const names = await directoryNames(current, frame.stamp, deadline);
+    const after = frame.after;
+    const position = after === null ? 0 : names.findIndex((name) => name > after);
+    const read = { names, next: position === -1 ? names.length : position };
+    if (listings.size >= cachedDirectories) {
+      const oldest = listings.keys().next();
+      if (!oldest.done) listings.delete(oldest.value);
     }
-    const info = await lstat(candidate);
-    if (info.isSymbolicLink() && depth > 0) return;
-    if (info.isFile()) {
-      if (!Number.isSafeInteger(logicalBytes + info.size)) throw new Error("The byte count exceeds its supported range.");
-      logicalBytes += info.size;
-      return;
-    }
-    if (!info.isDirectory() || await realpath(candidate) !== candidate) {
-      throw new Error("The managed observation contains an unsupported path.");
-    }
-    for await (const entry of await opendir(candidate)) {
-      if (!safeName(entry.name)) throw new Error("The managed observation contains an unsupported name.");
-      await visit(join(candidate, entry.name), depth + 1);
-    }
+    listings.set(frame, read);
+    return read;
   }
   try {
     await rejectRedirects(directory);
-    if (await realpath(directory) !== directory) return { bytes: 0, complete: false };
-    await visit(path, 0);
-    return { bytes: logicalBytes, complete: true };
-  } catch {
-    return { bytes: logicalBytes, complete: false };
+    if (await realpath(directory) !== directory) return incomplete();
+    if (!previous) {
+      const info = await lstat(path, { bigint: true });
+      if (info.isFile()) {
+        recordFile(info.size);
+        return { bytes, issue: null };
+      }
+      frames.push({ name: null, stamp: directoryStamp(info), after: null });
+    } else {
+      let current = path;
+      for (const frame of frames) {
+        if (frame.name !== null) {
+          current = join(current, frame.name);
+          paths.push(current);
+        }
+        await verifyDirectory(current, frame.stamp);
+      }
+    }
+    while (frames.length) {
+      if (visited >= entryBudget || performance.now() >= deadline) return visited ? await checkpoint() : incomplete("limit");
+      const frame = frames.at(-1)!;
+      const current = paths.at(-1)!;
+      const list = await listing(frame, current);
+      const name = list.names[list.next++];
+      if (name === undefined) {
+        await verifyDirectory(current, frame.stamp);
+        listings.delete(frame);
+        frames.pop();
+        paths.pop();
+        continue;
+      }
+      frame.after = name;
+      visited++;
+      const child = join(current, name);
+      const info = await lstat(child, { bigint: true }).catch(() => undefined);
+      if (info?.isFile()) recordFile(info.size);
+      else if (info?.isDirectory() && frames.length <= maxDepth) {
+        frames.push({ name, stamp: directoryStamp(info), after: null });
+        paths.push(child);
+      } else if (!info?.isSymbolicLink()) issue ??= info?.isDirectory() ? "limit" : "unavailable";
+    }
+    return { bytes, issue };
+  } catch (error) {
+    const explain = (cause: unknown) => incomplete(cause instanceof MeasurementError ? cause.issue
+      : cause === timeBudgetReached ? "limit" : "unavailable");
+    return error === timeBudgetReached && visited > 0 ? checkpoint().catch(explain) : explain(error);
   }
 }
 
 export async function observeWorkspaceStorage(ledger: Ledger, database: string, workspaceId: WorkspaceId,
-  listOwners: () => Owner[], verifyAuthority: () => Promise<unknown>, refresh: boolean) {
+  listOwners: () => Owner[], verifyAuthority: () => Promise<unknown>, refresh: boolean,
+  { entriesPerPass = entriesPerObservation }: { entriesPerPass?: number } = {}) {
   const { root, binding } = ledger.scope(workspaceId);
   let progress = ledger.next(workspaceId, binding);
   if (!progress || (!progress.target && refresh)) {
@@ -130,10 +221,10 @@ export async function observeWorkspaceStorage(ledger: Ledger, database: string, 
     progress = ledger.next(workspaceId, binding);
   }
   if (progress?.target) {
-    const measured = await measure(root, progress.target);
+    const measured = await measure(root, progress.target, progress.measurement, entriesPerPass);
     const available = await volumeAvailable(root);
     await verifyAuthority();
-    ledger.record(workspaceId, binding, progress.id, progress.cursor, measured.bytes, measured.complete, available);
+    ledger.record(workspaceId, binding, progress.id, progress.cursor, progress.measurement?.revision ?? 0, measured, available);
   }
   return ledger.inspect(workspaceId);
 }

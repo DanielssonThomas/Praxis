@@ -6,9 +6,11 @@ import { z } from "zod";
 
 const areas = ["worktrees", "artifacts", "cache"] as const;
 const bytes = z.int().nonnegative();
+const entryName = z.string().min(1).max(255).regex(/^[^\\/:\p{Cc}]+$/u).refine((name) => name !== "." && name !== "..");
+const anchor = z.string().regex(/^[a-f0-9]{64}$/);
 const targetSchema = z.strictObject({
   area: z.enum(areas),
-  name: z.string().min(1).max(255).regex(/^[^\\/:\p{Cc}]+$/u).refine((name) => name !== "." && name !== ".."),
+  name: entryName,
   protection: z.enum(["protected", "unknown"]),
 });
 export type WorkspaceStorageTarget = z.infer<typeof targetSchema>;
@@ -22,9 +24,19 @@ export const workspaceStoragePolicySchema = z.strictObject({
 type Policy = z.infer<typeof workspaceStoragePolicySchema>;
 
 const totals = z.strictObject({ protectedBytes: bytes, unknownBytes: bytes });
+const measurementIssue = z.enum(["changed", "unavailable", "limit"]);
+const measurement = z.strictObject({
+  bytes, issue: measurementIssue.nullable(),
+  frames: z.array(z.strictObject({ name: entryName.nullable(), stamp: anchor, after: entryName.nullable() }))
+    .min(1).max(65).refine(([root, ...children]) => root?.name === null && children.every(({ name }) => name !== null)),
+});
+type Measurement = z.infer<typeof measurement>;
+type MeasurementResult = { pending: Measurement } | { bytes: number; issue: z.infer<typeof measurementIssue> | null };
 const scanSchema = z.strictObject({
-  id: z.uuid(), binding: z.string().regex(/^[a-f0-9]{64}$/), startedAt: z.iso.datetime(), observedAt: z.iso.datetime(),
+  id: z.uuid(), binding: anchor, startedAt: z.iso.datetime(), observedAt: z.iso.datetime(),
   cursor: z.int().nonnegative(), targets: z.array(targetSchema).max(256), incompleteTargets: z.int().nonnegative(),
+  measurement: measurement.extend({ revision: z.int().positive() }).optional(),
+  measurementIssues: z.strictObject({ changed: bytes, unavailable: bytes, limit: bytes }).optional(),
   availableBytes: bytes.nullable(), policy: workspaceStoragePolicySchema,
   areas: z.strictObject({ worktrees: totals, artifacts: totals, cache: totals }),
 });
@@ -58,6 +70,8 @@ function project(scan: Scan) {
     scanId: scan.id, startedAt: scan.startedAt, observedAt: scan.observedAt,
     status: !complete ? "scanning" : scan.incompleteTargets ? "partial" : "complete",
     measuredTargets: scan.cursor, totalTargets: scan.targets.length, incompleteTargets: scan.incompleteTargets,
+    inProgressBytes: scan.measurement?.bytes ?? 0,
+    measurementIssues: scan.measurementIssues ?? { changed: 0, unavailable: 0, limit: 0 },
     protectedBytes, unknownBytes, verifiedReclaimableBytes: 0, reclaimability: "requires-owner-review", areas: scan.areas,
     volumeAvailableBytes: scan.availableBytes, minimumSettledDays,
     workspaceWarning: warningWorkspaceBytes === undefined ? null : protectedBytes + unknownBytes >= warningWorkspaceBytes,
@@ -97,7 +111,9 @@ export class WorkspaceStorage {
   next(id: WorkspaceId, expected: string) {
     this.verify(id, expected);
     const scan = this.load(id)?.current;
-    return scan?.binding === expected ? { id: scan.id, cursor: scan.cursor, target: scan.targets[scan.cursor] } : undefined;
+    return scan?.binding === expected
+      ? { id: scan.id, cursor: scan.cursor, target: scan.targets[scan.cursor], measurement: scan.measurement }
+      : undefined;
   }
 
   begin(id: WorkspaceId, expected: string, targets: WorkspaceStorageTarget[], incompleteTargets: number,
@@ -117,19 +133,29 @@ export class WorkspaceStorage {
     });
   }
 
-  record(id: WorkspaceId, expected: string, scanId: string, cursor: number, logicalBytes: number, complete: boolean,
+  record(id: WorkspaceId, expected: string, scanId: string, cursor: number, revision: number, result: MeasurementResult,
     availableBytes: number | null) {
     this.transaction(() => {
       this.verify(id, expected);
       const scan = this.load(id)?.current;
-      if (!scan || scan.id !== scanId || scan.cursor !== cursor || scan.binding !== expected) return;
+      if (!scan || scan.id !== scanId || scan.cursor !== cursor || scan.binding !== expected ||
+          (scan.measurement?.revision ?? 0) !== revision) return;
       const target = scan.targets[cursor];
       if (!target) return;
-      const area = scan.areas[target.area];
-      const category = complete && target.protection === "protected" ? "protectedBytes" : "unknownBytes";
-      area[category] += bytes.parse(logicalBytes);
-      scan.cursor++;
-      if (!complete) scan.incompleteTargets++;
+      if ("pending" in result) {
+        scan.measurement = { ...measurement.parse(result.pending), revision: revision + 1 };
+      } else {
+        const area = scan.areas[target.area];
+        const category = result.issue === null && target.protection === "protected" ? "protectedBytes" : "unknownBytes";
+        area[category] += bytes.parse(result.bytes);
+        delete scan.measurement;
+        scan.cursor++;
+        if (result.issue !== null) {
+          scan.incompleteTargets++;
+          scan.measurementIssues ??= { changed: 0, unavailable: 0, limit: 0 };
+          scan.measurementIssues[result.issue]++;
+        }
+      }
       scan.observedAt = new Date().toISOString();
       scan.availableBytes = availableBytes;
       this.save(id, scan);
