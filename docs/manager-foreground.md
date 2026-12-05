@@ -4,6 +4,8 @@ The local Praxis host streams a dedicated conversation with the selected [named 
 
 ## Use the Manager view
 
+Open **Manager context** beside the composer and choose **Manager operations** for delegation, workflow curation or locking. Choose **Close operations** to return to chat. Skill lookup history opens from the same context menu when an operation exists. **System health** remains available from the shell menu.
+
 Open **Manager**, enter the local operator token, and type a message in the permanent command bar. Slash commands still navigate the shell while a reply streams. If a connection drops or you lock the Manager, open it again and choose **Reconnect** to resume the current turn. The open tab retains its conversation across view changes and stream reconnects. The operator token stays in memory and is cleared on lock or reload.
 
 In the managed desktop, type `/<skill-name>` and send to load that Hermes skill in the current Manager conversation. Add optional instructions after the name, such as `/code-review Check the last commit`. Matching skills appear in the command bar as you type. Use `/tools` to see which toolsets are available.

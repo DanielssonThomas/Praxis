@@ -218,7 +218,7 @@ test('Manager offers the first-ticket entry only in its verified original worksp
     (${installManagerFixture})({ deviceOperator: true, workspaceInit: { workspaceId, state: 'ready' }, skills: [] });`;
   const page = await open(t, { width: 1280, height: 800 }, 'first-ticket-route-identity', '#/manager', { initialize });
   const entry = page.getByText('Continue first ticket', { exact: true });
-  await page.getByRole('button', { name: 'Delegate a task', exact: true }).waitFor();
+  await page.locator('#manager-context-toggle').waitFor();
   assert.equal(await entry.count(), 0);
   await page.evaluate(() => sessionStorage.setItem('verified-first-ticket-workspace', 'workspace_local'));
   await page.reload();
@@ -235,7 +235,7 @@ for (const path of ['plain','slash','kanban']) test(`${path} reviews a held draf
     await page.getByLabel('What outcome should this ticket deliver?').fill(text);
     await page.getByRole('button',{name:'Preview ticket'}).click();
   } else {
-    await page.getByRole('button',{name:'Lock manager'}).waitFor();
+    await page.locator("#manager-context-toggle").waitFor();
     const composer = page.getByRole('textbox',{name:'Command',exact:true});
     await composer.fill((path === 'slash' ? '/ticket ' : '') + text); await composer.press('Enter');
   }

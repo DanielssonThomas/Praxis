@@ -25,6 +25,7 @@ export class ManagerTemplate {
     return !!workspaceId && this.firstTicket.workspaceId() === workspaceId;
   });
   private readonly query = toSignal(inject(ActivatedRoute).queryParamMap);
+  protected readonly operationsOpen = computed(() => this.query()?.get("operations") === "open");
   protected readonly heldTicket = computed(() => {
     const query = this.query();
     const workspaceId = this.manager.verifiedWorkspaceId();

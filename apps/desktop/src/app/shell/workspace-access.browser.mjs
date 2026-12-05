@@ -181,7 +181,7 @@ test("approved setup opens the workspace and lets the operator visit each protec
   await approve.click();
   const complete = page.getByRole("dialog", { name: "Connection ready", exact: true });
   await complete.getByRole("button", { name: "Go to workspace", exact: true }).click();
-  await page.getByRole("button", { name: "Lock manager", exact: true }).waitFor();
+  await page.locator("#manager-context-toggle").waitFor();
   for (const [view, menu] of [["Overview", true], ["Reports", false], ["Kanban", true], ["Activity", false]]) {
     await navigate(page, view, menu);
     await content(page, view).waitFor();
@@ -192,7 +192,7 @@ test("approved setup opens the workspace and lets the operator visit each protec
   await page.getByRole("form", { name: "Portable settings" }).waitFor();
   assert.equal(await page.evaluate(() => window.workspaceFixture.approved), true);
   await navigate(page, "Manager", true);
-  await page.getByRole("button", { name: "Lock manager", exact: true }).waitFor();
+  await page.locator("#manager-context-toggle").waitFor();
 });
 
 for (const view of Object.keys(views)) {
@@ -508,10 +508,10 @@ for (const reopenBeforeGo of [false, true, "scan", "resume scan"]) test(
     await complete.getByRole("button", { name: "Go to workspace", exact: true }).click();
   }
   await page.getByRole("region", { name: "Workspace enrollment" }).waitFor();
-  assert.equal(await page.getByRole("button", { name: "Lock manager", exact: true }).count(), 0);
+  assert.equal(await page.locator("#manager-context-toggle").count(), 0);
   const enrollment = page.getByRole("region", { name: "Workspace enrollment" });
   await enrollment.waitFor();
-  assert.equal(await page.getByRole("button", { name: "Lock manager", exact: true }).count(), 0);
+  assert.equal(await page.locator("#manager-context-toggle").count(), 0);
   const suggestedRoot = enrollment.getByRole("textbox", { name: "Workspace folder" });
   assert.equal(await suggestedRoot.inputValue(), "C:/fixture/workspace");
   await enrollment.getByRole("textbox", { name: "Workspace name" }).fill("Local workspace");
@@ -655,5 +655,5 @@ for (const reopenBeforeGo of [false, true, "scan", "resume scan"]) test(
   await enrollment.getByRole("form", { name: "Select repository folders" }).dispatchEvent("submit");
   assert.equal(await page.evaluate(() => window.discoveryFixture.scanned), 0);
   await page.evaluate(() => window.discoveryFixture.releaseDefer());
-  await page.getByRole("button", { name: "Lock manager", exact: true }).waitFor();
+  await page.locator("#manager-context-toggle").waitFor();
 });

@@ -66,7 +66,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
     const unlock = page.getByRole("form", { name: "Open Manager" });
     await unlock.getByLabel("Operator token").fill("fixture-token");
     await unlock.getByRole("button", { name: "Open manager" }).click();
-    await page.getByRole("button", { name: "Lock manager" }).waitFor();
+    await page.locator("#manager-context-toggle").waitFor();
     const field = page.getByRole("textbox", { name: "Command", exact: true });
     await field.fill("Inspect the fixture task.");
     await field.press("Enter");

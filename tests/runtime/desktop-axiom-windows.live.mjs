@@ -208,11 +208,11 @@ test("approved Windows setup enforces scoped Axiom tool calls and repairs the re
   assert.equal(await policyInstalled(policyFolder(manager)), true);
   assert.equal(await policyInstalled(policyFolder(worker)), true);
   await button(complete, "Go to workspace").click();
-  await button(desktop.page, "Lock manager").waitFor();
+  await desktop.page.locator("#manager-context-toggle").waitFor();
   await command(desktop.page, "/overview");
   await desktop.page.getByRole("heading", { name: "Overview", exact: true }).waitFor();
   await command(desktop.page, "/manager");
-  await button(desktop.page, "Lock manager").waitFor();
+  await desktop.page.locator("#manager-context-toggle").waitFor();
   await desktop.page.screenshot({ path: join(directory, "reused-manager.png") });
 
   await desktop.close();
@@ -251,10 +251,10 @@ test("approved Windows setup enforces scoped Axiom tool calls and repairs the re
   }
   let page = await reopen();
   const entry = page.getByRole("button", { name: "Open workspace", exact: true });
-  const lock = page.getByRole("button", { name: "Lock manager", exact: true });
-  await entry.or(lock).first().waitFor();
+  const contextToggle = page.locator("#manager-context-toggle");
+  await entry.or(contextToggle).first().waitFor();
   if (await entry.isVisible()) await entry.click();
-  await lock.waitFor();
+  await contextToggle.waitFor();
   await request(page, "Read the first scoped fixture task.");
   const conversation = page.getByRole("log");
   await eventually(async () => {
@@ -391,7 +391,7 @@ test("fresh Windows desktop retries an invalid provider, downloads Hermes, and o
   assert.ok(installed && !isAbsolute(installed) && !installed.startsWith(`..${sep}`));
 
   await button(complete, "Go to workspace").click();
-  await button(page, "Lock manager").waitFor();
+  await page.locator("#manager-context-toggle").waitFor();
   await command(page, prompt);
   const conversation = page.getByRole("log");
   await conversation.getByText(answer, { exact: true }).waitFor();

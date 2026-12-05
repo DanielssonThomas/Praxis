@@ -9,7 +9,7 @@ test('PAX-20 rejected skills do not appear as an empty catalog', async t => {
   const form = page.getByRole('form', {name:'Open Manager'});
   await form.getByLabel('Operator token').fill('test-operator');
   await form.getByRole('button', {name:'Open manager',exact:true}).click();
-  await page.getByRole('button',{name:'Lock manager'}).waitFor();
+  await page.locator("#manager-context-toggle").waitFor();
   await page.evaluate(() => {
     const bridge = window.__TAURI_INTERNALS__; const invoke = bridge.invoke.bind(bridge);
     window.skillReads = 0;
@@ -38,7 +38,7 @@ test('PAX-20 successful empty skill catalog remains empty', async t => {
   const form = page.getByRole('form',{name:'Open Manager'});
   await form.getByLabel('Operator token').fill('test-operator');
   await form.getByRole('button',{name:'Open manager',exact:true}).click();
-  await page.getByRole('button',{name:'Lock manager'}).waitFor();
+  await page.locator("#manager-context-toggle").waitFor();
   await page.evaluate(() => {
     const bridge = window.__TAURI_INTERNALS__; const invoke = bridge.invoke.bind(bridge);
     bridge.invoke = async (cmd,args) => {

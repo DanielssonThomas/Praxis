@@ -325,7 +325,7 @@ test("the installed manager loads its policy and responds while an independent n
   async function openManager() {
     await page.getByRole("form", { name: "Open Manager" }).getByLabel("Operator token").fill(operator);
     await page.getByRole("button", { name: "Open manager", exact: true }).click();
-    await page.getByRole("button", { name: "Lock manager", exact: true }).waitFor();
+    await page.locator("#manager-context-toggle").waitFor();
   }
   async function command(text) {
     const input = page.getByRole("textbox", { name: "Command", exact: true });
@@ -343,6 +343,8 @@ test("the installed manager loads its policy and responds while an independent n
   await page.getByRole("heading", { name: "Manager", exact: true }).waitFor();
   await page.getByText(finalReply, { exact: true }).waitFor();
 
+  await page.locator("#manager-context-toggle").click();
+  await page.getByRole("link", { name: "Manager operations" }).click();
   await page.getByRole("button", { name: "Lock manager", exact: true }).click();
   await openManager();
   // Clone at the browser's fetch boundary before either reader starts consuming the replay stream.

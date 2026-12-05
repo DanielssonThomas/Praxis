@@ -116,7 +116,7 @@ test("packaged Setup gates the workspace through host recovery and Manager disco
   await desktop.waitForText("praxis-manager [role=status]", /operator token was refused/i);
   await (await desktop.element(operatorInput)).clear();
   await (await desktop.element(operatorInput)).type(operator + enter);
-  await desktop.waitForText("#manager-lock", "Lock manager");
+  await desktop.element("#manager-context-toggle");
   await desktop.waitForText("#manager-start", "What are we working on?");
   if (evidence) await desktop.screenshot(join(evidence, "setup-native-manager-unlocked.png"));
   await command(desktop, "Check the configured fixture.");

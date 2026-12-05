@@ -6,9 +6,6 @@
       <details><summary>Skill lookup details</summary>{{ diagnostic }}</details>
       <button praxisButton type="button" (click)="focus(); skillCommandsRequested.emit()">Retry skills</button>
     }
-    @if (managerContext()?.skillOperation; as operation) {
-      <button praxisButton type="button" (click)="operationRequested.emit(operation)">Open skill lookup history in Activity</button>
-    }
     @if (matches().length) {
       <div class="suggestions">
         <div class="suggestion-header">
@@ -34,7 +31,7 @@
     <div class="command-row">
       @if (managerContext(); as details) {
         <div class="context-widget" #contextWidget (keydown.escape)="closeContext($event)">
-          <button praxisButton class="context-button" type="button"
+          <button praxisButton id="manager-context-toggle" class="context-button" type="button"
             [attr.aria-label]="percentLabel() ? 'Manager context, ' + percentLabel() : 'Manager context'"
             [attr.aria-controls]="contextOpen() ? 'manager-context-panel' : null"
             [attr.aria-expanded]="contextOpen()" [attr.data-level]="contextLevel()"
@@ -59,6 +56,10 @@
                 @if (measured.compacted) { <p>Context compacted</p> }
               } @else {
                 <p>Waiting for the first context measurement.</p>
+              }
+              <a id="manager-operations-link" routerLink="/manager" [queryParams]="{ operations: 'open' }" (click)="contextOpen.set(false)">Manager operations</a>
+              @if (details.skillOperation; as operation) {
+                <button praxisButton type="button" (click)="contextOpen.set(false); operationRequested.emit(operation)">Skill lookup history in Activity</button>
               }
               <dl><dt>Last turn</dt><dd>{{ turnTokenLabel() || 'No token counts reported' }}</dd></dl>
             </section>

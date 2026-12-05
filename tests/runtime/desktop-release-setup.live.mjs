@@ -145,7 +145,7 @@ test("fresh installed Setup opens the default manager and its pinned policy runs
   await desktop.waitForText("praxis-manager [role=status]", /operator token was refused/i);
   await (await desktop.element(input)).clear();
   await (await desktop.element(input)).type(operator + enter);
-  await desktop.waitForText("#manager-lock", "Lock manager");
+  await desktop.element("#manager-context-toggle");
   await command(desktop, request);
   await eventually(() => desktop.execute(
     "return Array.from(document.querySelectorAll('[role=log] li')).some(node => node.textContent.includes(arguments[0]))",

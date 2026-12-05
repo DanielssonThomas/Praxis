@@ -1,5 +1,6 @@
 import { afterRenderEffect, Component, computed, effect, ElementRef, input, output, signal, viewChild, viewChildren } from "@angular/core";
 import { toObservable, toSignal } from "@angular/core/rxjs-interop";
+import { RouterLink } from "@angular/router";
 import { FormControl, ReactiveFormsModule } from "@angular/forms";
 import { startWith, switchMap } from "rxjs";
 import { ButtonAtom } from "../../ui/button/button-atom.component";
@@ -9,7 +10,7 @@ import { matchSlashCommands } from "../shell-navigation";
 
 @Component({
   selector: "praxis-command-bar",
-  imports: [ButtonAtom, ReactiveFormsModule],
+  imports: [ButtonAtom, ReactiveFormsModule, RouterLink],
   templateUrl: "./command-bar-molecule.component.html",
   styleUrl: "./command-bar-molecule.component.css",
   host: {
