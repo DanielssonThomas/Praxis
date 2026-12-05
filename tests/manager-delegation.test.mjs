@@ -13,7 +13,7 @@ import { promisify } from "node:util";
 import { ApprovalService } from "@praxis/approvals";
 import { investigationContext, investigationSource } from "@praxis/contracts";
 import { GitHubIssueProvider, HermesKanban } from "@praxis/kanban";
-import { digestArchiveAdmission, inspectNativeWorktree } from "@praxis/hermes-runtime";
+import { digestArchiveAdmission, digestReviewedMessage, inspectNativeWorktree } from "@praxis/hermes-runtime";
 import { OperationalStore } from "@praxis/state";
 import { createPraxisMcpServer } from '@praxis/mcp';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -30,6 +30,7 @@ import { ManagerBriefing } from "../packages/shell/dist/manager-briefing.js";
 import { ManagerConversation } from "../packages/shell/dist/manager-conversation.js";
 import { managerForegroundFromEnv } from "../packages/shell/dist/manager-foreground.js";
 import { foregroundResetScope } from "../packages/shell/dist/manager-reset.js";
+import { workerReviewBoardIdentity } from "../packages/shell/dist/worker-review-scope.js";
 import { workspaceRoutesFromEnv } from "../packages/shell/dist/workspaces.js";
 import { managedKanbanEnvironment } from "../scripts/desktop-setup-runtime.mjs";
 import { observeGitHubWorkflow } from "../packages/shell/dist/workflow-evidence.js";
@@ -527,6 +528,98 @@ async function heldResumeFixture(t, blockKind = "needs_input") {
     replaceRecovery() { recoveryBinding = "7".repeat(64); } };
 }
 
+test("an exact pending answer needs a fresh review before the settled Worker can continue", async (t) => {
+  const f = await heldResumeFixture(t);
+  f.board.intakeBoard = "fixture-intake-board";
+  const card = f.worker.native.taskId;
+  const questionId = "event_" + "a".repeat(64);
+  const replyId = "event_message_" + "b".repeat(64);
+  const principalId = "principal_fixture_manager";
+  const question = "Proceed with the scoped change?";
+  const answer = "Proceed with the exact fixture marker.";
+  const scopeDigest = "d".repeat(64);
+  const claim = "c".repeat(64);
+  const boardIdentity = workerReviewBoardIdentity(f.boardPath);
+  const reason = `Waiting for an answer to ${questionId}.`;
+  const blockedQuestion = { ...f.held.triage, reason, questionId, claim };
+  f.board.observed = { taskId: card, status: "blocked", runId: "2", outcome: "failed",
+    workerSettled: true, release: false, blockedQuestion, summary: reason };
+  const read = async () => (await f.request({ kind: "list", workspaceId: f.workspaceId })).body.requests
+    .find(({ requestId }) => requestId === f.input.requestId);
+  assert.equal((await read()).resumeReview, undefined);
+  assert.equal((await f.request(f.input)).status, 409, "A block alone supplies no answer");
+  const owner = f.store.workerWorktrees.reportingOwner(f.worker.requestId);
+  assert.ok(owner);
+  f.store.appendEvent({ schemaVersion: 1, id: questionId, occurredAt: new Date().toISOString(),
+    kind: "worker.question", subject: { kind: "session", id: f.worker.sessionId },
+    details: { type: "worker_report", actorId: `principal_managed_${owner}`, message: question,
+      questionScope: { workspaceId: f.workspaceId, requestId: f.worker.requestId, workerId: f.worker.id,
+        boardIdentity, card, run: 2, claim } } });
+  const replyScope = { board: f.boardPath, card, run: 2, claim, author: principalId, approval: scopeDigest,
+    text: `Reply to worker question ${questionId}. After reading the answer, acknowledge it with report_worker (phase progress, replyId ${replyId}).\n\n${answer}` };
+  const target = { kind: "task", id: f.worker.taskId };
+  f.store.appendEvent({ schemaVersion: 1, id: replyId, occurredAt: new Date().toISOString(), kind: "action.requested",
+    subject: target, details: { type: "action_request", actorId: principalId,
+      action: { schemaVersion: 1, id: "action_message_" + "b".repeat(64), kind: "task.message", target } } });
+  assert.equal(f.store.workerWorktrees.reserveMessage({ requestId: replyId, questionId, workerId: f.worker.id,
+    workspaceId: f.workspaceId, board: f.board.intakeBoard, boardIdentity, card, run: 2, scopeDigest,
+    manager: { principalId, grantDigest: "e".repeat(64) },
+    admission: { operation: "message_" + "b".repeat(64), scope: replyScope, digest: digestReviewedMessage(replyScope) } }), true);
+  assert.match((await read()).resumeReview.unavailable, /reviewed Hermes recovery upgrade/);
+  assert.equal((await f.request(f.input)).status, 409, "Legacy owner cannot authorize the answered block");
+  const recovery = f.board.triageOwner.recoveryCapability;
+  f.board.triageOwner.recoveryCapability = async () => ({ ...await recovery(), answers: true });
+  assert.deepEqual((await read()).resumeReview, { role: f.worker.assignee, runId: "2", reason });
+  assert.equal((await f.request({ ...f.input, runId: "3" })).status, 409);
+  f.board.observed.blockedQuestion = { ...blockedQuestion, claim: "0".repeat(64) };
+  assert.equal((await f.request(f.input)).status, 409);
+  f.board.observed.blockedQuestion = blockedQuestion;
+  const { status, body } = await f.request(f.input);
+  assert.equal(status, 200, JSON.stringify(body));
+  const id = body.resumeRequestId;
+  assert.equal(f.calls.length, 0);
+  assert.equal((await f.request(f.input)).body.resumeRequestId, id);
+  const review = await f.approvals.inspect(id);
+  assert.equal(review.state, "attention");
+  assert.equal(review.action.kind, "task.resume");
+  assert.ok(review.resumeReview.guidance.includes(question));
+  assert.ok(review.resumeReview.guidance.includes(answer));
+  f.board.triageOwner.releaseAdmitted = async (admission) => {
+    f.calls.push(admission);
+    const database = new DatabaseSync(f.boardPath);
+    try {
+      database.exec(`CREATE TABLE task_events (task_id TEXT,run_id INTEGER,kind TEXT,payload TEXT);
+        CREATE TABLE task_comments (id INTEGER,task_id TEXT,author TEXT,body TEXT)`);
+      database.prepare("INSERT INTO task_comments VALUES (?,?,?,?)").run(1, card, "native-recovery",
+        `Operator-reviewed answer to Worker question ${questionId} (reply ${replyId}).\n\n${answer}`);
+      database.prepare("INSERT INTO task_events VALUES (?,?,?,?)").run(card, 2, "admitted_question_continuation",
+        JSON.stringify({ operation: admission.operation, digest: admission.digest, released: "todo", questionId, replyId, commentId: 1 }));
+    } finally { database.close(); }
+    f.board.observed = { taskId: card, status: "todo", runId: "2", workerSettled: false, release: false };
+    return { uncertain: "The test discarded the owner's response after commit." };
+  };
+  const decision = { requestId: id, approvalId: review.approval.id, decision: "approve" };
+  assert.equal((await f.approvals.decide(decision)).state, "resolved");
+  const restartedStore = new OperationalStore(f.database);
+  const restarted = new HermesWorktreeService(undefined, f.authority, f.database, f.digest, f.board, f.workers);
+  try {
+    const activity = new ApprovalService({ store: restartedStore, loadGrants: async () => f.currentGrants(),
+      runtime: {}, taskDelegation: restarted });
+    assert.equal((await activity.inspect(id)).state, "resolved");
+    await assert.rejects(() => activity.decide(decision), { code: "already_decided" });
+  } finally { restarted.close(); restartedStore.close(); }
+  assert.equal(f.calls.length, 1);
+  const { boardPath: _path, ...heldScope } = f.held.triage;
+  assert.deepEqual({ ...f.calls[0].scope, guidance: undefined }, {
+    ...heldScope, board: f.boardPath, reason, card, prior: 2,
+    receiver: f.worker.assignee, checkout: f.worker.path, checkoutIdentity: "a".repeat(16) + ":" + "b".repeat(32),
+    priorClaim: claim, questionId, replyId, answer, guidance: undefined,
+  });
+  assert.equal(f.store.workerWorktrees.reportingOwner(f.worker.requestId), owner);
+  assert.equal(f.store.workerWorktrees.latestQuestionReply(questionId).requestId, replyId);
+  assert.deepEqual(f.store.eventsFor("action_message_" + "b".repeat(64)), []);
+  assert.equal(f.board.submissions.length, 1);
+});
 test("exact resume review opens fresh Activity and repeats the original approved Hermes card only once", async (t) => {
   const f = await heldResumeFixture(t, "transient");
   const start = await f.request(f.input);

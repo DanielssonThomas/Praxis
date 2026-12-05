@@ -38,7 +38,7 @@
         <dt>{{ resume.blockKind === "transient" ? "Repeated transient block" : "Repeated needs-input block" }}</dt>
         <dd>{{ resume.reason }}</dd>
       </div>
-      <div><dt>Recovery guidance</dt><dd>{{ resume.guidance }}</dd></div>
+      <div><dt>Recovery details</dt><dd class="recovery-guidance">{{ resume.guidance }}</dd></div>
     }
     @if (reviewed().heldTicket; as ticket) {
       <div>

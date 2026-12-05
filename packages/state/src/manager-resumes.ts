@@ -6,6 +6,7 @@ type ResumeScope = {
   receiver: string; checkout: string; checkoutIdentity: string; reason: string; guidance: string;
   blockKind?: "needs_input" | "transient";
   maxRetries?: 1 | null;
+  priorClaim?: string; questionId?: EventId; replyId?: EventId; answer?: string;
 };
 
 export type ManagerResume = {
@@ -14,6 +15,7 @@ export type ManagerResume = {
   jira?: { site: string; cloudId: string; issueId: string; project: string };
   scopeDigest: string;
   recoverySource: string;
+  questionText?: string;
   recoveryBinding?: string;
   recoveryBoard?: { device: string; file: string };
   admission: { operation: string; digest: string; scope: ResumeScope };
