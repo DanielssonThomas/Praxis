@@ -207,13 +207,13 @@ export function managedManagerActivation({ root, home, state, origin, endpoint, 
         (manager.tokenDigest !== digest(previous.mcp) && manager.tokenDigest !== digest(next.mcp))) throw unavailable();
     return { contents, config };
   };
-  const native = async (operation, owner) => {
-    const result = await invoke(script, { profile: state.managerProfile, home, operation, owner });
+  const native = async (operation, owner, intent) => {
+    const result = await invoke(script, { profile: state.managerProfile, home, operation, owner, intent });
     if (!safeDigest.test(result?.binding) || !safeDigest.test(result?.incarnation)) return;
     return result;
   };
-  const lifecycle = async (operation, proof, state) => {
-    const observed = await native(operation, proof);
+  const lifecycle = async (operation, proof, state, intent) => {
+    const observed = await native(operation, proof, intent);
     if (observed?.state !== state || observed.binding !== proof.binding || observed.incarnation !== proof.incarnation) throw unavailable();
   };
   const credentials = {
@@ -267,8 +267,9 @@ export function managedManagerActivation({ root, home, state, origin, endpoint, 
       return owner?.state === "served" && owner.idle && await credentials.published();
     },
     activate(request, verifyScope) {
-      const owner = { read: () => native("observe"), park: proof => lifecycle("park", proof, "parked"),
-        serve: proof => lifecycle("serve", proof, "served") };
+      const intent = digest(JSON.stringify([request.key, request.generation, request.scope]));
+      const owner = { read: () => native("observe", undefined, intent), park: proof => lifecycle("park", proof, "parked", intent),
+        serve: proof => lifecycle("serve", proof, "served", intent) };
       return activateManagedManager(request, { journal, owner, credentials, verifyScope });
     },
   };
