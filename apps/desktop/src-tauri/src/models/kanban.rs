@@ -307,6 +307,8 @@ pub(crate) enum IntakeSource {
         site: String,
         project_id: String,
         issue_key: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        connection: Option<crate::models::jira_investigation::JiraConnection>,
     },
 }
 

@@ -1,4 +1,4 @@
-use crate::models::jira_investigation::{JiraDecision, JiraInvestigation, JiraRun};
+use crate::models::jira_investigation::{JiraConnection, JiraDecision, JiraInvestigation, JiraRun};
 use crate::models::provider_investigation::InvestigationRevoke;
 use crate::models::workflow_error::WorkflowError;
 use crate::services::host_http::HostClient;
@@ -24,12 +24,14 @@ pub(crate) async fn read_jira_investigation(
     host: State<'_, ManagedHost>,
     client: State<'_, HostClient>,
     sessions: State<'_, OperatorSessions>,
+    connection: Option<JiraConnection>,
 ) -> Result<JiraInvestigation, WorkflowError> {
     provider_investigation::execute_jira(
         &client,
         &host,
         &sessions,
         JiraInvestigationOperation::Read,
+        connection,
     )
     .await
 }
@@ -41,12 +43,14 @@ pub(crate) async fn decide_jira_investigation(
     client: State<'_, HostClient>,
     sessions: State<'_, OperatorSessions>,
     decision: JiraDecision,
+    connection: Option<JiraConnection>,
 ) -> Result<JiraInvestigation, WorkflowError> {
     provider_investigation::execute_jira(
         &client,
         &host,
         &sessions,
         JiraInvestigationOperation::Decide(decision),
+        connection,
     )
     .await
 }
@@ -58,12 +62,14 @@ pub(crate) async fn revoke_jira_investigation(
     client: State<'_, HostClient>,
     sessions: State<'_, OperatorSessions>,
     revocation: InvestigationRevoke,
+    connection: Option<JiraConnection>,
 ) -> Result<JiraInvestigation, WorkflowError> {
     provider_investigation::execute_jira(
         &client,
         &host,
         &sessions,
         JiraInvestigationOperation::Revoke(revocation),
+        connection,
     )
     .await
 }
@@ -75,12 +81,14 @@ pub(crate) async fn run_jira_investigation(
     client: State<'_, HostClient>,
     sessions: State<'_, OperatorSessions>,
     run: JiraRun,
+    connection: Option<JiraConnection>,
 ) -> Result<JiraInvestigation, WorkflowError> {
     provider_investigation::execute_jira(
         &client,
         &host,
         &sessions,
         JiraInvestigationOperation::Investigate(run),
+        connection,
     )
     .await
 }
@@ -92,12 +100,14 @@ pub(crate) async fn set_jira_mirror_enabled(
     host: State<'_, ManagedHost>,
     client: State<'_, HostClient>,
     sessions: State<'_, OperatorSessions>,
+    connection: Option<JiraConnection>,
 ) -> Result<JiraInvestigation, WorkflowError> {
     provider_investigation::execute_jira(
         &client,
         &host,
         &sessions,
         JiraInvestigationOperation::SetJiraMirror(enabled),
+        connection,
     )
     .await
 }

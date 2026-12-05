@@ -30,7 +30,7 @@ async function boundedJson(response: Response): Promise<unknown> {
 
 type Scope = { projectId: string; issueKey: string };
 
-function identity(value: unknown, scope: Scope) {
+export function jiraIssueIdentity(value: unknown, scope: Scope) {
   const raw = object(value);
   const fields = object(raw.fields);
   const project = namedId(fields.project);
@@ -87,7 +87,7 @@ class JiraCloud {
   async issue(scope: Scope, identityOnly = false) {
     const raw = await this.#get(`/issue/${scope.issueKey}`,
       identityOnly ? { fields: "project,issuetype,status" } : { expand: "names,schema", updateHistory: "false" });
-    return { raw, identity: identity(raw, scope) };
+    return { raw, identity: jiraIssueIdentity(raw, scope) };
   }
 
   async fields(projectId: string, issueTypeId: string): Promise<JiraMetadata> {

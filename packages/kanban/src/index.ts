@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import {
   contractVersion, eventSchema, githubIssueReferenceSchema, githubRepositorySchema, taskSchema, ticketIntakeRequestSchema,
 } from "@praxis/contracts";
-import type { GitHubIssueReference, Task, TaskId, TicketIntakeReceipt, TicketIntakeRequest } from "@praxis/contracts";
+import type { GitHubIssueReference, ImportTarget, Task, TaskId, TicketIntakeReceipt, TicketIntakeRequest } from "@praxis/contracts";
 import {
   archiveReceipt, digestArchiveAdmission, digestPreparedAdmission, hermesEnvironment, HermesTriageOwner, matchesArchiveReceipt,
   type HermesArchiveAdmission, type HermesPreparedAdmission,
@@ -280,8 +280,21 @@ export function ticketIntakeBody({ requirements, source }: TicketIntakeRequest) 
   return source ? `${requirements}\n\nSource: ${JSON.stringify(source)}` : requirements;
 }
 
+export type VerifyJiraImport = (target: ImportTarget, confirm: boolean) =>
+  Promise<Parameters<OperationalStore["ticketIntake"]["reserve"]>[2]>;
+
+function fromAtlassianSignIn(source: ImportTarget["source"] | undefined): source is Extract<ImportTarget["source"], { provider: "jira" }> {
+  return source?.provider === "jira" && source.connection === "atlassian_mcp";
+}
+
 export class TicketIntake {
-  constructor(private ledger: OperationalStore["ticketIntake"], private native: Pick<HermesKanban, "intakeBoard" | "createHeld" | "readIntake">) {}
+  constructor(private ledger: OperationalStore["ticketIntake"], private native: Pick<HermesKanban, "intakeBoard" | "createHeld" | "readIntake">,
+    private verifyJiraImport?: VerifyJiraImport) {}
+
+  async preview(target: ImportTarget) {
+    const proof = fromAtlassianSignIn(target.source) ? await this.verifyJiraImport?.(target, false) : undefined;
+    return this.ledger.preview(target, false, proof);
+  }
 
   firstTicket(workspaceId: string) {
     const claim = this.ledger.firstTicket(this.native.intakeBoard, workspaceId);
@@ -302,6 +315,13 @@ export class TicketIntake {
   async recover(input: { workspaceId: string; requestId: string; digest: string }): Promise<TicketIntakeReceipt> {
     const claim = this.ledger.recover(this.native.intakeBoard, input.workspaceId, input.requestId, input.digest);
     if (!claim) throw new KanbanError("unauthorized", "The pending request cannot be verified in this workspace and board.");
+    const { workspaceId, source } = claim.original;
+    if (fromAtlassianSignIn(source)) {
+      const proof = await this.verifyJiraImport?.({ workspaceId, source }, true);
+      if (!this.ledger.preview({ workspaceId, source }, false, proof)) {
+        throw new KanbanError("unauthorized", "The Jira issue or its approval changed. Review it before resuming the held import.");
+      }
+    }
     return this.confirm(claim);
   }
 
@@ -323,7 +343,9 @@ export class TicketIntake {
     const parsed = ticketIntakeRequestSchema.safeParse(input);
     if (!parsed.success) throw new KanbanError("invalid_input", "Supply a ticket request, not dispatch instructions.");
     const board = this.native.intakeBoard;
-    const claim = this.ledger.reserve(board, parsed.data);
+    const { workspaceId, source } = parsed.data;
+    const proof = fromAtlassianSignIn(source) ? await this.verifyJiraImport?.({ workspaceId, source }, true) : undefined;
+    const claim = this.ledger.reserve(board, parsed.data, proof);
     if (!claim) throw new KanbanError("unauthorized", "The workspace, source or board is outside this intake scope.");
     const pending = { status: "pending", receiptId: claim.id } as const;
     const { title } = claim.original;
