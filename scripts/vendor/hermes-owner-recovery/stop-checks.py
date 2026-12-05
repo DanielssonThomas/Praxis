@@ -49,7 +49,7 @@ with fixture_worker() as submitter, fixture_worker() as interpreter:
             worker_identity = _process_fingerprint(interpreter.pid)
             assert worker_identity
             _set_worker_pid(conn, card, submitter.pid, run_id=run, claim_lock=claim)
-            native_session = {"session": "session_fixture", "admission": "admission_fixture", "generation": 3}
+            native_session = {"session": "session_fixture", "admission": "admission_fixture", "epoch": 2, "generation": 3}
             native_marker = {"request_id": f'kanban:["default","{card}",{run}]', "session_id": native_session["session"]}
             with owner.write_txn(conn):
                 owner._append_event(conn, card, "owner_admitted", native_marker, run_id=run)
@@ -57,7 +57,7 @@ with fixture_worker() as submitter, fixture_worker() as interpreter:
                     "claim_lock": claim, "pid": interpreter.pid, "started_at": worker_identity,
                 }, run_id=run)
             scope = {"approval": "a" * 64, "board": str(board), "card": card, "run": run,
-                     "claim": sha256(claim), "generation": native_session["generation"],
+                     "claim": sha256(claim), "generation": native_session["generation"], "epoch": native_session["epoch"],
                      "identity": stop.stop_process_identity(conn, card, run, claim)}
             approved = request(scope)
             playing = dict(native_session, status="started", outcome=None)
@@ -65,18 +65,22 @@ with fixture_worker() as submitter, fixture_worker() as interpreter:
             assert stop.reserve_stop(conn, request(dict(scope, run=run + 1)), playing) == {"denied": "active-run"}
             assert stop.reserve_stop(conn, request(dict(scope, claim="c" * 64)), playing) == {"denied": "claim"}
             assert stop.reserve_stop(conn, approved, dict(playing, generation=4)) == {"denied": "generation"}
+            assert stop.reserve_stop(conn, approved, dict(playing, epoch=3)) == {"denied": "generation"}
             assert stop.reserve_stop(conn, request(dict(scope, identity="b" * 64)), playing) == {"denied": "identity"}
             accepted = stop.reserve_stop(conn, approved, playing)
             assert accepted["state"] == "requested" and accepted["run"] == run
             assert stop.stop_reservation_active(conn, card)
+            assert stop.stop_scope_is_live(conn, scope)
             assert stop.reserve_stop(conn, request(scope, "competing-stop"), playing) == {"denied": "stop-pending"}
             assert stop.reserve_stop(conn, approved, playing) == accepted
+            assert stop.reconcile_stop(conn, approved, dict(interrupted, epoch=3)) == {"denied": "generation"}
             assert stop.reconcile_stop(conn, approved, interrupted) == accepted
             assert owner.get_task(conn, card).status == "running"
         submitter.stdin.close()
         interpreter.stdin.close()
         assert submitter.wait(10) == interpreter.wait(10) == 0
         with connect_closing(db_path=board) as conn:
+            assert not stop.stop_scope_is_live(conn, scope)
             confirmed = stop.reconcile_stop(conn, approved, interrupted)
             assert confirmed["state"] == "confirmed" and confirmed["outcome"] == "interrupted"
             assert stop.reconcile_stop(conn, approved, interrupted) == confirmed

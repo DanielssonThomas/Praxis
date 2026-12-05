@@ -98,6 +98,7 @@ test("the reviewed Windows owner reserves and confirms the exact active worker s
   const descriptor = (scope, operation = "fixture-stop") => ({ scope, operation,
     digest: createHash("sha256").update(JSON.stringify(Object.fromEntries(Object.entries(scope).sort()))).digest("hex") });
   assert.deepEqual(await ownerStop("apply", descriptor({ ...approvedScope, generation: approvedScope.generation + 1 })), { denied: "generation" });
+  assert.deepEqual(await ownerStop("apply", descriptor({ ...approvedScope, epoch: approvedScope.epoch + 1 })), { denied: "generation" });
   const admitted = descriptor(approvedScope);
   const pair = await Promise.all([ownerStop("apply", admitted), ownerStop("apply", admitted)]);
   const requested = pair.find(result => result.state === "requested");

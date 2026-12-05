@@ -15,7 +15,7 @@ from hermes_cli.kanban_db_dispatch import _process_fingerprint
 _REQUESTED = "admitted_worker_stop"
 _ACCEPTED = "accepted_worker_stop"
 _SETTLED = "settled_worker_stop"
-_SCOPE_KEYS = {"approval", "board", "card", "claim", "generation", "identity", "run"}
+_SCOPE_KEYS = {"approval", "board", "card", "claim", "epoch", "generation", "identity", "run"}
 _DIGEST = r"[a-f0-9]{64}"
 
 
@@ -38,7 +38,7 @@ def validate_stop_admission(request):
     scope = request["scope"]
     if (not _matches(r"[A-Za-z0-9_-]{1,96}", request["operation"]) or not _matches(_DIGEST, request["digest"])
             or not isinstance(scope, dict) or set(scope) != _SCOPE_KEYS
-            or not all(_positive_integer(scope[key]) for key in ("generation", "run"))
+            or not all(_positive_integer(scope[key]) for key in ("epoch", "generation", "run"))
             or not all(_matches(_DIGEST, scope[key]) for key in ("approval", "claim", "identity"))
             or not _matches(r"t_[a-f0-9]{8,64}", scope["card"])
             or not isinstance(scope["board"], str) or not 1 <= len(scope["board"]) <= 32767):
@@ -124,7 +124,31 @@ def stop_reservation_active(conn, card):
 
 
 def _session(evidence):
-    return {key: evidence.get(key) for key in ("session", "admission", "generation")}
+    return {key: evidence.get(key) for key in ("session", "admission", "generation", "epoch")}
+
+
+def _current_claim(task, attempt, fingerprint):
+    claim = task["claim_lock"]
+    if (isinstance(claim, str) and claim.startswith(owner._host_prefix()) and claim == attempt["claim_lock"]
+            and hashlib.sha256(claim.encode("utf-8")).hexdigest() == fingerprint):
+        return claim
+    return None
+
+
+def _live_processes(conn, task, attempt, claim, identity):
+    processes = _recorded_processes(conn, task, attempt, claim)
+    if processes and _digest(processes) == identity and all(_process_fingerprint(pid) == birth for pid, birth in processes):
+        return processes
+    return None
+
+
+def stop_scope_is_live(conn, scope):
+    """Recheck the original claim and both process births at the native call boundary."""
+    with owner.write_txn(conn):
+        task, attempt = _active_pair(conn, scope["card"], scope["run"])
+        claim = _current_claim(task, attempt, scope["claim"]) if task else None
+        return bool(claim and type(task["claim_expires"]) is int and task["claim_expires"] > int(time.time())
+                    and _live_processes(conn, task, attempt, claim, scope["identity"]))
 
 
 def accepted_stop(conn, request):
@@ -166,21 +190,20 @@ def reserve_stop(conn, request, evidence):
         task, attempt = _active_pair(conn, card, run)
         if task is None:
             return {"denied": "active-run"}
-        claim = task["claim_lock"]
-        if (not isinstance(claim, str) or not claim.startswith(owner._host_prefix()) or claim != attempt["claim_lock"]
-                or hashlib.sha256(claim.encode("utf-8")).hexdigest() != scope["claim"]):
+        claim = _current_claim(task, attempt, scope["claim"])
+        if not claim:
             return {"denied": "claim"}
         if type(task["claim_expires"]) is not int or task["claim_expires"] <= int(time.time()):
             return {"denied": "claim-expired"}
-        if evidence.get("generation") != scope["generation"] or evidence.get("status") != "started":
+        if (evidence.get("generation") != scope["generation"] or evidence.get("status") != "started"
+                or evidence.get("epoch") != scope["epoch"]):
             return {"denied": "generation"}
         marker = _event(conn, card, run, "owner_admitted")
         if (not isinstance(marker, dict) or not evidence.get("session") or not evidence.get("admission")
                 or marker.get("session_id") != evidence["session"]):
             return {"denied": "session"}
-        processes = _recorded_processes(conn, task, attempt, claim)
-        if not processes or _digest(processes) != scope["identity"] or any(
-                _process_fingerprint(pid) != birth for pid, birth in processes):
+        processes = _live_processes(conn, task, attempt, claim, scope["identity"])
+        if not processes:
             return {"denied": "identity"}
         if stop_reservation_active(conn, card):
             return {"denied": "stop-pending"}

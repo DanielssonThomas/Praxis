@@ -13,7 +13,7 @@ with connect_closing(db_path=board) as conn:
     if mode == 'prepare':
         _, native = _session_evidence(conn, 'default', {'card': card, 'run': run})
         claim = conn.execute('SELECT claim_lock FROM tasks WHERE id=? AND current_run_id=?', (card, run)).fetchone()[0]
-        scope = dict(board=str(board), card=card, run=run, generation=native['generation'], approval='a'*64,
+        scope = dict(board=str(board), card=card, run=run, generation=native['generation'], epoch=native['epoch'], approval='a'*64,
                      claim=hashlib.sha256(claim.encode()).hexdigest(),
                      identity=stop_process_identity(conn, card, run, claim))
         print(json.dumps(scope))
