@@ -9,10 +9,11 @@ import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { HermesKanban } from "@praxis/kanban";
+import { managerOwnerBinding, managerOwnerProof } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
 import { stopProcess } from "./runtime/hermes-fixture.mjs";
 
-test("the detached managed layout serves the granted workspace planner", async (t) => {
+test("the detached managed layout serves the granted planner and scopes worker review to its signed Manager owner", async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-managed-mcp-plan-")));
   const host = join(root, "host");
   const managed = join(root, "managed");
@@ -42,6 +43,7 @@ test("the detached managed layout serves the granted workspace planner", async (
   const observerToken = "W".repeat(43);
   const digest = (token) => createHash("sha256").update(token).digest("hex");
   const operatorToken = "P".repeat(43);
+  const ownerSecret = digest(operatorToken);
   const manager = { port: 22410, gateway: "G".repeat(43), mcp: managerToken, defaultGateway: "D".repeat(43) };
   const origin = "http://127.0.0.1:" + manager.port + "/p/praxis-manager";
   const executable = process.execPath;
@@ -53,8 +55,10 @@ test("the detached managed layout serves the granted workspace planner", async (
   }));
   await writeFile(authority, JSON.stringify({
     schemaVersion: 1, database, grants: [
-      { principalId, tokenDigest: digest(managerToken), taskIds: [], sessions: [], actionKinds: [], dailyPlanWorkspaces: [workspaceId] },
-      { principalId: "principal_observer", tokenDigest: digest(observerToken), taskIds: [], sessions: [], actionKinds: [] },
+      { principalId, tokenDigest: digest(managerToken), taskIds: [], sessions: [], actionKinds: [], dailyPlanWorkspaces: [workspaceId],
+        workerControl: [{ workspaceId, actions: ["message"] }] },
+      { principalId: "principal_observer", tokenDigest: digest(observerToken), taskIds: [], sessions: [], actionKinds: [],
+        workerControl: [{ workspaceId, actions: ["message", "stop"] }] },
     ],
   }));
   const store = new OperationalStore(database);
@@ -75,7 +79,7 @@ test("the detached managed layout serves the granted workspace planner", async (
   }));
   child = spawn(process.execPath, [join(host, "app", "dist", "managed-mcp.js")], {
     env: { ...process.env, PRAXIS_MCP_CONFIG_FILE: authority, PRAXIS_MCP_PORT: "0", PRAXIS_MANAGED_HOME: managed,
-      PRAXIS_MANAGED_REPORTING: "1",
+      PRAXIS_MANAGED_REPORTING: "1", PRAXIS_MANAGED_ACTIVATION_KEY: ownerSecret,
       PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID: principalId, PRAXIS_HERMES_ORIGIN: origin, PRAXIS_HERMES_API_KEY: manager.gateway,
       PRAXIS_KANBAN_HERMES_BIN: executable, PRAXIS_KANBAN_HERMES_HOME: home,
       PRAXIS_KANBAN_HERMES_RUNTIME_HOME: home, PRAXIS_KANBAN_BOARD: "default", PRAXIS_KANBAN_WORKTREE_IDENTITY: board.worktreeBoard,
@@ -107,4 +111,28 @@ test("the detached managed layout serves the granted workspace planner", async (
   assert.doesNotMatch(JSON.stringify(plan), /private-config-path|Private criterion|"dispatch"/);
   assert.equal((await read(observer)).isError, true);
 
+  const tool = "request_prepared_worker_review";
+  assert.ok((await managerClient.listTools()).tools.some(({ name }) => name === tool));
+  assert.equal((await observer.listTools()).tools.some(({ name }) => name === tool), false);
+  const requested = { workspaceId, sessionId: "session_unavailable", runId: "1", submissionId: "event_worker_review_fixture" };
+  const stop = await managerClient.callTool({ name: tool, arguments: { ...requested, kind: "stop" } });
+  assert.equal(stop.structuredContent?.code, "forbidden");
+  const foreign = await managerClient.callTool({ name: tool, arguments: {
+    ...requested, workspaceId: "workspace_12345678-2222-4333-8444-555555555556", kind: "message", message: "Review the test output.",
+  } });
+  assert.equal(foreign.structuredContent?.code, "forbidden");
+  const unavailable = await managerClient.callTool({ name: tool, arguments: { ...requested, kind: "message", message: "Review the test output." } });
+  assert.equal(unavailable.structuredContent?.code, "forbidden");
+
+  const challenge = "a".repeat(64);
+  const proof = await fetch(address, { method: "HEAD", headers: {
+    authorization: "Bearer " + managerToken, "x-praxis-owner-challenge": challenge,
+  } });
+  assert.equal(proof.status, 204);
+  assert.equal(proof.headers.get("x-praxis-owner-proof"),
+    managerOwnerProof(managerOwnerBinding(authority, database, board.worktreeBoard, principalId), ownerSecret, challenge));
+  const deniedProof = await fetch(address, { method: "HEAD", headers: {
+    authorization: "Bearer " + observerToken, "x-praxis-owner-challenge": challenge,
+  } });
+  assert.equal(deniedProof.headers.get("x-praxis-owner-proof"), null);
 });
