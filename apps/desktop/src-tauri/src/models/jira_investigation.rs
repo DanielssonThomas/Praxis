@@ -54,6 +54,13 @@ pub(crate) enum JiraProvider {
     Jira,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum JiraConnection {
+    Bearer,
+    AtlassianMcp,
+}
+
 #[derive(Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct JiraDecision {
@@ -61,6 +68,8 @@ pub(crate) struct JiraDecision {
     provider: JiraProvider,
     site: String,
     context_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connection_revision: Option<String>,
     decision: InvestigationDecisionKind,
     resources: Vec<JiraResource>,
 }
@@ -83,6 +92,8 @@ pub(crate) struct JiraConsent {
     workspace_id: String,
     provider: JiraProvider,
     site: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connection: Option<JiraConnection>,
     context: InvestigationContext,
     resources: Vec<JiraResource>,
     operations: Vec<JiraOperation>,
@@ -282,6 +293,12 @@ pub(crate) struct JiraInvestigation {
     site: Option<String>,
     principal: String,
     connected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connection: Option<JiraConnection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connections: Option<Vec<JiraConnection>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connection_revision: Option<String>,
     context: InvestigationContext,
     model_assisted: InvestigationAvailability,
     can_investigate: bool,

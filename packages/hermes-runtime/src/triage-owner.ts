@@ -8,6 +8,7 @@ import { companionCommand, installedRecoveryCommand, installRecoveryCompanion, m
   messageOwnerManifest, recoveryManifest, stopOwnerManifest, type HermesRecoveryCommand, type HermesRecoveryPayload } from "./recovery-companion.js";
 import { archiveAdmission, archiveReceipt, matchesArchiveReceipt, type HermesArchiveAdmission } from "./settled-archive.js";
 import { matchesStopReceipt, workerStopAdmission, workerStopReceipt, workerStopScope, type HermesStopAdmission } from "./worker-stop.js";
+import { matchesMessageReceipt, workerMessageAdmission, workerMessageReceipt, type HermesMessageAdmission } from "./worker-message.js";
 
 const run = promisify(execFile);
 const triageManifestSha256 = "3e650f99be8419c95e5bb63342bf546fef79ae09f1b5c0d04e24f2c707e6816e";
@@ -24,6 +25,7 @@ const recoveryCapability = capabilityMetadata.extend({ capability: z.literal("co
 const preparedCapability = capabilityMetadata.extend({ capability: z.literal("conditional-prepared-adoption-v1") });
 const archiveCapability = capabilityMetadata.extend({ capability: z.literal("conditional-settled-archive-v1") });
 const stopCapability = capabilityMetadata.extend({ capability: z.literal("conditional-worker-stop-v1") });
+const messageCapability = capabilityMetadata.extend({ capability: z.literal("conditional-worker-message-v1") });
 const unavailable = {
   available: false as const,
   reason: "The configured Hermes installation does not provide the reviewed Windows triage owner.",
@@ -31,6 +33,7 @@ const unavailable = {
 const preparedUnavailable = "The configured Hermes installation does not provide reviewed held-card adoption.";
 const archiveUnavailable = "The configured Hermes installation does not provide reviewed settled-run archive.";
 const stopUnavailable = "The configured Hermes installation does not provide reviewed worker stop.";
+const messageUnavailable = "The configured Hermes installation does not provide reviewed worker messages.";
 const unresolved = { uncertain: "Reconcile the same operation before another admission." };
 const unavailableResults = [
   z.strictObject({ denied: z.string().regex(/^[a-z-]+$/).max(64) }),
@@ -48,6 +51,7 @@ const preparedReceipt = z.strictObject({
 const preparedResult = z.union([preparedReceipt, ...unavailableResults]);
 const archiveResult = z.union([archiveReceipt, ...unavailableResults]);
 const stopResult = z.union([workerStopReceipt, ...unavailableResults]);
+const messageResult = z.union([workerMessageReceipt, ...unavailableResults]);
 
 export interface HermesTriageAdmission {
   operation: string;
@@ -197,6 +201,30 @@ export class HermesTriageOwner {
     return { available: false as const, reason: stopUnavailable };
   }
 
+  async messageCapability() {
+    const owner = await this.#qualifiedPackage();
+    if (owner?.message) {
+      try {
+        const result = messageCapability.parse(await this.#invoke(owner, ["--message-capability"]));
+        if (result.revision === owner.pin.upstreamRevision && result.packageRevision === owner.pin.packageRevision &&
+            result.ownerSha256 === owner.pin.sourceSha256["kanban_db.py"]) return { available: true as const, ...result };
+      } catch { /* Missing or unusable Windows message owner. */ }
+    }
+    return { available: false as const, reason: messageUnavailable };
+  }
+
+  async appendMessage(input: HermesMessageAdmission, authorize: () => void) {
+    const owner = await this.#qualifiedPackage();
+    if (!owner?.message) return { unavailable: messageUnavailable };
+    const parsed = workerMessageAdmission.safeParse(input);
+    if (!parsed.success) return { denied: "descriptor" };
+    authorize();
+    try {
+      const result = messageResult.parse(await this.#invoke(owner, ["--append-message"], JSON.stringify(parsed.data)));
+      return "state" in result && !matchesMessageReceipt(result, parsed.data) ? unresolved : result;
+    } catch { return unresolved; }
+  }
+
   async stopScope(card: string, run: number) {
     const owner = await this.#qualifiedPackage();
     if (!owner?.stop) return { unavailable: stopUnavailable };
@@ -270,7 +298,8 @@ export class HermesTriageOwner {
       const manifest = (await readFile(join(source, "praxis-hermes-owner.json"), "utf8")).replace(/\r\n/g, "\n");
       const hash = sha256(manifest);
       const stop = hash === stopOwnerManifest;
-      const recovery = stop || hash === recoveryManifest || hash === messageOwnerManifest;
+      const message = stop || hash === messageOwnerManifest;
+      const recovery = message || hash === recoveryManifest;
       const archive = hash === archiveManifestSha256 || recovery;
       const prepared = archive || hash === preparedManifestSha256;
       if (!prepared && hash !== triageManifestSha256) return;
@@ -278,7 +307,7 @@ export class HermesTriageOwner {
       if (basename(source) !== `hermes-agent-${pin.upstreamRevision}`) return;
       const helper = join(source, "praxis-hermes-triage-recovery.py");
       if (await realpath(helper) !== helper || sha256(await readFile(helper, "utf8")) !== pin.helperSha256) return;
-      return { python: join(scripts, "python.exe"), helper, pin, prepared, archive, recovery, stop };
+      return { python: join(scripts, "python.exe"), helper, pin, prepared, archive, recovery, stop, message };
     } catch { /* Regular Hermes installs may lack the managed owner package. */ }
   }
 

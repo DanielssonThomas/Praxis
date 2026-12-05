@@ -130,6 +130,7 @@ export class ProviderInvestigations {
       const consent = schema.parse({
         schemaVersion: contractVersion, id: `investigation_${randomUUID()}`, workspaceId: decision.workspaceId,
         provider: decision.provider, site: decision.site, context, resources: decision.resources,
+        ...(decision.provider === "jira" && decision.connection && { connection: decision.connection }),
         operations: [...new Set(decision.resources.map(operationFor))],
         status: decision.decision === "approve" ? "approved" : "declined", decidedAt: new Date().toISOString(),
         revokedAt: null,
@@ -252,8 +253,10 @@ export class ProviderInvestigations {
     const row = this.database.prepare(`
       SELECT payload, profile, source_key FROM workspace_provider_investigations
       WHERE workspace_id = ? AND json_extract(payload, '$.provider') = ? AND json_extract(payload, '$.site') = ?
+        AND json_extract(payload, '$.connection') IS ?
       ORDER BY sequence DESC LIMIT 1
-    `).get(workspaceId, source.provider, source.site) as { payload: string; profile: string; source_key: string } | undefined;
+    `).get(workspaceId, source.provider, source.site, source.provider === "jira" ? source.connection ?? null : null) as
+      { payload: string; profile: string; source_key: string } | undefined;
     return row === undefined ? null : {
       consent: (source.provider === "jira" ? jiraConsentSchema : investigationConsentSchema).parse(JSON.parse(row.payload)),
       profile: profileSchema.parse(JSON.parse(row.profile)), sourceKey: row.source_key,

@@ -102,7 +102,7 @@ In this example, `read_setting` accepts a `field` and returns its `value` and wh
 | --- | --- |
 | `display.autoPresent` | Boolean. Changes automatic contextual cards in Manager. |
 | `reports.visibleMetrics` | A list of distinct supported report metric IDs. The tool schema enumerates them. |
-| `display.theme` | Read-only. The current native desktop scheme is dark. |
+| `display.theme` | `dark` or `light`. Defaults to `dark` when the settings file has no saved theme. Include it in `write` to allow a principal to change it. |
 
 These settings are portable display preferences. The [settings service](settings.md) validates and serializes edits from the MCP process and the application. The operator owns the grant, and clients can use an independent Manager profile with its own approved token. Policy, authority grants, credentials, data-retention controls and model preferences are outside these tools.
 
@@ -131,6 +131,12 @@ To grant retrieval of indexed facts, add `knowledge` to the corresponding `memor
 Call `retrieve_memory` with `projectId`, a task-related `query`, and `knowledge` containing the workspace ID and the requested repository IDs. Praxis checks the selected workspace, the explicit repository grant, and the registered physical Git checkout and source revision. It returns up to twelve matching facts with exact commit and source metadata. A relationship requires current evidence for both exact checkouts and commits within the requested scope. A changed Git source or registry alias invalidates its affected facts until reinspection. Each fact carries its source classification, and commit history observations are evidence of recorded practice. Use the current scoped instructions when carrying out a task.
 
 Sourced facts and their recent superseded inspections live in the workspace’s `praxis/knowledge` location. The legacy note export and prune commands operate on the manually configured Markdown vault. [Workspace Settings](settings.md#workspaces)
+
+## Read Daily plan insight
+
+The `inspect_daily_plan` tool uses an explicit `dailyPlanWorkspaces` array of workspace IDs in the principal's grant. Its `workspaceId` must match the selected physical workspace before and after the application reads the plan. The opt-in reader reports whether a plan is configured, and returns bounded ticket forecasts and observed native run times. The control tokens for review and dispatch remain in the existing application flows. [Daily plan authority](overview.md#daily-plan-dispatch)
+
+The bundled desktop starts a managed MCP host with the app's Daily plan reader. A standalone MCP host returns `unavailable` for this tool when the reader is absent.
 
 ## Curated skills
 

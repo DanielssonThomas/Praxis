@@ -27,6 +27,7 @@ import { managerKnowledgeBriefing, projectKnowledgeRoutesFromEnv } from "./proje
 import { desktopSystemHealth } from "./system-health.js";
 import { desktopPresentationRoutes } from "./desktop-presentation.js";
 import { mirrorChanges } from "./jira-investigation.js";
+import { verifyJiraMcpIntake, type LoadJiraMcpImport } from "./jira-mcp-import.js";
 
 import type { ManagerWorkspaceAccess } from "./manager-resources.js";
 
@@ -55,7 +56,12 @@ if (!Number.isInteger(port) || port < 0 || port > 65535) {
 const config = settingsPath();
 const managerMemoryChoice = () => readManagerInitSettings(config).memory.enabled;
 const codex = await codexDelegationFromEnv();
-const providerInvestigation = providerInvestigationRoutesFromEnv();
+const managedHome = process.env.PRAXIS_MANAGED_HOME;
+const loadJiraMcp: LoadJiraMcpImport | undefined = desktopLaunch && managedHome ? async () => {
+  const { readDesktopJiraImport } = await import(new URL("../../setup/desktop-jira-import.mjs", import.meta.url).href);
+  return readDesktopJiraImport(managedHome);
+} : undefined;
+const providerInvestigation = providerInvestigationRoutesFromEnv(loadJiraMcp);
 const hermesWorktrees = await hermesWorktreesFromEnv(desktopConnection?.workers, providerInvestigation?.workflow,
   desktopConnection?.jiraAdmission);
 async function enrolledRuntime(request: Parameters<TaskDelegation["preview"]>[0]) {
@@ -69,6 +75,7 @@ const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
   reconcilePreparedAction: (request) => hermesWorktrees?.reconcilePreparedAction(request),
   reconcileReviewedArchive: (request) => hermesWorktrees?.reconcileReviewedArchive(request),
   async reconcileReviewedStop(request) { return hermesWorktrees?.reconcileReviewedStop(request); },
+  reconcileReviewedMessage: (request) => hermesWorktrees?.reconcileReviewedMessage(request),
   reconcileDailyDispatch: (request) => hermesWorktrees?.reconcileDailyDispatch(request),
   managedForDisplay: (request) => hermesWorktrees?.managedForDisplay(request),
   async sessionForDisplay(request) {
@@ -96,7 +103,8 @@ const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
 }, desktopConnection?.activation?.apiKey);
 const kanban = await kanbanRoutesFromEnv(async () => readTicketEstimate(await readSettings(config).then(s => s.budgets).catch(() => undefined)),
   hermesWorktrees && (async (workspaceId, tasks) => hermesWorktrees.retainedTicketExecution(workspaceId, tasks, await activity?.list() ?? [])),
-  hermesWorktrees && ((request) => hermesWorktrees.ticketExecutionAction(request)));
+  hermesWorktrees && ((request) => hermesWorktrees.ticketExecutionAction(request)),
+  loadJiraMcp && ((store, target, confirm) => verifyJiraMcpIntake(loadJiraMcp, store, target, confirm)));
 const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => codex.list()), hermesWorktrees && (() => hermesWorktrees.list()),
   hermesWorktrees && {
     preview: authorizeJournal => hermesWorktrees.dailyDispatchPreview(authorizeJournal),

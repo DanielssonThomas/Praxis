@@ -127,15 +127,30 @@ export class KanbanDetailsMolecule {
     });
   }
 
-  protected async requestReview(task: KanbanTask, runId: string, kind: "archive" | "stop"): Promise<void> {
+  protected async requestReview(task: KanbanTask, runId: string,
+    operation: { kind: "archive" | "stop" } | { kind: "message"; message: string }): Promise<boolean> {
     const execution = task.execution;
-    if (!execution) return;
-    const scope = { kind, workspaceId: execution.workspaceId, board: execution.board, nativeId: task.nativeId, runId };
+    if (!execution) return false;
+    const scope = { ...operation, workspaceId: execution.workspaceId, board: execution.board, nativeId: task.nativeId, runId };
     const key = JSON.stringify(scope);
     if (this.reviewRequest?.key !== key) this.reviewRequest = { key, id: crypto.randomUUID() };
-    if ((await this.kanban.ticketExecution({ ...scope, submissionId: this.reviewRequest.id }))?.kind === kind) {
+    if ((await this.kanban.ticketExecution({ ...scope, submissionId: this.reviewRequest.id }))?.kind === operation.kind) {
       this.reviewRequest = undefined;
+      return true;
     }
+    return false;
+  }
+
+  protected async requestMessage(event: SubmitEvent, task: KanbanTask, runId: string, input: HTMLTextAreaElement): Promise<void> {
+    event.preventDefault();
+    if (this.busy()) return;
+    const message = input.value.trim();
+    if (!message || Array.from(message).length > 1000) {
+      input.setCustomValidity("Enter a message of 1 to 1000 characters.");
+      input.reportValidity();
+      return;
+    }
+    if (await this.requestReview(task, runId, { kind: "message", message })) input.value = "";
   }
 
   protected openRequest(requestId: string): void {

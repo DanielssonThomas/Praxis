@@ -35,10 +35,25 @@
             <button praxisButton type="button" [disabled]="busy()" (click)="retry(item, run)">Retry verification</button>
           }
           @if (worker.archiveRunId; as run) {
-            <button praxisButton type="button" [disabled]="busy()" (click)="requestReview(item, run, 'archive')">Request archive review</button>
+            <button praxisButton type="button" [disabled]="busy()" (click)="requestReview(item, run, { kind: 'archive' })">Request archive review</button>
           }
           @if (worker.stopRunId; as run) {
-            <button praxisButton type="button" [disabled]="busy()" (click)="requestReview(item, run, 'stop')">Request stop review</button>
+            <button praxisButton type="button" [disabled]="busy()" (click)="requestReview(item, run, { kind: 'stop' })">Request stop review</button>
+          }
+          @if (worker.messageRunId; as run) {
+            <form class="worker-message" (submit)="requestMessage($event, item, run, note)">
+              <label for="kanban-worker-message">Worker message</label>
+              <textarea #note id="kanban-worker-message" rows="3" required maxlength="2000" (input)="note.setCustomValidity('')"></textarea>
+              <button praxisButton type="submit" [disabled]="busy()">Request message review</button>
+            </form>
+          }
+          @if (worker.heldReview; as held) {
+            <p>Held run <code>{{ held.runId }}</code> · {{ held.reason }}</p>
+            @if (held.unavailable) {
+              <p>{{ held.unavailable }}</p>
+            } @else {
+              <a praxisButton routerLink="/manager" [queryParams]="{ workspaceId: execution.workspaceId, board: execution.board, ticket: item.nativeId }">Review held worker in Manager</a>
+            }
           }
           @if (worker.archiveReceipt; as receipt) {
             <details>

@@ -1,0 +1,29 @@
+import { isAbsolute, resolve } from "node:path";
+import { HermesKanban } from "@praxis/kanban";
+import { runPraxisMcp } from "@praxis/mcp/launch";
+import { readAuthoritativeDailyPlan } from "./daily-plan-dispatch.js";
+import { readDailyPlanInsight } from "./daily-plan-insight.js";
+import type { WorkerProfileAuthority } from "./manager-delegation.js";
+
+type ManagedConnection = { prepared: boolean; managerModelReady: boolean };
+type DesktopRuntime = {
+  readConnection(root: string): Promise<ManagedConnection | undefined>;
+  managerOrigin(state: ManagedConnection): string;
+  managedWorkerAuthority(root: string, state: ManagedConnection, executable: string, releaseRoot?: string): WorkerProfileAuthority;
+};
+
+await runPraxisMcp([], async ({ store, database, authorityFile, board: registered }) => {
+  const root = process.env.PRAXIS_MANAGED_HOME;
+  const executable = process.env.PRAXIS_KANBAN_HERMES_BIN;
+  if (!root || !isAbsolute(root) || !executable || !isAbsolute(executable) ||
+      database !== resolve(root, "operations.sqlite") || authorityFile !== resolve(root, "authority.json")) return;
+  const setup: DesktopRuntime = await import(new URL("../../setup/desktop-setup-runtime.mjs", import.meta.url).href);
+  const state = await setup.readConnection(root);
+  if (!state?.prepared || !state.managerModelReady || setup.managerOrigin(state) !== process.env.PRAXIS_HERMES_ORIGIN) return;
+  const releaseRoot = process.env.PRAXIS_KANBAN_HERMES_RELEASE_ROOT || undefined;
+  const board = new HermesKanban({ home: registered.home, board: registered.slug, executable, releaseRoot,
+    runtimeHome: process.env.PRAXIS_KANBAN_HERMES_RUNTIME_HOME });
+  if (board.worktreeBoard !== registered.identity) return;
+  const workers = process.argv[2] === "--qualify-workers" ? setup.managedWorkerAuthority(root, state, executable, releaseRoot) : undefined;
+  return (workspaceId) => readDailyPlanInsight(store, workspaceId, () => readAuthoritativeDailyPlan(store, database, board, workers));
+});

@@ -8,10 +8,11 @@ import { promisify } from "node:util";
 import {
   contractVersion, eventSchema, githubIssueReferenceSchema, githubRepositorySchema, taskSchema, ticketIntakeRequestSchema,
 } from "@praxis/contracts";
-import type { GitHubIssueReference, Task, TaskId, TicketIntakeReceipt, TicketIntakeRequest } from "@praxis/contracts";
+import type { GitHubIssueReference, ImportTarget, Task, TaskId, TicketIntakeReceipt, TicketIntakeRequest } from "@praxis/contracts";
 import {
   archiveReceipt, digestArchiveAdmission, digestPreparedAdmission, hermesEnvironment, HermesTriageOwner, matchesArchiveReceipt,
-  type HermesArchiveAdmission, type HermesPreparedAdmission,
+  digestReviewedMessage, matchesMessageReceipt, workerMessageReceipt,
+  type HermesArchiveAdmission, type HermesMessageAdmission, type HermesPreparedAdmission,
 } from "@praxis/hermes-runtime";
 import { OperationalStoreError } from "@praxis/state";
 import type { OperationalStore } from "@praxis/state";
@@ -225,6 +226,43 @@ export class HermesKanban {
     } catch { /* Missing, inaccessible or changed board cannot confirm an archive receipt. */ }
   }
 
+  reviewedMessageClaim(worker: NativeWorktreeScope, run: number) {
+    try {
+      const observed = this.observePreparedWorktrees([worker]).get(worker.key);
+      if (!worker.taskId || observed?.taskId !== worker.taskId || observed.activeRunId !== String(run)) return;
+      const board = realpathSync(this.#boardDatabase());
+      const db = new DatabaseSync(board, { readOnly: true, timeout: 500 });
+      try {
+        const row = db.prepare(`SELECT t.claim_lock FROM tasks t JOIN task_runs r ON r.id=t.current_run_id AND r.task_id=t.id
+          WHERE t.id=? AND t.current_run_id=? AND t.status='running' AND r.status='running' AND r.ended_at IS NULL
+          AND t.assignee=? AND t.workspace_kind='dir' AND t.workspace_path=? AND t.claim_lock=r.claim_lock
+          AND t.claim_expires>unixepoch() AND r.id=(SELECT max(id) FROM task_runs WHERE task_id=t.id)`)
+          .get(worker.taskId, run, worker.assignee, worker.path);
+        if (typeof row?.claim_lock === "string" && row.claim_lock) return { board, card: worker.taskId, run,
+          claim: createHash("sha256").update(row.claim_lock).digest("hex") };
+      } finally { db.close(); }
+    } catch { /* Missing or changed native scope is ineligible for a message. */ }
+  }
+
+  observeReviewedMessage(admission: HermesMessageAdmission) {
+    try {
+      const path = realpathSync(this.#boardDatabase());
+      const { scope } = admission;
+      if (path !== scope.board || digestReviewedMessage(scope) !== admission.digest) return;
+      const db = new DatabaseSync(path, { readOnly: true, timeout: 500 });
+      try {
+        const rows = db.prepare(`SELECT e.payload FROM task_events e JOIN task_comments m
+          ON m.task_id=e.task_id AND m.id=json_extract(e.payload,'$.commentId')
+          WHERE e.kind='admitted_worker_message' AND json_valid(e.payload) AND json_extract(e.payload,'$.operation')=?
+            AND e.task_id=? AND e.run_id=? AND m.author=? AND m.body=? LIMIT 2`)
+          .all(admission.operation, scope.card, scope.run, scope.author, scope.text);
+        if (rows.length !== 1 || typeof rows[0].payload !== "string" || rows[0].payload.length > 1024) return;
+        const parsed = workerMessageReceipt.safeParse(JSON.parse(rows[0].payload));
+        if (parsed.success && matchesMessageReceipt(parsed.data, admission)) return parsed.data;
+      } finally { db.close(); }
+    } catch { /* Missing or changed native history cannot corroborate a queued receipt. */ }
+  }
+
   observePreparedAdoption({ operation, digest, scope }: HermesPreparedAdmission) {
     const { approval, card, intakeKey, branch } = scope;
     return this.observePreparedWorktree({ key: scope.preparedKey, path: scope.checkout, assignee: scope.receiver,
@@ -280,8 +318,21 @@ export function ticketIntakeBody({ requirements, source }: TicketIntakeRequest) 
   return source ? `${requirements}\n\nSource: ${JSON.stringify(source)}` : requirements;
 }
 
+export type VerifyJiraImport = (target: ImportTarget, confirm: boolean) =>
+  Promise<Parameters<OperationalStore["ticketIntake"]["reserve"]>[2]>;
+
+function fromAtlassianSignIn(source: ImportTarget["source"] | undefined): source is Extract<ImportTarget["source"], { provider: "jira" }> {
+  return source?.provider === "jira" && source.connection === "atlassian_mcp";
+}
+
 export class TicketIntake {
-  constructor(private ledger: OperationalStore["ticketIntake"], private native: Pick<HermesKanban, "intakeBoard" | "createHeld" | "readIntake">) {}
+  constructor(private ledger: OperationalStore["ticketIntake"], private native: Pick<HermesKanban, "intakeBoard" | "createHeld" | "readIntake">,
+    private verifyJiraImport?: VerifyJiraImport) {}
+
+  async preview(target: ImportTarget) {
+    const proof = fromAtlassianSignIn(target.source) ? await this.verifyJiraImport?.(target, false) : undefined;
+    return this.ledger.preview(target, false, proof);
+  }
 
   firstTicket(workspaceId: string) {
     const claim = this.ledger.firstTicket(this.native.intakeBoard, workspaceId);
@@ -302,6 +353,13 @@ export class TicketIntake {
   async recover(input: { workspaceId: string; requestId: string; digest: string }): Promise<TicketIntakeReceipt> {
     const claim = this.ledger.recover(this.native.intakeBoard, input.workspaceId, input.requestId, input.digest);
     if (!claim) throw new KanbanError("unauthorized", "The pending request cannot be verified in this workspace and board.");
+    const { workspaceId, source } = claim.original;
+    if (fromAtlassianSignIn(source)) {
+      const proof = await this.verifyJiraImport?.({ workspaceId, source }, true);
+      if (!this.ledger.preview({ workspaceId, source }, false, proof)) {
+        throw new KanbanError("unauthorized", "The Jira issue or its approval changed. Review it before resuming the held import.");
+      }
+    }
     return this.confirm(claim);
   }
 
@@ -323,7 +381,9 @@ export class TicketIntake {
     const parsed = ticketIntakeRequestSchema.safeParse(input);
     if (!parsed.success) throw new KanbanError("invalid_input", "Supply a ticket request, not dispatch instructions.");
     const board = this.native.intakeBoard;
-    const claim = this.ledger.reserve(board, parsed.data);
+    const { workspaceId, source } = parsed.data;
+    const proof = fromAtlassianSignIn(source) ? await this.verifyJiraImport?.({ workspaceId, source }, true) : undefined;
+    const claim = this.ledger.reserve(board, parsed.data, proof);
     if (!claim) throw new KanbanError("unauthorized", "The workspace, source or board is outside this intake scope.");
     const pending = { status: "pending", receiptId: claim.id } as const;
     const { title } = claim.original;

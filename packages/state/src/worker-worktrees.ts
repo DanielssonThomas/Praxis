@@ -61,6 +61,14 @@ export type WorkerStopRequest = {
   outcome?: "confirmed" | "superseded";
 };
 
+export type WorkerMessageRequest = {
+  requestId: EventId; workspaceId: WorkspaceId; workerId: string; card: string; run: number;
+  board: string; boardIdentity: string; scopeDigest: string;
+  admission: { operation: string; digest: string; scope: {
+    approval: string; author: string; board: string; card: string; claim: string; run: number; text: string;
+  } };
+};
+
 export type WorkerWorktreeRecord = {
   schemaVersion: 1; id: string; requestId: EventId; taskId: TaskId; sessionId: SessionId;
   source: Source; scopeDigest: string; board: string; assignee: string;
@@ -119,6 +127,9 @@ export function initializeWorkerWorktrees(database: DatabaseSync): void {
       run_id INTEGER NOT NULL, payload TEXT NOT NULL
     ) STRICT;
     CREATE INDEX IF NOT EXISTS worker_stop_request_attempt ON worker_stop_request(worker_id, run_id);
+    CREATE TABLE IF NOT EXISTS worker_message_request (
+      request_id TEXT PRIMARY KEY, worker_id TEXT NOT NULL REFERENCES worker_worktree(id), payload TEXT NOT NULL
+    ) STRICT;
     CREATE INDEX IF NOT EXISTS worker_archive_run ON worker_archive_request(worker_id,run_id);
     CREATE TRIGGER IF NOT EXISTS worker_verification_settled AFTER UPDATE OF payload ON worker_worktree
     WHEN json_extract(NEW.payload,'$.result.status') IN ('complete','review_required','interrupted')
@@ -175,6 +186,20 @@ export class WorkerWorktrees {
 
   releaseReporting(request: EventId) {
     this.database.prepare('DELETE FROM worker_reporting WHERE request_id = ?').run(request);
+  }
+
+  releaseStoppedReporting(current: ReturnType<typeof decode>, stop: WorkerStopRequest) {
+    const { record, revision } = current;
+    this.database.prepare(`DELETE FROM worker_reporting WHERE request_id=? AND EXISTS (
+      SELECT 1 FROM worker_worktree w JOIN worker_stop_request s ON s.worker_id=w.id
+      JOIN workspace_selection ws ON ws.singleton=1 AND ws.workspace_id=json_extract(w.payload,'$.source.workspaceId')
+      WHERE w.request_id=worker_reporting.request_id AND w.id=? AND w.revision=?
+        AND json_extract(w.payload,'$.dispatch')='queued'
+        AND json_extract(w.payload,'$.native.taskId')=? AND json_extract(w.payload,'$.native.runId')=?
+        AND json_extract(w.payload,'$.native.status')='blocked' AND json_extract(w.payload,'$.native.outcome')='failed'
+        AND s.request_id=? AND s.run_id=? AND json_extract(s.payload,'$.scopeDigest')=?
+        AND json_extract(s.payload,'$.outcome')='confirmed'
+    )`).run(record.requestId, record.id, revision, stop.card, String(stop.run), stop.requestId, stop.run, stop.scopeDigest);
   }
 
   find(id: string) {
@@ -256,6 +281,16 @@ export class WorkerWorktrees {
     this.database.prepare(`UPDATE worker_stop_request SET payload=json_set(payload, '$.outcome', ?)
       WHERE request_id=? AND json_extract(payload,'$.scopeDigest')=? AND json_extract(payload,'$.outcome') IS NULL`)
       .run(outcome, request.requestId, request.scopeDigest);
+  }
+
+  messageRequest(requestId: EventId): WorkerMessageRequest | undefined {
+    const row = this.database.prepare("SELECT payload FROM worker_message_request WHERE request_id=?").get(requestId);
+    if (row) return JSON.parse(String(row.payload)) as WorkerMessageRequest;
+  }
+
+  reserveMessage(request: WorkerMessageRequest): boolean {
+    return this.database.prepare("INSERT INTO worker_message_request VALUES(?,?,?) ON CONFLICT DO NOTHING")
+      .run(request.requestId, request.workerId, JSON.stringify(request)).changes === 1;
   }
 
   list() {

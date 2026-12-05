@@ -17,6 +17,9 @@ const model = z.string().max(120).regex(
 const workerRuntimes = ["codex", "claude", "hermes"] as const;
 const projectPreparationSchema = z.enum(["on_demand", "compatible_downloads", "evaluate_migration"]);
 export type ProjectPreparationMode = z.infer<typeof projectPreparationSchema>;
+export const displayThemeSchema = z.enum(["dark", "light"]);
+export type DisplayTheme = z.infer<typeof displayThemeSchema>;
+export const defaultDisplayTheme: DisplayTheme = "dark";
 
 export const reportMetrics = [
   "prsOpened", "prsMerged", "ticketsCompleted", "taskMinutes", "tokens", "costUsd", "interventions",
@@ -58,7 +61,7 @@ export const settingsSchema = z.strictObject({
     maxTaskUsd: z.number().nonnegative().nullable(),
   }),
   memory: z.strictObject({ enabled: z.boolean() }),
-  display: z.strictObject({ autoPresent: z.boolean() }),
+  display: z.strictObject({ autoPresent: z.boolean(), theme: displayThemeSchema.optional() }),
   projectPreparation: projectPreparationSchema.optional(),
   workerApplicationCapacity: z.int().min(1).max(4).optional(),
   reports: reportPreferencesSchema.safeExtend({ clearedBefore: z.iso.datetime().optional() }).optional(),

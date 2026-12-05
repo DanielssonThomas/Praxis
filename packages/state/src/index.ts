@@ -33,7 +33,7 @@ import { initializeWorkspaces, WorkspaceRegistry, WorkspaceRegistryError } from 
 export { systemHealthCheckIdSchema } from "./workspace-health.js";
 export type { SystemHealthCheck } from "./workspace-health.js";
 import { initializeWorkerWorktrees, WorkerWorktrees, type WorkerCardAdoption } from "./worker-worktrees.js";
-export type { ManagedWorkerResult, WorkerArchiveRequest, WorkerStopRequest } from "./worker-worktrees.js";
+export type { ManagedWorkerResult, WorkerArchiveRequest, WorkerMessageRequest, WorkerStopRequest } from "./worker-worktrees.js";
 export { workerDispatchScope } from "./worker-worktrees.js";
 import { initializeProviderInvestigations, ProviderInvestigations, InvestigationStoreError } from "./provider-investigation.js";
 import { WorkspaceRelocationConflict } from "./workspace-relocations.js";
