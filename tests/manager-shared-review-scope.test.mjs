@@ -53,25 +53,22 @@ test("shared worker review requires fresh owner proof and retains exact workspac
   };
   const standalone = managerReviewFence(authority, database, hash(operatorToken));
   const managed = managerReviewFence(authority, database, hash(operatorToken), proof);
-  const prepare = async (fence, ...scope) => typeof fence === "function"
-    ? fence(...scope) ? () => fence(...scope) : undefined
-    : fence.prepare(...scope);
-  assert.equal((await prepare(standalone, manager, workspaceId, "message"))?.(), true);
+  assert.equal((await standalone.prepare(manager, workspaceId, "message"))?.(), true);
   assert.equal(probes, 0, "standalone behavior needs no shared proof");
 
   await save({ ...connection, sharedCodexHome });
-  assert.equal(await prepare(managed, manager, workspaceId, "message"), undefined);
+  assert.equal(await managed.prepare(manager, workspaceId, "message"), undefined);
   await phase("complete");
   assert.equal(publishedManagerGrant(authority, database, hash(operatorToken))(manager), undefined,
     "shared worker review does not confer unrelated published Manager powers");
-  assert.equal(await prepare(standalone, manager, workspaceId, "message"), undefined);
-  assert.equal(await prepare(managed, manager, workspaceId, "stop"), undefined);
-  assert.equal(await prepare(managed, manager, "workspace_foreign", "message"), undefined);
+  assert.equal(await standalone.prepare(manager, workspaceId, "message"), undefined);
+  assert.equal(await managed.prepare(manager, workspaceId, "stop"), undefined);
+  assert.equal(await managed.prepare(manager, "workspace_foreign", "message"), undefined);
   assert.equal(probes, 0, "wrong topology, workspace and action cannot start live verification");
-  assert.equal(await prepare(managed, manager, workspaceId, "message"), undefined);
+  assert.equal(await managed.prepare(manager, workspaceId, "message"), undefined);
   assert.equal(probes, 1, "an apparently completed Setup record must be proved by the live owner");
   hasLivePublication = true;
-  const admitted = await prepare(managed, manager, workspaceId, "message");
+  const admitted = await managed.prepare(manager, workspaceId, "message");
   assert.equal(admitted?.(), true);
   workerOwner = false;
   assert.equal(admitted(), false, "owner change invalidates an admitted review");

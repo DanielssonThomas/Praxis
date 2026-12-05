@@ -46,10 +46,11 @@ export class WorkerMessageReview {
     if (questionId && !exactWorkerQuestion(this.store, questionId, record, base, physicalBoard)) throw changed();
     const facts = { ...base, author: actor, text };
     const scopeDigest = reviewedScope(record, physicalBoard, facts, manager);
+    const managerCurrent = manager && await this.managerCurrent?.prepare(manager, record.source.workspaceId, "message");
     const verifySubmitter = () => {
       submitter?.authorize();
       this.checkOperatorAuthority();
-      if (manager && !this.managerCurrent?.(manager, record.source.workspaceId, "message")) throw changed();
+      if (manager && !managerCurrent?.()) throw changed();
     };
     verifySubmitter();
     const previous = this.store.workerWorktrees.messageRequest(requestId);
@@ -90,7 +91,7 @@ export class WorkerMessageReview {
     const decisions = this.store.eventsFor(request.action.id).flatMap(({ details }) => details?.type === "action_lifecycle" &&
       details.requestId === request.requestId && details.transition.stage === "decision" ? [details.transition.value.kind] : []);
     if (decisions.length === 1 && decisions[0] === "deny") return true;
-    return decisions.length === 0 && prior.manager !== undefined && !this.managerCurrent?.(prior.manager, prior.workspaceId, "message");
+    return decisions.length === 0 && prior.manager !== undefined && !this.managerCurrent?.current(prior.manager, prior.workspaceId, "message");
   }
 
   private verify(request: Request, expected?: string) {
@@ -104,10 +105,10 @@ export class WorkerMessageReview {
     return bound;
   }
 
-  private requireActive(request: Request, expected?: string) {
+  private requireActive(request: Request, expected?: string, managerCurrent?: () => boolean) {
     const bound = this.verify(request, expected);
     const { saved, record } = bound;
-    if (saved.manager && !this.managerCurrent?.(saved.manager, saved.workspaceId, "message")) throw changed();
+    if (saved.manager && !managerCurrent?.()) throw changed();
     if (this.store.sessionControl(record.sessionId)) throw changed();
     const current = this.board.reviewedMessageClaim(workerDispatchScope(record), saved.run);
     const { approval, author, text } = saved.admission.scope;
@@ -117,15 +118,22 @@ export class WorkerMessageReview {
     return bound;
   }
 
-  preview(request: Request) {
-    const { saved, record } = this.requireActive(request);
+  private async prepareManager(request: Request, expected?: string) {
+    const { saved } = this.verify(request, expected);
+    if (saved.manager) return this.managerCurrent?.prepare(saved.manager, saved.workspaceId, "message");
+  }
+
+  async preview(request: Request) {
+    const managerCurrent = await this.prepareManager(request);
+    const { saved, record } = this.requireActive(request, undefined, managerCurrent);
     return { scopeDigest: saved.scopeDigest, sessionId: record.sessionId };
   }
 
   async execute(request: Request, expected: string) {
-    const { saved, record } = this.requireActive(request, expected);
+    const managerCurrent = await this.prepareManager(request, expected);
+    const { saved, record } = this.requireActive(request, expected, managerCurrent);
     const receipt = await this.board.triageOwner.appendMessage(saved.admission, () => {
-      this.requireActive(request, expected);
+      this.requireActive(request, expected, managerCurrent);
       if (!confirmedTaskApproval(this.store, request.requestId, expected, Date.now(), "task.message")) throw changed();
     });
     if ("denied" in receipt || "unavailable" in receipt) throw changed();

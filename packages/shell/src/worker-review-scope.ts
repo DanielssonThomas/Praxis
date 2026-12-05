@@ -12,7 +12,13 @@ import { taskActionRequest } from "./task-approval.js";
 type Request = Parameters<TaskDelegation["preview"]>[0];
 type Scope = Pick<WorkerStopRequest, "workspaceId" | "workerId" | "board" | "card">;
 export type ManagerReviewSubmission = { manager: WorkerReviewManager; authorize: () => void };
-export type ManagerReviewFence = (manager: WorkerReviewManager, workspace: WorkspaceId, kind: "message" | "stop") => boolean;
+type ReviewKind = "message" | "stop" | "question";
+type ReviewGuard = () => boolean;
+export type ProveSharedManagerReview = (tokenDigest: string) => Promise<ReviewGuard | undefined>;
+export type ManagerReviewFence = {
+  current(manager: WorkerReviewManager, workspace: WorkspaceId, kind: ReviewKind): boolean;
+  prepare(manager: WorkerReviewManager, workspace: WorkspaceId, kind: ReviewKind): Promise<ReviewGuard | undefined>;
+};
 export const workerReviewDigest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 export function workerReviewBoardIdentity(path: string) {
@@ -41,24 +47,27 @@ function readOwnedReviewFile(path: string) {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
-export function publishedManagerGrant(authorityFile: string, database: string, operatorDigest: string) {
+function readPublishedManager(authorityFile: string, database: string, operatorDigest: string) {
   const root = process.env.PRAXIS_MANAGED_HOME;
   const principal = process.env.PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID;
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
-  return (manager: WorkerReviewManager): McpGrant | undefined => {
+  return (manager: WorkerReviewManager): { grant: McpGrant; shared: boolean } | undefined => {
     if (!root || !isAbsolute(root) || authorityFile !== resolve(root, "authority.json") ||
         database !== resolve(root, "operations.sqlite") || manager.principalId !== principal) return;
     try {
       const activation = resolve(root, "manager-activation.json");
+      let completed = false;
       try {
         const journal = readOwnedReviewFile(activation);
         if (journal.schemaVersion !== 1 || journal.phase !== "complete") return;
+        completed = true;
       } catch (error) {
         if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) return;
       }
       const connection = readOwnedReviewFile(resolve(root, "connection.json"));
+      const shared = connection.sharedCodexHome !== undefined;
       if (connection.schemaVersion !== 1 || connection.prepared !== true || connection.managerModelReady !== true ||
-          connection.sharedCodexHome !== undefined || !/^[A-Za-z0-9_-]{43}$/.test(connection.operatorToken) ||
+          (shared && !completed) || !/^[A-Za-z0-9_-]{43}$/.test(connection.operatorToken) ||
           !/^[A-Za-z0-9_-]{43}$/.test(connection.manager?.mcp) ||
           origin !== `http://127.0.0.1:${connection.manager?.port}/p/${connection.managerProfile}` ||
           createHash("sha256").update(connection.operatorToken).digest("hex") !== operatorDigest) return;
@@ -66,12 +75,41 @@ export function publishedManagerGrant(authorityFile: string, database: string, o
       const grant = authority.grants.find(candidate => candidate.principalId === manager.principalId);
       if (resolve(authority.database) === database && grant !== undefined &&
           grant.tokenDigest === createHash("sha256").update(connection.manager.mcp).digest("hex") &&
-          workerReviewGrantDigest(grant) === manager.grantDigest) return grant;
+          workerReviewGrantDigest(grant) === manager.grantDigest) return { grant, shared };
     } catch { /* Missing or changed managed connection is ineligible. */ }
   };
 }
 
-export function managerReviewFence(authorityFile: string, database: string, operatorDigest: string): ManagerReviewFence {
-  const current = publishedManagerGrant(authorityFile, database, operatorDigest);
-  return (manager, workspace, kind) => canRequestWorkerReview(current(manager)?.workerControl, workspace, kind);
+export function publishedManagerGrant(authorityFile: string, database: string, operatorDigest: string) {
+  const read = readPublishedManager(authorityFile, database, operatorDigest);
+  return (manager: WorkerReviewManager) => {
+    const current = read(manager);
+    if (current && !current.shared) return current.grant;
+  };
+}
+
+export function managerReviewFence(authorityFile: string, database: string, operatorDigest: string,
+  proveShared?: ProveSharedManagerReview): ManagerReviewFence {
+  const read = readPublishedManager(authorityFile, database, operatorDigest);
+  const scoped = (manager: WorkerReviewManager, workspace: WorkspaceId, kind: ReviewKind) => {
+    const current = read(manager);
+    if (!current || (current.shared && !proveShared)) return;
+    if (canRequestWorkerReview(current.grant.workerControl, workspace, kind === "question" ? "message" : kind) ||
+        (kind === "question" && current.grant.presentation?.some(scope =>
+          scope.workspaceId === workspace && scope.targets.includes("worker_question")))) return current;
+  };
+  return {
+    current: (manager, workspace, kind) => Boolean(scoped(manager, workspace, kind)),
+    async prepare(manager, workspace, kind) {
+      const initial = scoped(manager, workspace, kind);
+      if (!initial) return;
+      const native = initial.shared ? await proveShared?.(initial.grant.tokenDigest) : undefined;
+      if (initial.shared && !native) return;
+      const current = () => {
+        const live = scoped(manager, workspace, kind);
+        return live?.shared === initial.shared && live.grant.tokenDigest === initial.grant.tokenDigest && (!native || native());
+      };
+      if (current()) return current;
+    },
+  };
 }
