@@ -303,8 +303,10 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
     await command("/o");
     await desktop.waitForText("h1", "Overview");
     if (unlockRequired) await unlock("Open Overview");
-    await shows(pane, accepted.task.title);
+    await desktop.element('nav[aria-label="Overview pages"]');
   };
+  const retired = () => eventually(() => desktop.execute("return !document.querySelector(arguments[0]);", pane),
+    "The completed Codex session remained on active Overview.", account ? 115_000 : 20_000);
   const output = pane + ' pre[aria-label="Session output"]';
   const status = (value) => eventually(() => desktop.execute(
     "return !!document.querySelector(arguments[0] + ' [data-status=' + arguments[1] + ']');", pane, value,
@@ -321,14 +323,6 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
     await openOverview(true);
     await status("running");
     await shows(output, marker);
-    provider.finish();
-  }
-  await status("completed");
-  await shows(output, marker);
-  const settlement = await eventually(() => store.eventsOfKind("task.delegation_settled")[0], "The native result was not saved.");
-  assert.equal(settlement.details.status, "completed");
-
-  const assertDetails = async () => {
     await click(pane + " button[aria-expanded=false]");
     await shows(pane + " .details", "Codex");
     await shows(pane + " .details", assignment.runId);
@@ -336,21 +330,12 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
     const reason = await (await desktop.element(pane + " [data-control-unavailable]")).text();
     assert.ok(reason.trim(), "The currently unavailable Codex controls need an explicit reason.");
     assert.equal(await desktop.execute("return !!document.querySelector(arguments[0] + ' [data-operation]');", pane), false);
-    const usage = await eventually(() => store.eventsOfKind("usage.observed")
-      .map(({ subject }) => store.getUsage(subject.id)).find((sample) => sample?.sessionId === accepted.session.id),
-    "The native session usage was not persisted.");
-    assert.equal(usage.metering, "reported");
-    const measurement = await desktop.execute(
-      "return Object.fromEntries(Array.from(document.querySelectorAll(arguments[0] + ' .details dt')).map(el => [el.textContent, el.nextElementSibling.textContent]));",
-      pane,
-    );
-    assert.equal(Number(measurement["Input tokens"].replaceAll(",", "")), usage.inputTokens);
-    assert.equal(Number(measurement["Output tokens"].replaceAll(",", "")), usage.outputTokens);
-    if (provider) assert.deepEqual([usage.inputTokens, usage.outputTokens], [scriptedUsage.input, scriptedUsage.output]);
-    return usage.id;
-  };
-  const usageId = await assertDetails();
-  t.diagnostic("The single native Codex run completed with its expected output and reported usage.");
+    provider.finish();
+  }
+  await retired();
+  const settlement = await eventually(() => store.eventsOfKind("task.delegation_settled")[0], "The native result was not saved.");
+  assert.equal(settlement.details.status, "completed");
+
   await command("/m");
   if (provider) await unlock("Open Manager");
   await desktop.element("#manager-context-toggle");
@@ -360,16 +345,13 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
     provider.assertLaunches(1);
   }
   await openOverview(false);
-  await status("completed");
-  await shows(output, marker);
+  await retired();
 
   await desktop.close();
   desktop = undefined;
   await open();
   await openOverview(true);
-  await status("completed");
-  await shows(output, marker);
-  assert.equal(await assertDetails(), usageId);
+  await retired();
   assert.equal(attempts().length, 1);
   provider?.assertLaunches(1);
   assert.equal(store.eventsOfKind("task.completed").length, 0, "Native exit must not mark an unverified task complete.");
@@ -381,6 +363,12 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
   assert.equal(result.code, 0, "The packaged verifier could not retrieve the settled result.");
   assert.deepEqual(result.value.assignment, assignment);
   assert.equal(result.value.observation.snapshot.status, "completed");
+  const { snapshot, usage } = result.value.observation;
+  assert.equal(snapshot.output.availability, "available");
+  assert.ok(snapshot.output.text.includes(marker));
+  assert.equal(usage.metering, "reported");
+  assert.deepEqual(store.getUsage(usage.id), usage);
+  if (provider) assert.deepEqual([usage.inputTokens, usage.outputTokens], [scriptedUsage.input, scriptedUsage.output]);
   const worker = result.value.workspace;
   assert.ok(worker && isAbsolute(worker), "The operator needs its retained worker checkout.");
   const integrated = enrolled.authority.root;

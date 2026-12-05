@@ -1,0 +1,279 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { lstatSync, readFileSync, realpathSync, renameSync } from "node:fs";
+import { rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
+import { parseEnv } from "node:util";
+
+const phases = new Set(["planned", "parked", "staged", "verified", "complete"]);
+const ownerStates = new Set(["served", "parked", "parking", "serving"]);
+const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
+const safeDigest = /^[a-f0-9]{64}$/;
+const digest = text => createHash("sha256").update(text).digest("hex");
+
+const unavailable = () => new Error("The exact Manager activation could not be verified.");
+const conflicting = () => new Error("A different Manager activation is already recorded.");
+
+function sameRequest(left, right) {
+  return left.key === right.key && left.generation === right.generation && left.scope === right.scope;
+}
+
+export function activateManagedManager(request, { journal, owner, credentials, verifyScope }) {
+  return journal.withWriter(async () => {
+    verifyScope();
+    let transition = await journal.read();
+    if (transition && !phases.has(transition.phase)) throw unavailable();
+    if (transition && !sameRequest(transition.request, request)) {
+      if (transition.request.key === request.key || transition.phase !== "complete") throw conflicting();
+      transition = undefined;
+    }
+    const advance = async phase => {
+      verifyScope();
+      transition = { ...transition, phase };
+      await journal.write(transition);
+    };
+    const observe = async expected => {
+      const current = await owner.read();
+      verifyScope();
+      if (!current || (expected && (current.binding !== expected.binding || current.incarnation !== expected.incarnation)) ||
+          !ownerStates.has(current.state)) throw unavailable();
+      return current;
+    };
+    const requireOwner = async state => {
+      const live = await observe(transition.owner);
+      if (live.state !== state) throw unavailable();
+    };
+    if (!transition) {
+      const observed = await observe();
+      if (observed.state !== "served" || !observed.idle) throw unavailable();
+      const { binding, incarnation } = observed;
+      const credential = await credentials.prepare();
+      transition = { request, owner: { binding, incarnation }, credential };
+      await advance("planned");
+    }
+    if (transition.phase === "planned") {
+      const live = await observe(transition.owner);
+      if (live.state === "served" || live.state === "parking") {
+        if (!live.idle) throw unavailable();
+        await owner.park(transition.owner);
+      }
+      await requireOwner("parked");
+      await advance("parked");
+    }
+    if (transition.phase === "parked") {
+      await requireOwner("parked");
+      await credentials.stage(transition.credential, verifyScope);
+      await requireOwner("parked");
+      await advance("staged");
+    }
+    if (transition.phase === "staged") {
+      const live = await observe(transition.owner);
+      if (live.state === "parked" || live.state === "serving") await owner.serve(transition.owner);
+      await requireOwner("served");
+      if (!await credentials.verified(transition.credential)) throw unavailable();
+      verifyScope();
+      await owner.finish(transition.owner);
+      await advance("verified");
+    }
+    if (transition.phase === "verified") {
+      if (!await credentials.verified(transition.credential)) throw unavailable();
+      await requireOwner("served");
+      await credentials.publish(transition.credential, verifyScope);
+      await advance("complete");
+    }
+    const active = await observe();
+    if (active.binding !== transition.owner.binding || active.state !== "served" || !await credentials.published()) throw unavailable();
+    verifyScope();
+    return { binding: transition.owner.binding, generation: request.generation };
+  });
+}
+
+function readOwned(path, missing = false) {
+  try {
+    const info = lstatSync(path);
+    if (!info.isFile() || info.size > 1_048_576 || realpathSync.native(path) !== path) throw unavailable();
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    if (!missing || error.code !== "ENOENT") throw error;
+  }
+}
+
+async function replaceOwned(path, before, after, verify) {
+  const temporary = path + "." + randomUUID();
+  try {
+    await writeFile(temporary, after, { mode: 0o600, flag: "wx", flush: true });
+    if (readOwned(path, before === undefined) !== before) throw conflicting();
+    verify?.();
+    renameSync(temporary, path);
+  } finally { await rm(temporary, { force: true }); }
+}
+
+function credentialPair(value) {
+  return value && tokenPattern.test(value.gateway) && tokenPattern.test(value.mcp);
+}
+
+function sameCredentials(left, right) {
+  return left.gateway === right.gateway && left.mcp === right.mcp;
+}
+
+function journalFor(root) {
+  const path = join(root, "manager-activation.json");
+  const lockPath = join(root, "setup-lock.sqlite");
+  const snapshot = () => {
+    const contents = readOwned(path, true);
+    if (!contents) return { contents, row: undefined };
+    const row = JSON.parse(contents);
+    if (row?.schemaVersion !== 1 || !phases.has(row.phase) || !row.request?.key ||
+        !safeDigest.test(row.request.generation) || !safeDigest.test(row.request.scope) ||
+        !safeDigest.test(row.owner?.binding) || !safeDigest.test(row.owner?.incarnation) ||
+        (row.phase !== "complete" && !(credentialPair(row.credential?.previous) && credentialPair(row.credential?.next)))) throw unavailable();
+    return { contents, row };
+  };
+  return {
+    read: () => snapshot().row,
+    write(transition) {
+      const { contents } = snapshot();
+      const row = { ...transition, schemaVersion: 1 };
+      if (row.phase === "complete") delete row.credential;
+      return replaceOwned(path, contents, JSON.stringify(row) + "\n");
+    },
+    async withWriter(work) {
+      if (realpathSync.native(root) !== root) throw unavailable();
+      try {
+        if (!lstatSync(lockPath).isFile() || realpathSync.native(lockPath) !== lockPath) throw unavailable();
+      } catch (error) { if (error.code !== "ENOENT") throw error; }
+      const lock = new DatabaseSync(lockPath, { timeout: 0 });
+      try {
+        lock.exec("BEGIN IMMEDIATE");
+        if (readOwned(join(root, ".setup.lock"), true) !== undefined) throw conflicting();
+        return await work();
+      } finally { lock.close(); }
+    },
+  };
+}
+
+function ownedConnection(path, expected) {
+  const contents = readOwned(path);
+  const state = JSON.parse(contents);
+  if (state.schemaVersion !== 1 || state.prepared !== true || state.sharedCodexHome !== undefined ||
+      state.binary !== expected.binary || state.managerProfile !== expected.managerProfile ||
+      state.manager?.port !== expected.manager.port || state.mcpPort !== expected.mcpPort ||
+      !credentialPair(state.manager)) throw unavailable();
+  return { contents, state };
+}
+
+async function nativeStatus(origin, key) {
+  const reply = await fetch(origin + "/v1/capabilities", { redirect: "error", signal: AbortSignal.timeout(1_500),
+    headers: { authorization: "Bearer " + key } });
+  await reply.body?.cancel();
+  return reply.status;
+}
+
+async function detachedStatus(endpoint, key) {
+  const reply = await fetch(endpoint, { method: "POST", redirect: "error", signal: AbortSignal.timeout(1_500),
+    headers: { authorization: "Bearer " + key, "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {
+      protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "praxis-desktop", version: "1" },
+    } }),
+  });
+  if (!reply.ok) {
+    await reply.body?.cancel();
+    return reply.status;
+  }
+  return (await reply.json()).result?.serverInfo?.name === "praxis" ? reply.status : undefined;
+}
+
+export function managedManagerActivation({ root, home, state, origin, endpoint, principalId, parseAuthority, detachProof, invoke }) {
+  if (state.sharedCodexHome !== undefined) return undefined;
+  const connection = join(root, "connection.json");
+  const authorityFile = join(root, "authority.json");
+  const profileFile = join(home, "profiles", state.managerProfile, ".env");
+  const script = fileURLToPath(new URL("./hermes-manager-owner.py", import.meta.url));
+  const journal = journalFor(root);
+  const readConnection = () => ownedConnection(connection, state);
+  const binding = state.managerResetBinding ?? digest(origin + "\0" + state.manager.gateway);
+  if (!safeDigest.test(binding)) throw unavailable();
+  const checkProfile = (text, previous, next = previous) => {
+    const values = parseEnv(text);
+    const names = { API_SERVER_KEY: "gateway", PRAXIS_MCP_TOKEN: "mcp" };
+    for (const [name, field] of Object.entries(names)) {
+      const line = new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=`, "gm");
+      if ([...text.matchAll(line)].length !== 1 || (values[name] !== previous[field] && values[name] !== next[field])) throw unavailable();
+    }
+  };
+  const readAuthority = (previous, next = previous) => {
+    const contents = readOwned(authorityFile);
+    const config = parseAuthority(JSON.parse(contents));
+    const manager = config.grants.find(grant => grant.principalId === principalId);
+    if (config.database !== join(root, "operations.sqlite") || !manager ||
+        (manager.tokenDigest !== digest(previous.mcp) && manager.tokenDigest !== digest(next.mcp))) throw unavailable();
+    return { contents, config };
+  };
+  const native = async (operation, owner, intent) => {
+    const result = await invoke(script, { profile: state.managerProfile, home, operation, owner, intent });
+    if (!safeDigest.test(result?.binding) || !safeDigest.test(result?.incarnation)) return;
+    return result;
+  };
+  const lifecycle = async (operation, proof, state, intent) => {
+    const observed = await native(operation, proof, intent);
+    if (observed?.state !== state || observed.binding !== proof.binding || observed.incarnation !== proof.incarnation) throw unavailable();
+  };
+  const credentials = {
+    async prepare() {
+      const { manager } = readConnection().state;
+      const previous = { gateway: manager.gateway, mcp: manager.mcp };
+      checkProfile(readOwned(profileFile), previous);
+      readAuthority(previous);
+      if (!await credentials.published()) throw unavailable();
+      return { previous, next: { gateway: randomBytes(32).toString("base64url"), mcp: randomBytes(32).toString("base64url") } };
+    },
+    async stage({ previous, next }, verify) {
+      if (!sameCredentials(readConnection().state.manager, previous)) throw conflicting();
+      const before = readOwned(profileFile);
+      checkProfile(before, previous, next);
+      readAuthority(previous, next);
+      const after = before.replace(/^\s*(?:export\s+)?API_SERVER_KEY\s*=.*$/m, `API_SERVER_KEY=${next.gateway}`)
+        .replace(/^\s*(?:export\s+)?PRAXIS_MCP_TOKEN\s*=.*$/m, `PRAXIS_MCP_TOKEN=${next.mcp}`);
+      if (before !== after) await replaceOwned(profileFile, before, after, verify);
+      const { config, contents } = readAuthority(previous, next);
+      const grants = config.grants.map(grant => grant.principalId === principalId ? { ...grant, tokenDigest: digest(next.mcp) } : grant);
+      const updated = JSON.stringify(parseAuthority({ ...config, grants })) + "\n";
+      if (updated !== contents) await replaceOwned(authorityFile, contents, updated, verify);
+    },
+    async verified({ previous, next }) {
+      checkProfile(readOwned(profileFile), next);
+      readAuthority(next);
+      const statuses = await Promise.all([nativeStatus(origin, previous.gateway), nativeStatus(origin, next.gateway),
+        detachedStatus(endpoint, previous.mcp), detachedStatus(endpoint, next.mcp)]);
+      return statuses.every((status, index) => status === [401, 200, 401, 200][index]);
+    },
+    async publish({ previous, next }, verify) {
+      const { contents, state: current } = readConnection();
+      if (sameCredentials(current.manager, next)) return;
+      if (!sameCredentials(current.manager, previous)) throw conflicting();
+      const connection = { ...current, managerResetBinding: binding, manager: { ...current.manager, ...next } };
+      await replaceOwned(join(root, "connection.json"), contents, JSON.stringify(connection) + "\n", verify);
+    },
+    async published() {
+      const { manager } = readConnection().state;
+      return await nativeStatus(origin, manager.gateway) === 200 && await detachProof(manager.mcp) &&
+        await detachedStatus(endpoint, manager.mcp) === 200;
+    },
+  };
+  return {
+    binding,
+    apiKey: () => readConnection().state.manager.gateway,
+    pending: () => { const row = journal.read(); return row && row.phase !== "complete"; },
+    async eligible() {
+      const owner = await native("observe");
+      return owner?.state === "served" && owner.idle && await credentials.published();
+    },
+    activate(request, verifyScope) {
+      const intent = digest(JSON.stringify([request.key, request.generation, request.scope]));
+      const owner = { read: () => native("observe", undefined, intent), park: proof => lifecycle("park", proof, "parked", intent),
+        serve: proof => lifecycle("serve", proof, "served", intent), finish: proof => lifecycle("finish", proof, "served", intent) };
+      return activateManagedManager(request, { journal, owner, credentials, verifyScope });
+    },
+  };
+}

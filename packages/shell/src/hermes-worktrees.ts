@@ -29,6 +29,7 @@ import { workerKnowledgeFacts } from "./project-knowledge.js";
 import { prepareProject, stoppedReadiness } from "./project-preparation/index.js";
 import { workerBrowserDirectory } from "./project-preparation/browser.js";
 import { prepareBrowserCleanup } from "./project-preparation/browser-cleanup.js";
+import { readWorkspaceStoragePolicy, settledRetentionElapsed } from "./workspace-storage.js";
 import { verifyWorkerApplication } from "./worker-application/index.js";
 import { readOwnedPreview } from "./worker-application/preview.js";
 import { dailyPlanLanes, previewDailyDispatch, requireDailyPlanBinding, requireDailyPlanScope,
@@ -126,6 +127,10 @@ function snapshot(record: Allocation, evidence?: NativeEvidence): RuntimeSession
 
 function overviewSnapshot(record: Allocation, live: NativeEvidence): RuntimeSessionSnapshot {
   const view = snapshot(record, live);
+  if (record.dispatch === "unsubmitted" && !record.native && !record.adoption) {
+    return { ...view, status: "unknown", output: { availability: "unavailable",
+      reason: "The approved worker has not been submitted to Hermes." } };
+  }
   if (!live || live.taskId !== record.native?.taskId) {
     if (!record.native || record.retention === "removed") return view;
     return { ...view, status: "unknown", output: { availability: "unavailable",
@@ -1397,9 +1402,13 @@ export class HermesWorktreeService implements TaskDelegation {
       const role = plan && [plan.coordinator, ...plan.workers].find(({ id }) => id === collaboration?.roleId);
       const attempt = role && this.store.managerCollaborations.attempt(record.requestId);
       const currentResult = currentVerification(record);
-      const retired = record.retention === "removed" || Boolean(nativeReceipt?.workerSettled &&
-        nativeReceipt.outcome === "completed" && currentResult?.status === "complete" &&
-        currentResult.runId === nativeReceipt.runId && record.native?.taskId === nativeReceipt.taskId);
+      // Prior owner identities permit exact readback on the configured board, never reconciliation or cleanup.
+      if (!nativeReceipt && managed && record.board !== this.board.worktreeBoard && record.native?.taskId) {
+        nativeReceipt = await this.board.observePreparedWorktree(scope(record));
+        if (this.store.workspaces.snapshot().selected?.id !== prior.source.workspaceId ||
+            this.lifecycle.find(record.id)?.revision !== observed.revision) continue;
+      }
+      const retired = this.lifecycle.workload(record, nativeReceipt) === "history";
       rows.push({ taskId: record.taskId, sessionId: record.sessionId, snapshot: overviewSnapshot(record, nativeReceipt), retired,
         managedWorkspace: managed ? prior.source.workspaceId : undefined, worktree: {
         preparation: record.preparation, retention: record.retention, revision: record.source.revision, branch: record.branch,
@@ -1528,6 +1537,9 @@ export class HermesWorktreeService implements TaskDelegation {
     try {
       const checkout = this.store.workspaces.registeredCheckout(record.source.workspaceId, record.source.repositoryId, record.source.checkoutId);
       if (checkout?.path !== record.source.path) throw new Error("The source checkout registration changed.");
+      const policy = await readWorkspaceStoragePolicy(this.store.workspaces.storage, this.database);
+      const endedAt = attempts?.find(({ runId }) => runId === native.runId)?.endedAt;
+      if (!settledRetentionElapsed(policy.minimumSettledDays, endedAt)) return state;
       let retention = await inspectWorktreeRetention(record);
       const browserAttempt = record.id + ":" + native.runId;
       let cleanBrowsers: Awaited<ReturnType<typeof prepareBrowserCleanup>>;
@@ -1549,7 +1561,11 @@ export class HermesWorktreeService implements TaskDelegation {
       const stillReleased = async () => {
         const fresh = await this.board.observePreparedWorktree(scope(state.record));
         requireScope?.();
-        return fresh?.release && fresh.taskId === observed.taskId && fresh.runId === observed.runId ? fresh : undefined;
+        if (!fresh?.release || fresh.taskId !== observed.taskId || fresh.runId !== observed.runId) return;
+        const currentPolicy = await readWorkspaceStoragePolicy(this.store.workspaces.storage, this.database);
+        const endedAt = fresh.attempts?.find(({ runId }) => runId === fresh.runId)?.endedAt;
+        requireScope?.();
+        return settledRetentionElapsed(currentPolicy.minimumSettledDays, endedAt) ? fresh : undefined;
       };
       requireScope?.();
       const cleanup = this.lifecycle.advance(state, { retention: "removing", ownerPid: process.pid });

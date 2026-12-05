@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
+import { createHash, createHmac } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -18,8 +20,32 @@ const otherSession = { schemaVersion: 1, id: "session_2", taskId: otherTask.id }
 const assignment = { schemaVersion: 1, taskId: task.id, sessionId: session.id, runId: "run_fixture1" };
 const workerToken = "fixture-worker-token-that-is-long-enough";
 const observerToken = "fixture-observer-token-that-is-long-enough";
+const replacementToken = "fixture-replacement-token-that-is-long-enough";
 const occurredAt = "2026-07-28T10:30:00Z";
 const digest = (token) => createHash("sha256").update(token).digest("hex");
+
+test("only the exact configured Manager on a live authority owner receives a signed handoff receipt", async (t) => {
+  const principalId = "principal_observer";
+  const ownerHandoff = { binding: digest("fixture-managed-owner"), secret: digest("private fixture operator binding") };
+  const challenge = digest("fresh fixture challenge");
+  const current = { principalId, tokenDigest: digest(observerToken), taskIds: [], sessions: [], actionKinds: [] };
+  let grants = [current];
+  const staticOwner = await fixture(t, undefined, { workspaceManager: principalId, ownerHandoff });
+  const liveOwner = await fixture(t, undefined, { workspaceManager: principalId, ownerHandoff, loadGrants: () => grants });
+  const receipt = (url, token = observerToken, nonce = challenge) => fetch(url, { method: "HEAD", headers: {
+    authorization: `Bearer ${token}`, "x-praxis-owner-challenge": nonce,
+  } });
+  assert.equal((await receipt(staticOwner.url)).headers.has("x-praxis-owner-proof"), false);
+  const qualified = await receipt(liveOwner.url);
+  assert.equal(qualified.status, 204);
+  assert.equal(qualified.headers.get("x-praxis-owner-proof"), createHmac("sha256", ownerHandoff.secret)
+    .update(JSON.stringify([ownerHandoff.binding, challenge])).digest("hex"));
+  assert.equal((await receipt(liveOwner.url, workerToken)).headers.has("x-praxis-owner-proof"), false);
+  assert.equal((await receipt(liveOwner.url, observerToken, "unscoped")).headers.has("x-praxis-owner-proof"), false);
+  grants = [{ ...current, tokenDigest: digest(replacementToken) }];
+  assert.equal((await receipt(liveOwner.url)).status, 401);
+  assert.equal((await receipt(liveOwner.url, replacementToken)).status, 204);
+});
 
 async function fixture(t, runtime, { additionalGrants = [], ...options } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "praxis-mcp-"));
@@ -59,6 +85,7 @@ async function fixture(t, runtime, { additionalGrants = [], ...options } = {}) {
 
   return {
     store,
+    server,
     grants,
     database,
     url,
@@ -192,6 +219,94 @@ function request(overrides = {}) {
 }
 
 const call = (client, name, args) => client.callTool({ name, arguments: args });
+
+test("a delayed action body cannot persist after the Manager grant is replaced", { timeout: 10_000 }, async (t) => {
+  let replacementGrants;
+  const { connect, grants, server, store, url } = await fixture(t, undefined, { loadGrants: () => replacementGrants ?? grants });
+  const pendingRequest = request();
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "request_action", arguments: pendingRequest } });
+  const received = once(server, "request");
+  const pending = httpRequest(url, { method: "POST", headers: {
+    authorization: `Bearer ${workerToken}`, accept: "application/json, text/event-stream", "content-type": "application/json",
+    "content-length": Buffer.byteLength(body),
+  } });
+  t.after(() => pending.destroy());
+  const response = once(pending, "response");
+  pending.flushHeaders();
+  await received;
+  replacementGrants = [{ ...grants[0], tokenDigest: digest(replacementToken) }, grants[1]];
+  pending.end(body);
+  const [reply] = await response;
+  const chunks = [];
+  for await (const chunk of reply) chunks.push(chunk);
+  const result = JSON.parse(Buffer.concat(chunks).toString()).result;
+  assert.equal(result.structuredContent?.code, "forbidden");
+  assert.deepEqual(store.eventsOfKind("action.requested"), []);
+  await assert.rejects(connect(), /valid Praxis MCP credential is required/);
+  const replacement = await connect(replacementToken);
+  const recorded = (await call(replacement, "request_action", pendingRequest)).structuredContent;
+  assert.equal(recorded.status, "pending");
+  assert.equal((await call(replacement, "request_action", pendingRequest)).structuredContent.write, "duplicate");
+  assert.equal(store.eventsOfKind("action.requested").length, 1);
+  const observer = await connect(observerToken);
+  assert.equal((await call(observer, "inspect_task", { taskId: task.id })).structuredContent.task.id, task.id);
+});
+
+test("the scoped event write rechecks a Manager grant that was narrowed after tool entry", async (t) => {
+  let narrowed;
+  const { connect, grants, store } = await fixture(t, undefined, { loadGrants: () => narrowed ?? grants });
+  const client = await connect();
+  const persist = store.appendEventIf.bind(store);
+  store.appendEventIf = (event, authorize) => {
+    narrowed = [{ ...grants[0], actionKinds: [] }, grants[1]];
+    return persist(event, authorize);
+  };
+  const result = await call(client, "request_action", request());
+  assert.equal(result.structuredContent?.code, "forbidden");
+  assert.deepEqual(store.eventsOfKind("action.requested"), []);
+  assert.equal((await call(client, "inspect_task", { taskId: task.id })).structuredContent.task.id, task.id);
+});
+
+test("the detached MCP CLI denies a stale bearer after replacing the authority file", { timeout: 12_000 }, async (t) => {
+  const { database, grants } = await fixture(t);
+  const authority = join(dirname(database), "authority.json");
+  const publish = async (target, next) => {
+    const staged = authority + ".next";
+    await writeFile(staged, JSON.stringify({ schemaVersion: 1, database: target, grants: next }));
+    await rename(staged, authority);
+  };
+  await publish(database, grants);
+  const processHandle = spawn(process.execPath, ["packages/mcp/dist/cli.js"], { windowsHide: true,
+    stdio: ["ignore", "pipe", "ignore"], env: { Path: process.env.Path, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+      PRAXIS_MCP_CONFIG_FILE: authority, PRAXIS_MCP_PORT: "0" } });
+  const closed = once(processHandle, "close");
+  try {
+    const [stdout] = await Promise.race([once(processHandle.stdout, "data"), closed.then(() => {
+      throw new Error("The disposable MCP CLI could not start.");
+    })]);
+    const url = /http:\/\/127\.0\.0\.1:[0-9]+\/mcp/.exec(String(stdout))?.[0];
+    assert.ok(url);
+    const initialize = (token) => fetch(url, { method: "POST", headers: { authorization: `Bearer ${token}`,
+      accept: "application/json, text/event-stream", "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {
+      protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "revocation-fixture", version: "1" },
+    } }) }).then(async (reply) => { await reply.arrayBuffer(); return reply.status; });
+    assert.equal(await initialize(workerToken), 200);
+    const current = [{ ...grants[0], tokenDigest: digest(replacementToken) }, grants[1]];
+    await publish(database, current);
+    assert.equal(await initialize(workerToken), 401);
+    assert.equal(await initialize(replacementToken), 200);
+    assert.equal(await initialize(observerToken), 200);
+    await publish(join(dirname(database), "different.sqlite"), current);
+    assert.equal(await initialize(replacementToken), 500);
+    await publish(database, current);
+    assert.equal(await initialize(replacementToken), 200);
+  } finally {
+    processHandle.kill();
+    await closed;
+  }
+});
 
 test("authenticated MCP clients inspect canonical task and worker records, including native availability", async (t) => {
   const runtimeSnapshot = {

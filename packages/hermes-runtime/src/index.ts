@@ -206,16 +206,17 @@ function normalizeUsage(value: unknown, assignment: HermesAssignment): Usage {
 export class HermesRuntime {
   readonly #baseUrl: string;
   readonly #profile: string | undefined;
-  readonly #apiKey: string;
+  readonly #apiKey: () => string;
 
-  constructor(options: { origin: string; apiKey: string }) {
+  constructor(options: { origin: string; apiKey: string | (() => string) }) {
     const { baseUrl, profile } = loopbackEndpoint(options.origin);
     this.#baseUrl = baseUrl;
     this.#profile = profile;
-    if (typeof options.apiKey !== "string" || !/^[!-~]+$/.test(options.apiKey)) {
+    const apiKey = options.apiKey;
+    if (typeof apiKey !== "function" && (typeof apiKey !== "string" || !/^[!-~]+$/.test(apiKey))) {
       throw new HermesRuntimeError("invalid_input", "Supply a Hermes bearer credential outside the Praxis settings file.");
     }
-    this.#apiKey = options.apiKey;
+    this.#apiKey = typeof apiKey === "function" ? apiKey : () => apiKey;
   }
 
   async capabilities(signal?: AbortSignal): Promise<HermesCapabilities> {
@@ -547,7 +548,13 @@ export class HermesRuntime {
 
   async #response(path: string, options: RequestInit = {}): Promise<Response> {
     const headers = new Headers(options.headers);
-    headers.set("Authorization", `Bearer ${this.#apiKey}`);
+    try {
+      const apiKey = this.#apiKey();
+      if (typeof apiKey !== "string" || !/^[!-~]+$/.test(apiKey)) throw new Error("Unavailable bearer.");
+      headers.set("Authorization", `Bearer ${apiKey}`);
+    } catch (error) {
+      throw new HermesRuntimeError("unauthorized", "The current Hermes credential could not be verified.", { cause: error });
+    }
     if (options.body !== undefined) headers.set("Content-Type", "application/json");
 
     let response: Response;

@@ -59,6 +59,7 @@ export type ManagerResetScope = {
 
 type ResetRequest = { key: string; generation: string };
 type ResetResult = { kind: "completed"; generation: string } | { kind: "busy" | "conflict" };
+type Replacement = { reset_id: string; profile: string; binding: string; generation: string; completed: number };
 type ResetRow = {
   profile: string; binding: string; previous_generation: string; next_session: string;
   workspace_id: string | null; repositories: number | null; initialization: ManagerHandover["initialization"] | null;
@@ -87,6 +88,7 @@ export class ManagerConversation {
   beginTurn(sessionId: string, turnId: string, prompt: string): ManagerTurn {
     const digest = createHash("sha256").update(prompt).digest("hex");
     return this.write((db) => {
+      if (this.pendingReplacement(db)) return { kind: "busy" };
       if (this.sessionId(db) !== sessionId) return { kind: "stale" };
       const known = db.prepare("SELECT * FROM foreground_turns WHERE profile = ? AND turn_id = ?")
         .get(this.profile, turnId) as TurnRow | undefined;
@@ -173,6 +175,7 @@ export class ManagerConversation {
 
   beginWorkspaceInit(turnId: string, intent: WorkspaceInitIntent, gateway: string): WorkspaceInitReceipt | undefined {
     return this.write((db) => {
+      if (this.pendingReplacement(db)) return;
       const existing = this.readWorkspaceInit(db, turnId);
       if (existing) return existing.intent === intent ? existing : undefined;
       const latest = this.readWorkspaceInit(db);
@@ -226,22 +229,41 @@ export class ManagerConversation {
     return createHash("sha256").update(JSON.stringify([this.profile, binding, sessionId])).digest("hex");
   }
 
-  resetReceipt(request: ResetRequest, scope: ManagerResetScope): ResetResult | undefined {
+  resetReceipt(request: ResetRequest, scope: ManagerResetScope, replace = false): ResetResult | undefined {
     scope.verify();
-    return this.use((db) => this.readResetReceipt(db, request, scope));
+    return this.use((db) => this.readResetReceipt(db, request, scope, replace));
   }
 
-  reset(request: ResetRequest, scope: ManagerResetScope): ResetResult {
+  prepareReplacement(request: ResetRequest, scope: ManagerResetScope): "reserved" | "busy" | "conflict" {
+    return this.write(db => {
+      scope.verify();
+      const current = this.pendingReplacement(db);
+      if (current) return this.matchesReplacement(current, request, scope) ? "reserved" : "conflict";
+      if (this.readResetReceipt(db, request, scope, true) ||
+          this.resetGeneration(scope.binding, this.sessionId(db)) !== request.generation) return "conflict";
+      if (this.resetBusy(db, scope)) return "busy";
+      db.prepare(`INSERT INTO foreground_replacements (reset_id, profile, binding, generation) VALUES (?, ?, ?, ?)`)
+        .run(request.key, this.profile, scope.binding, request.generation);
+      return "reserved";
+    });
+  }
+
+  replacing(request: ResetRequest, scope: ManagerResetScope): boolean {
+    scope.verify();
+    return this.use(db => this.matchesReplacement(this.pendingReplacement(db), request, scope));
+  }
+
+  reset(request: ResetRequest, scope: ManagerResetScope, replace = false): ResetResult {
     return this.write((db) => {
       scope.verify();
-      const receipt = this.readResetReceipt(db, request, scope);
+      const receipt = this.readResetReceipt(db, request, scope, replace);
       if (receipt) return receipt;
       const previous = this.sessionId(db);
       if (this.resetGeneration(scope.binding, previous) !== request.generation) return { kind: "conflict" };
+      const pending = this.pendingReplacement(db);
+      if (replace ? !this.matchesReplacement(pending, request, scope) : Boolean(pending)) return { kind: "busy" };
+      if (this.resetBusy(db, scope)) return { kind: "busy" };
       const handover = scope.handover;
-      if (this.unresolved(db) || (handover && db.prepare(
-        "SELECT 1 FROM workspace_init_turns WHERE profile = ? AND outcome IS NULL LIMIT 1",
-      ).get(this.profile + "\0" + handover.workspaceId))) return { kind: "busy" };
 
       const next = initialSessionId + "_" + randomUUID();
       db.prepare(`
@@ -252,8 +274,25 @@ export class ManagerConversation {
         handover?.workspaceId ?? null, handover?.repositories ?? null, handover?.initialization ?? null);
       db.prepare("INSERT INTO foreground_sessions VALUES (?, ?) ON CONFLICT(profile) DO UPDATE SET session_id = excluded.session_id")
         .run(this.profile, next);
+      if (replace) db.prepare("UPDATE foreground_replacements SET completed = 1 WHERE reset_id = ?").run(request.key);
       return { kind: "completed", generation: this.resetGeneration(scope.binding, next) };
     });
+  }
+
+  private resetBusy(db: DatabaseSync, scope: ManagerResetScope): boolean {
+    const workspaceId = scope.handover?.workspaceId;
+    return Boolean(this.unresolved(db) || (workspaceId && db.prepare(
+      "SELECT 1 FROM workspace_init_turns WHERE profile = ? AND outcome IS NULL LIMIT 1",
+    ).get(this.profile + "\0" + workspaceId)));
+  }
+
+  private pendingReplacement(db: DatabaseSync): Replacement | undefined {
+    return db.prepare("SELECT * FROM foreground_replacements WHERE profile = ? AND completed = 0")
+      .get(this.profile.split("\0", 1)[0]) as Replacement | undefined;
+  }
+
+  private matchesReplacement(row: Replacement | undefined, request: ResetRequest, scope: ManagerResetScope): boolean {
+    return row?.reset_id === request.key && row.profile === this.profile && row.binding === scope.binding && row.generation === request.generation;
   }
 
   claimHandoverSend(sessionId: string, turnId: string): boolean {
@@ -297,11 +336,12 @@ export class ManagerConversation {
       handover: { workspaceId: row.workspace_id, repositories: row.repositories, initialization: row.initialization },
     };
   }
-  private readResetReceipt(db: DatabaseSync, request: ResetRequest, scope: ManagerResetScope): ResetResult | undefined {
+  private readResetReceipt(db: DatabaseSync, request: ResetRequest, scope: ManagerResetScope, replace: boolean): ResetResult | undefined {
     const row = db.prepare("SELECT profile, binding, previous_generation, next_session FROM foreground_resets WHERE reset_id = ?")
       .get(request.key) as Pick<ResetRow, "profile" | "binding" | "previous_generation" | "next_session"> | undefined;
     if (!row) return;
-    if (row.profile !== this.profile || row.binding !== scope.binding || row.previous_generation !== request.generation) {
+    const native = db.prepare("SELECT 1 FROM foreground_replacements WHERE reset_id = ? AND completed = 1").get(request.key);
+    if (Boolean(native) !== replace || row.profile !== this.profile || row.binding !== scope.binding || row.previous_generation !== request.generation) {
       return { kind: "conflict" };
     }
     return { kind: "completed", generation: this.resetGeneration(row.binding, row.next_session) };
@@ -338,6 +378,12 @@ export class ManagerConversation {
           initialization TEXT CHECK (initialization IN ('waiting', 'ready', 'failed', 'skipped', 'preparing', 'unavailable')),
           first_turn_id TEXT, first_sent_at INTEGER
         ) STRICT;
+        CREATE TABLE IF NOT EXISTS foreground_replacements (
+          reset_id TEXT PRIMARY KEY, profile TEXT NOT NULL, binding TEXT NOT NULL, generation TEXT NOT NULL,
+          completed INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0, 1))
+        ) STRICT;
+        CREATE UNIQUE INDEX IF NOT EXISTS unresolved_foreground_replacement
+          ON foreground_replacements(profile) WHERE completed = 0;
         CREATE TABLE IF NOT EXISTS foreground_turns (
           profile TEXT NOT NULL, turn_id TEXT NOT NULL, session_id TEXT NOT NULL,
           prompt_digest TEXT NOT NULL, run_id TEXT,
