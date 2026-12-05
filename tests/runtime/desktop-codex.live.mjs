@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { createPraxisMcpServer } from "@praxis/mcp";
 import { defaultSettings } from "@praxis/settings";
 import { OperationalStore } from "@praxis/state";
-import { desktopPackageRoot, enter, eventually, startDesktop } from "./desktop-fixture.mjs";
+import { desktopPackageRoot, eventually, startDesktop } from "./desktop-fixture.mjs";
 import { scriptedUsage, startPackagedCodexProvider } from "./desktop-codex-provider.mjs";
 import { startNamedHermesFixture } from "./named-hermes-fixture.mjs";
 
@@ -226,11 +226,19 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
     const field = await desktop.element('[aria-label="Command"]');
     await field.click();
     await field.clear();
-    await field.type(value + enter);
+    await field.type(value);
+    assert.equal(await desktop.execute('return document.querySelector("[aria-label=Command]").value'), value);
+    await click('form[aria-label="Command bar"] button[aria-label="Send"]');
   };
   const confirmManager = async (item, prompt = item.prompt, expected = "Pending fixture " + item.task.id) => {
     await command(prompt);
-    await shows('[role="log"]', expected);
+    try {
+      await shows('[role="log"]', expected);
+      await eventually(() => desktop.execute('return document.querySelector("[aria-label=Command]").value === ""'), "The composer did not finish accepting the Manager prompt.");
+    } catch (error) {
+      t.diagnostic(await desktop.execute('return JSON.stringify({ draftLength: document.querySelector("[aria-label=Command]")?.value.length, turnRows: document.querySelectorAll("[role=log] li").length, feedback: !!document.querySelector(".feedback")?.textContent.trim(), reconnect: !!document.querySelector("#manager-reconnect") })'));
+      throw error;
+    }
     await eventually(() => desktop.execute(
       "return document.querySelector('praxis-manager .connection [role=status]')?.textContent.trim() === '';",
     ), "The visible Manager turn did not settle.");
