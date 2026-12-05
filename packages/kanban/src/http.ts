@@ -24,6 +24,7 @@ const executionSchema = z.discriminatedUnion("kind", [
   z.strictObject({ ...ticketRun, kind: z.literal("open_preview") }),
   z.strictObject({ ...ticketRun, kind: z.literal("close_preview"), previewId: z.string().uuid() }),
   z.strictObject({ ...ticketRun, kind: z.literal("archive"), submissionId: z.string().uuid() }),
+  z.strictObject({ ...ticketRun, kind: z.literal("stop"), submissionId: z.string().uuid() }),
 ]);
 export type TicketExecutionRequest = z.infer<typeof executionSchema>;
 const recoverySchema = z.strictObject({action:z.literal('recover'), workspaceId:z.string().min(1).max(128), requestId:z.string().uuid(), digest:z.string().regex(/^[a-f0-9]{64}$/)});

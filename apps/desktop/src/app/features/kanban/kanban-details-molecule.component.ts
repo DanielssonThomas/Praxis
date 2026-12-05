@@ -47,7 +47,7 @@ export class KanbanDetailsMolecule {
   protected readonly preview = signal<{ run: string; attempt: number; image: string } | null>(null);
   protected readonly interactivePreview = signal<Extract<KanbanExecutionRequest, { kind: "close_preview" }> | null>(null);
   private forecastRequest?: { key: string; id: string };
-  private archiveRequest?: { key: string; id: string };
+  private reviewRequest?: { key: string; id: string };
   readonly openIssue = output<KanbanIssueTarget>();
   readonly invalidIssue = output<string>();
   protected readonly nativeStatusLabel = nativeStatusLabel;
@@ -127,14 +127,14 @@ export class KanbanDetailsMolecule {
     });
   }
 
-  protected async archive(task: KanbanTask, runId: string): Promise<void> {
+  protected async requestReview(task: KanbanTask, runId: string, kind: "archive" | "stop"): Promise<void> {
     const execution = task.execution;
     if (!execution) return;
-    const scope = { workspaceId: execution.workspaceId, board: execution.board, nativeId: task.nativeId, runId };
+    const scope = { kind, workspaceId: execution.workspaceId, board: execution.board, nativeId: task.nativeId, runId };
     const key = JSON.stringify(scope);
-    if (this.archiveRequest?.key !== key) this.archiveRequest = { key, id: crypto.randomUUID() };
-    if ((await this.kanban.ticketExecution({ ...scope, kind: "archive", submissionId: this.archiveRequest.id }))?.kind === "archive") {
-      this.archiveRequest = undefined;
+    if (this.reviewRequest?.key !== key) this.reviewRequest = { key, id: crypto.randomUUID() };
+    if ((await this.kanban.ticketExecution({ ...scope, submissionId: this.reviewRequest.id }))?.kind === kind) {
+      this.reviewRequest = undefined;
     }
   }
 

@@ -113,6 +113,10 @@ function installFixture(options = {}) {
             sessionStorage.setItem("setupAgentImportFixture", JSON.stringify(setupRequest.agentImport));
           }
           setupProgress.push(args.progress);
+          if (setupRequest.hermesWorkerRuntime === "stage") {
+            inventory = { ...inventory, hermesWorkerRuntime: { status: "staged" } };
+            return inventory;
+          }
           if (!inventory.hermesReady) args.progress?.onmessage("downloadingHermes");
           if (options.deferSetup) await new Promise((resolve) => { finishSetup = resolve; });
           if (options.applyProblem) return { ...inventory, problem: options.applyProblem };
@@ -1045,6 +1049,33 @@ for (const viewport of [wide, narrow]) {
     assert.deepEqual(await page.evaluate(() => window.setupFixture.requests()), { retries: 1, unlocks: 0 });
   });
 }
+
+test("Windows Setup keeps worker runtime staging separate from an existing connection", async (t) => {
+  const inventory = { ...onboardingInventory, hermesVersion: "0.23.5", hermesReady: true,
+    hermesWorkerRuntime: { status: "unavailable" } };
+  const existing = await open(t, wide, "setup-stage-worker-runtime", "", {
+    initialize: installFixture, workspaceConnected: false, initializeArg: {
+      inventory: { ...inventory, managerReady: true, workerReady: true, localAccessReady: true, provider: "ready" },
+      host: "ready",
+    },
+  });
+  await existing.getByText("Hermes Agent 0.23.5 is ready.").waitFor();
+  await existing.getByRole("button", { name: "Approve staging the worker runtime" }).click();
+  await existing.getByText(/verified Hermes worker runtime is staged/).waitFor();
+  assert.deepEqual(await existing.evaluate(() => window.setupFixture.setupRequest()), {
+    approved: true, provider: null, agentImport: null, hermesWorkerRuntime: "stage",
+  });
+  assert.equal(await existing.getByRole("button", { name: "Go to workspace" }).count(), 0);
+
+  const fresh = await open(t, wide, "setup-use-worker-runtime", "", {
+    initialize: installFixture, workspaceConnected: false, initializeArg: { inventory, host: "ready" },
+  });
+  const choice = fresh.getByRole("checkbox", { name: "Use the verified Hermes worker runtime for this connection" });
+  assert.equal(await choice.isChecked(), false);
+  await choice.check();
+  await fresh.getByRole("button", { name: "Approve and set up" }).click();
+  assert.equal(await fresh.evaluate(() => window.setupFixture.setupRequest().hermesWorkerRuntime), "use");
+});
 
 test("Setup reviews and clears imports before ordinary approval", async (t) => {
   const agentImport = { id: "fixture-preview", choice: null, problem: null, sources: [

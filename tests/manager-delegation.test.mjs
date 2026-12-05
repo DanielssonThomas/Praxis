@@ -21,6 +21,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { delegationRequest } from '../packages/shell/dist/task-approval.js';
 import { gitDirectoryAnchor, readGitLayout } from "../packages/shell/dist/git-layout.js";
 import { HermesWorktreeService } from "../packages/shell/dist/hermes-worktrees.js";
+import { resolveManagerResource } from "../packages/shell/dist/manager-resources.js";
 import { OverviewService } from "../packages/shell/dist/overview-server.js";
 import { workerApplicationSource } from "../packages/shell/dist/worker-worktree-git.js";
 import { createDailyPlanDelegation, localDelegationActor, managerDelegationRoutesFromEnv } from "../packages/shell/dist/manager-delegation.js";
@@ -217,6 +218,16 @@ test("the Manager discovers exact approved workers without inheriting their repo
   assert.deepEqual([row.taskId, row.sessionId, row.cardId], [created.taskId, created.sessionId, record.native.taskId]);
   const inspect = async () => (await call(manager, "inspect_workspace_worker", { sessionId: row.sessionId })).structuredContent;
   const detail = await inspect();
+  const unavailableCard = { kind: "unavailable", resource: "session" };
+  const readCard = (sessionId, kanban = f.managedKanban, principal = f.discoveryPrincipal) => {
+    const grant = f.currentGrants().find(entry => entry.principalId === f.discoveryPrincipal);
+    return resolveManagerResource(f.store, {}, grant, { kind: "session", id: sessionId }, {
+      principalId: principal, board: { ...f.managedBoard, identity: kanban.PRAXIS_KANBAN_WORKTREE_IDENTITY },
+    });
+  };
+  assert.deepEqual(await readCard(row.sessionId), { kind: "session", session: f.store.getSession(row.sessionId), status: "unknown" });
+  assert.deepEqual(await readCard(row.sessionId, f.managedKanban, "principal_other"), unavailableCard);
+  assert.deepEqual(await readCard("session_unrelated"), unavailableCard);
   assert.equal(detail.worker.runtime.provenance, "cached");
   assert.equal(detail.worker.runtime.runId, undefined);
   assert.equal(detail.worker.assignment.approvalId.length > 0, true);
@@ -278,6 +289,7 @@ test("the Manager discovers exact approved workers without inheriting their repo
   const foreign = await f.addWorkspace("Foreign discovery scope");
   assert.deepEqual((await list()).workers, []);
   assert.deepEqual(await visible(), []);
+  assert.deepEqual(await readCard(row.sessionId), unavailableCard);
   assert.equal((await inspect()).code, "forbidden");
   f.store.workspaces.registerRepositories(foreign, [{ path: f.repository, label: "Fixture", alias: "Fixture", remoteKey: null,
     repositoryAnchor: f.layout.repositoryAnchor, checkoutAnchor: f.layout.checkoutAnchor, checkoutRootAnchor: f.layout.checkoutRootAnchor }]);
@@ -321,12 +333,16 @@ test("the Manager discovers exact approved workers without inheriting their repo
       const exact = (await call(replacement, "inspect_workspace_worker", { sessionId: workers[0].sessionId })).structuredContent;
       assert.equal(exact.worker.cardId, record.native.taskId);
       assert.equal(exact.worker.assignment.ownerBinding, "previous_verified");
+      assert.deepEqual(await readCard(row.sessionId, replacementKanban), {
+        kind: "session", session: f.store.getSession(row.sessionId), status: "blocked",
+      });
       assert.equal((await call(replacement, "inspect_workspace_worker", { sessionId: foreignAttempt.sessionId })).structuredContent.code, "forbidden");
       const owner = new DatabaseSync(nativePath);
       const assertUnproven = async () => {
         const { workers, unavailablePreviousBindings } = (await call(replacement, "list_workspace_workers", {})).structuredContent;
         assert.deepEqual(workers, []);
         assert.equal(unavailablePreviousBindings.count, 1);
+        assert.deepEqual(await readCard(row.sessionId, replacementKanban), unavailableCard);
         assert.equal((await call(replacement, "inspect_workspace_worker", { sessionId: row.sessionId })).structuredContent.code, "forbidden");
       };
       try {
@@ -405,6 +421,9 @@ test("the Manager discovers exact approved workers without inheriting their repo
           assert.match(pane.runtime.snapshot.output.reason, /has not been submitted/);
           const { worker } = (await call(replacement, "inspect_workspace_worker", { sessionId })).structuredContent;
           assert.equal(worker.dispatch, "unsubmitted");
+          assert.deepEqual(await readCard(sessionId, replacementKanban), {
+            kind: "session", session: f.store.getSession(sessionId), status: "unknown",
+          });
           assert.equal(worker.runtime.provenance, "unavailable");
           assert.equal(worker.runtime.status, "unknown");
           assert.equal(worker.cardId, undefined);
@@ -1486,6 +1505,58 @@ test("the approved held-card dispatch retains its exact adoption when the native
     assert.equal((await approveFixtureRequest(f, result.body.resumeRequestId)).state, "resolved");
     assert.equal(releases, 1);
     assert.equal(submissions, 1, "The intake card is neither recreated nor adopted a second time");
+    const activeRunId = "23";
+    const activeTicket = { nativeId: card, task: { id: recovered.taskId, title }, status: "running", assignee: recovered.assignee, links: [] };
+    const stopBoard = join(recovered.source.workspaceRoot, "native-stop-board.fixture");
+    await writeFile(stopBoard, "Exact reviewed native board fixture.");
+    let stopGeneration = 2, stopRequests = 0, stopReceipt;
+    const originalObserve = f.board.observePreparedWorktrees;
+    f.board.observePreparedWorktrees = (scopes) => new Map(scopes.map(({ key }) => [key, {
+      taskId: card, status: "running", runId: activeRunId, activeRunId, workerSettled: false, release: false,
+    }]));
+    const ownerScope = () => ({ board: stopBoard, card, claim: "a".repeat(64), epoch: 1,
+      generation: stopGeneration, identity: "c".repeat(64), run: Number(activeRunId) });
+    Object.assign(f.board.triageOwner, {
+      stopCapability: async () => ({ available: true }),
+      stopScope: async (target, run) => target === card && run === Number(activeRunId) ? ownerScope() : { denied: "active-run" },
+      requestStop: async (admission, authorize) => {
+        authorize();
+        stopRequests++;
+        assert.deepEqual(admission.scope, { ...ownerScope(), approval: admission.scope.approval });
+        stopReceipt = { operation: admission.operation, digest: admission.digest, approval: admission.scope.approval,
+          card, run: Number(activeRunId), state: "requested" };
+        return { uncertain: "The fixture suppressed the stop response." };
+      },
+      observeStop: async (admission, authorize) => {
+        authorize();
+        return stopReceipt?.operation === admission.operation ? stopReceipt : { denied: "unrequested" };
+      },
+    });
+    try {
+      const activeView = await resumed.retainedTicketExecution(workspaceId, [activeTicket], await f.approvals.list());
+      assert.equal(activeView.views.get(card).worker.stopRunId, activeRunId);
+      const stop = () => resumed.ticketExecutionAction({ kind: "stop", workspaceId, board, nativeId: card,
+        runId: activeRunId, submissionId: randomUUID() });
+      const denied = await f.approvals.inspect((await stop()).requestId);
+      assert.equal(denied.heldTicket.stopRunId, activeRunId);
+      assert.equal((await f.approvals.decide({ requestId: denied.requestId, approvalId: denied.approval.id, decision: "deny" })).state, "denied");
+      const stale = await f.approvals.inspect((await stop()).requestId);
+      stopGeneration++;
+      await assert.rejects(f.approvals.decide({ requestId: stale.requestId, approvalId: stale.approval.id, decision: "approve" }),
+        { code: "invalidated" });
+      assert.equal(stopRequests, 0, "Neither denial nor a stale review reaches the native owner");
+      const approved = await f.approvals.inspect((await stop()).requestId);
+      const approval = { requestId: approved.requestId, approvalId: approved.approval.id, decision: "approve" };
+      const requestedStop = await f.approvals.decide(approval);
+      assert.equal(requestedStop.native.status, "stopping");
+      await assert.rejects(f.approvals.decide(approval), { code: "already_decided" });
+      stopReceipt = { ...stopReceipt, state: "confirmed", outcome: "interrupted" };
+      assert.equal((await f.approvals.inspect(approved.requestId)).native.status, "stopped");
+      assert.equal(f.store.workerWorktrees.stopRequest(approved.requestId).outcome, "confirmed");
+      assert.equal(stopRequests, 1, "Observation and approval replay never send another stop");
+    } finally {
+      f.board.observePreparedWorktrees = originalObserve;
+    }
     const runId = "22";
     const ticket = { nativeId: card, task: { id: recovered.taskId, title }, status: "done", assignee: recovered.assignee, links: [] };
     const untracked = join(recovered.path, "untracked-result.txt");

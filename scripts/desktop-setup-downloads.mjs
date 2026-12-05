@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, createWriteStream } from "node:fs";
 import { access, mkdir, readFile, readdir, realpath, stat } from "node:fs/promises";
-import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
@@ -17,6 +17,7 @@ const hermesRelease = {
 };
 export const minimumHermesVersion = hermesRelease.version;
 const hermesSourceDirectory = (revision) => `hermes-agent-${revision}`;
+export const supportsReviewedHermesWorker = process.platform === "win32" && process.arch === "x64";
 const portableHermesVersions = new Map([
   [hermesSourceDirectory(hermesRelease.revision), hermesRelease.version],
   [hermesSourceDirectory("caafe5389ae585ef77387a962aee05b1bcf17029"), "0.23.3"],
@@ -140,6 +141,54 @@ export async function bundleDesktopImportPython(workspace, destination) {
   await unpack({ url, sha256 }, join(workspace, "hermes-import-python.tar.gz"), destination, tar, 128 * 1024 * 1024);
 }
 
+export async function verifyReviewedHermesWorker(binary, probe) {
+  if (!supportsReviewedHermesWorker || !isAbsolute(binary)) return false;
+  binary = resolve(binary);
+  const scripts = dirname(binary);
+  const source = dirname(dirname(scripts));
+  if (basename(binary).toLowerCase() !== "hermes.exe" || basename(scripts) !== "Scripts" ||
+      basename(dirname(scripts)) !== ".venv" || basename(source) !== hermesSourceDirectory(hermesRelease.revision)) return false;
+  const helper = join(source, "praxis-hermes-triage-recovery.py");
+  const python = join(scripts, "python.exe");
+  try {
+    const ownerPin = join(source, "praxis-hermes-owner.json");
+    const stampPath = join(source, "install-stamp.json");
+    const files = [binary, python, helper, source, ownerPin, stampPath];
+    const physical = await Promise.all(files.map((path) => realpath(path)));
+    if (physical.some((path, index) => path.toLowerCase() !== files[index].toLowerCase())) return false;
+    if (createHash("sha256").update(await readFile(helper)).digest("hex") !== conditionalTriageOwnerPin.helperSha256) return false;
+    const installedPin = JSON.parse((await readFile(ownerPin, "utf8")).replace(/^\uFEFF/, ""));
+    if (JSON.stringify(installedPin) !== JSON.stringify(conditionalTriageOwnerPin)) return false;
+    const stamp = JSON.parse((await readFile(stampPath, "utf8")).replace(/^\uFEFF/, ""));
+    if (stamp.commit !== hermesRelease.revision || stamp.baseVersion !== hermesRelease.version ||
+        stamp.displayVersion !== hermesRelease.version || stamp.updateMechanism !== "external") return false;
+    const options = {
+      env: { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(HERMES_|UV_|PYTHON|VIRTUAL_ENV)/i.test(name))),
+        HERMES_HOME: probe, HERMES_KANBAN_HOME: probe, HERMES_DISABLE_LAZY_INSTALLS: "1" },
+      timeout: 15_000, maxBuffer: 8 * 1024, windowsHide: true,
+    };
+    const { stdout } = await run(binary, ["--version"], options);
+    if (!stdout.split(/\r?\n/, 1)[0].startsWith(`Hermes Agent v${hermesRelease.version} (`)) return false;
+    const capabilities = [
+      ["--capability", "conditional-triage-v3"],
+      ["--prepared-capability", "conditional-prepared-adoption-v1"],
+      ["--archive-capability", "conditional-settled-archive-v1"],
+      ["--message-capability", "conditional-worker-message-v1"],
+      ["--stop-capability", "conditional-worker-stop-v1"],
+    ];
+    const results = await Promise.all(capabilities.map(async ([flag, capability]) => {
+      const { stdout } = await run(python, ["-I", "-B", helper, flag], options);
+      const observed = JSON.parse(stdout);
+      return observed.capability === capability && observed.revision === hermesRelease.revision &&
+        observed.packageRevision === conditionalTriageOwnerPin.packageRevision &&
+        observed.ownerSha256 === conditionalTriageOwnerPin.sourceSha256["kanban_db.py"];
+    }));
+    return results.every(Boolean);
+  } catch {
+    return false;
+  }
+}
+
 export async function downloadHermes(directory, progress = () => {}) {
   const tar = await tarExecutable();
   const sourceRoot = join(directory, "source");
@@ -148,7 +197,7 @@ export async function downloadHermes(directory, progress = () => {}) {
   const source = join(sourceRoot, hermesSourceDirectory(hermesRelease.revision));
   const { packages } = JSON.parse(await readFile(join(source, "pm", "lock.json"), "utf8"));
   const platform = `${process.platform}-${process.arch}`;
-  const conditionalOwner = platform === "win32-x64";
+  const conditionalOwner = supportsReviewedHermesWorker;
   if (conditionalOwner) await prepareConditionalTriageOwner(source);
   const uvArtifact = packages.uv.artifacts[platform];
   const pythonArtifact = packages.python.artifacts[platform];
@@ -169,6 +218,7 @@ export async function downloadHermes(directory, progress = () => {}) {
   await run(uv, ["sync", "--frozen", "--no-dev", "--python", python, "--no-python-downloads",
     "--extra", "messaging", "--extra", "mcp"], { cwd: source, env, timeout: 600_000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 });
   const scripts = join(source, ".venv", windows ? "Scripts" : "bin");
+  const launcher = join(scripts, windows ? "hermes.exe" : "hermes");
   if (conditionalOwner) {
     const probe = join(directory, "owner-probe");
     const options = {
@@ -176,31 +226,14 @@ export async function downloadHermes(directory, progress = () => {}) {
         HERMES_HOME: probe, HERMES_KANBAN_HOME: probe, HERMES_DISABLE_LAZY_INSTALLS: "1" },
       timeout: 15_000, maxBuffer: 8 * 1024, windowsHide: true,
     };
-    const helper = join(source, "praxis-hermes-triage-recovery.py");
-    await Promise.all([
-      ["--capability", "conditional-triage-v3"],
-      ["--prepared-capability", "conditional-prepared-adoption-v1"],
-      ["--archive-capability", "conditional-settled-archive-v1"],
-      ["--message-capability", "conditional-worker-message-v1"],
-      ["--stop-capability", "conditional-worker-stop-v1"],
-    ].map(async ([flag, capability]) => {
-      const { stdout } = await run(join(scripts, "python.exe"), ["-I", "-B", helper, flag], options);
-      const observed = JSON.parse(stdout);
-      if (observed.capability !== capability || observed.revision !== hermesRelease.revision ||
-          observed.packageRevision !== conditionalTriageOwnerPin.packageRevision ||
-          observed.ownerSha256 !== conditionalTriageOwnerPin.sourceSha256["kanban_db.py"]) {
-        throw new Error("The downloaded Hermes owner capability did not match the reviewed package.");
-      }
-    }));
     // The verified release archive has no checkout metadata. Publish its identity in Hermes's native format.
     await run(join(scripts, "python.exe"), ["-I", "-B", join(source, "scripts", "write_install_stamp.py"),
       "--output", join(source, "install-stamp.json"), "--commit", hermesRelease.revision,
       "--base-version", hermesRelease.version, "--display-version", hermesRelease.version, "--distance", "0",
       "--source", "build", "--update-mechanism", "external", "--dirty"], { ...options, cwd: source });
-    const { stdout } = await run(join(scripts, "hermes.exe"), ["--version"], options);
-    if (!stdout.split(/\r?\n/, 1)[0].startsWith(`Hermes Agent v${hermesRelease.version} (`)) {
-      throw new Error("The downloaded Hermes launcher did not report the verified release version.");
+    if (!(await verifyReviewedHermesWorker(launcher, probe))) {
+      throw new Error("The downloaded Hermes launcher and owner capabilities did not match the reviewed package.");
     }
   }
-  return join(scripts, windows ? "hermes.exe" : "hermes");
+  return launcher;
 }

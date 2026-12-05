@@ -376,6 +376,7 @@ mod tests {
             agent_import: None,
             connection_update: None,
             guided_worker: None,
+            hermes_worker_runtime: None,
         };
         assert!(
             matches!(setup.apply(approve(), |_| {}), Err(error) if error.code == IpcErrorCode::SetupBusy)
@@ -409,6 +410,7 @@ mod tests {
                     agent_import: None,
                     connection_update: None,
                     guided_worker: None,
+                    hermes_worker_runtime: None,
                 },
                 |_| {},
             );

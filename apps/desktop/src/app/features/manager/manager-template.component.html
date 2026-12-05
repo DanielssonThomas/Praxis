@@ -20,6 +20,12 @@
     }
   </div>
 
+  @if (operationsOpen() && (host.deviceOperator() || manager.verifiedWorkspaceId())) {
+    <section class="manager-tools" aria-label="Prepared dispatcher transfer">
+      <praxis-dispatcher-transfer [workspaceId]="dispatcherWorkspace()"
+        [managerBusy]="manager.active() || manager.unlocking()" />
+    </section>
+  }
   @if (manager.unlocked()) {
     @let hasConversation = manager.hasConversation();
     @let toolsets = manager.toolsets();
@@ -73,6 +79,9 @@
       }
     </div>
   } @else if (manager.supported) {
+    @if (host.deviceOperator() && !operationsOpen()) {
+      <a routerLink="/manager" [queryParams]="{ operations: 'open' }">Dispatcher recovery</a>
+    }
     <praxis-operator-unlock formName="Open Manager" action="Open manager"
       [busy]="manager.unlocking()" (credentialSubmitted)="manager.unlock($event)" />
   }

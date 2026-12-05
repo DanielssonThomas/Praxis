@@ -38,6 +38,7 @@ function installFixture(initial) {
           if (args.request.kind === "preview") return { kind: "preview",
             pngBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==" };
           if (args.request.kind === "archive") return { kind: "archive", requestId: "event_archive_fixture" };
+          if (args.request.kind === "stop") return { kind: "stop", requestId: "event_stop_fixture" };
           if (args.request.kind === "open_preview") return { kind: "open_preview", previewId: "01234567-89ab-cdef-0123-456789abcdef" };
           if (args.request.kind === "close_preview") return { kind: "close_preview" };
           return { kind: "retry" };
@@ -150,6 +151,27 @@ test("the verified original ticket requests a separate archive review", async (t
   const [request] = await page.evaluate(() => window.kanbanFixture.executionRequests);
   assert.deepEqual({ ...request, submissionId: undefined }, { kind: "archive", runId: "22", workspaceId, board, nativeId, submissionId: undefined });
   assert.match(request.submissionId, /^[a-f0-9-]{36}$/);
+});
+
+test("the original active ticket sends only the exact stop review request", async (t) => {
+  const workspaceId = "workspace_01234567-89ab-cdef-0123-456789abcdef";
+  const board = "b".repeat(64), nativeId = "t_aabb1234";
+  const ticket = { ...release, nativeId, status: "running", execution: {
+    workspaceId, board, canPrepare: false, admissionStatus: "The prepared worker is active.",
+    worker: { requestId: "event_held_fixture", runId: "22", stage: "running", stopRunId: "22", verification: [] },
+  } };
+  const page = await openKanban(t, wide, "kanban-request-stop", { tasks: [ticket] });
+  await unlock(page);
+  await page.getByRole("button", { name: ticket.task.title, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: ticket.task.title });
+  await dialog.getByRole("button", { name: "Request stop review" }).click({ timeout: 1_000 });
+  await dialog.getByText("Stop review requested. Approve the exact ticket and run in Activity.").waitFor();
+  const requests = await page.evaluate(() => window.kanbanFixture.executionRequests);
+  assert.equal(requests.length, 1);
+  const [{ submissionId, ...request }] = requests;
+  assert.deepEqual(request, { kind: "stop", runId: "22", workspaceId, board, nativeId });
+  assert.match(submissionId, /^[a-f0-9-]{36}$/);
+  assert.equal(await dialog.getByRole("button", { name: "Approve once" }).count(), 0);
 });
 
 test('ticket detail keeps forecast revisions, configured caps and actual coverage separate', async t => {

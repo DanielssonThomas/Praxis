@@ -35,6 +35,7 @@ export interface TaskDelegation {
   sessionForDisplay?(request: ActionRequest): Promise<SessionId | undefined>;
   reconcilePreparedAction?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
   reconcileReviewedArchive?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
+  reconcileReviewedStop?(request: ActionRequest): Promise<RuntimeSessionSnapshot | { refusal: string } | undefined>;
   reconcileDailyDispatch?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
   managedForDisplay?(request: ActionRequest): ManagedActivityScope | undefined;
   preview(request: ActionRequest): Promise<string | DelegationScope | { refusal: string } | undefined>;
@@ -58,7 +59,7 @@ type ResumeReview = {
 
 export type ApprovalActivity = ActionRequest & { targetName?: string; resumeReview?: ResumeReview; heldTicket?: {
   nativeId: string; title: string; refName: string; revision: string; allowedPaths: string[];
-  archiveRunId?: string; verifiedSource?: string;
+  archiveRunId?: string; verifiedSource?: string; stopRunId?: string;
   plan?: { lane: string; ceiling: string; resources: string[] };
 } } & Partial<ManagedActivityScope> & (
   | { state: "processing" }
@@ -101,7 +102,7 @@ function readRequest(event: Event | undefined): ActionRequest {
 }
 
 function isPreparedTaskAction({ action }: ActionRequest): boolean {
-  return (action.kind === "task.delegate" || action.kind === "task.archive" || action.kind === "task.resume") && action.target.kind === "task";
+  return ["task.delegate", "task.archive", "task.resume", "task.stop"].includes(action.kind) && action.target.kind === "task";
 }
 
 function isConflict(error: unknown): boolean {
@@ -214,7 +215,9 @@ export class ApprovalService {
     }
     const currentGrants = await this.#grants();
     this.#requireVisible(request);
-    const activity = await this.#present(request, this.#activity(request, currentGrants));
+    const outcome = this.#activity(request, currentGrants);
+    const activity = await this.#present(request, outcome,
+      outcome.state !== "resolved" || outcome.native.status !== "stopping");
     this.#requireVisible(request);
     return activity;
   }
@@ -225,7 +228,7 @@ export class ApprovalService {
 
   #visible(request: ActionRequest): boolean {
     const visibility = this.#taskDelegation?.localVisibility?.(request);
-    return request.action.kind === "task.resume" || request.action.kind === "task.archive" ? visibility === true : visibility !== false;
+    return ["task.resume", "task.archive", "task.stop"].includes(request.action.kind) ? visibility === true : visibility !== false;
   }
 
   #requireVisible(request: ActionRequest): void {
@@ -432,16 +435,19 @@ export class ApprovalService {
     }
   }
 
-  async #present(request: ActionRequest, activity: ApprovalActivity): Promise<ApprovalActivity> {
-    const targetName = await this.#targetName(request, activity.state === "resolved" ? activity.native : undefined);
+  async #present(request: ActionRequest, activity: ApprovalActivity, observeStop = true): Promise<ApprovalActivity> {
+    const observed = observeStop ? await this.#observeStop(request, activity) : activity;
+    const targetName = await this.#targetName(request, observed.state === "resolved" ? observed.native : undefined);
     const resume = request.action.kind === "task.resume" ? this.#store.managerResumes.request(request.requestId)?.record : undefined;
     const resumeScope = resume?.admission.scope;
     const archive = request.action.kind === "task.archive" ? this.#store.workerWorktrees.archiveRequest(request.requestId) : undefined;
-    const record = archive && this.#store.workerWorktrees.find(archive.workerId)?.record;
+    const stop = request.action.kind === "task.stop" ? this.#store.workerWorktrees.stopRequest(request.requestId) : undefined;
+    const workerId = archive?.workerId ?? stop?.workerId;
+    const record = workerId ? this.#store.workerWorktrees.find(workerId)?.record : undefined;
     const managed = isPreparedTaskAction(request) && this.#store.managerDelegations.request(record?.requestId ?? request.requestId);
     const held = managed && managed.heldCard;
     const confirmed = held && this.#store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId);
-    return { ...activity, ...this.#taskDelegation?.managedForDisplay?.(request), ...(targetName !== undefined && { targetName }),
+    return { ...observed, ...this.#taskDelegation?.managedForDisplay?.(request), ...(targetName !== undefined && { targetName }),
       ...(resumeScope && { resumeReview: { role: resumeScope.receiver, runId: String(resumeScope.prior), nativeId: resumeScope.card,
         reason: resumeScope.reason, blockKind: resumeScope.blockKind ?? "needs_input", guidance: resumeScope.guidance,
         ...(resume.jira && { jiraIssueId: resume.jira.issueId }) } }),
@@ -455,8 +461,23 @@ export class ApprovalService {
             kind === "paths" ? [] : (values ?? []).map((value: string) => `${kind} · ${value}`)),
         } }),
         ...(archive && { archiveRunId: String(archive.run), verifiedSource: archive.sourceIdentity }),
+        ...(stop && { stopRunId: String(stop.run) }),
       } }),
     };
+  }
+
+  async #observeStop(request: ActionRequest, activity: ApprovalActivity): Promise<ApprovalActivity> {
+    if (request.action.kind !== "task.stop" || !this.#visible(request) ||
+        !(activity.state === "uncertain" || activity.state === "resolved" && activity.native.status === "stopping")) return activity;
+    const latest = await this.#taskDelegation?.reconcileReviewedStop?.(request);
+    if (!latest || !this.#visible(request)) return activity;
+    if ("refusal" in latest) return { ...request, state: "invalidated", reason: latest.refusal };
+    const review = this.#readStage(request, "evaluation");
+    if (request.action.target.kind === "task" && latest.taskId === request.action.target.id &&
+        review?.mode === "approval" && review.sessionId === latest.sessionId) {
+      return { ...request, state: "resolved", native: latest };
+    }
+    return activity;
   }
 
   #activity(request: ActionRequest, grants: McpGrant[]): ApprovalActivity {
