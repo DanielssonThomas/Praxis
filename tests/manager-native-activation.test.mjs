@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activateManagedManager } from "../scripts/desktop-manager-activation.mjs";
+import { activateManagedManager, managedManagerActivation } from "../scripts/desktop-manager-activation.mjs";
 
 const request = { key: "reset-one", generation: "existing-foreground-generation", scope: "selected-workspace" };
 
@@ -79,4 +79,21 @@ test("ambiguous park and serve replies recover without sending either native act
   assert.equal(f.phase(), "staged");
   assert.equal((await f.run()).binding, "owned-profile");
   assert.deepEqual(f.changes, ["park", "stage", "serve", "publish"]);
+});
+
+test("an unverified replacement cannot publish, and a later retry does not resubmit it", async () => {
+  const f = fixture();
+  const verified = f.ports.credentials.verified;
+  f.ports.credentials.verified = async () => false;
+  await assert.rejects(f.run());
+  assert.equal(f.phase(), "staged");
+  assert.deepEqual(f.changes, ["park", "stage", "serve"]);
+  f.ports.credentials.verified = verified;
+  assert.equal((await f.run()).binding, "owned-profile");
+  assert.equal(f.phase(), "complete");
+  assert.deepEqual(f.changes, ["park", "stage", "serve", "publish"]);
+});
+
+test("shared-Codex admission is refused before reading its profile or credentials", () => {
+  assert.equal(managedManagerActivation({ state: { sharedCodexHome: "/external-owner" } }), undefined);
 });

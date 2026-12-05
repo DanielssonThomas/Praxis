@@ -181,7 +181,7 @@ async function detachedStatus(endpoint, key) {
   return (await reply.json()).result?.serverInfo?.name === "praxis" ? reply.status : undefined;
 }
 
-export function managedManagerActivation({ root, home, state, origin, endpoint, principalId, parseAuthority, invoke }) {
+export function managedManagerActivation({ root, home, state, origin, endpoint, principalId, parseAuthority, detachProof, invoke }) {
   if (state.sharedCodexHome !== undefined) return undefined;
   const connection = join(root, "connection.json");
   const authorityFile = join(root, "authority.json");
@@ -212,13 +212,17 @@ export function managedManagerActivation({ root, home, state, origin, endpoint, 
     if (!safeDigest.test(result?.binding) || !safeDigest.test(result?.incarnation)) return;
     return result;
   };
+  const lifecycle = async (operation, proof, state) => {
+    const observed = await native(operation, proof);
+    if (observed?.state !== state || observed.binding !== proof.binding || observed.incarnation !== proof.incarnation) throw unavailable();
+  };
   const credentials = {
     async prepare() {
       const { manager } = readConnection().state;
       const previous = { gateway: manager.gateway, mcp: manager.mcp };
       checkProfile(readOwned(profileFile), previous);
       readAuthority(previous);
-      if (await nativeStatus(origin, previous.gateway) !== 200 || await detachedStatus(endpoint, previous.mcp) !== 200) throw unavailable();
+      if (!await credentials.published()) throw unavailable();
       return { previous, next: { gateway: randomBytes(32).toString("base64url"), mcp: randomBytes(32).toString("base64url") } };
     },
     async stage({ previous, next }, verify) {
@@ -250,7 +254,8 @@ export function managedManagerActivation({ root, home, state, origin, endpoint, 
     },
     async published() {
       const { manager } = readConnection().state;
-      return await nativeStatus(origin, manager.gateway) === 200 && await detachedStatus(endpoint, manager.mcp) === 200;
+      return await nativeStatus(origin, manager.gateway) === 200 && await detachProof(manager.mcp) &&
+        await detachedStatus(endpoint, manager.mcp) === 200;
     },
   };
   return {
@@ -262,7 +267,8 @@ export function managedManagerActivation({ root, home, state, origin, endpoint, 
       return owner?.state === "served" && owner.idle && await credentials.published();
     },
     activate(request, verifyScope) {
-      const owner = { read: () => native("observe"), park: proof => native("park", proof), serve: proof => native("serve", proof) };
+      const owner = { read: () => native("observe"), park: proof => lifecycle("park", proof, "parked"),
+        serve: proof => lifecycle("serve", proof, "served") };
       return activateManagedManager(request, { journal, owner, credentials, verifyScope });
     },
   };
