@@ -4,17 +4,17 @@ from contextlib import redirect_stdout
 from hashlib import sha256
 import io
 import json
+import os
 from pathlib import Path
 import re
 import sys
-from types import SimpleNamespace
+from tempfile import NamedTemporaryFile
 
-from gateway.control_socket import identify_gateway, query_gateway_control
+from gateway.control_socket import identify_gateway, query_gateway_control, request_unserve_profile, request_serve_profile_hot
 from gateway.status import get_running_pid_identity_strict, _is_gateway_runtime_lock_active_strict
 from hermes_cli.config import load_config
 from hermes_cli.gateway_migrate import _home_env
-from hermes_cli.gateway_profile_lifecycle import profile_lifecycle
-from hermes_cli.profiles import profile_is_parked, profiles_to_serve
+from hermes_cli.profiles import parked_marker_path, profile_is_parked, profiles_to_serve
 from hermes_cli.version_info import get_code_identity
 
 
@@ -22,7 +22,24 @@ def fingerprint(*values):
     return sha256(json.dumps(values, separators=(",", ":")).encode()).hexdigest()
 
 
-def observe(home, name, profile):
+def owned_receipt(path, intent):
+    return bool(intent and not path.is_symlink() and path.is_file() and path.stat().st_size == len(intent)
+                and path.read_text(encoding="utf-8") == intent)
+
+
+def publish_park_marker(marker, intent):
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=marker.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        handle.write(intent)
+        handle.flush()
+        os.fsync(handle.fileno())
+    try:
+        os.link(temporary, marker)
+    finally:
+        temporary.unlink()
+
+
+def observe(home, name, profile, intent):
     pid_file = home / "gateway.pid"
     live = get_running_pid_identity_strict(pid_file)
     if not live:
@@ -47,10 +64,23 @@ def observe(home, name, profile):
     if home not in served:
         return None
     parked = profile_is_parked(profile)
-    if parked and profile not in served and not _is_gateway_runtime_lock_active_strict(profile / "gateway.lock"):
-        state = "parked"
-    elif not parked and profile in served:
+    marker = parked_marker_path(profile)
+    serving = profile / ".praxis-manager-serving"
+    if intent and serving.exists() and not owned_receipt(serving, intent):
+        return None
+    if parked:
+        if intent and not owned_receipt(marker, intent):
+            return None
+        if profile in served and intent:
+            state = "parking"
+        elif profile not in served and not _is_gateway_runtime_lock_active_strict(profile / "gateway.lock"):
+            state = "parked"
+        else:
+            return None
+    elif profile in served:
         state = "served"
+    elif owned_receipt(serving, intent):
+        state = "serving"
     else:
         return None
     work = query_gateway_control(home, "active-work", params={"profile": name})
@@ -71,26 +101,37 @@ def run(request):
     profile = (home / "profiles" / name).resolve(strict=True)
     if profile != home / "profiles" / name:
         return None
+    intent = request.get("intent")
+    if intent is not None and not re.fullmatch(r"[a-f0-9]{64}", intent):
+        return None
     with _home_env(home):
-        actual = observe(home, name, profile)
-    operation = request["operation"]
-    if operation == "observe" or not actual:
-        return actual
-    expected = request["owner"]
-    if any(actual[key] != expected.get(key) for key in ("binding", "incarnation")):
-        return None
-    if operation == "park" and actual["state"] == "served" and actual["idle"]:
-        command = "stop"
-    elif operation == "serve" and actual["state"] == "parked":
-        command = "start"
-    else:
-        return None
-    with _home_env(profile):
-        # Call only the named-profile lifecycle. An unhandled request must never reach service management.
-        if not profile_lifecycle(command, SimpleNamespace(interrupt=False)):
+        actual = observe(home, name, profile, intent)
+        operation = request["operation"]
+        if operation == "observe" or not actual:
+            return actual
+        expected = request["owner"]
+        if not intent or any(actual[key] != expected.get(key) for key in ("binding", "incarnation")):
             return None
-    with _home_env(home):
-        return observe(home, name, profile)
+        marker = parked_marker_path(profile)
+        serving = profile / ".praxis-manager-serving"
+        if operation == "park" and actual["state"] in ("served", "parking") and actual["idle"]:
+            # Hermes keeps this profile out of periodic rescans while the marker exists.
+            # The contents identify this handoff so another operator's park is never adopted.
+            if actual["state"] == "served":
+                publish_park_marker(marker, intent)
+            request_unserve_profile(home, name)
+        elif operation == "serve" and actual["state"] in ("parked", "serving"):
+            if actual["state"] == "parked":
+                if not owned_receipt(serving, intent):
+                    os.link(marker, serving)
+                marker.unlink()
+            request_serve_profile_hot(home, name)
+        elif operation == "finish" and actual["state"] == "served":
+            if owned_receipt(serving, intent):
+                serving.unlink()
+        else:
+            return None
+        return observe(home, name, profile, intent)
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ function fixture() {
       read: async () => structuredClone(owner),
       park: async () => { changes.push("park"); owner = { ...owner, state: "parked" }; },
       serve: async () => { changes.push("serve"); owner = { ...owner, state: "served" }; },
+      finish: async () => {},
     },
     credentials: {
       prepare: async () => ({ previous: "previous-credential-receipt", next: "next-credential-receipt" }),
@@ -79,6 +80,38 @@ test("ambiguous park and serve replies recover without sending either native act
   assert.equal(f.phase(), "staged");
   assert.equal((await f.run()).binding, "owned-profile");
   assert.deepEqual(f.changes, ["park", "stage", "serve", "publish"]);
+});
+
+test("the same intent can continue when a process exits between either marker write and its native verb", async () => {
+  const f = fixture();
+  const park = f.ports.owner.park;
+  const serve = f.ports.owner.serve;
+  f.ports.owner.park = async (...args) => {
+    if ((await f.ports.owner.read()).state === "parking") return park(...args);
+    f.changeOwner({ state: "parking" });
+    throw Error("Interrupted after writing the park marker.");
+  };
+  f.ports.owner.serve = async (...args) => {
+    if ((await f.ports.owner.read()).state === "serving") return serve(...args);
+    f.changeOwner({ state: "serving" });
+    throw Error("Interrupted after removing the park marker.");
+  };
+  await assert.rejects(f.run(), /Interrupted after writing/);
+  assert.equal(f.phase(), "planned");
+  await assert.rejects(f.run(), /Interrupted after removing/);
+  assert.equal(f.phase(), "staged");
+  assert.equal((await f.run()).binding, "owned-profile");
+  assert.deepEqual(f.changes, ["park", "stage", "serve", "publish"]);
+});
+
+test("an unproved park marker is never adopted for a planned handoff", async () => {
+  const f = fixture();
+  f.ports.owner.park = async () => { throw Error("The owner control call was interrupted."); };
+  await assert.rejects(f.run(), /interrupted/);
+  f.ports.owner.read = async () => undefined;
+  await assert.rejects(f.run());
+  assert.equal(f.phase(), "planned");
+  assert.deepEqual(f.changes, []);
 });
 
 test("an unverified replacement cannot publish, and a later retry does not resubmit it", async () => {
