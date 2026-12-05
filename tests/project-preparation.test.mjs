@@ -110,6 +110,23 @@ async function fixture(t, tool) {
   return { base, workspace, cache, checkout, count: () => downloads, npmrc, lockName, lock, projectManifest };
 }
 
+test("successful approved npm preparation can retain the private inventory of its new dependency root", { timeout: 25_000 }, async (t) => {
+  const { workspace, checkout, lockName, lock } = await fixture(t, "npm");
+  const path = await checkout("owned-npm-worker");
+  const owned = [];
+  const result = await prepareProject({ checkout: path, workspace, revision, mode: "compatible_downloads",
+    recordNpmInstall: (manifest) => owned.push(manifest),
+  }, async () => {}, () => {});
+  assert.equal(result.status, "prepared");
+  assert.equal(owned.length, 1, "the successful host-created install must have a private receipt");
+  assert.equal(owned[0].version, 1);
+  assert.ok(owned[0].logicalBytes > 0);
+  assert.ok(owned[0].entries.some(({ path, kind }) => path === `${dependency}/ready.txt` && kind === "file"));
+  assert.doesNotMatch(JSON.stringify(owned[0]), /fixture lifecycle|[A-Za-z]:\\\\/);
+  assert.deepEqual(await readFile(join(path, lockName)), lock);
+  assert.equal(result.npmInstall, undefined, "private filesystem identifiers must not enter the readiness response");
+});
+
 for (const tool of ["npm", "pnpm"]) {
   test(tool + " reuses a verified download across independently writable frozen installs",
     { timeout: 35_000, skip: tool === "pnpm" && process.env.PRAXIS_PROJECT_PNPM_LIVE !== "1" }, async (t) => {
