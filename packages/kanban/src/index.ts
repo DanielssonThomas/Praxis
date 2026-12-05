@@ -50,15 +50,19 @@ function hash(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
+export type ReviewedWorkerRuntime = { executable: string; releaseRoot: string; current(): Promise<boolean> };
+
 export class HermesKanban {
   readonly #executable: string;
   readonly #home: string;
   readonly #runtimeHome: string | undefined;
   readonly #board: string;
   readonly #releaseRoot: string | undefined;
+  readonly #reviewedRuntime: (() => ReviewedWorkerRuntime | null | undefined) | undefined;
 
-  constructor({ executable, home, runtimeHome, board = "default", releaseRoot }: {
+  constructor({ executable, home, runtimeHome, board = "default", releaseRoot, reviewedRuntime }: {
     executable: string; home: string; runtimeHome?: string; board?: string; releaseRoot?: string;
+    reviewedRuntime?: () => ReviewedWorkerRuntime | null | undefined;
   }) {
     const parsed = boardSchema.safeParse(board);
     if (!executable || !home || !parsed.success) {
@@ -69,6 +73,7 @@ export class HermesKanban {
     this.#runtimeHome = runtimeHome === undefined ? undefined : resolve(runtimeHome);
     this.#board = parsed.data;
     this.#releaseRoot = releaseRoot === undefined ? undefined : resolve(releaseRoot);
+    this.#reviewedRuntime = reviewedRuntime;
   }
 
   async list(): Promise<NativeTask[]> {
@@ -148,8 +153,11 @@ export class HermesKanban {
     env.HERMES_KANBAN_HOME = this.#home;
     env.HERMES_KANBAN_BOARD = this.#board;
     env.PRAXIS_KANBAN_HERMES_RECOVERY_ROOT = process.env.PRAXIS_KANBAN_HERMES_RECOVERY_ROOT;
-    if (this.#releaseRoot) env.HERMES_INSTALL_ROOT = this.#releaseRoot;
-    return new HermesTriageOwner(this.#executable, env);
+    const reviewed = this.#reviewedRuntime?.();
+    const releaseRoot = reviewed?.releaseRoot ?? this.#releaseRoot;
+    if (releaseRoot) env.HERMES_INSTALL_ROOT = releaseRoot;
+    const authorized = reviewed === null ? async () => false : reviewed?.current;
+    return new HermesTriageOwner(reviewed?.executable ?? this.#executable, env, authorized);
   }
 
   async supportsPreparedWorktrees(): Promise<boolean> {

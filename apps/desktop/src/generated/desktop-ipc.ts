@@ -29,7 +29,7 @@ export const commands = {
 	kanbanOpenIssue: (target: KanbanIssueTarget, options?: InvokeOptions) => typedError<null, KanbanError>(__TAURI_INVOKE("kanban_open_issue", { target }, options)),
 	unlockManager: (token: string, options?: InvokeOptions) => typedError<ManagerHistory_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_manager", { token }, options)),
 	managerCatalog: (kind: ManagerCatalogKind, options?: InvokeOptions) => typedError<ManagerCatalogEntry[], WorkflowError>(__TAURI_INVOKE("manager_catalog", { kind }, options)),
-	managerDispatcherTransfer: (approval: DispatcherTransferApproval | null, options?: InvokeOptions) => typedError<DispatcherTransferView, WorkflowError>(__TAURI_INVOKE("manager_dispatcher_transfer", { approval }, options)),
+	managerDispatcherTransfer: (approval: DispatcherTransferApproval | null, options?: InvokeOptions) => typedError<DispatcherTransferView_Serialize, WorkflowError>(__TAURI_INVOKE("manager_dispatcher_transfer", { approval }, options)),
 	managerWorkflow: (request: ManagerWorkflowRequest_Deserialize, options?: InvokeOptions) => typedError<ManagerWorkflowView_Serialize, WorkflowError>(__TAURI_INVOKE("manager_workflow", { request }, options)),
 	managerDelegation: (request: ManagerDelegationRequest_Deserialize, options?: InvokeOptions) => typedError<ManagerDelegationView_Serialize, WorkflowError>(__TAURI_INVOKE("manager_delegation", { request }, options)),
 	lockManager: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_manager", undefined, options),
@@ -628,7 +628,11 @@ export type DispatcherTransferApproval = {
 	proof: string,
 };
 
-export type DispatcherTransferView = { status: "review"; id: string; proof: string } | { status: "pending"; id: string; proof: string } | { status: "complete" };
+export type DispatcherTransferView = DispatcherTransferView_Serialize | DispatcherTransferView_Deserialize;
+
+export type DispatcherTransferView_Deserialize = { status: "review"; id: string; proof: string; verifiedWorkerRuntime?: boolean | null } | { status: "pending"; id: string; proof: string; verifiedWorkerRuntime?: boolean | null } | { status: "complete"; verifiedWorkerRuntime?: boolean | null };
+
+export type DispatcherTransferView_Serialize = { status: "review"; id: string; proof: string; verifiedWorkerRuntime?: boolean } | { status: "pending"; id: string; proof: string; verifiedWorkerRuntime?: boolean } | { status: "complete"; verifiedWorkerRuntime?: boolean };
 
 export type DisplayPreferences = DisplayPreferences_Serialize | DisplayPreferences_Deserialize;
 

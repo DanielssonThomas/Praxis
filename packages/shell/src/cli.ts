@@ -5,6 +5,7 @@ import { ApprovalError } from "@praxis/approvals";
 import type { TaskDelegation } from "@praxis/approvals";
 import { approvalRoutesFromEnv } from "@praxis/approvals/http";
 import { kanbanRoutesFromEnv } from "@praxis/kanban/http";
+import type { ReviewedWorkerRuntime } from "@praxis/kanban";
 import { readTicketEstimate } from "./ticket-forecast-queue.js";
 import { readSettings, settingsPath } from "@praxis/settings";
 import { serveSettings } from "@praxis/settings/http";
@@ -43,6 +44,7 @@ const desktopConnection: {
   workers?: WorkerProfileAuthority;
   jiraAdmission?: ReadHeldJiraAdmission;
   dispatcherTransfer?: DesktopDispatcherTransfer;
+  reviewedWorkerRuntime?(): ReviewedWorkerRuntime | null | undefined;
 } | undefined = desktopLaunch && process.env.PRAXIS_MANAGED_HOME
   ? await import(new URL("../../setup/desktop-setup-runtime.mjs", import.meta.url).href)
     .then(({ restoreDesktopConnection }) => restoreDesktopConnection(process.env.PRAXIS_MANAGED_HOME, mirrorChanges))
@@ -63,7 +65,7 @@ const loadJiraMcp: LoadJiraMcpImport | undefined = desktopLaunch && managedHome 
 } : undefined;
 const providerInvestigation = providerInvestigationRoutesFromEnv(loadJiraMcp);
 const hermesWorktrees = await hermesWorktreesFromEnv(desktopConnection?.workers, providerInvestigation?.workflow,
-  desktopConnection?.jiraAdmission);
+  desktopConnection?.jiraAdmission, desktopConnection?.reviewedWorkerRuntime);
 async function enrolledRuntime(request: Parameters<TaskDelegation["preview"]>[0]) {
   if (!hermesWorktrees || !await hermesWorktrees.applies(request)) return codex;
   if (await codex?.applies(request)) throw new ApprovalError("invalidated", "The task is enrolled in two worker runtimes.");

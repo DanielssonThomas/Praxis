@@ -4,12 +4,17 @@
   @if (review(); as observed) {
     @if (observed.status === "complete") {
       <p role="status">Prepared dispatch is assigned to the managed Worker.</p>
+      @if (observed.verifiedWorkerRuntime) { <p>The verified Hermes worker runtime owns prepared dispatch.</p> }
     } @else {
+      @if (observed.verifiedWorkerRuntime) {
+        <p>This review starts the managed Worker with the staged Hermes runtime and keeps the existing board, Manager connection, and work records.</p>
+      }
       @if (observed.status === "pending") {
         <p>Resume the approved transfer from its last verified step.</p>
       }
       <button praxisButton type="button" [disabled]="managerBusy() || transferBusy()" (click)="approve()">
-        {{ observed.status === "pending" ? "Resume approved transfer" : "Approve and transfer dispatch" }}
+        {{ observed.status === "pending" ? "Resume approved transfer" :
+          observed.verifiedWorkerRuntime ? "Approve verified worker runtime and transfer dispatch" : "Approve and transfer dispatch" }}
       </button>
     }
   } @else {

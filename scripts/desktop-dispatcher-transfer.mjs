@@ -34,15 +34,16 @@ function originalOwners(state) {
   };
 }
 
-function fingerprint(scope, owners) {
-  return createHash("sha256").update(JSON.stringify([scope, owners])).digest("hex");
+function fingerprint(scope, owners, workerRuntime) {
+  const review = workerRuntime === undefined ? [scope, owners] : [scope, owners, workerRuntime];
+  return createHash("sha256").update(JSON.stringify(review)).digest("hex");
 }
 
-export async function reviewDispatcherTransfer(scope, { verifyScope, native }) {
+export async function reviewDispatcherTransfer(scope, { verifyScope, native, workerRuntime }) {
   verifyScope(scope);
   const owners = originalOwners(await native.read());
   verifyScope(scope);
-  return { board: owners.board, proof: fingerprint(scope, owners) };
+  return { board: owners.board, proof: fingerprint(scope, owners, workerRuntime) };
 }
 
 function originalRole(state, intent, which) {
@@ -52,7 +53,8 @@ function originalRole(state, intent, which) {
 function replacementRole(state, intent, which) {
   const role = state[which];
   return role.state === "ready" && role.incarnation !== intent.owners[which].incarnation &&
-    typeof role.incarnation === "string" && role.incarnation.length > 0 && role.startIntent === intent.id;
+    typeof role.incarnation === "string" && role.incarnation.length > 0 && role.startIntent === intent.id &&
+    (which !== "worker" || intent.workerRuntime === undefined || role.runtime === intent.workerRuntime);
 }
 
 function holdsPause(state, intent) {
@@ -68,19 +70,19 @@ function transferred(state, intent) {
 // The local operator supplies the reviewed proof, and a durable journal serializes the whole
 // transition. Native ports must compare each observation again at mutation admission, while
 // guarding the exact process, board, and owned pause receipt for that action.
-export async function applyDispatcherTransfer({ id, scope, proof }, { journal, verifyScope, native }) {
+export async function applyDispatcherTransfer({ id, scope, proof }, { journal, verifyScope, native, workerRuntime }) {
   requireEvidence(typeof id === "string" && id.length > 0 && typeof scope === "string" && scope.length > 0);
   const authorize = () => verifyScope(scope);
   return journal.withWriter(async () => {
     authorize();
     let intent = await journal.read();
     if (intent) {
-      requireEvidence(intent.id === id && intent.scope === scope && intent.proof === proof);
+      requireEvidence(intent.id === id && intent.scope === scope && intent.proof === proof && intent.workerRuntime === workerRuntime);
     } else {
       const owners = originalOwners(await native.read());
-      requireEvidence(fingerprint(scope, owners) === proof);
+      requireEvidence(fingerprint(scope, owners, workerRuntime) === proof);
       authorize();
-      intent = { id, scope, proof, owners, phase: "planned" };
+      intent = { id, scope, proof, owners, phase: "planned", ...(workerRuntime !== undefined && { workerRuntime }) };
       await journal.write(intent);
     }
     const receipt = { board: intent.owners.board, dispatcher: intent.owners.worker.binding };
