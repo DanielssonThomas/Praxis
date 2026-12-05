@@ -21,6 +21,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { delegationRequest } from '../packages/shell/dist/task-approval.js';
 import { gitDirectoryAnchor, readGitLayout } from "../packages/shell/dist/git-layout.js";
 import { HermesWorktreeService } from "../packages/shell/dist/hermes-worktrees.js";
+import { resolveManagerResource } from "../packages/shell/dist/manager-resources.js";
 import { OverviewService } from "../packages/shell/dist/overview-server.js";
 import { workerApplicationSource } from "../packages/shell/dist/worker-worktree-git.js";
 import { createDailyPlanDelegation, localDelegationActor, managerDelegationRoutesFromEnv } from "../packages/shell/dist/manager-delegation.js";
@@ -217,6 +218,16 @@ test("the Manager discovers exact approved workers without inheriting their repo
   assert.deepEqual([row.taskId, row.sessionId, row.cardId], [created.taskId, created.sessionId, record.native.taskId]);
   const inspect = async () => (await call(manager, "inspect_workspace_worker", { sessionId: row.sessionId })).structuredContent;
   const detail = await inspect();
+  const unavailableCard = { kind: "unavailable", resource: "session" };
+  const readCard = (sessionId, kanban = f.managedKanban, principal = f.discoveryPrincipal) => {
+    const grant = f.currentGrants().find(entry => entry.principalId === f.discoveryPrincipal);
+    return resolveManagerResource(f.store, {}, grant, { kind: "session", id: sessionId }, {
+      principalId: principal, board: { ...f.managedBoard, identity: kanban.PRAXIS_KANBAN_WORKTREE_IDENTITY },
+    });
+  };
+  assert.deepEqual(await readCard(row.sessionId), { kind: "session", session: f.store.getSession(row.sessionId), status: "unknown" });
+  assert.deepEqual(await readCard(row.sessionId, f.managedKanban, "principal_other"), unavailableCard);
+  assert.deepEqual(await readCard("session_unrelated"), unavailableCard);
   assert.equal(detail.worker.runtime.provenance, "cached");
   assert.equal(detail.worker.runtime.runId, undefined);
   assert.equal(detail.worker.assignment.approvalId.length > 0, true);
@@ -278,6 +289,7 @@ test("the Manager discovers exact approved workers without inheriting their repo
   const foreign = await f.addWorkspace("Foreign discovery scope");
   assert.deepEqual((await list()).workers, []);
   assert.deepEqual(await visible(), []);
+  assert.deepEqual(await readCard(row.sessionId), unavailableCard);
   assert.equal((await inspect()).code, "forbidden");
   f.store.workspaces.registerRepositories(foreign, [{ path: f.repository, label: "Fixture", alias: "Fixture", remoteKey: null,
     repositoryAnchor: f.layout.repositoryAnchor, checkoutAnchor: f.layout.checkoutAnchor, checkoutRootAnchor: f.layout.checkoutRootAnchor }]);
@@ -321,12 +333,16 @@ test("the Manager discovers exact approved workers without inheriting their repo
       const exact = (await call(replacement, "inspect_workspace_worker", { sessionId: workers[0].sessionId })).structuredContent;
       assert.equal(exact.worker.cardId, record.native.taskId);
       assert.equal(exact.worker.assignment.ownerBinding, "previous_verified");
+      assert.deepEqual(await readCard(row.sessionId, replacementKanban), {
+        kind: "session", session: f.store.getSession(row.sessionId), status: "blocked",
+      });
       assert.equal((await call(replacement, "inspect_workspace_worker", { sessionId: foreignAttempt.sessionId })).structuredContent.code, "forbidden");
       const owner = new DatabaseSync(nativePath);
       const assertUnproven = async () => {
         const { workers, unavailablePreviousBindings } = (await call(replacement, "list_workspace_workers", {})).structuredContent;
         assert.deepEqual(workers, []);
         assert.equal(unavailablePreviousBindings.count, 1);
+        assert.deepEqual(await readCard(row.sessionId, replacementKanban), unavailableCard);
         assert.equal((await call(replacement, "inspect_workspace_worker", { sessionId: row.sessionId })).structuredContent.code, "forbidden");
       };
       try {
@@ -405,6 +421,9 @@ test("the Manager discovers exact approved workers without inheriting their repo
           assert.match(pane.runtime.snapshot.output.reason, /has not been submitted/);
           const { worker } = (await call(replacement, "inspect_workspace_worker", { sessionId })).structuredContent;
           assert.equal(worker.dispatch, "unsubmitted");
+          assert.deepEqual(await readCard(sessionId, replacementKanban), {
+            kind: "session", session: f.store.getSession(sessionId), status: "unknown",
+          });
           assert.equal(worker.runtime.provenance, "unavailable");
           assert.equal(worker.runtime.status, "unknown");
           assert.equal(worker.cardId, undefined);
