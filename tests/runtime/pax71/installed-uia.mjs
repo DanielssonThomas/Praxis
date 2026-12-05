@@ -139,7 +139,7 @@ try {
   await pause(4500);
   const offline=await sample("gateway stopped","02-outage.png");
   assert.ok(!offline.managerReachable && !offline.pane && !offline.expand && !offline.command && !offline.lock);
-  if(expectation==="green") assert.ok(offline.overview && offline.reconnecting && !offline.setup);
+  if(expectation==="green") assert.ok(offline.overview && offline.reconnecting && offline.health && !offline.setup);
   else assert.ok(offline.setup && !offline.reconnecting);
   startGateway();
   await until(gatewayAvailable,"The same Manager did not return after restart",45000);

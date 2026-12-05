@@ -16,8 +16,8 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 30
     env:
-      PRAXIS_EXPECTED_RELEASE_SOURCE: '338786b2e8791a5bf9652eef0bfbe4eca4a069e4'
-      PRAXIS_EXPECTED_OUTCOME: red
+      PRAXIS_EXPECTED_RELEASE_SOURCE: '98ad95e8b7540fe216a3b93ac3ef99d08b668810'
+      PRAXIS_EXPECTED_OUTCOME: green
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
