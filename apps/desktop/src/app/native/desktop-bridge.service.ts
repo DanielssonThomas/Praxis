@@ -13,6 +13,7 @@ export type {
   ManagerFrame, ManagerMessage, ManagerResource, ManagerTurnRequest, ManagerWorkspaceInit,
   ManagerWorkflowRequest_Deserialize, ManagerWorkflowView_Serialize, WorkflowConcern, WorkflowProposal, WorkflowReviewState, WorkflowSource,
   OperationFeed, OperationObservation, OperatorDecision, OverviewPane, OverviewProjection, SessionControl, SessionControlRequest,
+  PresentationOffer, PresentationOperation,
   SetupAgentImportChoice, SetupAgentImportPreview, SetupAgentImportSource, SetupCodexStatus, SetupConnectionTest, SetupEffort,
   SetupEnvironment, SetupInventory, SetupModelChoice, SetupProviderKind,
   SetupProgress, SetupProviderPage, UsageMeasurement, WorkflowError,
@@ -97,6 +98,8 @@ export class DesktopBridge {
   readonly managerWorkflow = commands.managerWorkflow;
   readonly managerDelegation = commands.managerDelegation;
   readonly managerCatalog = commands.managerCatalog;
+  readonly readManagerBriefing = commands.readManagerBriefing;
+  readonly confirmManagerBriefing = commands.confirmManagerBriefing;
   readonly lockManager = commands.lockManager;
   readonly resetManager = commands.resetManager;
   readonly unlockOverview = commands.unlockOverview;
@@ -110,6 +113,7 @@ export class DesktopBridge {
   readonly readActivity = commands.readActivity;
   readonly readActivityOperations = (operationId?: string) => commands.readActivityOperations(operationId ?? null);
   readonly observeRead = commands.observeRead;
+  readonly exchangeDesktopPresentation = commands.exchangeDesktopPresentation;
   readonly inspectActivity = commands.inspectActivity;
   readonly decideActivity = commands.decideActivity;
   readonly kanbanList = commands.kanbanList;

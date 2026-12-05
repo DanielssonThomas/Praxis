@@ -48,3 +48,5 @@ The briefing shows the selected workspace and up to one eligible held-ticket pre
 ## Verification
 
 Run `npm test` for claim, retry and failure cases. After building, set `PRAXIS_HERMES_BIN` to pinned Hermes Agent v0.23.3 and run `npm run test:management:live`. The isolated loopback fixture verifies actual MCP worker reports, denied native background action requests, independent foreground progress, restart and separate metering.
+
+When a briefing is due, open Manager to see the workspace handover and the proposed ticket. Choose **Yes, request review** on that ticket to queue its exact preview in Activity. Review the request there. The chat action expires with the planning window and becomes unavailable if the selected workspace or Manager generation changes.

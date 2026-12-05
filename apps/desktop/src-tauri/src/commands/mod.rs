@@ -1,8 +1,10 @@
 pub(crate) mod activity;
+mod desktop_presentation;
 pub(crate) mod host;
 pub(crate) mod jira_investigation;
 mod kanban;
 pub(crate) mod manager;
+mod manager_briefing;
 pub(crate) mod overview;
 mod provider_investigation;
 mod reports;
@@ -40,6 +42,8 @@ pub(crate) fn registry() -> Builder<Wry> {
             kanban::kanban_open_issue,
             manager::unlock_manager,
             manager::manager_catalog,
+            manager_briefing::read_manager_briefing,
+            manager_briefing::confirm_manager_briefing,
             manager::manager_workflow,
             manager::manager_delegation,
             manager::lock_manager,
@@ -58,6 +62,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             activity::observe_read,
             activity::inspect_activity,
             activity::decide_activity,
+            desktop_presentation::exchange_desktop_presentation,
             reports::unlock_reports,
             reports::lock_reports,
             reports::read_reports,

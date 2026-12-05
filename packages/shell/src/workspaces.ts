@@ -138,11 +138,15 @@ export function workspaceRoutesFromEnv() {
     if ((active && active.database !== database) || current.grants.some(({ tokenDigest }) => tokenDigest === digest)) {
       throw new WorkspaceRequestError(503, "The workspace authority is unavailable.");
     }
-    return database;
+    return { database, grants: current.grants };
+  }
+
+  function currentAuthority() {
+    return authorityDatabase(readFileSync(configuredAuthority, "utf8")).grants;
   }
 
   async function loadRegistry() {
-    const database = authorityDatabase(await readFile(configuredAuthority, "utf8"));
+    const { database } = authorityDatabase(await readFile(configuredAuthority, "utf8"));
     active ??= { database, store: new OperationalStore(database) };
     return active.store.workspaces;
   }
@@ -500,5 +504,11 @@ export function workspaceRoutesFromEnv() {
     },
     enrollmentPending: async () => (await loadRegistry()).enrollmentPending(),
     selectedForManager, resetScope,
+    async presentationScope() {
+      const { handover, binding, verify } = await resetScope();
+      if (!handover || !active) return;
+      verify();
+      return { workspaceId: workspaceIdSchema.parse(handover.workspaceId), binding, verify, store: active.store, currentAuthority };
+    },
   };
 }

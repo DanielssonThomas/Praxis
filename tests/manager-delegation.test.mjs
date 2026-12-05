@@ -2046,7 +2046,7 @@ test("exact briefing consent reuses one existing held-card Activity review acros
       preview: () => f.runtime.dailyDispatchPreview(),
       review: overview.briefingReview,
     });
-    const foreground = managerForegroundFromEnv(settings, undefined, undefined, undefined, undefined, undefined, workspaces.resetScope, briefing);
+    const foreground = managerForegroundFromEnv(settings, undefined, undefined, undefined, undefined, undefined, workspaces.resetScope, undefined, briefing);
     const server = createServer((request, response) => void foreground.serve(request, response));
     server.listen(0, "127.0.0.1");
     await once(server, "listening");

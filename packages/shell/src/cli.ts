@@ -26,6 +26,7 @@ import { providerInvestigationRoutesFromEnv } from "./provider-investigation.js"
 import { managerKnowledgeBriefing, projectKnowledgeRoutesFromEnv } from "./project-knowledge.js";
 
 import { desktopSystemHealth } from "./system-health.js";
+import { desktopPresentationRoutes } from "./desktop-presentation.js";
 import { mirrorChanges } from "./jira-investigation.js";
 
 import type { ManagerWorkspaceAccess } from "./manager-resources.js";
@@ -187,9 +188,11 @@ const systemHealth = desktopLaunch && desktopSystemHealth({
   worktreesEnabled: Boolean(hermesWorktrees), approvalsEnabled: Boolean(activity),
   boardEnabled: Boolean(kanban), reportsEnabled: Boolean(reports),
 });
+const presentation = desktopLaunch && desktopPresentationRoutes(config, workspaces, managerStatus);
 
 async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
   if (systemHealth && await systemHealth(request, response)) return;
+  if (presentation && await presentation.serve(request, response)) return;
   if (desktopLaunch && request.url === "/api/desktop/status") {
     if (request.method !== "GET") {
       response.writeHead(405, { Allow: "GET" }).end();
@@ -271,6 +274,7 @@ server.once("close", () => {
   hermesWorktrees?.close();
   managerDelegation?.close();
   reports?.close();
+  if (presentation) presentation.close();
   workspaces?.close();
   providerInvestigation?.close();
   projectKnowledge?.close();

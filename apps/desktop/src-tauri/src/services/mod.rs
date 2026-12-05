@@ -1,10 +1,12 @@
 pub(crate) mod activity;
 mod browser;
+pub(crate) mod desktop_presentation;
 pub(crate) mod host_diagnostics;
 pub(crate) mod host_http;
 pub(crate) mod kanban;
 pub(crate) mod local_host;
 pub(crate) mod manager;
+pub(crate) mod manager_briefing;
 pub(crate) mod overview;
 pub(crate) mod project_knowledge;
 pub(crate) mod provider_investigation;
