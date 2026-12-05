@@ -5,7 +5,7 @@ import { desktopBrowserSelector, runBrowser } from './praxis-worker-browser-chec
 import { runNative } from './praxis-worker-native-checks.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { closeSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 
 const source = process.cwd(), revision = process.argv[2];
@@ -19,6 +19,44 @@ const git = (...args) => execFileSync(join(gitDir,'git.exe'), ['--no-replace-obj
 function directory(path) {
   assert.equal(relative(path,realpathSync.native(path)), '', 'Redirected directory');
   for (let p = path; dirname(p) !== p; p = dirname(p)) assert.ok(lstatSync(p).isDirectory(), 'Not a plain directory');
+}
+function directoryIdentity(path) {
+  directory(path);
+  const info = lstatSync(path,{bigint:true});
+  assert.ok(info.ino,'Directory identity is unavailable');
+  return [info.dev,info.ino,info.birthtimeNs].join('/');
+}
+function compactScratch(run, scratch, owned) {
+  const names = scratch.map(({name}) => name);
+  const removed = [];
+  const requireTarget = ({name,path,identity}) => {
+    owned();
+    assert.equal(relative(run,path),name,'Scratch is outside the check run');
+    assert.equal(directoryIdentity(path),identity,'Scratch directory replaced');
+  };
+  try { scratch.forEach(requireTarget); }
+  catch { return {status:'retained',reason:'ownership-unverified',removed,pending:names}; }
+  try {
+    for (const entry of scratch) {
+      requireTarget(entry);
+      rmSync(entry.path,{recursive:true});
+      removed.push(entry.name);
+    }
+    return {status:'compacted',removed,pending:[]};
+  } catch {
+    return {status:'incomplete',reason:'scratch-removal-failed',removed,pending:names.filter(name=>!removed.includes(name))};
+  }
+}
+function recordScratchRetention(run, scratch, outcome) {
+  const fd = openSync(join(run,'scratch-retention.jsonl'),'wx');
+  const append = entry => {
+    writeFileSync(fd,JSON.stringify({schemaVersion:1,...entry})+'\n');
+    fsyncSync(fd);
+  };
+  try {
+    append({status:'pending',removed:[],pending:scratch.map(({name})=>name)});
+    append(outcome());
+  } finally { closeSync(fd); }
 }
 function head() {
   assert.equal(git('rev-parse','HEAD'),revision,'Revision must be the current local commit');
@@ -56,6 +94,8 @@ function materialize(build) {
 async function run() {
   assert.ok(process.platform==='win32' && /^[A-Z]:\\/i.test(source), 'Use a prepared local Windows worktree');
   const options = process.argv.slice(3);
+  const keepScratch = options.at(-1) === '--keep-scratch';
+  if (keepScratch) options.pop();
   const browser = options.at(-2) === '--browser';
   const selector = browser ? options.pop() : undefined;
   if (browser) {
@@ -64,7 +104,7 @@ async function run() {
   }
   const native = !browser && options.length === 1 && options[0] === '--native';
   const checkpoint = options.length === 3 && options[0] === '--checkpoint';
-  assert.ok(native || checkpoint || options.length === 0, 'Expected a full revision, optionally --native or --checkpoint <capture-id> <input-digest>, and an optional --browser <desktop-test>');
+  assert.ok(native || checkpoint || options.length === 0, 'Expected a full revision, optionally --native or --checkpoint <capture-id> <input-digest>, an optional --browser <desktop-test>, and an optional final --keep-scratch');
   assert.match(revision,/^[0-9a-f]{40}$/);
   const [, captureId, digest] = options;
   if (checkpoint) { assert.match(captureId,/^[0-9a-f]{64}$/); assert.match(digest,/^[0-9a-f]{64}$/); }
@@ -77,10 +117,15 @@ async function run() {
   head();
   const root = join(managed,'artifacts'); directory(root);
   assert.equal(lstatSync(root,{bigint:true}).dev,lstatSync(source,{bigint:true}).dev,'Artifacts must share the worktree volume');
-  const run = mkdtempSync(join(root,'checks-')); directory(run);
-  const identity = lstatSync(run,{bigint:true});
-  const owned = () => { directory(run); const current=lstatSync(run,{bigint:true}); assert.ok(identity.ino && current.ino===identity.ino && current.dev===identity.dev,'Validation directory replaced'); };
-  const build = join(run,'src'), tmp = join(run,'tmp'), receiptPath = join(run,'receipt.json');
+  const rootIdentity = directoryIdentity(root);
+  const run = mkdtempSync(join(root,'checks-'));
+  const identity = directoryIdentity(run);
+  const owned = () => {
+    assert.equal(directoryIdentity(root),rootIdentity,'Validation artifacts root replaced');
+    assert.equal(directoryIdentity(run),identity,'Validation directory replaced');
+  };
+  const build = join(run,'src'), tmp = join(run,'tmp'), npmCache = join(run,'npm-cache'), receiptPath = join(run,'receipt.json');
+  let scratch;
   const receipt = { revision, ...(checkpoint && {kind:'worker_outcome', captureId, digest}),
     ...(browser && {mode:'browser', selector}), status:'failed', checks:[] };
   const guard = () => { owned(); directory(build); directory(tmp); head(); };
@@ -96,6 +141,13 @@ async function run() {
   };
   try {
     mkdirSync(build); mkdirSync(tmp);
+    if (!native && !browser) {
+      mkdirSync(npmCache);
+      scratch = ['npm-cache','tmp','src'].map(name => {
+        const path = join(run,name);
+        return {name,path,identity:directoryIdentity(path)};
+      });
+    }
     if (checkpoint) {
       capture((path,data)=>{
         const dest=join(build,path); mkdirSync(dirname(dest),{recursive:true}); writeFileSync(dest,data,{flag:'wx'});
@@ -106,7 +158,7 @@ async function run() {
     assert.equal(JSON.parse(readFileSync(join(build,'package.json'),'utf8')).name,'praxis');
     const npm = resolve(dirname(process.execPath),'node_modules/npm/bin/npm-cli.js');
     const childEnv = {...env, CI:'true', HOME:tmp, USERPROFILE:tmp, LOCALAPPDATA:tmp, APPDATA:tmp, TEMP:tmp,TMP:tmp,TMPDIR:tmp,
-      npm_config_cache:join(run,'npm-cache'),npm_config_userconfig:join(tmp,'user.npmrc'),npm_config_globalconfig:join(tmp,'global.npmrc')};
+      npm_config_cache:npmCache,npm_config_userconfig:join(tmp,'user.npmrc'),npm_config_globalconfig:join(tmp,'global.npmrc')};
     if (native) runNative({build, run, childEnv, receipt, directory, guard});
     else if (browser) {
       try {
@@ -124,6 +176,21 @@ async function run() {
       assert.equal(result.status,0,`Check failed; see ${log}`);
     }
     head(); receipt.status='passed';
-  } finally { owned(); writeFileSync(receiptPath,JSON.stringify(receipt,null,2)+'\n',{flag:'wx'}); console.log(receiptPath); }
+  } finally {
+    owned();
+    writeFileSync(receiptPath,JSON.stringify(receipt,null,2)+'\n',{flag:'wx',flush:true});
+    if (scratch) {
+      try {
+        recordScratchRetention(run,scratch,() => {
+          if (receipt.status === 'passed' && !keepScratch) return compactScratch(run,scratch,owned);
+          const reason = receipt.status === 'passed' ? 'requested' : 'verification-failed';
+          return {status:'retained',reason,removed:[],pending:scratch.map(({name})=>name)};
+        });
+      } catch {
+        console.warn('Could not write scratch retention evidence. The verification receipt is available.');
+      }
+    }
+    console.log(receiptPath);
+  }
 }
 try { await run(); } catch(error) { console.error(error.message); process.exitCode=1; }
