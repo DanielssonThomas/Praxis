@@ -35,6 +35,7 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
   let enrollmentPending = false;
   let diagnosticsCalls = 0;
   let offer = null;
+  let displayedQuestion = null;
   let automatic = true;
   let presentationPolls = 0;
   const presentationReceipts = [];
@@ -61,7 +62,8 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
     get approved() { return approved; },
     get statusChecks() { return statusChecks; },
     get diagnosticsCalls() { return diagnosticsCalls; },
-    present(request, auto = true) { offer = request; automatic = auto; },
+    present(request, auto = true) { offer = request; automatic = auto; displayedQuestion = null; },
+    revokeQuestionPresentation() { offer = null; displayedQuestion = null; },
     get presentationPolls() { return presentationPolls; },
     presentationReceipts,
   };
@@ -110,10 +112,12 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
           const { kind, submissionId, status } = args.operation;
           if (kind === "poll") {
             presentationPolls += 1;
-            return { accepted: connected, offer: connected ? offer : null, automatic };
+            return { accepted: connected, offer: connected ? offer : null, displayedQuestion: connected ? displayedQuestion : null, automatic };
           }
           if (kind === "acknowledge") {
             presentationReceipts.push({ submissionId, status });
+            if (offer?.submissionId === submissionId && offer.target === "worker_question" && status === "displayed") displayedQuestion = submissionId;
+            if (displayedQuestion === submissionId && status === "dismissed") displayedQuestion = null;
             if (offer?.submissionId === submissionId) offer = null;
           }
           return { accepted: connected, offer: null, automatic };
@@ -209,6 +213,37 @@ function form(page, view) {
 function content(page, view) {
   return page.getByText(views[view].content, { exact: true });
 }
+
+test("the presented worker question is read-only text and closes when its scoped display is revoked", async (t) => {
+  const page = await start(t, "worker-question-presentation", "#/manager");
+  const text = "Use <button>the first fixture</button> or wait for approval?";
+  const present = (submissionId, automatic) => page.evaluate(({ submissionId, automatic, text }) => {
+    window.workspaceFixture.present({ submissionId, workspaceId: "workspace_fixture", target: "worker_question", reviewId: null,
+      questionId: "event_exact_question", question: { sessionId: "session_question_worker", worker: "Review worker", message: text } }, automatic);
+  }, { submissionId, automatic, text });
+  const pending = page.getByRole("complementary", { name: "Manager presentation request" });
+  const card = page.getByRole("complementary", { name: "Worker question", exact: true });
+
+  await present("fixture-question-manual", false);
+  await pending.getByText("Worker question requested").waitFor();
+  assert.equal(await page.getByText(text, { exact: true }).count(), 0);
+  await pending.getByRole("button", { name: "Open", exact: true }).click();
+  await card.getByText("Review worker", { exact: true }).waitFor();
+  await card.getByText(text, { exact: true }).waitFor();
+  assert.equal(await card.getByRole("button", { name: "the first fixture" }).count(), 0);
+  assert.match(page.url(), /#\/manager$/);
+  await card.getByRole("button", { name: "Dismiss" }).click();
+  await card.waitFor({ state: "hidden" });
+
+  await present("fixture-question-revoked", true);
+  await card.getByText(text, { exact: true }).waitFor();
+  await page.evaluate(() => window.workspaceFixture.revokeQuestionPresentation());
+  await card.waitFor({ state: "hidden" });
+  assert.deepEqual(await page.evaluate(() => window.workspaceFixture.presentationReceipts), [
+    { submissionId: "fixture-question-manual", status: "displayed" }, { submissionId: "fixture-question-manual", status: "dismissed" },
+    { submissionId: "fixture-question-revoked", status: "displayed" },
+  ]);
+});
 
 test("desktop presentation respects the modal, saved preference, workspace guard and editor drafts", async (t) => {
   const page = await start(t, "desktop-presentation", "#/manager");

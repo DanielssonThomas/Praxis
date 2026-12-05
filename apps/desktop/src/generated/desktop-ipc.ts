@@ -2189,6 +2189,8 @@ export type PresentationOffer_Deserialize = {
 	submissionId: string,
 	target: PresentationTarget,
 	reviewId?: string | null,
+	questionId?: string | null,
+	question?: PresentationQuestion | null,
 };
 
 export type PresentationOffer_Serialize = {
@@ -2196,25 +2198,35 @@ export type PresentationOffer_Serialize = {
 	submissionId: string,
 	target: PresentationTarget,
 	reviewId: string | null,
+	questionId: string | null,
+	question: PresentationQuestion | null,
 };
 
 export type PresentationOperation = { kind: "poll"; desktopId: string } | { kind: "leave"; desktopId: string } | { kind: "acknowledge"; desktopId: string; submissionId: string; status: PresentationAcknowledgment };
+
+export type PresentationQuestion = {
+	sessionId: string,
+	worker: string,
+	message: string,
+};
 
 export type PresentationState = PresentationState_Serialize | PresentationState_Deserialize;
 
 export type PresentationState_Deserialize = {
 	offer?: PresentationOffer_Deserialize | null,
+	displayedQuestion?: string | null,
 	automatic: boolean,
 	accepted: boolean,
 };
 
 export type PresentationState_Serialize = {
 	offer: PresentationOffer_Serialize | null,
+	displayedQuestion: string | null,
 	automatic: boolean,
 	accepted: boolean,
 };
 
-export type PresentationTarget = "manager" | "overview" | "today" | "kanban" | "reports" | "setup" | "health" | "settings" | "activity" | "activity_review";
+export type PresentationTarget = "manager" | "overview" | "today" | "kanban" | "reports" | "setup" | "health" | "settings" | "activity" | "activity_review" | "worker_question";
 
 export type ProjectCacheUse = "cold" | "warm";
 

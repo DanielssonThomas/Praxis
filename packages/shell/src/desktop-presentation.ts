@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
-import { desktopPresentationAllowed } from "@praxis/mcp";
+import { desktopPresentationAllowed, desktopPresentationQuestion } from "@praxis/mcp";
 import { readSettings } from "@praxis/settings";
 import type { DesktopPresentationRequest } from "@praxis/state";
 import { z } from "zod";
@@ -58,10 +58,17 @@ export function desktopPresentationRoutes(settings: string, workspaces: ReturnTy
         return grant !== undefined && desktopPresentationAllowed(store, grant, candidate);
       };
       const presentation = store.desktopPresentation;
+      // Prepare lazy owner tables before the presentation transaction revalidates a question.
+      void store.workerWorktrees;
+      void store.managerDelegations;
       if (data.kind === "poll") {
         const lease = presentation.poll(desktop, workspaceId, binding, authorized);
         if (lease) active = { desktop, release: () => presentation.leave(desktop) };
-        send(response, 200, { offer: lease?.offer ?? null, automatic, accepted: Boolean(lease) });
+        const offered = lease?.offer;
+        const current = offered && desktopPresentationQuestion(store, offered);
+        const offer = offered?.target === "worker_question" ? (current ? { ...offered, question: current.question } : null) : offered ?? null;
+        verify();
+        send(response, 200, { offer, displayedQuestion: lease?.displayedQuestion, automatic, accepted: Boolean(lease) });
       } else {
         const accepted = presentation.acknowledge(desktop, workspaceId, binding, data.submissionId, data.status, authorized);
         send(response, 200, { offer: null, automatic, accepted });

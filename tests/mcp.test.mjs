@@ -186,17 +186,21 @@ test("desktop presentation requires the exact live grant, workspace, target and 
   assert.equal((await acknowledge(4, "dismissed")).accepted, true);
   assert.equal((await read(4)).status, "dismissed");
 
-  const seedReview = (id, workspace, task) => {
+  const seedReview = (id, workspace, task, prepared = {}) => {
     const target = { kind: "task", id: task.id };
     const event = { schemaVersion: 1, id, kind: "action.requested", occurredAt, subject: target,
       details: { type: "action_request", actorId: "principal_praxis_local_delegation", action: {
         schemaVersion: 1, id: `action_${id}`, kind: "task.delegate", target,
       } } };
     store.appendEvent(event);
-    store.managerDelegations.insert({ requestId: id, workspaceId: workspace, taskId: task.id });
+    store.managerDelegations.insert({ requestId: id, workspaceId: workspace, taskId: task.id, ...prepared });
     return event;
   };
-  const review = seedReview("event_presentation_review", workspaceId, task);
+  const workspace = store.workspaces.requireSelected(workspaceId);
+  const source = { workspaceId, workspaceRoot: workspace.root, repositoryId: "fixture-repository", checkoutId: "fixture-checkout" };
+  const review = seedReview("event_presentation_review", workspaceId, task, {
+    sessionId: session.id, repositoryId: source.repositoryId, checkoutId: source.checkoutId,
+  });
   const outsideReview = seedReview("event_foreign_review", otherWorkspace, otherTask);
   assert.equal((await request(9, "activity_review", { reviewId: outsideReview.id })).structuredContent.code, "forbidden");
   assert.equal(await status(9, "activity_review", { reviewId: review.id }), "pending");
@@ -205,17 +209,13 @@ test("desktop presentation requires the exact live grant, workspace, target and 
   assert.deepEqual(store.getEvent(review.id), review);
   assert.deepEqual(store.eventsFor(review.details.action.id), []);
 
-  const workspace = store.workspaces.requireSelected(workspaceId);
-  const requestId = "event_question_preparation";
-  const source = { workspaceId, workspaceRoot: workspace.root, repositoryId: "fixture-repository", checkoutId: "fixture-checkout" };
+  const requestId = review.id;
   assert.ok(store.workerWorktrees.reserve({ schemaVersion: 1, id: "fixture-question-worker", requestId, taskId: task.id,
     sessionId: session.id, path: join(workspace.root, "worktree"), assignee: "fixture", source,
     preparation: "ready", dispatch: "queued" }));
-  store.managerDelegations.insert({ requestId, workspaceId, taskId: task.id, sessionId: session.id,
-    repositoryId: source.repositoryId, checkoutId: source.checkoutId });
   const message = "May I use the first fixture? <working-notes>";
   const question = (await call(denied, "report_worker", { sessionId: session.id, phase: "question", message,
-    occurredAt, submissionId: uuid(120) })).structuredContent.event;
+    occurredAt, submissionId: "event_fixture_presented_question" })).structuredContent.event;
   assert.equal(question.kind, "worker.question");
   assert.equal((await request(20, "worker_question", { questionId: review.id })).structuredContent.code, "forbidden");
   assert.equal((await request(21, "worker_question", { questionId: question.id, workspaceId: otherWorkspace })).structuredContent.code, "forbidden");

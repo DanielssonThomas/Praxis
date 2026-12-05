@@ -44,7 +44,7 @@ For native inspection, set `PRAXIS_HERMES_ORIGIN` and `PRAXIS_HERMES_API_KEY` in
 | `report_worker` | Record a progress, result or blocked event for a session with `canReport`. |
 | `list_worker_reports` | Read a bounded page of recorded progress, questions, blockers and results for a granted task and session. [Worker reports and controls](worker-controls.md#read-recorded-reports) |
 | `request_action` | Persist a pending action request for a granted kind and target. The [approval service](approvals.md) owns execution. |
-| `request_desktop_presentation` | Ask the open operator desktop to show an explicitly granted view, Activity, or a scoped Activity review. |
+| `request_desktop_presentation` | Ask the open operator desktop to show an explicitly granted view, Activity, a scoped Activity review, or an exact worker question. |
 | `read_desktop_presentation` | Read the bounded receipt for an exact desktop presentation request from this principal. |
 
 Each operational write carries a caller-generated `submissionId` using the event ID format. Retry with the same identifier, timestamp and data to reuse the original record. The server derives the durable identity from the authenticated principal. Reusing the identifier with different content produces a conflict. The caller supplies `occurredAt` as reported event time. Approval enforcement and expiry require their own server-owned time.
@@ -71,9 +71,11 @@ Call `request_prepared_worker_review` with that selected `workspaceId`, the exac
 
 ## Requests to the open desktop
 
-Add `presentation` to an individual grant in the operator-owned authority file. Each entry lists one exact `workspaceId` and its permitted `targets`. Targets are `manager`, `overview`, `today`, `kanban`, `reports`, `setup`, `health`, `settings`, `activity`, and `activity_review`.
+Add `presentation` to an individual grant in the operator-owned authority file. Each entry lists one exact `workspaceId` and its permitted `targets`. Targets are `manager`, `overview`, `today`, `kanban`, `reports`, `setup`, `health`, `settings`, `activity`, `activity_review`, and `worker_question`.
 
 Use a unique UUID as `submissionId` and supply the granted `workspaceId` and `target`. For `activity_review`, include the `reviewId` from a recorded Manager delegation in this workspace. The receipt contains only the workspace, submission and current presentation status. Repeat the same request to retrieve its current receipt. After a disconnect, use a fresh submission ID only if you deliberately want to ask the reconnected desktop again.
+
+For `worker_question`, use `questionId` from a `question` in `list_worker_reports` for a prepared worker in the selected workspace. The presentation grant must include that target and the exact task and session. The desktop displays the recorded question and worker name. Dismissal leaves the report in the journal. Reply delivery is tracked in [PAX-89](https://thomasdanielsson03.atlassian.net/browse/PAX-89).
 
 `pending` means the authorized desktop can receive the offer. `displayed` means the desktop reported rendering it. The operator can dismiss an offer or its presentation without deciding or removing the underlying Activity review. A newer active offer can replace the existing one. Pending offers expire after one minute, and the latest receipts remain readable for up to 15 minutes after expiry. `unavailable` can mean the desktop is closed, disconnected, or at its receipt limit.
 
