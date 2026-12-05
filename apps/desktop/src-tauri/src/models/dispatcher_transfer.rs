@@ -24,7 +24,20 @@ impl DispatcherTransferApproval {
 #[derive(Deserialize, Serialize, Type)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum DispatcherTransferView {
-    Review { id: String, proof: String },
-    Pending { id: String, proof: String },
-    Complete,
+    Review {
+        id: String,
+        proof: String,
+        #[serde(rename = "verifiedWorkerRuntime", skip_serializing_if = "Option::is_none")]
+        verified_worker_runtime: Option<bool>,
+    },
+    Pending {
+        id: String,
+        proof: String,
+        #[serde(rename = "verifiedWorkerRuntime", skip_serializing_if = "Option::is_none")]
+        verified_worker_runtime: Option<bool>,
+    },
+    Complete {
+        #[serde(rename = "verifiedWorkerRuntime", skip_serializing_if = "Option::is_none")]
+        verified_worker_runtime: Option<bool>,
+    },
 }
