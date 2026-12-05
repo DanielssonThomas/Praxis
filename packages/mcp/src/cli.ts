@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { HermesRuntime } from "@praxis/hermes-runtime";
@@ -37,7 +38,16 @@ async function serve(): Promise<void> {
 
   const runtime = origin && apiKey ? new HermesRuntime({ origin, apiKey }) : undefined;
   const validate = config.skills && await loadSkillValidator(process.env.PRAXIS_AXIOM_ROOT ?? "");
-  const store = new OperationalStore(config.database);
+  const database = resolve(config.database);
+  const store = new OperationalStore(database);
+  const loadGrants = () => {
+    const current = mcpAuthoritySchema.parse(JSON.parse(readFileSync(authorityFile!, "utf8")));
+    if (resolve(current.database) !== database ||
+        JSON.stringify([current.memory, current.skills]) !== JSON.stringify([config.memory, config.skills])) {
+      throw new Error("The MCP authority target changed. Restart the service with the new configuration.");
+    }
+    return current.grants;
+  };
   const skills = config.skills && validate && {
     service: new CuratedSkills({ directory: resolve(dirname(authorityFile!), config.skills.directory), validate }),
     curatorPrincipalId: config.skills.curatorPrincipalId,
@@ -54,7 +64,7 @@ async function serve(): Promise<void> {
     ? principalIdSchema.safeParse(process.env.PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID).data : undefined;
   const workspaceBoard = managedBoard && identity && /^[0-9a-f]{64}$/.test(identity) ? { ...managedBoard, identity } : undefined;
   const server = createPraxisMcpServer({
-    store, grants: config.grants, runtime, skills, managedReporting, managedBoard, workspaceManager, workspaceBoard,
+    store, grants: config.grants, loadGrants, runtime, skills, managedReporting, managedBoard, workspaceManager, workspaceBoard,
     memory: { service: memory, enabled: async () => (await readSettings(path)).memory.enabled },
     settingsPath: path,
   });
