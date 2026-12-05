@@ -327,6 +327,7 @@ test("the selected Manager can inspect a live managed question without owning th
       workerControl: [{ workspaceId, actions: ["message"] }],
     }], managedQuestions: {
       bind: () => live ? proof : undefined,
+      readScope: (grant, target, id) => grant.principalId === principalId && target === workspaceId && id === otherSession.id && live ? proof : undefined,
       mayRead: (grant, target, recorded) => grant.principalId === principalId && target === workspaceId && live && recorded.run === proof.run,
       delivery: () => "unresolved",
     } });

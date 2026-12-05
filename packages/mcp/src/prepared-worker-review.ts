@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { eventIdSchema, sessionIdSchema, workspaceIdSchema } from "@praxis/contracts";
-import type { EventId, WorkspaceId } from "@praxis/contracts";
+import type { EventId, SessionId, WorkerQuestionScope, WorkspaceId } from "@praxis/contracts";
 import { reviewedWorkerMessageText } from "@praxis/hermes-runtime";
 import type { WorkerReviewManager } from "@praxis/state";
 import { z } from "zod";
+import type { McpGrant } from "./index.js";
 
 const operation = z.enum(["message", "stop"]);
 const workspaceOperations = z.strictObject({
@@ -22,12 +23,24 @@ const target = {
 };
 
 export const preparedWorkerReviewInput = z.discriminatedUnion("kind", [
-  z.strictObject({ ...target, kind: z.literal("message"), message: reviewedWorkerMessageText }),
+  z.strictObject({ ...target, kind: z.literal("message"), message: reviewedWorkerMessageText, questionId: eventIdSchema.optional() }),
   z.strictObject({ ...target, kind: z.literal("stop") }),
 ]);
 export type PreparedWorkerReviewInput = z.infer<typeof preparedWorkerReviewInput>;
 export type RequestPreparedWorkerReview = (input: PreparedWorkerReviewInput, manager: WorkerReviewManager,
   authorize: () => void) => Promise<{ requestId: EventId; status: "pending" } | undefined>;
+
+export type ManagedQuestionTools = {
+  bind(grant: McpGrant, sessionId: SessionId): WorkerQuestionScope | undefined;
+  readScope(grant: McpGrant, workspaceId: WorkspaceId, sessionId: SessionId): WorkerQuestionScope | undefined;
+  mayRead(grant: McpGrant, workspaceId: WorkspaceId, question: WorkerQuestionScope, sessionId: SessionId): boolean;
+  delivery(questionId: EventId): "unresolved" | "queued" | "worker_acknowledged";
+  mayAcknowledge(grant: McpGrant, sessionId: SessionId, replyId: EventId): boolean;
+};
+
+export function workerReplyAcknowledgementId(replyId: EventId) {
+  return eventIdSchema.parse("event_worker_answer_" + createHash("sha256").update(replyId).digest("hex"));
+}
 
 export function workerReviewGrantDigest(grant: unknown) {
   return createHash("sha256").update(JSON.stringify(grant)).digest("hex");
