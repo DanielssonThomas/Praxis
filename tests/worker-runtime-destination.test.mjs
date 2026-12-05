@@ -105,3 +105,22 @@ test("the reviewed destination publishes and recovers the same verified cross-vo
   assert.equal((await stagedHermesWorkerOwner(setup, state)).binary, staged);
   assert.equal(await readFile(protectedFile, "utf8"), "preserve");
 });
+
+test("the explicit local archive review fails closed before it can authorize missing pins", { skip: !enabled }, async (t) => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), "praxis-runtime-offline-")));
+  t.after(() => rm(temp, { recursive: true, force: true, maxRetries: 3 }));
+  const setup = join(temp, "setup"), volume = join(temp, "target"), archives = join(temp, "archives");
+  await Promise.all([mkdir(setup), mkdir(volume), mkdir(archives)]);
+  const state = {
+    binary: "installed-upstream-hermes.exe", managerProfile: "praxis-manager", manager: { port: 24562 }, prepared: true,
+    operatorToken: randomBytes(32).toString("base64url"),
+  };
+  const { reviewWorkerRuntimeDestination, reviewWorkerRuntimeArchiveSource } = await import("../scripts/desktop-setup-runtime-destination.mjs");
+  const { approval } = await reviewWorkerRuntimeDestination(setup, state, volume);
+  assert.equal(typeof reviewWorkerRuntimeArchiveSource, "function");
+  await assert.rejects(reviewWorkerRuntimeArchiveSource(setup, state, approval, archives), /missing|verified/i);
+  await assert.rejects(reviewWorkerRuntimeArchiveSource(setup, state, approval, volume), /separate/i);
+  await Promise.all(["hermes.tar.gz", "uv.zip", "python.tar.gz"].map(file => writeFile(join(archives, file), "unverified")));
+  await assert.rejects(reviewWorkerRuntimeArchiveSource(setup, state, approval, archives), /checksum|verify/i);
+  for (const file of ["hermes.tar.gz", "uv.zip", "python.tar.gz"]) assert.equal(await readFile(join(archives, file), "utf8"), "unverified");
+});
