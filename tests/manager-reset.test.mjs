@@ -54,6 +54,7 @@ test("native replacement is separate from ordinary reset and publishes a new poi
   const saved = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   Object.assign(process.env, env);
   let host;
+  let selected = false;
   t.after(async () => {
     try { await host?.close(); await native.close(); }
     finally {
@@ -65,7 +66,9 @@ test("native replacement is separate from ordinary reset and publishes a new poi
     }
   });
   async function open(activation) {
-    const scoped = async () => ({ binding: "fixture-selected-workspace", verify() {} });
+    const scoped = async () => ({ binding: "fixture-selected-workspace",
+      handover: selected ? { workspaceId: "workspace_fixture", repositories: 0, initialization: "ready" } : undefined,
+      verify() {} });
     const routes = managerForegroundFromEnv(settings, undefined, undefined, undefined, undefined, undefined, scoped, activation);
     return listen(async (request, response) => { if (!await routes.serve(request, response)) response.writeHead(404).end(); });
   }
@@ -96,6 +99,9 @@ test("native replacement is separate from ordinary reset and publishes a new poi
   };
   host = await open(activation);
   assert.equal((await reset("reset", "ordinary", prior)).status, 204);
+  assert.equal((await reset("replace", "no-selected-workspace", expected)).status, 409);
+  assert.equal(calls, 0);
+  selected = true;
   assert.equal((await reset("replace", "ordinary", prior)).status, 409);
   assert.equal((await reset("replace", "replace-one", expected)).status, 503);
   assert.equal(await generation(), expected);

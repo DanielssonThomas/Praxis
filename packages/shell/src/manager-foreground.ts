@@ -260,6 +260,7 @@ export function managerForegroundFromEnv(
           return true;
         }
         const scope = await resetScope(profile);
+        if (replace && !scope.handover) throw new ManagerResetScopeError();
         const current = conversation.resetGeneration(scope.binding, conversation.current().id);
         const operation = resetRequest(request, current);
         if (!operation || (replace && (!request.headers["idempotency-key"] || !request.headers[managerGenerationHeader]))) {
