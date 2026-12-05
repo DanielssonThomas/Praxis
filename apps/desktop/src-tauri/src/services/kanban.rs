@@ -83,10 +83,12 @@ impl<'a> KanbanService<'a> {
         path: &'static str,
         payload: T,
         limit: usize,
+        timeout: Option<Duration>,
     ) -> Result<R, KanbanError> {
         let authorization = authorization.ok_or(KanbanError::OperatorRequired)?;
         let response = self
             .request(Method::POST, path, Some(authorization))?
+            .timeout(timeout.unwrap_or(REQUEST_TIMEOUT))
             .json(&payload)
             .send()
             .await
@@ -135,6 +137,7 @@ impl<'a> KanbanService<'a> {
                 EXECUTION_PATH,
                 &request,
                 3 * 1024 * 1024,
+                None,
             )
             .await
             .map_err(|error| match error {
@@ -171,13 +174,11 @@ impl<'a> KanbanService<'a> {
                 },
             ) => {
                 let opened = match owned_preview_url(&endpoint) {
-                    Some(url) => {
-                        tokio::task::spawn_blocking(move || browser::open(url.as_str()))
-                            .await
-                            .ok()
-                            .and_then(Result::ok)
-                            .is_some()
-                    }
+                    Some(url) => tokio::task::spawn_blocking(move || browser::open(url.as_str()))
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .is_some(),
                     None => false,
                 };
                 if opened {
@@ -195,6 +196,7 @@ impl<'a> KanbanService<'a> {
                             preview_id,
                         },
                         LINK_LIMIT,
+                        None,
                     )
                     .await;
                 Err(KanbanError::PreviewBrowserUnavailable)

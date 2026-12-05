@@ -50,7 +50,8 @@ impl Provider {
     fn limits(self) -> (Duration, usize) {
         match self {
             Self::GitHub => (Duration::from_secs(12), 192 * 1024),
-            Self::Jira(_) => (Duration::from_secs(20), 2 * 1024 * 1024),
+            Self::Jira(Some(JiraConnection::Bearer)) => (Duration::from_secs(20), 2 * 1024 * 1024),
+            Self::Jira(_) => (Duration::from_secs(28), 2 * 1024 * 1024),
         }
     }
 }
