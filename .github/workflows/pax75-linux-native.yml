@@ -60,7 +60,8 @@ jobs:
           echo "PRAXIS_AXIOM_ROOT=$RUNNER_TEMP/axiom" >> "$GITHUB_ENV"
           echo "PRAXIS_HERMES_BIN=$RUNNER_TEMP/hermes/.venv/bin/hermes" >> "$GITHUB_ENV"
       - name: Exercise installed Linux application through WebKit
+        timeout-minutes: 7
         env:
           PRAXIS_DESKTOP_USE_INSTALLED: '1'
           WEBKIT_DISABLE_COMPOSITING_MODE: '1'
-        run: dbus-run-session -- xvfb-run -a node --test tests/runtime/desktop-codex.live.mjs
+        run: timeout --signal=TERM --kill-after=20s 360s dbus-run-session -- xvfb-run -a node --test tests/runtime/desktop-codex.live.mjs

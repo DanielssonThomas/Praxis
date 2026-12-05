@@ -120,9 +120,24 @@ export async function startDesktop(binary, { environment = {}, args = [], startu
       }
     } finally {
       if (driver.pid && driver.exitCode === null && driver.signalCode === null) {
-        const exited = once(driver, 'exit');
+        const waitForExit = async (ms) => {
+          if (driver.exitCode !== null || driver.signalCode !== null) return true;
+          try {
+            await once(driver, 'exit', { signal: AbortSignal.timeout(ms) });
+            return true;
+          } catch (error) {
+            if (error.name !== 'AbortError') throw error;
+            return false;
+          }
+        };
         driver.kill('SIGTERM');
-        await exited;
+        if (!await waitForExit(3_000)) {
+          driver.kill('SIGKILL');
+          if (!await waitForExit(3_000)) {
+            driver.unref();
+            throw new Error('Owned WebKitWebDriver did not exit after bounded teardown.');
+          }
+        }
       }
     }
   }

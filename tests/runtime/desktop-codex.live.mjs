@@ -24,7 +24,7 @@ const toolName = "mcp__praxis__request_action";
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const credential = () => randomBytes(32).toString("base64url");
 const reply = (content) => ({ message: { role: "assistant", content } });
-const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "ignore"] }).trim();
 
 function toolReply(body, args) {
   const direct = body.tools?.some(({ function: fn }) => fn?.name === toolName);
@@ -99,6 +99,16 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
     PRAXIS_CODEX_ACCOUNT_HOME: accountHome, PRAXIS_CODEX_MODEL: accountModel,
   } = process.env;
   const account = process.env.PRAXIS_RUN_CODEX_ACCOUNT === "1";
+  let stage;
+  const checkpoint = (next) => {
+    stage = next;
+    process.stderr.write("[PAX-75 native] " + stage + "\n");
+  };
+  t.signal.addEventListener("abort", () => {
+    process.stderr.write("[PAX-75 native] test deadline at " + stage + "; resources "
+      + process.getActiveResourcesInfo().join(",") + "\n");
+  }, { once: true });
+  checkpoint("validate package and fixture prerequisites");
   assert.ok([packagePath, program, axiomRoot].every((path) => path && isAbsolute(path)),
     "Set absolute package, complete Codex distribution and built Axiom paths.");
   if (account) {
@@ -115,14 +125,19 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
   let mcp;
   let provider;
   t.after(async () => {
+    checkpoint("teardown begins");
     provider?.finish();
-    await desktop?.close();
-    if (mcp?.listening) {
-      mcp.closeAllConnections();
-      await new Promise((resolve) => mcp.close(resolve));
+    try {
+      await desktop?.close();
+    } finally {
+      if (mcp?.listening) {
+        mcp.closeAllConnections();
+        await new Promise((resolve) => mcp.close(resolve));
+      }
+      store.close();
+      await rm(directory, { recursive: true, force: true });
     }
-    store.close();
-    await rm(directory, { recursive: true, force: true });
+    checkpoint("desktop and MCP teardown finished");
   });
   const installed = desktopPackageRoot(packagePath, directory);
   const host = join(installed, "usr/lib/Praxis/host");
@@ -281,18 +296,21 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
   };
   const attempts = () => store.eventsOfKind("task.delegation_launched");
 
+  checkpoint("open packaged Manager");
   await open();
   await desktop.waitForText("h1", "Manager");
   await unlock("Open Manager");
   await desktop.element("#manager-context-toggle");
   if (!account) {
     assert.equal(await confirmManager(foreign, foreign.prompt, "The fixture request was outside the Manager scope."), undefined);
+    checkpoint("forbidden request refused without a launch");
     const refusal = await confirmManager(denied);
     await openReview(denied, refusal, true);
     await click(dialog + ' [data-action="deny"]');
     await shows(dialog, "Denied");
     assert.equal(phase(refusal, "decision").kind, "deny");
     await closeReview();
+    checkpoint("denied request closed without a launch");
     const staleIntent = await confirmManager(stale);
     await openReview(stale, staleIntent);
     configuration.assignments.find(({ taskId }) => taskId === stale.task.id).authority.revision++;
@@ -304,16 +322,20 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
     provider.assertLaunches(0);
   }
 
+  checkpoint("request allowed assignment");
   const intent = await confirmManager(accepted);
+  checkpoint("open exact allowed Activity review");
   await openReview(accepted, intent, account);
   assert.equal(attempts().length, 0);
   await click(dialog + ' [data-action="approve"]');
+  checkpoint("wait for approved Codex native launch");
   const event = await eventually(() => attempts()[0], "The authorized Codex worker did not launch.", 60_000);
   assert.equal(attempts().length, 1);
   const assignment = event.details.assignment;
   assert.deepEqual({ taskId: assignment.taskId, sessionId: assignment.sessionId, runtime: assignment.runtime },
     { taskId: accepted.task.id, sessionId: accepted.session.id, runtime: "codex" });
   assert.equal(phase(intent, "decision").kind, "approve");
+  checkpoint("wait for native Activity receipt");
   await shows(dialog, "Codex reported the run as");
   await closeReview();
 
@@ -330,18 +352,21 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
   const status = (value) => eventually(() => desktop.execute(
     "return !!document.querySelector(arguments[0] + ' [data-status=' + arguments[1] + ']');", pane, value,
   ), "The native Overview did not observe " + value + ".", account ? 115_000 : 20_000);
+  checkpoint("open active Overview");
   await openOverview(true);
   if (provider) {
     await status("running");
     await shows(output, marker);
     assert.equal(await desktop.execute("return document.querySelector(arguments[0]).textContent;", output), provider.truncatedOutput);
     await shows(pane, "Earlier output omitted.");
+    checkpoint("close first window with Codex work still held");
     await desktop.close();
     desktop = undefined;
     await open();
     await openOverview(true);
     await status("running");
     await shows(output, marker);
+    checkpoint("reopened live session retains exact output");
     await click(pane + " button[aria-expanded=false]");
     await shows(pane + " .details", "Codex");
     await shows(pane + " .details", assignment.runId);
@@ -349,9 +374,11 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
     const reason = await (await desktop.element(pane + " [data-control-unavailable]")).text();
     assert.ok(reason.trim(), "The currently unavailable Codex controls need an explicit reason.");
     assert.equal(await desktop.execute("return !!document.querySelector(arguments[0] + ' [data-operation]');", pane), false);
+    checkpoint("release fixture provider for terminal settlement");
     provider.finish();
   }
   await retired();
+  checkpoint("read required retirement and settled result");
   const settlement = await eventually(() => store.eventsOfKind("task.delegation_settled")[0], "The native result was not saved.");
   assert.equal(settlement.details.status, "completed");
 
@@ -375,6 +402,7 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
   provider?.assertLaunches(1);
   assert.equal(store.eventsOfKind("task.completed").length, 0, "Native exit must not mark an unverified task complete.");
 
+  checkpoint("read packaged trusted verification result");
   const review = (operation) => bundledReview(host, environment, operator, operation, intent.id);
   assert.notEqual((await bundledReview(host, environment, mcpToken, "result", intent.id)).code, 0);
   assert.notEqual((await review("review")).code, 0, "The trusted reviewer must integrate the exact retained edit before review.");
@@ -409,6 +437,7 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
   assert.ok(verification.value.verification.checks.some(({ outcome }) => outcome.status === "passed"));
   assert.equal(store.eventsOfKind("task.completed").length, 1);
 
+  checkpoint("all product assertions passed");
   t.diagnostic(JSON.stringify({ os: "Linux x64", codex: release, model: configuration.profile.model,
     webkit: desktop.capabilities.browserVersion, provider: account ? "authorized account" : "scripted loopback",
     nativeLaunches: attempts().length, nativeStatus: "completed", usage: "reported", guardedCompletion: "passed" }));
