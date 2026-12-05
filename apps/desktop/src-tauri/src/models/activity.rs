@@ -187,6 +187,8 @@ pub(crate) struct ActivityHeldTicketReview {
     #[serde(skip_serializing_if = "Option::is_none")]
     archive_run_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    stop_run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     verified_source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     plan: Option<ActivityDailyPlanReview>,
