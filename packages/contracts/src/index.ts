@@ -259,6 +259,7 @@ export type InvestigationConsent = z.infer<typeof investigationConsentSchema>;
 
 export const jiraDecisionSchema = z.strictObject({
   workspaceId: workspaceIdSchema, ...jiraSourceSchema, contextId: investigationContextChoiceSchema,
+  connectionRevision: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
   decision: z.enum(["approve", "decline"]), resources: jiraResourcesSchema,
 }).refine(({ decision, resources }) => decision === "decline" || resources.length > 0);
 export type JiraDecision = z.infer<typeof jiraDecisionSchema>;

@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { OperationalStore } from "@praxis/state";
+import { TicketIntake } from "@praxis/kanban";
+import { investigationContext } from "@praxis/contracts";
 import { providerInvestigationRoutesFromEnv } from "../packages/shell/dist/provider-investigation.js";
+import { verifyJiraMcpIntake } from "../packages/shell/dist/jira-mcp-import.js";
 
 const site = "fixture.atlassian.net";
 const cloudId = "00000000-0000-4000-8000-000000000109";
@@ -22,7 +25,9 @@ test("an Atlassian sign-in only reads and publishes the approved exact issue", a
   await mkdir(workspace.root);
   const database = join(root, "operations.sqlite");
   const authority = join(root, "authority.json");
-  await writeFile(authority, JSON.stringify({ schemaVersion: 1, database, grants: [] }));
+  await writeFile(authority, JSON.stringify({ schemaVersion: 1, database, grants: [{
+    principalId: "principal_jira_fixture", tokenDigest: "a".repeat(64), taskIds: [], sessions: [], actionKinds: [],
+  }] }));
   const env = process.env;
   const keys = ["PRAXIS_MCP_CONFIG_FILE", "PRAXIS_OPERATOR_TOKEN_DIGEST", "PRAXIS_JIRA_SITE", "PRAXIS_JIRA_TOKEN"];
   const previous = Object.fromEntries(keys.map(key => [key, env[key]]));
@@ -94,10 +99,52 @@ test("an Atlassian sign-in only reads and publishes the approved exact issue", a
   assert.equal(observed.status, 200);
   assert.deepEqual(observed.data.issues[0].requirements.map(({ text }) => text), ["Preserve the exact source."]);
   assert.equal(observed.data.issues[0].questions[0].kind, "ambiguous_field");
+  const source = { provider: "jira", site, connection: "atlassian_mcp", projectId: resource.projectId, issueKey: resource.issueKey };
+  const target = { workspaceId, source };
+  const cards = new Map();
+  let created = 0;
+  const native = {
+    intakeBoard: "fixture-board",
+    async createHeld(receipt, title, body) {
+      assert.equal(cards.has(receipt), false);
+      const card = { nativeId: "t_01020304", task: { id: "task_01020304" }, started: false, status: "blocked", assignee: null, title, body };
+      cards.set(receipt, card);
+      created++;
+      return card.nativeId;
+    },
+    readIntake(receipt) { return cards.get(receipt); },
+  };
+  const intakeFor = state => new TicketIntake(state.ticketIntake, native, (target, confirm) => verifyJiraMcpIntake(connection, state, target, confirm));
+  const intake = intakeFor(store);
+  const preview = await intake.preview(target);
+  assert.deepEqual(preview.explicit, ["Preserve the exact source."]);
+  assert.ok(preview.missing.some(text => text.includes("customfield_11007")));
+  const input = { ...target, title: preview.title, requirements: preview.explicit.join("\n"), revision: preview.revision, requestId: "confirmed-import" };
   unexpectedIssue = "20005";
   assert.equal((await get("/investigate", run)).status, 409);
-  assert.equal((await get()).data.issues[0].id, "20004");
+  await assert.rejects(intake.submit(input), { code: "unauthorized" });
+  assert.equal(created, 0);
+  unexpectedIssue = undefined;
+  const saved = await intake.submit(input);
+  assert.equal(saved.status, "saved");
+  assert.match(cards.get(saved.receiptId).body, /Preserve the exact source\./u);
+  assert.equal(cards.get(saved.receiptId).started, false);
+  assert.equal(cards.get(saved.receiptId).assignee, null);
+  const reopened = new OperationalStore(database);
+  try {
+    assert.deepEqual(await intakeFor(reopened).submit({ ...input, requestId: "retry-after-restart" }), saved);
+  } finally { reopened.close(); }
+  assert.equal(created, 1);
+  const legacySource = { provider: "jira", site };
+  store.providerInvestigations.decide({ ...legacySource, workspaceId, decision: "approve", contextId, resources: [resource] }, investigationContext, "fixture-bearer-approval");
+  assert.equal(store.providerInvestigations.snapshot(source).state.consent.id, run.consentId);
+  assert.equal(store.providerInvestigations.snapshot(legacySource).state.sourceKey, "fixture-bearer-approval");
+  await rename(workspace.root, join(root, "retired-workspace"));
+  await mkdir(workspace.root);
+  assert.equal(await intake.preview(target), undefined);
+  await assert.rejects(intake.submit(input), { code: "unauthorized" });
   assert.equal((await get("/revoke", { workspaceId, consentId: run.consentId })).status, 200);
   assert.equal((await get("/investigate", run)).status, 403);
+  assert.equal(store.providerInvestigations.snapshot(legacySource).state.consent.status, "approved");
   assert.ok(issueReads().every(({ args }) => ["FIX-4", "20004"].includes(args.issueIdOrKey)));
 });

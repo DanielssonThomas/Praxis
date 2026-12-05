@@ -4,8 +4,10 @@ export const jiraSiteSchema = z.string().toLowerCase().regex(/^[a-z0-9](?:[a-z0-
 export const jiraProjectIdSchema = z.string().regex(/^[1-9]\d{0,18}$/u);
 export const jiraIssueKeySchema = z.string().toUpperCase().regex(/^[A-Z][A-Z0-9_]{0,39}-[1-9]\d{0,18}$/u);
 export const jiraFieldIdSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,95}$/u);
-export const jiraSourceSchema = { provider: z.literal("jira"), site: jiraSiteSchema };
-export type JiraSource = { provider: "jira"; site: string };
+export const jiraConnectionSchema = z.enum(["bearer", "atlassian_mcp"]);
+export type JiraConnectionKind = z.infer<typeof jiraConnectionSchema>;
+export const jiraSourceSchema = { provider: z.literal("jira"), site: jiraSiteSchema, connection: z.literal("atlassian_mcp").optional() };
+export type JiraSource = { provider: "jira"; site: string; connection?: "atlassian_mcp" };
 
 const issueScope = { projectId: jiraProjectIdSchema, issueKey: jiraIssueKeySchema };
 export const jiraResourceSchema = z.discriminatedUnion("kind", [

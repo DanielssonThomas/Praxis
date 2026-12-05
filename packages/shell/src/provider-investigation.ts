@@ -5,7 +5,7 @@ import { ApprovalError } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import {
   investigationContext, investigationDecisionSchema, investigationRevokeSchema,
-  investigationRunSchema, investigationSource, jiraRunSchema,
+  investigationRunSchema, investigationSource, jiraConnectionSchema, jiraRunSchema,
 } from "@praxis/contracts";
 import type { InvestigationEvidence, InvestigationResource, InvestigationRun } from "@praxis/contracts";
 import { githubIssueProviderFromEnv, KanbanError } from "@praxis/kanban";
@@ -16,6 +16,7 @@ import { jiraPaths, jiraRoute, readJiraInvestigation, serveJiraInvestigation } f
 import { investigationInput, InvestigationRequestError, verifyContext } from "./provider-investigation-requests.js";
 import { observeGitHubWorkflow } from "./workflow-evidence.js";
 import { ManagerWorkflow, managerWorkflowRequest } from "./manager-workflow.js";
+import type { LoadJiraMcpImport } from "./jira-mcp-import.js";
 
 const route = "/api/provider-investigation";
 const paths = new Set([route, `${route}/decision`, `${route}/revoke`, `${route}/investigate`]);
@@ -112,7 +113,7 @@ async function readGitHubInvestigation(run: InvestigationRun, investigations: Op
   investigations.publish(run, sourceKey, findings, expected);
 }
 
-export function providerInvestigationRoutesFromEnv() {
+export function providerInvestigationRoutesFromEnv(loadJiraMcp?: LoadJiraMcpImport) {
   const { PRAXIS_OPERATOR_TOKEN_DIGEST: digest, PRAXIS_MCP_CONFIG_FILE: authorityFile } = process.env;
   if (!digest || !authorityFile) return;
   const operator = localOperatorGuard(digest);
@@ -145,8 +146,10 @@ export function providerInvestigationRoutesFromEnv() {
   });
 
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
-    const path = request.url ?? "";
-    const isJira = jiraPaths.has(path);
+    const url = request.url ?? "";
+    const [jiraPath, query] = url.split("?", 2);
+    const isJira = jiraPaths.has(jiraPath);
+    const path = isJira ? jiraPath : url;
     if (!isJira && !paths.has(path) && path !== workflowRoute) return false;
     const denied = operator(request);
     if (denied) {
@@ -169,7 +172,13 @@ export function providerInvestigationRoutesFromEnv() {
       }
       const investigations = store.providerInvestigations;
       if (isJira) {
-        send(response, 200, await serveJiraInvestigation(path, body, investigations, localStore));
+        const parameters = new URLSearchParams(query);
+        const connections = parameters.getAll("connection");
+        const connection = jiraConnectionSchema.optional().safeParse(connections[0]);
+        if (!connection.success || connections.length > 1 || Array.from(parameters.keys()).some(key => key !== "connection")) {
+          throw new InvestigationRequestError(400, "invalid_input", "Choose a configured Jira connection.");
+        }
+        send(response, 200, await serveJiraInvestigation(path, body, investigations, localStore, loadJiraMcp, connection.data));
         return true;
       }
       if (path === `${route}/decision`) {

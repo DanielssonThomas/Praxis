@@ -70,13 +70,43 @@ function textIn(node: unknown): string {
   return Array.isArray(content) ? content.map(textIn).join(type === "paragraph" || type === "heading" ? "" : " ") : "";
 }
 
-function requirementsIn(value: Json): { kind: "explicit" | "inferred"; text: string }[] {
+type Claim = { kind: "explicit" | "inferred"; text: string };
+const criterionHeading = /^(acceptance criteria|requirements?)\s*:?$/iu;
+const imperative = /^(?:[-*]\s*)?(?:the .+? )?(?:must|shall)\b/iu;
+
+function markdownRequirements(text: string): Claim[] {
+  const result: Claim[] = [];
+  let explicitLevel: number | undefined;
+  let fence: string | undefined;
+  for (const line of text.split(/\r?\n/u)) {
+    const delimiter = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
+    if (delimiter) {
+      if (!fence) fence = delimiter;
+      else if (delimiter[0] === fence[0] && delimiter.length >= fence.length) fence = undefined;
+      continue;
+    }
+    if (fence || /^\s*(?:>|<)/u.test(line)) continue;
+    const heading = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/u.exec(line);
+    if (heading) {
+      const level = heading[1].length;
+      if (criterionHeading.test(heading[2])) explicitLevel = level;
+      else if (explicitLevel !== undefined && level <= explicitLevel) explicitLevel = undefined;
+      continue;
+    }
+    const content = line.trim().replace(/^(?:[-*+]|\d+[.)])\s+(?:\[[xX ]\]\s+)?/u, "");
+    if (content && (explicitLevel !== undefined || imperative.test(content))) {
+      result.push({ kind: explicitLevel === undefined ? "inferred" : "explicit", text: content });
+    }
+  }
+  return result;
+}
+
+function requirementsIn(value: Json, markdown: boolean): Claim[] {
   const adf = object(value);
-  const criterionHeading = /^(acceptance criteria|requirements?)\s*:?$/iu;
-  const imperative = /^(?:[-*]\s*)?(?:the .+? )?(?:must|shall)\b/iu;
   if (typeof value === "string") {
     const explicit = /^\s*(?:#{1,6}\s+)?(?:acceptance criteria|requirements?)\s*:\s*(\S[\s\S]*)$/iu.exec(value)?.[1];
-    if (explicit) return [{ kind: "explicit", text: explicit.trim() }];
+    if (explicit && (!markdown || !/[\r\n]/u.test(value))) return [{ kind: "explicit", text: explicit.trim() }];
+    if (markdown) return markdownRequirements(value);
     return imperative.test(value) ? [{ kind: "inferred", text: value.trim() }] : [];
   }
   if (adf.type !== "doc" || !Array.isArray(adf.content)) return [];
@@ -133,7 +163,7 @@ function findQuestions(fields: JiraIssueSnapshot["fields"], requirements: JiraIs
   return questions.slice(0, 40);
 }
 
-export function observeIssue(raw: unknown, url: string): JiraIssueSnapshot {
+export function observeIssue(raw: unknown, url: string, markdown = false): JiraIssueSnapshot {
   const issue = object(raw);
   const values = object(issue.fields);
   const names = object(issue.names);
@@ -157,9 +187,11 @@ export function observeIssue(raw: unknown, url: string): JiraIssueSnapshot {
       value: truncated ? null : (content as Json | undefined) ?? null,
     });
   }
-  const observed = fields.flatMap(({ id, value, truncated }) =>
-    truncated ? [] : requirementsIn(value).map((claim) => ({ fieldId: id, ...claim })));
-  const requirementsOmitted = observed.length > jiraRequirementCountLimit || observed.some(({ text }) => text.length > jiraRequirementTextLimit);
+  const richText = new Set(markdown ? fields.filter(({ value }) => typeof value === "string" && /^\s*<\w+[\s>]/u.test(value)).map(({ id }) => id) : []);
+  const observed = fields.flatMap(({ id, value, truncated }) => truncated || richText.has(id)
+    ? [] : requirementsIn(value, markdown).map((claim) => ({ fieldId: id, ...claim })));
+  const requirementsOmitted = richText.size > 0 || observed.length > jiraRequirementCountLimit
+    || observed.some(({ text }) => text.length > jiraRequirementTextLimit);
   const requirements = observed.slice(0, jiraRequirementCountLimit).map(({ text, ...claim }) => ({
     ...claim, text: text.slice(0, jiraRequirementTextLimit),
   }));
