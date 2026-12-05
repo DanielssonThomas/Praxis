@@ -20,6 +20,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { delegationRequest } from '../packages/shell/dist/task-approval.js';
 import { gitDirectoryAnchor, readGitLayout } from "../packages/shell/dist/git-layout.js";
+import { OverviewService } from "../packages/shell/dist/overview-server.js";
 import { HermesWorktreeService } from "../packages/shell/dist/hermes-worktrees.js";
 import { workerApplicationSource } from "../packages/shell/dist/worker-worktree-git.js";
 import { createDailyPlanDelegation, localDelegationActor, managerDelegationRoutesFromEnv } from "../packages/shell/dist/manager-delegation.js";
@@ -2112,6 +2113,18 @@ test("native done needs exact owner settlement and preserves dirty approved work
   const [overview] = await f.runtime.list();
   assert.equal(overview.snapshot.status, "completed");
   assert.deepEqual(overview.worktree.verification, { runId: "11", status: "review_required", detail: settled.result.detail });
+  const active = new OverviewService({ store: f.store, loadGrants: async () => [],
+    loadWorktrees: () => f.runtime.list() });
+  const sessionIsActive = async () => (await active.list()).panes.some(pane => pane.session.id === allocation.sessionId);
+  assert.ok(await sessionIsActive(), "an unresolved result review stays active");
+  const saveResult = result => assert.ok(f.store.workerWorktrees.advance(f.store.workerWorktrees.findRequest(requestId), { result }));
+  saveResult({ ...settled.result, status: "complete" });
+  assert.equal(await sessionIsActive(), false, "an exactly settled, verified attempt leaves active Overview before archive");
+  assert.ok(f.store.workerWorktrees.findRequest(requestId).record.result, "retirement preserves the delivered result");
+  f.board.observed.workerSettled = false;
+  assert.ok(await sessionIsActive(), "an unconfirmed owner keeps the attempt visible");
+  f.board.observed.workerSettled = true;
+  saveResult(settled.result);
   // An existing pre-launch receipt has no cleanup field: the browser prerequisite
   // was rejected before a capacity lease or native owner could be created.
   const browserFailure = { stage: "post_work", status: "unavailable", sourceIdentity: settled.result.sourceIdentity,

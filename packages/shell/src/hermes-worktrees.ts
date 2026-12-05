@@ -1331,8 +1331,9 @@ export class HermesWorktreeService implements TaskDelegation {
       const collaboration = managed?.collaboration;
       const requireScope = collaboration ? () => { this.store.workspaces.requireSelected(prior.source.workspaceId); } : undefined;
       let observed;
+      let nativeReceipt: NativeEvidence;
       try {
-        observed = await this.reconcile(initial, requireScope);
+        observed = await this.reconcile(initial, requireScope, receipt => { nativeReceipt = receipt; });
         requireScope?.();
       } catch (error) {
         if (requireScope && error instanceof WorkspaceRegistryError) continue;
@@ -1343,7 +1344,10 @@ export class HermesWorktreeService implements TaskDelegation {
       const role = plan && [plan.coordinator, ...plan.workers].find(({ id }) => id === collaboration?.roleId);
       const attempt = role && this.store.managerCollaborations.attempt(record.requestId);
       const currentResult = currentVerification(record);
-      rows.push({ taskId: record.taskId, sessionId: record.sessionId, snapshot: snapshot(record),
+      const retired = record.retention === "removed" || Boolean(nativeReceipt?.workerSettled &&
+        nativeReceipt.outcome === "completed" && currentResult?.status === "complete" &&
+        currentResult.runId === nativeReceipt.runId && record.native?.taskId === nativeReceipt.taskId);
+      rows.push({ taskId: record.taskId, sessionId: record.sessionId, snapshot: snapshot(record), retired,
         managedWorkspace: managed ? prior.source.workspaceId : undefined, worktree: {
         preparation: record.preparation, retention: record.retention, revision: record.source.revision, branch: record.branch,
         projectReadiness: record.projectReadiness,
@@ -1361,7 +1365,7 @@ export class HermesWorktreeService implements TaskDelegation {
     return rows.filter(({ managedWorkspace }) => !managedWorkspace || managedWorkspace === selected);
   }
 
-  private async reconcile(initial: Stored, requireScope?: () => void): Promise<Stored> {
+  private async reconcile(initial: Stored, requireScope?: () => void, onObservation?: (receipt: NativeEvidence) => void): Promise<Stored> {
     let state = initial;
     const save = (change: Parameters<typeof this.lifecycle.advance>[1]) => {
       requireScope?.();
@@ -1430,6 +1434,7 @@ export class HermesWorktreeService implements TaskDelegation {
     const retention = native.status === "review" ? "review"
       : !settled ? "active" : (record.retention === "active" || record.retention === "unverified") ? "review" : record.retention;
     if (!save({ native, resumeReview, dispatch: settled ? "settled" : "queued", retention })) return state;
+    onObservation?.(observed);
     if (settled && workerSettled) this.lifecycle.releaseReporting(record.requestId);
     if (managed?.dailyPlan && settled && workerSettled && (native.outcome === "completed" || dailyFailure) &&
         record.adoption?.card === native.taskId && native.runId) {
