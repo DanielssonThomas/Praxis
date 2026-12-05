@@ -1,11 +1,44 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { test } from "node:test";
 
 const enabled = process.platform === "win32" && process.arch === "x64";
+
+test("normal Setup retry streams signed historical archives across an empty intervening attempt", {
+  skip: !enabled || !process.env.PRAXIS_TEST_WINDOWS_OFFLINE_ARCHIVES, timeout: 180_000,
+}, async (t) => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), "praxis-signed-retry-")));
+  t.after(() => rm(temp, { recursive: true, force: true, maxRetries: 3 }));
+  const setup = join(temp, "setup"), volume = join(temp, "target");
+  await Promise.all([mkdir(setup), mkdir(volume)]);
+  const state = {
+    binary: "installed-upstream-hermes.exe", managerProfile: "praxis-manager", manager: { port: 24562 }, prepared: true,
+    operatorToken: randomBytes(32).toString("base64url"),
+  };
+  const { reviewWorkerRuntimeDestination, approveWorkerRuntimeDestination, externalRuntimeStageRecord } = await import("../scripts/desktop-setup-runtime-destination.mjs");
+  const { stageHermesWorkerRuntime } = await import("../scripts/desktop-setup-hermes.mjs");
+  const { approval } = await reviewWorkerRuntimeDestination(setup, state, volume);
+  const destination = await approveWorkerRuntimeDestination(setup, state, approval);
+  const prior = join(volume, "hermes-runtime-aaaaaa"), empty = join(volume, "hermes-runtime-bbbbbb");
+  await Promise.all([mkdir(prior), mkdir(empty)]);
+  const names = ["hermes.tar.gz", "uv.zip", "python.tar.gz"];
+  for (const name of names) await copyFile(join(process.env.PRAXIS_TEST_WINDOWS_OFFLINE_ARCHIVES, name), join(prior, name));
+  const receipt = JSON.stringify(externalRuntimeStageRecord(setup, state, destination, prior));
+  const history = join(setup, "hermes-worker-hermes-runtime-aaaaaa.json");
+  await writeFile(history, receipt);
+  await writeFile(join(setup, "hermes-worker-runtime-pending.json"), JSON.stringify(externalRuntimeStageRecord(setup, state, destination, empty)));
+  const blocked = t.mock.method(globalThis, "fetch", () => assert.fail("Setup retry fetched a retained pinned archive"));
+  await stageHermesWorkerRuntime(setup, undefined, { state, approval });
+  assert.equal(blocked.mock.callCount(), 0);
+  const published = JSON.parse(await readFile(join(setup, "hermes-worker-runtime.json")));
+  assert.notEqual(published.folder.directory, prior);
+  assert.notEqual(published.folder.directory, empty);
+  assert.equal(await readFile(history, "utf8"), receipt);
+  for (const name of names) await assert.rejects(readFile(join(published.folder.directory, name)), { code: "ENOENT" });
+});
 
 test("the approved runtime destination is tied to the exact physical folder and signed local operator", { skip: !enabled }, async (t) => {
   const temp = await realpath(await mkdtemp(join(tmpdir(), "praxis-runtime-destination-")));
