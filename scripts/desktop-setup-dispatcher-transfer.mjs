@@ -164,11 +164,12 @@ async function invokeNative(python, state, boardHome, releaseRoot, request) {
   return JSON.parse((await child).stdout);
 }
 
-async function waitReady(read, role, id) {
-  const deadline = Date.now() + 25_000;
+async function waitReady(read, role, id, runtime) {
+  const deadline = Date.now() + (runtime ? 65_000 : 25_000);
   do {
     const result = await read();
     if (result?.[role]?.state === "ready" && result[role].startIntent === id &&
+        (!runtime || result[role].runtime === runtime.identity) &&
         (role === "manager" || result.dispatcher === "worker")) return;
     await delay(350);
   } while (Date.now() < deadline);
@@ -234,8 +235,9 @@ export function managedDispatcherTransfer({ root, boardHome, state, binary, rele
       },
       async start(role, id) {
         verify();
-        await startGateway(directories[role], profiles[role], current[role], id, verify, role === "worker" ? runtime : undefined);
-        await waitReady(native.read, role, id);
+        const destination = role === "worker" ? runtime : undefined;
+        await startGateway(directories[role], profiles[role], current[role], id, verify, destination);
+        await waitReady(native.read, role, id, destination);
       },
       publish() { verify(); },
       resume(role, id) {
