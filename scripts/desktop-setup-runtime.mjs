@@ -357,6 +357,8 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
 
   return {
     enrollWorkspace: state.enrollWorkspace === true,
+    workspaceManager: { principalId: managerPrincipal, board: { home: kanban.PRAXIS_KANBAN_HERMES_HOME,
+      slug: kanban.PRAXIS_KANBAN_BOARD, identity: kanban.PRAXIS_KANBAN_WORKTREE_IDENTITY } },
     ready: () => mcpAvailable(state),
     async jiraAdmission(binding, expected) {
       const result = await readHeldJiraAdmission(root, binding, expected);
