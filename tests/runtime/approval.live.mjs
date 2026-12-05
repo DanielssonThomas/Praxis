@@ -41,7 +41,10 @@ test("the Praxis browser authorizes one real Hermes stop and denial preserves an
   const operator = randomBytes(32).toString("base64url");
   const authority = join(gateway.directory, "authority.json");
   const database = join(gateway.directory, "state.sqlite");
+  // Close application consumers before Hermes removes its fixture directory on Windows.
+  await using consumers = new AsyncDisposableStack();
   const store = new OperationalStore(database);
+  consumers.defer(() => store.close());
   for (const run of runs) {
     store.recordTask(run.task);
     store.recordSession(run.session);
@@ -58,13 +61,12 @@ test("the Praxis browser authorizes one real Hermes stop and denial preserves an
   const mcp = createPraxisMcpServer({ store, grants });
   mcp.listen(0, "127.0.0.1");
   await once(mcp, "listening");
-  const client = new Client({ name: "praxis-approval-fixture", version: "1.0" });
-  t.after(async () => {
-    await client.close();
+  consumers.defer(async () => {
     mcp.closeAllConnections();
     await new Promise((resolve) => mcp.close(resolve));
-    store.close();
   });
+  const client = new Client({ name: "praxis-approval-fixture", version: "1.0" });
+  consumers.defer(() => client.close());
   await client.connect(new StreamableHTTPClientTransport(
     new URL(`http://127.0.0.1:${mcp.address().port}/mcp`),
     { requestInit: { headers: { Authorization: `Bearer ${worker}` } } },
@@ -92,13 +94,13 @@ test("the Praxis browser authorizes one real Hermes stop and denial preserves an
     PRAXIS_HERMES_ORIGIN: gateway.origin,
     PRAXIS_HERMES_API_KEY: gateway.apiKey,
   });
-  t.after(() => stopProcess(shell.processHandle));
+  consumers.defer(() => stopProcess(shell.processHandle));
   await until(() => store.eventsOfKind("action.settlement").some(({ details }) =>
     details?.type === "action_lifecycle" && details.requestId === routine.event.id
     && details.transition.value.outcome === "resolved"),
   "The routine request did not resolve before opening the operator UI");
   const browser = await chromium.launch({ executablePath: process.env.PRAXIS_TEST_CHROMIUM });
-  t.after(() => browser.close());
+  consumers.defer(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 980, height: 760 } });
   page.setDefaultTimeout(6_000);
   await page.goto(shell.origin);
