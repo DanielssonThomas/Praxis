@@ -1,5 +1,6 @@
-import { Component, DestroyRef, computed, effect, inject, untracked } from "@angular/core";
+import { Component, DestroyRef, computed, effect, inject, linkedSignal, untracked } from "@angular/core";
 import { toSignal } from "@angular/core/rxjs-interop";
+import { DispatcherTransferHold } from "../../native/dispatcher-transfer-hold.service";
 import { HostLaunchService } from "../../native/host-launch.service";
 import { FirstTicketIntent } from "../../ui/ticket-intake/first-ticket-intent.service";
 import { TicketIntakeMolecule } from '../../ui/ticket-intake/ticket-intake-molecule.component';
@@ -22,6 +23,11 @@ import { WorkflowOrganism } from "./workflow/workflow-organism.component";
 export class ManagerTemplate {
   protected readonly manager = inject(ManagerService);
   protected readonly host = inject(HostLaunchService);
+  private readonly dispatcherTransfer = inject(DispatcherTransferHold);
+  protected readonly dispatcherWorkspace = linkedSignal<string | undefined, string>({
+    source: this.manager.verifiedWorkspaceId,
+    computation: (workspace, previous) => workspace ?? previous?.value ?? "local-operator-recovery",
+  });
   private readonly firstTicket = inject(FirstTicketIntent);
   protected readonly canContinueFirstTicket = computed(() => {
     const workspaceId = this.manager.verifiedWorkspaceId();
@@ -38,9 +44,9 @@ export class ManagerTemplate {
   });
 
   constructor() {
-    const host = inject(HostLaunchService);
     const visit = this.manager.prepareWorkspaceView();
     inject(DestroyRef).onDestroy(() => this.manager.leaveWorkspaceView(visit));
+    effect(() => this.dispatcherTransfer.observeWorkspace(this.manager.verifiedWorkspaceId()));
     effect(() => {
       if (this.host.deviceOperator() && this.host.managerConnection() === "connected") {
         untracked(() => this.manager.unlockDevice(visit));

@@ -1,5 +1,6 @@
 import { Component, DestroyRef, inject, input, linkedSignal, signal } from "@angular/core";
 import type { DispatcherTransferApproval, DispatcherTransferView } from "../../../../generated/desktop-ipc";
+import { DispatcherTransferHold } from "../../../native/dispatcher-transfer-hold.service";
 import { DesktopBridge } from "../../../native/desktop-bridge.service";
 import { ButtonAtom } from "../../../ui/button/button-atom.component";
 
@@ -16,6 +17,7 @@ export class DispatcherTransferMolecule {
   protected readonly review = linkedSignal({ source: this.workspaceId, computation: (): DispatcherTransferView | null => null });
   protected readonly notice = linkedSignal({ source: this.workspaceId, computation: () => "" });
   private readonly native = inject(DesktopBridge);
+  private readonly hold = inject(DispatcherTransferHold);
   private readonly lifetime = inject(DestroyRef);
 
   protected async check(): Promise<void> {
@@ -32,6 +34,7 @@ export class DispatcherTransferMolecule {
     if (this.managerBusy() || this.transferBusy()) return;
     const workspace = this.workspaceId();
     this.transferBusy.set(true);
+    if (approval) this.hold.begin(workspace);
     this.notice.set("");
     try {
       const result = await this.native.managerDispatcherTransfer(approval);
@@ -47,6 +50,9 @@ export class DispatcherTransferMolecule {
         this.review.set(null);
         this.notice.set("Praxis could not check the dispatcher. Refresh the review.");
       }
-    } finally { this.transferBusy.set(false); }
+    } finally {
+      if (approval) this.hold.finish(workspace);
+      this.transferBusy.set(false);
+    }
   }
 }

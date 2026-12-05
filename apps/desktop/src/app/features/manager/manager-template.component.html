@@ -20,6 +20,12 @@
     }
   </div>
 
+  @if (operationsOpen() && (host.deviceOperator() || manager.verifiedWorkspaceId())) {
+    <section class="manager-tools" aria-label="Prepared dispatcher transfer">
+      <praxis-dispatcher-transfer [workspaceId]="dispatcherWorkspace()"
+        [managerBusy]="manager.active() || manager.unlocking()" />
+    </section>
+  }
   @if (manager.unlocked()) {
     @let hasConversation = manager.hasConversation();
     @let toolsets = manager.toolsets();
@@ -46,9 +52,6 @@
         <section class="manager-tools" aria-label="Manager operations">
           @if (manager.verifiedManagerVisit()) {
             <praxis-manager-workflow [workspaceId]="manager.verifiedWorkspaceId()" />
-            @if (manager.verifiedWorkspaceId(); as workspaceId) {
-              <praxis-dispatcher-transfer [workspaceId]="workspaceId" [managerBusy]="manager.active()" />
-            }
             <praxis-manager-delegation [workspaceId]="manager.verifiedWorkspaceId()" [heldTicket]="heldTicket()" />
           }
           <button praxisButton type="button" id="manager-lock" (click)="manager.lock()">Lock manager</button>
@@ -79,12 +82,8 @@
       }
     </div>
   } @else if (manager.supported) {
-    @if (host.deviceOperator()) {
-      @if (operationsOpen()) {
-        <praxis-dispatcher-transfer workspaceId="local-operator-recovery" />
-      } @else {
-        <a routerLink="/manager" [queryParams]="{ operations: 'open' }">Dispatcher recovery</a>
-      }
+    @if (host.deviceOperator() && !operationsOpen()) {
+      <a routerLink="/manager" [queryParams]="{ operations: 'open' }">Dispatcher recovery</a>
     }
     <praxis-operator-unlock formName="Open Manager" action="Open manager"
       [busy]="manager.unlocking()" (credentialSubmitted)="manager.unlock($event)" />
