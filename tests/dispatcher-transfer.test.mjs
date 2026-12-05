@@ -228,6 +228,10 @@ test("the approved staged runtime and its exact native Worker generation are bot
   assert.equal(f.state.worker.pause, "review-one");
   assert.equal(f.operations.includes("publish"), false, "an unproved runtime cannot take ownership");
   f.state.worker.runtime = reviewedRuntime;
+  f.ports.workerRuntime = "b".repeat(64);
+  await assert.rejects(f.run(review.proof), "a different staged runtime cannot resume a recorded handoff");
+  assert.equal(f.state.worker.pause, "review-one");
+  f.ports.workerRuntime = reviewedRuntime;
   assert.deepEqual(await f.run(review.proof), { board: f.state.board, dispatcher: "owned-worker" });
   assert.equal(f.state.queue, "preserved-dormant-cards");
   assert.equal(f.operations.filter(action => action === "start:worker").length, 1);

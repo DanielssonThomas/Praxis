@@ -36,7 +36,7 @@ pub(crate) async fn transfer(
     };
     let response = request
         .header(AUTHORIZATION, authorization)
-        .timeout(Duration::from_secs(120))
+        .timeout(Duration::from_secs(180))
         .send()
         .await
         .map_err(transport_error)?;
