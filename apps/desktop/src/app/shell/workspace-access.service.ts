@@ -3,6 +3,7 @@ import type { EffectCleanupRegisterFn } from "@angular/core";
 import { toObservable } from "@angular/core/rxjs-interop";
 import { filter, map, take } from "rxjs";
 import { SetupActivity } from "../features/setup";
+import { DispatcherTransferHold } from "../native/dispatcher-transfer-hold.service";
 import { HostLaunchService } from "../native/host-launch.service";
 import { WorkspaceOperatorService } from "../native/workspace-operator.service";
 import { ShellNavigationService } from "./shell-navigation.service";
@@ -13,6 +14,7 @@ const WORKSPACE_RECHECK_MS = 1_000;
 export class WorkspaceAccessService {
   private readonly host = inject(HostLaunchService);
   private readonly setup = inject(SetupActivity);
+  private readonly dispatcherTransfer = inject(DispatcherTransferHold);
   private readonly operator = inject(WorkspaceOperatorService);
   private readonly navigation = inject(ShellNavigationService);
   private readonly phase = signal<"starting" | "setup" | "enrollment" | "workspace" | "reconnecting">("starting");
@@ -22,6 +24,8 @@ export class WorkspaceAccessService {
     this.host.status() === null && this.host.deviceOperator() && !this.host.workspaceEnrollmentPending());
   readonly open = computed(() => this.phase() === "workspace" && this.host.managerConnection() === "connected"
     && !this.host.workspaceEnrollmentPending());
+  readonly retainingDispatcher = computed(() => this.phase() === "workspace" && this.navigation.view().id === "manager" &&
+    this.host.managerConnection() === "unavailable" && !this.host.workspaceEnrollmentPending() && this.dispatcherTransfer.active());
   readonly enrolling = computed(() => this.phase() === "enrollment");
   readonly reconnecting = computed(() => this.phase() === "reconnecting" && this.canRetainOverview());
 
@@ -46,6 +50,7 @@ export class WorkspaceAccessService {
       // Observe verified access before consulting the nonreactive scope.
       const retain = this.canRetainOverview() && this.operator.overviewAuthorizationVerified() && this.operator.isManaged("overview");
       if (phase === "workspace" && status !== "connected") {
+        if (this.retainingDispatcher()) return;
         if (status === "unavailable" && retain && this.overviewWorkspace) this.phase.set("reconnecting");
         else this.returnToSetup();
         return;

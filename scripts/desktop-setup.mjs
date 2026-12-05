@@ -4,7 +4,9 @@ import { dirname, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { readSettings, settingsPath, setWorkerRuntime } from "@praxis/settings";
 import { minimumHermesVersion } from "./desktop-setup-downloads.mjs";
-import { hermesLaunchers, hermesPython, inspectHermes, prepareHermesRuntime, systemNode } from "./desktop-setup-hermes.mjs";
+import {
+  hermesLaunchers, hermesPython, inspectHermes, inspectHermesWorkerRuntime, prepareHermesRuntime, stageHermesWorkerRuntime, systemNode,
+} from "./desktop-setup-hermes.mjs";
 import {
   bundledPolicy, DesktopPolicyError, managedPolicyProblem, packagedPolicyProblem, policyInstalled,
 } from "./desktop-setup-policy.mjs";
@@ -104,6 +106,8 @@ async function inspect(problem = null, verifiedProviders = false, guidedProblem 
         providerHomes(state))), codex, likelyWorkspaceProjects(),
   ]);
   const installed = Boolean(state?.prepared);
+  const selectedRuntime = !installed || hermes.launcher === state.binary ? hermes : null;
+  const hermesWorkerRuntime = manual ? null : await inspectHermesWorkerRuntime(root, selectedRuntime);
   const repairPolicy = installed && settings.policy.axiomEnabled && !await managedPolicyReady(root, state);
   const policyProblem = settings.policy.axiomEnabled && !axiomReady ? packagedPolicyProblem
     : repairPolicy ? managedPolicyProblem : null;
@@ -123,7 +127,7 @@ async function inspect(problem = null, verifiedProviders = false, guidedProblem 
   ]);
   return {
     nodeVersion: process.versions.node, systemNodeVersion, hermesVersion: hermes.version, hermesMinimumVersion: minimumHermesVersion,
-    hermesReady: hermes.ready, hermesUpdateRequired: hermes.updateRequired,
+    hermesReady: hermes.ready, hermesUpdateRequired: hermes.updateRequired, hermesWorkerRuntime,
     hermesCodexSignIn: hermesCodex.found,
     axiomRequired: settings.policy.axiomEnabled, axiomReady, managerProfile, managerReady: installed,
     workerProfile, workerReady: installed && state.installWorker, localAccessReady: installed && !repairPolicy,
@@ -272,7 +276,7 @@ async function prepareCodexLogin(install, progress, repair = false) {
   }
 }
 
-async function apply(selection, agentImport, progress, connectionUpdate) {
+async function apply(selection, agentImport, progress, connectionUpdate, hermesWorkerRuntime) {
   progress("checkingRequirements");
   if (externalWorkspace()) return inspect("This desktop already uses a manually configured connection.");
   let problem = "Praxis could not prepare the local setup folder.";
@@ -288,6 +292,9 @@ async function apply(selection, agentImport, progress, connectionUpdate) {
         throw new DesktopPolicyError(packagedPolicyProblem);
       }
       let state = await readConnection(root);
+      if (hermesWorkerRuntime === "use" && state?.prepared) {
+        throw new SetupProviderError("The current connection needs a separate runtime activation review.");
+      }
       if (connectionUpdate && (!state?.prepared || !selection || agentImport)) {
         throw new SetupProviderError("Choose a provider for the existing managed profiles before approving a connection update.");
       }
@@ -336,7 +343,12 @@ async function apply(selection, agentImport, progress, connectionUpdate) {
         });
         return inspect(null, true);
       }
-      if (!hermes.ready) {
+      if (hermesWorkerRuntime === "use") {
+        problem = "Praxis could not prepare the reviewed Hermes worker runtime. Check the network connection and try again.";
+        binary = await stageHermesWorkerRuntime(root, progress);
+        launcher = binary;
+        portableHermes = true;
+      } else if (!hermes.ready) {
         problem = "Praxis could not download or prepare Hermes Agent. Check the network connection and try again.";
         binary = await prepareHermesRuntime(root, progress);
         launcher = binary;
@@ -417,6 +429,16 @@ async function apply(selection, agentImport, progress, connectionUpdate) {
   }
 }
 
+async function applyWorkerRuntimeStage(progress) {
+  if (externalWorkspace()) return inspect("This desktop already uses a manually configured connection.");
+  try {
+    await withSetupLock(() => stageHermesWorkerRuntime(root, progress));
+    return inspect();
+  } catch {
+    return inspect("Praxis could not stage the reviewed Hermes worker runtime. Check the network connection and try again.");
+  }
+}
+
 async function applyGuidedWorker(reviewId, progress) {
   try {
     await withSetupLock(async () => {
@@ -448,11 +470,19 @@ async function readSelection(allowImport = false) {
     if (selection.provider !== null && typeof selection.provider?.kind !== "string") {
       throw new Error("The approved setup selection is invalid.");
     }
-    if (selection.guidedWorker != null && (selection.provider !== null || selection.agentImport != null || selection.connectionUpdate)) {
+    if (selection.guidedWorker != null && (selection.provider !== null || selection.agentImport != null ||
+        selection.connectionUpdate || selection.hermesWorkerRuntime != null)) {
       throw new Error("The dedicated Worker approval must be separate from connection and import changes.");
     }
+    if (selection.hermesWorkerRuntime != null && !["stage", "use"].includes(selection.hermesWorkerRuntime)) {
+      throw new Error("The reviewed worker runtime selection is invalid.");
+    }
+    if ((selection.hermesWorkerRuntime === "stage" && (selection.provider !== null || selection.agentImport != null || selection.connectionUpdate)) ||
+        (selection.hermesWorkerRuntime === "use" && selection.connectionUpdate)) {
+      throw new Error("The reviewed worker runtime requires separate approval.");
+    }
     return { provider: selection.provider, agentImport: selection.agentImport, connectionUpdate: selection.connectionUpdate === true,
-      guidedWorker: selection.guidedWorker };
+      guidedWorker: selection.guidedWorker, hermesWorkerRuntime: selection.hermesWorkerRuntime };
   }
   if (selection !== null && (typeof selection !== "object" || typeof selection.kind !== "string")) {
     throw new Error("The approved setup selection is invalid.");
@@ -476,9 +506,11 @@ try {
     console.log(JSON.stringify(await prepareCodexLogin(options.includes("--install"), progress, options.includes("--repair"))));
   }
   else if (action === "apply" && options.length === 1 && options[0] === "--approved") {
-    const { provider, agentImport, connectionUpdate, guidedWorker } = await readSelection(true);
+    const { provider, agentImport, connectionUpdate, guidedWorker, hermesWorkerRuntime } = await readSelection(true);
     console.log(JSON.stringify(await (guidedWorker != null
-      ? applyGuidedWorker(guidedWorker, progress) : apply(provider, agentImport, progress, connectionUpdate))));
+      ? applyGuidedWorker(guidedWorker, progress)
+      : hermesWorkerRuntime === "stage" ? applyWorkerRuntimeStage(progress)
+      : apply(provider, agentImport, progress, connectionUpdate, hermesWorkerRuntime))));
   } else {
     console.error("Praxis setup requires explicit approval before it can install or configure anything.");
     process.exitCode = 1;

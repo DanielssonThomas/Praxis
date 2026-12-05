@@ -12,7 +12,7 @@ const views = {
 };
 const disposableToken = "disposable-workspace-fixture";
 
-function installWorkspaceAccess({ connection, managed, acceptManaged, disposableToken, initialWorkspaceUnavailable = false }) {
+function installWorkspaceAccess({ connection, managed, acceptManaged, disposableToken, initialWorkspaceUnavailable = false, dispatcherTransfer = false }) {
   const model = "fixture-local-model";
   const authorized = new Set();
   const calls = [];
@@ -34,12 +34,17 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
   let statusChecks = 0;
   let enrollmentPending = false;
   let diagnosticsCalls = 0;
+  let waitForDispatcher, managerWorkspace, disconnectedChecks = 0;
   let offer = null;
   let automatic = true;
   let presentationPolls = 0;
   const presentationReceipts = [];
   window.workspaceFixture = {
     calls,
+    get dispatcherPending() { return Boolean(waitForDispatcher); },
+    get managerWorkspace() { return managerWorkspace; },
+    get disconnectedChecks() { return disconnectedChecks; },
+    releaseDispatcher() { waitForDispatcher?.resolve(); },
     disconnectManager() { connection = "unavailable"; authorized.clear(); },
     restoreManagerConnection(workspace = selectedWorkspace) { selectedWorkspace = workspace; connection = "connected"; },
     selectWorkspaceAwaitingEnrollment() { selectedWorkspace = "workspace_unfinished"; enrollmentPending = true; },
@@ -82,6 +87,7 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
           return null;
         case "host_status":
           statusChecks += 1;
+          if (!connected) disconnectedChecks += 1;
           return { stage: "ready", nodeVersion: "24.22.3", managerConnection: connection, deviceOperator: managed,
             workspaceEnrollmentPending: enrollmentPending, retryAfterMs: 120 };
         case "plugin:window|is_decorated":
@@ -132,7 +138,16 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
           observedWorkspace = true;
           return { selected };
         }
-        case "unlock_manager": return { messages: [], context: null };
+        case "unlock_manager":
+          managerWorkspace = selectedWorkspace;
+          return { messages: [], context: null, ...(dispatcherTransfer ? { workspaceInit: { workspaceId: selectedWorkspace, state: "ready", canRefresh: false } } : {}) };
+        case "manager_dispatcher_transfer":
+          if (!dispatcherTransfer || !managed) throw { code: "locked", message: "Dispatcher approval was revoked." };
+          if (args.approval === null) return { status: "review", id: "a".repeat(64), proof: "b".repeat(64) };
+          if (args.approval.approved !== true) throw new Error("Explicit approval required");
+          waitForDispatcher = Promise.withResolvers();
+          await waitForDispatcher.promise;
+          return { status: "complete" };
       }
       const [verb, scope] = command.startsWith("kanban_")
         ? [command.split("_")[1], "kanban"]
@@ -743,4 +758,50 @@ for (const reopenBeforeGo of [false, true, "scan", "resume scan"]) test(
   assert.equal(await page.evaluate(() => window.discoveryFixture.scanned), 0);
   await page.evaluate(() => window.discoveryFixture.releaseDefer());
   await page.locator("#manager-context-toggle").waitFor();
+});
+
+async function approveSharedDispatcher(page) {
+  const panel = page.locator("praxis-dispatcher-transfer");
+  await panel.getByText("Prepared dispatcher", { exact: true }).click();
+  await panel.getByRole("button", { name: "Review transfer", exact: true }).click();
+  await panel.getByRole("button", { name: "Approve and transfer dispatch", exact: true }).click();
+  await page.waitForFunction(() => window.workspaceFixture.dispatcherPending);
+  return panel;
+}
+
+test("a reviewed dispatcher transfer keeps the Manager view through its planned restart", async t => {
+  const page = await start(t, "dispatcher-workspace-retention", "#/manager?operations=open", { dispatcherTransfer: true });
+  const panel = await approveSharedDispatcher(page);
+  await page.evaluate(() => window.workspaceFixture.disconnectManager());
+  await page.waitForFunction(() => window.workspaceFixture.disconnectedChecks > 1);
+  assert.equal(await panel.count(), 1);
+  await page.evaluate(() => window.workspaceFixture.releaseDispatcher());
+  await panel.getByText("Prepared dispatch is assigned to the managed Worker.", { exact: true }).waitFor();
+  await page.evaluate(() => window.workspaceFixture.restoreManagerConnection());
+  await panel.getByText("Prepared dispatch is assigned to the managed Worker.", { exact: true }).waitFor();
+});
+
+test("dispatcher retention clears the approval when device authority is revoked during restart", async t => {
+  const page = await start(t, "dispatcher-revoked-device", "#/manager?operations=open", { dispatcherTransfer: true });
+  const panel = await approveSharedDispatcher(page);
+  await page.evaluate(() => window.workspaceFixture.disconnectManager());
+  await page.waitForFunction(() => window.workspaceFixture.disconnectedChecks > 1);
+  assert.equal(await panel.count(), 1);
+  await page.evaluate(() => window.workspaceFixture.removeManagedAccess());
+  await panel.waitFor({ state: "detached" });
+  await page.evaluate(() => window.workspaceFixture.releaseDispatcher());
+  assert.equal(await panel.count(), 0);
+});
+
+test("dispatcher retention discards a late receipt after a different workspace verifies", async t => {
+  const page = await start(t, "dispatcher-review-workspace-changes", "#/manager?operations=open", { dispatcherTransfer: true });
+  const panel = await approveSharedDispatcher(page);
+  await page.evaluate(() => window.workspaceFixture.disconnectManager());
+  await page.waitForFunction(() => window.workspaceFixture.disconnectedChecks > 1);
+  assert.equal(await panel.count(), 1);
+  await page.evaluate(() => window.workspaceFixture.restoreManagerConnection("workspace_other"));
+  await page.waitForFunction(() => window.workspaceFixture.managerWorkspace === "workspace_other");
+  await panel.getByRole("button", { name: "Review transfer", exact: true }).waitFor();
+  await page.evaluate(() => window.workspaceFixture.releaseDispatcher());
+  assert.equal(await panel.getByText("Prepared dispatch is assigned to the managed Worker.", { exact: true }).count(), 0);
 });

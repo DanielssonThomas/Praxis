@@ -19,6 +19,16 @@ function sameRequest(left, right) {
   return left.key === right.key && left.generation === right.generation && left.scope === right.scope;
 }
 
+function ownerProof(owner) {
+  return { binding: owner.binding, incarnation: owner.incarnation,
+    ...(owner.dispatcher !== undefined && { dispatcher: owner.dispatcher }) };
+}
+
+function sameOwner(current, expected) {
+  return current.binding === expected.binding && current.incarnation === expected.incarnation &&
+    (expected.dispatcher === undefined || current.dispatcher === expected.dispatcher);
+}
+
 export function activateManagedManager(request, { journal, owner, credentials, verifyScope }) {
   return journal.withWriter(async () => {
     verifyScope();
@@ -33,30 +43,30 @@ export function activateManagedManager(request, { journal, owner, credentials, v
       transition = { ...transition, phase };
       await journal.write(transition);
     };
-    const observe = async expected => {
-      const current = await owner.read();
+    const observe = async (expected, allowSuccessor = false) => {
+      const current = await owner.read(expected);
       verifyScope();
-      if (!current || (expected && (current.binding !== expected.binding || current.incarnation !== expected.incarnation)) ||
-          !ownerStates.has(current.state)) throw unavailable();
+      if (!current || !ownerStates.has(current.state)) throw unavailable();
+      if (expected && !sameOwner(current, expected) && (!allowSuccessor || current.state !== "served" ||
+          current.dispatcher !== expected.dispatcher || owner.acceptSuccessor?.(expected, current) !== true)) throw unavailable();
       return current;
     };
-    const requireOwner = async state => {
-      const live = await observe(transition.owner);
+    const requireOwner = async (state, proof = transition.owner) => {
+      const live = await observe(proof);
       if (live.state !== state) throw unavailable();
     };
     if (!transition) {
       const observed = await observe();
       if (observed.state !== "served" || !observed.idle) throw unavailable();
-      const { binding, incarnation } = observed;
       const credential = await credentials.prepare();
-      transition = { request, owner: { binding, incarnation }, credential };
+      transition = { request, owner: ownerProof(observed), credential };
       await advance("planned");
     }
     if (transition.phase === "planned") {
       const live = await observe(transition.owner);
       if (live.state === "served" || live.state === "parking") {
         if (!live.idle) throw unavailable();
-        await owner.park(transition.owner);
+        await owner.park(transition.owner, verifyScope);
       }
       await requireOwner("parked");
       await advance("parked");
@@ -68,17 +78,21 @@ export function activateManagedManager(request, { journal, owner, credentials, v
       await advance("staged");
     }
     if (transition.phase === "staged") {
-      const live = await observe(transition.owner);
-      if (live.state === "parked" || live.state === "serving") await owner.serve(transition.owner);
-      await requireOwner("served");
-      if (!await credentials.verified(transition.credential)) throw unavailable();
+      let live = await observe(transition.owner, true);
+      if (live.state === "parked" || live.state === "serving") {
+        await owner.serve(transition.owner, verifyScope);
+        live = await observe(transition.owner, true);
+      }
+      if (live.state !== "served" || !await credentials.verified(transition.credential)) throw unavailable();
+      const successor = ownerProof(live);
       verifyScope();
-      await owner.finish(transition.owner);
+      await owner.finish(successor, verifyScope);
+      transition = { ...transition, successor };
       await advance("verified");
     }
     if (transition.phase === "verified") {
       if (!await credentials.verified(transition.credential)) throw unavailable();
-      await requireOwner("served");
+      await requireOwner("served", transition.successor ?? transition.owner);
       await credentials.publish(transition.credential, verifyScope);
       await advance("complete");
     }
@@ -126,6 +140,9 @@ function journalFor(root) {
     const row = JSON.parse(contents);
     if (row?.schemaVersion !== 1 || !phases.has(row.phase) || !row.request?.key ||
         !safeDigest.test(row.request.generation) || !safeDigest.test(row.request.scope) ||
+        (row.owner?.dispatcher !== undefined && !safeDigest.test(row.owner.dispatcher)) ||
+        (row.successor && (!safeDigest.test(row.successor.binding) || !safeDigest.test(row.successor.incarnation) ||
+          row.successor.dispatcher !== row.owner?.dispatcher)) ||
         !safeDigest.test(row.owner?.binding) || !safeDigest.test(row.owner?.incarnation) ||
         (row.phase !== "complete" && !(credentialPair(row.credential?.previous) && credentialPair(row.credential?.next)))) throw unavailable();
     return { contents, row };
@@ -156,7 +173,7 @@ function journalFor(root) {
 function ownedConnection(path, expected) {
   const contents = readOwned(path);
   const state = JSON.parse(contents);
-  if (state.schemaVersion !== 1 || state.prepared !== true || state.sharedCodexHome !== undefined ||
+  if (state.schemaVersion !== 1 || state.prepared !== true || state.sharedCodexHome !== expected.sharedCodexHome ||
       state.binary !== expected.binary || state.managerProfile !== expected.managerProfile ||
       state.manager?.port !== expected.manager.port || state.mcpPort !== expected.mcpPort ||
       !credentialPair(state.manager)) throw unavailable();
@@ -184,11 +201,11 @@ async function detachedStatus(endpoint, key) {
   return (await reply.json()).result?.serverInfo?.name === "praxis" ? reply.status : undefined;
 }
 
-export function managedManagerActivation({ root, home, state, origin, endpoint, principalId, parseAuthority, detachProof, invoke }) {
-  if (state.sharedCodexHome !== undefined) return undefined;
+export function managedManagerActivation({ root, home, state, origin, endpoint, principalId, parseAuthority, detachProof, invoke, sharedOwner }) {
+  if (state.sharedCodexHome !== undefined && !sharedOwner) return undefined;
   const connection = join(root, "connection.json");
   const authorityFile = join(root, "authority.json");
-  const profileFile = join(home, "profiles", state.managerProfile, ".env");
+  const profileFile = join(state.sharedCodexHome ?? home, "profiles", state.managerProfile, ".env");
   const script = fileURLToPath(new URL("./hermes-manager-owner.py", import.meta.url));
   const journal = journalFor(root);
   const readConnection = () => ownedConnection(connection, state);
@@ -266,12 +283,12 @@ export function managedManagerActivation({ root, home, state, origin, endpoint, 
     apiKey: () => readConnection().state.manager.gateway,
     pending: () => { const row = journal.read(); return row && row.phase !== "complete"; },
     async eligible() {
-      const owner = await native("observe");
+      const owner = sharedOwner ? await sharedOwner().read() : await native("observe");
       return owner?.state === "served" && owner.idle && await credentials.published();
     },
     activate(request, verifyScope) {
       const intent = digest(JSON.stringify([request.key, request.generation, request.scope]));
-      const owner = { read: () => native("observe", undefined, intent), park: proof => lifecycle("park", proof, "parked", intent),
+      const owner = sharedOwner ? sharedOwner(intent) : { read: () => native("observe", undefined, intent), park: proof => lifecycle("park", proof, "parked", intent),
         serve: proof => lifecycle("serve", proof, "served", intent), finish: proof => lifecycle("finish", proof, "served", intent) };
       return activateManagedManager(request, { journal, owner, credentials, verifyScope });
     },

@@ -212,7 +212,10 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
     syncBuiltinESMExports();
   `);
   async function open() {
-    const child = spawn(process.execPath, [...(runtime ? [] : ["--import", pathToFileURL(preload).href]), "packages/shell/dist/cli.js"], {
+    const packagedHost = runtime && process.env.PRAXIS_TEST_WINDOWS_HOST;
+    const node = packagedHost ? join(packagedHost, "bin", "node.exe") : process.execPath;
+    const cli = packagedHost ? join(packagedHost, "app", "dist", "cli.js") : "packages/shell/dist/cli.js";
+    const child = spawn(node, [...(runtime ? [] : ["--import", pathToFileURL(preload).href]), cli], {
       env: {
         PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root,
         LOCALAPPDATA: root, APPDATA: root, TEMP: root, TMP: root, HERMES_RUNTIME_DIR: runtime?.directory,
@@ -908,7 +911,7 @@ function readNativeBoard(path, observe) {
 }
 
 test("pinned Windows Hermes owner writes a relative canary in the actual approved worktree", {
-  timeout: 300_000, skip: process.platform !== "win32" || process.env.PRAXIS_HERMES_WORKTREE_LIVE !== "1",
+  timeout: 500_000, skip: process.platform !== "win32" || process.env.PRAXIS_HERMES_WORKTREE_LIVE !== "1",
 }, async (t) => {
   let runtime;
   const fixture = await prepare(t, { launchNative: async (root, home) => runtime = await launchNativeFixture(root, home) });
@@ -937,7 +940,10 @@ test("pinned Windows Hermes owner writes a relative canary in the actual approve
   assert.equal(new Set(proof.map(({ run_id }) => run_id)).size, 1);
   await host.close();
   const reopened = await open();
-  const observed = await pane(reopened);
+  const observed = await until(async () => {
+    const current = await pane(reopened);
+    return current.runtime.snapshot.status === "completed" && current;
+  }, "The native worker has not settled on Overview.", 200_000);
   assert.equal(observed.runtime.snapshot.status, "completed");
   assert.equal(observed.worktree.retention, "review");
   assert.equal(await readFile(join(card.workspace_path, "native-canary.txt"), "utf8"), canary);
@@ -946,7 +952,19 @@ test("pinned Windows Hermes owner writes a relative canary in the actual approve
   await until(async () => (await pane(reopened)).worktree.retention === "modified",
     "The archived native attempt did not yield an exact settled retention observation.", 200_000);
   assert.equal(await readFile(join(card.workspace_path, "native-canary.txt"), "utf8"), canary);
-  t.diagnostic("Hermes 0.23.5 executed a real relative file-tool write in the approved trunk worktree and retained the result on host reopen.");
+  const reviewedOutput = join(dirname(boardDatabase), "reviewed-canary.txt");
+  await rename(join(card.workspace_path, "native-canary.txt"), reviewedOutput);
+  await reopened.close();
+
+  const cleaned = await open();
+  await assertRetired(cleaned, fixture.database);
+  await assert.rejects(access(card.workspace_path), { code: "ENOENT" });
+  await cleaned.close();
+  await assertRetired(await open(), fixture.database);
+  assert.equal(await readFile(reviewedOutput, "utf8"), canary);
+  assert.equal(await readFile(join(repository, "untracked-local.txt"), "utf8"), "owner work\n");
+  assert.equal((await git(repository, "worktree", "list", "--porcelain")).match(/^worktree /gm).length, 1);
+  t.diagnostic("Windows Hermes and the reopened host retained the unpublished result, released the clean checkout and preserved history on retry.");
 });
 
 
