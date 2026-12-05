@@ -269,7 +269,10 @@ export async function extractVerifiedSetupArchive({ archive, verifyOwner }, tar,
 async function unpack(artifact, temporary, destination, tar, limit, verifyOwner, archives, label) {
   const previous = await archives?.read?.(basename(temporary));
   try {
-    if (previous && await extractVerifiedSetupArchive(previous, tar, destination, limit, artifact.sha256, verifyOwner)) return;
+    const candidates = Array.isArray(previous) ? previous : [previous].filter(Boolean);
+    for (const candidate of candidates) {
+      if (await extractVerifiedSetupArchive(candidate, tar, destination, limit, artifact.sha256, verifyOwner)) return;
+    }
   } catch (error) {
     if (!label) throw error;
     throw new WorkerRuntimeStageError("Praxis could not safely extract the verified " + label + " archive.");
