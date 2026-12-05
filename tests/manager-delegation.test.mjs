@@ -1456,12 +1456,14 @@ test("the approved held-card dispatch retains its exact adoption when the native
         const scope = { ...requested, board: databasePath };
         return { operation, scope, digest: digestArchiveAdmission(scope) };
       };
-      let nativeStatus = "done", archiveReceipt;
+      let nativeStatus = "done", archiveReceipt, qualifyArchive;
       f.board.observePreparedWorktree = async () => ({ taskId: card, status: nativeStatus, runId,
         outcome: "completed", workerSettled: true, release: nativeStatus === "archived" });
       f.board.observeReviewedArchive = (admission) => archiveReceipt?.operation === admission.operation &&
         archiveReceipt?.digest === admission.digest ? archiveReceipt : undefined;
-      f.board.archiveReviewedRun = async ({ operation, digest, scope }) => {
+      f.board.archiveReviewedRun = async ({ operation, digest, scope }, authorize) => {
+        await qualifyArchive?.();
+        await authorize?.();
         assert.equal(nativeStatus, "done");
         nativeStatus = "archived";
         archiveReceipt = { operation, digest, approval: scope.approval, card, run: scope.run, archived: "archived" };
@@ -1478,6 +1480,18 @@ test("the approved held-card dispatch retains its exact adoption when the native
         { code: "invalidated" });
       assert.equal(archiveReceipt, undefined);
       nativeStatus = "done";
+      const changed = await f.approvals.inspect((await archive()).requestId);
+      qualifyArchive = async () => { await f.addWorkspace("Workspace selected during owner qualification"); };
+      try {
+        await assert.rejects(f.approvals.decide({ requestId: changed.requestId, approvalId: changed.approval.id, decision: "approve" }),
+          { code: "not_found" });
+        assert.equal(nativeStatus, "done", "stale scope cannot archive the board card");
+        assert.equal(archiveReceipt, undefined);
+      } finally {
+        qualifyArchive = undefined;
+        f.store.workspaces.select(workspaceId);
+      }
+      assert.equal((await f.approvals.inspect(changed.requestId)).state, "invalidated");
       const approved = await f.approvals.inspect((await archive()).requestId);
       assert.equal((await f.approvals.decide({ requestId: approved.requestId, approvalId: approved.approval.id, decision: "approve" })).state, "resolved");
       assert.equal(nativeStatus, "archived");

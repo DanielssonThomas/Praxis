@@ -174,6 +174,8 @@ In **Manager → Delegate a task → Plan collaboration**, choose one registered
 
 Each successful worker can hand off one clean commit from the approved base, or that unchanged base. Manager displays the run and reviewed commit, reported facts, decisions, messages and evidence alongside entries recorded by the local operator. Recent cards and active plans fit the desktop response limit. The complete handoffs remain in local records. After every worker settles, review the handoffs and request approval for the integration owner. The owner combines the exact commits in a separate checkout, and Praxis checks the combined changes before starting owned application verification. Manager and Overview show the verification and retention state. Archive each reviewed role in Hermes and refresh to evaluate its checkout.
 
+After Hermes owner qualification, Praxis rechecks the selected workspace, exact worker run, verified checkout, board identity, and current Activity approval before invoking the archive. A changed scope invalidates the request. The matching Hermes receipt confirms the archive and keeps the run history available.
+
 Role briefs list the environment Praxis uses to qualify Git. Apply it to each role Git command, including the coordinator's cherry-pick, so materialized bytes follow the same repository-local settings and `.gitattributes` during work and verification. Use `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=NUL` on Windows or `/dev/null` on other platforms, `GIT_TERMINAL_PROMPT=0`, `GIT_NO_REPLACE_OBJECTS=1`, and `LC_ALL=C`. Set these variables only for the Git child process.
 ### Conditional triage recovery on managed Windows x64
 

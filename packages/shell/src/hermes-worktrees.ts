@@ -814,12 +814,19 @@ export class HermesWorktreeService implements TaskDelegation {
     if (request.action.kind === "task.archive") {
       const current = this.archiveBinding(request);
       if (!current || current.archive.scopeDigest !== expected) throw invalidated();
-      await this.grants();
-      await this.verifyArchiveSource(current.archive, current.record);
-      const fresh = this.archiveBinding(request);
-      if (fresh?.archive.scopeDigest !== expected || !this.archiveReady(fresh.record) ||
-          !confirmedTaskApproval(this.store, request.requestId, expected, Date.now(), "task.archive")) throw invalidated();
-      const receipt = await this.board.archiveReviewedRun(current.archive.admission);
+      const { archive, record } = current;
+      const receipt = await this.board.archiveReviewedRun(archive.admission, async () => {
+        try {
+          await this.verifyArchiveSource(archive, record);
+          this.readGrants(readFileSync(this.authorityFile, "utf8"));
+          const fresh = this.archiveBinding(request);
+          if (fresh?.archive.scopeDigest === expected && this.archiveReady(fresh.record) &&
+              this.previewSource(fresh.record) === archive.sourceIdentity &&
+              fresh.record.native?.runId === String(archive.run) &&
+              confirmedTaskApproval(this.store, request.requestId, expected, Date.now(), "task.archive")) return;
+        } catch { /* An unavailable or changed review source invalidates the request before dispatch. */ }
+        throw invalidated();
+      });
       if ("denied" in receipt || "unavailable" in receipt) throw invalidated();
       const resolved = this.reconcileReviewedArchive(request);
       if (!resolved) throw uncertain();
