@@ -77,6 +77,9 @@ async function request(origin, method, pathname, payload, timeout = 6_000) {
       headers: { 'Content-Type': 'application/json; charset=utf-8' },
       body: JSON.stringify(payload),
     }),
+  }).catch((error) => {
+    if (error.name === 'TimeoutError') throw new Error(`WebKitWebDriver timed out on ${method} ${pathname}`, { cause: error });
+    throw error;
   });
   const { value } = await response.json();
   if (!response.ok) throw new DriverError(value?.error ?? 'unknown error', method, pathname, response.status);

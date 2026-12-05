@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { createPraxisMcpServer } from "@praxis/mcp";
 import { defaultSettings } from "@praxis/settings";
 import { OperationalStore } from "@praxis/state";
-import { desktopPackageRoot, enter, eventually, startDesktop } from "./desktop-fixture.mjs";
+import { desktopPackageRoot, eventually, startDesktop } from "./desktop-fixture.mjs";
 import { scriptedUsage, startPackagedCodexProvider } from "./desktop-codex-provider.mjs";
 import { startNamedHermesFixture } from "./named-hermes-fixture.mjs";
 
@@ -130,12 +130,14 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
     try {
       await desktop?.close();
     } finally {
+      checkpoint("close owned MCP server");
       if (mcp?.listening) {
         const closed = new Promise((resolve) => mcp.close(resolve));
         mcp.closeAllConnections();
         await closed;
       }
       store.close();
+      checkpoint("release owned test directory");
       await rm(directory, { recursive: true, force: true });
     }
     checkpoint("desktop and MCP teardown finished");
@@ -342,11 +344,10 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
 
   const pane = '.session-pane[data-session-id="' + accepted.session.id + '"][data-worker-runtime="codex"]';
   const openOverview = async (unlockRequired) => {
-    checkpoint("submit Overview shortcut from command bar");
-    const field = await desktop.element('[aria-label="Command"]');
-    await field.click();
-    await field.clear();
-    await field.type("/o" + enter);
+    checkpoint("open main navigation");
+    await click('button[aria-label="Menu"]');
+    checkpoint("select Overview in main navigation");
+    await click('#main-navigation a[href$="/overview"]');
     checkpoint("observe rendered Overview heading");
     await desktop.waitForText("h1", "Overview");
     if (unlockRequired) {
