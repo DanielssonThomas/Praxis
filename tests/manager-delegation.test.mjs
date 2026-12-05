@@ -22,7 +22,6 @@ import { delegationRequest } from '../packages/shell/dist/task-approval.js';
 import { gitDirectoryAnchor, readGitLayout } from "../packages/shell/dist/git-layout.js";
 import { OverviewService } from "../packages/shell/dist/overview-server.js";
 import { HermesWorktreeService } from "../packages/shell/dist/hermes-worktrees.js";
-import { OverviewService } from "../packages/shell/dist/overview-server.js";
 import { workerApplicationSource } from "../packages/shell/dist/worker-worktree-git.js";
 import { createDailyPlanDelegation, localDelegationActor, managerDelegationRoutesFromEnv } from "../packages/shell/dist/manager-delegation.js";
 import { ManagerWorkflow } from "../packages/shell/dist/manager-workflow.js";
