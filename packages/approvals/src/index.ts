@@ -441,7 +441,7 @@ export class ApprovalService {
     const archive = request.action.kind === "task.archive" ? this.#store.workerWorktrees.archiveRequest(request.requestId) : undefined;
     const stop = request.action.kind === "task.stop" ? this.#store.workerWorktrees.stopRequest(request.requestId) : undefined;
     const workerId = archive?.workerId ?? stop?.workerId;
-    const record = workerId && this.#store.workerWorktrees.find(workerId)?.record;
+    const record = workerId ? this.#store.workerWorktrees.find(workerId)?.record : undefined;
     const managed = isPreparedTaskAction(request) && this.#store.managerDelegations.request(record?.requestId ?? request.requestId);
     const held = managed && managed.heldCard;
     const confirmed = held && this.#store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId);
