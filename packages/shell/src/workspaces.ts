@@ -7,7 +7,8 @@ import { isAbsolute, join, parse, resolve } from "node:path";
 import { readFileSync as readAuthorityFileSync } from "node:fs";
 import { ApprovalError } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
-import { contractVersion, createWorkspaceSchema, relocationDigestSchema, relocationIdSchema, workspaceIdSchema } from "@praxis/contracts";
+import { contractVersion, createWorkspaceSchema, operationIdSchema, relocationDigestSchema, relocationIdSchema,
+  workspaceIdSchema } from "@praxis/contracts";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { OperationalStore, WorkspaceRegistryError, WorkspaceRelocationConflict } from "@praxis/state";
 import { z } from "zod";
@@ -15,17 +16,21 @@ import { gitDirectoryAnchor, gitDirectoryAnchorSync, readGitLayout } from "./git
 import { DiscoveryRequestError, WorkspaceDiscovery } from "./workspace-discovery.js";
 import type { ReadManagerResetScope } from "./manager-reset.js";
 import { decideRelocation, proposeRelocation, recoverRelocation, RelocationError } from "./workspace-relocation.js";
-import { observeWorkspaceStorage } from "./workspace-storage.js";
+import { observeWorkspaceStorage, WorkspaceObservationChanged } from "./workspace-storage.js";
+import { publishedManagerGrant } from "./worker-review-scope.js";
 
 const route = "/api/workspaces";
 const discoveryRoute = `${route}/discovery`;
 const relocationRoute = `${route}/relocation`;
 const storageRoute = `${route}/storage`;
-const paths = new Set([route, storageRoute, `${route}/create`, `${route}/select`, `${route}/onboarding`,
+const storageReviewRoute = `${storageRoute}/review`;
+const paths = new Set([route, storageRoute, storageReviewRoute, `${route}/create`, `${route}/select`, `${route}/onboarding`,
   discoveryRoute, `${discoveryRoute}/scan`, `${discoveryRoute}/cancel`, `${discoveryRoute}/register`,
   relocationRoute, `${relocationRoute}/plan`, `${relocationRoute}/decision`, `${relocationRoute}/recover`]);
 const selectSchema = z.strictObject({ id: workspaceIdSchema });
 const storageInput = z.strictObject({ workspaceId: workspaceIdSchema, refresh: z.boolean().default(false) });
+const storageDecision = z.strictObject({ workspaceId: workspaceIdSchema, receiptId: operationIdSchema,
+  digest: z.string().regex(/^[0-9a-f]{64}$/), choice: z.enum(["approve", "deny"]) });
 const choiceSchema = selectSchema.extend({ decision: z.enum(["defer", "resume"]) });
 const draftSchema = selectSchema.extend({ scanId: z.uuid() });
 const scanSchema = draftSchema.extend({ roots: z.array(z.string().min(1).max(800).refine((path) => !/[\u0000-\u001f]/.test(path))).min(1).max(4) });
@@ -279,6 +284,54 @@ export function workspaceRoutesFromEnv() {
       send(response, 200, report);
     } finally { storageActive.delete(workspaceId); }
   }
+
+  async function storageReview(request: IncomingMessage, response: ServerResponse) {
+    const registry = await loadRegistry();
+    const selected = registry.snapshot().selected;
+    if (!selected || !active) throw new WorkspaceRequestError(409, "Select a registered workspace before reviewing storage.");
+    const { store, database } = active;
+    const reviews = store.workspaceStorageReviews;
+    if (request.method === "GET") {
+      reviews.recoverInterrupted(selected.id);
+      send(response, 200, { workspaceId: selected.id, receipts: reviews.recent(selected.id) });
+      return;
+    }
+    if (request.method !== "POST") {
+      response.setHeader("Allow", "GET, POST");
+      throw new WorkspaceRequestError(405, "Read or decide an exact storage observation review.");
+    }
+    const decision = input(storageDecision, await readOperatorJson(request), "Review and decide the exact storage observation.");
+    const { workspaceId, receiptId } = decision;
+    if (workspaceId !== selected.id || storageActive.has(workspaceId)) {
+      throw new WorkspaceRequestError(409, "This storage observation is outside the available workspace.");
+    }
+    const currentManager = publishedManagerGrant(resolve(configuredAuthority), database, digest!);
+    const verify = (manager: Parameters<typeof currentManager>[0]) => currentManager(manager)?.storageReviewWorkspaces?.includes(workspaceId) === true;
+    storageActive.add(workspaceId);
+    try {
+      const review = reviews.decide(decision, verify);
+      if (!review) throw new WorkspaceRequestError(409, "This storage observation review has already changed.");
+      if (review.state !== "observing") {
+        send(response, 200, { workspaceId, receipts: [review] });
+        return;
+      }
+      try {
+        if (!reviews.stillApproved(workspaceId, receiptId, verify, true)) throw new WorkspaceObservationChanged();
+        const report = await observeWorkspaceStorage(registry.storage, database, workspaceId,
+          () => store.workerWorktrees.list().map(({ record }) => record), async () => {
+            await loadRegistry();
+            if (!reviews.stillApproved(workspaceId, receiptId, verify)) throw new WorkspaceObservationChanged();
+          }, true, { requireAdvance: true });
+        const result = report.current && reviews.complete(workspaceId, receiptId, report.current);
+        if (!result) throw new Error("The bounded report did not produce an observation.");
+        send(response, 200, { workspaceId, receipts: [result] });
+      } catch (error) {
+        const interrupted = reviews.interrupt(workspaceId, receiptId, error instanceof WorkspaceObservationChanged);
+        if (!interrupted) throw new WorkspaceRequestError(409, "The storage observation could not be verified.");
+        send(response, 200, { workspaceId, receipts: [interrupted] });
+      }
+    } finally { storageActive.delete(workspaceId); }
+  }
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
     const path = request.url ?? "";
     if (!paths.has(path)) return false;
@@ -290,6 +343,10 @@ export function workspaceRoutesFromEnv() {
     try {
       if (path === storageRoute) {
         await storage(request, response);
+        return true;
+      }
+      if (path === storageReviewRoute) {
+        await storageReview(request, response);
         return true;
       }
       const method = path === route ? "GET" : "POST";

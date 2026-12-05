@@ -6,6 +6,8 @@ export type { DailyDecisionObservation, DailyPlanRevision } from "./daily-plan-j
 export { planResourceScope, planResourceConflict } from './daily-plan-reservations.js';
 export type { PlanResourceScope, ReservationRequest } from './daily-plan-reservations.js';
 import { ActivityOperations, initializeActivityOperations } from "./activity-operations.js";
+import { initializeWorkspaceStorageReviews, WorkspaceStorageReviews } from "./workspace-storage-review.js";
+export type { StorageReviewReceipt } from "./workspace-storage-review.js";
 import { initializeIntake, TicketIntakeLedger } from "./ticket-intake.js";
 import {
   actionIdSchema,
@@ -186,6 +188,18 @@ export class OperationalStore {
       this.#activityOperations = new ActivityOperations(this.#database, fn => this.#transaction(fn));
     }
     return this.#activityOperations;
+  }
+
+  #workspaceStorageReviews?: WorkspaceStorageReviews;
+  get workspaceStorageReviews(): WorkspaceStorageReviews {
+    if (!this.#workspaceStorageReviews) {
+      const storage = this.workspaces.storage;
+      const activity = this.activityOperations;
+      this.#transaction(() => initializeWorkspaceStorageReviews(this.#database));
+      this.#workspaceStorageReviews = new WorkspaceStorageReviews(this.#database, fn => this.#transaction(fn), storage,
+        activity, id => this.workspaces.snapshot().selected?.id === id);
+    }
+    return this.#workspaceStorageReviews;
   }
 
   get ticketIntake(): TicketIntakeLedger {

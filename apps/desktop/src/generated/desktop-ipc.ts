@@ -61,6 +61,7 @@ export const commands = {
 	unlockWorkspaceRegistry: (credential: string, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_workspace_registry", { credential }, options)),
 	createWorkspace: (workspace: CreateWorkspace, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("create_workspace", { workspace }, options)),
 	workspaceRelocation: (request: RelocationRequest, options?: InvokeOptions) => typedError<RelocationResult_Serialize, WorkflowError>(__TAURI_INVOKE("workspace_relocation", { request }, options)),
+	workspaceStorageReview: (request: WorkspaceStorageReviewRequest, options?: InvokeOptions) => typedError<WorkspaceStorageReviewView_Serialize, WorkflowError>(__TAURI_INVOKE("workspace_storage_review", { request }, options)),
 	selectWorkspace: (selection: SelectWorkspace, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("select_workspace", { selection }, options)),
 	chooseWorkspaceOnboarding: (choice: ChooseWorkspaceOnboarding, options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("choose_workspace_onboarding", { choice }, options)),
 	pickWorkspaceRoot: (directory: string | null, options?: InvokeOptions) => typedError<string | null, WorkflowError>(__TAURI_INVOKE("pick_workspace_root", { directory }, options)),
@@ -2855,6 +2856,48 @@ export type SetupRequest_Serialize = {
 	guidedWorker?: string,
 };
 
+export type StorageObservationStatus = "scanning" | "partial" | "complete";
+
+export type StorageReviewChoice = "approve" | "deny";
+
+export type StorageReviewDecision = {
+	workspaceId: string,
+	receiptId: string,
+	digest: string,
+	choice: StorageReviewChoice,
+};
+
+export type StorageReviewObservation = {
+	scanId: string,
+	status: StorageObservationStatus,
+	measuredTargets: number,
+	totalTargets: number,
+};
+
+export type StorageReviewReceipt = StorageReviewReceipt_Serialize | StorageReviewReceipt_Deserialize;
+
+export type StorageReviewReceipt_Deserialize = {
+	workspaceId: string,
+	receiptId: string,
+	requestedBy: string,
+	digest: string,
+	requestedAt: string,
+	state: StorageReviewState,
+	observation?: StorageReviewObservation | null,
+};
+
+export type StorageReviewReceipt_Serialize = {
+	workspaceId: string,
+	receiptId: string,
+	requestedBy: string,
+	digest: string,
+	requestedAt: string,
+	state: StorageReviewState,
+	observation?: StorageReviewObservation,
+};
+
+export type StorageReviewState = "pending" | "observing" | "observed" | "denied" | "changed" | "interrupted";
+
 export type SupersededKnowledge = {
 	commit: string,
 	inspectedAt: string,
@@ -3100,6 +3143,20 @@ export type WorkspaceRegistry_Serialize = {
 };
 
 export type WorkspaceStatus = "ready" | "preparing" | "waiting" | "failed" | "skipped" | "unavailable";
+
+export type WorkspaceStorageReviewRequest = { kind: "read" } | { kind: "decide"; decision: StorageReviewDecision };
+
+export type WorkspaceStorageReviewView = WorkspaceStorageReviewView_Serialize | WorkspaceStorageReviewView_Deserialize;
+
+export type WorkspaceStorageReviewView_Deserialize = {
+	workspaceId: string,
+	receipts: StorageReviewReceipt_Deserialize[],
+};
+
+export type WorkspaceStorageReviewView_Serialize = {
+	workspaceId: string,
+	receipts: StorageReviewReceipt_Serialize[],
+};
 
 export type WorkspaceSummary = {
 	id: string,

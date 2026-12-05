@@ -207,9 +207,11 @@ async function measure(root: string, target: Target, previous: Measurement | und
   }
 }
 
+export class WorkspaceObservationChanged extends Error {}
+
 export async function observeWorkspaceStorage(ledger: Ledger, database: string, workspaceId: WorkspaceId,
   listOwners: () => Owner[], verifyAuthority: () => Promise<unknown>, refresh: boolean,
-  { entriesPerPass = entriesPerObservation }: { entriesPerPass?: number } = {}) {
+  { entriesPerPass = entriesPerObservation, requireAdvance = false }: { entriesPerPass?: number; requireAdvance?: boolean } = {}) {
   const { root, binding } = ledger.scope(workspaceId);
   let progress = ledger.next(workspaceId, binding);
   if (!progress || (!progress.target && refresh)) {
@@ -217,14 +219,17 @@ export async function observeWorkspaceStorage(ledger: Ledger, database: string, 
     const { targets, incomplete } = await inventory(root, workspaceId, listOwners());
     const available = await volumeAvailable(root);
     await verifyAuthority();
-    ledger.begin(workspaceId, binding, targets, incomplete, policy, available, refresh);
+    const begun = ledger.begin(workspaceId, binding, targets, incomplete, policy, available, refresh,
+      requireAdvance ? progress?.id ?? null : undefined);
+    if (requireAdvance && !begun) throw new WorkspaceObservationChanged();
     progress = ledger.next(workspaceId, binding);
   }
   if (progress?.target) {
     const measured = await measure(root, progress.target, progress.measurement, entriesPerPass);
     const available = await volumeAvailable(root);
     await verifyAuthority();
-    ledger.record(workspaceId, binding, progress.id, progress.cursor, progress.measurement?.revision ?? 0, measured, available);
+    const recorded = ledger.record(workspaceId, binding, progress.id, progress.cursor, progress.measurement?.revision ?? 0, measured, available);
+    if (requireAdvance && !recorded) throw new WorkspaceObservationChanged();
   }
   return ledger.inspect(workspaceId);
 }

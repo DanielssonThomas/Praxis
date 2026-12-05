@@ -5,6 +5,7 @@ import type { TaskDelegation } from "@praxis/approvals";
 import type { WorkspaceId } from "@praxis/contracts";
 import type { HermesKanban } from "@praxis/kanban";
 import { canRequestWorkerReview, mcpAuthoritySchema, workerReviewGrantDigest } from "@praxis/mcp";
+import type { McpGrant } from "@praxis/mcp";
 import type { OperationalStore, WorkerReviewManager, WorkerStopRequest } from "@praxis/state";
 import { taskActionRequest } from "./task-approval.js";
 
@@ -40,33 +41,37 @@ function readOwnedReviewFile(path: string) {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
-export function managerReviewFence(authorityFile: string, database: string, operatorDigest: string): ManagerReviewFence {
+export function publishedManagerGrant(authorityFile: string, database: string, operatorDigest: string) {
   const root = process.env.PRAXIS_MANAGED_HOME;
   const principal = process.env.PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID;
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
-  return (manager, workspace, kind) => {
+  return (manager: WorkerReviewManager): McpGrant | undefined => {
     if (!root || !isAbsolute(root) || authorityFile !== resolve(root, "authority.json") ||
-        database !== resolve(root, "operations.sqlite") || manager.principalId !== principal) return false;
+        database !== resolve(root, "operations.sqlite") || manager.principalId !== principal) return;
     try {
       const activation = resolve(root, "manager-activation.json");
       try {
         const journal = readOwnedReviewFile(activation);
-        if (journal.schemaVersion !== 1 || journal.phase !== "complete") return false;
+        if (journal.schemaVersion !== 1 || journal.phase !== "complete") return;
       } catch (error) {
-        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) return false;
+        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) return;
       }
       const connection = readOwnedReviewFile(resolve(root, "connection.json"));
       if (connection.schemaVersion !== 1 || connection.prepared !== true || connection.managerModelReady !== true ||
           connection.sharedCodexHome !== undefined || !/^[A-Za-z0-9_-]{43}$/.test(connection.operatorToken) ||
           !/^[A-Za-z0-9_-]{43}$/.test(connection.manager?.mcp) ||
           origin !== `http://127.0.0.1:${connection.manager?.port}/p/${connection.managerProfile}` ||
-          createHash("sha256").update(connection.operatorToken).digest("hex") !== operatorDigest) return false;
+          createHash("sha256").update(connection.operatorToken).digest("hex") !== operatorDigest) return;
       const authority = mcpAuthoritySchema.parse(readOwnedReviewFile(authorityFile));
       const grant = authority.grants.find(candidate => candidate.principalId === manager.principalId);
-      return resolve(authority.database) === database && grant !== undefined &&
-        grant.tokenDigest === createHash("sha256").update(connection.manager.mcp).digest("hex") &&
-        workerReviewGrantDigest(grant) === manager.grantDigest &&
-        canRequestWorkerReview(grant.workerControl, workspace, kind);
-    } catch { return false; }
+      if (resolve(authority.database) === database && grant !== undefined &&
+          grant.tokenDigest === createHash("sha256").update(connection.manager.mcp).digest("hex") &&
+          workerReviewGrantDigest(grant) === manager.grantDigest) return grant;
+    } catch { /* Missing or changed managed connection is ineligible. */ }
   };
+}
+
+export function managerReviewFence(authorityFile: string, database: string, operatorDigest: string): ManagerReviewFence {
+  const current = publishedManagerGrant(authorityFile, database, operatorDigest);
+  return (manager, workspace, kind) => canRequestWorkerReview(current(manager)?.workerControl, workspace, kind);
 }
