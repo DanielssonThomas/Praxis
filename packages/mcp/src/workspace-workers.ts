@@ -116,30 +116,27 @@ function runtime(board: Board, scope: WorkerScope, live?: NativeWorktreeObservat
     reason: cardId ? "No matching live card observation is available." : "No native card is verified for this worker." };
 }
 
-export function listWorkspaceWorkers(store: OperationalStore, board: Board, after?: SessionId) {
+export function listWorkspaceWorkers(store: OperationalStore, board: Board, offset = 0) {
   const selected = store.workspaces.snapshot().selected;
   if (!selected) return { workers: [] };
   const enrolled = store.workerWorktrees.list().flatMap(({ record, revision }) => {
     const scope = workerScope(store, selected.id, board, record);
     return scope ? [{ scope, revision }] : [];
   });
-  const historical = enrolled.flatMap(({ scope }) => !scope.currentOwner && scope.cardId ? [scope] : []);
-  const observations = inspectNativeWorktrees(board.home, board.slug, historical.map(({ record }) => workerDispatchScope(record)));
   let unavailable = 0;
-  const scopes = enrolled.flatMap(({ scope, revision }) => {
+  const page = enrolled.slice(offset, offset + pageSize).flatMap(({ scope, revision }) => {
+    // Give each previous binding its own bounded read so one unavailable native card cannot starve the rest.
+    const confirmed = scope.currentOwner || exactObservation(scope, observe(board, scope));
     if (store.workerWorktrees.find(scope.record.id)?.revision !== revision) return [];
-    if (scope.currentOwner || exactObservation(scope, observations.get(scope.record.id))) return [scope];
+    if (confirmed) return [scope];
     unavailable++;
     return [];
   });
-  const offset = after ? scopes.findIndex(({ session }) => session.id === after) + 1 : 0;
-  if (after && offset === 0) return { workers: [] };
-  const page = scopes.slice(offset, offset + pageSize);
   if (store.workspaces.snapshot().selected?.id !== selected.id) return { workers: [] };
   return { workspaceId: selected.id, workers: page.map((scope) => summary(store, scope)),
     unavailablePreviousBindings: unavailable ? { count: unavailable,
       reason: "The configured Hermes board could not verify those approved attempts by card, checkout, and receiver." } : undefined,
-    nextAfter: scopes.length > offset + pageSize ? page.at(-1)?.session.id : undefined };
+    nextOffset: enrolled.length > offset + pageSize ? offset + pageSize : undefined };
 }
 
 export function inspectWorkspaceWorker(store: OperationalStore, board: Board, sessionId: SessionId) {
