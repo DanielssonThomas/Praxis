@@ -43,8 +43,8 @@ test("MCP reads the selected workspace's authoritative Daily plan through an exp
     principalId: "principal_plan_" + access, tokenDigest: digest(tokens[access]), taskIds: [], sessions: [], actionKinds: [],
     ...(access === "granted" && { dailyPlanWorkspaces: [workspaceId] }),
   }));
-  async function listen(readDailyPlan) {
-    const server = createPraxisMcpServer({ store, grants, readDailyPlan });
+  async function listen(readDailyPlan, loadGrants) {
+    const server = createPraxisMcpServer({ store, grants, readDailyPlan, loadGrants });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     servers.push(server);
@@ -61,6 +61,20 @@ test("MCP reads the selected workspace's authoritative Daily plan through an exp
   const generic = await listen();
   const unsupported = await connect(generic, tokens.granted);
   assert.equal((await call(unsupported, workspaceId)).structuredContent.code, "unavailable");
+
+  let liveGrants = grants;
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const fenced = await listen(async () => {
+    entered.resolve();
+    await release.promise;
+    return { privatePlan: "withhold after revoked grant" };
+  }, () => liveGrants);
+  const waiting = call(await connect(fenced, tokens.granted), workspaceId);
+  await entered.promise;
+  liveGrants = grants.map((grant) => ({ ...grant, dailyPlanWorkspaces: [] }));
+  release.resolve();
+  assert.equal((await waiting).structuredContent.code, "forbidden", "Revocation wins during an awaited planner read");
 
   const { readDailyPlanInsight } = await import("../packages/shell/dist/daily-plan-insight.js");
   const workspace = join(root, "workspace");

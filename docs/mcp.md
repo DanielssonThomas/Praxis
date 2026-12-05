@@ -24,7 +24,9 @@ After building, run `npm run mcp` with `PRAXIS_MCP_CONFIG_FILE` set to a user-ow
 }
 ```
 
-Use a separate high-entropy token for each principal. Set `tokenDigest` to the token's lowercase SHA-256 hex digest, and pass the token to the intended host through its local credential configuration. The server reads grants at startup. Grant only the task and session IDs needed by each principal.
+Use a separate high-entropy token for each principal. Set `tokenDigest` to the token's lowercase SHA-256 hex digest, and pass the token to the intended host through its local credential configuration. Grant only the task and session IDs needed by each principal.
+
+Replace the authority file atomically when changing grants. The service reloads grants at request admission and rechecks the admitted grant when a tool begins. It rechecks again inside the operational transaction that records an action request or worker report. A replaced bearer is refused on the existing MCP listener. Changing the database, memory vault, or skill store requires a service restart. Hermes profile API credentials use their own gateway configuration.
 
 In Hermes, point the profile's MCP server entry at the loopback endpoint and send its token using the `Authorization` header. [Hermes MCP HTTP configuration](https://github.com/NousResearch/hermes-agent/blob/caafe5389ae585ef77387a962aee05b1bcf17029/website/docs/user-guide/features/mcp.md#http-servers)
 
@@ -71,7 +73,7 @@ These settings are portable display preferences. The [settings service](settings
 
 ## Project memory
 
-Opt in by adding `"memory": { "directory": "./engineering-memory" }` at the top level of the MCP authority file. Relative memory paths resolve from the authority file's directory. Add `"memoryProjects": [{ "projectId": "my-project", "canWrite": true }]` to the manager's grant. Use `false` for read-only access and omit the grant from principals without access. Restart MCP after editing the authority file. Project and note IDs use lowercase letters, digits and hyphens.
+Opt in by adding `"memory": { "directory": "./engineering-memory" }` at the top level of the MCP authority file. Relative memory paths resolve from the authority file's directory. Restart MCP after changing the vault location. Add `"memoryProjects": [{ "projectId": "my-project", "canWrite": true }]` to the manager's grant. Use `false` for read-only access and omit the grant from principals without access. Project and note IDs use lowercase letters, digits and hyphens.
 
 | Tool | Scope and result |
 | --- | --- |
@@ -99,7 +101,7 @@ Sourced facts and their recent superseded inspections live in the workspace’s 
 
 The `inspect_daily_plan` tool uses an explicit `dailyPlanWorkspaces` array of workspace IDs in the principal's grant. Its `workspaceId` must match the selected physical workspace before and after the application reads the plan. The opt-in reader reports whether a plan is configured, and returns bounded ticket forecasts and observed native run times. The control tokens for review and dispatch remain in the existing application flows. [Daily plan authority](overview.md#daily-plan-dispatch)
 
-The tool requires a host configured with the app's Daily plan reader. A standalone MCP host with the grant returns `unavailable` when that reader is absent.
+The bundled desktop starts a managed MCP host with the app's Daily plan reader. A standalone MCP host returns `unavailable` for this tool when the reader is absent.
 
 ## Curated skills
 
