@@ -131,7 +131,7 @@ jobs:
           $env:PRAXIS_TEST_WINDOWS_INSTALL = (Resolve-Path "$install/praxis-desktop.exe").Path
           Get-FileHash -Algorithm SHA256 $packages[0].FullName
           git rev-parse HEAD
-          node --test --test-name-pattern="installed Windows package opens" tests/runtime/desktop-axiom-windows.live.mjs
+          & "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive -STA -File tests/runtime/installed-windows-health.ps1
           exit $LASTEXITCODE
       - name: Retain Windows installer for local qualification
         if: always() && runner.os == 'Windows' && (github.ref == 'refs/heads/main' || github.head_ref == 'codex/pax-82-windows-package')

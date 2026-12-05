@@ -48,27 +48,15 @@ async function openDesktop(binary, environment) {
     const origin = `http://127.0.0.1:${port}`;
     const details = await eventually(async () => {
       if (app.exitCode !== null || launchProblem) throw new Error(`Praxis fixture launch failed (${app.exitCode}): ${launchProblem}`);
-      return fetch(origin + "/json/version", { signal: AbortSignal.timeout(2_000) })
+      return fetch(origin + "/json/version", { signal: AbortSignal.timeout(600) })
         .then((response) => response.ok && response.json()).catch(() => false);
-    }, "WebView2 did not expose the fixture.", 45_000);
+    }, "WebView2 did not expose the fixture.", 25_000);
     browser = await chromium.connectOverCDP(origin);
     const page = await eventually(() => browser.contexts().flatMap((context) => context.pages())
       .find((entry) => entry.url().startsWith("http://tauri.localhost")), "Praxis native WebView did not appear.");
     page.setDefaultTimeout(40_000);
     return { page, close, webview: details.Browser };
   } catch (error) {
-    if (process.env.GITHUB_ACTIONS === "true" && app.pid && process.platform === "win32") {
-      const probe = [
-        "$ErrorActionPreference='Stop'",
-        "$all=Get-CimInstance Win32_Process",
-        "$owned=@(" + app.pid + ")",
-        "for($n=0;$n -lt 3;$n++){ $owned+=@($all|Where-Object { $_.ParentProcessId -in $owned }|ForEach-Object ProcessId) }",
-        "$all|Where-Object { $_.ProcessId -in $owned }|Select-Object Name,SessionId,@{n='debugPort';e={ if($_.CommandLine -match '--remote-debugging-port=([0-9]+)'){$Matches[1]} }},@{n='role';e={if($_.CommandLine -match '--type=([a-z-]+)'){$Matches[1]} }}|ConvertTo-Json -Compress",
-      ].join("\n");
-      const diagnostics = await execute(join(environment.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe"),
-        ["-NoProfile", "-NonInteractive", "-Command", probe], { windowsHide: true, timeout: 10_000 }).catch(() => undefined);
-      if (diagnostics?.stdout) console.error("Installed fixture processes:", diagnostics.stdout.trim());
-    }
     await close();
     throw error;
   }
@@ -411,35 +399,4 @@ test("fresh Windows desktop retries an invalid provider, downloads Hermes, and o
   await page.screenshot({ path: join(directory, "download-manager.png") });
   t.diagnostic(`Windows ${process.arch}, ${desktop.webview}, downloaded Hermes ${hermesVersion}.`);
   t.diagnostic("Observed provider failure, retry, hidden Setup controls during download, settled success and an authenticated Manager turn.");
-});
-
-test("installed Windows package opens first-launch health and returns to Setup", {
-  skip: process.platform !== "win32" || !process.env.PRAXIS_TEST_WINDOWS_INSTALL, timeout: 120_000,
-}, async (t) => {
-  const binary = process.env.PRAXIS_TEST_WINDOWS_INSTALL;
-  assert.equal(process.env.GITHUB_ACTIONS, "true", "Use the disposable Windows CI runner.");
-  const directory = join(await realpath(process.env.RUNNER_TEMP), "praxis-installed-validation");
-  assert.equal(relative(await realpath(join(directory, "install", "praxis-desktop.exe")), await realpath(binary)), "");
-  const environment = await fixtureEnvironment({
-    directory, source: join(directory, "fixture-hermes"), settings: join(directory, "settings.json"),
-  });
-  // The installer runs on a fresh hosted machine. Tauri resolves its app data via the
-  // Windows user profile and Known Folders, including the registered AppData paths.
-  for (const key of ["USERPROFILE", "APPDATA", "LOCALAPPDATA"]) {
-    environment[key] = await realpath(process.env[key]);
-  }
-  const bundledNode = join(dirname(binary), "host", "bin", "node.exe");
-  const nodeVersion = (await execute(bundledNode, ["--version"], { env: environment })).stdout.trim();
-  assert.equal(nodeVersion, "v24.22.3");
-  const desktop = await openDesktop(binary, environment);
-  t.after(() => desktop.close());
-  const { page } = desktop;
-  await page.getByRole("heading", { name: "Setup", exact: true }).waitFor();
-  await page.getByRole("link", { name: "System health", exact: true }).click();
-  await page.getByRole("heading", { name: "System health", exact: true }).waitFor();
-  // Export becomes available only after the Tauri command returns a health snapshot.
-  await page.getByRole("button", { name: "Export redacted diagnostics" }).and(page.locator(":enabled")).waitFor();
-  await page.getByRole("link", { name: "Open Setup" }).click();
-  await page.getByRole("heading", { name: "Setup", exact: true }).waitFor();
-  t.diagnostic(`Observed Setup, native health snapshot and return to Setup using ${desktop.webview}, bundled Node ${nodeVersion}.`);
 });
