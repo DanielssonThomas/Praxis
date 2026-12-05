@@ -40,14 +40,14 @@ const hash = (value) => createHash("sha256").update(value).digest("hex");
 const discoveryToken = "workspace-manager-discovery-fixture";
 
 async function fixture(t, { legacy = false, protectedWorkflow = false, application = false, workspaceChecks = false,
-  reporting = true, liveReader = true, jiraAdmission, workspaceDiscovery = false } = {}) {
+  reporting = true, liveReader = true, jiraAdmission, workspaceDiscovery = false, managedQuestions = false } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-manager-delegation-")));
   const database = join(root, "operations.sqlite");
   const authority = join(root, "authority.json");
   const enrollment = join(root, "workers.json");
   const repository = join(root, "repository");
   const store = new OperationalStore(database);
-  const operator = "controlled-local-manager-delegation-token";
+  const operator = managedQuestions ? "p".repeat(43) : "controlled-local-manager-delegation-token";
   const digest = hash(operator);
   const managedBoard = { home: join(root, "hermes-manager"), slug: "fixture-board" };
   const owner = new HermesKanban({ executable: "fixture-hermes", home: managedBoard.home,
@@ -74,8 +74,16 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
   const tokenFor = (name) => hash('synthetic-reporting-fixture:' + name);
   const workers = { qualify: async (name) => selected(name), matches: (profile) => selected(profile.name)?.identity === profile.identity };
   const restore = new Map();
+  const managerToken = "m".repeat(43);
+  const managerPrincipal = "principal_workspace_manager";
+  if (managedQuestions) await writeFile(join(root, "connection.json"), JSON.stringify({
+    schemaVersion: 1, prepared: true, managerModelReady: true, operatorToken: operator,
+    managerProfile: "praxis-manager", manager: { port: 43219, mcp: managerToken },
+  }));
   for (const [key, value] of Object.entries({ PRAXIS_MCP_CONFIG_FILE: authority, PRAXIS_OPERATOR_TOKEN_DIGEST: digest,
     PRAXIS_CONFIG_FILE: join(root, "missing-settings.json"),
+    ...(managedQuestions && { PRAXIS_MANAGED_HOME: root, PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID: managerPrincipal,
+      PRAXIS_HERMES_ORIGIN: "http://127.0.0.1:43219/p/praxis-manager" }),
     ...(protectedWorkflow && { PRAXIS_AXIOM_ROOT: root, PRAXIS_GITHUB_TOKEN: "fixture-delegation-provider",
       PRAXIS_GITHUB_API_ORIGIN: "http://127.0.0.1:34127" }) })) {
     restore.set(key, process.env[key]);
@@ -189,7 +197,7 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
   const payload = { kind: "create", workspaceId, submissionId: randomUUID(), repositoryId, checkoutId,
     base: "refs/heads/trunk", objective: "Change the fixture marker", acceptance: ["Keep the marker one line."],
     ownedPaths: ["marker.txt"], dependencies: ["Local fixture checkout."], uncertainties: [] };
-  return { store, request, approvals, board, workspaceId, addWorkspace, profile, second, tokenFor, mcpUrl, mcp, authority, workers, digest, operator, payload, configure, enrollment, runtime, database, workflows, git,
+  return { store, request, approvals, board, workspaceId, addWorkspace, profile, second, tokenFor, mcpUrl, mcp, authority, workers, digest, operator, payload, configure, enrollment, runtime, database, workflows, git, managerToken, managerPrincipal,
     discoveryPrincipal, managedBoard, managedKanban, repository, layout,
     currentGrants: () => grants,
     excludeTerminal() { terminalGit = false; },
@@ -1403,7 +1411,7 @@ test("Manager shows the confirmed native result after a dispatch response is los
 });
 
 test("the approved held-card dispatch retains its exact adoption when the native reply is lost", { timeout: 25_000 }, async (t) => {
-  const f = await fixture(t);
+  const f = await fixture(t, { managedQuestions: true });
   const { workspaceId } = f;
   await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
   const { body: { created: { requestId } } } = await f.request(f.payload);
@@ -1510,11 +1518,11 @@ test("the approved held-card dispatch retains its exact adoption when the native
     assert.equal((await approveFixtureRequest(f, result.body.resumeRequestId)).state, "resolved");
     assert.equal(releases, 1);
     assert.equal(submissions, 1, "The intake card is neither recreated nor adopted a second time");
-    const activeRunId = "23";
+    let activeRunId = "23";
     const activeTicket = { nativeId: card, task: { id: recovered.taskId, title }, status: "running", assignee: recovered.assignee, links: [] };
     const stopBoard = join(recovered.source.workspaceRoot, "native-stop-board.fixture");
     await writeFile(stopBoard, "Exact reviewed native board fixture.");
-    let stopGeneration = 2, stopRequests = 0, stopReceipt, messageRequests = 0, messageReceipt;
+    let stopGeneration = 2, stopRequests = 0, stopReceipt, messageRequests = 0, messageReceipt, sentText;
     const originalMessageClaim = f.board.reviewedMessageClaim;
     const originalObserveMessage = f.board.observeReviewedMessage;
     const originalObserve = f.board.observePreparedWorktrees;
@@ -1532,7 +1540,7 @@ test("the approved held-card dispatch retains its exact adoption when the native
       appendMessage: async (admission, authorize) => {
         authorize();
         messageRequests++;
-        assert.equal(admission.scope.text, "Review the retained test output.");
+        sentText = admission.scope.text;
         messageReceipt = { operation: admission.operation, digest: admission.digest, approval: admission.scope.approval,
           card, run: Number(activeRunId), state: "queued", commentId: 1 };
         return { uncertain: "The fixture suppressed the queued receipt response." };
@@ -1575,8 +1583,81 @@ test("the approved held-card dispatch retains its exact adoption when the native
       const noteApproval = { requestId: reviewedNote.requestId, approvalId: reviewedNote.approval.id, decision: "approve" };
       assert.equal((await f.approvals.decide(noteApproval)).native.status, "queued");
       assert.equal((await f.approvals.inspect(reviewedNote.requestId)).native.status, "queued");
+      assert.equal(sentText, "Review the retained test output.");
       await assert.rejects(f.approvals.decide(noteApproval), { code: "already_decided" });
       assert.equal(messageRequests, 1, "Readback and replay never append another note");
+      const managerGrant = { principalId: f.managerPrincipal, tokenDigest: hash(f.managerToken),
+        taskIds: [], sessions: [], actionKinds: [], workerControl: [{ workspaceId, actions: ["message"] }] };
+      let grants = [managerGrant];
+      await f.configure(grants);
+      const questionMcp = createPraxisMcpServer({ store: f.store, grants, loadGrants: () => grants,
+        managedReporting: true, workspaceManager: f.managerPrincipal,
+        ownerHandoff: { binding: "c".repeat(64), secret: "d".repeat(64) },
+        managedQuestions: resumed.questions, requestPreparedWorkerReview: resumed.requestPreparedWorkerReview });
+      questionMcp.listen(0, "127.0.0.1");
+      await once(questionMcp, "listening");
+      const connect = async (token) => {
+        const client = new Client({ name: "exact-worker-question", version: "1.0.0" });
+        await client.connect(new StreamableHTTPClientTransport(new URL("http://127.0.0.1:" + questionMcp.address().port + "/mcp"),
+          { requestInit: { headers: { authorization: "Bearer " + token } } }));
+        return (name, args) => client.callTool({ name, arguments: args });
+      };
+      try {
+        const workerCall = await connect(f.tokenFor(f.profile.name));
+        const managerCall = await connect(f.managerToken);
+        const base = { workspaceId, sessionId: recovered.sessionId };
+        const report = { sessionId: recovered.sessionId, phase: "question", submissionId: "event_question_real_owners",
+          message: "Proceed with the retained test output?", occurredAt: new Date().toISOString() };
+        const recorded = (await workerCall("report_worker", report)).structuredContent;
+        assert.equal(recorded.event.details.questionScope.run, Number(activeRunId));
+        const questionId = recorded.event.id;
+        const read = async () => (await managerCall("list_worker_reports", base)).structuredContent?.reports;
+        const reply = (extra = {}) => managerCall("request_prepared_worker_review", { ...base, questionId,
+          runId: activeRunId, kind: "message", message: "Proceed with the existing scope.", submissionId: "event_reply_" + randomUUID(), ...extra });
+        const ack = (replyId, extra = {}) => workerCall("report_worker", { ...report, phase: "progress", replyId,
+          submissionId: "event_question_ack", ...extra });
+        assert.equal((await read())[0].reply, "unresolved", "A generic queued note is unrelated.");
+        assert.equal((await reply({ questionId: "event_foreign_question" })).isError, true);
+        assert.equal((await reply({ runId: "22" })).isError, true);
+        const deniedReply = await f.approvals.inspect((await reply()).structuredContent.requestId);
+        assert.equal((await f.approvals.decide({ requestId: deniedReply.requestId, approvalId: deniedReply.approval.id, decision: "deny" })).state, "denied");
+        assert.equal(messageRequests, 1);
+        const submissionId = "event_exact_question_reply";
+        const submissions = await Promise.all([reply({ submissionId }), reply({ submissionId: "event_concurrent_question_reply" })]);
+        const pending = submissions.find(({ isError }) => !isError).structuredContent;
+        assert.equal(submissions.filter(({ isError }) => isError).length, 1);
+        const repeat = await reply({ submissionId: submissions[0].isError ? "event_concurrent_question_reply" : submissionId });
+        assert.equal(repeat.structuredContent.requestId, pending.requestId);
+        assert.equal((await ack(pending.requestId)).isError, true);
+        const reviewedReply = await f.approvals.inspect(pending.requestId);
+        assert.ok(reviewedReply.heldTicket.messageReview.text.includes(questionId));
+        assert.ok(reviewedReply.heldTicket.messageReview.text.includes(pending.requestId));
+        assert.equal((await f.approvals.decide({ requestId: pending.requestId, approvalId: reviewedReply.approval.id, decision: "approve" })).native.status, "queued");
+        assert.equal(sentText, reviewedReply.heldTicket.messageReview.text);
+        assert.equal(messageRequests, 2);
+        assert.equal((await read())[0].reply, "queued");
+        await workerCall("report_worker", { ...report, phase: "progress", submissionId: "event_plain_progress" });
+        assert.equal((await read())[0].reply, "queued");
+        const accepted = (await ack(pending.requestId)).structuredContent;
+        assert.equal(accepted.event.details.acknowledgesReply, pending.requestId);
+        assert.equal((await ack(pending.requestId, { submissionId: "event_retried_question_ack" })).structuredContent.write, "duplicate");
+        assert.equal((await read())[0].reply, "worker_acknowledged");
+        assert.equal((await reply()).isError, true);
+        const previousRun = activeRunId;
+        activeRunId = "24";
+        assert.deepEqual(await read(), []);
+        assert.equal((await ack(pending.requestId)).isError, true);
+        assert.equal((await reply()).isError, true);
+        activeRunId = previousRun;
+        grants = [{ ...managerGrant, workerControl: [] }];
+        await f.configure(grants);
+        assert.ok((await managerCall("list_worker_reports", base)).isError);
+        assert.equal((await reply()).isError, true);
+        assert.equal(messageRequests, 2);
+      } finally {
+        questionMcp.closeAllConnections();
+        await new Promise(resolve => questionMcp.close(resolve));
+      }
       const stop = () => resumed.ticketExecutionAction({ kind: "stop", workspaceId, board, nativeId: card,
         runId: activeRunId, submissionId: randomUUID() });
       const denied = await f.approvals.inspect((await stop()).requestId);

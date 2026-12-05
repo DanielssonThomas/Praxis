@@ -283,11 +283,19 @@ export const providerDeliveryEventKindSchema = z.enum([
 const workerReportKind = z.templateLiteral(["worker.", workerReportPhaseSchema]);
 const policyDigest = z.string().regex(/^sha256:[a-f0-9]{64}$/);
 const authorityRevision = z.int().positive();
+const questionDigest = z.string().regex(/^[a-f0-9]{64}$/u);
+export const workerQuestionScopeSchema = z.strictObject({
+  workspaceId: workspaceIdSchema, requestId: eventIdSchema, workerId: z.string().min(1).max(128),
+  boardIdentity: questionDigest, card: z.string().regex(/^t_[a-f0-9]{8,64}$/u), run: z.int().positive(), claim: questionDigest,
+});
+export type WorkerQuestionScope = z.infer<typeof workerQuestionScopeSchema>;
 const eventDetailsSchema = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("worker_report"),
     actorId: principalIdSchema,
     message: workerReportMessageSchema,
+    questionScope: workerQuestionScopeSchema.optional(),
+    acknowledgesReply: eventIdSchema.optional(),
   }),
   z.strictObject({
     type: z.literal("action_request"),
@@ -350,6 +358,10 @@ export const eventSchema = z.strictObject({
 }).superRefine(({ kind, subject, details }, context) => {
   if (details?.type === "worker_report" && (subject.kind !== "session" || !workerReportKind.safeParse(kind).success)) {
     context.addIssue({ code: "custom", path: ["details"], message: "Worker report details require a worker event and a session subject" });
+  }
+  if (details?.type === "worker_report" &&
+      ((details.questionScope && kind !== "worker.question") || (details.acknowledgesReply && kind !== "worker.progress"))) {
+    context.addIssue({ code: "custom", path: ["details"], message: "Question scope and reply acknowledgement require their exact worker event kind" });
   }
   if (details?.type === "action_request" && (kind !== "action.requested"
     || subject.kind !== details.action.target.kind || subject.id !== details.action.target.id)) {

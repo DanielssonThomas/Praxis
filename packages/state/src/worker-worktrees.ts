@@ -68,6 +68,7 @@ export type WorkerMessageRequest = {
   requestId: EventId; workspaceId: WorkspaceId; workerId: string; card: string; run: number;
   board: string; boardIdentity: string; scopeDigest: string;
   manager?: WorkerReviewManager;
+  questionId?: EventId;
   admission: { operation: string; digest: string; scope: {
     approval: string; author: string; board: string; card: string; claim: string; run: number; text: string;
   } };
@@ -134,6 +135,7 @@ export function initializeWorkerWorktrees(database: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS worker_message_request (
       request_id TEXT PRIMARY KEY, worker_id TEXT NOT NULL REFERENCES worker_worktree(id), payload TEXT NOT NULL
     ) STRICT;
+    CREATE INDEX IF NOT EXISTS worker_message_question ON worker_message_request(json_extract(payload,'$.questionId'));
     CREATE INDEX IF NOT EXISTS worker_archive_run ON worker_archive_request(worker_id,run_id);
     CREATE TRIGGER IF NOT EXISTS worker_verification_settled AFTER UPDATE OF payload ON worker_worktree
     WHEN json_extract(NEW.payload,'$.result.status') IN ('complete','review_required','interrupted')
@@ -186,6 +188,11 @@ export class WorkerWorktrees {
       session_id AS sessionId, json_extract(payload,'$.dispatch') AS dispatch
       FROM worker_reporting JOIN worker_worktree USING(request_id) WHERE token_digest = ?`).get(digest) as
       { identity: string; requestId: EventId; taskId: TaskId; sessionId: SessionId; dispatch: Dispatch } | undefined;
+  }
+
+  reportingOwner(requestId: EventId) {
+    const row = this.database.prepare("SELECT profile_identity FROM worker_reporting WHERE request_id=?").get(requestId);
+    return typeof row?.profile_identity === "string" ? row.profile_identity : undefined;
   }
 
   releaseReporting(request: EventId) {
@@ -289,6 +296,12 @@ export class WorkerWorktrees {
 
   messageRequest(requestId: EventId): WorkerMessageRequest | undefined {
     const row = this.database.prepare("SELECT payload FROM worker_message_request WHERE request_id=?").get(requestId);
+    if (row) return JSON.parse(String(row.payload)) as WorkerMessageRequest;
+  }
+
+  latestQuestionReply(questionId: EventId): WorkerMessageRequest | undefined {
+    const row = this.database.prepare("SELECT payload FROM worker_message_request WHERE json_extract(payload,'$.questionId')=? ORDER BY rowid DESC LIMIT 1")
+      .get(questionId);
     if (row) return JSON.parse(String(row.payload)) as WorkerMessageRequest;
   }
 

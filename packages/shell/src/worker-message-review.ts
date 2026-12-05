@@ -1,11 +1,12 @@
 import { ApprovalError, type TaskDelegation } from "@praxis/approvals";
-import { contractVersion, eventIdSchema, eventSchema, principalIdSchema, type RuntimeSessionSnapshot } from "@praxis/contracts";
+import { contractVersion, eventIdSchema, eventSchema, principalIdSchema, type EventId, type RuntimeSessionSnapshot } from "@praxis/contracts";
 import { digestReviewedMessage, reviewedWorkerMessageText } from "@praxis/hermes-runtime";
 import type { HermesKanban } from "@praxis/kanban";
 import { workerDispatchScope, type OperationalStore, type WorkerMessageRequest, type WorkerReviewManager } from "@praxis/state";
-import { confirmedTaskApproval } from "./task-approval.js";
+import { confirmedTaskApproval, taskActionRequest } from "./task-approval.js";
 import { selectedWorkerReview, workerReviewBoardIdentity as boardIdentity, workerReviewDigest as digest } from "./worker-review-scope.js";
 import type { ManagerReviewFence, ManagerReviewSubmission } from "./worker-review-scope.js";
+import { exactWorkerQuestion } from "./worker-questions.js";
 
 type Request = Parameters<TaskDelegation["preview"]>[0];
 type WorkerRecord = Parameters<OperationalStore["workerWorktrees"]["reserve"]>[0];
@@ -25,18 +26,24 @@ export class WorkerMessageReview {
   }
 
   async request(record: WorkerRecord, submissionId: string, runId: string, text: string, lookup: () => WorkerRecord | undefined,
-    submitter?: ManagerReviewSubmission) {
+    submitter?: ManagerReviewSubmission, questionId?: EventId) {
     const run = Number(runId);
     const card = record.native?.taskId;
     if (!card || !Number.isSafeInteger(run) || run <= 0 || !reviewedWorkerMessageText.safeParse(text).success) throw changed();
     const manager = submitter?.manager;
     const actor = manager?.principalId ?? messageActor;
-    const key = digest([record.id, run, submissionId, ...(manager ? [manager] : [])]);
+    if (questionId && !manager) throw changed();
+    const key = digest([record.id, run, submissionId, ...(manager ? [manager] : []), ...(questionId ? [questionId] : [])]);
     const requestId = eventIdSchema.parse(`event_message_${key}`);
+    if (questionId) {
+      text = `Reply to worker question ${questionId}. After reading the answer, acknowledge it with report_worker (phase progress, replyId ${requestId}).\n\n${text}`;
+      if (!reviewedWorkerMessageText.safeParse(text).success || Buffer.byteLength(text) > 1800) throw changed();
+    }
     if (!(await this.board.triageOwner.messageCapability()).available) throw changed();
     const base = this.board.reviewedMessageClaim(workerDispatchScope(record), run);
     const physicalBoard = base && boardIdentity(base.board);
     if (!base || !physicalBoard) throw changed();
+    if (questionId && !exactWorkerQuestion(this.store, questionId, record, base, physicalBoard)) throw changed();
     const facts = { ...base, author: actor, text };
     const scopeDigest = reviewedScope(record, physicalBoard, facts, manager);
     const verifySubmitter = () => {
@@ -47,13 +54,15 @@ export class WorkerMessageReview {
     verifySubmitter();
     const previous = this.store.workerWorktrees.messageRequest(requestId);
     if (previous) {
-      if (previous.workerId !== record.id || previous.scopeDigest !== scopeDigest) throw changed();
+      if (previous.workerId !== record.id || previous.scopeDigest !== scopeDigest ||
+          (questionId && this.store.workerWorktrees.latestQuestionReply(questionId)?.requestId !== requestId)) throw changed();
       return { kind: "message" as const, requestId };
     }
     const scope = { ...facts, approval: scopeDigest };
     const saved: WorkerMessageRequest = { requestId, workerId: record.id, workspaceId: record.source.workspaceId,
       board: this.board.intakeBoard, boardIdentity: physicalBoard, card, run, scopeDigest,
       ...(manager && { manager }),
+      ...(questionId && { questionId }),
       admission: { operation: `message_${key}`, digest: digestReviewedMessage(scope), scope } };
     const target = { kind: "task", id: record.taskId };
     const event = eventSchema.parse({ schemaVersion: contractVersion, id: requestId, occurredAt: new Date().toISOString(),
@@ -65,10 +74,23 @@ export class WorkerMessageReview {
       const live = current && this.board.reviewedMessageClaim(workerDispatchScope(current), run);
       if (current?.id !== record.id || current.dispatch !== "queued" || !live || boardIdentity(live.board) !== physicalBoard ||
           reviewedScope(current, physicalBoard, { ...live, author: actor, text }, manager) !== scopeDigest) throw changed();
+      if (questionId && (!exactWorkerQuestion(this.store, questionId, current, live, physicalBoard) ||
+          !this.canReserveReply(questionId))) throw changed();
       return this.store.workerWorktrees.reserveMessage(saved);
     });
     if (!inserted && this.store.workerWorktrees.messageRequest(requestId)?.admission.digest !== saved.admission.digest) throw changed();
     return { kind: "message" as const, requestId };
+  }
+
+  private canReserveReply(questionId: EventId): boolean {
+    const prior = this.store.workerWorktrees.latestQuestionReply(questionId);
+    if (!prior) return true;
+    const request = taskActionRequest(this.store, prior.requestId, "task.message");
+    if (!request) return false;
+    const decisions = this.store.eventsFor(request.action.id).flatMap(({ details }) => details?.type === "action_lifecycle" &&
+      details.requestId === request.requestId && details.transition.stage === "decision" ? [details.transition.value.kind] : []);
+    if (decisions.length === 1 && decisions[0] === "deny") return true;
+    return decisions.length === 0 && prior.manager !== undefined && !this.managerCurrent?.(prior.manager, prior.workspaceId, "message");
   }
 
   private verify(request: Request, expected?: string) {
@@ -90,6 +112,8 @@ export class WorkerMessageReview {
     const current = this.board.reviewedMessageClaim(workerDispatchScope(record), saved.run);
     const { approval, author, text } = saved.admission.scope;
     if (!current || approval !== reviewedScope(record, saved.boardIdentity, { ...current, author, text }, saved.manager)) throw changed();
+    if (saved.questionId && (this.store.workerWorktrees.latestQuestionReply(saved.questionId)?.requestId !== saved.requestId ||
+      !exactWorkerQuestion(this.store, saved.questionId, record, current, saved.boardIdentity))) throw changed();
     return bound;
   }
 

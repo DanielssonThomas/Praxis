@@ -201,7 +201,7 @@ const systemHealth = desktopLaunch && desktopSystemHealth({
   worktreesEnabled: Boolean(hermesWorktrees), approvalsEnabled: Boolean(activity),
   boardEnabled: Boolean(kanban), reportsEnabled: Boolean(reports),
 });
-const presentation = desktopLaunch && desktopPresentationRoutes(config, workspaces, managerStatus);
+const presentation = desktopLaunch && desktopPresentationRoutes(config, workspaces, managerStatus, hermesWorktrees?.questions);
 
 async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
   if (systemHealth && await systemHealth(request, response)) return;
