@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { readdirSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -11,7 +12,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { createPraxisMcpServer, ProjectMemory } from "@praxis/mcp";
 import { defaultSettings } from "@praxis/settings";
+import { OperationalStore } from "@praxis/state";
 import { startHermesFixture, until } from "./runtime/hermes-fixture.mjs";
 
 const execute = promisify(execFile);
@@ -186,6 +189,68 @@ test("two MCP processes serialize valid writes and keep retries idempotent", { t
   const changed = await tool(secondClient, "record_memory", { ...decision, body: "A conflicting update" });
   assert.equal(changed.code, "identity_conflict");
   assert.equal((await tool(firstClient, "retrieve_memory", { projectId })).notes.length, 14);
+});
+
+test("a delayed memory write rechecks the exact project grant inside the vault lease", { timeout: 15_000 }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "praxis-memory-authority-"));
+  const vault = join(root, "vault");
+  await mkdir(vault);
+  const service = new ProjectMemory(vault);
+  const store = new OperationalStore(join(root, "operations.sqlite"));
+  const current = grant("principal_manager", manager, [{ projectId, canWrite: true }]);
+  const observer = grant("principal_observer", worker, [{ projectId: "unrelated", canWrite: true }]);
+  const narrowed = [{ ...current, memoryProjects: [{ projectId, canWrite: false }] }, observer];
+  let grants = [current, observer];
+  const admitted = Promise.withResolvers();
+  let checks = 0;
+  let narrowAfterStaging = false;
+  const server = createPraxisMcpServer({ store, grants, memory: { service, enabled: async () => true }, loadGrants: () => {
+    if (++checks === 3) admitted.resolve();
+    if (narrowAfterStaging && readdirSync(join(vault, projectId), { throwIfNoEntry: false })?.some(name => name.endsWith(".tmp"))) {
+      grants = narrowed;
+    }
+    return grants;
+  } }).listen(0, "127.0.0.1");
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    store.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+  await once(server, "listening");
+  const locker = spawn(process.execPath, ["--input-type=module", "--eval", `
+    import { DatabaseSync } from 'node:sqlite';
+    const lock = new DatabaseSync(process.argv[1]);
+    lock.exec('BEGIN IMMEDIATE');
+    process.send('locked');
+    process.once('message', () => { lock.close(); process.disconnect(); });
+    `, join(vault, ".praxis-memory.lock")], { windowsHide: true, stdio: ["ignore", "ignore", "ignore", "ipc"] });
+  const exited = once(locker, "exit");
+  try {
+    await Promise.race([once(locker, "message"), exited.then(() => assert.fail("Memory lease owner exited early."))]);
+    const record = (token, input) => fetch(`http://127.0.0.1:${server.address().port}/mcp`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "record_memory", arguments: input } }),
+    }).then(response => response.json()).then(({ result }) => result.structuredContent);
+    const pending = record(manager, decision);
+    await Promise.race([admitted.promise, pending.then(() => assert.fail("Memory write settled before the lease handoff."))]);
+    grants = narrowed;
+    locker.send("release");
+    assert.deepEqual(await exited, [0, null]);
+    assert.equal((await pending).code, "forbidden");
+    await assert.rejects(readdir(join(vault, projectId)), { code: "ENOENT" });
+    assert.equal((await record(worker, { ...decision, projectId: "unrelated" })).write, "inserted");
+    grants = [current, observer];
+    assert.equal((await record(manager, decision)).write, "inserted");
+    assert.equal((await record(manager, decision)).write, "duplicate");
+    narrowAfterStaging = true;
+    assert.equal((await record(manager, { ...decision, noteId: "narrowed-before-publication" })).code, "forbidden");
+    assert.deepEqual(await readdir(join(vault, projectId)), [decision.noteId + ".md"]);
+  } finally {
+    if (locker.exitCode === null && locker.signalCode === null) locker.kill();
+    await exited;
+  }
 });
 
 test("memory refuses to read or overwrite an external file through a file symlink", { timeout: 10_000 }, async (t) => {
