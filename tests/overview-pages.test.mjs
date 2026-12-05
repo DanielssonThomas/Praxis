@@ -171,6 +171,10 @@ test("Overview pages a persisted Codex run beside Hermes and exposes its exact r
   assert.deepEqual(store.getUsage(usage.id), usage);
   assert.deepEqual(store.getSession(session.id), session);
   assert.equal(store.eventsFor(usage.id).filter(event => event.kind === "usage.observed").length, 1);
+  registration = { assignment, observation: { snapshot: { ...snapshot, status: "completed" }, usage: { ...usage, inputTokens: 10 } } };
+  const conflict = (await overview.list(2)).panes.find(candidate => candidate.session.id === session.id);
+  assert.match(conflict.usageNotice, /conflicts with this Reports measurement/);
+  assert.deepEqual(store.getUsage(usage.id), usage);
   assert.ok(calls.every(({ runId }) => runId === "run_page_11"));
 });
 
