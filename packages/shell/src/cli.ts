@@ -112,11 +112,11 @@ const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => cod
     preview: authorizeJournal => hermesWorktrees.dailyDispatchPreview(authorizeJournal),
     reconcile: () => hermesWorktrees.refreshDailyDispatch(),
     confirm: (draft) => hermesWorktrees.confirmDailyDispatch(draft),
-    request: ({ planned, revision, profile: _profile, ...draft }, submissionId, store, database, verify) =>
+    request: ({ planned, revision, profile: _profile, ...draft }, submissionId, store, database, verify, commit) =>
       createDailyPlanDelegation(draft, planned, revision, submissionId, store, database, verify, {
         workers: desktopConnection?.workers,
         reviewHeldTicket: (workspaceId, ticket) => hermesWorktrees.reviewHeldTicket(workspaceId, ticket),
-      }),
+      }, commit),
   }, desktopConnection?.activation?.apiKey);
 const workspaces = workspaceRoutesFromEnv();
 const dispatcherTransfer = dispatcherTransferRoutes(process.env.PRAXIS_OPERATOR_TOKEN_DIGEST,
@@ -168,6 +168,7 @@ const managerForeground = managerForegroundFromEnv(
         initialization: handover.initialization, verify };
     },
     preview: async () => hermesWorktrees?.dailyDispatchPreview(),
+    review: overview?.briefingReview,
   }),
 );
 const reports = await reportsRoutesFromEnv(config);
