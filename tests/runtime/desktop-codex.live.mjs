@@ -211,7 +211,17 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
     assert.equal((await desktop.handles()).length, 1);
     await desktop.waitForText("h1", "Manager");
   };
-  const click = async (selector) => (await desktop.element(selector)).click();
+  const click = async (selector) => {
+    await eventually(() => desktop.execute(`
+      const control = document.querySelector(arguments[0]);
+      if (!control || control.disabled || control.closest("[inert]")) return false;
+      control.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+      const rect = control.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 &&
+        control.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    `, selector), "The desktop control did not become interactive: " + selector);
+    await (await desktop.element(selector)).click();
+  };
   const shows = (selector, text) => eventually(() => desktop.execute(
     "return !!document.querySelector(arguments[0])?.textContent.includes(arguments[1]);", selector, text,
   ), "Expected visible fixture content was absent at " + selector);
