@@ -27,6 +27,7 @@ import type { ReadManagerResetScope } from "./manager-reset.js";
 const route = "/api/manager/turn";
 const resetRoute = "/api/manager/reset";
 const briefingRoute = "/api/manager/briefing";
+const replaceRoute = "/api/manager/replace";
 const skillCatalogRoute = "/api/manager/catalog/skills";
 const toolCatalogRoute = "/api/manager/catalog/tools";
 const requestSchema = z.strictObject({
@@ -134,10 +135,17 @@ function definiteRefusal(error: unknown): boolean {
     && (error.code === "native_refused" || error.code === "unauthorized" || error.code === "not_found");
 }
 
+export type ManagedManagerActivation = {
+  binding: string;
+  apiKey(): string;
+  eligible(): Promise<boolean>;
+  activate(request: { key: string; generation: string; scope: string }, verify: () => void): Promise<unknown>;
+};
+
 export function managerForegroundFromEnv(
   settingsFile: string, readManagerResources?: ReadManagerResources, contextReader?: ReadManagerContext,
   readManagedSkills?: () => Promise<unknown>, renderManagerSkill?: RenderManagerSkill, initDependencies?: ManagerInitDependencies,
-  readResetWorkspace?: ReadManagerResetScope,
+  readResetWorkspace?: ReadManagerResetScope, activation?: ManagedManagerActivation,
   briefing?: ManagerBriefing,
 ) {
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
@@ -145,9 +153,9 @@ export function managerForegroundFromEnv(
   const digest = process.env.PRAXIS_OPERATOR_TOKEN_DIGEST;
   const guard = digest ? localOperatorGuard(digest) : undefined;
   const pathname = origin && URL.parse(origin)?.pathname.replace(/\/$/, "");
-  const gateway = origin && apiKey && guard ? new HermesRuntime({ origin, apiKey }) : undefined;
-  const gatewayBinding = origin && apiKey
-    ? createHash("sha256").update(origin).update("\0").update(apiKey).digest("hex") : "";
+  const gateway = origin && apiKey && guard ? new HermesRuntime({ origin, apiKey: activation?.apiKey ?? apiKey }) : undefined;
+  const gatewayBinding = activation?.binding ?? (origin && apiKey
+    ? createHash("sha256").update(origin).update("\0").update(apiKey).digest("hex") : "");
   const onboarding = gatewayBinding && initDependencies && renderManagerSkill
     ? new ManagerOnboarding(settingsFile, initDependencies, gatewayBinding)
     : undefined;
@@ -213,7 +221,8 @@ export function managerForegroundFromEnv(
 
   const serve = async (request: IncomingMessage, response: ServerResponse): Promise<boolean> => {
     const catalogKind = request.url === skillCatalogRoute ? "skills" : request.url === toolCatalogRoute ? "tools" : undefined;
-    if (request.url !== route && request.url !== resetRoute && request.url !== briefingRoute && !catalogKind) return false;
+    const replace = request.url === replaceRoute;
+    if (request.url !== route && request.url !== resetRoute && !replace && request.url !== briefingRoute && !catalogKind) return false;
     const selected = await selectedRuntime();
     if (!selected || !guard) {
       sendError(response, 503, "Configure the local operator and named Hermes manager.");
@@ -258,32 +267,49 @@ export function managerForegroundFromEnv(
       }
       return true;
     }
-    if (request.url === resetRoute) {
+    if (request.url === resetRoute || replace) {
       if (request.method !== "POST") {
         response.setHeader("Allow", "POST");
         sendError(response, 405, "Reset the foreground conversation with POST.");
         return true;
       }
       try {
+        if (replace && !activation) {
+          sendError(response, 503, "Native Manager replacement is unavailable for this Hermes owner.", "replacement_unavailable");
+          return true;
+        }
         const scope = await resetScope(profile);
+        if (replace && !scope.handover) throw new ManagerResetScopeError();
         const current = conversation.resetGeneration(scope.binding, conversation.current().id);
         const operation = resetRequest(request, current);
-        if (!operation) {
+        if (!operation || (replace && (!request.headers["idempotency-key"] || !request.headers[managerGenerationHeader]))) {
           sendError(response, 400, "Supply a valid reset request ID and Manager generation.");
           return true;
         }
-        let result = conversation.resetReceipt(operation, scope);
+        let result = conversation.resetReceipt(operation, scope, replace);
         if (!result && operation.generation !== current) result = { kind: "conflict" };
         if (!result) {
-          if (!await settlePending(runtime, conversation)) {
-            sendError(response, 409, "Wait for the current Manager turn to settle before resetting.");
-            return true;
+          const resuming = replace && conversation.replacing(operation, scope);
+          if (!resuming) {
+            if (!await settlePending(runtime, conversation)) {
+              sendError(response, 409, "Wait for the current Manager turn to settle before resetting.");
+              return true;
+            }
+            if (replace && !await activation?.eligible()) {
+              sendError(response, 503, "The native Manager cannot yet be replaced safely.", "replacement_unavailable");
+              return true;
+            }
+            if (!(await runtime.capabilities()).submission.available) {
+              sendError(response, 503, "The Manager conversation could not be reset.");
+              return true;
+            }
           }
-          if (!(await runtime.capabilities()).submission.available) {
-            sendError(response, 503, "The Manager conversation could not be reset.");
-            return true;
+          if (replace && activation) {
+            const prepared = conversation.prepareReplacement(operation, scope);
+            if (prepared === "reserved") await activation.activate({ ...operation, scope: scope.binding }, scope.verify);
+            else result = { kind: prepared };
           }
-          result = conversation.reset(operation, scope);
+          result ??= conversation.reset(operation, scope, replace);
         }
         if (result.kind === "completed") sendResetReceipt(response, result.generation);
         else if (result.kind === "busy") {

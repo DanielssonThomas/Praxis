@@ -13,15 +13,15 @@ import { promisify } from "node:util";
 import { ApprovalService } from "@praxis/approvals";
 import { investigationContext, investigationSource } from "@praxis/contracts";
 import { GitHubIssueProvider, HermesKanban } from "@praxis/kanban";
-import { digestArchiveAdmission } from "@praxis/hermes-runtime";
+import { digestArchiveAdmission, inspectNativeWorktree } from "@praxis/hermes-runtime";
 import { OperationalStore } from "@praxis/state";
 import { createPraxisMcpServer } from '@praxis/mcp';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { delegationRequest } from '../packages/shell/dist/task-approval.js';
 import { gitDirectoryAnchor, readGitLayout } from "../packages/shell/dist/git-layout.js";
-import { OverviewService } from "../packages/shell/dist/overview-server.js";
 import { HermesWorktreeService } from "../packages/shell/dist/hermes-worktrees.js";
+import { OverviewService } from "../packages/shell/dist/overview-server.js";
 import { workerApplicationSource } from "../packages/shell/dist/worker-worktree-git.js";
 import { createDailyPlanDelegation, localDelegationActor, managerDelegationRoutesFromEnv } from "../packages/shell/dist/manager-delegation.js";
 import { ManagerWorkflow } from "../packages/shell/dist/manager-workflow.js";
@@ -339,6 +339,85 @@ test("the Manager discovers exact approved workers without inheriting their repo
         owner.prepare("INSERT INTO tasks SELECT 't_abcdef99',status,assignee,workspace_kind,workspace_path,idempotency_key,NULL,NULL,NULL,NULL FROM tasks WHERE id=?")
           .run(record.native.taskId);
         await assertUnproven();
+        owner.prepare("DELETE FROM tasks WHERE id='t_abcdef99'").run();
+        f.board.worktreeBoard = replacementKanban.PRAXIS_KANBAN_WORKTREE_IDENTITY;
+        f.board.observePreparedWorktree = (scope) => inspectNativeWorktree(f.managedBoard.home, f.managedBoard.slug, scope);
+        const roster = async (view) => {
+          const response = await call(replacement, "list_workspace_workers", { view });
+          assert.ok(!response.isError, `Manager must accept the explicit ${view} view.`);
+          return response.structuredContent.workers.map(({ sessionId }) => sessionId);
+        };
+        assert.deepEqual(await roster("active"), [created.sessionId], "Blocked work remains active.");
+        assert.deepEqual(await roster("history"), []);
+        owner.prepare("UPDATE tasks SET status='done' WHERE id=?").run(record.native.taskId);
+        owner.prepare("UPDATE task_runs SET status='completed',outcome='completed' WHERE id=41").run();
+        const completed = f.store.workerWorktrees.find(record.id);
+        assert.ok(f.store.workerWorktrees.advance(completed, { dispatch: "settled", retention: "review",
+          native: { taskId: record.native.taskId, runId: "41", status: "done", outcome: "completed" },
+          result: { runId: "41", status: "complete", detail: "Fixture verified.", ownerPid: process.pid },
+        }));
+        assert.deepEqual(await roster("active"), []);
+        assert.deepEqual(await roster("history"), [created.sessionId]);
+        assert.deepEqual(await visible(), []);
+        owner.prepare("UPDATE tasks SET status='blocked' WHERE id=?").run(record.native.taskId);
+        assert.deepEqual(await roster("active"), [created.sessionId]);
+        assert.deepEqual(await roster("history"), [], "The earlier success cannot hide currently blocked work.");
+        const beforeRead = f.store.workerWorktrees.find(record.id);
+        const [visibleWorker] = (await overview.list()).panes;
+        assert.equal(visibleWorker.session.id, created.sessionId);
+        assert.equal(visibleWorker.runtime.snapshot.status, "blocked");
+        assert.deepEqual(f.store.workerWorktrees.find(record.id), beforeRead, "Previous owner observation cannot reconcile the worker.");
+
+        // Keep two genuine approved allocations from the previous owner whose preparation was interrupted before dispatch.
+        f.board.worktreeBoard = record.board;
+        const unsubmitted = [];
+        const fault = new DatabaseSync(f.database);
+        try {
+          fault.exec(`CREATE TRIGGER stop_fixture_preparation BEFORE UPDATE ON worker_worktree
+            WHEN json_extract(NEW.payload,'$.staged') IS NOT NULL
+            BEGIN SELECT RAISE(ABORT,'interrupted worker checkout'); END`);
+          for (let index = 0; index < 2; index++) {
+            const { body: { created: attempt } } = await f.request({ ...f.payload, submissionId: randomUUID() });
+            assert.equal((await approveFixtureRequest(f, attempt.requestId)).state, "uncertain");
+            const { record: retained } = f.store.workerWorktrees.findRequest(attempt.requestId);
+            assert.equal(retained.dispatch, "unsubmitted");
+            assert.equal(retained.native, undefined);
+            unsubmitted.push(attempt);
+          }
+        } finally {
+          fault.exec("DROP TRIGGER stop_fixture_preparation");
+          fault.close();
+          f.board.worktreeBoard = replacementKanban.PRAXIS_KANBAN_WORKTREE_IDENTITY;
+        }
+        const overviewPanes = (await overview.list()).panes;
+        const active = (await call(replacement, "list_workspace_workers", { view: "active" })).structuredContent;
+        const tuples = (items) => items.map(({ taskId, sessionId }) => `${taskId}/${sessionId}`).sort();
+        const expected = tuples([created, ...unsubmitted]);
+        assert.deepEqual(tuples(overviewPanes.map(({ task, session }) => ({ taskId: task.id, sessionId: session.id }))), expected);
+        assert.deepEqual(tuples(active.workers), expected);
+        assert.deepEqual(await roster("history"), []);
+        for (const { sessionId } of unsubmitted) {
+          const pane = overviewPanes.find(({ session }) => session.id === sessionId);
+          assert.equal(pane.control.canTakeover, false);
+          assert.equal(pane.control.canGuide, false);
+          assert.equal(pane.control.canReturn, false);
+          assert.equal(pane.runtime.snapshot.status, "unknown");
+          assert.match(pane.runtime.snapshot.output.reason, /has not been submitted/);
+          const { worker } = (await call(replacement, "inspect_workspace_worker", { sessionId })).structuredContent;
+          assert.equal(worker.dispatch, "unsubmitted");
+          assert.equal(worker.runtime.provenance, "unavailable");
+          assert.equal(worker.runtime.status, "unknown");
+          assert.equal(worker.cardId, undefined);
+          assert.equal(worker.runtime.runId, undefined);
+          assert.equal(worker.runtime.board, undefined);
+          assert.equal(worker.scope.access, "read_only");
+          assert.equal((await call(replacement, "inspect_worker", { sessionId })).structuredContent.code, "forbidden");
+          const submission = { occurredAt: "2026-12-03T10:00:00Z", submissionId: `event_${randomUUID()}` };
+          assert.equal((await call(replacement, "report_worker", { ...submission, sessionId,
+            phase: "progress", message: "Discovery does not authorize reporting." })).structuredContent.code, "forbidden");
+          assert.equal((await call(replacement, "request_action", { ...submission, kind: "session.stop",
+            target: { kind: "session", id: sessionId } })).structuredContent.code, "forbidden");
+        }
       } finally { owner.close(); }
     } finally { await replacement.close(); }
   } finally {
@@ -1456,12 +1535,14 @@ test("the approved held-card dispatch retains its exact adoption when the native
         const scope = { ...requested, board: databasePath };
         return { operation, scope, digest: digestArchiveAdmission(scope) };
       };
-      let nativeStatus = "done", archiveReceipt;
+      let nativeStatus = "done", archiveReceipt, qualifyArchive;
       f.board.observePreparedWorktree = async () => ({ taskId: card, status: nativeStatus, runId,
         outcome: "completed", workerSettled: true, release: nativeStatus === "archived" });
       f.board.observeReviewedArchive = (admission) => archiveReceipt?.operation === admission.operation &&
         archiveReceipt?.digest === admission.digest ? archiveReceipt : undefined;
-      f.board.archiveReviewedRun = async ({ operation, digest, scope }) => {
+      f.board.archiveReviewedRun = async ({ operation, digest, scope }, authorize) => {
+        await qualifyArchive?.();
+        await authorize?.();
         assert.equal(nativeStatus, "done");
         nativeStatus = "archived";
         archiveReceipt = { operation, digest, approval: scope.approval, card, run: scope.run, archived: "archived" };
@@ -1478,6 +1559,18 @@ test("the approved held-card dispatch retains its exact adoption when the native
         { code: "invalidated" });
       assert.equal(archiveReceipt, undefined);
       nativeStatus = "done";
+      const changed = await f.approvals.inspect((await archive()).requestId);
+      qualifyArchive = async () => { await f.addWorkspace("Workspace selected during owner qualification"); };
+      try {
+        await assert.rejects(f.approvals.decide({ requestId: changed.requestId, approvalId: changed.approval.id, decision: "approve" }),
+          { code: "not_found" });
+        assert.equal(nativeStatus, "done", "stale scope cannot archive the board card");
+        assert.equal(archiveReceipt, undefined);
+      } finally {
+        qualifyArchive = undefined;
+        f.store.workspaces.select(workspaceId);
+      }
+      assert.equal((await f.approvals.inspect(changed.requestId)).state, "invalidated");
       const approved = await f.approvals.inspect((await archive()).requestId);
       assert.equal((await f.approvals.decide({ requestId: approved.requestId, approvalId: approved.approval.id, decision: "approve" })).state, "resolved");
       assert.equal(nativeStatus, "archived");

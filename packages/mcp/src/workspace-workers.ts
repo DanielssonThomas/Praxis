@@ -78,10 +78,16 @@ function workerScope(store: OperationalStore, workspaceId: WorkspaceId, board: B
 
 type WorkerScope = NonNullable<ReturnType<typeof workerScope>>;
 
+function unsubmitted({ record, approvalState }: WorkerScope) {
+  return record.dispatch === "unsubmitted" && !record.native && !record.adoption && !record.result &&
+    (approvalState === "approved" || approvalState === "uncertain");
+}
+
 function summary(store: OperationalStore, scope: WorkerScope) {
   const { record, task, session, cardId } = scope;
   return { taskId: task.id, sessionId: session.id, name: store.workerName(task, session),
-    ticket: store.linkedTaskIssue(task.id), cardId, dispatch: record.dispatch, retention: record.retention };
+    ticket: store.linkedTaskIssue(task.id), cardId, dispatch: record.dispatch, retention: record.retention,
+    ...(unsubmitted(scope) && { nativeAvailability: "unavailable" }) };
 }
 
 function observe(board: Board, { record, cardId }: WorkerScope) {
@@ -116,9 +122,9 @@ function runtime(board: Board, scope: WorkerScope, live?: NativeWorktreeObservat
     reason: cardId ? "No matching live card observation is available." : "No native card is verified for this worker." };
 }
 
-export function listWorkspaceWorkers(store: OperationalStore, board: Board, offset = 0) {
+export function listWorkspaceWorkers(store: OperationalStore, board: Board, offset = 0, view: "active" | "history" = "active") {
   const selected = store.workspaces.snapshot().selected;
-  if (!selected) return { workers: [] };
+  if (!selected) return { view, workers: [] };
   const enrolled = store.workerWorktrees.list().flatMap(({ record, revision }) => {
     const scope = workerScope(store, selected.id, board, record);
     return scope ? [{ scope, revision }] : [];
@@ -126,14 +132,17 @@ export function listWorkspaceWorkers(store: OperationalStore, board: Board, offs
   let unavailable = 0;
   const page = enrolled.slice(offset, offset + pageSize).flatMap(({ scope, revision }) => {
     // Give each previous binding its own bounded read so one unavailable native card cannot starve the rest.
-    const confirmed = scope.currentOwner || exactObservation(scope, observe(board, scope));
+    const live = !scope.currentOwner || scope.record.result?.status === "complete" ? observe(board, scope) : undefined;
+    const confirmed = unsubmitted(scope) || scope.currentOwner || exactObservation(scope, live);
     if (store.workerWorktrees.find(scope.record.id)?.revision !== revision) return [];
-    if (confirmed) return [scope];
-    unavailable++;
-    return [];
+    if (!confirmed) {
+      unavailable++;
+      return [];
+    }
+    return store.workerWorktrees.workload(scope.record, live) === view ? [scope] : [];
   });
-  if (store.workspaces.snapshot().selected?.id !== selected.id) return { workers: [] };
-  return { workspaceId: selected.id, workers: page.map((scope) => summary(store, scope)),
+  if (store.workspaces.snapshot().selected?.id !== selected.id) return { view, workers: [] };
+  return { workspaceId: selected.id, view, workers: page.map((scope) => summary(store, scope)),
     unavailablePreviousBindings: unavailable ? { count: unavailable,
       reason: "The configured Hermes board could not verify those approved attempts by card, checkout, and receiver." } : undefined,
     nextOffset: enrolled.length > offset + pageSize ? offset + pageSize : undefined };
@@ -151,10 +160,16 @@ export function inspectWorkspaceWorker(store: OperationalStore, board: Board, se
   // Keep the result tied to the same selection and retained revision after the native read.
   if (store.workspaces.snapshot().selected?.id !== selected.id || store.workerWorktrees.find(scope.record.id)?.revision !== row.revision) return;
   const current = workerScope(store, selected.id, board, row.record);
-  if (!current || (!current.currentOwner && !exactObservation(current, live))) return;
+  if (!current) return;
   const { record, enrollment, workLocation, approvalId, approvalState, approvalRecordedAt } = current;
+  if (unsubmitted(current)) return { ...summary(store, current), workspaceId: selected.id, workload: "active",
+    assignment: { requestId: record.requestId, approvalId, approvalState, approvalRecordedAt, ownerBinding: "unbound" },
+    currentAction: { preparation: record.preparation, dispatch: record.dispatch },
+    scope: { access: "read_only" }, runtime: { kind: "hermes-kanban", provenance: "unavailable", status: "unknown",
+      reason: "The approved worker has not been submitted to Hermes." } };
+  if (!current.currentOwner && !exactObservation(current, live)) return;
   const observed = runtime(board, current, live);
-  return { ...summary(store, current), workspaceId: selected.id,
+  return { ...summary(store, current), workspaceId: selected.id, workload: store.workerWorktrees.workload(record, live),
     assignment: { requestId: record.requestId, approvalId, approvalState, approvalRecordedAt,
       ownerBinding: current.currentOwner ? "current" : "previous_verified",
       profile: enrollment.profile.name, model: enrollment.profile.model, revision: record.source.revision, branch: record.branch },
