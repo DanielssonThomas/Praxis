@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { EventId, SessionId, TaskId, WorkspaceId } from "@praxis/contracts";
+import type { EventId, SessionId, TaskId, WorkspaceId, principalIdSchema } from "@praxis/contracts";
 import { initializeWorkerApplications, WorkerApplications, type WorkerApplicationReceipt } from "./worker-applications.js";
 
 type Source = {
@@ -51,9 +51,12 @@ export type WorkerArchiveRequest = {
   admission: { operation: string; digest: string; scope: { approval: string; board: string; card: string; run: number } };
 };
 
+export type WorkerReviewManager = { principalId: ReturnType<typeof principalIdSchema.parse>; grantDigest: string };
+
 export type WorkerStopRequest = {
   requestId: EventId; workspaceId: WorkspaceId; workerId: string; card: string; run: number;
   board: string; boardIdentity: string; scopeDigest: string;
+  manager?: WorkerReviewManager;
   admission: { operation: string; digest: string; scope: {
     approval: string; board: string; card: string; claim: string; epoch: number; generation: number; identity: string; run: number;
   } };
@@ -63,6 +66,7 @@ export type WorkerStopRequest = {
 export type WorkerMessageRequest = {
   requestId: EventId; workspaceId: WorkspaceId; workerId: string; card: string; run: number;
   board: string; boardIdentity: string; scopeDigest: string;
+  manager?: WorkerReviewManager;
   admission: { operation: string; digest: string; scope: {
     approval: string; author: string; board: string; card: string; claim: string; run: number; text: string;
   } };
