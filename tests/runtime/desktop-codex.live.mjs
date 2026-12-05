@@ -306,7 +306,7 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
     await desktop.element('nav[aria-label="Overview pages"]');
   };
   const retired = () => eventually(() => desktop.execute("return !document.querySelector(arguments[0]);", pane),
-    "The completed Codex session remained on active Overview.");
+    "The completed Codex session remained on active Overview.", account ? 115_000 : 20_000);
   const output = pane + ' pre[aria-label="Session output"]';
   const status = (value) => eventually(() => desktop.execute(
     "return !!document.querySelector(arguments[0] + ' [data-status=' + arguments[1] + ']');", pane, value,
