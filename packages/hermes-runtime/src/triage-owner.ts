@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { companionCommand, installedRecoveryCommand, installRecoveryCompanion, matchesRecoveryPackage,
-  recoveryManifest, type HermesRecoveryCommand, type HermesRecoveryPayload } from "./recovery-companion.js";
+  messageOwnerManifest, recoveryManifest, type HermesRecoveryCommand, type HermesRecoveryPayload } from "./recovery-companion.js";
 import { archiveAdmission, archiveReceipt, matchesArchiveReceipt, type HermesArchiveAdmission } from "./settled-archive.js";
 
 const run = promisify(execFile);
@@ -166,13 +166,14 @@ export class HermesTriageOwner {
     return { available: false as const, reason: archiveUnavailable };
   }
 
-  async archiveSettled(admission: HermesArchiveAdmission): Promise<z.infer<typeof archiveResult>> {
+  async archiveSettled(admission: HermesArchiveAdmission, authorize: () => void | Promise<void>): Promise<z.infer<typeof archiveResult>> {
     const owner = await this.#qualifiedPackage();
     if (!owner?.archive) return { unavailable: archiveUnavailable };
     const validated = archiveAdmission.safeParse(admission);
     if (!validated.success) return { denied: "descriptor" };
     const input = JSON.stringify(validated.data);
     if (Buffer.byteLength(input, "utf8") > 131_072) return { denied: "descriptor" };
+    await authorize();
     try {
       const result = archiveResult.parse(await this.#invoke(owner, ["--archive-settled"], input));
       if ("archived" in result && !matchesArchiveReceipt(result, validated.data)) return unresolved;
@@ -222,7 +223,7 @@ export class HermesTriageOwner {
       const source = dirname(venv);
       const manifest = (await readFile(join(source, "praxis-hermes-owner.json"), "utf8")).replace(/\r\n/g, "\n");
       const hash = sha256(manifest);
-      const recovery = hash === recoveryManifest;
+      const recovery = hash === recoveryManifest || hash === messageOwnerManifest;
       const archive = hash === archiveManifestSha256 || recovery;
       const prepared = archive || hash === preparedManifestSha256;
       if (!prepared && hash !== triageManifestSha256) return;

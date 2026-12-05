@@ -24,7 +24,9 @@ After building, run `npm run mcp` with `PRAXIS_MCP_CONFIG_FILE` set to a user-ow
 }
 ```
 
-Use a separate high-entropy token for each principal. Set `tokenDigest` to the token's lowercase SHA-256 hex digest, and pass the token to the intended host through its local credential configuration. The server reads grants at startup. Grant only the task and session IDs needed by each principal.
+Use a separate high-entropy token for each principal. Set `tokenDigest` to the token's lowercase SHA-256 hex digest, and pass the token to the intended host through its local credential configuration. Grant only the task and session IDs needed by each principal.
+
+Replace the authority file atomically when changing grants. The service reloads grants at request admission and rechecks the admitted grant when a tool begins. It rechecks again inside the operational transaction that records an action request or worker report. A replaced bearer is refused on the existing MCP listener. Changing the database, memory vault, or skill store requires a service restart. Hermes profile API credentials use their own gateway configuration.
 
 In Hermes, point the profile's MCP server entry at the loopback endpoint and send its token using the `Authorization` header. [Hermes MCP HTTP configuration](https://github.com/NousResearch/hermes-agent/blob/caafe5389ae585ef77387a962aee05b1bcf17029/website/docs/user-guide/features/mcp.md#http-servers)
 
@@ -36,7 +38,7 @@ For native inspection, set `PRAXIS_HERMES_ORIGIN` and `PRAXIS_HERMES_API_KEY` in
 | --- | --- |
 | `inspect_task` | Read a canonical task in the principal's task scope. |
 | `inspect_worker` | Read a scoped worker session and its native runtime snapshot when available. |
-| `list_workspace_workers` | Managed Manager only. Discover approved prepared sessions in the selected workspace. Continue with `offset` set to `nextOffset`, including after an empty page. |
+| `list_workspace_workers` | Managed Manager only. Discover `active` prepared sessions by default. Choose `view: "history"` for retired sessions. Continue with `offset` set to `nextOffset` and the same view, including after an empty page. |
 | `inspect_workspace_worker` | Managed Manager only. Use a session ID from discovery to read its assignment, approval, preparation, allowed paths and workspace-relative work location. Returns the exact observed Hermes card and current run when verified. |
 | `report_worker` | Record a progress, result or blocked event for a session with `canReport`. |
 | `list_worker_reports` | Read a bounded page of recorded progress, questions, blockers and results for a granted task and session. [Worker reports and controls](worker-controls.md#read-recorded-reports) |
@@ -45,6 +47,8 @@ For native inspection, set `PRAXIS_HERMES_ORIGIN` and `PRAXIS_HERMES_API_KEY` in
 Each operational write carries a caller-generated `submissionId` using the event ID format. Retry with the same identifier, timestamp and data to reuse the original record. The server derives the durable identity from the authenticated principal. Reusing the identifier with different content produces a conflict. The caller supplies `occurredAt` as reported event time. Approval enforcement and expiry require their own server-owned time.
 
 Manager discovery uses the desktop-configured Manager principal and the selected workspace's approved worktree enrollment. The task and session IDs match Overview worker panes. Use the session ID when issue labels repeat. A live read includes `observedAt`, bounded native attempt history, and verified blocker details when available. A cached receipt carries the recorded card status with no current run or fresh timestamp. After an owner or package change, the configured Hermes board must freshly confirm the exact card, checkout, receiver, and prepared key or adoption receipt. Each page reports how many of its approved earlier attempts could not be verified. The Manager tools provide read-only access. The existing per-session worker reporting grant and Activity approvals still govern writes.
+
+Manager and Overview use the same retirement decision. An attempt moves to history when native state confirms the exact settled successful run and Praxis has verified that run, or when the retained record confirms release of that completed, archived checkout. Blocked attempts and attempts awaiting current native settlement evidence stay active when their workspace ownership can be established.
 
 Run `npm test` for the MCP protocol round trip and scope checks. Run `npm run test:mcp:live` with `PRAXIS_HERMES_BIN` set to an installed Hermes executable to exercise the built MCP entry point from a native Hermes run. The live fixture was verified with Hermes Agent v0.23.3 on Linux at `caafe5389ae585ef77387a962aee05b1bcf17029`.
 
@@ -71,7 +75,7 @@ These settings are portable display preferences. The [settings service](settings
 
 ## Project memory
 
-Opt in by adding `"memory": { "directory": "./engineering-memory" }` at the top level of the MCP authority file. Relative memory paths resolve from the authority file's directory. Add `"memoryProjects": [{ "projectId": "my-project", "canWrite": true }]` to the manager's grant. Use `false` for read-only access and omit the grant from principals without access. Restart MCP after editing the authority file. Project and note IDs use lowercase letters, digits and hyphens.
+Opt in by adding `"memory": { "directory": "./engineering-memory" }` at the top level of the MCP authority file. Relative memory paths resolve from the authority file's directory. Restart MCP after changing the vault location. Add `"memoryProjects": [{ "projectId": "my-project", "canWrite": true }]` to the manager's grant. Use `false` for read-only access and omit the grant from principals without access. Project and note IDs use lowercase letters, digits and hyphens.
 
 | Tool | Scope and result |
 | --- | --- |
@@ -140,3 +144,7 @@ Verify the native Hermes path after building with `PRAXIS_AXIOM_ROOT` and `PRAXI
 ```sh
 node --test tests/runtime/skill-curation.live.mjs
 ```
+
+## Inspect workspace storage
+
+Add an explicit `storageWorkspaces` array of workspace IDs to the intended Manager grant in the operator-owned authority file. Restart the local MCP process after editing the authority. The `inspect_workspace_storage` tool accepts one granted `workspaceId` and reads the persisted observation for the selected, physically verified workspace. Its response contains byte totals by area, the last observation time, configured warning results and scan progress. The tool does not advance scans or modify storage. An operator advances observations through the [local storage route](operational-state.md#workspace-storage).

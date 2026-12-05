@@ -62,10 +62,14 @@ def invoke():
     args = sys.argv[1:]
     capabilities = {('--capability',): 'conditional-triage-v3',
                     ('--prepared-capability',): 'conditional-prepared-adoption-v1',
-                    ('--archive-capability',): 'conditional-settled-archive-v1'}
+                    ('--archive-capability',): 'conditional-settled-archive-v1',
+                    ('--message-capability',): 'conditional-worker-message-v1'}
     archive = args in (['--archive-capability'], ['--archive-settled'])
     if archive:
         from hermes_cli.praxis_owner_archive import archive_reviewed_run, validate_archive_admission
+    message = args in (['--message-capability'], ['--append-message'])
+    if message:
+        from hermes_cli.praxis_owner_message import append_reviewed_message, validate_message_admission
     if tuple(args) in capabilities:
         capability = capabilities[tuple(args)]
         return {'capability': capability, 'revision': pin['upstreamRevision'],
@@ -81,7 +85,7 @@ def invoke():
                 return {'checkoutIdentity': lock_checkout(checkout, handles)}
         except (OSError, ValueError, RecursionError):
             return {'unavailable': 'The physical checkout identity is unavailable'}
-    if len(data) > 131072 or args not in ([], ['--adopt-prepared'], ['--archive-settled']):
+    if len(data) > 131072 or args not in ([], ['--adopt-prepared'], ['--archive-settled'], ['--append-message']):
         return {'denied': 'descriptor'}
     try:
         request = json.loads(data)
@@ -89,6 +93,8 @@ def invoke():
         return {'denied': 'descriptor'}
     if archive:
         validate, apply = validate_archive_admission, archive_reviewed_run
+    elif message:
+        validate, apply = validate_message_admission, append_reviewed_message
     elif args:
         validate, apply = owner.validate_prepared_admission, owner.adopt_admitted_prepared_card
     else:

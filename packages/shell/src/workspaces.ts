@@ -13,14 +13,17 @@ import { z } from "zod";
 import { DiscoveryRequestError, WorkspaceDiscovery } from "./workspace-discovery.js";
 import type { ReadManagerResetScope } from "./manager-reset.js";
 import { decideRelocation, proposeRelocation, recoverRelocation, RelocationError } from "./workspace-relocation.js";
+import { observeWorkspaceStorage } from "./workspace-storage.js";
 
 const route = "/api/workspaces";
 const discoveryRoute = `${route}/discovery`;
 const relocationRoute = `${route}/relocation`;
-const paths = new Set([route, `${route}/create`, `${route}/select`, `${route}/onboarding`,
+const storageRoute = `${route}/storage`;
+const paths = new Set([route, storageRoute, `${route}/create`, `${route}/select`, `${route}/onboarding`,
   discoveryRoute, `${discoveryRoute}/scan`, `${discoveryRoute}/cancel`, `${discoveryRoute}/register`,
   relocationRoute, `${relocationRoute}/plan`, `${relocationRoute}/decision`, `${relocationRoute}/recover`]);
 const selectSchema = z.strictObject({ id: workspaceIdSchema });
+const storageInput = z.strictObject({ workspaceId: workspaceIdSchema, refresh: z.boolean().default(false) });
 const choiceSchema = selectSchema.extend({ decision: z.enum(["defer", "resume"]) });
 const draftSchema = selectSchema.extend({ scanId: z.uuid() });
 const scanSchema = draftSchema.extend({ roots: z.array(z.string().min(1).max(800).refine((path) => !/[\u0000-\u001f]/.test(path))).min(1).max(4) });
@@ -119,6 +122,7 @@ export function workspaceRoutesFromEnv() {
   const configuredAuthority = authorityFile;
   let active: { database: string; store: OperationalStore } | undefined;
   const discovery = new WorkspaceDiscovery();
+  const storageActive = new Set<string>();
 
   function authorityDatabase(content: string) {
     const current = mcpAuthoritySchema.parse(JSON.parse(content));
@@ -185,6 +189,30 @@ export function workspaceRoutesFromEnv() {
     return recoverRelocation(registry, id, planId, digest, choice);
   }
 
+  async function storage(request: IncomingMessage, response: ServerResponse) {
+    const registry = await loadRegistry();
+    if (request.method === "GET") {
+      const current = registry.snapshot().selected;
+      if (!current) throw new WorkspaceRequestError(409, "Select a registered workspace before checking storage.");
+      send(response, 200, registry.storage.inspect(current.id));
+      return;
+    }
+    if (request.method !== "POST") {
+      response.setHeader("Allow", "GET, POST");
+      throw new WorkspaceRequestError(405, "Read or advance a workspace storage observation.");
+    }
+    const { workspaceId, refresh } = input(storageInput, await readOperatorJson(request), "Select a registered workspace.");
+    if (!active || storageActive.has(workspaceId)) {
+      throw new WorkspaceRequestError(409, "Wait for the current workspace storage observation to finish.");
+    }
+    const { store, database } = active;
+    storageActive.add(workspaceId);
+    try {
+      const report = await observeWorkspaceStorage(registry.storage, database, workspaceId,
+        () => store.workerWorktrees.list().map(({ record }) => record), loadRegistry, refresh);
+      send(response, 200, report);
+    } finally { storageActive.delete(workspaceId); }
+  }
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
     const path = request.url ?? "";
     if (!paths.has(path)) return false;
@@ -194,6 +222,10 @@ export function workspaceRoutesFromEnv() {
       return true;
     }
     try {
+      if (path === storageRoute) {
+        await storage(request, response);
+        return true;
+      }
       const method = path === route ? "GET" : "POST";
       if (request.method !== method) {
         response.setHeader("Allow", method);
