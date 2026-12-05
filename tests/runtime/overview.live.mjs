@@ -96,7 +96,7 @@ test("ten real native sessions show live output, exclusive expansion and scoped 
     }
     if (has(workers[1].task.title)) {
       const lines = Array.from({ length: 500 }, (_, index) => `Native fixture output line ${index} with its own sequence.\n`);
-      return { message: { role: "assistant", content: lines.join("") + "native long output tail" } };
+      return { message: { role: "assistant", content: lines.join("") + "native long output tail" }, holdAfterMessage: held };
     }
     return { message: { role: "assistant", content: "Native worker output from the isolated provider." } };
   }, [
@@ -113,7 +113,7 @@ test("ten real native sessions show live output, exclusive expansion and scoped 
     const worker = workers[index];
     const assignment = await gateway.runtime.createAssignment(worker.session, worker.task.title);
     assignments[index] = assignment;
-    const expected = index === 0 ? "running" : "completed";
+    const expected = index < 2 ? "running" : "completed";
     await until(async () => {
       const { status } = await gateway.runtime.inspectAssignment(assignment);
       assert.ok(!["failed", "interrupted", "unknown", "stopped"].includes(status),
@@ -127,13 +127,14 @@ test("ten real native sessions show live output, exclusive expansion and scoped 
     }],
   }), { mode: 0o600 });
 
-  shell = await startShell(directory, {
+  const shellEnv = {
     PRAXIS_OPERATOR_TOKEN_DIGEST: digest(operator),
     PRAXIS_MCP_CONFIG_FILE: authority,
     PRAXIS_HERMES_ORIGIN: gateway.origin,
     PRAXIS_HERMES_API_KEY: gateway.apiKey,
     PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID: grant.principalId,
-  });
+  };
+  shell = await startShell(directory, shellEnv);
   browser = await chromium.launch({ executablePath: process.env.PRAXIS_TEST_CHROMIUM });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   page.setDefaultTimeout(12_000);
@@ -146,11 +147,12 @@ test("ten real native sessions show live output, exclusive expansion and scoped 
   const overview = page.locator('[data-view="overview"]');
   assert.equal(await overview.evaluate((view) => getComputedStyle(view).animationName), "overview-enter");
 
-  async function openOverview(onPage = page) {
+  async function openOverview(onPage = page, active = 2) {
     const form = onPage.getByRole("form", { name: "Open Overview" });
     await form.getByLabel("Operator token").fill(operator);
     await form.getByRole("button", { name: "Open overview" }).click();
-    await onPage.waitForFunction(() => document.querySelectorAll("#overview-grid .session-pane").length === 10);
+    await form.waitFor({ state: "hidden" });
+    await onPage.waitForFunction(count => document.querySelectorAll("#overview-grid .session-pane").length === count, active);
   }
   await openOverview();
   const bySession = (id) => page.locator(`.session-pane[data-session-id="${id}"]`);
@@ -159,7 +161,7 @@ test("ten real native sessions show live output, exclusive expansion and scoped 
   await primary.getByText(fragment).waitFor();
   assert.equal(usedStreaming, true);
   assert.equal((await gateway.runtime.inspectAssignment(assignments[0])).status, "running");
-  assert.equal(store.eventsOfKind("usage.observed").length, 9,
+  assert.equal(store.eventsOfKind("usage.observed").length, 8,
     "Overview recorded settled sessions while the active run remained unrecorded");
   await secondary.getByText(/native long output tail/).waitFor();
   assert.ok((await secondary.getByLabel("Session output").textContent()).length <= runtimeOutputLimit + 24);
@@ -170,7 +172,7 @@ test("ten real native sessions show live output, exclusive expansion and scoped 
   assert.equal(await primary.getByRole("button", { name: "Collapse" }).getAttribute("aria-expanded"), "true");
   await secondary.getByRole("button", { name: "Expand" }).click();
   assert.equal(await page.locator('.session-pane[data-expanded="true"]').count(), 1);
-  await secondary.getByText(/Input tokens|Output tokens/).waitFor();
+  await secondary.getByText(workers[1].session.id, { exact: true }).waitFor();
 
   await page.reload();
   await openOverview();
@@ -203,6 +205,12 @@ test("ten real native sessions show live output, exclusive expansion and scoped 
   await card.getByText("Denied", { exact: true }).waitFor();
   await page.waitForFunction(() => document.querySelectorAll('.session-pane[data-highlighted="true"]').length === 0);
   assert.equal((await gateway.runtime.inspectAssignment(assignments[0])).status, "running");
+  const narrow = await browser.newPage({ reducedMotion: "reduce", viewport: { width: 360, height: 620 } });
+  await narrow.goto(shell.origin);
+  await command(narrow, "/o");
+  await openOverview(narrow);
+  assert.equal(await narrow.locator(".session-pane").first().evaluate(pane => getComputedStyle(pane).transitionDuration), "0s");
+  await narrow.close();
   release();
   await until(async () => (await gateway.runtime.inspectAssignment(assignments[0])).status === "completed",
     "The selected native worker did not continue after denial");
@@ -224,13 +232,14 @@ test("ten real native sessions show live output, exclusive expansion and scoped 
   assert.equal(await chart.evaluate((canvas) => window.Chart.getChart(canvas).data.datasets[0].data
     .reduce((total, value) => total + (value ?? 0), 0)), 160);
 
+  await stopProcess(shell.processHandle);
+  shell = await startShell(directory, shellEnv);
   const reduced = await browser.newPage({ reducedMotion: "reduce", viewport: { width: 360, height: 620 } });
   await reduced.goto(shell.origin);
   await command(reduced, "/o");
   assert.equal(await reduced.locator('[data-view="overview"]').evaluate((view) => getComputedStyle(view).animationName), "none");
-  await openOverview(reduced);
+  await openOverview(reduced, 0);
   assert.deepEqual(store.eventsOfKind("usage.observed"), observations,
     "Opening a new view did not create duplicate usage or redate the original observations");
-  assert.equal(await reduced.locator(".session-pane").first().evaluate((pane) => getComputedStyle(pane).transitionDuration), "0s");
-  t.diagnostic("Ten real sessions, native live/replayed and bounded output, durable native usage in Reports, exclusive expansion, manager focus and reduced motion passed.");
+  t.diagnostic("Ten native sessions, bounded replay, exact completion retirement, retained Reports usage, focus and host restart passed.");
 });
