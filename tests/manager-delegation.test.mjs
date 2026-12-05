@@ -12,7 +12,7 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import { ApprovalService } from "@praxis/approvals";
 import { investigationContext, investigationSource } from "@praxis/contracts";
-import { GitHubIssueProvider } from "@praxis/kanban";
+import { GitHubIssueProvider, HermesKanban } from "@praxis/kanban";
 import { digestArchiveAdmission } from "@praxis/hermes-runtime";
 import { OperationalStore } from "@praxis/state";
 import { createPraxisMcpServer } from '@praxis/mcp';
@@ -26,6 +26,7 @@ import { OverviewService } from "../packages/shell/dist/overview-server.js";
 import { workerApplicationSource } from "../packages/shell/dist/worker-worktree-git.js";
 import { createDailyPlanDelegation, localDelegationActor, managerDelegationRoutesFromEnv } from "../packages/shell/dist/manager-delegation.js";
 import { ManagerWorkflow } from "../packages/shell/dist/manager-workflow.js";
+import { managedKanbanEnvironment } from "../scripts/desktop-setup-runtime.mjs";
 import { observeGitHubWorkflow } from "../packages/shell/dist/workflow-evidence.js";
 import { until } from "./runtime/hermes-fixture.mjs";
 
@@ -43,8 +44,12 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
   const store = new OperationalStore(database);
   const operator = "controlled-local-manager-delegation-token";
   const digest = hash(operator);
+  const managedBoard = { home: join(root, "hermes-manager"), slug: "fixture-board" };
+  const owner = new HermesKanban({ executable: "fixture-hermes", home: managedBoard.home,
+    runtimeHome: managedBoard.home, board: managedBoard.slug });
+  const managedKanban = managedKanbanEnvironment(root, {}, "fixture-hermes", undefined, managedBoard.slug);
   const board = {
-    worktreeBoard: "fixture-board",
+    worktreeBoard: workspaceDiscovery ? owner.worktreeBoard : "fixture-board",
     supportsPreparedWorktrees: async () => true,
     submissions: [],
     async observePreparedWorktree(scope) { return this.observations?.get(scope.key) ?? this.observed; },
@@ -79,11 +84,11 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
       ...(protectedWorkflow && { skills: { directory: join(root, "skills"), curatorPrincipalId: "principal_fixture_curator" } }) }));
   };
   const discoveryPrincipal = "principal_workspace_manager";
-  const managedBoard = { home: join(root, "hermes-manager"), slug: board.worktreeBoard };
   await configure(workspaceDiscovery ? [{ principalId: discoveryPrincipal, tokenDigest: hash(discoveryToken),
     taskIds: [], actionKinds: [], sessions: [] }] : undefined);
   const mcp = createPraxisMcpServer({ store, grants, managedReporting: liveReader,
-    ...(workspaceDiscovery && { workspaceManager: discoveryPrincipal, managedBoard }),
+    ...(workspaceDiscovery && { workspaceManager: discoveryPrincipal, managedBoard,
+      workspaceBoard: { ...managedBoard, identity: managedKanban.PRAXIS_KANBAN_WORKTREE_IDENTITY } }),
   });
   mcp.listen(0, '127.0.0.1');
   await once(mcp, 'listening');
@@ -180,7 +185,7 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
     base: "refs/heads/trunk", objective: "Change the fixture marker", acceptance: ["Keep the marker one line."],
     ownedPaths: ["marker.txt"], dependencies: ["Local fixture checkout."], uncertainties: [] };
   return { store, request, approvals, board, workspaceId, addWorkspace, profile, second, tokenFor, mcpUrl, mcp, authority, workers, digest, payload, configure, enrollment, runtime, database, workflows, git,
-    discoveryPrincipal, managedBoard, repository, layout,
+    discoveryPrincipal, managedBoard, managedKanban, repository, layout,
     currentGrants: () => grants,
     excludeTerminal() { terminalGit = false; },
     changeProfile() { identity = "b".repeat(64); } };
@@ -192,6 +197,8 @@ test("the Manager discovers exact approved workers without inheriting their repo
   const { body: { created } } = await f.request(f.payload);
   assert.equal((await approveFixtureRequest(f, created.requestId)).state, "resolved");
   const { record } = f.store.workerWorktrees.findRequest(created.requestId);
+  assert.match(record.board, /^[0-9a-f]{64}$/);
+  assert.notEqual(record.board, f.managedBoard.slug);
   const connect = async (token, url = f.mcpUrl) => {
     const client = new Client({ name: "workspace-worker-discovery", version: "1" });
     t.after(() => client.close());
@@ -207,6 +214,7 @@ test("the Manager discovers exact approved workers without inheriting their repo
   assert.ok((await manager.listTools()).tools.some(({ name }) => name === "list_workspace_workers"));
   assert.ok(!(await reporter.listTools()).tools.some(({ name }) => name === "list_workspace_workers"));
   const row = (await list()).workers[0];
+  assert.ok(row, "The configured runtime owner and the retained worker must use the same board binding.");
   assert.deepEqual([row.taskId, row.sessionId, row.cardId], [created.taskId, created.sessionId, record.native.taskId]);
   const inspect = async () => (await call(manager, "inspect_workspace_worker", { sessionId: row.sessionId })).structuredContent;
   const detail = await inspect();
@@ -228,11 +236,11 @@ test("the Manager discovers exact approved workers without inheriting their repo
   try {
     native.exec(`CREATE TABLE tasks (id TEXT,status TEXT,assignee TEXT,workspace_kind TEXT,workspace_path TEXT,
       idempotency_key TEXT,current_run_id INTEGER,claim_lock TEXT,claim_expires INTEGER,worker_pid INTEGER);
-      CREATE TABLE task_runs (id INTEGER,task_id TEXT,status TEXT,outcome TEXT,started_at INTEGER,ended_at INTEGER,worker_pid INTEGER,claim_lock TEXT);
+      CREATE TABLE task_runs (id INTEGER,task_id TEXT,status TEXT,outcome TEXT,started_at INTEGER,ended_at INTEGER,worker_pid INTEGER,claim_lock TEXT,summary TEXT);
       CREATE TABLE task_events (task_id TEXT,kind TEXT,run_id INTEGER,payload TEXT);`);
     native.prepare("INSERT INTO tasks VALUES (?, 'running', ?, 'dir', ?, ?, 41, 'fixture-claim', 0, NULL)")
       .run(record.native.taskId, record.assignee, record.path, record.id);
-    native.prepare("INSERT INTO task_runs VALUES (41, ?, 'running', NULL, 1600000000, NULL, NULL, 'fixture-claim')")
+    native.prepare("INSERT INTO task_runs VALUES (41, ?, 'running', NULL, 1600000000, NULL, NULL, 'fixture-claim', NULL)")
       .run(record.native.taskId);
     const observed = (await inspect()).worker.runtime;
     assert.deepEqual([observed.provenance, observed.status, observed.runId], ["observed", "running", "41"]);
@@ -241,6 +249,24 @@ test("the Manager discovers exact approved workers without inheriting their repo
     assert.equal((await inspect()).worker.runtime.provenance, "cached");
     assert.equal((await inspect()).worker.runtime.runId, undefined);
     assert.equal((await inspect()).worker.runtime.observedAt, undefined);
+    native.prepare("UPDATE tasks SET assignee=?,status='blocked',claim_lock=NULL,current_run_id=NULL,claim_expires=NULL").run(record.assignee);
+    native.prepare("UPDATE task_runs SET status='blocked',outcome='blocked',ended_at=1600000011,summary=?")
+      .run("Needs a reviewed input.\n" + "Additional context. ".repeat(90));
+    const unavailable = (await inspect()).worker.runtime.blocker;
+    assert.equal(unavailable.availability, "unavailable", "A bare blocked row cannot prove a reason.");
+    const witness = spawn(process.execPath, ["-e", ""], { stdio: "ignore", windowsHide: true });
+    await once(witness, "close");
+    const addReceipt = native.prepare("INSERT INTO task_events VALUES (?, ?, 41, ?)");
+    addReceipt.run(record.native.taskId, "worker_bound", JSON.stringify({
+      pid: witness.pid, started_at: "fixture|1600000000", claim_lock: "fixture-claim" }));
+    addReceipt.run(record.native.taskId, "worker_result", JSON.stringify({
+      pid: witness.pid, exit_code: 1, claim_lock: "fixture-claim" }));
+    const blocked = (await inspect()).worker.runtime.blocker;
+    assert.equal(blocked.availability, "observed");
+    assert.match(blocked.reason, /^Needs a reviewed input\./);
+    assert.equal(blocked.reason.length, 320);
+    assert.doesNotMatch(blocked.reason, /\n/);
+    assert.match(blocked.action, /resolve the blocker/);
   } finally { native.close(); }
 
   const label = { type: "issue_link", issue: { provider: "github", repository: "fixture/praxis", number: 42 } };
@@ -268,13 +294,16 @@ test("the Manager discovers exact approved workers without inheriting their repo
   f.store.workspaces.select(f.workspaceId);
   await manager.close();
   const replacementToken = randomUUID() + randomUUID();
+  const replacementKanban = managedKanbanEnvironment(dirname(f.managedBoard.home), {}, "fixture-hermes",
+    join(f.managedBoard.home, "replacement-release"), f.managedBoard.slug);
+  assert.notEqual(replacementKanban.PRAXIS_KANBAN_WORKTREE_IDENTITY, record.board);
   await f.configure([{ principalId: f.discoveryPrincipal, tokenDigest: hash(replacementToken), taskIds: [], sessions: [], actionKinds: [] }]);
   const replacementServer = spawn(process.execPath, ["packages/mcp/dist/cli.js"], {
     windowsHide: true, stdio: ["ignore", "pipe", "ignore"], env: {
       Path: process.env.Path, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
       PRAXIS_CONFIG_FILE: process.env.PRAXIS_CONFIG_FILE, PRAXIS_MCP_CONFIG_FILE: f.authority,
       PRAXIS_MCP_PORT: "0", PRAXIS_MANAGED_REPORTING: "1", PRAXIS_MANAGED_HOME: dirname(f.managedBoard.home),
-      PRAXIS_KANBAN_HERMES_HOME: f.managedBoard.home, PRAXIS_KANBAN_BOARD: f.managedBoard.slug,
+      ...replacementKanban,
       PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID: f.discoveryPrincipal,
     },
   });
@@ -292,7 +321,26 @@ test("the Manager discovers exact approved workers without inheriting their repo
       assert.deepEqual(await visible(), [[created.sessionId, created.taskId, "fixture/praxis#42"]]);
       const exact = (await call(replacement, "inspect_workspace_worker", { sessionId: workers[0].sessionId })).structuredContent;
       assert.equal(exact.worker.cardId, record.native.taskId);
+      assert.equal(exact.worker.assignment.ownerBinding, "previous_verified");
       assert.equal((await call(replacement, "inspect_workspace_worker", { sessionId: foreignAttempt.sessionId })).structuredContent.code, "forbidden");
+      const owner = new DatabaseSync(nativePath);
+      const assertUnproven = async () => {
+        const { workers, unavailablePreviousBindings } = (await call(replacement, "list_workspace_workers", {})).structuredContent;
+        assert.deepEqual(workers, []);
+        assert.equal(unavailablePreviousBindings.count, 1);
+        assert.equal((await call(replacement, "inspect_workspace_worker", { sessionId: row.sessionId })).structuredContent.code, "forbidden");
+      };
+      try {
+        for (const [field, original] of [["assignee", record.assignee], ["workspace_path", record.path], ["idempotency_key", record.id]]) {
+          const change = owner.prepare(`UPDATE tasks SET ${field}=? WHERE id=?`);
+          change.run("foreign-owner-value", record.native.taskId);
+          await assertUnproven();
+          change.run(original, record.native.taskId);
+        }
+        owner.prepare("INSERT INTO tasks SELECT 't_abcdef99',status,assignee,workspace_kind,workspace_path,idempotency_key,NULL,NULL,NULL,NULL FROM tasks WHERE id=?")
+          .run(record.native.taskId);
+        await assertUnproven();
+      } finally { owner.close(); }
     } finally { await replacement.close(); }
   } finally {
     replacementServer.kill();

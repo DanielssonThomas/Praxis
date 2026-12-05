@@ -94,6 +94,7 @@ interface Options {
   managedReporting?: boolean;
   managedBoard?: { home: string; slug: string };
   workspaceManager?: string;
+  workspaceBoard?: { home: string; slug: string; identity: string };
   store: OperationalStore;
   grants: unknown;
   runtime?: Pick<HermesRuntime, "inspectAssignment">;
@@ -226,20 +227,21 @@ async function captureManaged(store: OperationalStore, board: NonNullable<Option
   return {id,...receipt};
 }
 
-function makeMcp({ store, runtime, managedBoard, memory, skills, workspaceManager }: Options, grant: Grant, curator: Grant | undefined, managed = false): McpServer {
+function makeMcp({ store, runtime, managedBoard, memory, skills, workspaceManager, workspaceBoard }: Options,
+  grant: Grant, curator: Grant | undefined, managed = false): McpServer {
   const mcp = new McpServer({ name: "praxis", version: "1.0.0" });
-  if (!managed && managedBoard && grant.principalId === workspaceManager) {
+  if (!managed && workspaceBoard && grant.principalId === workspaceManager) {
     mcp.registerTool("list_workspace_workers", {
       description: "Discover approved prepared worker sessions in the selected workspace. Use nextAfter to read more results.",
       inputSchema: z.strictObject({ after: sessionIdSchema.optional() }),
       annotations: { readOnlyHint: true },
-    }, ({ after }) => answer(() => listWorkspaceWorkers(store, managedBoard, after)));
+    }, ({ after }) => answer(() => listWorkspaceWorkers(store, workspaceBoard, after)));
     mcp.registerTool("inspect_workspace_worker", {
       description: "Read the exact approved worker and its latest available Hermes observation. Use a sessionId from list_workspace_workers.",
       inputSchema: z.strictObject({ sessionId: sessionIdSchema }),
       annotations: { readOnlyHint: true },
     }, ({ sessionId }) => answer(() => {
-      const worker = inspectWorkspaceWorker(store, managedBoard, sessionId);
+      const worker = inspectWorkspaceWorker(store, workspaceBoard, sessionId);
       if (!worker) throw new ToolError("forbidden", "The worker is outside the current workspace scope.");
       return { worker };
     }));

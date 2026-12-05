@@ -8,7 +8,7 @@ import type { OperationalStore } from "@praxis/state";
 import { z } from "zod";
 
 type Worktree = ReturnType<OperationalStore["workerWorktrees"]["list"]>[number]["record"];
-type Board = { home: string; slug: string };
+type Board = { home: string; slug: string; identity: string };
 const nativeCardId = /^t_[a-f0-9]{8,64}$/;
 const pageSize = 20;
 export const cardStatus = z.enum(["triage", "todo", "ready", "running", "scheduled", "blocked", "review", "done", "archived"]);
@@ -18,7 +18,7 @@ function fingerprint(value: unknown) {
 }
 
 function workerScope(store: OperationalStore, workspaceId: WorkspaceId, board: Board, record: Worktree) {
-  if (record.source?.workspaceId !== workspaceId || record.board !== board.slug) return;
+  if (record.source?.workspaceId !== workspaceId || !/^[0-9a-f]{64}$/.test(record.board)) return;
   const { taskId, sessionId, requestId, source } = record;
   const prepared = store.workerWorktrees.preparedSession(sessionId, taskId);
   const enrollment = store.managerDelegations.request(requestId);
@@ -71,6 +71,7 @@ function workerScope(store: OperationalStore, workspaceId: WorkspaceId, board: B
         (record.adoption.card === record.native.taskId && record.adoption.approval === record.scopeDigest))
     ? record.native.taskId : undefined;
   return { record, enrollment, task, session, cardId, workLocation,
+    currentOwner: record.board === board.identity,
     approvalId: evaluation.value.approval.id, approvalState: settlement?.stage === "settlement" ? settlement.value.outcome : "approved",
     approvalRecordedAt: stages.at(-1)?.at };
 }
@@ -87,28 +88,57 @@ function observe(board: Board, { record, cardId }: WorkerScope) {
   return cardId ? inspectNativeWorktrees(board.home, board.slug, [workerDispatchScope(record)]).get(record.id) : undefined;
 }
 
+function exactObservation(scope: WorkerScope, live?: NativeWorktreeObservation) {
+  return scope.cardId !== undefined && live?.taskId === scope.cardId;
+}
+
+function blocker(status: string | undefined, live?: NativeWorktreeObservation) {
+  if (status !== "triage" && status !== "blocked") return;
+  const reason = (live?.triage?.reason ?? live?.summary)?.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 320);
+  if (!live?.workerSettled || !reason) return { availability: "unavailable",
+    action: "Review the exact card in Hermes to establish the blocker and its next action." };
+  return { availability: "observed", kind: live.triage?.blockKind ?? "native_blocked", reason,
+    action: live.triage ? "Review the recorded requirements and request Activity approval before resuming the exact attempt."
+      : "Review the worker outcome and resolve the blocker before authorizing another action." };
+}
+
 function runtime(board: Board, scope: WorkerScope, live?: NativeWorktreeObservation) {
   const { record, cardId } = scope;
   if (cardId && live?.taskId === cardId) {
     const runId = live.activeRunId ?? (live.workerSettled ? live.runId : undefined);
     return { kind: "hermes-kanban", board: board.slug, provenance: "observed", observedAt: new Date().toISOString(),
       status: cardStatus.safeParse(live.status).data ?? "unknown", runId, history: live.attempts?.slice(-10) ?? [],
-      blocker: live.triage?.blockKind ?? (live.status === "blocked" ? "native_blocked" : undefined) };
+      blocker: blocker(live.status, live) };
   }
   return { kind: "hermes-kanban", board: board.slug, provenance: cardId ? "cached" : "unavailable",
     status: cardId ? cardStatus.safeParse(record.native?.status).data ?? "unknown" : undefined,
+    blocker: cardId ? blocker(record.native?.status) : undefined,
     reason: cardId ? "No matching live card observation is available." : "No native card is verified for this worker." };
 }
 
 export function listWorkspaceWorkers(store: OperationalStore, board: Board, after?: SessionId) {
   const selected = store.workspaces.snapshot().selected;
   if (!selected) return { workers: [] };
-  const scopes = store.workerWorktrees.list().flatMap(({ record }) => workerScope(store, selected.id, board, record) ?? []);
+  const enrolled = store.workerWorktrees.list().flatMap(({ record, revision }) => {
+    const scope = workerScope(store, selected.id, board, record);
+    return scope ? [{ scope, revision }] : [];
+  });
+  const historical = enrolled.flatMap(({ scope }) => !scope.currentOwner && scope.cardId ? [scope] : []);
+  const observations = inspectNativeWorktrees(board.home, board.slug, historical.map(({ record }) => workerDispatchScope(record)));
+  let unavailable = 0;
+  const scopes = enrolled.flatMap(({ scope, revision }) => {
+    if (store.workerWorktrees.find(scope.record.id)?.revision !== revision) return [];
+    if (scope.currentOwner || exactObservation(scope, observations.get(scope.record.id))) return [scope];
+    unavailable++;
+    return [];
+  });
   const offset = after ? scopes.findIndex(({ session }) => session.id === after) + 1 : 0;
   if (after && offset === 0) return { workers: [] };
   const page = scopes.slice(offset, offset + pageSize);
   if (store.workspaces.snapshot().selected?.id !== selected.id) return { workers: [] };
   return { workspaceId: selected.id, workers: page.map((scope) => summary(store, scope)),
+    unavailablePreviousBindings: unavailable ? { count: unavailable,
+      reason: "The configured Hermes board could not verify those approved attempts by card, checkout, and receiver." } : undefined,
     nextAfter: scopes.length > offset + pageSize ? page.at(-1)?.session.id : undefined };
 }
 
@@ -124,11 +154,12 @@ export function inspectWorkspaceWorker(store: OperationalStore, board: Board, se
   // Keep the result tied to the same selection and retained revision after the native read.
   if (store.workspaces.snapshot().selected?.id !== selected.id || store.workerWorktrees.find(scope.record.id)?.revision !== row.revision) return;
   const current = workerScope(store, selected.id, board, row.record);
-  if (!current) return;
+  if (!current || (!current.currentOwner && !exactObservation(current, live))) return;
   const { record, enrollment, workLocation, approvalId, approvalState, approvalRecordedAt } = current;
   const observed = runtime(board, current, live);
   return { ...summary(store, current), workspaceId: selected.id,
     assignment: { requestId: record.requestId, approvalId, approvalState, approvalRecordedAt,
+      ownerBinding: current.currentOwner ? "current" : "previous_verified",
       profile: enrollment.profile.name, model: enrollment.profile.model, revision: record.source.revision, branch: record.branch },
     currentAction: { preparation: record.preparation, dispatch: record.dispatch,
       verification: observed.runId && record.result?.runId === observed.runId ? record.result.status : undefined },
