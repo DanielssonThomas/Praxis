@@ -40,7 +40,9 @@ export type WorkspaceInitReceipt = {
 
 export type ManagerTurn =
   | { kind: "busy" | "stale" }
-  | { kind: "ready"; assignment?: HermesAssignment; skillPrompt?: string; fresh?: true };
+  | { kind: "ready"; assignment?: HermesAssignment; skillPrompt?: string };
+
+export type BriefingActivityScope = { workspaceId: WorkspaceId; anchor: string };
 
 function assignmentFor(turn: Pick<TurnRow, "run_id" | "session_id">): HermesAssignment | undefined {
   if (turn.run_id === null) return;
@@ -63,7 +65,7 @@ export class ManagerConversation {
     return this.use((db) => managerSession(this.sessionId(db)));
   }
 
-  beginTurn(sessionId: string, turnId: string, prompt: string): ManagerTurn {
+  beginTurn(sessionId: string, turnId: string, prompt: string, briefing?: BriefingActivityScope): ManagerTurn {
     const digest = createHash("sha256").update(prompt).digest("hex");
     return this.write((db) => {
       if (this.sessionId(db) !== sessionId) return { kind: "stale" };
@@ -84,7 +86,9 @@ export class ManagerConversation {
       if (this.unresolved(db)) return { kind: "busy" };
       db.prepare("INSERT INTO foreground_turns (profile, turn_id, session_id, prompt_digest) VALUES (?, ?, ?, ?)")
         .run(this.profile, turnId, sessionId, digest);
-      return { kind: "ready", fresh: true };
+      if (briefing) db.prepare("INSERT INTO foreground_briefing_turns VALUES (?, ?, ?, ?)")
+        .run(this.profile, turnId, briefing.workspaceId, briefing.anchor);
+      return { kind: "ready" };
     });
   }
 
@@ -96,7 +100,10 @@ export class ManagerConversation {
         WHERE profile = ? AND session_id = ? AND turn_id = ? AND run_id IS NULL AND settled = 0
         RETURNING settled
       `).get(this.profile, sessionId, turnId)?.settled === 1;
-      if (refused) this.dropSkillPrompt(db, turnId);
+      if (refused) {
+        this.dropSkillPrompt(db, turnId);
+        this.dropBriefingTurn(db, turnId);
+      }
       return refused;
     });
   }
@@ -116,26 +123,27 @@ export class ManagerConversation {
     });
   }
 
-  recordRun(turnId: string, assignment: HermesAssignment): void {
+  recordRun(turnId: string, assignment: HermesAssignment, briefing?: BriefingActivityScope, now = Date.now()): void {
     this.write((db) => {
       const updated = db.prepare(
         "UPDATE foreground_turns SET run_id = ? WHERE profile = ? AND turn_id = ? AND session_id = ?",
       ).run(assignment.runId, this.profile, turnId, assignment.sessionId);
-      if (updated.changes) this.dropSkillPrompt(db, turnId);
+      if (!updated.changes) return;
+      this.dropSkillPrompt(db, turnId);
+      if (briefing) db.prepare(`
+        INSERT INTO foreground_briefing_activity (profile, workspace_id, binding, last_at)
+        SELECT profile, workspace_id, binding, ? FROM foreground_briefing_turns
+        WHERE profile = ? AND turn_id = ? AND workspace_id = ? AND binding = ?
+        ON CONFLICT (profile, workspace_id, binding) DO UPDATE SET last_at = MAX(last_at, excluded.last_at)
+      `).run(now, this.profile, turnId, briefing.workspaceId, briefing.anchor);
+      this.dropBriefingTurn(db, turnId);
     });
   }
 
-  acknowledgeBriefingActivity(workspaceId: WorkspaceId, now = Date.now()): void {
-    this.write((db) => db.prepare(`
-      INSERT INTO foreground_briefing_activity (profile, workspace_id, last_at) VALUES (?, ?, ?)
-      ON CONFLICT (profile, workspace_id) DO UPDATE SET last_at = MAX(last_at, excluded.last_at)
-    `).run(this.profile, workspaceId, now));
-  }
-
-  briefingActivity(workspaceId: WorkspaceId): number | undefined {
+  briefingActivity(scope: BriefingActivityScope): number | undefined {
     return this.use((db) => (db.prepare(
-      "SELECT last_at FROM foreground_briefing_activity WHERE profile = ? AND workspace_id = ?",
-    ).get(this.profile, workspaceId) as { last_at: number } | undefined)?.last_at);
+      "SELECT last_at FROM foreground_briefing_activity WHERE profile = ? AND workspace_id = ? AND binding = ?",
+    ).get(this.profile, scope.workspaceId, scope.anchor) as { last_at: number } | undefined)?.last_at);
   }
   settleRun(assignment: HermesAssignment): void {
     this.use((db) => db.prepare(
@@ -235,6 +243,10 @@ export class ManagerConversation {
     db.prepare("DELETE FROM foreground_skill_prompts WHERE profile = ? AND turn_id = ?").run(this.profile, turnId);
   }
 
+  private dropBriefingTurn(db: DatabaseSync, turnId: string): void {
+    db.prepare("DELETE FROM foreground_briefing_turns WHERE profile = ? AND turn_id = ?").run(this.profile, turnId);
+  }
+
   private use<T>(operation: (db: DatabaseSync) => T): T {
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
     closeSync(openSync(this.path, "a", 0o600));
@@ -246,8 +258,12 @@ export class ManagerConversation {
           profile TEXT PRIMARY KEY, session_id TEXT NOT NULL
         ) STRICT;
         CREATE TABLE IF NOT EXISTS foreground_briefing_activity (
-          profile TEXT NOT NULL, workspace_id TEXT NOT NULL, last_at INTEGER NOT NULL,
-          PRIMARY KEY (profile, workspace_id)
+          profile TEXT NOT NULL, workspace_id TEXT NOT NULL, binding TEXT NOT NULL, last_at INTEGER NOT NULL,
+          PRIMARY KEY (profile, workspace_id, binding)
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS foreground_briefing_turns (
+          profile TEXT NOT NULL, turn_id TEXT NOT NULL, workspace_id TEXT NOT NULL, binding TEXT NOT NULL,
+          PRIMARY KEY (profile, turn_id)
         ) STRICT;
         CREATE TABLE IF NOT EXISTS foreground_turns (
           profile TEXT NOT NULL, turn_id TEXT NOT NULL, session_id TEXT NOT NULL,

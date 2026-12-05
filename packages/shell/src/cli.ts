@@ -11,6 +11,7 @@ import { serveSettings } from "@praxis/settings/http";
 import { CodexDelegationError, codexDelegationFromEnv } from "./codex-delegation.js";
 import { hermesWorktreesFromEnv, type ReadHeldJiraAdmission } from "./hermes-worktrees.js";
 import { managerForegroundFromEnv } from "./manager-foreground.js";
+import { ManagerBriefing } from "./manager-briefing.js";
 import { createDailyPlanDelegation, managerDelegationRoutesFromEnv } from "./manager-delegation.js";
 import type { WorkerProfileAuthority } from "./manager-delegation.js";
 import { readManagerInitSettings } from "./manager-onboarding.js";
@@ -138,7 +139,10 @@ const managerInit: ManagerInitDependencies | undefined = desktopConnection && wo
 };
 const managerForeground = managerForegroundFromEnv(
   config, overview?.readManagerResources, desktopConnection?.readManagerContext, desktopConnection?.readManagerSkills,
-  desktopConnection?.renderManagerSkill, managerInit,
+  desktopConnection?.renderManagerSkill, managerInit, workspaces && new ManagerBriefing(config, {
+    scope: () => workspaces.briefingScope(),
+    preview: async () => hermesWorktrees?.dailyDispatchPreview(),
+  }),
 );
 const reports = await reportsRoutesFromEnv(config);
 const projectKnowledge = projectKnowledgeRoutesFromEnv();

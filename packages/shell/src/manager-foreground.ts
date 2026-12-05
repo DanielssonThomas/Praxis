@@ -12,6 +12,7 @@ import { readSettings } from "@praxis/settings";
 import { z } from "zod";
 import { ManagerConversation, confirmedManagerTurn } from "./manager-conversation.js";
 import type { WorkspaceInitReceipt } from "./manager-conversation.js";
+import type { ManagerBriefing } from "./manager-briefing.js";
 import { ManagerInitError, ManagerOnboarding, workspaceInitSkill } from "./manager-onboarding.js";
 import type { ManagerInitDependencies } from "./manager-onboarding.js";
 import { splitManagerReferences, unavailableManagerResources } from "./manager-resources.js";
@@ -21,6 +22,7 @@ import type { RenderManagerSkill } from "./manager-skill-command.js";
 
 const route = "/api/manager/turn";
 const resetRoute = "/api/manager/reset";
+const briefingRoute = "/api/manager/briefing";
 const skillCatalogRoute = "/api/manager/catalog/skills";
 const toolCatalogRoute = "/api/manager/catalog/tools";
 const requestSchema = z.strictObject({
@@ -131,6 +133,7 @@ function definiteRefusal(error: unknown): boolean {
 export function managerForegroundFromEnv(
   settingsFile: string, readManagerResources?: ReadManagerResources, contextReader?: ReadManagerContext,
   readManagedSkills?: () => Promise<unknown>, renderManagerSkill?: RenderManagerSkill, initDependencies?: ManagerInitDependencies,
+  briefing?: ManagerBriefing,
 ) {
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
   const apiKey = process.env.PRAXIS_HERMES_API_KEY;
@@ -203,7 +206,7 @@ export function managerForegroundFromEnv(
 
   const serve = async (request: IncomingMessage, response: ServerResponse): Promise<boolean> => {
     const catalogKind = request.url === skillCatalogRoute ? "skills" : request.url === toolCatalogRoute ? "tools" : undefined;
-    if (request.url !== route && request.url !== resetRoute && !catalogKind) return false;
+    if (request.url !== route && request.url !== resetRoute && request.url !== briefingRoute && !catalogKind) return false;
     const selected = await selectedRuntime();
     if (!selected || !guard) {
       sendError(response, 503, "Configure the local operator and named Hermes manager.");
@@ -232,6 +235,22 @@ export function managerForegroundFromEnv(
       return true;
     }
     const conversation = new ManagerConversation(settingsFile + ".manager.sqlite", profile);
+    if (request.url === briefingRoute) {
+      if (request.method !== "GET") {
+        response.setHeader("Allow", "GET");
+        sendError(response, 405, "Read the Manager briefing with GET.");
+        return true;
+      }
+      try {
+        const view = await briefing?.read(profile, conversation) ?? { availability: "unconfigured" };
+        response.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
+        }).end(JSON.stringify(view));
+      } catch {
+        sendError(response, 503, "Manager briefing is unavailable. Recheck the selected workspace and policy.");
+      }
+      return true;
+    }
     if (request.url === resetRoute) {
       if (request.method !== "POST") {
         response.setHeader("Allow", "POST");
@@ -316,9 +335,11 @@ export function managerForegroundFromEnv(
         } finally { response.off("close", cancel); }
         return true;
       }
-      let turn = conversation.beginTurn(session.id, turnId, prompt);
+      const briefingContext = await briefing?.capture(profile).catch(() => undefined);
+      let turn = conversation.beginTurn(session.id, turnId, prompt, briefingContext?.scope);
       if (turn.kind === "busy" && await settlePending(runtime, conversation)) {
-        turn = conversation.beginTurn(session.id, turnId, prompt);
+        const current = await briefingContext?.scope.verify().then(() => briefingContext.scope).catch(() => undefined);
+        turn = conversation.beginTurn(session.id, turnId, prompt, current);
       }
       if (turn.kind === "busy") {
         sendError(response, 423, "Wait for the current Manager turn to settle.");
@@ -342,7 +363,8 @@ export function managerForegroundFromEnv(
           }
           throw error;
         }
-        conversation.recordRun(turnId, assignment);
+        const current = await briefingContext?.scope.verify().then(() => briefingContext.scope).catch(() => undefined);
+        conversation.recordRun(turnId, assignment, current);
       }
     } catch (error) {
       if (response.destroyed) return true;

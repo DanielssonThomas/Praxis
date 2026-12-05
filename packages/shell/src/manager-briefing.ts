@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { workspaceIdSchema } from "@praxis/contracts";
-import type { WorkspaceId, WorkspaceStatus } from "@praxis/contracts";
+import type { WorkspaceStatus } from "@praxis/contracts";
 import { z } from "zod";
 import type { previewDailyDispatch } from "./daily-plan-dispatch.js";
 import { readGitMetadata } from "./git-layout.js";
-import type { ManagerConversation } from "./manager-conversation.js";
+import type { BriefingActivityScope, ManagerConversation } from "./manager-conversation.js";
 import { readManagerInitSettings } from "./manager-onboarding.js";
 
 const policySchema = z.strictObject({
@@ -20,12 +20,10 @@ const policySchema = z.strictObject({
 }).refine(({ afterDayChange, inactivityMinutes }) => afterDayChange || inactivityMinutes !== undefined);
 type Policy = z.infer<typeof policySchema>;
 type Preview = NonNullable<ReturnType<typeof previewDailyDispatch>>;
-type Scope = {
-  workspaceId: WorkspaceId;
-  anchor: string;
+type Scope = BriefingActivityScope & {
   repositoryCount: number;
   initialization: WorkspaceStatus;
-  verify(): void;
+  verify(): Promise<void>;
 };
 export type ManagerBriefingDependencies = {
   scope(): Promise<Scope | undefined>;
@@ -71,18 +69,20 @@ export class ManagerBriefing {
   constructor(private readonly settingsFile: string, private readonly dependencies: ManagerBriefingDependencies) {}
 
   async capture(profile: string) {
-    const raw = await readGitMetadata(join(dirname(this.settingsFile), "manager-briefing.json"), 8_192);
+    const policyFile = join(dirname(this.settingsFile), "manager-briefing.json");
+    const raw = await readGitMetadata(policyFile, 8_192);
     if (!raw) return;
     const policy = policySchema.parse(JSON.parse(raw));
     const scope = await this.dependencies.scope();
     if (!scope || scope.workspaceId !== policy.workspaceId) return;
-    const verify = () => {
-      scope.verify();
-      if (readManagerInitSettings(this.settingsFile).manager.profile !== profile) {
-        throw new Error("The Manager profile changed during briefing.");
+    const verify = async () => {
+      const currentPolicy = await readGitMetadata(policyFile, 8_192);
+      await scope.verify();
+      if (currentPolicy !== raw || readManagerInitSettings(this.settingsFile).manager.profile !== profile) {
+        throw new Error("The Manager briefing scope changed.");
       }
     };
-    verify();
+    await verify();
     return { policy, scope: { ...scope, verify } };
   }
 
@@ -90,13 +90,13 @@ export class ManagerBriefing {
     const context = await this.capture(profile);
     if (!context) return { availability: "unconfigured" };
     const { policy, scope } = context;
-    const lastActivity = conversation.briefingActivity(scope.workspaceId);
+    const lastActivity = conversation.briefingActivity(scope);
     const now = Date.now();
     const preliminary = projectManagerBriefing(policy, profile, scope, lastActivity, now);
     if (preliminary.availability === "current") return preliminary;
     const preview = await this.dependencies.preview();
-    scope.verify();
+    await scope.verify();
     // Read the latest observation again after the asynchronous plan preview.
-    return projectManagerBriefing(policy, profile, scope, conversation.briefingActivity(scope.workspaceId), Date.now(), preview);
+    return projectManagerBriefing(policy, profile, scope, conversation.briefingActivity(scope), Date.now(), preview);
   }
 }

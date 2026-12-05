@@ -10,6 +10,7 @@ import { contractVersion, createWorkspaceSchema, relocationDigestSchema, relocat
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { OperationalStore, WorkspaceRegistryError, WorkspaceRelocationConflict } from "@praxis/state";
 import { z } from "zod";
+import { gitDirectoryAnchor } from "./git-layout.js";
 import { DiscoveryRequestError, WorkspaceDiscovery } from "./workspace-discovery.js";
 import { decideRelocation, proposeRelocation, recoverRelocation, RelocationError } from "./workspace-relocation.js";
 
@@ -260,6 +261,26 @@ export function workspaceRoutesFromEnv() {
   return {
     close: () => active?.store.close(), serve,
     enrollmentPending: async () => (await loadRegistry()).enrollmentPending(),
+    async briefingScope() {
+      const workspace = await this.selectedForManager();
+      if (!workspace?.ready) return;
+      const { registry, selected } = workspace;
+      const { id, root, onboarding } = selected;
+      const anchor = await gitDirectoryAnchor(root);
+      if (!anchor) return;
+      const repositoryCount = Math.min(1_000, registry.repositoriesFor(id).length);
+      const verify = async () => {
+        const registryNow = await loadRegistry();
+        const physical = await rootReady(root) && await gitDirectoryAnchor(root) === anchor;
+        workspace.verify();
+        if (registryNow !== registry || !physical || registry.requireSelected(id).onboarding.managerInit !== onboarding.managerInit
+            || Math.min(1_000, registry.repositoriesFor(id).length) !== repositoryCount) {
+          throw new WorkspaceRequestError(409, "The selected workspace changed during Manager briefing.");
+        }
+      };
+      await verify();
+      return { workspaceId: id, anchor, repositoryCount, initialization: onboarding.managerInit, verify };
+    },
     async selectedForManager() {
       const registry = await loadRegistry();
       const { selected } = registry.snapshot();
