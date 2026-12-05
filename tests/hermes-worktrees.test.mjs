@@ -283,6 +283,18 @@ async function pane(host) {
   return worker;
 }
 
+async function assertRetired(host, database) {
+  const overview = await host.request("/api/overview");
+  assert.equal(overview.status, 200);
+  assert.equal(overview.body.panes.some(pane => pane.session.id === session.id), false,
+    "the released attempt leaves active Overview");
+  const history = new OperationalStore(database);
+  try {
+    assert.equal(history.workerWorktrees.list().find(({ record }) => record.sessionId === session.id)?.record.retention, "removed");
+    assert.ok(history.getSession(session.id), "the session remains available to history");
+  } finally { history.close(); }
+}
+
 function publishNativeAttempt(file, ownerPid, status = "archived", { rowPid = null, afterBlocked = false, launcherClaim, launcherPid = rowPid } = {}) {
   const database = new DatabaseSync(file);
   try {
@@ -338,7 +350,7 @@ test("headless host settles attempts without Overview and replays after restart"
 });
 
 test("worker settlement accepts a departed launcher only when it is tied to the exact interpreter claim", { timeout: 30_000 }, async (t) => {
-  const { host, boardDatabase, native } = await prepare(t);
+  const { host, boardDatabase, native, database } = await prepare(t);
   assert.equal((await host.request("/api/activity/decision", await approval(host))).body.state, "resolved");
   const checkout = JSON.parse(await readFile(native, "utf8")).workspace_path;
   const [interpreter, launcher] = [1, 2].map(() => spawn(process.execPath, ["-e", ""], { stdio: "ignore" }));
@@ -351,7 +363,7 @@ test("worker settlement accepts a departed launcher only when it is tied to the 
   publishNativeAttempt(boardDatabase, interpreter.pid, "archived", { rowPid: launcher.pid, launcherClaim: "wrong" });
   assert.equal((await pane(host)).worktree.retention, "review", "a different claim does not prove the launcher belongs to this run");
   publishNativeAttempt(boardDatabase, interpreter.pid, "archived", { rowPid: launcher.pid, launcherClaim: "exact" });
-  assert.equal((await pane(host)).worktree.retention, "removed");
+  await assertRetired(host, database);
   await assert.rejects(access(checkout), { code: "ENOENT" });
 });
 
@@ -519,7 +531,7 @@ test("reopen reconciles an accepted native task after the create receipt is lost
 
 for (const kind of ["ignored", "unpublished", "clean"]) {
   test("cleanup handles " + kind + " work only after the native owner and review settle", { timeout: 30_000 }, async (t) => {
-    const { host, open, native, repository, git, selected, boardDatabase } = await prepare(t);
+    const { host, open, native, repository, git, selected, boardDatabase, database } = await prepare(t);
     const decision = await approval(host);
     assert.equal((await host.request("/api/activity/decision", decision)).body.state, "resolved");
     const checkout = JSON.parse(await readFile(native, "utf8")).workspace_path;
@@ -558,7 +570,8 @@ for (const kind of ["ignored", "unpublished", "clean"]) {
     await host.close();
     const restarted = await open();
     const expected = kind === "clean" ? "removed" : kind === "ignored" ? "modified" : "unpublished";
-    assert.equal((await pane(restarted)).worktree.retention, expected);
+    if (kind === "clean") await assertRetired(restarted, database);
+    else assert.equal((await pane(restarted)).worktree.retention, expected);
     if (kind === "clean") await assert.rejects(access(checkout), { code: "ENOENT" });
     else await access(checkout);
     if (kind === "ignored") assert.equal(await readFile(join(checkout, "ignored-cache.txt"), "utf8"), "Operator data");
