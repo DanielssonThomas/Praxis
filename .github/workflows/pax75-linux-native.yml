@@ -68,6 +68,7 @@ jobs:
         env:
           PRAXIS_DESKTOP_USE_INSTALLED: '1'
           PRAXIS_RUN_CODEX_ACCOUNT: '0'
+          PRAXIS_PACKAGED_FIXTURE_ROOT: ${{ runner.temp }}
           # Keep View Transitions enabled under Xvfb with software rendering.
           WEBKIT_DMABUF_RENDERER_FORCE_SHM: '1'
           LIBGL_ALWAYS_SOFTWARE: '1'

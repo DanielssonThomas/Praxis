@@ -119,7 +119,7 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
     assert.ok(readable?.isFile() && readable.size > 0, "Complete file-based native login in the dedicated local account profile.");
   }
 
-  const directory = await mkdtemp(join(tmpdir(), "praxis-desktop-codex-"));
+  const directory = await mkdtemp(join(process.env.PRAXIS_PACKAGED_FIXTURE_ROOT || tmpdir(), "praxis-desktop-codex-"));
   const database = join(directory, "state.sqlite");
   const store = new OperationalStore(database);
   let desktop;

@@ -52,6 +52,12 @@ export async function startPackagedCodexProvider(t, { brief, file, initial, deli
         const output = JSON.stringify(outcome.output) ?? "";
         if (!output.includes(marker)) {
           const knownFailures = [
+            ["sandbox dependency writable", /dependency.*writable|writable.*dependency/i],
+            ["read-only filesystem", /read.only file system/i],
+            ["namespace creation denied", /namespace.*not permitted|not permitted.*namespace/i],
+            ["missing sandbox file", /no such file or directory/i],
+            ["sandbox mount failed", /cannot mount|failed to mount|can't mount|setting up mount/i],
+            ["sandbox permission denied", /operation not permitted|permission denied/i],
             ["sandbox setup", /bwrap|bubblewrap|user namespace|sandbox initialization|landlock/i],
             ["permission denied", /permission denied|operation not permitted/i],
             ["missing executable", /command not found|spawn.*ENOENT/i],
@@ -88,6 +94,9 @@ export async function startPackagedCodexProvider(t, { brief, file, initial, deli
         const input = [
           "const before = await tools.exec_command({cmd:" + JSON.stringify(read) + "});",
           "if (before.exit_code !== 0) {",
+          "  for (const reason of ['read-only file system', 'no such file or directory', 'operation not permitted', 'permission denied', 'failed to mount']) {",
+          "    if (before.output.toLowerCase().includes(reason)) throw new Error(reason);",
+          "  }",
           "  if (/bwrap|bubblewrap|user namespace|landlock/i.test(before.output)) throw new Error('Sandbox initialization failed.');",
           "  if (/permission denied|operation not permitted/i.test(before.output)) throw new Error('Permission denied.');",
           "  throw new Error('Exact staged source missing.');",
