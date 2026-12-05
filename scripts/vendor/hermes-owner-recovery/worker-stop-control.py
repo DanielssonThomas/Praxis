@@ -11,7 +11,7 @@ from hermes_cli.gateway_runtime import discover_gateway_endpoint
 from hermes_cli.kanban_db import _latest_event
 from hermes_cli.kanban_db_connect import _try_lock_nb, _unlock
 from hermes_cli.praxis_owner_stop import (accepted_stop, read_stop_request, reconcile_stop,
-                                         record_stop_accepted, reserve_stop)
+                                         record_stop_accepted, reserve_stop, stop_scope_is_live)
 from hermes_cli.profiles import resolve_profile_env
 from persistence_assembly import open_persistence_reader, profile_scope, store_location
 
@@ -38,7 +38,7 @@ def _session_evidence(conn, board_name, scope):
             or native.payload.get("kanban_card_v1") != {"board": board_name, "task_id": card, "run_id": run}):
         return None, None
     return profile, dict(session=native.target_session_id, admission=native.admission_id,
-                         generation=native.generation, status=native.status, outcome=native.outcome)
+                         generation=native.generation, epoch=native.owner_epoch, status=native.status, outcome=native.outcome)
 
 
 @contextmanager
@@ -61,7 +61,7 @@ def _stop_control_lock(board):
                 _unlock(handle)
 
 
-async def _interrupt(profile, session):
+async def _interrupt(profile, session, is_live):
     discovered = discover_gateway_endpoint(profile)
     if discovered.state != "ready" or discovered.endpoint is None or discovered.endpoint.profile_id != str(profile):
         return False
@@ -70,7 +70,8 @@ async def _interrupt(profile, session):
         async with asyncio.timeout(12), connect_gateway(endpoint=discovered.endpoint) as client:
             current = await client.rpc("prompt.receipt", session_id=session["session"], admission_id=session["admission"])
             if (current.get("status") != "started" or current.get("execution_generation") != session["generation"]
-                    or current.get("admission_id") != session["admission"]):
+                    or current.get("admission_id") != session["admission"] or current.get("authority_epoch") != session["epoch"]
+                    or not is_live()):
                 return False
             result = await client.rpc("session.interrupt", session_id=session["session"],
                                       execution_generation=session["generation"])
@@ -106,7 +107,7 @@ async def apply_reviewed_stop(conn, board_name, request):
             result = reserve_stop(conn, request, native)
             if result.get("state") != "requested":
                 return result
-        if await _interrupt(profile, native):
+        if await _interrupt(profile, native, lambda: stop_scope_is_live(conn, scope)):
             record_stop_accepted(conn, request)
         return result
 
