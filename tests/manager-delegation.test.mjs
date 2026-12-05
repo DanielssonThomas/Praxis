@@ -12,27 +12,29 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import { ApprovalService } from "@praxis/approvals";
 import { investigationContext, investigationSource } from "@praxis/contracts";
-import { GitHubIssueProvider } from "@praxis/kanban";
-import { digestArchiveAdmission } from "@praxis/hermes-runtime";
+import { GitHubIssueProvider, HermesKanban } from "@praxis/kanban";
+import { digestArchiveAdmission, inspectNativeWorktree } from "@praxis/hermes-runtime";
 import { OperationalStore } from "@praxis/state";
 import { createPraxisMcpServer } from '@praxis/mcp';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { delegationRequest } from '../packages/shell/dist/task-approval.js';
 import { gitDirectoryAnchor, readGitLayout } from "../packages/shell/dist/git-layout.js";
-import { OverviewService } from "../packages/shell/dist/overview-server.js";
 import { HermesWorktreeService } from "../packages/shell/dist/hermes-worktrees.js";
+import { OverviewService } from "../packages/shell/dist/overview-server.js";
 import { workerApplicationSource } from "../packages/shell/dist/worker-worktree-git.js";
 import { createDailyPlanDelegation, localDelegationActor, managerDelegationRoutesFromEnv } from "../packages/shell/dist/manager-delegation.js";
 import { ManagerWorkflow } from "../packages/shell/dist/manager-workflow.js";
+import { managedKanbanEnvironment } from "../scripts/desktop-setup-runtime.mjs";
 import { observeGitHubWorkflow } from "../packages/shell/dist/workflow-evidence.js";
 import { until } from "./runtime/hermes-fixture.mjs";
 
 const execute = promisify(execFile);
 const hash = (value) => createHash("sha256").update(value).digest("hex");
+const discoveryToken = "workspace-manager-discovery-fixture";
 
 async function fixture(t, { legacy = false, protectedWorkflow = false, application = false, workspaceChecks = false,
-  reporting = true, liveReader = true, jiraAdmission } = {}) {
+  reporting = true, liveReader = true, jiraAdmission, workspaceDiscovery = false } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-manager-delegation-")));
   const database = join(root, "operations.sqlite");
   const authority = join(root, "authority.json");
@@ -41,8 +43,12 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
   const store = new OperationalStore(database);
   const operator = "controlled-local-manager-delegation-token";
   const digest = hash(operator);
+  const managedBoard = { home: join(root, "hermes-manager"), slug: "fixture-board" };
+  const owner = new HermesKanban({ executable: "fixture-hermes", home: managedBoard.home,
+    runtimeHome: managedBoard.home, board: managedBoard.slug });
+  const managedKanban = managedKanbanEnvironment(root, {}, "fixture-hermes", undefined, managedBoard.slug);
   const board = {
-    worktreeBoard: "fixture-board",
+    worktreeBoard: workspaceDiscovery ? owner.worktreeBoard : "fixture-board",
     supportsPreparedWorktrees: async () => true,
     submissions: [],
     async observePreparedWorktree(scope) { return this.observations?.get(scope.key) ?? this.observed; },
@@ -76,8 +82,13 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
     await writeFile(authority, JSON.stringify({ schemaVersion: 1, database, grants,
       ...(protectedWorkflow && { skills: { directory: join(root, "skills"), curatorPrincipalId: "principal_fixture_curator" } }) }));
   };
-  await configure();
-  const mcp = createPraxisMcpServer({ store, grants, managedReporting: liveReader });
+  const discoveryPrincipal = "principal_workspace_manager";
+  await configure(workspaceDiscovery ? [{ principalId: discoveryPrincipal, tokenDigest: hash(discoveryToken),
+    taskIds: [], actionKinds: [], sessions: [] }] : undefined);
+  const mcp = createPraxisMcpServer({ store, grants, managedReporting: liveReader,
+    ...(workspaceDiscovery && { workspaceManager: discoveryPrincipal, managedBoard,
+      workspaceBoard: { ...managedBoard, identity: managedKanban.PRAXIS_KANBAN_WORKTREE_IDENTITY } }),
+  });
   mcp.listen(0, '127.0.0.1');
   await once(mcp, 'listening');
   const mcpUrl = `http://127.0.0.1:${mcp.address().port}/mcp`;
@@ -173,10 +184,248 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
     base: "refs/heads/trunk", objective: "Change the fixture marker", acceptance: ["Keep the marker one line."],
     ownedPaths: ["marker.txt"], dependencies: ["Local fixture checkout."], uncertainties: [] };
   return { store, request, approvals, board, workspaceId, addWorkspace, profile, second, tokenFor, mcpUrl, mcp, authority, workers, digest, payload, configure, enrollment, runtime, database, workflows, git,
+    discoveryPrincipal, managedBoard, managedKanban, repository, layout,
     currentGrants: () => grants,
     excludeTerminal() { terminalGit = false; },
     changeProfile() { identity = "b".repeat(64); } };
 }
+
+test("the Manager discovers exact approved workers without inheriting their reporting grants", { timeout: 30_000 }, async (t) => {
+  const f = await fixture(t, { workspaceDiscovery: true });
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const { body: { created } } = await f.request(f.payload);
+  assert.equal((await approveFixtureRequest(f, created.requestId)).state, "resolved");
+  const { record } = f.store.workerWorktrees.findRequest(created.requestId);
+  assert.match(record.board, /^[0-9a-f]{64}$/);
+  assert.notEqual(record.board, f.managedBoard.slug);
+  const connect = async (token, url = f.mcpUrl) => {
+    const client = new Client({ name: "workspace-worker-discovery", version: "1" });
+    t.after(() => client.close());
+    await client.connect(new StreamableHTTPClientTransport(new URL(url), {
+      requestInit: { headers: { authorization: `Bearer ${token}` } },
+    }));
+    return client;
+  };
+  const manager = await connect(discoveryToken);
+  const reporter = await connect(f.tokenFor(f.profile.name));
+  const call = (client, name, args) => client.callTool({ name, arguments: args });
+  const list = async () => (await call(manager, "list_workspace_workers", {})).structuredContent;
+  assert.ok((await manager.listTools()).tools.some(({ name }) => name === "list_workspace_workers"));
+  assert.ok(!(await reporter.listTools()).tools.some(({ name }) => name === "list_workspace_workers"));
+  const row = (await list()).workers[0];
+  assert.ok(row, "The configured runtime owner and the retained worker must use the same board binding.");
+  assert.deepEqual([row.taskId, row.sessionId, row.cardId], [created.taskId, created.sessionId, record.native.taskId]);
+  const inspect = async () => (await call(manager, "inspect_workspace_worker", { sessionId: row.sessionId })).structuredContent;
+  const detail = await inspect();
+  assert.equal(detail.worker.runtime.provenance, "cached");
+  assert.equal(detail.worker.runtime.runId, undefined);
+  assert.equal(detail.worker.assignment.approvalId.length > 0, true);
+  assert.equal(detail.worker.scope.access, "read_only");
+  assert.deepEqual(detail.worker.scope.ownedPaths, ["marker.txt"]);
+  assert.match(detail.worker.scope.workLocation, /^praxis\/worktrees\/worker_/);
+  assert.doesNotMatch(JSON.stringify(detail), new RegExp(hash(discoveryToken)));
+  assert.ok(!JSON.stringify(detail).includes(f.managedBoard.home));
+  assert.equal((await call(manager, "inspect_worker", { sessionId: row.sessionId })).structuredContent.code, "forbidden");
+  assert.equal((await call(reporter, "inspect_worker", { sessionId: row.sessionId })).structuredContent.session.id, row.sessionId);
+
+  const boardFolder = join(f.managedBoard.home, "kanban", "boards", f.managedBoard.slug);
+  await mkdir(boardFolder, { recursive: true });
+  const nativePath = join(boardFolder, "kanban.db");
+  const native = new DatabaseSync(nativePath);
+  try {
+    native.exec(`CREATE TABLE tasks (id TEXT,status TEXT,assignee TEXT,workspace_kind TEXT,workspace_path TEXT,
+      idempotency_key TEXT,current_run_id INTEGER,claim_lock TEXT,claim_expires INTEGER,worker_pid INTEGER);
+      CREATE TABLE task_runs (id INTEGER,task_id TEXT,status TEXT,outcome TEXT,started_at INTEGER,ended_at INTEGER,worker_pid INTEGER,claim_lock TEXT,summary TEXT);
+      CREATE TABLE task_events (task_id TEXT,kind TEXT,run_id INTEGER,payload TEXT);`);
+    native.prepare("INSERT INTO tasks VALUES (?, 'running', ?, 'dir', ?, ?, 41, 'fixture-claim', 0, NULL)")
+      .run(record.native.taskId, record.assignee, record.path, record.id);
+    native.prepare("INSERT INTO task_runs VALUES (41, ?, 'running', NULL, 1600000000, NULL, NULL, 'fixture-claim', NULL)")
+      .run(record.native.taskId);
+    const observed = (await inspect()).worker.runtime;
+    assert.deepEqual([observed.provenance, observed.status, observed.runId], ["observed", "running", "41"]);
+    assert.ok(Date.parse(observed.observedAt) > Date.parse(observed.history[0].startedAt));
+    native.prepare("UPDATE tasks SET assignee = 'different-receiver'").run();
+    assert.equal((await inspect()).worker.runtime.provenance, "cached");
+    assert.equal((await inspect()).worker.runtime.runId, undefined);
+    assert.equal((await inspect()).worker.runtime.observedAt, undefined);
+    native.prepare("UPDATE tasks SET assignee=?,status='blocked',claim_lock=NULL,current_run_id=NULL,claim_expires=NULL").run(record.assignee);
+    native.prepare("UPDATE task_runs SET status='blocked',outcome='blocked',ended_at=1600000011,summary=?")
+      .run("Needs a reviewed input.\n" + "Additional context. ".repeat(90));
+    const unavailable = (await inspect()).worker.runtime.blocker;
+    assert.equal(unavailable.availability, "unavailable", "A bare blocked row cannot prove a reason.");
+    const witness = spawn(process.execPath, ["-e", ""], { stdio: "ignore", windowsHide: true });
+    await once(witness, "close");
+    const addReceipt = native.prepare("INSERT INTO task_events VALUES (?, ?, 41, ?)");
+    addReceipt.run(record.native.taskId, "worker_bound", JSON.stringify({
+      pid: witness.pid, started_at: "fixture|1600000000", claim_lock: "fixture-claim" }));
+    addReceipt.run(record.native.taskId, "worker_result", JSON.stringify({
+      pid: witness.pid, exit_code: 1, claim_lock: "fixture-claim" }));
+    const blocked = (await inspect()).worker.runtime.blocker;
+    assert.equal(blocked.availability, "observed");
+    assert.match(blocked.reason, /^Needs a reviewed input\./);
+    assert.equal(blocked.reason.length, 320);
+    assert.doesNotMatch(blocked.reason, /\n/);
+    assert.match(blocked.action, /resolve the blocker/);
+  } finally { native.close(); }
+
+  const label = { type: "issue_link", issue: { provider: "github", repository: "fixture/praxis", number: 42 } };
+  const link = (taskId, suffix) => f.store.appendEvent({ schemaVersion: 1, id: `event_discovery-${suffix}`, occurredAt: "2026-12-03T10:00:00Z",
+    kind: "task.issue_linked", subject: { kind: "task", id: taskId }, details: label });
+  link(created.taskId, "original");
+  const overview = new OverviewService({ store: f.store, runtime: {}, loadGrants: f.currentGrants,
+    loadWorktrees: () => f.runtime.list(), controls: {} });
+  const visible = async () => (await overview.list()).panes.map(({ session, task, ticket }) => [session.id, task.id, ticket]);
+  const foreign = await f.addWorkspace("Foreign discovery scope");
+  assert.deepEqual((await list()).workers, []);
+  assert.deepEqual(await visible(), []);
+  assert.equal((await inspect()).code, "forbidden");
+  f.store.workspaces.registerRepositories(foreign, [{ path: f.repository, label: "Fixture", alias: "Fixture", remoteKey: null,
+    repositoryAnchor: f.layout.repositoryAnchor, checkoutAnchor: f.layout.checkoutAnchor, checkoutRootAnchor: f.layout.checkoutRootAnchor }]);
+  const [{ id: repositoryId, checkouts: [{ id: checkoutId }] }] = f.store.workspaces.repositoriesFor(foreign);
+  await f.request({ kind: "select_profile", workspaceId: foreign, profile: f.second.name });
+  const { body: { created: foreignAttempt } } = await f.request({ ...f.payload, workspaceId: foreign, repositoryId, checkoutId, submissionId: randomUUID() });
+  assert.equal((await approveFixtureRequest(f, foreignAttempt.requestId)).state, "resolved");
+  link(foreignAttempt.taskId, "foreign");
+  assert.deepEqual(await visible(), [[foreignAttempt.sessionId, foreignAttempt.taskId, "fixture/praxis#42"]]);
+  assert.deepEqual((await list()).workers.map(({ sessionId, taskId, ticket }) => [sessionId, taskId, ticket]), await visible());
+  assert.equal((await inspect()).code, "forbidden");
+
+  f.store.workspaces.select(f.workspaceId);
+  await manager.close();
+  const replacementToken = randomUUID() + randomUUID();
+  const replacementKanban = managedKanbanEnvironment(dirname(f.managedBoard.home), {}, "fixture-hermes",
+    join(f.managedBoard.home, "replacement-release"), f.managedBoard.slug);
+  assert.notEqual(replacementKanban.PRAXIS_KANBAN_WORKTREE_IDENTITY, record.board);
+  await f.configure([{ principalId: f.discoveryPrincipal, tokenDigest: hash(replacementToken), taskIds: [], sessions: [], actionKinds: [] }]);
+  const replacementServer = spawn(process.execPath, ["packages/mcp/dist/cli.js"], {
+    windowsHide: true, stdio: ["ignore", "pipe", "ignore"], env: {
+      Path: process.env.Path, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+      PRAXIS_CONFIG_FILE: process.env.PRAXIS_CONFIG_FILE, PRAXIS_MCP_CONFIG_FILE: f.authority,
+      PRAXIS_MCP_PORT: "0", PRAXIS_MANAGED_REPORTING: "1", PRAXIS_MANAGED_HOME: dirname(f.managedBoard.home),
+      ...replacementKanban,
+      PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID: f.discoveryPrincipal,
+    },
+  });
+  const closed = once(replacementServer, "close");
+  try {
+    const [stdout] = await Promise.race([once(replacementServer.stdout, "data"), closed.then(() => {
+      throw new Error("The replacement managed MCP server could not start.");
+    })]);
+    const replacementUrl = /http:\/\/127\.0\.0\.1:[0-9]+\/mcp/.exec(String(stdout))?.[0];
+    assert.ok(replacementUrl);
+    const replacement = await connect(replacementToken, replacementUrl);
+    try {
+      const { workers } = (await call(replacement, "list_workspace_workers", {})).structuredContent;
+      assert.deepEqual(workers.map(({ sessionId, taskId, ticket }) => [sessionId, taskId, ticket]), await visible());
+      assert.deepEqual(await visible(), [[created.sessionId, created.taskId, "fixture/praxis#42"]]);
+      const exact = (await call(replacement, "inspect_workspace_worker", { sessionId: workers[0].sessionId })).structuredContent;
+      assert.equal(exact.worker.cardId, record.native.taskId);
+      assert.equal(exact.worker.assignment.ownerBinding, "previous_verified");
+      assert.equal((await call(replacement, "inspect_workspace_worker", { sessionId: foreignAttempt.sessionId })).structuredContent.code, "forbidden");
+      const owner = new DatabaseSync(nativePath);
+      const assertUnproven = async () => {
+        const { workers, unavailablePreviousBindings } = (await call(replacement, "list_workspace_workers", {})).structuredContent;
+        assert.deepEqual(workers, []);
+        assert.equal(unavailablePreviousBindings.count, 1);
+        assert.equal((await call(replacement, "inspect_workspace_worker", { sessionId: row.sessionId })).structuredContent.code, "forbidden");
+      };
+      try {
+        for (const [field, original] of [["assignee", record.assignee], ["workspace_path", record.path], ["idempotency_key", record.id]]) {
+          const change = owner.prepare(`UPDATE tasks SET ${field}=? WHERE id=?`);
+          change.run("foreign-owner-value", record.native.taskId);
+          await assertUnproven();
+          change.run(original, record.native.taskId);
+        }
+        owner.prepare("INSERT INTO tasks SELECT 't_abcdef99',status,assignee,workspace_kind,workspace_path,idempotency_key,NULL,NULL,NULL,NULL FROM tasks WHERE id=?")
+          .run(record.native.taskId);
+        await assertUnproven();
+        owner.prepare("DELETE FROM tasks WHERE id='t_abcdef99'").run();
+        f.board.worktreeBoard = replacementKanban.PRAXIS_KANBAN_WORKTREE_IDENTITY;
+        f.board.observePreparedWorktree = (scope) => inspectNativeWorktree(f.managedBoard.home, f.managedBoard.slug, scope);
+        const roster = async (view) => {
+          const response = await call(replacement, "list_workspace_workers", { view });
+          assert.ok(!response.isError, `Manager must accept the explicit ${view} view.`);
+          return response.structuredContent.workers.map(({ sessionId }) => sessionId);
+        };
+        assert.deepEqual(await roster("active"), [created.sessionId], "Blocked work remains active.");
+        assert.deepEqual(await roster("history"), []);
+        owner.prepare("UPDATE tasks SET status='done' WHERE id=?").run(record.native.taskId);
+        owner.prepare("UPDATE task_runs SET status='completed',outcome='completed' WHERE id=41").run();
+        const completed = f.store.workerWorktrees.find(record.id);
+        assert.ok(f.store.workerWorktrees.advance(completed, { dispatch: "settled", retention: "review",
+          native: { taskId: record.native.taskId, runId: "41", status: "done", outcome: "completed" },
+          result: { runId: "41", status: "complete", detail: "Fixture verified.", ownerPid: process.pid },
+        }));
+        assert.deepEqual(await roster("active"), []);
+        assert.deepEqual(await roster("history"), [created.sessionId]);
+        assert.deepEqual(await visible(), []);
+        owner.prepare("UPDATE tasks SET status='blocked' WHERE id=?").run(record.native.taskId);
+        assert.deepEqual(await roster("active"), [created.sessionId]);
+        assert.deepEqual(await roster("history"), [], "The earlier success cannot hide currently blocked work.");
+        const beforeRead = f.store.workerWorktrees.find(record.id);
+        const [visibleWorker] = (await overview.list()).panes;
+        assert.equal(visibleWorker.session.id, created.sessionId);
+        assert.equal(visibleWorker.runtime.snapshot.status, "blocked");
+        assert.deepEqual(f.store.workerWorktrees.find(record.id), beforeRead, "Previous owner observation cannot reconcile the worker.");
+
+        // Keep two genuine approved allocations from the previous owner whose preparation was interrupted before dispatch.
+        f.board.worktreeBoard = record.board;
+        const unsubmitted = [];
+        const fault = new DatabaseSync(f.database);
+        try {
+          fault.exec(`CREATE TRIGGER stop_fixture_preparation BEFORE UPDATE ON worker_worktree
+            WHEN json_extract(NEW.payload,'$.staged') IS NOT NULL
+            BEGIN SELECT RAISE(ABORT,'interrupted worker checkout'); END`);
+          for (let index = 0; index < 2; index++) {
+            const { body: { created: attempt } } = await f.request({ ...f.payload, submissionId: randomUUID() });
+            assert.equal((await approveFixtureRequest(f, attempt.requestId)).state, "uncertain");
+            const { record: retained } = f.store.workerWorktrees.findRequest(attempt.requestId);
+            assert.equal(retained.dispatch, "unsubmitted");
+            assert.equal(retained.native, undefined);
+            unsubmitted.push(attempt);
+          }
+        } finally {
+          fault.exec("DROP TRIGGER stop_fixture_preparation");
+          fault.close();
+          f.board.worktreeBoard = replacementKanban.PRAXIS_KANBAN_WORKTREE_IDENTITY;
+        }
+        const overviewPanes = (await overview.list()).panes;
+        const active = (await call(replacement, "list_workspace_workers", { view: "active" })).structuredContent;
+        const tuples = (items) => items.map(({ taskId, sessionId }) => `${taskId}/${sessionId}`).sort();
+        const expected = tuples([created, ...unsubmitted]);
+        assert.deepEqual(tuples(overviewPanes.map(({ task, session }) => ({ taskId: task.id, sessionId: session.id }))), expected);
+        assert.deepEqual(tuples(active.workers), expected);
+        assert.deepEqual(await roster("history"), []);
+        for (const { sessionId } of unsubmitted) {
+          const pane = overviewPanes.find(({ session }) => session.id === sessionId);
+          assert.equal(pane.control.canTakeover, false);
+          assert.equal(pane.control.canGuide, false);
+          assert.equal(pane.control.canReturn, false);
+          assert.equal(pane.runtime.snapshot.status, "unknown");
+          assert.match(pane.runtime.snapshot.output.reason, /has not been submitted/);
+          const { worker } = (await call(replacement, "inspect_workspace_worker", { sessionId })).structuredContent;
+          assert.equal(worker.dispatch, "unsubmitted");
+          assert.equal(worker.runtime.provenance, "unavailable");
+          assert.equal(worker.runtime.status, "unknown");
+          assert.equal(worker.cardId, undefined);
+          assert.equal(worker.runtime.runId, undefined);
+          assert.equal(worker.runtime.board, undefined);
+          assert.equal(worker.scope.access, "read_only");
+          assert.equal((await call(replacement, "inspect_worker", { sessionId })).structuredContent.code, "forbidden");
+          const submission = { occurredAt: "2026-12-03T10:00:00Z", submissionId: `event_${randomUUID()}` };
+          assert.equal((await call(replacement, "report_worker", { ...submission, sessionId,
+            phase: "progress", message: "Discovery does not authorize reporting." })).structuredContent.code, "forbidden");
+          assert.equal((await call(replacement, "request_action", { ...submission, kind: "session.stop",
+            target: { kind: "session", id: sessionId } })).structuredContent.code, "forbidden");
+        }
+      } finally { owner.close(); }
+    } finally { await replacement.close(); }
+  } finally {
+    replacementServer.kill();
+    await closed;
+  }
+  assert.equal(f.board.submissions.length, 2);
+});
 
 test('Manager offers Activity review for an exact settled block-loop triage attempt', async (t) => {
   const f = await heldResumeFixture(t);
@@ -1286,12 +1535,14 @@ test("the approved held-card dispatch retains its exact adoption when the native
         const scope = { ...requested, board: databasePath };
         return { operation, scope, digest: digestArchiveAdmission(scope) };
       };
-      let nativeStatus = "done", archiveReceipt;
+      let nativeStatus = "done", archiveReceipt, qualifyArchive;
       f.board.observePreparedWorktree = async () => ({ taskId: card, status: nativeStatus, runId,
         outcome: "completed", workerSettled: true, release: nativeStatus === "archived" });
       f.board.observeReviewedArchive = (admission) => archiveReceipt?.operation === admission.operation &&
         archiveReceipt?.digest === admission.digest ? archiveReceipt : undefined;
-      f.board.archiveReviewedRun = async ({ operation, digest, scope }) => {
+      f.board.archiveReviewedRun = async ({ operation, digest, scope }, authorize) => {
+        await qualifyArchive?.();
+        await authorize?.();
         assert.equal(nativeStatus, "done");
         nativeStatus = "archived";
         archiveReceipt = { operation, digest, approval: scope.approval, card, run: scope.run, archived: "archived" };
@@ -1308,6 +1559,18 @@ test("the approved held-card dispatch retains its exact adoption when the native
         { code: "invalidated" });
       assert.equal(archiveReceipt, undefined);
       nativeStatus = "done";
+      const changed = await f.approvals.inspect((await archive()).requestId);
+      qualifyArchive = async () => { await f.addWorkspace("Workspace selected during owner qualification"); };
+      try {
+        await assert.rejects(f.approvals.decide({ requestId: changed.requestId, approvalId: changed.approval.id, decision: "approve" }),
+          { code: "not_found" });
+        assert.equal(nativeStatus, "done", "stale scope cannot archive the board card");
+        assert.equal(archiveReceipt, undefined);
+      } finally {
+        qualifyArchive = undefined;
+        f.store.workspaces.select(workspaceId);
+      }
+      assert.equal((await f.approvals.inspect(changed.requestId)).state, "invalidated");
       const approved = await f.approvals.inspect((await archive()).requestId);
       assert.equal((await f.approvals.decide({ requestId: approved.requestId, approvalId: approved.approval.id, decision: "approve" })).state, "resolved");
       assert.equal(nativeStatus, "archived");

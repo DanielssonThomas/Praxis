@@ -143,7 +143,7 @@ test("Overview pages a persisted Codex run beside Hermes and exposes its exact r
   const session = { schemaVersion: 1, id: "session_page_codex", taskId: task.id };
   const assignment = { schemaVersion: 1, taskId: task.id, sessionId: session.id, runtime: "codex", runId: "worker_page_codex" };
   const output = { availability: "available", text: "Exact retained worker output", truncated: false };
-  const snapshot = { schemaVersion: 1, taskId: task.id, sessionId: session.id, status: "completed", output };
+  const snapshot = { schemaVersion: 1, taskId: task.id, sessionId: session.id, status: "unknown", output };
   const usage = { schemaVersion: 1, sessionId: session.id, id: "usage_worker_page_codex", metering: "reported", inputTokens: 9 };
   const foreign = { ...snapshot, taskId: "task_unrelated" };
   let registration = { assignment, observation: { snapshot: foreign, usage } };
@@ -161,6 +161,19 @@ test("Overview pages a persisted Codex run beside Hermes and exposes its exact r
   assert.equal(pane.control.mode, "read_only");
   assert.equal(pane.control.canTakeover, false);
   assert.match(pane.control.unavailableReason, /unavailable for this Codex worker/);
+  assert.equal(store.getUsage(usage.id), undefined);
+  for (const status of ["waiting_for_approval", "failed", "interrupted"]) {
+    registration = { assignment, observation: { snapshot: { ...snapshot, status }, usage } };
+    assert.ok(sessionIds(await overview.list(2)).includes(session.id));
+  }
+  registration = { assignment, observation: { snapshot: { ...snapshot, status: "completed" }, usage } };
+  assert.deepEqual(sessionIds(await overview.list(2)), ["session_page_11"]);
+  assert.deepEqual(store.getUsage(usage.id), usage);
+  assert.deepEqual(store.getSession(session.id), session);
+  assert.equal(store.eventsFor(usage.id).filter(event => event.kind === "usage.observed").length, 1);
+  registration = { assignment, observation: { snapshot: { ...snapshot, status: "completed" }, usage: { ...usage, inputTokens: 10 } } };
+  const conflict = (await overview.list(2)).panes.find(candidate => candidate.session.id === session.id);
+  assert.match(conflict.usageNotice, /conflicts with this Reports measurement/);
   assert.deepEqual(store.getUsage(usage.id), usage);
   assert.ok(calls.every(({ runId }) => runId === "run_page_11"));
 });

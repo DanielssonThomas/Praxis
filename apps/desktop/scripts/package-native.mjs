@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { stageConditionalTriageOwner } from "../../../scripts/vendor/hermes-owner-recovery/package.mjs";
 import { nativeReleaseConfig } from "./native-release.mjs";
 import { windowsPreviewVersion } from "./windows-preview.mjs";
 
@@ -82,6 +83,7 @@ try {
     "desktop-setup-downloads.mjs", "desktop-setup-profiles.mjs", "desktop-setup-providers.mjs", "desktop-setup-runtime.mjs",
     "desktop-setup-guided-worker.mjs",
     "desktop-setup-recovery.mjs",
+    "desktop-manager-activation.mjs", "hermes-manager-owner.py",
     "desktop-setup-manager-profile.mjs",
     "desktop-setup-shared-codex.mjs", "desktop-setup-policy.mjs",
     "desktop-setup-import.mjs", "desktop-setup-agent-import-apply.mjs", "hermes-agent-import.py",
@@ -95,12 +97,7 @@ try {
   for (const file of ["importer.py", "sync.py", "LICENSE", "PIN"]) {
     await cp(join(repository, "scripts", "vendor", "hermes-agent-importers", file), join(importer, file));
   }
-  const owner = join(setup, "vendor", "hermes-owner-recovery");
-  await mkdir(owner, { recursive: true });
-  for (const file of ["package.mjs", "pin.json", "owner-extension.py", "checkout-identity.py", "settled-archive.py"]) {
-    await cp(join(repository, "scripts", "vendor", "hermes-owner-recovery", file), join(owner, file));
-  }
-  await cp(join(repository, "scripts", "hermes-triage-recovery.py"), join(setup, "hermes-triage-recovery.py"));
+  await stageConditionalTriageOwner(setup);
   const companion = join(setup, "vendor", "hermes-recovery-companion");
   await mkdir(companion);
   for (const file of ["pin.json", "helper.py", "owner-extension.py"]) {

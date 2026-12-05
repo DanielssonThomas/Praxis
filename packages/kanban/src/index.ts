@@ -201,8 +201,8 @@ export class HermesKanban {
     return { operation, scope, digest: digestArchiveAdmission(scope) };
   }
 
-  archiveReviewedRun(admission: HermesArchiveAdmission) {
-    return this.triageOwner.archiveSettled(admission);
+  archiveReviewedRun(admission: HermesArchiveAdmission, authorize: () => void | Promise<void>) {
+    return this.triageOwner.archiveSettled(admission, authorize);
   }
 
   observeReviewedArchive(admission: HermesArchiveAdmission) {
