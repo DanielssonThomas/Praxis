@@ -50,7 +50,9 @@ def main(archive):
         for data in ('{', '{}', 'null'):
             assert probe([], data) == {'denied':'descriptor'}
             assert probe(['--archive-settled'], data) == {'denied':'descriptor'}
+            assert probe(['--append-message'], data) == {'denied':'descriptor'}
         assert probe(['--archive-capability']) == {**capability, 'capability': 'conditional-settled-archive-v1'}
+        assert probe(['--message-capability']) == {**capability, 'capability': 'conditional-worker-message-v1'}
         assert not list(Path(env['HERMES_HOME']).rglob('*.db'))
         subprocess.run([sys.executable, '-I', '-B', str(here/'owner_checks.py')], env=env, cwd=tmp, check=True)
         archive_root = Path(tmp) / 'settled-archive'
@@ -59,6 +61,12 @@ def main(archive):
                        'HERMES_HOME': str(archive_root / 'profile'), 'HERMES_KANBAN_HOME': str(archive_root / 'profile')}
         subprocess.run([sys.executable, '-I', '-B', str(here/'archive-checks.py')],
                        env=archive_env, cwd=archive_root, check=True)
+        message_root = Path(tmp) / 'worker-message'
+        (message_root / 'profile').mkdir(parents=True)
+        message_env = {**env, 'QUALIFICATION_ROOT': str(message_root),
+                       'HERMES_HOME': str(message_root / 'profile'), 'HERMES_KANBAN_HOME': str(message_root / 'profile')}
+        subprocess.run([sys.executable, '-I', '-B', str(here/'message-checks.py')],
+                       env=message_env, cwd=message_root, check=True)
 
 
 if __name__ == '__main__':

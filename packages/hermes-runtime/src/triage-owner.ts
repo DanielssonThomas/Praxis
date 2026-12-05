@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { companionCommand, installedRecoveryCommand, installRecoveryCompanion, matchesRecoveryPackage,
-  recoveryManifest, type HermesRecoveryCommand, type HermesRecoveryPayload } from "./recovery-companion.js";
+  messageOwnerManifest, recoveryManifest, type HermesRecoveryCommand, type HermesRecoveryPayload } from "./recovery-companion.js";
 import { archiveAdmission, archiveReceipt, matchesArchiveReceipt, type HermesArchiveAdmission } from "./settled-archive.js";
 
 const run = promisify(execFile);
@@ -223,7 +223,7 @@ export class HermesTriageOwner {
       const source = dirname(venv);
       const manifest = (await readFile(join(source, "praxis-hermes-owner.json"), "utf8")).replace(/\r\n/g, "\n");
       const hash = sha256(manifest);
-      const recovery = hash === recoveryManifest;
+      const recovery = hash === recoveryManifest || hash === messageOwnerManifest;
       const archive = hash === archiveManifestSha256 || recovery;
       const prepared = archive || hash === preparedManifestSha256;
       if (!prepared && hash !== triageManifestSha256) return;

@@ -11,7 +11,9 @@ source, profile, operation, card, checkout, branch = sys.argv[1:]
 profile, source = Path(profile).resolve(strict=True), Path(source).resolve(strict=True)
 assert profile == Path(os.environ["HERMES_KANBAN_HOME"]) and profile.name == "profile"
 loader = run_path(str(source / "praxis-hermes-triage-recovery.py"), run_name="prepared_dispatch_fixture")
-assert loader["verified_owner"]()["packageRevision"] in ("0.23.5+praxis.owner.3", "0.23.5+praxis.owner.4", "0.23.5+praxis.owner.5")
+assert loader["verified_owner"]()["packageRevision"] in (
+    "0.23.5+praxis.owner.3", "0.23.5+praxis.owner.4", "0.23.5+praxis.owner.5", "0.23.5+praxis.owner.6",
+)
 from hermes_cli.kanban_db import complete_task, create_task, get_task, link_tasks, list_runs, set_model_override
 from hermes_cli.kanban_db_connect import connect_closing
 from hermes_cli.kanban_db_dispatch import dispatch_once
