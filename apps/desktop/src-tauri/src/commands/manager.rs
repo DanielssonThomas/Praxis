@@ -1,10 +1,11 @@
+use crate::models::dispatcher_transfer::{DispatcherTransferApproval, DispatcherTransferView};
 use crate::models::manager::{
     ManagerCatalogEntry, ManagerCatalogKind, ManagerFrame, ManagerHistory, ManagerTurnRequest,
 };
 use crate::models::manager_delegation::{ManagerDelegationRequest, ManagerDelegationView};
 use crate::models::manager_workflow::{ManagerWorkflowRequest, ManagerWorkflowView};
 use crate::models::workflow_error::WorkflowError;
-use crate::services::{host_http::HostClient, manager};
+use crate::services::{dispatcher_transfer, host_http::HostClient, manager};
 use crate::state::{host::ManagedHost, manager_stream::ManagerStreams, operator::OperatorSessions};
 use tauri::{State, ipc::Channel};
 
@@ -89,4 +90,15 @@ pub(crate) async fn manager_turn(
         output.send(frame).is_ok()
     })
     .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn manager_dispatcher_transfer(
+    client: State<'_, HostClient>,
+    host: State<'_, ManagedHost>,
+    sessions: State<'_, OperatorSessions>,
+    approval: Option<DispatcherTransferApproval>,
+) -> Result<DispatcherTransferView, WorkflowError> {
+    dispatcher_transfer::transfer(&client, &host, &sessions, approval).await
 }
