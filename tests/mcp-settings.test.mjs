@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -25,7 +25,7 @@ function grant(principalId, token, settings) {
   };
 }
 
-async function setup(t) {
+async function setup(t, grantThemeWrite = false) {
   const root = await mkdtemp(join(tmpdir(), "praxis-mcp-settings-"));
   const settings = join(root, "settings.json");
   const authority = join(root, "authority.json");
@@ -34,8 +34,9 @@ async function setup(t) {
   await writeFile(authority, JSON.stringify({
     schemaVersion: 1, database: join(root, "operational.sqlite"),
     grants: [
-      grant("principal_replacement", editorToken, { read: [cards, metrics, theme], write: [cards, metrics] }),
-      grant("principal_observer", observerToken, { read: [cards], write: [] }),
+      grant("principal_replacement", editorToken, { read: [cards, metrics, theme],
+        write: grantThemeWrite ? [cards, metrics, theme] : [cards, metrics] }),
+      grant("principal_observer", observerToken, { read: [cards, theme], write: [] }),
       grant("principal_worker", workerToken),
     ],
   }));
@@ -61,7 +62,7 @@ async function setup(t) {
     await rm(root, { recursive: true, force: true });
   });
   return {
-    root, initial, stop,
+    root, initial, stop, persisted: () => readFile(settings, "utf8"),
     async start() {
       running = spawn(process.execPath, ["packages/mcp/dist/cli.js"], {
         stdio: ["ignore", "pipe", "pipe"],
@@ -89,6 +90,9 @@ async function setup(t) {
     get: async () => (await fetch(origin + "/api/settings")).json(),
     put: async value => fetch(origin + "/api/settings", {
       method: "PUT", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(value),
+    }),
+    scheme: async value => fetch(origin + "/api/settings", {
+      method: "PATCH", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify({ theme: value }),
     }),
   };
 }
@@ -139,4 +143,28 @@ test("the built MCP gives a replacement manager only operator-granted settings o
   assert.deepEqual((await get(editor, metrics)).structuredContent?.value, ["taskMinutes"]);
   current = await fixture.get();
   assert.deepEqual(current.worker, { runtime: "hermes", model: null });
+});
+
+test("theme persists via independent desktop and replacement MCP writes with an exact grant", { timeout: 20_000 }, async t => {
+  const fixture = await setup(t, true);
+  const legacy = await fixture.persisted();
+  assert.equal(JSON.parse(legacy).display.theme, undefined);
+  let connect = await fixture.start();
+  const editor = await connect(editorToken);
+  const observer = await connect(observerToken);
+  assert.deepEqual((await get(observer, theme)).structuredContent, { field: theme, value: "dark", writable: false });
+  assert.deepEqual((await get(editor, theme)).structuredContent, { field: theme, value: "dark", writable: true });
+  assert.equal(await fixture.persisted(), legacy);
+  assert.equal((await set(observer, theme, "light")).isError, true);
+  assert.equal((await set(editor, theme, "unsupported")).isError, true);
+  assert.equal(await fixture.persisted(), legacy);
+  assert.deepEqual((await set(editor, theme, "light")).structuredContent, { field: theme, value: "light", writable: true });
+  assert.equal((await fixture.get()).display.theme, "light");
+  assert.equal((await fixture.put(fixture.initial)).status, 200);
+  assert.equal((await fixture.get()).display.theme, "light");
+  assert.equal((await fixture.scheme("dark")).status, 200);
+  await fixture.stop();
+  connect = await fixture.start();
+  assert.equal((await get(await connect(editorToken), theme)).structuredContent?.value, "dark");
+  assert.equal(JSON.parse(await fixture.persisted()).display.theme, "dark");
 });
