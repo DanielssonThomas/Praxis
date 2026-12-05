@@ -241,8 +241,11 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
   grant: Grant, curator: Grant | undefined, managed: boolean, isCurrent: () => boolean): McpServer {
   const mcp = new McpServer({ name: "praxis", version: "1.0.0" });
   const changed = () => new ToolError("forbidden", "The MCP authority changed. Reconnect with the current grant.");
-  const answer = (operation: ToolOperation) => answerTool(() => {
+  const authorize = () => {
     if (!isCurrent()) throw changed();
+  };
+  const answer = (operation: ToolOperation) => answerTool(() => {
+    authorize();
     return operation();
   });
   const append = (event: Event) => {
