@@ -11,6 +11,7 @@ import { serveSettings } from "@praxis/settings/http";
 import { CodexDelegationError, codexDelegationFromEnv } from "./codex-delegation.js";
 import { hermesWorktreesFromEnv, type ReadHeldJiraAdmission } from "./hermes-worktrees.js";
 import { managerForegroundFromEnv } from "./manager-foreground.js";
+import type { ManagedManagerActivation } from "./manager-foreground.js";
 import { createDailyPlanDelegation, managerDelegationRoutesFromEnv } from "./manager-delegation.js";
 import type { WorkerProfileAuthority } from "./manager-delegation.js";
 import { readManagerInitSettings } from "./manager-onboarding.js";
@@ -23,11 +24,13 @@ import { providerInvestigationRoutesFromEnv } from "./provider-investigation.js"
 import { managerKnowledgeBriefing, projectKnowledgeRoutesFromEnv } from "./project-knowledge.js";
 
 import { desktopSystemHealth } from "./system-health.js";
+import { desktopPresentationRoutes } from "./desktop-presentation.js";
 import { mirrorChanges } from "./jira-investigation.js";
 
 const desktopLaunch = process.env.PRAXIS_DESKTOP_HOST === "1";
 const desktopConnection: {
   enrollWorkspace?: boolean;
+  activation?: ManagedManagerActivation;
   ready(): Promise<boolean>;
   readManagerContext(sessionId: string): Promise<unknown>;
   readManagerSkills(): Promise<unknown>;
@@ -86,7 +89,7 @@ const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
       throw error;
     }
   },
-});
+}, desktopConnection?.activation?.apiKey);
 const kanban = await kanbanRoutesFromEnv(async () => readTicketEstimate(await readSettings(config).then(s => s.budgets).catch(() => undefined)),
   hermesWorktrees && (async (workspaceId, tasks) => hermesWorktrees.retainedTicketExecution(workspaceId, tasks, await activity?.list() ?? [])),
   hermesWorktrees && ((request) => hermesWorktrees.ticketExecutionAction(request)));
@@ -100,7 +103,7 @@ const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => cod
         workers: desktopConnection?.workers,
         reviewHeldTicket: (workspaceId, ticket) => hermesWorktrees.reviewHeldTicket(workspaceId, ticket),
       }),
-  });
+  }, desktopConnection?.activation?.apiKey);
 const workspaces = workspaceRoutesFromEnv();
 const managerDelegation = managerDelegationRoutesFromEnv({
   workers: desktopConnection?.workers,
@@ -140,7 +143,7 @@ const managerInit: ManagerInitDependencies | undefined = desktopConnection && wo
 };
 const managerForeground = managerForegroundFromEnv(
   config, overview?.readManagerResources, desktopConnection?.readManagerContext, desktopConnection?.readManagerSkills,
-  desktopConnection?.renderManagerSkill, managerInit, workspaces?.resetScope,
+  desktopConnection?.renderManagerSkill, managerInit, workspaces?.resetScope, desktopConnection?.activation,
 );
 const reports = await reportsRoutesFromEnv(config);
 const projectKnowledge = projectKnowledgeRoutesFromEnv();
@@ -171,9 +174,11 @@ const systemHealth = desktopLaunch && desktopSystemHealth({
   worktreesEnabled: Boolean(hermesWorktrees), approvalsEnabled: Boolean(activity),
   boardEnabled: Boolean(kanban), reportsEnabled: Boolean(reports),
 });
+const presentation = desktopLaunch && desktopPresentationRoutes(config, workspaces, managerStatus);
 
 async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
   if (systemHealth && await systemHealth(request, response)) return;
+  if (presentation && await presentation.serve(request, response)) return;
   if (desktopLaunch && request.url === "/api/desktop/status") {
     if (request.method !== "GET") {
       response.writeHead(405, { Allow: "GET" }).end();
@@ -252,6 +257,7 @@ server.once("close", () => {
   hermesWorktrees?.close();
   managerDelegation?.close();
   reports?.close();
+  if (presentation) presentation.close();
   workspaces?.close();
   providerInvestigation?.close();
   projectKnowledge?.close();

@@ -1,4 +1,5 @@
 pub(crate) mod activity;
+mod desktop_presentation;
 pub(crate) mod host;
 pub(crate) mod jira_investigation;
 mod kanban;
@@ -58,6 +59,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             activity::observe_read,
             activity::inspect_activity,
             activity::decide_activity,
+            desktop_presentation::exchange_desktop_presentation,
             reports::unlock_reports,
             reports::lock_reports,
             reports::read_reports,
