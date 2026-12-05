@@ -14,12 +14,15 @@ pub(crate) async fn transfer(
     sessions: &OperatorSessions,
     approval: Option<DispatcherTransferApproval>,
 ) -> Result<DispatcherTransferView, WorkflowError> {
-    let authorization = sessions.get(SCOPE).ok_or_else(|| {
-        WorkflowError::new(
-            WorkflowErrorCode::Locked,
-            "Open Manager before reviewing native dispatch.",
-        )
-    })?;
+    let authorization = sessions
+        .get(SCOPE)
+        .or_else(|| sessions.resolve(""))
+        .ok_or_else(|| {
+            WorkflowError::new(
+                WorkflowErrorCode::Locked,
+                "Open the local operator connection before reviewing native dispatch.",
+            )
+        })?;
     let request = if let Some(approval) = approval {
         if !approval.is_valid() {
             return Err(WorkflowError::new(

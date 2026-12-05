@@ -79,6 +79,13 @@
       }
     </div>
   } @else if (manager.supported) {
+    @if (host.deviceOperator()) {
+      @if (operationsOpen()) {
+        <praxis-dispatcher-transfer workspaceId="local-operator-recovery" />
+      } @else {
+        <a routerLink="/manager" [queryParams]="{ operations: 'open' }">Dispatcher recovery</a>
+      }
+    }
     <praxis-operator-unlock formName="Open Manager" action="Open manager"
       [busy]="manager.unlocking()" (credentialSubmitted)="manager.unlock($event)" />
   }

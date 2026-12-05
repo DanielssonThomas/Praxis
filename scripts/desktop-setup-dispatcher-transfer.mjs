@@ -37,7 +37,7 @@ function installationBinding(root, state) {
 
 function readJournal(root, installation) {
   const snapshot = readFile(journalPath(root), true);
-  if (!snapshot) return;
+  if (snapshot === undefined) return;
   const row = JSON.parse(snapshot);
   if (row.schemaVersion !== 1 || row.installation !== installation || !digest.test(row.id) || !digest.test(row.scope) || !digest.test(row.proof) ||
       !phases.has(row.phase) || !digest.test(row.owners?.board) || !roles.every(role =>
@@ -87,6 +87,17 @@ function buildJournal(root, verify, installation) {
   };
 }
 
+async function invokeNative(python, state, boardHome, releaseRoot, request) {
+  const script = fileURLToPath(new URL("./hermes-dispatcher-transfer.py", import.meta.url));
+  const child = run(python, ["-I", "-B", script], {
+    env: { ...hermesEnvironment(state.sharedCodexHome), HERMES_KANBAN_HOME: boardHome, HERMES_INSTALL_ROOT: releaseRoot },
+    timeout: 18_000, windowsHide: true, maxBuffer: 8_192,
+  });
+  child.child.stdin.on("error", () => {});
+  child.child.stdin.end(JSON.stringify(request));
+  return JSON.parse((await child).stdout);
+}
+
 async function waitReady(read, role, id) {
   const deadline = Date.now() + 25_000;
   do {
@@ -104,7 +115,6 @@ export function managedDispatcherTransfer({ root, boardHome, state, binary, rele
   const profiles = { manager: state.managerProfile, worker: workerProfile };
   const directories = Object.fromEntries(roles.map(role => [role, sharedCodexProfileDirectory(state, profiles[role])]));
   const connection = join(root, "connection.json");
-  const script = fileURLToPath(new URL("./hermes-dispatcher-transfer.py", import.meta.url));
   return async (workspace, request) => {
     if (!digest.test(workspace?.binding) || !workspace.handover) throw unavailable();
     const snapshot = readFile(connection);
@@ -129,13 +139,7 @@ export function managedDispatcherTransfer({ root, boardHome, state, binary, rele
       const ports = { manager: current.manager.port, worker: current.worker.port };
       const request = { operation, home: state.sharedCodexHome, boardHome, profiles, ports, originals: row?.owners, ...fields };
       verify();
-      const child = run(python, ["-I", "-B", script], {
-        env: { ...hermesEnvironment(state.sharedCodexHome), HERMES_KANBAN_HOME: boardHome, HERMES_INSTALL_ROOT: releaseRoot },
-        timeout: 18_000, windowsHide: true, maxBuffer: 8_192,
-      });
-      child.child.stdin.on("error", () => {});
-      child.child.stdin.end(JSON.stringify(request));
-      return JSON.parse((await child).stdout);
+      return invokeNative(python, current, boardHome, releaseRoot, request);
     }
     const native = {
       read: () => runNative("observe"),
@@ -186,5 +190,91 @@ export function managedDispatcherTransfer({ root, boardHome, state, binary, rele
     }
     const reviewed = await reviewDispatcherTransfer(workspace.binding, ports);
     return { status: "review", id: randomBytes(32).toString("hex"), proof: reviewed.proof };
+  };
+}
+
+export function managedSharedManagerOwner({ root, boardHome, state, binary, releaseRoot, startGateway }) {
+  if (process.platform !== "win32" || !state.sharedCodexHome || !state.installWorker ||
+      !state.managerModelReady || !state.workerModelReady || !releaseRoot) return;
+  const profiles = { manager: state.managerProfile, worker: workerProfile };
+  const ports = { manager: state.manager.port, worker: state.worker.port };
+  const directory = sharedCodexProfileDirectory(state, profiles.manager);
+  const marker = join(directory, "ESTOP");
+  const installation = installationBinding(root, state);
+  return intent => {
+    async function readNative(expected, operation = "observe", verify = () => {}) {
+      const row = readJournal(root, installation);
+      if (row?.phase !== "complete") return;
+      const current = JSON.parse(readFile(join(root, "connection.json")));
+      if (installationBinding(root, current) !== installation) return;
+      const ownership = await Promise.all(roles.map(role => ownsSharedCodexProfile(current, profiles[role])));
+      if (!ownership.every(Boolean)) return;
+      const python = await hermesPython(current.sharedCodexHome, [binary]);
+      if (!python) return;
+      const originals = expected ? { manager: expected } : undefined;
+      verify();
+      const native = await invokeNative(python, current, boardHome, releaseRoot, {
+        operation, home: current.sharedCodexHome, boardHome, profiles, ports, originals, intent, role: "manager",
+        board: row.owners.board, dispatcher: "worker", dispatcherIncarnation: expected?.dispatcher,
+      });
+      if (operation === "stop-manager") return native === true;
+      if (native?.board !== row.owners.board || native.dispatcher !== "worker" ||
+          native.manager.binding !== row.owners.manager.binding || native.manager.dispatch !== false ||
+          native.worker.binding !== row.owners.worker.binding || native.worker.dispatch !== true ||
+          native.worker.state !== "ready" || native.worker.pause !== undefined ||
+          (native.manager.pause !== undefined && native.manager.pause !== intent)) return;
+      return native;
+    }
+    function sameHandoff(current, expected) {
+      return current?.binding === expected.binding && current?.incarnation === expected.incarnation &&
+        current?.dispatcher === expected.dispatcher;
+    }
+    async function read(expected) {
+      const native = await readNative(expected);
+      if (!native) return;
+      const { manager, worker } = native;
+      const intentOwner = Boolean(intent && manager.startIntent === intent);
+      const state = manager.state === "stopped" ? "parked" :
+        manager.pause && !intentOwner ? "parking" : "served";
+      return { binding: manager.binding, incarnation: manager.incarnation, dispatcher: worker.incarnation,
+        state, idle: manager.idle, intentOwner };
+    }
+
+    return {
+      read,
+      acceptSuccessor: (previous, current) => current.binding === previous.binding &&
+        current.incarnation !== previous.incarnation && current.intentOwner,
+      async park(expected, verify) {
+        const owner = await read(expected);
+        if (!sameHandoff(owner, expected) || !owner.idle ||
+            !["served", "parking"].includes(owner.state)) throw unavailable();
+        if (owner.state === "served") await replaceFile(marker, undefined, pauseBody(intent), verify);
+        if (!await readNative(expected, "stop-manager", verify)) throw unavailable();
+      },
+      async serve(expected, verify) {
+        const owner = await read(expected);
+        if (!sameHandoff(owner, expected) || owner.state !== "parked") throw unavailable();
+        verify();
+        await startGateway(directory, state.managerProfile, state.manager, intent, verify);
+        const deadline = Date.now() + 25_000;
+        do {
+          const current = await read(expected);
+          verify();
+          if (current?.state === "served" && current.intentOwner && current.dispatcher === expected.dispatcher &&
+              current.binding === expected.binding && current.incarnation !== expected.incarnation) return;
+          await delay(350);
+        } while (Date.now() < deadline);
+        throw unavailable();
+      },
+      async finish(expected, verify) {
+        const owner = await read(expected);
+        if (!sameHandoff(owner, expected) || owner.state !== "served" || !owner.intentOwner) throw unavailable();
+        const body = readFile(marker, true);
+        if (body === undefined) return;
+        if (body !== pauseBody(intent)) throw unavailable();
+        verify();
+        unlinkSync(marker);
+      },
+    };
   };
 }

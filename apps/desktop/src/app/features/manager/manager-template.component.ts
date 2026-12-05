@@ -21,6 +21,7 @@ import { WorkflowOrganism } from "./workflow/workflow-organism.component";
 })
 export class ManagerTemplate {
   protected readonly manager = inject(ManagerService);
+  protected readonly host = inject(HostLaunchService);
   private readonly firstTicket = inject(FirstTicketIntent);
   protected readonly canContinueFirstTicket = computed(() => {
     const workspaceId = this.manager.verifiedWorkspaceId();
@@ -41,7 +42,7 @@ export class ManagerTemplate {
     const visit = this.manager.prepareWorkspaceView();
     inject(DestroyRef).onDestroy(() => this.manager.leaveWorkspaceView(visit));
     effect(() => {
-      if (host.deviceOperator() && host.managerConnection() === "connected") {
+      if (this.host.deviceOperator() && this.host.managerConnection() === "connected") {
         untracked(() => this.manager.unlockDevice(visit));
       } else {
         untracked(() => this.manager.revokeDevice());

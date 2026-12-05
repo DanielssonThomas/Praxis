@@ -12,7 +12,7 @@ import { HermesKanban } from "@praxis/kanban";
 import { managerOwnerBinding, managerOwnerProof, mcpAuthoritySchema } from "@praxis/mcp";
 import { readSettings, settingsPath } from "@praxis/settings";
 import { parse } from "yaml";
-import { desktopDispatcherPlacement, managedDispatcherTransfer } from "./desktop-setup-dispatcher-transfer.mjs";
+import { desktopDispatcherPlacement, managedDispatcherTransfer, managedSharedManagerOwner } from "./desktop-setup-dispatcher-transfer.mjs";
 import { hermesPackageReleaseRoot, hermesPython, resolveHermesExecutable } from "./desktop-setup-hermes.mjs";
 import { run } from "./desktop-setup-downloads.mjs";
 import { disableManagedAutoDecomposition, installWorkspaceInitSkill, prepareManagerProfile } from "./desktop-setup-manager-profile.mjs";
@@ -317,18 +317,18 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
   // Hermes PM can publish a new environment between Praxis launches. Keep the persisted launcher stable.
   const binary = await resolveHermesExecutable(state.binary);
   const releaseRoot = await hermesPackageReleaseRoot(state.binary, binary);
-  const transfer = managedDispatcherTransfer({
-    root, boardHome: managerHome(root), state, binary, releaseRoot,
-    startGateway: (home, profile, credential, intent, verify) =>
-      startGateway(binary, home, profile, credential, false, managerHome(root), { intent, verify }),
-  });
+  const startSharedGateway = (home, profile, credential, intent, verify) =>
+    startGateway(binary, home, profile, credential, false, managerHome(root), { intent, verify });
+  const dispatcher = { root, boardHome: managerHome(root), state, binary, releaseRoot, startGateway: startSharedGateway };
+  const transfer = managedDispatcherTransfer(dispatcher);
+  const sharedOwner = managedSharedManagerOwner(dispatcher);
   const dispatcherPlacement = desktopDispatcherPlacement(root, state);
   const kanban = managedKanbanEnvironment(root, state, binary, releaseRoot ?? process.env.PRAXIS_KANBAN_HERMES_RELEASE_ROOT);
   const authority = join(root, "authority.json");
   const operatorDigest = digest(state.operatorToken);
   const ownerBinding = managerOwnerBinding(authority, join(root, "operations.sqlite"), kanban.PRAXIS_KANBAN_WORKTREE_IDENTITY, managerPrincipal);
   const activation = managedManagerActivation({ root, home: managerHome(root), state, origin: managerOrigin(state),
-    endpoint: mcpEndpoint(state), principalId: managerPrincipal, parseAuthority: value => mcpAuthoritySchema.parse(value),
+    endpoint: mcpEndpoint(state), principalId: managerPrincipal, sharedOwner, parseAuthority: value => mcpAuthoritySchema.parse(value),
     async detachProof(credential) {
       const challenge = randomBytes(32).toString("hex");
       const response = await fetch(mcpEndpoint(state), { method: "HEAD", redirect: "error", signal: AbortSignal.timeout(1_500),
@@ -357,7 +357,7 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
     PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID: managerPrincipal,
   };
   // These detached services can serve ongoing Hermes work after the window closes.
-  if (!activating) void (async () => {
+  void (async () => {
     if (!await mcpAvailable(state)) {
       const cli = fileURLToPath(new URL("./cli.js", import.meta.resolve("@praxis/mcp")));
       launch(process.execPath, [cli], {
@@ -366,7 +366,7 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
         ...(activation && { PRAXIS_MANAGED_ACTIVATION_KEY: operatorDigest }),
       });
     }
-    if (desktopDispatcherPlacement(root, state).pending) return;
+    if (activating || desktopDispatcherPlacement(root, state).pending) return;
     const home = (profile, dedicated) => sharedCodex ? sharedCodexProfileDirectory(state, profile) : dedicated;
     const kanbanHome = managerHome(root);
     const startup = { verify() {

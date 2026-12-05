@@ -175,17 +175,30 @@ def observe(request):
     return result
 
 
-
 def run(request):
     state = observe(request)
-    if not state or request["operation"] == "observe":
+    operation = request["operation"]
+    if not state or operation == "observe":
         return state
-    if request["operation"] != "stop" or not request["intent"]:
+    intent = request.get("intent")
+    if not isinstance(intent, str) or not re.fullmatch(r"[a-f0-9]{64}", intent):
         return None
-    role = request["role"]
-    if (role not in ("manager", "worker") or state["board"] != request["board"] or state["dispatcher"] != request["dispatcher"] or
-            any(state["claims"].values()) or
-            any(state[key].get("pause") != request["intent"] or not state[key]["idle"] for key in ("manager", "worker"))):
+    role = request.get("role")
+    if role not in ("manager", "worker") or state["board"] != request["board"] or state["dispatcher"] != request["dispatcher"]:
+        return None
+    if operation == "stop-manager":
+        # Only the independent Worker owns prepared dispatch during a Manager replacement.
+        # Its current native incarnation and board remain held throughout the activation.
+        if (role != "manager" or state["dispatcher"] != "worker" or state["worker"].get("pause")
+                or state["worker"]["incarnation"] != request["dispatcherIncarnation"] or
+                state["manager"]["dispatch"] or not state["worker"]["dispatch"] or
+                state["manager"].get("pause") != intent or not state["manager"]["idle"]):
+            return None
+    elif operation == "stop":
+        if (any(state["claims"].values()) or
+                any(state[key].get("pause") != intent or not state[key]["idle"] for key in ("manager", "worker"))):
+            return None
+    else:
         return None
     owner = state[role]
     original = request["originals"][role]
