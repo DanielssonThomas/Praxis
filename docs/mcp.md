@@ -41,6 +41,7 @@ For native inspection, set `PRAXIS_HERMES_ORIGIN` and `PRAXIS_HERMES_API_KEY` in
 | `list_workspace_workers` | Managed Manager only. Discover `active` prepared sessions by default. Choose `view: "history"` for retired sessions. Continue with `offset` set to `nextOffset` and the same view, including after an empty page. |
 | `inspect_workspace_worker` | Managed Manager only. Use a session ID from discovery to read its assignment, approval, preparation, allowed paths and workspace-relative work location. Returns the exact observed Hermes card and current run when verified. |
 | `request_prepared_worker_review` | Managed Manager only. Request operator Activity review for an explicitly granted `message` or `stop` on an exact active prepared run. Returns a pending request ID. |
+| `inspect_workspace_health` | Configured Manager only. Read explicitly granted checks from the selected workspace’s last System Health observation. |
 | `report_worker` | Record progress, a question, a result or a blocker for a session with `canReport`. The active worker can explicitly acknowledge a reviewed answer. |
 | `list_worker_reports` | Read reports for a granted task and session, or active scoped questions for the selected, authorized managed Manager. [Worker reports and controls](worker-controls.md#read-recorded-reports) |
 | `request_action` | Persist a pending action request for a granted kind and target. The [approval service](approvals.md) owns execution. |
@@ -68,6 +69,24 @@ The local operator can grant either action for a specific workspace on the authe
 ```
 
 Call `request_prepared_worker_review` with that selected `workspaceId`, the exact observed `sessionId` and active `runId`, a unique `submissionId`, and `kind: "message"` or `kind: "stop"`. A message also requires plain text in `message`. To answer an active question, include its exact `questionId` from the workspace-scoped `list_worker_reports` result. Retry the same submission with the original ID and exact scope. Activity requires a separate local operator approval and rechecks the grant and the native attempt before dispatch. [Worker controls](worker-controls.md)
+
+## System Health observations
+
+On the configured managed Manager’s current grant in the operator-owned authority file, add a `healthWorkspaces` entry for the exact workspace and checks the Manager may see.
+
+```json
+{
+  "healthWorkspaces": [
+    { "workspaceId": "workspace_12345678-2222-4333-8444-555555555555", "checks": ["manager", "repositories", "sync"] }
+  ]
+}
+```
+
+Supported checks are `manager`, `workers`, `provider`, `board`, `repositories`, `worktrees`, `approvals`, `metering`, and `sync`. Use a workspace once and grant only the needed checks. Remove its entry to revoke access.
+
+Call `inspect_workspace_health` with that workspace’s `workspaceId` while it is selected. Local desktop System Health checks supply the observation. The response includes the recorded states and their ages in seconds. A captured result can include a single check marked `unavailable`, `unverified`, or `stale` by its existing owner. Snapshots more than five minutes old return `stale` with checks marked `unknown`. The response distinguishes `never_observed` from unavailable evidence.
+
+To refresh an observation, open **System Health** and run the checks in the desktop. The MCP operation reads saved evidence and leaves checking, recovery and exports with the desktop.
 
 ## Requests to the open desktop
 
