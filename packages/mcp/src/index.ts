@@ -287,7 +287,8 @@ export async function inspectScopedWorker({ store, runtime, managedBoard }: Pick
   return { session, runtime: { availability: "available" as const, snapshot } };
 }
 
-async function captureManaged(store: OperationalStore, board: NonNullable<Options['managedBoard']>, grant: Grant, sessionId: SessionId) {
+async function captureManaged(store: OperationalStore, board: NonNullable<Options['managedBoard']>, grant: Grant,
+  sessionId: SessionId, check: 'workspace' | 'clean', authorize: () => void) {
   permitSession(grant, sessionId);
   const digest = (v: unknown) => tokenDigest(JSON.stringify(v));
   const authority = async () => {
@@ -318,8 +319,17 @@ async function captureManaged(store: OperationalStore, board: NonNullable<Option
     assert(live?.activeRunId && live.status === 'running' && live.taskId === record.native.taskId);
     return {record, paths:enrolled.ownedPaths, revision, runId:live.activeRunId, approval:evaluation.value.approval.id};
   };
-  const before=await authority(); const input=capturePreparedInput(before.record,before.paths);
+  const before = await authority();
+  const input = capturePreparedInput(before.record, before.paths, check);
   assert.deepEqual(await authority(),before);
+  if (check === 'clean') {
+    // The second native authority lookup awaits. Recheck the checkout after that gap.
+    assert.deepEqual(capturePreparedInput(before.record, before.paths, 'clean'), input);
+    assert.deepEqual(await authority(), before);
+    authorize();
+    return { kind: 'host_clean_observation', check, sessionId, runId: before.runId,
+      base: before.record.source.revision, digest: input.digest, clean: true };
+  }
   const receipt={ kind:'host_capture', check:'workspace', sessionId, approval:before.approval, scopeDigest:before.record.scopeDigest,
     runId:before.runId, base:before.record.source.revision, ...input };
   const id=digest(receipt); assert(store.workerWorktrees.retainCheckpoint(id,before.record.requestId,JSON.stringify(receipt)));
@@ -392,9 +402,9 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     }));
   }
   if (managed && managedBoard) mcp.registerTool('capture_checkpoint', {
-    description:'Attest the approved changed input of the active prepared Windows worker. Does not execute a check.',
-    inputSchema:z.strictObject({sessionId:sessionIdSchema, check:z.literal('workspace')}),
-  }, ({sessionId}) => answer(()=>captureManaged(store,managedBoard,grant,sessionId)));
+    description: 'For the active prepared Windows worker, use workspace to capture approved changed input before commit or clean to verify an unchanged index and working files at the approved base. Neither mode executes a check.',
+    inputSchema: z.strictObject({ sessionId: sessionIdSchema, check: z.enum(['workspace', 'clean']) }),
+  }, ({ sessionId, check }) => answer(() => captureManaged(store, managedBoard, grant, sessionId, check, authorize)));
   if (grant.storageWorkspaces?.length) mcp.registerTool("inspect_workspace_storage", {
     description: "Read the recorded logical-byte observation for the selected, explicitly granted Praxis workspace.",
     inputSchema: z.strictObject({ workspaceId: workspaceIdSchema }),

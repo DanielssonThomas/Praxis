@@ -64,7 +64,7 @@ export function checkpointInput(root: string, base: Map<string,string>, owned?: 
   const before = scan(copy); assert.deepEqual(scan(), before); return {paths:before.paths,digest:before.digest};
 }
 
-export function capturePreparedInput(record: WorkerWorktreeRecord, owned: string[]) {
+export function capturePreparedInput(record: WorkerWorktreeRecord, owned: string[], check: 'workspace' | 'clean' = 'workspace') {
   const {source,staged,path,branch} = record;
   assert(process.platform==='win32' && staged && /^[a-z]:\\/i.test(path) && /^worker_[a-f0-9]{64}$/.test(record.id));
   assert.equal(source.worktreeRoot,join(source.workspaceRoot,'praxis','worktrees')); assert.equal(path,join(source.worktreeRoot,record.id));
@@ -87,12 +87,17 @@ export function capturePreparedInput(record: WorkerWorktreeRecord, owned: string
     const tree=read('ls-tree','-rz','--full-tree',source.revision), index=read('ls-files','--stage','-z');
     const base=new Map<string,string>(), modes=new Map<string,string>();
     for (const row of tree.split('\0').filter(Boolean)) { const m=/^(100644|100755) blob ([a-f0-9]{40})\t([^\r\n]+)$/.exec(row); assert(m && m[3].split('/').every(portable)); base.set(m[3],m[2]); modes.set(m[3],m[1]); }
-    const missing=new Set(base.keys()); const allowed=(p:string)=>owned.some(o=>p===o || p.startsWith(o+'/'));
+    const missing=new Set(base.keys());
+    const allowed = (path: string) => check === 'workspace' && owned.some(entry => path === entry || path.startsWith(entry + '/'));
     for (const row of index.split('\0').filter(Boolean)) { const m=/^(100644|100755) ([a-f0-9]{40}) 0\t([^\r\n]+)$/.exec(row); assert(m && m[3].split('/').every(portable)); missing.delete(m[3]); assert((base.get(m[3])===m[2] && modes.get(m[3])===m[1]) || allowed(m[3])); }
     assert([...missing].every(allowed)); return {base,fence:hash(tree+'\0'+index)};
   }
   const completed=(id:string)=>record.projectReadiness?.phases.some(p=>p.id === id && p.status === 'completed');
   const provisioned=[...(completed('install')?['node_modules']:[]), ...(completed('browser')?['.praxis-playwright']:[])];
-  const before=tree(); const result=checkpointInput(path,before.base,owned,undefined,provisioned); assert.equal(tree().fence,before.fence); assert(result.paths.length);
+  const before = tree();
+  const result = checkpointInput(path, before.base, owned, undefined, provisioned);
+  assert.equal(tree().fence, before.fence);
+  if (check === 'clean') assert.equal(result.paths.length, 0);
+  else assert(result.paths.length);
   return result;
 }
