@@ -4,6 +4,8 @@ export { digestPreparedAdmission, HermesTriageOwner } from "./triage-owner.js";
 export type { HermesPreparedAdmission, HermesTriageAdmission } from "./triage-owner.js";
 export { archiveReceipt, digestArchiveAdmission, matchesArchiveReceipt } from "./settled-archive.js";
 export type { HermesArchiveAdmission, HermesArchiveReceipt } from "./settled-archive.js";
+export { digestReviewedStop } from "./worker-stop.js";
+export type { HermesStopAdmission, HermesStopReceipt, HermesStopScope } from "./worker-stop.js";
 export { differentWindowsProcessBirth } from "./windows-process-identity.js";
 import { homedir } from "node:os";
 import {
