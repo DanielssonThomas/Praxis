@@ -40,7 +40,8 @@ function readJournal(root, installation) {
   if (snapshot === undefined) return;
   const row = JSON.parse(snapshot);
   if (row.schemaVersion !== 1 || row.installation !== installation || !digest.test(row.id) || !digest.test(row.scope) || !digest.test(row.proof) ||
-      !phases.has(row.phase) || !digest.test(row.owners?.board) || !roles.every(role =>
+      !phases.has(row.phase) || !digest.test(row.owners?.board) ||
+      (row.owners.queue !== undefined && !digest.test(row.owners.queue)) || !roles.every(role =>
         digest.test(row.owners?.[role]?.binding) && digest.test(row.owners?.[role]?.incarnation))) throw unavailable();
   return row;
 }
@@ -91,7 +92,7 @@ async function invokeNative(python, state, boardHome, releaseRoot, request) {
   const script = fileURLToPath(new URL("./hermes-dispatcher-transfer.py", import.meta.url));
   const child = run(python, ["-I", "-B", script], {
     env: { ...hermesEnvironment(state.sharedCodexHome), HERMES_KANBAN_HOME: boardHome, HERMES_INSTALL_ROOT: releaseRoot },
-    timeout: 18_000, windowsHide: true, maxBuffer: 8_192,
+    timeout: request.operation === "stop" ? 28_000 : 18_000, windowsHide: true, maxBuffer: 8_192,
   });
   child.child.stdin.on("error", () => {});
   child.child.stdin.end(JSON.stringify(request));
@@ -145,7 +146,7 @@ export function managedDispatcherTransfer({ root, boardHome, state, binary, rele
       read: () => runNative("observe"),
       pause: (role, id) => replaceFile(join(directories[role], "ESTOP"), undefined, pauseBody(id), verify),
       async stop(role, id, { intent, observed }) {
-        if (await runNative("stop", { role, intent: id, board: intent.owners.board, dispatcher: observed.dispatcher }) !== true) throw unavailable();
+        if (await runNative("stop", { role, intent: id, board: intent.owners.board, dispatcher: observed.dispatcher, queue: intent.owners.queue }) !== true) throw unavailable();
       },
       async configure() {
         for (const role of roles) {

@@ -1,6 +1,6 @@
 """Read the exact managed native gateways and their shared prepared board family."""
 
-from contextlib import closing, redirect_stdout
+from contextlib import ExitStack, closing, contextmanager, redirect_stdout
 from hashlib import sha256
 import io
 import json
@@ -16,6 +16,7 @@ from gateway.control_socket import identify_gateway, query_gateway_control
 from gateway.status import get_running_pid_identity_strict, _is_gateway_runtime_lock_active_strict
 from hermes_cli import kanban_db
 from hermes_cli.kanban_db_boards import list_boards
+from hermes_cli.kanban_db_connect import _try_lock_nb, _unlock
 from hermes_cli.kanban_db_dispatch import _process_fingerprint, _worker_alive
 from hermes_cli.gateway_migrate import _home_env
 from hermes_cli.version_info import get_code_identity
@@ -41,11 +42,57 @@ def file_identity(path):
     return [str(path), stat.st_dev, stat.st_ino]
 
 
+def classify_waiting(db, claims):
+    for row in db.execute(
+        "SELECT id, status, assignee, consecutive_failures, max_retries "
+        "FROM tasks WHERE status IN ('todo','ready','scheduled','blocked','triage','review')"
+    ):
+        status = row["status"]
+        if status == "ready" and not row["assignee"]:
+            claims["dormant"] += 1
+        elif status == "todo" and not kanban_db._parents_satisfied(db, row["id"]):
+            claims["dormant"] += 1
+        elif status == "triage":
+            claims["dormant"] += 1
+        elif status == "blocked":
+            retries = row["max_retries"]
+            if (kanban_db._has_sticky_block(db, row["id"]) or not kanban_db._parents_satisfied(db, row["id"]) or
+                    (retries is not None and (row["consecutive_failures"] or 0) >= retries)):
+                claims["dormant"] += 1
+            else:
+                claims["uncertain"] += 1
+        else:
+            claims["queued"] += 1
+
+
+def queue_fingerprint(db):
+    # A same-count substitution, a run that started and settled, or a routing change
+    # requires a fresh review. Hash operational rows only, with bounded memory.
+    digest = sha256()
+    queries = (
+        "SELECT id,status,assignee,priority,claim_lock,claim_expires,current_run_id,"
+        "consecutive_failures,max_retries FROM tasks ORDER BY id",
+        "SELECT parent_id,child_id FROM task_links ORDER BY parent_id,child_id",
+        "SELECT MAX(id),count(*) FROM task_runs",
+        "SELECT MAX(id),count(*) FROM task_events",
+    )
+    for query in queries:
+        for index, row in enumerate(db.execute(query)):
+            if index >= 20_000:
+                raise ValueError("The exact queued board scope is too large to verify.")
+            digest.update(json.dumps(tuple(row), separators=(",", ":")).encode())
+            digest.update(b"\n")
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
 def prepared_board_family(home):
     if physical(kanban_db.kanban_home(), True) != home or os.environ.get("HERMES_KANBAN_DB"):
         raise ValueError("The physical Kanban family could not be verified.")
-    claims = {"active": 0, "queued": 0, "uncertain": 0}
+    claims = {"active": 0, "queued": 0, "uncertain": 0, "dormant": 0}
     family = []
+    queues = []
+    paths = []
     statuses = tuple(sorted(kanban_db.VALID_STATUSES))
     for board in list_boards(include_archived=True):
         slug = board["slug"]
@@ -62,12 +109,9 @@ def prepared_board_family(home):
                 "SELECT count(*) FROM task_runs WHERE status = 'running' OR (ended_at IS NULL AND claim_lock IS NOT NULL)"
             ).fetchone()[0]
             if not board.get("archived"):
-                claims["queued"] += db.execute(
-                    "SELECT count(*) FROM tasks WHERE status IN ('todo','ready','scheduled')"
-                ).fetchone()[0]
-                for blocked in db.execute("SELECT id FROM tasks WHERE status = 'blocked'"):
-                    if kanban_db._parents_satisfied(db, blocked["id"]) and not kanban_db._has_sticky_block(db, blocked["id"]):
-                        claims["uncertain"] += 1
+                classify_waiting(db, claims)
+                queues.append([slug, queue_fingerprint(db)])
+                paths.append(path)
             claims["uncertain"] += db.execute(
                 "SELECT count(*) FROM tasks WHERE status = 'running' OR claim_lock IS NOT NULL "
                 "OR claim_expires IS NOT NULL OR current_run_id IS NOT NULL OR status NOT IN (" +
@@ -83,7 +127,24 @@ def prepared_board_family(home):
         family.append([slug, identity])
     if not family:
         raise ValueError("No current physical Kanban board is available.")
-    return fingerprint(str(home), family), claims
+    return fingerprint(str(home), family), claims, queues, paths
+
+
+@contextmanager
+def exact_tick_lock(database):
+    """Use Hermes' native lock range with strict physical-file and acquisition checks."""
+    path = physical(database.with_name(database.name + ".dispatch.lock"))
+    original = file_identity(path)
+    with path.open("r+b") as handle:
+        stat = os.fstat(handle.fileno())
+        if [str(path), stat.st_dev, stat.st_ino] != original or not _try_lock_nb(handle):
+            raise ValueError("The exact native dispatcher tick is not quiescent.")
+        try:
+            if file_identity(physical(path)) != original:
+                raise ValueError("The native dispatcher lock changed.")
+            yield
+        finally:
+            _unlock(handle)
 
 
 def pause_intent(profile):
@@ -112,7 +173,11 @@ def owner_observation(home, name, board_home, lock, expected, port):
     with _home_env(profile):
         from hermes_cli.config import load_config
         config = load_config()
-        dispatch = config.get("kanban", {}).get("dispatch_in_gateway", True)
+        kanban = config.get("kanban", {})
+        dispatch = kanban.get("dispatch_in_gateway", True)
+        default_assignee = kanban.get("default_assignee")
+        routing = fingerprint(json.dumps({key: value for key, value in kanban.items() if key != "dispatch_in_gateway"},
+                                         sort_keys=True, separators=(",", ":")))
         if (type(dispatch) is not bool or config.get("gateway", {}).get("standalone") is not True or
                 config.get("kanban", {}).get("auto_decompose") is not False):
             raise ValueError("The managed standalone profile cannot be verified.")
@@ -122,7 +187,8 @@ def owner_observation(home, name, board_home, lock, expected, port):
         identity = identify_gateway(profile)
         if live is None and identity is None and expected and expected["binding"] == binding and paused:
             return {"binding": binding, "incarnation": expected["incarnation"], "state": "stopped",
-                    "idle": True, "dispatch": dispatch, "pause": paused}, False, None
+                    "idle": True, "dispatch": dispatch, "pause": paused, "routing": routing,
+                    "defaultAssignee": bool(default_assignee)}, False, None
         if not identity or not live:
             raise ValueError("The managed native gateway is unavailable.")
         pid, started = live
@@ -146,7 +212,8 @@ def owner_observation(home, name, board_home, lock, expected, port):
         if get_running_pid_identity_strict(pid_file) != live:
             raise ValueError("The exact native gateway changed during inspection.")
         result = {"binding": binding, "incarnation": fingerprint(pid, started, identity["instance_id"]),
-                  "state": "ready", "idle": work["active_agents"] == 0, "dispatch": dispatch}
+                  "state": "ready", "idle": work["active_agents"] == 0, "dispatch": dispatch,
+                  "routing": routing, "defaultAssignee": bool(default_assignee)}
         if paused is not None:
             result["pause"] = paused
         started_for = gateway_env.get(TRANSFER_INTENT)
@@ -163,7 +230,7 @@ def observe(request):
     expected = request.get("originals", {})
     if names["manager"] == names["worker"]:
         return None
-    board, claims = prepared_board_family(board_home)
+    board, claims, queues, paths = prepared_board_family(board_home)
     result = {"board": board, "claims": claims, "verifiedIdle": True}
     holders = []
     for role in ("manager", "worker"):
@@ -174,6 +241,16 @@ def observe(request):
         result[role] = owner
         if held:
             holders.append(role)
+    left, right = result["manager"], result["worker"]
+    same_routing = left["routing"] == right["routing"] and not left["defaultAssignee"] and not right["defaultAssignee"]
+    tick_files = []
+    if claims["dormant"]:
+        try:
+            tick_files = [file_identity(physical(path.with_name(path.name + ".dispatch.lock"))) for path in paths]
+        except (OSError, ValueError):
+            same_routing = False
+    result["verifiedIdle"] = claims["dormant"] == 0 or (same_routing and bool(tick_files))
+    result["queue"] = fingerprint(queues, tick_files, left["routing"], right["routing"])
     locked = _is_gateway_runtime_lock_active_strict(lock)
     if locked and len(holders) == 1:
         result["dispatcher"] = holders[0]
@@ -182,6 +259,60 @@ def observe(request):
     else:
         result["dispatcher"] = "unknown"
     return result
+
+
+def stop_exact(request, state):
+    role = request["role"]
+    owner = state[role]
+    original = request["originals"][role]
+    if owner["state"] != "ready" or any(owner[key] != original[key] for key in ("binding", "incarnation")):
+        return None
+    home = physical(request["home"], True)
+    profile = physical(home / "profiles" / request["profiles"][role], True)
+    board_home = physical(request["boardHome"], True)
+    lock = physical(board_home / "kanban" / ".dispatcher.lock")
+    with _home_env(profile):
+        current, _, live = owner_observation(home, request["profiles"][role], board_home, lock, original,
+                                             request["ports"][role])
+        if current != owner or not live:
+            return None
+        # A Windows planned stop drains this exact gateway. It never escalates to killing
+        # a process or shutting down other gateways.
+        from hermes_cli.gateway_windows import _drain_gateway_pid
+        return _drain_gateway_pid(live[0], 12)
+
+
+def transfer_is_quiet(request, state):
+    if (not state or state["board"] != request["board"] or state["dispatcher"] != request["dispatcher"] or
+            not state["verifiedIdle"] or any(state["claims"][key] for key in ("active", "queued", "uncertain"))):
+        return False
+    if any(state[role].get("pause") != request["intent"] or not state[role]["idle"] for role in ("manager", "worker")):
+        return False
+    queue = request.get("queue")
+    return state["claims"]["dormant"] == 0 if queue is None else state["queue"] == queue
+
+
+def stop_with_dormant_queue(request, state):
+    if not transfer_is_quiet(request, state):
+        return None
+    if not state["claims"]["dormant"]:
+        return stop_exact(request, state)
+    board_home = physical(request["boardHome"], True)
+    board, _, _, paths = prepared_board_family(board_home)
+    if board != state["board"] or not paths:
+        return None
+    with ExitStack() as locks:
+        for path in sorted(paths):
+            locks.enter_context(exact_tick_lock(path))
+        observed = observe(request)
+        if not transfer_is_quiet(request, observed) or not stop_exact(request, observed):
+            return None
+        drained = observe(request)
+        # Re-read before releasing the native tick locks. A direct operator edit is
+        # independent of the tick locks and must be detected even after a successful stop.
+        return bool(drained and drained["board"] == request["board"] and drained["queue"] == request["queue"] and
+                    drained[request["role"]]["state"] == "stopped" and
+                    all(not drained["claims"][key] for key in ("active", "queued", "uncertain")))
 
 
 def run(request):
@@ -195,37 +326,18 @@ def run(request):
     role = request.get("role")
     if role not in ("manager", "worker") or state["board"] != request["board"] or state["dispatcher"] != request["dispatcher"]:
         return None
-    if operation == "stop-manager":
-        # Only the independent Worker owns prepared dispatch during a Manager replacement.
-        # Its current native incarnation and board remain held throughout the activation.
-        if (role != "manager" or state["dispatcher"] != "worker" or state["worker"].get("pause")
-                or state["worker"]["incarnation"] != request["dispatcherIncarnation"] or
-                state["manager"]["dispatch"] or not state["worker"]["dispatch"] or
-                state["manager"].get("pause") != intent or not state["manager"]["idle"]):
-            return None
-    elif operation == "stop":
-        if (any(state["claims"].values()) or
-                any(state[key].get("pause") != intent or not state[key]["idle"] for key in ("manager", "worker"))):
-            return None
-    else:
+    if operation == "stop":
+        return stop_with_dormant_queue(request, state)
+    if operation != "stop-manager":
         return None
-    owner = state[role]
-    original = request["originals"][role]
-    if owner["state"] != "ready" or any(owner[key] != original[key] for key in ("binding", "incarnation")):
+    # Only the independent Worker owns prepared dispatch during a Manager replacement.
+    # Its current native incarnation and board remain held throughout the activation.
+    if (role != "manager" or state["dispatcher"] != "worker" or state["worker"].get("pause")
+            or state["worker"]["incarnation"] != request["dispatcherIncarnation"] or
+            state["manager"]["dispatch"] or not state["worker"]["dispatch"] or
+            state["manager"].get("pause") != intent or not state["manager"]["idle"]):
         return None
-    home = physical(request["home"], True)
-    profile = physical(home / "profiles" / request["profiles"][role], True)
-    with _home_env(profile):
-        current, _, live = owner_observation(home, request["profiles"][role],
-                                             physical(request["boardHome"], True),
-                                             physical(Path(request["boardHome"]) / "kanban" / ".dispatcher.lock"), original,
-                                             request["ports"][role])
-        if current != owner or not live:
-            return None
-        # A Windows planned stop drains this exact gateway. It never escalates to killing
-        # a process or shutting down other gateways.
-        from hermes_cli.gateway_windows import _drain_gateway_pid
-        return _drain_gateway_pid(live[0], 12)
+    return stop_exact(request, state)
 
 
 if __name__ == "__main__":
