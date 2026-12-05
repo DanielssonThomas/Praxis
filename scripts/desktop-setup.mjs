@@ -5,8 +5,10 @@ import { DatabaseSync } from "node:sqlite";
 import { readSettings, settingsPath, setWorkerRuntime } from "@praxis/settings";
 import { minimumHermesVersion } from "./desktop-setup-downloads.mjs";
 import {
-  hermesLaunchers, hermesPython, inspectHermes, inspectHermesWorkerRuntime, prepareHermesRuntime, stageHermesWorkerRuntime, systemNode,
+  hermesLaunchers, hermesPackageReleaseRoot, hermesPython, inspectHermes, inspectHermesWorkerRuntime, prepareHermesRuntime,
+  stageHermesWorkerRuntime, systemNode,
 } from "./desktop-setup-hermes.mjs";
+import { activeDispatcherWorkerRuntime, approvedDispatcherWorkerRuntime } from "./desktop-setup-dispatcher-transfer.mjs";
 import {
   bundledPolicy, DesktopPolicyError, managedPolicyProblem, packagedPolicyProblem, policyInstalled,
 } from "./desktop-setup-policy.mjs";
@@ -107,7 +109,7 @@ async function inspect(problem = null, verifiedProviders = false, guidedProblem 
   ]);
   const installed = Boolean(state?.prepared);
   const selectedRuntime = !installed || hermes.launcher === state.binary ? hermes : null;
-  const hermesWorkerRuntime = manual ? null : await inspectHermesWorkerRuntime(root, selectedRuntime);
+  const hermesWorkerRuntime = manual ? null : await inspectWorkerRuntime(state, selectedRuntime);
   const repairPolicy = installed && settings.policy.axiomEnabled && !await managedPolicyReady(root, state);
   const policyProblem = settings.policy.axiomEnabled && !axiomReady ? packagedPolicyProblem
     : repairPolicy ? managedPolicyProblem : null;
@@ -138,6 +140,17 @@ async function inspect(problem = null, verifiedProviders = false, guidedProblem 
     problem: problem ?? (!guidedWorker ? guidedProblem : null) ?? policyProblem ?? (state && await readLocalFile(profileConnectionReceipt(root))
       ? "The previous connection update was interrupted. Approve Setup or a connection update to restore it." : null),
   };
+}
+
+async function inspectWorkerRuntime(state, runtime) {
+  if (state?.prepared && runtime?.binary) {
+    try {
+      const active = approvedDispatcherWorkerRuntime(root, state);
+      if (active && await activeDispatcherWorkerRuntime({ root, boardHome: managerHome(root), state, binary: runtime.binary,
+        releaseRoot: await hermesPackageReleaseRoot(state.binary, runtime.binary) }, active)) return { status: "active" };
+    } catch { /* Treat an unverifiable dispatcher receipt as unavailable for reviewed controls. */ }
+  }
+  return inspectHermesWorkerRuntime(root, runtime);
 }
 
 async function claimSetup(path) {

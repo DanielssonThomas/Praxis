@@ -13,7 +13,9 @@ const approval = z.strictObject({
 export type DesktopDispatcherTransfer = (
   scope: Awaited<ReturnType<ReadManagerResetScope>>,
   request?: { id: string; proof: string },
-) => Promise<{ status: "review" | "pending"; id: string; proof: string } | { status: "complete" }>;
+) => Promise<({ status: "review" | "pending"; id: string; proof: string } | { status: "complete" }) & {
+  verifiedWorkerRuntime?: true;
+}>;
 
 function send(response: ServerResponse, status: number, body: unknown) {
   response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
