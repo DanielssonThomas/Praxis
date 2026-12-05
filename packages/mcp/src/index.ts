@@ -21,7 +21,7 @@ import {
 import type { Action, SessionId, TaskId } from "@praxis/contracts";
 import { hermesAssignmentSchema, inspectNativeWorktree } from "@praxis/hermes-runtime";
 import type { HermesRuntime } from "@praxis/hermes-runtime";
-import { OperationalStoreError } from "@praxis/state";
+import { OperationalStoreError, workerReportPageSchema } from "@praxis/state";
 import type { OperationalStore } from "@praxis/state";
 import { z } from "zod";
 import { MemoryError, memoryId, recordMemorySchema, retrieveMemorySchema } from "./memory.js";
@@ -265,6 +265,22 @@ function makeMcp({ store, runtime, managedBoard, memory, skills }: Options, gran
       details: { type: "worker_report", actorId: grant.principalId, message },
     });
     return { event, write: store.appendEvent(event) };
+  }));
+
+  if (grant.sessions.length) mcp.registerTool("list_worker_reports", {
+    description: "Read a bounded page of recorded worker progress, questions, blockers and results for a granted task and session. "
+      + "Reports are newest first in journal order. Use nextBefore to read older reports for the same session.",
+    inputSchema: workerReportPageSchema.extend({ sessionId: sessionIdSchema }),
+    annotations: { readOnlyHint: true },
+  }, ({ sessionId, ...page }) => answer(() => {
+    permitSession(grant, sessionId);
+    const { taskId } = required(store.getSession(sessionId));
+    permitTask(grant, taskId);
+    const { events, nextBefore } = required(store.workerReportsFor(sessionId, page));
+    const reports = events.flatMap(({ id, kind, occurredAt, details }) => details?.type === "worker_report"
+      ? [{ id, phase: kind.slice("worker.".length), occurredAt, message: details.message }]
+      : []);
+    return { sessionId, taskId, reports, ...(nextBefore && { nextBefore }) };
   }));
 
   mcp.registerTool("request_action", {

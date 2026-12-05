@@ -208,7 +208,7 @@ test("authenticated MCP clients inspect canonical task and worker records, inclu
   } });
   const client = await connect();
   const listed = await client.listTools();
-  assert.deepEqual(listed.tools.map(({ name }) => name), ["inspect_task", "inspect_worker", "report_worker", "request_action"]);
+  assert.deepEqual(listed.tools.map(({ name }) => name), ["inspect_task", "inspect_worker", "report_worker", "list_worker_reports", "request_action"]);
   assert.deepEqual((await call(client, "inspect_task", { taskId: task.id })).structuredContent.task, task);
   const worker = (await call(client, "inspect_worker", { sessionId: session.id })).structuredContent;
   assert.deepEqual(worker.session, session);
