@@ -93,7 +93,8 @@ export function desktopPackageRoot(deb, directory) {
   return extracted;
 }
 
-export async function startDesktop(binary, { environment = {}, args = [], startupTimeout = 25_000, pageLoadStrategy = 'normal' } = {}) {
+export async function startDesktop(binary, { environment = {}, args = [], startupTimeout = 25_000, pageLoadStrategy = 'normal',
+  traceNative = false } = {}) {
   const port = await loopbackPort();
   const origin = `http://127.0.0.1:${port}`;
   const hostDesktop = Object.fromEntries(desktopEnvironmentKeys.flatMap((key) =>
@@ -105,8 +106,29 @@ export async function startDesktop(binary, { environment = {}, args = [], startu
       TAURI_AUTOMATION: 'true',
       TAURI_WEBVIEW_AUTOMATION: 'true',
     },
-    stdio: 'ignore',
+    stdio: traceNative ? ['ignore', 'ignore', 'pipe'] : 'ignore',
   });
+  const nativeErrors = new Set();
+  if (traceNative) driver.stderr.on('data', (data) => {
+    const text = data.toString('utf8');
+    for (const [pattern, category] of [
+      [/segmentation fault|sigsegv|segfault/i, 'segmentation fault'], [/web(process|kit).*crash/i, 'WebKit process crash'],
+      [/fatal|abort trap|sigabrt/i, 'fatal or abort'], [/gtk.*critical/i, 'GTK critical'], [/glib.*critical/i, 'GLib critical'],
+      [/timed out|terminated session|invalid session/i, 'driver session or timeout'],
+    ]) if (pattern.test(text)) nativeErrors.add(category);
+  });
+  const nativeState = () => {
+    const rows = execFileSync('ps', ['-eo', 'pid=,ppid=,stat=,comm='], { encoding: 'utf8', timeout: 1_000 })
+      .split('\n').map((line) => /^(\d+)\s+(\d+)\s+(\S+)\s+([A-Za-z0-9._-]+)$/.exec(line.trim())).filter(Boolean);
+    const owned = new Set([driver.pid]);
+    while (true) {
+      const before = owned.size;
+      for (const [, pid, parent] of rows) if (owned.has(Number(parent))) owned.add(Number(pid));
+      if (owned.size === before) break;
+    }
+    return { exit: driver.exitCode, signal: driver.signalCode, classes: [...nativeErrors],
+      processes: rows.filter(([, pid]) => owned.has(Number(pid))).map(([, , , state, program]) => ({ program, state })) };
+  };
   let spawnError;
   driver.on('error', (error) => { spawnError = error; });
   let session;
@@ -161,7 +183,7 @@ export async function startDesktop(binary, { environment = {}, args = [], startu
     session = opened.sessionId;
     assert.equal(typeof session, 'string');
     return new DesktopWindow(opened.capabilities, (method, path, body) =>
-      request(origin, method, `/session/${session}${path}`, body), close);
+      request(origin, method, `/session/${session}${path}`, body), close, traceNative ? nativeState : undefined);
   } catch (error) {
     await close();
     throw error;
@@ -169,10 +191,11 @@ export async function startDesktop(binary, { environment = {}, args = [], startu
 }
 
 class DesktopWindow {
-  constructor(capabilities, request, close) {
+  constructor(capabilities, request, close, nativeState) {
     this.capabilities = capabilities;
     this.request = request;
     this.close = close;
+    this.nativeState = nativeState;
   }
 
   execute(script, ...args) {

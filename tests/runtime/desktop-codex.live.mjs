@@ -7,6 +7,7 @@ import { access, copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { createPraxisMcpServer } from "@praxis/mcp";
 import { defaultSettings } from "@praxis/settings";
 import { OperationalStore } from "@praxis/state";
@@ -124,23 +125,38 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
   let desktop;
   let mcp;
   let provider;
+  const shutdown = [];
+  const fixture = { after: (close) => shutdown.push(close), diagnostic: (message) => t.diagnostic(message) };
   t.after(async () => {
     checkpoint("teardown begins");
     provider?.finish();
-    try {
-      await desktop?.close();
-    } finally {
-      checkpoint("close owned MCP server");
+    const failed = [];
+    const close = async (label, stop) => {
+      checkpoint(label);
+      const deadline = new AbortController();
+      try {
+        await Promise.race([Promise.resolve().then(stop), delay(14_000, undefined, { signal: deadline.signal, ref: false })
+          .then(() => { throw new Error("deadline exceeded"); })]);
+      } catch (error) {
+        failed.push(label);
+        t.diagnostic(`Owned cleanup ${label} failed (${error.name}).`);
+      } finally { deadline.abort(); }
+    };
+    await close("close the owned WebKit desktop", () => desktop?.close());
+    for (const [index, stop] of shutdown.reverse().entries()) await close(`close owned runtime fixture ${index + 1}`, stop);
+    await close("close owned MCP server", async () => {
       if (mcp?.listening) {
         const closed = new Promise((resolve) => mcp.close(resolve));
         mcp.closeAllConnections();
         await closed;
       }
+    });
+    await close("release owned test directory", async () => {
       store.close();
-      checkpoint("release owned test directory");
       await rm(directory, { recursive: true, force: true });
-    }
-    checkpoint("desktop and MCP teardown finished");
+    });
+    assert.deepEqual(failed, [], "One or more owned fixture resources did not close.");
+    checkpoint("owned fixture teardown finished");
   });
   const installed = desktopPackageRoot(packagePath, directory);
   const host = join(installed, "usr/lib/Praxis/host");
@@ -162,7 +178,7 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
   const profileRoot = account ? accountHome : join(directory, "codex-profile");
   if (!account) {
     await mkdir(profileRoot, { mode: 0o700 });
-    provider = await startPackagedCodexProvider(t, {
+    provider = await startPackagedCodexProvider(fixture, {
       brief: enrolled.authority.brief, file: target, initial, delivered, marker, profileRoot,
     });
   }
@@ -186,7 +202,7 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
   const replayPrompt = "Repeat the original allowed fixture request.";
   const prompts = new Map(assignments.map((item) => [item.prompt, item]));
   if (!account) prompts.set(replayPrompt, accepted);
-  const gateway = await startNamedHermesFixture(t, profile, (body) => {
+  const gateway = await startNamedHermesFixture(fixture, profile, (body) => {
     if (!body.tools?.length) return reply("Fixture auxiliary response.");
     const index = body.messages.findLastIndex(({ role }) => role === "user");
     const prompt = body.messages[index]?.content;
@@ -225,7 +241,7 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
     XDG_CONFIG_HOME: join(directory, "config"), XDG_DATA_HOME: join(directory, "data"), XDG_CACHE_HOME: join(directory, "cache"),
   };
   const open = async () => {
-    desktop = await startDesktop(join(installed, "usr/bin/praxis-desktop"), { environment, pageLoadStrategy: "none" });
+    desktop = await startDesktop(join(installed, "usr/bin/praxis-desktop"), { environment, pageLoadStrategy: "none", traceNative: true });
     assert.equal((await desktop.handles()).length, 1);
     await desktop.waitForText("h1", "Manager");
   };
@@ -347,9 +363,26 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
     checkpoint("open main navigation");
     await click('button[aria-label="Menu"]');
     checkpoint("select Overview in main navigation");
-    await click('#main-navigation a[href$="/overview"]');
-    checkpoint("observe rendered Overview heading");
-    await desktop.waitForText("h1", "Overview");
+    const navigation = '#main-navigation a[href$="/overview"]';
+    await desktop.element(navigation);
+    t.diagnostic(JSON.stringify({ phase: "before Overview", native: desktop.nativeState() }));
+    try {
+      // Separate link activation from WebDriver's navigation-completion behavior. This is the app's normal link handler.
+      const scheduled = await desktop.execute(`
+        const link = document.querySelector(arguments[0]);
+        if (!link || link.closest('[inert]') || !link.matches('a[href$="/overview"]')) return false;
+        setTimeout(() => link.click(), 0);
+        return true;
+      `, navigation);
+      assert.equal(scheduled, true);
+      checkpoint("observe the Overview route and renderer");
+      await eventually(() => desktop.execute(`return location.hash.endsWith('/overview')
+        && document.querySelector('main')?.getAttribute('data-view') === 'overview';`), "The Overview link did not reach its renderer.");
+      await desktop.waitForText("h1", "Overview");
+    } catch (error) {
+      t.diagnostic(JSON.stringify({ phase: "Overview failure", native: desktop.nativeState() }));
+      throw error;
+    }
     if (unlockRequired) {
       checkpoint("unlock protected Overview");
       await unlock("Open Overview");
