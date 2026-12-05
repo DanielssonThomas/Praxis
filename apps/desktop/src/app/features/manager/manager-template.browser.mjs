@@ -104,8 +104,11 @@ test("Manager briefing requests Activity review only for the displayed proposal"
   });
   const briefing = page.getByRole("region", { name: "Manager briefing" });
   await briefing.getByText(proposal.title, { exact: true }).waitFor();
+  assert.equal(await briefing.locator("time").getAttribute("datetime"), proposal.expiresAt);
+  await briefing.getByRole("button", { name: "Not now" }).waitFor();
   await briefing.getByRole("button", { name: "Yes, request review" }).click();
   await briefing.getByText(/queued in Activity/i).waitFor();
+  await briefing.getByRole("button", { name: "Open request in Activity" }).waitFor();
   assert.deepEqual(await page.evaluate(() => window.managerFixture.briefingRequests()), [{
     decision: "yes", previewId: proposal.previewId, proposalId: proposal.proposalId, generation: proposal.generation,
   }]);
