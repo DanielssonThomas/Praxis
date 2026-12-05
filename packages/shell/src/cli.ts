@@ -11,6 +11,7 @@ import { serveSettings } from "@praxis/settings/http";
 import { CodexDelegationError, codexDelegationFromEnv } from "./codex-delegation.js";
 import { hermesWorktreesFromEnv, type ReadHeldJiraAdmission } from "./hermes-worktrees.js";
 import { managerForegroundFromEnv } from "./manager-foreground.js";
+import { dispatcherTransferRoutes, type DesktopDispatcherTransfer } from "./manager-dispatcher-transfer.js";
 import type { ManagedManagerActivation } from "./manager-foreground.js";
 import { createDailyPlanDelegation, managerDelegationRoutesFromEnv } from "./manager-delegation.js";
 import type { WorkerProfileAuthority } from "./manager-delegation.js";
@@ -27,9 +28,12 @@ import { desktopSystemHealth } from "./system-health.js";
 import { desktopPresentationRoutes } from "./desktop-presentation.js";
 import { mirrorChanges } from "./jira-investigation.js";
 
+import type { ManagerWorkspaceAccess } from "./manager-resources.js";
+
 const desktopLaunch = process.env.PRAXIS_DESKTOP_HOST === "1";
 const desktopConnection: {
   enrollWorkspace?: boolean;
+  workspaceManager?: ManagerWorkspaceAccess;
   activation?: ManagedManagerActivation;
   ready(): Promise<boolean>;
   readManagerContext(sessionId: string): Promise<unknown>;
@@ -37,6 +41,7 @@ const desktopConnection: {
   renderManagerSkill: RenderManagerSkill;
   workers?: WorkerProfileAuthority;
   jiraAdmission?: ReadHeldJiraAdmission;
+  dispatcherTransfer?: DesktopDispatcherTransfer;
 } | undefined = desktopLaunch && process.env.PRAXIS_MANAGED_HOME
   ? await import(new URL("../../setup/desktop-setup-runtime.mjs", import.meta.url).href)
     .then(({ restoreDesktopConnection }) => restoreDesktopConnection(process.env.PRAXIS_MANAGED_HOME, mirrorChanges))
@@ -63,6 +68,7 @@ const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
   localVisibility: (request) => hermesWorktrees?.localVisibility(request),
   reconcilePreparedAction: (request) => hermesWorktrees?.reconcilePreparedAction(request),
   reconcileReviewedArchive: (request) => hermesWorktrees?.reconcileReviewedArchive(request),
+  async reconcileReviewedStop(request) { return hermesWorktrees?.reconcileReviewedStop(request); },
   reconcileDailyDispatch: (request) => hermesWorktrees?.reconcileDailyDispatch(request),
   managedForDisplay: (request) => hermesWorktrees?.managedForDisplay(request),
   async sessionForDisplay(request) {
@@ -103,6 +109,8 @@ const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => cod
       }),
   }, desktopConnection?.activation?.apiKey);
 const workspaces = workspaceRoutesFromEnv();
+const dispatcherTransfer = dispatcherTransferRoutes(process.env.PRAXIS_OPERATOR_TOKEN_DIGEST,
+  workspaces?.resetScope, desktopConnection?.dispatcherTransfer);
 const managerDelegation = managerDelegationRoutesFromEnv({
   workers: desktopConnection?.workers,
   workflows: providerInvestigation?.workflow,
@@ -140,8 +148,9 @@ const managerInit: ManagerInitDependencies | undefined = desktopConnection && wo
   },
 };
 const managerForeground = managerForegroundFromEnv(
-  config, overview?.readManagerResources, desktopConnection?.readManagerContext, desktopConnection?.readManagerSkills,
-  desktopConnection?.renderManagerSkill, managerInit, workspaces?.resetScope, desktopConnection?.activation,
+  config, overview && (references => overview.readManagerResources(references, desktopConnection?.workspaceManager)),
+  desktopConnection?.readManagerContext, desktopConnection?.readManagerSkills, desktopConnection?.renderManagerSkill,
+  managerInit, workspaces?.resetScope, desktopConnection?.activation,
 );
 const reports = await reportsRoutesFromEnv(config);
 const projectKnowledge = projectKnowledgeRoutesFromEnv();
@@ -200,6 +209,7 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
   if (await kanban?.serve(request, response)) return;
   if (await overview?.serve(request, response)) return;
   if (await managerDelegation?.serve(request, response)) return;
+  if (await dispatcherTransfer(request, response)) return;
   if (await managerForeground.serve(request, response)) return;
   if (await reports?.serve(request, response)) return;
   if (await workspaces?.serve(request, response)) return;

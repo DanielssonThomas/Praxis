@@ -20,6 +20,7 @@ const actionNames: Record<string, string> = {
   "task.delegate": "Delegate task",
   "task.resume": "Resume prepared worker",
   "task.archive": "Archive original ticket",
+  "task.stop": "Stop prepared worker",
 };
 
 export function activityActionLabel(kind: string): string {
@@ -57,6 +58,9 @@ const next: Partial<Record<ActivityCard["phase"]["state"], string>> = {
 
 export function activityOperation(card: ActivityCard): OperationStatus {
   const { state } = card.phase;
+  if (card.action.kind === "task.stop" && state === "resolved" && card.phase.native.status === "stopping") {
+    return { label: "Stop requested", severity: "information", detail: "Waiting for Hermes to confirm the exact worker exited." };
+  }
   return {
     label: activityLabels[state],
     severity: severity[state],

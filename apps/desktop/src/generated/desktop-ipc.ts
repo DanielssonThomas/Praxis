@@ -29,6 +29,7 @@ export const commands = {
 	kanbanOpenIssue: (target: KanbanIssueTarget, options?: InvokeOptions) => typedError<null, KanbanError>(__TAURI_INVOKE("kanban_open_issue", { target }, options)),
 	unlockManager: (token: string, options?: InvokeOptions) => typedError<ManagerHistory_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_manager", { token }, options)),
 	managerCatalog: (kind: ManagerCatalogKind, options?: InvokeOptions) => typedError<ManagerCatalogEntry[], WorkflowError>(__TAURI_INVOKE("manager_catalog", { kind }, options)),
+	managerDispatcherTransfer: (approval: DispatcherTransferApproval | null, options?: InvokeOptions) => typedError<DispatcherTransferView, WorkflowError>(__TAURI_INVOKE("manager_dispatcher_transfer", { approval }, options)),
 	managerWorkflow: (request: ManagerWorkflowRequest_Deserialize, options?: InvokeOptions) => typedError<ManagerWorkflowView_Serialize, WorkflowError>(__TAURI_INVOKE("manager_workflow", { request }, options)),
 	managerDelegation: (request: ManagerDelegationRequest_Deserialize, options?: InvokeOptions) => typedError<ManagerDelegationView_Serialize, WorkflowError>(__TAURI_INVOKE("manager_delegation", { request }, options)),
 	lockManager: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_manager", undefined, options),
@@ -144,6 +145,7 @@ export type ActivityHeldTicketReview_Deserialize = {
 	revision: string,
 	allowedPaths: string[],
 	archiveRunId?: string | null,
+	stopRunId?: string | null,
 	verifiedSource?: string | null,
 	plan?: ActivityDailyPlanReview | null,
 };
@@ -155,6 +157,7 @@ export type ActivityHeldTicketReview_Serialize = {
 	revision: string,
 	allowedPaths: string[],
 	archiveRunId?: string,
+	stopRunId?: string,
 	verifiedSource?: string,
 	plan?: ActivityDailyPlanReview,
 };
@@ -611,6 +614,14 @@ export type DiscoveryWorkspace = {
 	id: string,
 };
 
+export type DispatcherTransferApproval = {
+	approved: boolean,
+	id: string,
+	proof: string,
+};
+
+export type DispatcherTransferView = { status: "review"; id: string; proof: string } | { status: "pending"; id: string; proof: string } | { status: "complete" };
+
 export type DisplayPreferences = {
 	autoPresent: boolean,
 };
@@ -737,6 +748,14 @@ export type HeldTicketSelection = {
 };
 
 export type HermesRecoveryStatus = "unavailable" | "available" | "ready" | "failed";
+
+export type HermesWorkerRuntimeChoice = "stage" | "use";
+
+export type HermesWorkerRuntimeReview = {
+	status: HermesWorkerRuntimeStatus,
+};
+
+export type HermesWorkerRuntimeStatus = "unavailable" | "staged" | "active";
 
 export type HostFailureCause = { kind: "exitCode"; value: number } | { kind: "terminated" } | { kind: "resourcesMissing" } | { kind: "runtimePreparation" } | { kind: "spawn" } | { kind: "monitor" } | { kind: "readiness" } | { kind: "timeout" };
 
@@ -1287,9 +1306,9 @@ export type KanbanEstimateSection = {
 	rows: KanbanEstimateRow[],
 };
 
-export type KanbanExecutionReceipt = { kind: "preview"; pngBase64: string } | { kind: "retry" } | { kind: "open_preview"; previewId: string } | { kind: "close_preview" } | { kind: "archive"; requestId: string };
+export type KanbanExecutionReceipt = { kind: "preview"; pngBase64: string } | { kind: "retry" } | { kind: "open_preview"; previewId: string } | { kind: "close_preview" } | { kind: "archive"; requestId: string } | { kind: "stop"; requestId: string };
 
-export type KanbanExecutionRequest = { kind: "preview"; workspaceId: string; board: string; nativeId: string; runId: string; attempt: number } | { kind: "retry"; workspaceId: string; board: string; nativeId: string; runId: string } | { kind: "open_preview"; workspaceId: string; board: string; nativeId: string; runId: string } | { kind: "close_preview"; workspaceId: string; board: string; nativeId: string; runId: string; previewId: string } | { kind: "archive"; workspaceId: string; board: string; nativeId: string; runId: string; submissionId: string };
+export type KanbanExecutionRequest = { kind: "preview"; workspaceId: string; board: string; nativeId: string; runId: string; attempt: number } | { kind: "retry"; workspaceId: string; board: string; nativeId: string; runId: string } | { kind: "open_preview"; workspaceId: string; board: string; nativeId: string; runId: string } | { kind: "close_preview"; workspaceId: string; board: string; nativeId: string; runId: string; previewId: string } | { kind: "archive"; workspaceId: string; board: string; nativeId: string; runId: string; submissionId: string } | { kind: "stop"; workspaceId: string; board: string; nativeId: string; runId: string; submissionId: string };
 
 export type KanbanForecastEdit = {
 	workspaceId: string,
@@ -1456,6 +1475,7 @@ export type KanbanTicketWorker_Deserialize = {
 	retryRunId?: string | null,
 	interactivePreviewRunId?: string | null,
 	archiveRunId?: string | null,
+	stopRunId?: string | null,
 	archiveRequestId?: string | null,
 	archiveState?: string | null,
 	archiveReceipt?: KanbanArchiveReceipt | null,
@@ -1472,6 +1492,7 @@ export type KanbanTicketWorker_Serialize = {
 	retryRunId: string | null,
 	interactivePreviewRunId: string | null,
 	archiveRunId: string | null,
+	stopRunId: string | null,
 	archiveRequestId: string | null,
 	archiveState: string | null,
 	archiveReceipt: KanbanArchiveReceipt | null,
@@ -2712,6 +2733,7 @@ export type SetupInventory_Deserialize = {
 	systemNodeVersion?: string | null,
 	hermesVersion?: string | null,
 	hermesMinimumVersion: string,
+	hermesWorkerRuntime?: HermesWorkerRuntimeReview | null,
 	hermesReady: boolean,
 	hermesUpdateRequired: boolean,
 	hermesCodexSignIn: boolean,
@@ -2742,6 +2764,7 @@ export type SetupInventory_Serialize = {
 	systemNodeVersion: string | null,
 	hermesVersion: string | null,
 	hermesMinimumVersion: string,
+	hermesWorkerRuntime: HermesWorkerRuntimeReview | null,
 	hermesReady: boolean,
 	hermesUpdateRequired: boolean,
 	hermesCodexSignIn: boolean,
@@ -2842,6 +2865,7 @@ export type SetupRequest_Deserialize = {
 	agentImport?: SetupAgentImportChoice | null,
 	connectionUpdate?: boolean | null,
 	guidedWorker?: string | null,
+	hermesWorkerRuntime?: HermesWorkerRuntimeChoice | null,
 };
 
 export type SetupRequest_Serialize = {
@@ -2850,6 +2874,7 @@ export type SetupRequest_Serialize = {
 	agentImport: SetupAgentImportChoice | null,
 	connectionUpdate?: boolean,
 	guidedWorker?: string,
+	hermesWorkerRuntime?: HermesWorkerRuntimeChoice,
 };
 
 export type SupersededKnowledge = {

@@ -84,6 +84,7 @@ const grantSchema = z.strictObject({
     "Granted memory projects must be unique",
   ).optional(),
 });
+export { inspectWorkspaceWorker } from "./workspace-workers.js";
 export type McpGrant = z.infer<typeof grantSchema>;
 type Grant = McpGrant;
 
@@ -473,8 +474,9 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
       annotations: { destructiveHint: false, idempotentHint: true },
     }, (input) => answer(async () => {
       await permitMemory(input.projectId, true);
-      if (!isCurrent()) throw changed();
-      return notes.record(input);
+      const authorizeWrite = () => { if (!isCurrent()) throw changed(); };
+      authorizeWrite();
+      return notes.record(input, authorizeWrite);
     }));
   }
 

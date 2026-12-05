@@ -20,6 +20,29 @@ pub(crate) struct SetupRequest {
     pub(crate) connection_update: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) guided_worker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) hermes_worker_runtime: Option<HermesWorkerRuntimeChoice>,
+}
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum HermesWorkerRuntimeChoice {
+    Stage,
+    Use,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct HermesWorkerRuntimeReview {
+    status: HermesWorkerRuntimeStatus,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum HermesWorkerRuntimeStatus {
+    Unavailable,
+    Staged,
+    Active,
 }
 
 #[derive(Deserialize, Serialize, Type)]
@@ -328,6 +351,7 @@ pub(crate) struct SetupInventory {
     system_node_version: Option<String>,
     hermes_version: Option<String>,
     hermes_minimum_version: String,
+    hermes_worker_runtime: Option<HermesWorkerRuntimeReview>,
     hermes_ready: bool,
     hermes_update_required: bool,
     hermes_codex_sign_in: bool,
