@@ -9,6 +9,7 @@ import { SetupActivity, SetupGuideOrganism, WorkspaceEnrollmentOrganism } from "
 import { DesktopBridge } from "../native/desktop-bridge.service";
 import { CommandBarMolecule } from "./command-bar/command-bar-molecule.component";
 import { MANAGER_COMMANDS } from "./manager-commands";
+import { DesktopPresentationService } from "./desktop-presentation.service";
 import { HostLaunchMolecule } from "./host-launch/host-launch-molecule.component";
 import { ShellMenuOrganism } from "./menu/shell-menu-organism.component";
 import { commandHelp, managerView, resolveCommand, views } from "./shell-navigation";
@@ -37,6 +38,7 @@ export class ShellTemplate {
   private readonly dailyPlanAvailable = computed(() => this.access.open() && this.navigation.view().id === managerView.id
     && this.managerCommands.composerContext() !== null);
   protected readonly activity = inject(ActivityService);
+  protected readonly presentation = inject(DesktopPresentationService);
   protected readonly activityVisible = computed(() => this.access.open() || this.access.enrolling());
   protected readonly views = views;
   protected readonly feedback = signal("");

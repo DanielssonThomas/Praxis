@@ -79,6 +79,18 @@ main[data-view="manager"] .page-content {
 main[data-view="settings"] .page-content { max-inline-size: 70rem; }
 main[data-view="reports"] .page-content { max-inline-size: 78rem; }
 
+.presentation-request {
+  align-items: center;
+  border: 1px solid var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-block-end: 1rem;
+  padding: .5rem .75rem;
+}
+
+.presentation-request span { margin-inline-end: auto; }
+
 praxis-command-bar { grid-area: composer; }
 
 @media (max-width: 60rem) {
