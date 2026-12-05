@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { HermesKanban } from "@praxis/kanban";
-import { HermesRuntime } from "@praxis/hermes-runtime";
+import { digestReviewedStop, HermesRuntime, HermesTriageOwner } from "@praxis/hermes-runtime";
 import { providerFixture, stopProcess, until } from "./hermes-fixture.mjs";
 
 const executable = process.env.PRAXIS_TEST_HERMES_STOP;
@@ -79,28 +78,25 @@ test("the reviewed Windows owner reserves and confirms the exact active worker s
   }, "The real Hermes worker did not claim the disposable card", 45_000);
   await firstModelRequest.promise;
   await writeFile(join(checkout, "dirty-worker-note.txt"), "preserve this unrelated local work");
-  const helper = fileURLToPath(new URL("./worker-stop-probe.py", import.meta.url));
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root,
     LOCALAPPDATA: root, APPDATA: root, TEMP: root, TMP: root, HERMES_HOME: home,
     HERMES_KANBAN_HOME: home, HERMES_KANBAN_BOARD: "default", HERMES_DISABLE_LAZY_INSTALLS: "1" };
-  const ownerStop = (mode, descriptor) => new Promise((resolve, reject) => {
-    const process = execFile(python, ["-I", "-B", helper, join(home, "kanban.db"), card, active.activeRunId, mode],
-      { cwd: root, windowsHide: true, encoding: "utf8", timeout: 20_000, env }, (error, stdout) => {
-        if (error) reject(error);
-        else {
-          try { resolve(JSON.parse(stdout)); } catch (failure) { reject(failure); }
-        }
-      });
-    process.stdin.end(descriptor && JSON.stringify(descriptor));
-  });
-  const approvedScope = await ownerStop("prepare");
+  const stop = new HermesTriageOwner(executable, env);
+  const capability = await stop.stopCapability();
+  assert.equal(capability.packageRevision, "0.23.5+praxis.owner.7");
+  assert.equal(capability.revision, "a428f5344f777ccafe389c79d5b09384abef1437");
+  const approvedScope = { ...await stop.stopScope(card, Number(active.activeRunId)), approval: "a".repeat(64) };
   assert.ok(approvedScope.identity && approvedScope.generation);
-  const descriptor = (scope, operation = "fixture-stop") => ({ scope, operation,
-    digest: createHash("sha256").update(JSON.stringify(Object.fromEntries(Object.entries(scope).sort()))).digest("hex") });
-  assert.deepEqual(await ownerStop("apply", descriptor({ ...approvedScope, generation: approvedScope.generation + 1 })), { denied: "generation" });
-  assert.deepEqual(await ownerStop("apply", descriptor({ ...approvedScope, epoch: approvedScope.epoch + 1 })), { denied: "generation" });
+  const authorize = () => {};
+  const request = (admission) => stop.requestStop(admission, authorize);
+  const descriptor = (scope, operation = "fixture-stop") => ({ scope, operation, digest: digestReviewedStop(scope) });
+  assert.deepEqual(await request(descriptor({ ...approvedScope, generation: approvedScope.generation + 1 })), { denied: "generation" });
+  assert.deepEqual(await request(descriptor({ ...approvedScope, epoch: approvedScope.epoch + 1 })), { denied: "generation" });
   const admitted = descriptor(approvedScope);
-  const pair = await Promise.all([ownerStop("apply", admitted), ownerStop("apply", admitted)]);
+  const invalidated = new Error("Supervisor review is no longer current");
+  await assert.rejects(stop.requestStop(admitted, () => { throw invalidated; }), error => error === invalidated);
+  assert.deepEqual(await stop.observeStop(admitted, authorize), { denied: "unrequested" });
+  const pair = await Promise.all([request(admitted), request(admitted)]);
   const requested = pair.find(result => result.state === "requested");
   assert.ok(requested);
   assert.ok(pair.every(result => result.state === "requested" || result.uncertain === "The reviewed stop owner is busy"));
@@ -119,15 +115,15 @@ test("the reviewed Windows owner reserves and confirms the exact active worker s
   const mid = readBoard();
   assert.equal(mid.events.filter(kind => kind === "accepted_worker_stop").length, 1);
   assert.equal(mid.runs[0].status, "running");
-  assert.ok((await ownerStop("apply", descriptor(approvedScope, "competing-stop"))).denied);
+  assert.ok((await request(descriptor(approvedScope, "competing-stop"))).denied);
   canComplete.resolve();
   await new Promise(resolve => setTimeout(resolve, 33000));
   assert.equal(readBoard().runs[0].status, "running");
   const confirmed = await until(async () => {
-    const observed = await ownerStop("observe", admitted);
+    const observed = await new HermesTriageOwner(executable, env).observeStop(admitted, authorize);
     return observed.state === "confirmed" && observed;
   }, "Native owner exit never confirmed", 60000);
-  assert.deepEqual(await ownerStop("observe", admitted), confirmed);
+  assert.deepEqual(await stop.observeStop(admitted, authorize), confirmed);
   const report = readBoard();
   assert.deepEqual(report.runs, [{ id: Number(active.activeRunId), status: "blocked", outcome: "interrupted" }]);
   assert.equal(report.events.filter(kind => kind === "admitted_worker_stop").length, 1);
