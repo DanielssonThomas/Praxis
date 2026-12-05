@@ -9,6 +9,7 @@ import { HermesTriageOwner, hermesEnvironment } from "@praxis/hermes-runtime";
 import { companionCommand } from "../../packages/hermes-runtime/dist/recovery-companion.js";
 
 const launcher = process.env.PRAXIS_TEST_HERMES_OWNER4;
+const messageLauncher = process.env.PRAXIS_TEST_HERMES_OWNER6;
 const checksum = bytes => createHash("sha256").update(bytes).digest("hex");
 
 // Run explicitly against the pinned Windows owner.4 fixture. Only the private home below is mutable.
@@ -60,4 +61,23 @@ test("side-by-side recovery retains the native launcher, board and legacy capabi
     assert.match((await owner.releaseAdmitted({}, installed.binding)).unavailable, /reviewed Windows triage owner/);
     assert.equal((await owner.archiveCapability()).available, true);
   } finally { await rm(root, { recursive: true }); }
+});
+
+test("the packaged message owner retains recovery, archive and adoption capabilities", {
+  skip: process.platform !== "win32" || !messageLauncher, timeout: 45_000,
+}, async () => {
+  const binary = await realpath(messageLauncher);
+  const home = await realpath(await mkdtemp(join(tmpdir(), "praxis-message-owner-")));
+  const env = { ...hermesEnvironment(home), HERMES_KANBAN_HOME: home, HERMES_KANBAN_BOARD: "default" };
+  try {
+    execFileSync(binary, ["kanban", "create", "--initial-status", "blocked", "--", "Disposable owner review"],
+      { env, windowsHide: true, timeout: 15_000, stdio: "pipe" });
+    const owner = new HermesTriageOwner(binary, env);
+    const recovery = await owner.recoveryCapability();
+    assert.equal(recovery.available, true);
+    assert.equal(recovery.packageRevision, "0.23.5+praxis.owner.6");
+    assert.equal(recovery.capability, "conditional-triage-v3");
+    assert.equal((await owner.preparedCapability()).available, true);
+    assert.equal((await owner.archiveCapability()).available, true);
+  } finally { await rm(home, { recursive: true }); }
 });

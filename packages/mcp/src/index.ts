@@ -17,6 +17,7 @@ import {
   taskIdSchema,
   workerReportMessageSchema,
   workerReportPhaseSchema,
+  workspaceIdSchema,
 } from "@praxis/contracts";
 import type { Action, Event, SessionId, TaskId } from "@praxis/contracts";
 import { hermesAssignmentSchema, inspectNativeWorktree } from "@praxis/hermes-runtime";
@@ -65,6 +66,9 @@ const grantSchema = z.strictObject({
     "Granted session IDs must be unique",
   ),
   actionKinds: z.array(actionSchema.shape.kind),
+  storageWorkspaces: z.array(workspaceIdSchema).max(16).refine(
+    (ids) => new Set(ids).size === ids.length, "Storage workspace grants must be unique",
+  ).optional(),
   canReviewSkills: z.boolean().optional(),
   settings: settingsGrantSchema.optional(),
   memoryProjects: z.array(z.strictObject({ projectId: memoryId, canWrite: z.boolean(), knowledge: knowledgeScopeSchema.optional() })).refine(
@@ -258,10 +262,10 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
   if (settingsPath && grant.settings) registerSettingsTools(mcp, settingsPath, grant.settings, answer);
   if (!managed && workspaceBoard && grant.principalId === workspaceManager) {
     mcp.registerTool("list_workspace_workers", {
-      description: "Discover approved prepared worker sessions in the selected workspace. Continue with nextOffset even if a page has no verified workers.",
-      inputSchema: z.strictObject({ offset: z.int().nonnegative().optional() }),
+      description: "Discover active or historical prepared worker sessions in the selected workspace. Keep the same view and continue with nextOffset after an empty page.",
+      inputSchema: z.strictObject({ offset: z.int().nonnegative().optional(), view: z.enum(["active", "history"]).default("active") }),
       annotations: { readOnlyHint: true },
-    }, ({ offset }) => answer(() => listWorkspaceWorkers(store, workspaceBoard, offset)));
+    }, ({ offset, view }) => answer(() => listWorkspaceWorkers(store, workspaceBoard, offset, view)));
     mcp.registerTool("inspect_workspace_worker", {
       description: "Read the exact approved worker and its latest available Hermes observation. Use a sessionId from list_workspace_workers.",
       inputSchema: z.strictObject({ sessionId: sessionIdSchema }),
@@ -276,6 +280,16 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     description:'Attest the approved changed input of the active prepared Windows worker. Does not execute a check.',
     inputSchema:z.strictObject({sessionId:sessionIdSchema, check:z.literal('workspace')}),
   }, ({sessionId}) => answer(()=>captureManaged(store,managedBoard,grant,sessionId)));
+  if (grant.storageWorkspaces?.length) mcp.registerTool("inspect_workspace_storage", {
+    description: "Read the recorded logical-byte observation for the selected, explicitly granted Praxis workspace.",
+    inputSchema: z.strictObject({ workspaceId: workspaceIdSchema }),
+    annotations: { readOnlyHint: true },
+  }, ({ workspaceId }) => answer(() => {
+    if (!grant.storageWorkspaces?.includes(workspaceId)) {
+      throw new ToolError("forbidden", "Workspace storage is outside the principal's scope.");
+    }
+    return store.workspaces.storage.inspect(workspaceId);
+  }));
   mcp.registerTool("inspect_task", {
     description: "Read a task in the authenticated principal's scope.",
     inputSchema: z.strictObject({ taskId: taskIdSchema }),

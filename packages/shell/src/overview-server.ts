@@ -140,7 +140,7 @@ export class OverviewService {
       const session = store.getSession(entry.sessionId);
       if (!task || session?.taskId !== task.id || seen.has(session.id)) return [];
       seen.add(session.id);
-      if (entry.retired && entry.snapshot.status === "completed") return [];
+      if (entry.retired) return [];
       return [{ kind: "worktree" as const, task, session, ...entry }];
     });
     const eligible = [...hermes, ...codex, ...worktrees];
