@@ -31,7 +31,7 @@ import { CompletionActuals } from "./completion-actuals.js";
 export { TicketForecasts } from "./ticket-forecasts.js";
 import { initializeWorkspaces, WorkspaceRegistry, WorkspaceRegistryError } from "./workspaces.js";
 import { initializeWorkerWorktrees, WorkerWorktrees, type WorkerCardAdoption } from "./worker-worktrees.js";
-export type { ManagedWorkerResult, WorkerArchiveRequest, WorkerMessageRequest, WorkerStopRequest } from "./worker-worktrees.js";
+export type { ManagedWorkerResult, WorkerArchiveRequest, WorkerMessageRequest, WorkerReviewManager, WorkerStopRequest } from "./worker-worktrees.js";
 export { workerDispatchScope } from "./worker-worktrees.js";
 import { initializeProviderInvestigations, ProviderInvestigations, InvestigationStoreError } from "./provider-investigation.js";
 import { WorkspaceRelocationConflict } from "./workspace-relocations.js";
