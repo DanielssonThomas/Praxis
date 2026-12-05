@@ -215,7 +215,9 @@ export class ApprovalService {
     }
     const currentGrants = await this.#grants();
     this.#requireVisible(request);
-    const activity = await this.#present(request, this.#activity(request, currentGrants));
+    const outcome = this.#activity(request, currentGrants);
+    const activity = await this.#present(request, outcome,
+      outcome.state !== "resolved" || outcome.native.status !== "stopping");
     this.#requireVisible(request);
     return activity;
   }
@@ -433,8 +435,8 @@ export class ApprovalService {
     }
   }
 
-  async #present(request: ActionRequest, activity: ApprovalActivity): Promise<ApprovalActivity> {
-    const observed = await this.#observeStop(request, activity);
+  async #present(request: ActionRequest, activity: ApprovalActivity, observeStop = true): Promise<ApprovalActivity> {
+    const observed = observeStop ? await this.#observeStop(request, activity) : activity;
     const targetName = await this.#targetName(request, observed.state === "resolved" ? observed.native : undefined);
     const resume = request.action.kind === "task.resume" ? this.#store.managerResumes.request(request.requestId)?.record : undefined;
     const resumeScope = resume?.admission.scope;
