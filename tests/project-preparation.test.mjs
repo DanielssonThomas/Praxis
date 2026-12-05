@@ -212,6 +212,33 @@ test("worker npm cleanup intent survives store restart and stays fenced to the a
   } finally { restarted.close(); }
 });
 
+test("npm cleanup removes an exact approved workspace link without touching its target", async (t) => {
+  const { base } = await disposable(t);
+  const checkout = join(base, "linked-worker");
+  const install = join(checkout, "node_modules");
+  const linked = join(install, "local-package");
+  const source = join(checkout, "packages", "local-package");
+  const outside = join(base, "operator-data");
+  await Promise.all([mkdir(install, { recursive: true }), mkdir(source, { recursive: true }), mkdir(outside)]);
+  const sourceFile = join(source, "keep.txt"), outsideFile = join(outside, "keep.txt");
+  await writeFile(sourceFile, "Tracked package");
+  await writeFile(outsideFile, "Private operator data");
+  await writeFile(join(install, "owned.txt"), "Exact dependency file");
+  const type = process.platform === "win32" ? "junction" : "dir";
+  const lock = { packages: { "node_modules/local-package": { link: true, resolved: "packages/local-package" } } };
+  await symlink(outside, linked, type);
+  await assert.rejects(captureNpmInventory(checkout, lock, 5_000), /unapproved link/);
+  await unlink(linked);
+  await symlink(source, linked, type);
+  const inventory = await captureNpmInventory(checkout, lock, 5_000);
+  assert.ok(inventory.entries.some(({ path, kind }) => path === "local-package" && kind === "link"));
+  const plan = await planNpmCleanup(checkout, lock, inventory, "ready");
+  await plan.apply(async () => {});
+  assert.equal(await readFile(sourceFile, "utf8"), "Tracked package");
+  assert.equal(await readFile(outsideFile, "utf8"), "Private operator data");
+  await assert.rejects(lstat(install), { code: "ENOENT" });
+});
+
 for (const tool of ["npm", "pnpm"]) {
   test(tool + " reuses a verified download across independently writable frozen installs",
     { timeout: 35_000, skip: tool === "pnpm" && process.env.PRAXIS_PROJECT_PNPM_LIVE !== "1" }, async (t) => {
