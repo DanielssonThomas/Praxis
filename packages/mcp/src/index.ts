@@ -18,7 +18,7 @@ import {
   workerReportMessageSchema,
   workerReportPhaseSchema,
 } from "@praxis/contracts";
-import type { Action, SessionId, TaskId } from "@praxis/contracts";
+import type { Action, Event, SessionId, TaskId } from "@praxis/contracts";
 import { hermesAssignmentSchema, inspectNativeWorktree } from "@praxis/hermes-runtime";
 import type { HermesRuntime } from "@praxis/hermes-runtime";
 import { OperationalStoreError, workerReportPageSchema } from "@praxis/state";
@@ -99,6 +99,7 @@ interface Options {
   workspaceBoard?: { home: string; slug: string; identity: string };
   store: OperationalStore;
   grants: unknown;
+  loadGrants?: () => unknown;
   runtime?: Pick<HermesRuntime, "inspectAssignment">;
   memory?: { service?: ProjectMemory; enabled: () => Promise<boolean> };
   skills?: { service: CuratedSkills; curatorPrincipalId: string };
@@ -139,7 +140,9 @@ function result(data: Record<string, unknown>, isError = false): CallToolResult 
   return { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data, isError };
 }
 
-async function answer(operation: () => Record<string, unknown> | Promise<Record<string, unknown>>): Promise<CallToolResult> {
+type ToolOperation = () => Record<string, unknown> | Promise<Record<string, unknown>>;
+
+async function answerTool(operation: ToolOperation): Promise<CallToolResult> {
   try {
     return result(await operation());
   } catch (error) {
@@ -230,9 +233,20 @@ async function captureManaged(store: OperationalStore, board: NonNullable<Option
   return {id,...receipt};
 }
 
-function makeMcp({ store, runtime, managedBoard, memory, skills, workspaceManager, workspaceBoard }: Options,
-  grant: Grant, curator: Grant | undefined, managed = false): McpServer {
+function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, workspaceManager, workspaceBoard }: Options,
+  grant: Grant, curator: Grant | undefined, managed: boolean, isCurrent: () => boolean): McpServer {
   const mcp = new McpServer({ name: "praxis", version: "1.0.0" });
+  const changed = () => new ToolError("forbidden", "The MCP authority changed. Reconnect with the current grant.");
+  const answer = (operation: ToolOperation) => answerTool(() => {
+    if (!isCurrent()) throw changed();
+    return operation();
+  });
+  const append = (event: Event) => {
+    const write = store.appendEventIf(event, isCurrent);
+    if (write === undefined) throw changed();
+    return write;
+  };
+  if (settingsPath && grant.settings) registerSettingsTools(mcp, settingsPath, grant.settings, answer);
   if (!managed && workspaceBoard && grant.principalId === workspaceManager) {
     mcp.registerTool("list_workspace_workers", {
       description: "Discover active or historical prepared worker sessions in the selected workspace. Keep the same view and continue with nextOffset after an empty page.",
@@ -285,7 +299,7 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, workspaceManage
       subject: { kind: "session", id: sessionId },
       details: { type: "worker_report", actorId: grant.principalId, message },
     });
-    return { event, write: store.appendEvent(event) };
+    return { event, write: append(event) };
   }));
 
   if (grant.sessions.length) mcp.registerTool("list_worker_reports", {
@@ -332,7 +346,7 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, workspaceManage
       subject: target,
       details: { type: "action_request", actorId: grant.principalId, action },
     });
-    return { status: "pending", event, write: store.appendEvent(event) };
+    return { status: "pending", event, write: append(event) };
   }));
 
   if (memory && grant.memoryProjects?.some((project) => memory.service || project.knowledge)) {
@@ -376,11 +390,12 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, workspaceManage
       annotations: { destructiveHint: false, idempotentHint: true },
     }, (input) => answer(async () => {
       await permitMemory(input.projectId, true);
+      if (!isCurrent()) throw changed();
       return notes.record(input);
     }));
   }
 
-  if (skills && curator) registerSkillTools(mcp, store, grant, curator, skills.service);
+  if (skills && curator) registerSkillTools(mcp, store, grant, curator, skills.service, answer);
 
   return mcp;
 }
@@ -397,7 +412,8 @@ export function queueSkillReview(store: OperationalStore, skills: CuratedSkills,
   return { workId, write };
 }
 
-function registerSkillTools(mcp: McpServer, store: OperationalStore, grant: Grant, curator: Grant, skills: CuratedSkills): void {
+function registerSkillTools(mcp: McpServer, store: OperationalStore, grant: Grant, curator: Grant, skills: CuratedSkills,
+  answer: typeof answerTool): void {
   const canCurate = grant.principalId === curator.principalId;
   if (!canCurate && grant.sessions.some(({ canReport }) => canReport)) {
     mcp.registerTool("propose_skill", {
@@ -481,9 +497,22 @@ export function conflictsWithReporting(grants: Iterable<McpGrant>, digest: strin
 }
 
 export function createPraxisMcpServer(options: Options) {
-  const grants = new Map(mcpGrantsSchema.parse(options.grants).map((grant) => [grant.tokenDigest, grant]));
-  const curator = [...grants.values()].find(({ principalId }) => principalId === options.skills?.curatorPrincipalId);
-  if (options.skills && curator === undefined) throw new Error("The configured skill curator needs an MCP grant.");
+  const initialGrants = mcpGrantsSchema.parse(options.grants);
+  const readGrants = () => options.loadGrants ? mcpGrantsSchema.parse(options.loadGrants()) : initialGrants;
+  const readCurator = (grants: Grant[]) => grants.find(({ principalId }) => principalId === options.skills?.curatorPrincipalId);
+  if (options.skills && !readCurator(initialGrants)) throw new Error("The configured skill curator needs an MCP grant.");
+
+  function credential(digest: string, grants: Grant[]) {
+    const binding = options.managedReporting ? options.store.workerWorktrees.reporting(digest) : undefined;
+    if (!binding) return { grant: grants.find(({ tokenDigest }) => tokenDigest === digest) };
+    if (conflictsWithReporting(grants, digest, binding.identity, binding.taskId, binding.sessionId)) return { conflict: true };
+    const principalId = principalIdSchema.parse(`principal_managed_${binding.identity}`);
+    const grant: Grant | undefined = binding.dispatch === "unsubmitted" ? undefined : {
+      principalId, tokenDigest: digest, taskIds: [binding.taskId],
+      sessions: [{ sessionId: binding.sessionId, canReport: true }], actionKinds: [],
+    };
+    return { binding, grant };
+  }
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     if (request.url !== "/mcp") {
@@ -496,32 +525,36 @@ export function createPraxisMcpServer(options: Options) {
     }
 
     const token = /^Bearer ([A-Za-z0-9._~-]{32,256})$/i.exec(request.headers.authorization ?? "")?.[1];
-    const digest = token && tokenDigest(token);
-    let grant = digest ? grants.get(digest) : undefined;
-    const binding = options.managedReporting && digest && options.store.workerWorktrees.reporting(digest);
-    if (binding && digest) {
-      const principalId = principalIdSchema.parse(`principal_managed_${binding.identity}`);
-      if (conflictsWithReporting(grants.values(), digest, binding.identity, binding.taskId, binding.sessionId)) {
-        reject(response, 403, "The reporting credential conflicts with existing authority.");
-        return;
-      }
-      // Observe the pending reservation without authorizing any tools before the native claim commits.
-      if (request.method === "HEAD") {
-        response.writeHead(204, { "cache-control": "no-store", "x-praxis-reporting-proof":
-          reportingProof(binding.identity, binding.taskId, binding.sessionId) }).end();
-        return;
-      }
-      if (binding.dispatch !== 'unsubmitted') grant = { principalId, tokenDigest: digest, taskIds: [binding.taskId],
-        sessions: [{ sessionId: binding.sessionId, canReport: true }], actionKinds: [] };
+    const grants = token ? readGrants() : [];
+    const { binding, grant, conflict } = token ? credential(tokenDigest(token), grants) : {};
+    if (conflict) {
+      reject(response, 403, "The reporting credential conflicts with existing authority.");
+      return;
     }
-    if (grant === undefined) {
+    // Observe the pending reservation without authorizing any tools before the native claim commits.
+    if (binding && request.method === "HEAD") {
+      response.writeHead(204, { "cache-control": "no-store", "x-praxis-reporting-proof":
+        reportingProof(binding.identity, binding.taskId, binding.sessionId) }).end();
+      return;
+    }
+    if (!grant) {
       response.setHeader("WWW-Authenticate", "Bearer");
       reject(response, 401, "A valid Praxis MCP credential is required.");
       return;
     }
 
-    const mcp = makeMcp(options, grant, curator, Boolean(binding && binding.dispatch === 'queued'));
-    if (options.settingsPath && grant.settings) registerSettingsTools(mcp, options.settingsPath, grant.settings, answer);
+    const curator = readCurator(grants);
+    const authority = JSON.stringify([grant, curator, binding]);
+    const isCurrent = () => {
+      try {
+        const current = readGrants();
+        const admitted = credential(grant.tokenDigest, current);
+        return JSON.stringify([admitted.grant, readCurator(current), admitted.binding]) === authority;
+      } catch {
+        return false;
+      }
+    };
+    const mcp = makeMcp(options, grant, curator, binding?.dispatch === "queued", isCurrent);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     response.setHeader("Cache-Control", "no-store");
     response.once("close", () => { void mcp.close().catch(() => {}); });
