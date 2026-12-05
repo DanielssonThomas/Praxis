@@ -1,11 +1,12 @@
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { HermesRuntime } from "@praxis/hermes-runtime";
 import { principalIdSchema } from "@praxis/contracts";
 import { readSettings, settingsPath } from "@praxis/settings";
 import { OperationalStore } from "@praxis/state";
-import { createPraxisMcpServer, mcpAuthoritySchema } from "./index.js";
+import { createPraxisMcpServer, managerOwnerBinding, mcpAuthoritySchema } from "./index.js";
 import { MemoryError, ProjectMemory } from "./memory.js";
 import { loadSkillValidator } from "./skills-axiom.js";
 import { CuratedSkills } from "./skills.js";
@@ -14,6 +15,17 @@ const authorityFile = process.env.PRAXIS_MCP_CONFIG_FILE;
 if (!authorityFile) throw new Error("Set PRAXIS_MCP_CONFIG_FILE to the user-owned MCP authority file.");
 const config = mcpAuthoritySchema.parse(JSON.parse(await readFile(authorityFile, "utf8")));
 const memory = config.memory && new ProjectMemory(resolve(dirname(authorityFile), config.memory.directory));
+
+function managedNativeKey(path: string, origin: string, operatorDigest: string): string {
+  const info = lstatSync(path);
+  if (!info.isFile() || info.size > 1_048_576 || realpathSync.native(path) !== path) throw new Error("Unqualified managed connection.");
+  const state = JSON.parse(readFileSync(path, "utf8"));
+  if (state.schemaVersion !== 1 || state.prepared !== true || state.sharedCodexHome !== undefined ||
+      typeof state.operatorToken !== "string" || createHash("sha256").update(state.operatorToken).digest("hex") !== operatorDigest ||
+      origin !== `http://127.0.0.1:${state.manager?.port}/p/${state.managerProfile}` ||
+      !/^[A-Za-z0-9_-]{43}$/.test(state.manager?.gateway)) throw new Error("Unqualified managed connection.");
+  return state.manager.gateway;
+}
 
 async function manageMemory(args: string[]): Promise<void> {
   const [resource, operation, value] = args;
@@ -36,7 +48,6 @@ async function serve(): Promise<void> {
   const apiKey = process.env.PRAXIS_HERMES_API_KEY;
   if (Boolean(origin) !== Boolean(apiKey)) throw new Error("Set both PRAXIS_HERMES_ORIGIN and PRAXIS_HERMES_API_KEY to enable native inspection.");
 
-  const runtime = origin && apiKey ? new HermesRuntime({ origin, apiKey }) : undefined;
   const validate = config.skills && await loadSkillValidator(process.env.PRAXIS_AXIOM_ROOT ?? "");
   const database = resolve(config.database);
   const store = new OperationalStore(database);
@@ -63,8 +74,17 @@ async function serve(): Promise<void> {
   const workspaceManager = managedBoard
     ? principalIdSchema.safeParse(process.env.PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID).data : undefined;
   const workspaceBoard = managedBoard && identity && /^[0-9a-f]{64}$/.test(identity) ? { ...managedBoard, identity } : undefined;
+  const activationSecret = process.env.PRAXIS_MANAGED_ACTIVATION_KEY;
+  const managerConnection = root && origin && workspaceManager && workspaceBoard && activationSecret &&
+    /^[a-f0-9]{64}$/.test(activationSecret) && database === resolve(root, "operations.sqlite") &&
+    resolve(authorityFile!) === resolve(root, "authority.json") ? resolve(root, "connection.json") : undefined;
+  const ownerHandoff = managerConnection && workspaceManager && workspaceBoard && activationSecret ? {
+    binding: managerOwnerBinding(resolve(authorityFile!), database, workspaceBoard.identity, workspaceManager), secret: activationSecret,
+  } : undefined;
+  const runtime = origin && apiKey ? new HermesRuntime({ origin, apiKey: managerConnection && activationSecret
+    ? () => managedNativeKey(managerConnection, origin, activationSecret) : apiKey }) : undefined;
   const server = createPraxisMcpServer({
-    store, grants: config.grants, loadGrants, runtime, skills, managedReporting, managedBoard, workspaceManager, workspaceBoard,
+    store, grants: config.grants, loadGrants, ownerHandoff, runtime, skills, managedReporting, managedBoard, workspaceManager, workspaceBoard,
     memory: { service: memory, enabled: async () => (await readSettings(path)).memory.enabled },
     settingsPath: path,
   });

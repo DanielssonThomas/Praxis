@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import assert from "node:assert/strict";
 import { capturePreparedInput } from "./worker-checkpoint.js";
 import { createServer } from "node:http";
@@ -22,8 +22,8 @@ import {
 import type { Action, Event, SessionId, TaskId } from "@praxis/contracts";
 import { hermesAssignmentSchema, inspectNativeWorktree } from "@praxis/hermes-runtime";
 import type { HermesRuntime } from "@praxis/hermes-runtime";
-import { OperationalStoreError, workerReportPageSchema } from "@praxis/state";
-import type { OperationalStore } from "@praxis/state";
+import { desktopPresentationSchema, desktopTargetSchema, OperationalStoreError, workerReportPageSchema } from "@praxis/state";
+import type { DesktopPresentationRequest, OperationalStore } from "@praxis/state";
 import { z } from "zod";
 import { MemoryError, memoryId, recordMemorySchema, retrieveMemorySchema } from "./memory.js";
 import { ProjectMemory } from "./memory.js";
@@ -69,6 +69,10 @@ const grantSchema = z.strictObject({
   storageWorkspaces: z.array(workspaceIdSchema).max(16).refine(
     (ids) => new Set(ids).size === ids.length, "Storage workspace grants must be unique",
   ).optional(),
+  presentation: z.array(z.strictObject({ workspaceId: workspaceIdSchema,
+    targets: z.array(desktopTargetSchema).min(1).max(desktopTargetSchema.options.length)
+      .refine((targets) => new Set(targets).size === targets.length),
+  })).max(16).refine((scopes) => new Set(scopes.map(({ workspaceId }) => workspaceId)).size === scopes.length).optional(),
   canReviewSkills: z.boolean().optional(),
   settings: settingsGrantSchema.optional(),
   memoryProjects: z.array(z.strictObject({ projectId: memoryId, canWrite: z.boolean(), knowledge: knowledgeScopeSchema.optional() })).refine(
@@ -79,6 +83,17 @@ const grantSchema = z.strictObject({
 export { inspectWorkspaceWorker } from "./workspace-workers.js";
 export type McpGrant = z.infer<typeof grantSchema>;
 type Grant = McpGrant;
+
+export function desktopPresentationAllowed(store: OperationalStore, grant: Grant, input: DesktopPresentationRequest): boolean {
+  if (!grant.presentation?.some(({ workspaceId, targets }) => workspaceId === input.workspaceId && targets.includes(input.target))
+    || store.workspaces.snapshot().selected?.id !== input.workspaceId) return false;
+  if (!input.reviewId) return true;
+  const event = store.getEvent(input.reviewId);
+  const delegation = store.managerDelegations.request(input.reviewId);
+  return delegation?.workspaceId === input.workspaceId && event?.kind === "action.requested"
+    && event.details?.type === "action_request" && event.details.action.kind === "task.delegate"
+    && event.details.action.target.kind === "task" && event.details.action.target.id === delegation.taskId;
+}
 
 export const mcpGrantsSchema = z.array(grantSchema).min(1).refine(
   (grants) => new Set(grants.map(({ principalId }) => principalId)).size === grants.length
@@ -105,6 +120,7 @@ interface Options {
   store: OperationalStore;
   grants: unknown;
   loadGrants?: () => unknown;
+  ownerHandoff?: { binding: string; secret: string };
   runtime?: Pick<HermesRuntime, "inspectAssignment">;
   memory?: { service?: ProjectMemory; enabled: () => Promise<boolean> };
   skills?: { service: CuratedSkills; curatorPrincipalId: string };
@@ -120,6 +136,14 @@ class ToolError extends Error {
 
 function tokenDigest(token: string): string {
   return createHash("sha256").update(token).digest("hex");
+}
+
+export function managerOwnerBinding(authorityFile: string, database: string, board: string, principal: string): string {
+  return tokenDigest(JSON.stringify([authorityFile, database, board, principal]));
+}
+
+export function managerOwnerProof(binding: string, secret: string, challenge: string): string {
+  return createHmac("sha256", secret).update(JSON.stringify([binding, challenge])).digest("hex");
 }
 
 function submissionDigest(grant: Grant, submissionId: string): string {
@@ -282,6 +306,29 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     }
     return store.workspaces.storage.inspect(workspaceId);
   }));
+  if (grant.presentation?.length) {
+    const mayPresent = (input: DesktopPresentationRequest) => isCurrent() && desktopPresentationAllowed(store, grant, input);
+    const forbidden = () => new ToolError("forbidden", "The presentation is outside the principal's current workspace and target scope.");
+    mcp.registerTool("request_desktop_presentation", {
+      description: "Request an explicitly granted view, Activity panel or exact scoped Activity review in the open operator desktop.",
+      inputSchema: desktopPresentationSchema,
+      annotations: { idempotentHint: true },
+    }, (input) => answer(() => {
+      const owner = store.desktopPresentation;
+      const receipt = owner.submit(grant, input, () => mayPresent(input));
+      if (!receipt) throw forbidden();
+      return receipt;
+    }));
+    mcp.registerTool("read_desktop_presentation", {
+      description: "Read the current receipt for your exact desktop presentation request.",
+      inputSchema: z.strictObject({ workspaceId: workspaceIdSchema, submissionId: z.uuid() }),
+      annotations: { readOnlyHint: true },
+    }, ({ workspaceId, submissionId }) => answer(() => {
+      const receipt = store.desktopPresentation.read(grant, workspaceId, submissionId, mayPresent);
+      if (!receipt) throw forbidden();
+      return receipt;
+    }));
+  }
   mcp.registerTool("inspect_task", {
     description: "Read a task in the authenticated principal's scope.",
     inputSchema: z.strictObject({ taskId: taskIdSchema }),
@@ -410,7 +457,9 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     }));
   }
 
-  if (skills && curator) registerSkillTools(mcp, store, grant, curator, skills.service, answer);
+  if (skills && curator) registerSkillTools(mcp, store, grant, curator, skills.service, answer, () => {
+    if (!isCurrent()) throw changed();
+  });
 
   return mcp;
 }
@@ -428,7 +477,7 @@ export function queueSkillReview(store: OperationalStore, skills: CuratedSkills,
 }
 
 function registerSkillTools(mcp: McpServer, store: OperationalStore, grant: Grant, curator: Grant, skills: CuratedSkills,
-  answer: typeof answerTool): void {
+  answer: typeof answerTool, authorizeCommit: () => void): void {
   const canCurate = grant.principalId === curator.principalId;
   if (!canCurate && grant.sessions.some(({ canReport }) => canReport)) {
     mcp.registerTool("propose_skill", {
@@ -470,7 +519,7 @@ function registerSkillTools(mcp: McpServer, store: OperationalStore, grant: Gran
         + "Create and update require verified generic Markdown, owner and maintenance lifecycle. Update requires the current version.",
       inputSchema: decideProposalInputSchema,
       annotations: { idempotentHint: true },
-    }, (input) => answer(() => skills.decide(decideProposalSchema.parse(input), grant.principalId, grant.taskIds)));
+    }, (input) => answer(() => skills.decide(decideProposalSchema.parse(input), grant.principalId, grant.taskIds, undefined, authorizeCommit)));
   }
 
   if (grant.sessions.some(({ curatedSkills }) => curatedSkills?.length)) {
@@ -569,6 +618,14 @@ export function createPraxisMcpServer(options: Options) {
         return false;
       }
     };
+    const challenge = request.headers["x-praxis-owner-challenge"];
+    if (request.method === "HEAD" && options.loadGrants && options.ownerHandoff &&
+        grant.principalId === options.workspaceManager && typeof challenge === "string" && /^[a-f0-9]{64}$/.test(challenge)) {
+      if (!isCurrent()) return reject(response, 401, "The Manager authority changed.");
+      const { binding: ownerBinding, secret } = options.ownerHandoff;
+      response.writeHead(204, { "cache-control": "no-store", "x-praxis-owner-proof": managerOwnerProof(ownerBinding, secret, challenge) }).end();
+      return;
+    }
     const mcp = makeMcp(options, grant, curator, binding?.dispatch === "queued", isCurrent);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     response.setHeader("Cache-Control", "no-store");

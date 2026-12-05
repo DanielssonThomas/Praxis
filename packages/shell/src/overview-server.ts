@@ -46,6 +46,17 @@ const paneLimit = 10;
 const maximumPage = 0xffff_ffff;
 const invalidPage = "Supply a positive whole Overview page number.";
 const settledStatuses = new Set<RuntimeSessionSnapshot["status"]>(["completed", "failed", "stopped", "interrupted"]);
+
+function saveSettledUsage(store: OperationalStore, status: RuntimeSessionSnapshot["status"], usage: Usage) {
+  if (usage.metering !== "reported" || !settledStatuses.has(status)) return;
+  try {
+    store.recordUsageObservation(usage, new Date().toISOString());
+  } catch (error) {
+    return error instanceof OperationalStoreError && error.code === "identity_conflict"
+      ? "A local record conflicts with this Reports measurement."
+      : "Could not save runtime usage to Reports.";
+  }
+}
 type LoadCodex = () => Promise<readonly { assignment: WorkerAssignment; observation: WorkerObservation }[]>;
 interface OverviewOptions {
   store: OperationalStore;
@@ -133,7 +144,9 @@ export class OverviewService {
       if (session?.taskId !== taskId || task === undefined || seen.has(sessionId) || snapshot.data.taskId !== taskId
         || snapshot.data.sessionId !== sessionId || usage.data.sessionId !== sessionId || usage.data.id !== `usage_${runId}`) return [];
       seen.add(sessionId);
-      return [{ kind: "codex" as const, task, session, runId, snapshot: snapshot.data, usage: usage.data }];
+      const usageNotice = saveSettledUsage(store, snapshot.data.status, usage.data);
+      if (snapshot.data.status === "completed" && !usageNotice) return [];
+      return [{ kind: "codex" as const, task, session, runId, snapshot: snapshot.data, usage: usage.data, usageNotice }];
     });
     const worktrees = (await loadWorktrees?.().catch(() => []) ?? []).flatMap((entry) => {
       const task = store.getTask(entry.taskId);
@@ -201,17 +214,8 @@ export class OverviewService {
         observed = await this.#observe(pane.assignment, observation);
         control = controls.view(pane.binding, observed.availability === "available" && observed.snapshot.status === "running");
       }
-      let usageNotice: string | undefined;
-      if (observed.availability === "available" && observed.usage.metering === "reported"
-        && settledStatuses.has(observed.snapshot.status)) {
-        try {
-          store.recordUsageObservation(observed.usage, new Date().toISOString());
-        } catch (error) {
-          usageNotice = error instanceof OperationalStoreError && error.code === "identity_conflict"
-            ? "A local record conflicts with this Reports measurement."
-            : "Could not save runtime usage to Reports.";
-        }
-      }
+      const usageNotice = pane.kind === "codex" ? pane.usageNotice : observed.availability === "available"
+        ? saveSettledUsage(store, observed.snapshot.status, observed.usage) : undefined;
       return {
         task, session, sessionName: store.workerName(task, session), ticket, runtime: observed, usageNotice,
         highlighted: session.id === highlighted,
@@ -262,7 +266,7 @@ type DailyDispatchRoute = {
 };
 
 export async function overviewRoutesFromEnv(loadActivity?: () => Promise<ApprovalActivity[]>, loadCodex?: LoadCodex,
-    loadWorktrees?: LoadWorktrees, dailyDispatch?: DailyDispatchRoute) {
+    loadWorktrees?: LoadWorktrees, dailyDispatch?: DailyDispatchRoute, managerApiKey?: () => string) {
   const file = process.env.PRAXIS_MCP_CONFIG_FILE;
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
   const key = process.env.PRAXIS_HERMES_API_KEY;
@@ -288,7 +292,7 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
   };
   const guard = localOperatorGuard(digest);
   const store = new OperationalStore(database);
-  const runtime = new HermesRuntime({ origin, apiKey: key });
+  const runtime = new HermesRuntime({ origin, apiKey: managerApiKey ?? key });
   const controls = new SessionControlService({
     store, runtime,
     loadBinding: async (id) => {
