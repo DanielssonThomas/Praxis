@@ -176,3 +176,39 @@ test("legacy shared profiles both permit dispatch but only the proven Manager ho
   assert.equal(f.state.manager.dispatch, false);
   assert.equal(f.state.worker.dispatch, true);
 });
+
+test("a same-size substituted dormant queue invalidates the operator's reviewed snapshot", async () => {
+  const f = fixture();
+  f.state.queue = "original-board-and-queue";
+  const review = await f.review();
+  f.state.queue = "different-cards-at-the-same-count";
+  await assert.rejects(f.run(review.proof));
+  assert.deepEqual(f.operations, []);
+  assert.equal(f.phase, undefined);
+});
+
+test("dormant card changes after both owned pauses refuse the native stop", async () => {
+  const f = fixture();
+  f.state.queue = "initial-card-set";
+  const review = await f.review();
+  const pause = f.ports.native.pause;
+  f.ports.native.pause = async (...args) => {
+    await pause(...args);
+    if (args[0] === "worker") f.state.queue = "externally-changed-card-set";
+  };
+  await assert.rejects(f.run(review.proof));
+  assert.deepEqual(f.operations, ["pause:manager", "pause:worker"]);
+});
+
+test("an earlier idle-only approval cannot start changing a nonempty dormant queue after update", async () => {
+  const f = fixture();
+  const review = await f.review();
+  const originalPause = f.ports.native.pause;
+  f.ports.native.pause = async (...args) => {
+    await originalPause(...args);
+    f.state.claims.dormant = 1;
+    f.state.queue = "newly-observed-dormant-cards";
+  };
+  await assert.rejects(f.run(review.proof));
+  assert.deepEqual(f.operations, ["pause:manager"]);
+});
