@@ -16,7 +16,7 @@ from gateway.control_socket import identify_gateway, query_gateway_control
 from gateway.status import get_running_pid_identity_strict, _is_gateway_runtime_lock_active_strict
 from hermes_cli import kanban_db
 from hermes_cli.kanban_db_boards import list_boards
-from hermes_cli.kanban_db_dispatch import _worker_alive
+from hermes_cli.kanban_db_dispatch import _process_fingerprint, _worker_alive
 from hermes_cli.gateway_migrate import _home_env
 from hermes_cli.version_info import get_code_identity
 
@@ -47,7 +47,7 @@ def prepared_board_family(home):
     claims = {"active": 0, "queued": 0, "uncertain": 0}
     family = []
     statuses = tuple(sorted(kanban_db.VALID_STATUSES))
-    for board in list_boards(include_archived=False):
+    for board in list_boards(include_archived=True):
         slug = board["slug"]
         path = physical(kanban_db.kanban_db_path(slug))
         if not path.is_relative_to(home):
@@ -56,11 +56,18 @@ def prepared_board_family(home):
         # Match the native dispatcher's whole board family. A locked or unsupported schema is
         # unavailable rather than a zero count. No task rows or runtime details leave this helper.
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1.5)) as db:
+            db.row_factory = sqlite3.Row
             db.execute("BEGIN")
             claims["active"] += db.execute(
                 "SELECT count(*) FROM task_runs WHERE status = 'running' OR (ended_at IS NULL AND claim_lock IS NOT NULL)"
             ).fetchone()[0]
-            claims["queued"] += db.execute("SELECT count(*) FROM tasks WHERE status = 'ready'").fetchone()[0]
+            if not board.get("archived"):
+                claims["queued"] += db.execute(
+                    "SELECT count(*) FROM tasks WHERE status IN ('todo','ready','scheduled')"
+                ).fetchone()[0]
+                for blocked in db.execute("SELECT id FROM tasks WHERE status = 'blocked'"):
+                    if kanban_db._parents_satisfied(db, blocked["id"]) and not kanban_db._has_sticky_block(db, blocked["id"]):
+                        claims["uncertain"] += 1
             claims["uncertain"] += db.execute(
                 "SELECT count(*) FROM tasks WHERE status = 'running' OR claim_lock IS NOT NULL "
                 "OR claim_expires IS NOT NULL OR current_run_id IS NOT NULL OR status NOT IN (" +
@@ -69,6 +76,8 @@ def prepared_board_family(home):
             for pid, started in db.execute("SELECT DISTINCT worker_pid, worker_started_at FROM task_runs WHERE worker_pid IS NOT NULL"):
                 if _worker_alive(pid, started):
                     claims["active"] += 1
+                elif psutil.pid_exists(pid) and _process_fingerprint(pid) is None:
+                    claims["uncertain"] += 1
         if file_identity(physical(path)) != identity:
             raise ValueError("The physical Kanban board changed.")
         family.append([slug, identity])
