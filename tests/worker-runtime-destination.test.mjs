@@ -1,0 +1,38 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+const enabled = process.platform === "win32" && process.arch === "x64";
+
+test("the approved runtime destination is tied to the exact physical folder and signed local operator", { skip: !enabled }, async (t) => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), "praxis-runtime-destination-")));
+  t.after(() => rm(temp, { recursive: true, force: true, maxRetries: 3 }));
+  const setup = join(temp, "setup"), volume = join(temp, "operator-choice");
+  await Promise.all([mkdir(setup), mkdir(volume)]);
+  const state = {
+    binary: "installed-upstream-hermes.exe", managerProfile: "praxis-manager", manager: { port: 24562 }, prepared: true,
+    operatorToken: randomBytes(32).toString("base64url"),
+  };
+  await writeFile(join(volume, "protected.txt"), "preserve the existing file");
+  const { reviewWorkerRuntimeDestination, approveWorkerRuntimeDestination } = await import("../scripts/desktop-setup-runtime-destination.mjs");
+  const review = await reviewWorkerRuntimeDestination(setup, state, volume);
+  assert.equal(review.directory, volume);
+  assert.match(review.availableBytes, /^[0-9]+$/);
+  assert.ok(BigInt(review.temporaryPeakBytes) >= BigInt(review.requiredBytes));
+  assert.equal((await approveWorkerRuntimeDestination(setup, state, review.approval)).directory, volume);
+  const tampered = review.approval.slice(0, -1) + (review.approval.endsWith("a") ? "b" : "a");
+  await assert.rejects(approveWorkerRuntimeDestination(setup, state, tampered));
+  await assert.rejects(approveWorkerRuntimeDestination(setup, { ...state, operatorToken: randomBytes(32).toString("base64url") }, review.approval));
+  const junction = join(temp, "redirected");
+  await symlink(volume, junction, "junction");
+  await assert.rejects(reviewWorkerRuntimeDestination(setup, state, junction));
+  const previous = join(temp, "previous-folder");
+  assert.equal(await realpath(volume), volume);
+  await rename(volume, previous);
+  await mkdir(volume);
+  await assert.rejects(approveWorkerRuntimeDestination(setup, state, review.approval));
+  assert.equal(await readFile(join(previous, "protected.txt"), "utf8"), "preserve the existing file");
+});
