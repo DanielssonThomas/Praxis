@@ -33,6 +33,7 @@ export async function startPackagedCodexProvider(t, { brief, file, initial, deli
   let emittedOutput = false;
   let failure;
   let failurePhase;
+  let editFailure;
   const server = createServer(async (request, response) => {
     let phase = "request contract";
     try {
@@ -48,7 +49,21 @@ export async function startPackagedCodexProvider(t, { brief, file, initial, deli
       response.write(frame({ type: "response.created", response: { id } }));
       if (outcome) {
         phase = "worker edit result";
-        assert.ok(JSON.stringify(outcome.output).includes(marker), "The native Code Mode edit did not return its marker.");
+        const output = JSON.stringify(outcome.output) ?? "";
+        if (!output.includes(marker)) {
+          const knownFailures = [
+            ["sandbox setup", /bwrap|bubblewrap|user namespace|sandbox initialization|landlock/i],
+            ["permission denied", /permission denied|operation not permitted/i],
+            ["missing executable", /command not found|spawn.*ENOENT/i],
+            ["unavailable tool", /not a function|unknown tool|tool.*unavailable/i],
+            ["missing source", /no such file|Exact staged source missing/i],
+            ["source differed", /Unexpected staged content/],
+            ["edit failed", /Scoped edit failed/],
+            ["tool result shape", /undefined|TypeError/],
+          ];
+          editFailure = knownFailures.find(([, match]) => match.test(output))?.[0] ?? "unclassified";
+          assert.fail("The native Code Mode edit did not return its marker.");
+        }
         const item = { id: "message-packaged-codex", type: "message", role: "assistant", status: "completed",
           content: [{ type: "output_text", text: emitted, annotations: [] }],
         };
@@ -72,7 +87,12 @@ export async function startPackagedCodexProvider(t, { brief, file, initial, deli
         const edit = "printf '%s\\n' " + JSON.stringify(delivered.trimEnd()) + " > " + file;
         const input = [
           "const before = await tools.exec_command({cmd:" + JSON.stringify(read) + "});",
-          "if (before.exit_code !== 0 || before.output.trim() !== " + JSON.stringify(initial.trim()) + ") throw new Error('Exact staged source missing.');",
+          "if (before.exit_code !== 0) {",
+          "  if (/bwrap|bubblewrap|user namespace|landlock/i.test(before.output)) throw new Error('Sandbox initialization failed.');",
+          "  if (/permission denied|operation not permitted/i.test(before.output)) throw new Error('Permission denied.');",
+          "  throw new Error('Exact staged source missing.');",
+          "}",
+          "if (before.output.trim() !== " + JSON.stringify(initial.trim()) + ") throw new Error('Unexpected staged content.');",
           "const result = await tools.exec_command({cmd:" + JSON.stringify(edit) + "});",
           "if (result.exit_code !== 0) throw new Error('Scoped edit failed.');",
           "text(" + JSON.stringify(marker) + ");",
@@ -109,7 +129,7 @@ export async function startPackagedCodexProvider(t, { brief, file, initial, deli
   return {
     truncatedOutput: emitted.slice(-runtimeOutputLimit),
     finish: finish.resolve,
-    diagnostic: () => ({ launches, emittedOutput, failurePhase }),
+    diagnostic: () => ({ launches, emittedOutput, failurePhase, editFailure }),
     assertLaunches(expected) {
       if (failure) throw failure;
       assert.equal(launches, expected, "Unexpected number of native Codex launches.");
