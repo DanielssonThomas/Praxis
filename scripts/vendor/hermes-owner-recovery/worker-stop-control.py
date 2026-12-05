@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import contextmanager
+import hashlib
 import json
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from hermes_cli.gateway_runtime import discover_gateway_endpoint
 from hermes_cli.kanban_db import _latest_event
 from hermes_cli.kanban_db_connect import _try_lock_nb, _unlock
 from hermes_cli.praxis_owner_stop import (accepted_stop, read_stop_request, reconcile_stop,
-                                         record_stop_accepted, reserve_stop, stop_scope_is_live)
+                                         record_stop_accepted, reserve_stop, stop_process_identity, stop_scope_is_live)
 from hermes_cli.profiles import resolve_profile_env
 from persistence_assembly import open_persistence_reader, profile_scope, store_location
 
@@ -39,6 +40,24 @@ def _session_evidence(conn, board_name, scope):
         return None, None
     return profile, dict(session=native.target_session_id, admission=native.admission_id,
                          generation=native.generation, epoch=native.owner_epoch, status=native.status, outcome=native.outcome)
+
+
+def reviewed_stop_scope(conn, board_name, card, run):
+    """Prepare immutable native review facts without claiming or stopping work."""
+    _, native = _session_evidence(conn, board_name, {"card": card, "run": run})
+    task = conn.execute("SELECT claim_lock FROM tasks WHERE id=? AND current_run_id=?", (card, run)).fetchone()
+    if not task or not isinstance(task["claim_lock"], str) or not native or native["status"] != "started":
+        return {"denied": "active-run"}
+    claim = task["claim_lock"]
+    identity = stop_process_identity(conn, card, run, claim)
+    board = next(row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main")
+    if not identity:
+        return {"denied": "identity"}
+    scope = dict(board=str(Path(board).resolve(strict=True)), card=card, run=run, generation=native["generation"],
+                 epoch=native["epoch"], claim=hashlib.sha256(claim.encode("utf-8")).hexdigest(), identity=identity)
+    if not stop_scope_is_live(conn, scope):
+        return {"denied": "active-run"}
+    return scope
 
 
 @contextmanager
