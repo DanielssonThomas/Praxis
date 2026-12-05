@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { access, mkdtemp, mkdir, readFile, realpath, rename, rm, rmdir, symlink, writeFile } from "node:fs/promises";
@@ -80,6 +80,71 @@ async function workspaceFixture(t) {
   ]);
   return { root, database, settings, authority, start: (preload, desktop) => startHost(root, hosts, preload, desktop) };
 }
+
+test("native desktop status admits an established existing checkout while first-run enrollment is pending", async (t) => {
+  const { root, database, authority, start } = await workspaceFixture(t);
+  const preload = join(root, "enrollment-connection.mjs");
+  await writeFile(preload, `
+    import { registerHooks } from "node:module";
+    process.env.PRAXIS_MANAGED_HOME = process.env.HOME;
+    registerHooks({
+      resolve(specifier, context, next) {
+        if (!specifier.endsWith("/setup/desktop-setup-runtime.mjs")) return next(specifier, context);
+        const source = "export const restoreDesktopConnection = () => ({ enrollWorkspace: true, ready: async () => true });";
+        return { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(source) };
+      },
+    });
+  `);
+  let host = await start(preload);
+  const pending = async () => (await (await host.status()).json()).workspaceEnrollmentPending;
+  assert.equal(await pending(), true, "First-run without a selected workspace stays in Setup");
+
+  const create = async (name, mode) => {
+    const response = await host.request("/create", { name, kind: "personal", mode, root: join(root, name) });
+    assert.equal(response.status, 200);
+    return (await response.json()).selected;
+  };
+  const first = await create("First", "new");
+  assert.equal(await pending(), true);
+  const existing = await create("Existing", "existing");
+  assert.equal(await pending(), true, "An incomplete existing workspace stays in Setup");
+  const checkout = join(existing.root, "project");
+  execFileSync("git", ["init", "--quiet", "--template=", checkout]);
+  const scanId = randomUUID();
+  const scan = await host.request("/discovery/scan", { id: existing.id, scanId, roots: [checkout] });
+  assert.equal(scan.status, 200);
+  const { candidates } = await scan.json();
+  assert.equal(candidates.length, 1);
+  assert.equal((await host.request("/discovery/register", {
+    id: existing.id, scanId, entries: [{ candidate: candidates[0].key, alias: "project" }],
+  })).status, 200);
+  assert.equal(await pending(), false, "A physical registered existing checkout can enter the desktop");
+
+  await host.close();
+  host = await start(preload);
+  assert.equal(await pending(), false, "Desktop reconnect reads the same established workspace");
+  const select = async (id) => assert.equal((await host.request("/select", { id })).status, 200);
+  await select(first.id);
+  assert.equal(await pending(), true, "Prior access cannot cross into pending new-workspace enrollment");
+  await select(existing.id);
+  const original = join(existing.root, "moved-project");
+  await rename(checkout, original);
+  execFileSync("git", ["init", "--quiet", "--template=", checkout]);
+  assert.equal(await pending(), true, "A replacement Git checkout cannot stand in for registered identity");
+  await rename(checkout, join(existing.root, "replacement-project"));
+  await rename(original, checkout);
+  assert.equal(await pending(), false);
+  const authorityPath = join(root, "authority.json");
+  await writeFile(authorityPath, JSON.stringify({ ...JSON.parse(authority), database: join(root, "unrelated.sqlite") }));
+  assert.equal(await pending(), true, "Existing access cannot cross into another authority database");
+  await writeFile(authorityPath, authority);
+  assert.equal(await pending(), false);
+  await rename(join(existing.root, "praxis", "cache"), join(existing.root, "missing-cache"));
+  assert.equal(await pending(), true, "A missing managed location invalidates existing workspace access");
+  const store = new OperationalStore(database);
+  try { assert.equal(store.workspaces.enrollmentPending(), true); }
+  finally { store.close(); }
+});
 
 test("the native host keeps workspace roots, initial mode, deferred discovery and selection across restart", { timeout: 15_000 }, async (t) => {
   const { root, database, settings, authority, start } = await workspaceFixture(t);
