@@ -7,3 +7,12 @@ button { margin-inline-end:.65rem; cursor:pointer; } dt { font-weight:600; } dd 
 .journal summary { cursor: pointer; font-weight: 600; }
 .journal p, .timeline p { margin-block: .35rem; }
 .timeline h2 span { font-size: .75em; }
+.plan-header.pinned {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  padding-block: .4rem;
+  background: var(--surface);
+}
+.plan-header.pinned h1 { margin-block: .35rem; font-size: 1.25rem; }
+.now { margin-block: .4rem 0; border-inline-start: .2rem solid var(--accent); padding-inline-start: .65rem; }

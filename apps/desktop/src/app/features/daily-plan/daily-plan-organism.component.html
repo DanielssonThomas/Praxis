@@ -1,13 +1,32 @@
-<header><h1 #heading tabindex="-1">Daily plan</h1><a [routerLink]="['/', origin]">Back to {{ origin === 'manager' ? 'Manager' : 'Overview' }}</a></header>
-<p>Opening a ticket does not reserve a lane or start work.</p>
+<div class="plan-header" [class.pinned]="embedded()">
+  <header>
+    <h1 #heading tabindex="-1">Daily plan</h1>
+    @if (embedded()) {
+      <button praxisButton type="button" (click)="dismissed.emit()">Close daily plan</button>
+    } @else {
+      <a [routerLink]="['/', origin()]">Back to {{ origin() === 'manager' ? 'Manager' : 'Overview' }}</a>
+    }
+  </header>
+  @if (embedded() && plan(); as view) {
+    <p class="now"><strong>Current time</strong> · <time [attr.datetime]="currentTime().iso">{{ currentTime().label }}</time> ({{ view.zone }})</p>
+  }
+</div>
+@if (!embedded()) { <p>Opening a ticket does not reserve a lane or start work.</p> }
 @if (plan(); as view) {
-  <p>{{ view.workspace }} · {{ view.day }} ({{ view.zone }}) · Remaining budget: {{ view.budget }}</p>
+  @if (embedded()) {
+    <p>{{ view.workspace }} · Plan window {{ view.day }} · Budget remaining {{ view.budget }}</p>
+  } @else {
+    <p>{{ view.workspace }} · {{ view.day }} ({{ view.zone }}) · Remaining budget: {{ view.budget }}</p>
+  }
   @for (lane of lanes(); track lane[0]) {
     <section><h2>{{ lane[0] }}</h2><ol>
     @for (ticket of lane[1]; track ticket.id) {
       <li><button type="button" [attr.aria-pressed]="selected() === ticket.id" (click)="selected.set(ticket.id)">{{ ticket.title }}</button>
       <strong>{{ ticket.decision }}</strong>
-      @if (!ticket.dispatchReceipt) { · {{ ticket.start ?? 'Start not established' }} → {{ ticket.finish ?? 'Finish not established' }} }
+      @if (!ticket.dispatchReceipt) {
+        · @if (embedded() && ticket.finish) { Forecast: }
+        {{ ticket.start ?? 'Start not established' }} → {{ ticket.finish ?? 'Finish not established' }}
+      }
       <p>{{ ticket.reason }}</p></li>
     }</ol></section>
   } @empty { <p>No bound planning tickets observed in this workspace.</p> }
@@ -16,7 +35,7 @@
       <h2>{{ ticket.title }}</h2><p>{{ ticket.id }} · {{ ticket.lane }}</p>
       <dl><dt>Baseline forecast</dt><dd>{{ ticket.baseline }}</dd><dt>Revised forecast</dt><dd>{{ ticket.revised }}</dd>
       @if (!ticket.dispatchReceipt) {
-        <dt>Expected finish</dt><dd>{{ ticket.finish ?? 'Not established' }}</dd><dt>Blocker</dt><dd>{{ ticket.blocker ?? 'No identified blocker' }}</dd>
+        <dt>Expected finish (forecast)</dt><dd>{{ ticket.finish ?? 'Not established' }}</dd><dt>Blocker</dt><dd>{{ ticket.blocker ?? 'No identified blocker' }}</dd>
       }
       <dt>Decision</dt><dd>{{ ticket.decision }} · {{ ticket.reason }}</dd><dt>Next-day carry-over</dt><dd>{{ ticket.carry }}</dd></dl>
       @if (ticket.dispatch) {
@@ -24,20 +43,23 @@
       }
       @if (ticket.dispatchReceipt; as receipt) {
         <p>Original Hermes card {{ receipt.card }} @if (receipt.runId) { · Run {{ receipt.runId }} }</p>
-        <button type="button" (click)="openActivity()">Open Activity</button>
+        <button type="button" (click)="activityRequested.emit()">Open Activity</button>
       }
-      <button type="button" [disabled]="requesting()" (click)="load()">Refresh plan</button>
+      @if (!embedded()) { <button type="button" [disabled]="requesting()" (click)="load()">Refresh plan</button> }
       @if (dispatchNotice()) { <p role="status">{{ dispatchNotice() }}</p> }
     } @else { <p>Select a ticket for its forecast and decision.</p> }
   </section>
   @if (view.timeline?.length) {
     <section aria-labelledby="daily-native-timeline">
-      <h2 id="daily-native-timeline">Native run timeline <span>(UTC)</span></h2>
+      <h2 id="daily-native-timeline">
+        @if (embedded()) { Observed native runs <span>({{ view.zone }})</span> }
+        @else { Native run timeline <span>(UTC)</span> }
+      </h2>
       <ol class="timeline">
         @for (run of view.timeline; track run.id) {
           <li><strong>{{ run.title }}</strong> · {{ run.lane }} · {{ run.card }} · Run {{ run.runId }}
-            <p>Started <time [attr.datetime]="run.startedAt">{{ run.startedAt }}</time>
-              @if (run.endedAt) { · Finished <time [attr.datetime]="run.endedAt">{{ run.endedAt }}</time> }
+            <p>Started <time [attr.datetime]="run.startedAt">{{ displayObservedTime(run.startedAt) }}</time>
+              @if (run.endedAt) { · Finished <time [attr.datetime]="run.endedAt">{{ displayObservedTime(run.endedAt) }}</time> }
             </p>
           </li>
         }
@@ -69,3 +91,4 @@
     </details>
   }
 } @else { <p role="status">{{ status() }}</p> }
+@if (embedded()) { <button praxisButton type="button" [disabled]="requesting()" (click)="load()">Refresh plan</button> }

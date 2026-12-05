@@ -25,6 +25,7 @@ const slashCommands = [
   { id: "reset", label: "Start a fresh Manager conversation", short: undefined, command: { kind: "manager-reset" } as const },
   { id: "init", label: "Refresh workspace knowledge", short: undefined, command: { kind: "manager-prompt", text: "/init" } as const },
   { id: "tools", label: "Hermes toolsets", short: undefined, command: { kind: "manager-toolsets" } as const },
+  { id: "daily", label: "Open the plan beside Manager chat", short: undefined, command: { kind: "manager-daily-plan" } as const },
   { id: "update", label: "Update Praxis", short: undefined, command: { kind: "update" } as const },
   { id: "help", label: "Command help", short: "h", command: { kind: "help" } as const },
 ];

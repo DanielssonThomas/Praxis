@@ -27,6 +27,12 @@
       }
     </div>
   </main>
+  @if (dailyPlanOpen()) {
+    <aside class="daily-plan-panel" aria-label="Daily plan" (keydown.escape)="closeDailyPlan()">
+      <praxis-daily-plan origin="manager" [embedded]="true" (dismissed)="closeDailyPlan()"
+        (activityRequested)="activity.opened.set(true)" />
+    </aside>
+  }
   @if (activityVisible() && activity.supported) {
     @let interactive = activity.opened() && !setupBusy();
     <praxis-activity-panel [class.open]="activity.opened()" [historyOnly]="!access.open()"
