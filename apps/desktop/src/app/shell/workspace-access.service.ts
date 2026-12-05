@@ -36,7 +36,8 @@ export class WorkspaceAccessService {
         return;
       }
 
-      const retain = this.canRetainOverview() && this.operator.isManaged("overview") && this.operator.overviewAuthorizationVerified();
+      // Observe verified access before consulting the nonreactive scope.
+      const retain = this.canRetainOverview() && this.operator.overviewAuthorizationVerified() && this.operator.isManaged("overview");
       if (phase === "workspace" && status !== "connected") {
         if (status === "unavailable" && retain && this.overviewWorkspace) this.phase.set("reconnecting");
         else this.returnToSetup();
