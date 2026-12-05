@@ -170,13 +170,14 @@ export class HermesTriageOwner {
     return { available: false as const, reason: archiveUnavailable };
   }
 
-  async archiveSettled(admission: HermesArchiveAdmission): Promise<z.infer<typeof archiveResult>> {
+  async archiveSettled(admission: HermesArchiveAdmission, authorize: () => void | Promise<void>): Promise<z.infer<typeof archiveResult>> {
     const owner = await this.#qualifiedPackage();
     if (!owner?.archive) return { unavailable: archiveUnavailable };
     const validated = archiveAdmission.safeParse(admission);
     if (!validated.success) return { denied: "descriptor" };
     const input = JSON.stringify(validated.data);
     if (Buffer.byteLength(input, "utf8") > 131_072) return { denied: "descriptor" };
+    await authorize();
     try {
       const result = archiveResult.parse(await this.#invoke(owner, ["--archive-settled"], input));
       if ("archived" in result && !matchesArchiveReceipt(result, validated.data)) return unresolved;

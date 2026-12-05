@@ -14,9 +14,10 @@ pub(crate) async fn unlock_manager(
     client: State<'_, HostClient>,
     host: State<'_, ManagedHost>,
     sessions: State<'_, OperatorSessions>,
+    streams: State<'_, ManagerStreams>,
     token: String,
 ) -> Result<ManagerHistory, WorkflowError> {
-    manager::unlock(&client, &host, &sessions, &token).await
+    manager::unlock(&client, &host, &sessions, &streams, &token).await
 }
 
 #[tauri::command]
@@ -59,6 +60,7 @@ pub(crate) fn lock_manager(
     streams: State<'_, ManagerStreams>,
 ) {
     sessions.clear(manager::SCOPE);
+    streams.observe_reset_generation(None);
     streams.disconnect();
 }
 
