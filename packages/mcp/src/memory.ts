@@ -144,9 +144,10 @@ export class ProjectMemory {
     this.#directory = resolve(directory);
   }
 
-  async record(input: z.infer<typeof recordMemorySchema>) {
+  async record(input: z.infer<typeof recordMemorySchema>, authorizeWrite?: () => void) {
     const { projectId, noteId, title, body, kind, verification, relatedNoteIds } = input;
     const outcome = await this.#serialize(true, (root) => {
+      authorizeWrite?.();
       const directory = join(root, projectId);
       mkdirSync(directory, { recursive: true, mode: 0o700 });
       directoryExists(directory);
@@ -171,6 +172,7 @@ export class ProjectMemory {
       try {
         try { writeFileSync(descriptor, markdown, { flush: true }); } finally { closeSync(descriptor); }
         // Publish a complete file without replacing any existing note, including manually created files.
+        authorizeWrite?.();
         linkSync(temporary, filename);
       } catch (error) {
         if (errorCode(error, "EEXIST")) throw new MemoryError("identity_conflict", "This note ID already exists.");
