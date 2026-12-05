@@ -166,3 +166,13 @@ test("a lost resume reply cannot repeat publication or remove another intent's p
   assert.deepEqual(f.operations.slice(-3), ["publish", "resume:worker", "resume:manager"]);
   assert.equal(f.phase, "complete");
 });
+
+test("legacy shared profiles both permit dispatch but only the proven Manager holds the singleton", async () => {
+  const f = fixture();
+  f.state.worker.dispatch = true;
+  const plan = await f.review();
+  const receipt = await f.run(plan.proof);
+  assert.deepEqual(receipt, { board: f.state.board, dispatcher: "owned-worker" });
+  assert.equal(f.state.manager.dispatch, false);
+  assert.equal(f.state.worker.dispatch, true);
+});

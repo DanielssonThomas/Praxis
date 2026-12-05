@@ -100,6 +100,7 @@ export class DesktopBridge {
   readonly managerCatalog = commands.managerCatalog;
   readonly readManagerBriefing = commands.readManagerBriefing;
   readonly confirmManagerBriefing = commands.confirmManagerBriefing;
+  readonly managerDispatcherTransfer = commands.managerDispatcherTransfer;
   readonly lockManager = commands.lockManager;
   readonly resetManager = commands.resetManager;
   readonly unlockOverview = commands.unlockOverview;

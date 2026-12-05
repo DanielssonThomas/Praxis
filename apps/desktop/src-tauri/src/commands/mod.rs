@@ -44,6 +44,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             manager::manager_catalog,
             manager_briefing::read_manager_briefing,
             manager_briefing::confirm_manager_briefing,
+            manager::manager_dispatcher_transfer,
             manager::manager_workflow,
             manager::manager_delegation,
             manager::lock_manager,

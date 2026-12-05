@@ -16,11 +16,11 @@ function idleRole(owner) {
 }
 
 function originalOwners(state) {
-  requireEvidence(typeof state.board === "string" && state.board.length > 0 &&
+  requireEvidence(state && typeof state.board === "string" && state.board.length > 0 &&
     state.dispatcher === "manager" && idleBoard(state));
   const { manager, worker } = state;
   requireEvidence(manager.binding !== worker.binding && manager.incarnation !== worker.incarnation &&
-    manager.dispatch === true && worker.dispatch === false);
+    manager.dispatch === true && typeof worker.dispatch === "boolean");
   for (const owner of [manager, worker]) {
     requireEvidence(typeof owner.binding === "string" && owner.binding.length > 0 &&
       typeof owner.incarnation === "string" && owner.incarnation.length > 0 &&
@@ -29,7 +29,7 @@ function originalOwners(state) {
   return {
     board: state.board,
     manager: { binding: manager.binding, incarnation: manager.incarnation },
-    worker: { binding: worker.binding, incarnation: worker.incarnation },
+    worker: { binding: worker.binding, incarnation: worker.incarnation, dispatch: worker.dispatch },
   };
 }
 
@@ -86,7 +86,7 @@ export async function applyDispatcherTransfer({ id, scope, proof }, { journal, v
     async function read() {
       const state = await native.read();
       authorize();
-      requireEvidence(state.board === intent.owners.board &&
+      requireEvidence(state && state.board === intent.owners.board &&
         state.manager.binding === intent.owners.manager.binding && state.worker.binding === intent.owners.worker.binding);
       for (const owner of [state.manager, state.worker]) {
         requireEvidence(owner.pause === undefined || owner.pause === id);
@@ -108,7 +108,7 @@ export async function applyDispatcherTransfer({ id, scope, proof }, { journal, v
         requireEvidence(idleBoard(state) && state.dispatcher === "manager" &&
           originalRole(state, intent, "manager") && state.manager.state === "ready" &&
           originalRole(state, intent, "worker") && state.worker.state === "ready" &&
-          state.manager.dispatch === true && state.worker.dispatch === false);
+          state.manager.dispatch === true && state.worker.dispatch === intent.owners.worker.dispatch);
         if (state[which].pause === undefined) await native.pause(which, id, guard(state));
       }
       requireEvidence(holdsPause(await read(), intent));

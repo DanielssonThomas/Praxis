@@ -10,11 +10,12 @@ import { ManagerDelegationOrganism } from "./delegation/manager-delegation-organ
 import { ManagerBriefingMolecule } from "./briefing/manager-briefing-molecule.component";
 import { ManagerService } from "./manager.service";
 import { ActivatedRoute, RouterLink } from '@angular/router';
+import { DispatcherTransferMolecule } from "./dispatcher-transfer/dispatcher-transfer-molecule.component";
 import { WorkflowOrganism } from "./workflow/workflow-organism.component";
 
 @Component({
   selector: "praxis-manager",
-  imports: [ManagerBriefingMolecule, ButtonAtom, RouterLink, OperatorUnlockMolecule, ManagerConversationOrganism, ManagerDelegationOrganism, WorkflowOrganism, TicketIntakeMolecule],
+  imports: [ManagerBriefingMolecule, ButtonAtom, RouterLink, OperatorUnlockMolecule, ManagerConversationOrganism, ManagerDelegationOrganism, DispatcherTransferMolecule, WorkflowOrganism, TicketIntakeMolecule],
   templateUrl: "./manager-template.component.html",
   styleUrl: "./manager-template.component.css",
 })

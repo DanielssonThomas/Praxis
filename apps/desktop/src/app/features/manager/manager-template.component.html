@@ -46,6 +46,9 @@
         <section class="manager-tools" aria-label="Manager operations">
           @if (manager.verifiedManagerVisit()) {
             <praxis-manager-workflow [workspaceId]="manager.verifiedWorkspaceId()" />
+            @if (manager.verifiedWorkspaceId(); as workspaceId) {
+              <praxis-dispatcher-transfer [workspaceId]="workspaceId" [managerBusy]="manager.active()" />
+            }
             <praxis-manager-delegation [workspaceId]="manager.verifiedWorkspaceId()" [heldTicket]="heldTicket()" />
           }
           <button praxisButton type="button" id="manager-lock" (click)="manager.lock()">Lock manager</button>
