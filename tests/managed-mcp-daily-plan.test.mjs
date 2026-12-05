@@ -158,6 +158,11 @@ test("the detached managed layout scopes worker review and retains the native Ma
   const changedDecision = await decideStorage({ ...approval, receiptId: secondReview.receiptId, digest: secondReview.digest });
   assert.equal((await changedDecision.json()).receipts[0].state, "changed");
   assert.equal((await observation()).current.scanId, newer);
+  const deniedReview = (await storageRequest(managerClient, { ...requestedStorage, submissionId: "event_storage_review_denied" })).structuredContent;
+  assert.equal(deniedReview.state, "pending");
+  const deniedDecision = await decideStorage({ ...approval, receiptId: deniedReview.receiptId, digest: deniedReview.digest, choice: "deny" });
+  assert.equal((await deniedDecision.json()).receipts[0].state, "denied");
+  assert.equal((await observation()).current.scanId, newer);
 
   const tool = "request_prepared_worker_review";
   assert.ok((await managerClient.listTools()).tools.some(({ name }) => name === tool));
