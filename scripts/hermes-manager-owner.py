@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import sys
+from tempfile import NamedTemporaryFile
 
 from gateway.control_socket import identify_gateway, query_gateway_control, request_unserve_profile, request_serve_profile_hot
 from gateway.status import get_running_pid_identity_strict, _is_gateway_runtime_lock_active_strict
@@ -19,6 +20,23 @@ from hermes_cli.version_info import get_code_identity
 
 def fingerprint(*values):
     return sha256(json.dumps(values, separators=(",", ":")).encode()).hexdigest()
+
+
+def owned_receipt(path, intent):
+    return bool(intent and not path.is_symlink() and path.is_file() and path.stat().st_size == len(intent)
+                and path.read_text(encoding="utf-8") == intent)
+
+
+def publish_park_marker(marker, intent):
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=marker.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        handle.write(intent)
+        handle.flush()
+        os.fsync(handle.fileno())
+    try:
+        os.link(temporary, marker)
+    finally:
+        temporary.unlink()
 
 
 def observe(home, name, profile, intent):
@@ -46,13 +64,23 @@ def observe(home, name, profile, intent):
     if home not in served:
         return None
     parked = profile_is_parked(profile)
-    if parked and profile not in served and not _is_gateway_runtime_lock_active_strict(profile / "gateway.lock"):
-        marker = parked_marker_path(profile)
-        if intent and (marker.is_symlink() or marker.stat().st_size != len(intent) or marker.read_text(encoding="utf-8") != intent):
+    marker = parked_marker_path(profile)
+    serving = profile / ".praxis-manager-serving"
+    if intent and serving.exists() and not owned_receipt(serving, intent):
+        return None
+    if parked:
+        if intent and not owned_receipt(marker, intent):
             return None
-        state = "parked"
-    elif not parked and profile in served:
+        if profile in served and intent:
+            state = "parking"
+        elif profile not in served and not _is_gateway_runtime_lock_active_strict(profile / "gateway.lock"):
+            state = "parked"
+        else:
+            return None
+    elif profile in served:
         state = "served"
+    elif owned_receipt(serving, intent):
+        state = "serving"
     else:
         return None
     work = query_gateway_control(home, "active-work", params={"profile": name})
@@ -85,17 +113,22 @@ def run(request):
         if not intent or any(actual[key] != expected.get(key) for key in ("binding", "incarnation")):
             return None
         marker = parked_marker_path(profile)
-        if operation == "park" and actual["state"] == "served" and actual["idle"]:
+        serving = profile / ".praxis-manager-serving"
+        if operation == "park" and actual["state"] in ("served", "parking") and actual["idle"]:
             # Hermes keeps this profile out of periodic rescans while the marker exists.
             # The contents identify this handoff so another operator's park is never adopted.
-            with marker.open("x", encoding="utf-8") as handle:
-                handle.write(intent)
-                handle.flush()
-                os.fsync(handle.fileno())
+            if actual["state"] == "served":
+                publish_park_marker(marker, intent)
             request_unserve_profile(home, name)
-        elif operation == "serve" and actual["state"] == "parked":
-            marker.unlink()
+        elif operation == "serve" and actual["state"] in ("parked", "serving"):
+            if actual["state"] == "parked":
+                if not owned_receipt(serving, intent):
+                    os.link(marker, serving)
+                marker.unlink()
             request_serve_profile_hot(home, name)
+        elif operation == "finish" and actual["state"] == "served":
+            if owned_receipt(serving, intent):
+                serving.unlink()
         else:
             return None
         return observe(home, name, profile, intent)

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 
 const phases = new Set(["planned", "parked", "staged", "verified", "complete"]);
+const ownerStates = new Set(["served", "parked", "parking", "serving"]);
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const safeDigest = /^[a-f0-9]{64}$/;
 const digest = text => createHash("sha256").update(text).digest("hex");
@@ -36,7 +37,7 @@ export function activateManagedManager(request, { journal, owner, credentials, v
       const current = await owner.read();
       verifyScope();
       if (!current || (expected && (current.binding !== expected.binding || current.incarnation !== expected.incarnation)) ||
-          (current.state !== "served" && current.state !== "parked")) throw unavailable();
+          !ownerStates.has(current.state)) throw unavailable();
       return current;
     };
     const requireOwner = async state => {
@@ -53,7 +54,7 @@ export function activateManagedManager(request, { journal, owner, credentials, v
     }
     if (transition.phase === "planned") {
       const live = await observe(transition.owner);
-      if (live.state === "served") {
+      if (live.state === "served" || live.state === "parking") {
         if (!live.idle) throw unavailable();
         await owner.park(transition.owner);
       }
@@ -68,9 +69,11 @@ export function activateManagedManager(request, { journal, owner, credentials, v
     }
     if (transition.phase === "staged") {
       const live = await observe(transition.owner);
-      if (live.state === "parked") await owner.serve(transition.owner);
+      if (live.state === "parked" || live.state === "serving") await owner.serve(transition.owner);
       await requireOwner("served");
       if (!await credentials.verified(transition.credential)) throw unavailable();
+      verifyScope();
+      await owner.finish(transition.owner);
       await advance("verified");
     }
     if (transition.phase === "verified") {
@@ -269,7 +272,7 @@ export function managedManagerActivation({ root, home, state, origin, endpoint, 
     activate(request, verifyScope) {
       const intent = digest(JSON.stringify([request.key, request.generation, request.scope]));
       const owner = { read: () => native("observe", undefined, intent), park: proof => lifecycle("park", proof, "parked", intent),
-        serve: proof => lifecycle("serve", proof, "served", intent) };
+        serve: proof => lifecycle("serve", proof, "served", intent), finish: proof => lifecycle("finish", proof, "served", intent) };
       return activateManagedManager(request, { journal, owner, credentials, verifyScope });
     },
   };
