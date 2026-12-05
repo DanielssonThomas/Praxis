@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   installed:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -14,6 +14,16 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      - name: Verify the pinned standalone Codex sandbox on Ubuntu 22.04
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 'https://github.com/openai/codex/releases/download/rust-v0.172.0-alpha.2/codex-package-x86_64-unknown-linux-musl.tar.gz' -o codex.tar.gz
+          echo 'cd756626f89bf80521807c40d543d0b6953fde556195ff115e1b0d08c3df6150  codex.tar.gz' | sha256sum -c
+          mkdir codex && tar -xzf codex.tar.gz -C codex
+          program=$(find "$RUNNER_TEMP/codex" -type f -path '*/bin/codex' -print -quit)
+          test -x "$program"
+          "$program" sandbox -- /bin/true
+          echo "PRAXIS_CODEX_BIN=$program" >> "$GITHUB_ENV"
       - name: Install native build and WebKit automation prerequisites
         run: |
           sudo apt-get update -qq
@@ -51,12 +61,6 @@ jobs:
           uv python install 3.14
 
           (cd hermes && uv sync --frozen --python 3.14 --no-dev --extra mcp --extra web --extra messaging)
-          curl -fsSL --retry 3 'https://github.com/openai/codex/releases/download/rust-v0.172.0-alpha.2/codex-package-x86_64-unknown-linux-musl.tar.gz' -o codex.tar.gz
-          echo 'cd756626f89bf80521807c40d543d0b6953fde556195ff115e1b0d08c3df6150  codex.tar.gz' | sha256sum -c
-          mkdir codex && tar -xzf codex.tar.gz -C codex
-          program=$(find "$RUNNER_TEMP/codex" -type f -path '*/bin/codex' -print -quit)
-          test -x "$program"
-          echo "PRAXIS_CODEX_BIN=$program" >> "$GITHUB_ENV"
           echo "PRAXIS_AXIOM_ROOT=$RUNNER_TEMP/axiom" >> "$GITHUB_ENV"
           echo "PRAXIS_HERMES_BIN=$RUNNER_TEMP/hermes/.venv/bin/hermes" >> "$GITHUB_ENV"
       - name: Exercise installed Linux application through WebKit
