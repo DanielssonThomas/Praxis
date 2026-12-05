@@ -9,16 +9,18 @@ import { ManagerConversationOrganism } from "./conversation/manager-conversation
 import { ManagerDelegationOrganism } from "./delegation/manager-delegation-organism.component";
 import { ManagerService } from "./manager.service";
 import { ActivatedRoute, RouterLink } from '@angular/router';
+import { DispatcherTransferMolecule } from "./dispatcher-transfer/dispatcher-transfer-molecule.component";
 import { WorkflowOrganism } from "./workflow/workflow-organism.component";
 
 @Component({
   selector: "praxis-manager",
-  imports: [ButtonAtom, RouterLink, OperatorUnlockMolecule, ManagerConversationOrganism, ManagerDelegationOrganism, WorkflowOrganism, TicketIntakeMolecule],
+  imports: [ButtonAtom, RouterLink, OperatorUnlockMolecule, ManagerConversationOrganism, ManagerDelegationOrganism, DispatcherTransferMolecule, WorkflowOrganism, TicketIntakeMolecule],
   templateUrl: "./manager-template.component.html",
   styleUrl: "./manager-template.component.css",
 })
 export class ManagerTemplate {
   protected readonly manager = inject(ManagerService);
+  protected readonly host = inject(HostLaunchService);
   private readonly firstTicket = inject(FirstTicketIntent);
   protected readonly canContinueFirstTicket = computed(() => {
     const workspaceId = this.manager.verifiedWorkspaceId();
@@ -39,7 +41,7 @@ export class ManagerTemplate {
     const visit = this.manager.prepareWorkspaceView();
     inject(DestroyRef).onDestroy(() => this.manager.leaveWorkspaceView(visit));
     effect(() => {
-      if (host.deviceOperator() && host.managerConnection() === "connected") {
+      if (this.host.deviceOperator() && this.host.managerConnection() === "connected") {
         untracked(() => this.manager.unlockDevice(visit));
       } else {
         untracked(() => this.manager.revokeDevice());

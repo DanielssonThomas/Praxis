@@ -40,6 +40,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             kanban::kanban_open_issue,
             manager::unlock_manager,
             manager::manager_catalog,
+            manager::manager_dispatcher_transfer,
             manager::manager_workflow,
             manager::manager_delegation,
             manager::lock_manager,

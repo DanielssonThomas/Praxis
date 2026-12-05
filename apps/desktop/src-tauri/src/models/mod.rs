@@ -1,4 +1,5 @@
 pub(crate) mod activity;
+pub(crate) mod dispatcher_transfer;
 pub(crate) mod host_diagnostics;
 pub(crate) mod host_status;
 pub(crate) mod ipc_error;
