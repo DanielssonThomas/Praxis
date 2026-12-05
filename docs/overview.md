@@ -10,6 +10,8 @@ Native output reads resume from the recent event sequence. Hermes can expire an 
 
 When authorized Overview inspection observes reported usage for an exact settled run, Praxis saves the measurement once for local reporting. The expanded pane flags a persistence conflict or failure alongside the native result. [Local Reports](reports.md)
 
+After Hermes confirms completion for an exact task, session and run, the pane retires on refresh. Manual control or an outstanding write fence keeps the pane accessible until control is released. After a host restart Praxis checks the native owner again. A new run for the same session has its own lifecycle. Failed, blocked and unavailable runs stay visible.
+
 After building, set `PRAXIS_HERMES_BIN` and run `npm run test:overview:live`. The target fixture exercises the mounted Manager view, ten real Hermes runs, native output, the reported tokens chart, Chromium motion preferences and a configured manager principal submitting its action through native MCP. The full Manager conversation is tracked in [#8](https://github.com/DanielssonThomas/Praxis/issues/8).
 
 ## Manual session control
