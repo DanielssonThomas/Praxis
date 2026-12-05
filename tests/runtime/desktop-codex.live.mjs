@@ -173,12 +173,14 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
     const index = body.messages.findLastIndex(({ role }) => role === "user");
     const prompt = body.messages[index]?.content;
     const item = prompts.get(prompt);
+    t.diagnostic(JSON.stringify({ knownPrompt: Boolean(item), structuredPrompt: Array.isArray(prompt), userMessageCount: body.messages.filter(m => m.role === "user").length }));
     if (!item) return reply("Fixture manager response.");
     const tool = body.messages.slice(index + 1).findLast(({ role }) => role === "tool");
     const args = { submissionId: item.submissionId, occurredAt, kind: "task.delegate",
       target: { kind: "task", id: item.task.id } };
     if (!tool) return toolReply(body, args);
     const output = JSON.stringify(tool.content);
+    t.diagnostic(JSON.stringify({ pending: output.includes("pending"), forbidden: output.includes("forbidden"), toolError: output.includes("error"), requests: store.eventsOfKind("action.requested").length }));
     if (output.includes("forbidden")) return reply("The fixture request was outside the Manager scope.");
     if (output.includes("pending")) return reply(prompt === replayPrompt ? "The original request was replayed." : "Pending fixture " + item.task.id);
     return reply("The fixture request received an unexpected response.");
