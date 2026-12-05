@@ -86,3 +86,42 @@ test("the explicit local archive review fails closed before it can authorize mis
   await assert.rejects(reviewWorkerRuntimeArchiveSource(setup, state, approval, archives), /checksum|verify/i);
   for (const file of ["hermes.tar.gz", "uv.zip", "python.tar.gz"]) assert.equal(await readFile(join(archives, file), "utf8"), "unverified");
 });
+
+test("the approved local archives stage the pinned runtime without release acquisition or duplicate files", {
+  skip: !enabled || !process.env.PRAXIS_TEST_WINDOWS_OFFLINE_ARCHIVES,
+  timeout: 180_000,
+}, async (t) => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), "praxis-runtime-offline-pins-")));
+  const setup = join(temp, "setup"), volume = join(temp, "target");
+  await Promise.all([mkdir(setup), mkdir(volume)]);
+  t.after(() => rm(temp, { recursive: true, force: true, maxRetries: 3 }));
+  const archives = await realpath(process.env.PRAXIS_TEST_WINDOWS_OFFLINE_ARCHIVES);
+  const state = {
+    binary: "installed-upstream-hermes.exe", managerProfile: "praxis-manager", manager: { port: 24562 }, prepared: true,
+    operatorToken: randomBytes(32).toString("base64url"),
+  };
+  const names = ["hermes.tar.gz", "uv.zip", "python.tar.gz"];
+  const { windowsWorkerArchivePins, withVerifiedSetupArchive, downloadHermes } = await import("../scripts/desktop-setup-downloads.mjs");
+  const { reviewWorkerRuntimeDestination, reviewWorkerRuntimeArchiveSource } = await import("../scripts/desktop-setup-runtime-destination.mjs");
+  const { stageHermesWorkerRuntime, stagedHermesWorkerOwner } = await import("../scripts/desktop-setup-hermes.mjs");
+  const { approval } = await reviewWorkerRuntimeDestination(setup, state, volume);
+  const verified = await reviewWorkerRuntimeArchiveSource(setup, state, approval, archives);
+  assert.deepEqual(verified.archiveFiles, names);
+  assert.equal(verified.archiveDirectory, archives);
+  assert.equal(verified.directory, volume);
+  assert.notEqual(verified.approval, approval);
+  const blocked = t.mock.method(globalThis, "fetch", () => assert.fail("Reviewed local staging fetched a release archive."));
+  const failed = join(temp, "denied");
+  await mkdir(failed);
+  await assert.rejects(downloadHermes(failed, undefined, undefined, undefined, () => undefined), /pinned checksum/);
+  const done = await stageHermesWorkerRuntime(setup, undefined, { state, approval: verified.approval });
+  assert.equal(blocked.mock.callCount(), 0);
+  const owner = await stagedHermesWorkerOwner(setup, state);
+  assert.equal(owner.binary, done);
+  assert.equal(owner.externalStage.destination.directory, volume);
+  for (const name of names) {
+    await assert.rejects(readFile(join(owner.externalStage.folder.directory, name)), { code: "ENOENT" });
+    const pin = windowsWorkerArchivePins[name];
+    assert.equal(await withVerifiedSetupArchive(join(archives, name), pin.limit, pin.sha256, () => {}), true);
+  }
+});

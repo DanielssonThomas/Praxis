@@ -52,7 +52,23 @@ pub(crate) struct DesktopSetup {
 
 struct RuntimeDestinationDraft {
     directory: PathBuf,
+    archive_directory: Option<PathBuf>,
     approval: String,
+}
+
+#[derive(Deserialize)]
+struct RuntimeArchiveReview {
+    review: Option<HermesWorkerDestinationReview>,
+    problem: Option<RuntimeArchiveReviewProblem>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum RuntimeArchiveReviewProblem {
+    MissingArchive,
+    InvalidArchive,
+    OverlappingFolders,
+    Unavailable,
 }
 
 #[derive(Default)]
@@ -93,21 +109,60 @@ impl DesktopSetup {
     pub(crate) fn review_worker_runtime_destination(
         &self,
         directory: String,
+        archive_for: Option<String>,
     ) -> Result<HermesWorkerDestinationReview, IpcError> {
         let _lease = self.reserve()?;
         let path = PathBuf::from(&directory);
         let _folder = hold_runtime_folder(&path)?;
-        let review: HermesWorkerDestinationReview = self.run(
-            &["review-worker-runtime-destination"],
-            Some(&setup_input(&directory, 8192)?),
-            |_| {},
-        )?;
+        let (review, destination, archive_directory) = if let Some(approval) = archive_for {
+            let destination = self
+                .runtime_destination
+                .lock()
+                .map_err(setup_failed)?
+                .as_ref()
+                .filter(|draft| draft.approval == approval)
+                .map(|draft| draft.directory.clone())
+                .ok_or_else(unverified_folder)?;
+            let _destination_folder = hold_runtime_folder(&destination)?;
+            let selection = serde_json::json!({ "directory": directory, "approval": approval });
+            let result: RuntimeArchiveReview = self.run(
+                &["review-worker-runtime-archives"],
+                Some(&setup_input(&selection, 32_768)?),
+                |_| {},
+            )?;
+            let review = result.review.ok_or_else(|| {
+                IpcError::new(
+                    IpcErrorCode::SetupFailed,
+                    match result.problem {
+                        Some(RuntimeArchiveReviewProblem::MissingArchive) => {
+                            "The archive folder must contain hermes.tar.gz, uv.zip and python.tar.gz."
+                        }
+                        Some(RuntimeArchiveReviewProblem::InvalidArchive) => {
+                            "A local release archive did not match its pinned checksum."
+                        }
+                        Some(RuntimeArchiveReviewProblem::OverlappingFolders) => {
+                            "Choose separate folders for the local archives and runtime destination."
+                        }
+                        _ => "Praxis could not verify the local archive folder.",
+                    },
+                )
+            })?;
+            (review, destination, Some(path))
+        } else {
+            let review = self.run(
+                &["review-worker-runtime-destination"],
+                Some(&setup_input(&directory, 8192)?),
+                |_| {},
+            )?;
+            (review, path, None)
+        };
         let mut current = self.runtime_destination.lock().map_err(setup_failed)?;
         *current = review
             .approval
             .as_ref()
             .map(|approval| RuntimeDestinationDraft {
-                directory: path,
+                directory: destination,
+                archive_directory,
                 approval: approval.clone(),
             });
         Ok(review)
@@ -160,7 +215,11 @@ impl DesktopSetup {
                 .as_ref()
                 .filter(|draft| &draft.approval == approval)
                 .ok_or_else(unverified_folder)?;
-            hold_runtime_folder(&draft.directory)?
+            let mut folders = hold_runtime_folder(&draft.directory)?;
+            if let Some(archive_directory) = &draft.archive_directory {
+                folders.extend(hold_runtime_folder(archive_directory)?);
+            }
+            folders
         } else {
             Vec::new()
         };

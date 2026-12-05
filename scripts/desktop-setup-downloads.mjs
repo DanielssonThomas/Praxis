@@ -152,10 +152,11 @@ export async function withVerifiedSetupArchive(archive, limit, expectedSHA, veri
     for (let position = 0; position < size; position += reuseBlockBytes) {
       const block = await readArchiveBlock(handle, position, size);
       hash.update(block);
-      blocks.push(blockHash(block));
+      if (consume) blocks.push(blockHash(block));
     }
     if (hash.digest("hex") !== expectedSHA) return false;
     await unchanged();
+    if (!consume) return true;
 
     let consumed = false;
     const content = async function* () {
@@ -177,18 +178,33 @@ export async function withVerifiedSetupArchive(archive, limit, expectedSHA, veri
   } finally { await handle?.close(); }
 }
 
-async function download(artifact, target, limit, verifyOwner) {
+export class WorkerRuntimeStageError extends Error {
+  constructor(message, category) {
+    super(message);
+    this.category = category;
+  }
+}
+
+async function download(artifact, target, limit, verifyOwner, label) {
   const url = new URL(artifact.url);
   if (url.protocol !== "https:" || !["github.com", "codeload.github.com"].includes(url.hostname)
       || !/^[0-9a-f]{64}$/.test(artifact.sha256)) throw new Error("Invalid pinned setup download.");
-  const response = await fetch(url, { signal: AbortSignal.timeout(240_000) });
-  if (!response.ok || !response.body || new URL(response.url).protocol !== "https:") {
-    throw new Error("The pinned setup download is unavailable.");
+  let response;
+  try {
+    response = await fetch(url, { signal: AbortSignal.timeout(240_000) });
+    if (!response.ok || !response.body || new URL(response.url).protocol !== "https:") throw new Error();
+  } catch {
+    if (!label) throw new Error("The pinned setup download is unavailable.");
+    throw new WorkerRuntimeStageError("Praxis could not acquire the pinned " + label + " archive from its release source.");
   }
   try { await writeSetupArchive(response.body, target, limit, artifact.sha256, verifyOwner); }
   catch (error) {
     await response.body.cancel?.().catch(() => undefined);
-    throw error;
+    if (!label) throw error;
+    if (error?.message === "The setup archive checksum did not match.") {
+      throw new WorkerRuntimeStageError("The acquired " + label + " archive did not match the pinned checksum.");
+    }
+    throw new WorkerRuntimeStageError("Praxis could not finish acquiring the pinned " + label + " archive in the reviewed destination.");
   }
 }
 
@@ -198,6 +214,40 @@ async function prepareExtraction(destination, verifyOwner) {
   if (verifyOwner && !await physicalDirectory(destination)) throw new Error("The runtime extraction directory changed.");
 }
 
+// Windows bsdtar silently skips uv.exe when reading the pinned uv ZIP from a pipe.
+// Give the Windows ZIP decoder a seekable memory stream of the same revalidated blocks.
+const extractWindowsUv = String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression
+$memory = New-Object IO.MemoryStream
+try {
+  [Console]::OpenStandardInput().CopyTo($memory)
+  $memory.Position = 0
+  $zip = [IO.Compression.ZipArchive]::new($memory, [IO.Compression.ZipArchiveMode]::Read)
+  try {
+    $expected = @('uv.exe', 'uvw.exe', 'uvx.exe')
+    if ($zip.Entries.Count -ne $expected.Count -or
+        @($zip.Entries | Where-Object { $_.FullName -cnotin $expected -or $_.Length -le 0 -or $_.Length -gt 67108864 }).Count -gt 0 -or
+        @($zip.Entries.FullName | Select-Object -Unique).Count -ne $expected.Count) { throw 'Unexpected pinned uv archive layout.' }
+    foreach ($entry in $zip.Entries) {
+      $in = $entry.Open()
+      try {
+        $out = [IO.File]::Open((Join-Path $env:PRAXIS_UV_EXTRACT_DIRECTORY $entry.FullName), 'CreateNew', 'Write', 'None')
+        try { $in.CopyTo($out) } finally { $out.Dispose() }
+      } finally { $in.Dispose() }
+    }
+  } finally { $zip.Dispose() }
+} finally { $memory.Dispose() }
+`;
+
+function verifiedExtraction(archive, tar, destination) {
+  const options = { timeout: 120_000, windowsHide: true };
+  if (process.platform !== "win32" || basename(archive) !== "uv.zip") return run(tar, ["-xf", "-", "-C", destination], options);
+  const powershell = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  return run(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(extractWindowsUv, "utf16le").toString("base64")],
+    { ...options, env: { ...process.env, PRAXIS_UV_EXTRACT_DIRECTORY: destination } });
+}
+
 export async function extractVerifiedSetupArchive({ archive, verifyOwner }, tar, destination, limit, checksum, verifyDestination) {
   const verify = async () => {
     await verifyOwner();
@@ -205,7 +255,7 @@ export async function extractVerifiedSetupArchive({ archive, verifyOwner }, tar,
   };
   return withVerifiedSetupArchive(archive, limit, checksum, verify, async (chunks) => {
     await prepareExtraction(destination, verifyDestination);
-    const extraction = run(tar, ["-xf", "-", "-C", destination], { timeout: 120_000, windowsHide: true });
+    const extraction = verifiedExtraction(archive, tar, destination);
     const input = pipeline(Readable.from(chunks), extraction.child.stdin);
     try { await Promise.all([input, extraction]); }
     catch (error) {
@@ -216,12 +266,22 @@ export async function extractVerifiedSetupArchive({ archive, verifyOwner }, tar,
   });
 }
 
-async function unpack(artifact, temporary, destination, tar, limit, verifyOwner, reuseArchive) {
-  const previous = await reuseArchive?.(basename(temporary));
-  if (previous && await extractVerifiedSetupArchive(previous, tar, destination, limit, artifact.sha256, verifyOwner)) return;
-  await download(artifact, temporary, limit, verifyOwner);
+async function unpack(artifact, temporary, destination, tar, limit, verifyOwner, archives, label) {
+  const previous = await archives?.read?.(basename(temporary));
+  try {
+    if (previous && await extractVerifiedSetupArchive(previous, tar, destination, limit, artifact.sha256, verifyOwner)) return;
+  } catch (error) {
+    if (!label) throw error;
+    throw new WorkerRuntimeStageError("Praxis could not safely extract the verified " + label + " archive.");
+  }
+  if (archives?.required) throw new WorkerRuntimeStageError("The reviewed " + label + " archive could not be verified against its pinned checksum.");
+  await download(artifact, temporary, limit, verifyOwner, label);
   await prepareExtraction(destination, verifyOwner);
-  await run(tar, ["-xf", temporary, "-C", destination], { timeout: 120_000, windowsHide: true });
+  try { await run(tar, ["-xf", temporary, "-C", destination], { timeout: 120_000, windowsHide: true }); }
+  catch (error) {
+    if (!label) throw error;
+    throw new WorkerRuntimeStageError("Praxis could not extract the verified " + label + " archive.");
+  }
 }
 
 async function tarExecutable() {
@@ -255,6 +315,13 @@ const hermesSourceArtifact = {
   url: new URL(hermesRelease.revision, "https://codeload.github.com/NousResearch/hermes-agent/tar.gz/").href,
   sha256: hermesRelease.sha256,
 };
+
+// Compare these reviewed Windows package hashes to the pinned Hermes release lock after extracting source.
+export const windowsWorkerArchivePins = Object.freeze({
+  "hermes.tar.gz": Object.freeze({ sha256: hermesSourceArtifact.sha256, limit: 128 * 1024 * 1024 }),
+  "uv.zip": Object.freeze({ sha256: "a38b8d1902b7cfbc76b423ba1bb456f623f42064cdc72628b6075b89afd1019a", limit: 64 * 1024 * 1024 }),
+  "python.tar.gz": Object.freeze({ sha256: "60739023ce2d9dee1dfde665c73bc61735cd8ecc5e0277345f1dc0ba6c0fc9ba", limit: 128 * 1024 * 1024 }),
+});
 
 const previewPython = {
   // Desktop package targets from pm/lock.json at this exact Hermes revision.
@@ -334,11 +401,12 @@ export async function verifyReviewedHermesWorker(binary, probe) {
   }
 }
 
-export async function downloadHermes(directory, progress = () => {}, verifyOwner, reuseArchive) {
+export async function downloadHermes(directory, progress = () => {}, verifyOwner, reuseArchive, offlineArchives) {
+  const archives = offlineArchives ? { read: offlineArchives, required: true } : { read: reuseArchive };
   const tar = await tarExecutable();
   const sourceRoot = join(directory, "source");
   progress("downloadingHermes");
-  await unpack(hermesSourceArtifact, join(directory, "hermes.tar.gz"), sourceRoot, tar, 128 * 1024 * 1024, verifyOwner, reuseArchive);
+  await unpack(hermesSourceArtifact, join(directory, "hermes.tar.gz"), sourceRoot, tar, 128 * 1024 * 1024, verifyOwner, archives, "Hermes source");
   const source = join(sourceRoot, hermesSourceDirectory(hermesRelease.revision));
   const { packages } = JSON.parse(await readFile(join(source, "pm", "lock.json"), "utf8"));
   const platform = `${process.platform}-${process.arch}`;
@@ -349,11 +417,15 @@ export async function downloadHermes(directory, progress = () => {}, verifyOwner
   const pythonArtifact = packages.python.artifacts[platform];
   if (!uvArtifact || !pythonArtifact) throw new Error("No pinned native Hermes runtime covers this platform.");
 
+  if (offlineArchives && (platform !== "win32-x64" || uvArtifact.sha256 !== windowsWorkerArchivePins["uv.zip"].sha256 ||
+      pythonArtifact.sha256 !== windowsWorkerArchivePins["python.tar.gz"].sha256)) {
+    throw new WorkerRuntimeStageError("The selected archives do not match the pinned Windows Hermes release lock.");
+  }
   const uvRoot = join(directory, "uv");
   const windows = process.platform === "win32";
   progress("downloadingPython");
-  await unpack(uvArtifact, join(directory, windows ? "uv.zip" : "uv.tar.gz"), uvRoot, tar, 64 * 1024 * 1024, verifyOwner, reuseArchive);
-  await unpack(pythonArtifact, join(directory, "python.tar.gz"), directory, tar, 128 * 1024 * 1024, verifyOwner, reuseArchive);
+  await unpack(uvArtifact, join(directory, windows ? "uv.zip" : "uv.tar.gz"), uvRoot, tar, 64 * 1024 * 1024, verifyOwner, archives, "uv");
+  await unpack(pythonArtifact, join(directory, "python.tar.gz"), directory, tar, 128 * 1024 * 1024, verifyOwner, archives, "Python");
   const uv = await findExecutable("uv", [uvRoot, ...(await readdir(uvRoot, { withFileTypes: true }))
     .filter((entry) => entry.isDirectory()).map((entry) => join(uvRoot, entry.name))], false);
   if (!uv) throw new Error("The pinned uv launcher was not found.");
@@ -362,8 +434,12 @@ export async function downloadHermes(directory, progress = () => {}, verifyOwner
     UV_NO_CONFIG: "1", UV_CACHE_DIR: join(directory, "cache") };
   progress("installingDependencies");
   verifyOwner?.();
-  await run(uv, ["sync", "--frozen", "--no-dev", "--python", python, "--no-python-downloads",
-    "--extra", "messaging", "--extra", "mcp"], { cwd: source, env, timeout: 600_000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 });
+  try {
+    await run(uv, ["sync", "--frozen", "--no-dev", "--python", python, "--no-python-downloads",
+      "--extra", "messaging", "--extra", "mcp"], { cwd: source, env, timeout: 600_000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 });
+  } catch {
+    throw new WorkerRuntimeStageError("Praxis could not install the pinned Hermes Python dependencies. Check access to the package index.");
+  }
   const scripts = join(source, ".venv", windows ? "Scripts" : "bin");
   const launcher = join(scripts, windows ? "hermes.exe" : "hermes");
   if (conditionalOwner) {
@@ -380,7 +456,7 @@ export async function downloadHermes(directory, progress = () => {}, verifyOwner
       "--base-version", hermesRelease.version, "--display-version", hermesRelease.version, "--distance", "0",
       "--source", "build", "--update-mechanism", "external", "--dirty"], { ...options, cwd: source });
     if (!(await verifyReviewedHermesWorker(launcher, probe))) {
-      throw new Error("The downloaded Hermes launcher and owner capabilities did not match the reviewed package.");
+      throw new WorkerRuntimeStageError("The installed Hermes launcher did not pass the reviewed owner capability checks.");
     }
   }
   return launcher;

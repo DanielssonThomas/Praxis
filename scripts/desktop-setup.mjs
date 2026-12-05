@@ -3,13 +3,13 @@ import { chmod, link, lstat, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { readSettings, settingsPath, setWorkerRuntime } from "@praxis/settings";
-import { minimumHermesVersion } from "./desktop-setup-downloads.mjs";
+import { minimumHermesVersion, WorkerRuntimeStageError } from "./desktop-setup-downloads.mjs";
 import {
   hermesLaunchers, hermesPackageReleaseRoot, hermesPython, inspectHermes, inspectHermesWorkerRuntime, prepareHermesRuntime,
   stageHermesWorkerRuntime, systemNode,
 } from "./desktop-setup-hermes.mjs";
 import { activeDispatcherWorkerRuntime, approvedDispatcherWorkerRuntime } from "./desktop-setup-dispatcher-transfer.mjs";
-import { reviewWorkerRuntimeDestination } from "./desktop-setup-runtime-destination.mjs";
+import { reviewWorkerRuntimeDestination, reviewWorkerRuntimeArchiveSource } from "./desktop-setup-runtime-destination.mjs";
 import {
   bundledPolicy, DesktopPolicyError, managedPolicyProblem, packagedPolicyProblem, policyInstalled,
 } from "./desktop-setup-policy.mjs";
@@ -452,7 +452,7 @@ async function applyWorkerRuntimeStage(progress, destination) {
     });
     return inspect();
   } catch (error) {
-    const reason = destination && error?.message?.startsWith("The runtime destination") ? error.message
+    const reason = error instanceof WorkerRuntimeStageError || (destination && error?.message?.startsWith("The runtime destination")) ? error.message
       : "Praxis could not stage the reviewed Hermes worker runtime. Check the selected folder and network connection, then try again.";
     return inspect(reason);
   }
@@ -462,6 +462,16 @@ async function inspectWorkerRuntimeDestination() {
   const directory = await readSelection(false, true);
   if (externalWorkspace()) throw new SetupProviderError("Open the prepared local connection before choosing runtime storage.");
   return reviewWorkerRuntimeDestination(root, await readConnection(root), directory);
+}
+
+async function inspectWorkerRuntimeArchiveSource() {
+  try {
+    const { directory, approval } = await readSelection(false, "archives");
+    if (externalWorkspace()) throw new SetupProviderError("Open the prepared local connection before choosing runtime archives.");
+    return { review: await reviewWorkerRuntimeArchiveSource(root, await readConnection(root), approval, directory) };
+  } catch (error) {
+    return { problem: error instanceof WorkerRuntimeStageError && error.category ? error.category : "unavailable" };
+  }
 }
 
 async function applyGuidedWorker(reviewId, progress) {
@@ -487,10 +497,17 @@ async function readSelection(allowImport = false, directory = false) {
   let bytes = 0;
   for await (const chunk of process.stdin) {
     bytes += chunk.length;
-    if (bytes > (allowImport ? 32_768 : directory ? 8192 : 4096)) throw new Error("The approved setup request is too large.");
+    if (bytes > (allowImport || directory === "archives" ? 32_768 : directory ? 8192 : 4096)) throw new Error("The approved setup request is too large.");
     chunks.push(chunk);
   }
   const selection = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  if (directory === "archives") {
+    if (!selection || typeof selection.directory !== "string" || !isAbsolute(selection.directory) ||
+        typeof selection.approval !== "string" || selection.approval.length > 12_288) {
+      throw new Error("Choose and review the runtime destination before choosing local archives.");
+    }
+    return selection;
+  }
   if (directory) {
     if (typeof selection !== "string" || !isAbsolute(selection)) throw new Error("Choose an absolute local runtime folder.");
     return selection;
@@ -531,6 +548,7 @@ try {
   const progress = stream ? (stage) => console.log(JSON.stringify({ setupProgress: stage })) : () => {};
   if (action === "inspect" && !flags.length) console.log(JSON.stringify(await inspect()));
   else if (action === "review-worker-runtime-destination" && !flags.length) console.log(JSON.stringify(await inspectWorkerRuntimeDestination()));
+  else if (action === "review-worker-runtime-archives" && !flags.length) console.log(JSON.stringify(await inspectWorkerRuntimeArchiveSource()));
   else if (action === "models" && !flags.length) console.log(JSON.stringify(await readModels(await readSelection())));
   else if (action === "test-connection" && !flags.length) console.log(JSON.stringify(await testConnection(await readSelection())));
   else if (action === "recovery" && (!flags.length || (flags.length === 1 && flags[0] === "--approved"))) {

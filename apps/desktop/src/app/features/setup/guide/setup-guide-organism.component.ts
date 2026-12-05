@@ -343,17 +343,18 @@ export class SetupGuideOrganism {
     }
   }
 
-  protected async chooseHermesRuntimeFolder(): Promise<void> {
+  protected async chooseHermesRuntimeFolder(destination?: HermesWorkerDestinationReview): Promise<void> {
     if (!this.inventory()?.managerReady || this.inventory()?.hermesWorkerRuntime?.status === "active") return;
     const attempt = this.begin("workerRuntimeStage");
     if (!attempt) return;
-    this.runtimeDestination.set(null);
+    if (!destination) this.runtimeDestination.set(null);
     this.setupStatus.set("");
     try {
-      const result = await this.bridge.pickHermesWorkerDestination();
+      const result = await this.bridge.pickHermesWorkerDestination(destination?.approval ?? null);
       if (!this.current(attempt)) return;
-      if (result.status === "ok") this.runtimeDestination.set(result.data);
-      else this.setupStatus.set(result.error.message);
+      if (result.status === "ok") {
+        if (result.data) this.runtimeDestination.set(result.data);
+      } else this.setupStatus.set(result.error.message);
     } catch {
       if (this.current(attempt)) this.setupStatus.set("Praxis could not review the selected runtime folder.");
     } finally {
