@@ -411,6 +411,11 @@ test("installed Windows package opens first-launch health and returns to Setup",
   const environment = await fixtureEnvironment({
     directory, source: join(directory, "fixture-hermes"), settings: join(directory, "settings.json"),
   });
+  // The installer runs on a fresh hosted machine. Tauri resolves its app data via the
+  // Windows user profile and Known Folders, including the registered AppData paths.
+  for (const key of ["USERPROFILE", "APPDATA", "LOCALAPPDATA"]) {
+    environment[key] = await realpath(process.env[key]);
+  }
   const bundledNode = join(dirname(binary), "host", "bin", "node.exe");
   const nodeVersion = (await execute(bundledNode, ["--version"], { env: environment })).stdout.trim();
   assert.equal(nodeVersion, "v24.22.3");
