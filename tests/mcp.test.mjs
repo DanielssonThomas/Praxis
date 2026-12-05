@@ -111,8 +111,9 @@ test("desktop presentation requires the exact live grant, workspace, target and 
   const owned = [];
   t.after(async () => { for (const close of owned.reverse()) await close(); });
   const { connect, store, database, grants } = await fixture(t, undefined, { loadGrants: () => live ?? grants, additionalGrants: [{
-    principalId: "principal_presenter", tokenDigest: digest(token), taskIds: [], sessions: [], actionKinds: [],
-    presentation: [{ workspaceId, targets: ["overview", "reports", "activity_review"] }],
+    principalId: "principal_presenter", tokenDigest: digest(token), taskIds: [task.id],
+    sessions: [{ sessionId: session.id, canReport: false }], actionKinds: [],
+    presentation: [{ workspaceId, targets: ["overview", "reports", "activity_review", "worker_question"] }],
   }] });
   for (const id of [workspaceId, otherWorkspace]) {
     const draft = { name: id === workspaceId ? "Presentation" : "Another workspace", root: join(dirname(database), id),
@@ -203,6 +204,39 @@ test("desktop presentation requires the exact live grant, workspace, target and 
   assert.equal((await acknowledge(9, "dismissed")).accepted, true);
   assert.deepEqual(store.getEvent(review.id), review);
   assert.deepEqual(store.eventsFor(review.details.action.id), []);
+
+  const workspace = store.workspaces.requireSelected(workspaceId);
+  const requestId = "event_question_preparation";
+  const source = { workspaceId, workspaceRoot: workspace.root, repositoryId: "fixture-repository", checkoutId: "fixture-checkout" };
+  assert.ok(store.workerWorktrees.reserve({ schemaVersion: 1, id: "fixture-question-worker", requestId, taskId: task.id,
+    sessionId: session.id, path: join(workspace.root, "worktree"), assignee: "fixture", source,
+    preparation: "ready", dispatch: "queued" }));
+  store.managerDelegations.insert({ requestId, workspaceId, taskId: task.id, sessionId: session.id,
+    repositoryId: source.repositoryId, checkoutId: source.checkoutId });
+  const message = "May I use the first fixture? <working-notes>";
+  const question = (await call(denied, "report_worker", { sessionId: session.id, phase: "question", message,
+    occurredAt, submissionId: uuid(120) })).structuredContent.event;
+  assert.equal(question.kind, "worker.question");
+  assert.equal((await request(20, "worker_question", { questionId: review.id })).structuredContent.code, "forbidden");
+  assert.equal((await request(21, "worker_question", { questionId: question.id, workspaceId: otherWorkspace })).structuredContent.code, "forbidden");
+  assert.equal(await status(22, "worker_question", { questionId: question.id }), "pending");
+  assert.ok(!JSON.stringify(await read(22)).includes(message));
+  const offered = (await poll()).offer;
+  assert.deepEqual(offered, { workspaceId, submissionId: uuid(22), target: "worker_question", questionId: question.id,
+    question: { sessionId: session.id, worker: store.workerName(task, session), message } });
+  assert.equal((await acknowledge(22, "displayed")).accepted, true);
+  assert.equal((await poll()).displayedQuestion, uuid(22));
+  assert.equal((await acknowledge(22, "dismissed")).accepted, true);
+  assert.equal((await poll()).displayedQuestion, undefined);
+  assert.deepEqual(store.getEvent(question.id), question);
+
+  assert.equal(await status(23, "worker_question", { questionId: question.id }), "pending");
+  assert.equal((await acknowledge(23, "displayed")).accepted, true);
+  live = grants.map((grant) => grant.principalId === "principal_presenter" ? { ...grant, sessions: [] } : grant);
+  assert.equal((await poll()).displayedQuestion, undefined);
+  assert.equal((await read(23)).code, "forbidden");
+  assert.deepEqual(store.getEvent(question.id), question);
+  live = undefined;
 
   assert.equal(await status(5), "pending");
   anchor = "replaced-physical-root";
