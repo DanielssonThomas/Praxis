@@ -215,6 +215,7 @@ async function startGateway(binary, home, profile, credential, multiplex, kanban
     HERMES_KANBAN_HOME: kanbanHome,
     ...(multiplex ? { API_SERVER_KEY: credential.defaultGateway } : {}),
     ...(activation?.intent && { PRAXIS_DISPATCHER_TRANSFER_INTENT: activation.intent }),
+    ...(activation?.releaseRoot && { HERMES_INSTALL_ROOT: activation.releaseRoot }),
     AXIOM_HERMES_NODE: process.execPath,
   });
 }
@@ -318,7 +319,7 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
   const binary = await resolveHermesExecutable(state.binary);
   const releaseRoot = await hermesPackageReleaseRoot(state.binary, binary);
   const startSharedGateway = (home, profile, credential, intent, verify) =>
-    startGateway(binary, home, profile, credential, false, managerHome(root), { intent, verify });
+    startGateway(binary, home, profile, credential, false, managerHome(root), { intent, verify, releaseRoot });
   const dispatcher = { root, boardHome: managerHome(root), state, binary, releaseRoot, startGateway: startSharedGateway };
   const transfer = managedDispatcherTransfer(dispatcher);
   const sharedOwner = managedSharedManagerOwner(dispatcher);
@@ -369,7 +370,7 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
     if (activating || desktopDispatcherPlacement(root, state).pending) return;
     const home = (profile, dedicated) => sharedCodex ? sharedCodexProfileDirectory(state, profile) : dedicated;
     const kanbanHome = managerHome(root);
-    const startup = { verify() {
+    const startup = { releaseRoot, verify() {
       if (desktopDispatcherPlacement(root, state).pending) throw new Error("A reviewed dispatcher transfer is still pending.");
     } };
     await startGateway(binary, home(state.managerProfile, managerHome(root)), state.managerProfile, state.manager, !sharedCodex, kanbanHome, startup);
