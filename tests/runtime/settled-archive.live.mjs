@@ -49,6 +49,12 @@ test("the pinned Windows owner archives and replays one exact settled native run
 
   const connect = (binary = executable) => new HermesKanban({ executable: binary, home });
   const board = connect();
+  const capability = await board.triageOwner.archiveCapability();
+  assert.equal(capability.available, true);
+  assert.equal(capability.capability, "conditional-settled-archive-v1");
+  assert.equal(capability.revision, "a428f5344f777ccafe389c79d5b09384abef1437");
+  assert.match(capability.packageRevision, /^0\.23\.5\+praxis\.owner\.[4567]$/);
+  t.diagnostic(`Hermes ${capability.packageRevision}, ${capability.revision}`);
   const key = "worker_" + "a".repeat(64);
   const card = (await board.submitPreparedWorktree({ key, path: checkout, assignee: "default" },
     "Disposable native archive verification", "Complete this disposable task only.")).taskId;
@@ -81,7 +87,8 @@ test("the pinned Windows owner archives and replays one exact settled native run
   }, "The real Hermes worker did not claim the disposable card", 45_000);
   const operation = randomUUID();
   const original = await board.prepareReviewedArchive(operation, { approval: "b".repeat(64), card, run: Number(active.activeRunId) });
-  assert.deepEqual(await board.archiveReviewedRun(original), { denied: "live-claim" });
+  const authorize = () => {};
+  assert.deepEqual(await board.archiveReviewedRun(original, authorize), { denied: "live-claim" });
   assert.equal((await board.observePreparedWorktree(scope))?.activeRunId, active.activeRunId);
   canComplete.resolve();
   await until(async () => {
@@ -96,19 +103,22 @@ test("the pinned Windows owner archives and replays one exact settled native run
   };
   const history = runs();
   const previous = process.env.PRAXIS_PREVIOUS_HERMES_BIN;
-  if (previous) assert.ok("unavailable" in await connect(previous).archiveReviewedRun(original));
+  if (previous) assert.ok("unavailable" in await connect(previous).archiveReviewedRun(original, authorize));
   const stale = await board.prepareReviewedArchive(randomUUID(),
     { approval: "b".repeat(64), card, run: Number(active.activeRunId) + 1 });
-  assert.deepEqual(await board.archiveReviewedRun(stale), { denied: "latest-run" });
+  assert.deepEqual(await board.archiveReviewedRun(stale, authorize), { denied: "latest-run" });
+  const revoked = new Error("The current operator approval is stale");
+  await assert.rejects(board.archiveReviewedRun(original, () => { throw revoked; }), error => error === revoked);
+  assert.equal(board.observeReviewedArchive(original), undefined);
   assert.equal((await board.observePreparedWorktree(scope))?.status, "done");
-  const receipt = await board.archiveReviewedRun(original);
+  const receipt = await board.archiveReviewedRun(original, authorize);
   assert.deepEqual(receipt, { operation, digest: original.digest, approval: original.scope.approval,
     card, run: Number(active.activeRunId), archived: "archived" });
   const reopened = connect();
   assert.deepEqual(reopened.observeReviewedArchive(original), receipt);
   assert.equal(reopened.observeReviewedArchive({ ...original, digest: "d".repeat(64) }), undefined);
   assert.equal(reopened.observeReviewedArchive(stale), undefined);
-  assert.deepEqual(await reopened.archiveReviewedRun(original), receipt);
+  assert.deepEqual(await reopened.archiveReviewedRun(original, authorize), receipt);
   const observed = await reopened.observePreparedWorktree(scope);
   assert.equal(observed?.status, "archived");
   assert.equal(observed?.runId, active.activeRunId);

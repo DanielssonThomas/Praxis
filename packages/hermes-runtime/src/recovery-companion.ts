@@ -4,8 +4,12 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 
 const originalManifest = "4e942db09246d829cc910e1ab461d8e00660bd2fbed949f64ecf3cf95382b7e3";
 export const recoveryManifest = "e1335e0dba4318d862f728226ba19a5f11581823b638fc6eb7070318c99081c3";
+export const messageOwnerManifest = "a0a9330eca0fe9ba534aa34faf70a37c98793ce3d4d2ee8a2bdc61af0c54996a";
+export const stopOwnerManifest = "ede421f3caa3fe40064206202836f274191948454059ec7d34ddfafcd470c0ba";
 const ownerModule = "kanban_db.py";
 const ownerRevision = "0.23.5+praxis.owner.5";
+const messageOwnerRevision = "0.23.5+praxis.owner.6";
+const stopOwnerRevision = "0.23.5+praxis.owner.7";
 const upstreamRevision = "a428f5344f777ccafe389c79d5b09384abef1437";
 const ownerChecksum = "2d2e602130c4ef35ec83aa43d7b38411e45dec3b894ada61467b85aeab3b9868";
 const pristineOwnerSize = 185_838;
@@ -186,9 +190,9 @@ print(json.dumps(result))
 `;
 
 function command(runtime: { source: string; python: string }, binding: string,
-  board: NonNullable<Awaited<ReturnType<typeof boardIdentity>>>, bundle = ""): HermesRecoveryCommand {
+  board: NonNullable<Awaited<ReturnType<typeof boardIdentity>>>, { bundle = "", manifestHash = recoveryManifest } = {}): HermesRecoveryCommand {
   return { binding, board, python: runtime.python, cwd: runtime.source,
-    args: ["-I", "-B", "-c", bootstrap, bundle, runtime.source, binding, recoveryManifest, originalManifest, JSON.stringify(board)] };
+    args: ["-I", "-B", "-c", bootstrap, bundle, runtime.source, binding, manifestHash, originalManifest, JSON.stringify(board)] };
 }
 
 export async function companionCommand(executable: string, env: NodeJS.ProcessEnv) {
@@ -196,20 +200,21 @@ export async function companionCommand(executable: string, env: NodeJS.ProcessEn
     const companion = await companionLocation(executable, env);
     if (!companion) return;
     await physicalIdentity(companion.bundle);
-    return command(companion, companion.binding, companion.board, companion.bundle);
+    return command(companion, companion.binding, companion.board, { bundle: companion.bundle });
   } catch { /* Missing, replaced or nonphysical runtime or companion. */ }
 }
 
 export async function installedRecoveryCommand(executable: string, env: NodeJS.ProcessEnv) {
   try {
     const runtime = await locate(executable);
-    if (!runtime || runtime.manifestHash !== recoveryManifest) return;
+    if (!runtime || ![recoveryManifest, messageOwnerManifest, stopOwnerManifest].includes(runtime.manifestHash)) return;
     const helper = join(runtime.source, "praxis-hermes-triage-recovery.py");
     const helperIdentity = await physicalIdentity(helper);
     if (hash(normalize(await readFile(helper, "utf8"))) !== runtime.manifest.helperSha256) return;
     const board = await boardIdentity(env);
     if (!board) return;
-    return command(runtime, hash(JSON.stringify([runtime.identities, helperIdentity, board, recoveryManifest])), board);
+    const manifestHash = runtime.manifestHash;
+    return command(runtime, hash(JSON.stringify([runtime.identities, helperIdentity, board, manifestHash])), board, { manifestHash });
   } catch { /* Missing, replaced or nonphysical full owner package. */ }
 }
 
@@ -238,7 +243,7 @@ export async function installRecoveryCompanion(executable: string, env: NodeJS.P
   try {
     await writeFile(candidate, JSON.stringify({ binding: location.binding, manifest, helper, owner: owner.toString("utf8") }),
       { encoding: "utf8", flag: "wx", mode: 0o600 });
-    if (!await qualify(command(location, location.binding, location.board, candidate)) ||
+    if (!await qualify(command(location, location.binding, location.board, { bundle: candidate })) ||
         !await authorize() || (await companionLocation(executable, env))?.binding !== location.binding) return false;
     try { await link(candidate, location.bundle); }
     catch (error) {
@@ -249,5 +254,6 @@ export async function installRecoveryCompanion(executable: string, env: NodeJS.P
 }
 
 export function matchesRecoveryPackage(pin: { revision: string; packageRevision: string; ownerSha256: string }) {
-  return pin.revision === upstreamRevision && pin.packageRevision === ownerRevision && pin.ownerSha256 === ownerChecksum;
+  return pin.revision === upstreamRevision && [ownerRevision, messageOwnerRevision, stopOwnerRevision].includes(pin.packageRevision) &&
+    pin.ownerSha256 === ownerChecksum;
 }
