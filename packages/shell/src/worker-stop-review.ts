@@ -143,6 +143,15 @@ export class WorkerStopReview {
     } catch { /* An unverified binding never settles the operator's stop. */ }
   }
 
+  confirmedStop(record: WorkerRecord, runId: string): WorkerStopRequest | undefined {
+    const stop = this.store.workerWorktrees.latestStop(record.id, Number(runId));
+    if (stop?.outcome !== "confirmed" || String(stop.run) !== runId || stop.card !== record.native?.taskId) return;
+    try {
+      const request = taskActionRequest(this.store, stop.requestId, "task.stop");
+      if (request) return this.verify(request, stop.scopeDigest).saved;
+    } catch { /* The historical receipt must still match the exact owner and board. */ }
+  }
+
   private snapshot(record: WorkerRecord, confirmed: boolean): RuntimeSessionSnapshot {
     return { schemaVersion: contractVersion, taskId: record.taskId, sessionId: record.sessionId,
       status: confirmed ? "stopped" : "stopping",

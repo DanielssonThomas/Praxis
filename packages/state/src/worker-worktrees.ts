@@ -192,6 +192,20 @@ export class WorkerWorktrees {
     this.database.prepare('DELETE FROM worker_reporting WHERE request_id = ?').run(request);
   }
 
+  releaseStoppedReporting(current: ReturnType<typeof decode>, stop: WorkerStopRequest) {
+    const { record, revision } = current;
+    this.database.prepare(`DELETE FROM worker_reporting WHERE request_id=? AND EXISTS (
+      SELECT 1 FROM worker_worktree w JOIN worker_stop_request s ON s.worker_id=w.id
+      JOIN workspace_selection ws ON ws.singleton=1 AND ws.workspace_id=json_extract(w.payload,'$.source.workspaceId')
+      WHERE w.request_id=worker_reporting.request_id AND w.id=? AND w.revision=?
+        AND json_extract(w.payload,'$.dispatch')='queued'
+        AND json_extract(w.payload,'$.native.taskId')=? AND json_extract(w.payload,'$.native.runId')=?
+        AND json_extract(w.payload,'$.native.status')='blocked' AND json_extract(w.payload,'$.native.outcome')='failed'
+        AND s.request_id=? AND s.run_id=? AND json_extract(s.payload,'$.scopeDigest')=?
+        AND json_extract(s.payload,'$.outcome')='confirmed'
+    )`).run(record.requestId, record.id, revision, stop.card, String(stop.run), stop.requestId, stop.run, stop.scopeDigest);
+  }
+
   find(id: string) {
     const row = this.database.prepare("SELECT revision, payload FROM worker_worktree WHERE id = ?").get(id) as Stored | undefined;
     return row && decode(row);
