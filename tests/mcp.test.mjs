@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
@@ -23,6 +23,29 @@ const observerToken = "fixture-observer-token-that-is-long-enough";
 const replacementToken = "fixture-replacement-token-that-is-long-enough";
 const occurredAt = "2026-07-28T10:30:00Z";
 const digest = (token) => createHash("sha256").update(token).digest("hex");
+
+test("only the exact configured Manager on a live authority owner receives a signed handoff receipt", async (t) => {
+  const principalId = "principal_observer";
+  const ownerHandoff = { binding: digest("fixture-managed-owner"), secret: digest("private fixture operator binding") };
+  const challenge = digest("fresh fixture challenge");
+  const current = { principalId, tokenDigest: digest(observerToken), taskIds: [], sessions: [], actionKinds: [] };
+  let grants = [current];
+  const staticOwner = await fixture(t, undefined, { workspaceManager: principalId, ownerHandoff });
+  const liveOwner = await fixture(t, undefined, { workspaceManager: principalId, ownerHandoff, loadGrants: () => grants });
+  const receipt = (url, token = observerToken, nonce = challenge) => fetch(url, { method: "HEAD", headers: {
+    authorization: `Bearer ${token}`, "x-praxis-owner-challenge": nonce,
+  } });
+  assert.equal((await receipt(staticOwner.url)).headers.has("x-praxis-owner-proof"), false);
+  const qualified = await receipt(liveOwner.url);
+  assert.equal(qualified.status, 204);
+  assert.equal(qualified.headers.get("x-praxis-owner-proof"), createHmac("sha256", ownerHandoff.secret)
+    .update(JSON.stringify([ownerHandoff.binding, challenge])).digest("hex"));
+  assert.equal((await receipt(liveOwner.url, workerToken)).headers.has("x-praxis-owner-proof"), false);
+  assert.equal((await receipt(liveOwner.url, observerToken, "unscoped")).headers.has("x-praxis-owner-proof"), false);
+  grants = [{ ...current, tokenDigest: digest(replacementToken) }];
+  assert.equal((await receipt(liveOwner.url)).status, 401);
+  assert.equal((await receipt(liveOwner.url, replacementToken)).status, 204);
+});
 
 async function fixture(t, runtime, { additionalGrants = [], ...options } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "praxis-mcp-"));

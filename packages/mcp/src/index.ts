@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import assert from "node:assert/strict";
 import { capturePreparedInput } from "./worker-checkpoint.js";
 import { createServer } from "node:http";
@@ -104,6 +104,7 @@ interface Options {
   store: OperationalStore;
   grants: unknown;
   loadGrants?: () => unknown;
+  ownerHandoff?: { binding: string; secret: string };
   runtime?: Pick<HermesRuntime, "inspectAssignment">;
   memory?: { service?: ProjectMemory; enabled: () => Promise<boolean> };
   skills?: { service: CuratedSkills; curatorPrincipalId: string };
@@ -119,6 +120,14 @@ class ToolError extends Error {
 
 function tokenDigest(token: string): string {
   return createHash("sha256").update(token).digest("hex");
+}
+
+export function managerOwnerBinding(authorityFile: string, database: string, board: string, principal: string): string {
+  return tokenDigest(JSON.stringify([authorityFile, database, board, principal]));
+}
+
+export function managerOwnerProof(binding: string, secret: string, challenge: string): string {
+  return createHmac("sha256", secret).update(JSON.stringify([binding, challenge])).digest("hex");
 }
 
 function submissionDigest(grant: Grant, submissionId: string): string {
@@ -570,6 +579,14 @@ export function createPraxisMcpServer(options: Options) {
         return false;
       }
     };
+    const challenge = request.headers["x-praxis-owner-challenge"];
+    if (request.method === "HEAD" && options.loadGrants && options.ownerHandoff &&
+        grant.principalId === options.workspaceManager && typeof challenge === "string" && /^[a-f0-9]{64}$/.test(challenge)) {
+      if (!isCurrent()) return reject(response, 401, "The Manager authority changed.");
+      const { binding: ownerBinding, secret } = options.ownerHandoff;
+      response.writeHead(204, { "cache-control": "no-store", "x-praxis-owner-proof": managerOwnerProof(ownerBinding, secret, challenge) }).end();
+      return;
+    }
     const mcp = makeMcp(options, grant, curator, binding?.dispatch === "queued", isCurrent);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     response.setHeader("Cache-Control", "no-store");
