@@ -312,6 +312,46 @@ test('only the queued managed reporter can request its fixed checkpoint', async 
   assert.equal((await capture({sessionId:otherSession.id,check:'workspace'})).isError,true,'missing retained authority');
 });
 
+test("the selected Manager can inspect a live managed question without owning the worker's reporting grant", async t => {
+  const workspaceId = "workspace_live_question_fixture";
+  const principalId = "principal_question_manager";
+  const workerBearer = "managed-question-reservation-fixture-only";
+  const managerBearer = "managed-question-manager-fixture-only";
+  const requestId = "event_question_prepared";
+  const proof = { workspaceId, requestId, workerId: "worker_live_question", boardIdentity: "a".repeat(64),
+    card: "t_abcd1234", run: 42, claim: "b".repeat(64) };
+  let live = true;
+  const { connect, store, database } = await fixture(t, undefined, { managedReporting: true, workspaceManager: principalId,
+    ownerHandoff: { binding: "c".repeat(64), secret: "d".repeat(64) }, additionalGrants: [{
+      principalId, tokenDigest: digest(managerBearer), taskIds: [], sessions: [], actionKinds: [],
+      workerControl: [{ workspaceId, actions: ["message"] }],
+    }], managedQuestions: {
+      bind: () => live ? proof : undefined,
+      mayRead: (grant, target, recorded) => grant.principalId === principalId && target === workspaceId && live && recorded.run === proof.run,
+      delivery: () => "unresolved",
+    } });
+  const proposed = { name: "Managed question fixture", root: dirname(database), kind: "work", mode: "existing" };
+  store.workspaces.register(store.workspaces.beginPreparation(proposed), { ...proposed, schemaVersion: 1, id: workspaceId,
+    onboarding: { discovery: "ready", managerInit: "waiting" } });
+  assert.ok(store.workerWorktrees.reserve({ schemaVersion: 1, id: proof.workerId, requestId,
+    taskId: otherTask.id, sessionId: otherSession.id, path: join(proposed.root, "worktree"), preparation: "ready", dispatch: "unsubmitted" }));
+  assert.ok(store.workerWorktrees.reserveReporting(requestId, "fixture", digest(workerBearer)));
+  store.workerWorktrees.advance(store.workerWorktrees.find(proof.workerId), { dispatch: "queued" });
+  const reporter = await connect(workerBearer), manager = await connect(managerBearer), outside = await connect(observerToken);
+  const input = report({ sessionId: otherSession.id, phase: "question", submissionId: "event_active_question", message: "Can I keep the current run?" });
+  const answer = (await call(reporter, "report_worker", input)).structuredContent;
+  assert.deepEqual(answer.event.details.questionScope, proof);
+  const query = { workspaceId, sessionId: otherSession.id };
+  const observed = (await call(manager, "list_worker_reports", query)).structuredContent;
+  assert.deepEqual(observed.reports.map(({ id, reply }) => ({ id, reply })), [{ id: answer.event.id, reply: "unresolved" }]);
+  assert.equal((await call(outside, "list_worker_reports", query)).isError, true);
+  assert.equal((await call(reporter, "report_worker", input)).structuredContent.write, "duplicate");
+  live = false;
+  const stale = await call(manager, "list_worker_reports", query);
+  assert.ok(stale.isError || stale.structuredContent.reports.length === 0);
+  assert.equal((await call(reporter, "report_worker", { ...input, submissionId: "event_no_longer_active" })).isError, true);
+});
+
 test("read-only clients page recorded worker reports for the exact granted attempt", async (t) => {
   const sessionOnlyToken = "fixture-session-only-token-long-enough";
   const { connect, store, database } = await fixture(t, undefined, { additionalGrants: [{
