@@ -78,7 +78,7 @@ export class WorkspaceStorageReviews {
       const digest = hash([input, binding, basis]);
       const review: Review = { ...input, binding, basis, digest, requestedAt: new Date().toISOString(), state: "pending" };
       this.database.prepare("INSERT INTO workspace_storage_review VALUES (?,?,?)").run(input.receiptId, input.workspaceId, JSON.stringify(review));
-      this.activity.append({ schemaVersion: contractVersion, workspaceId: input.workspaceId, operationId: input.receiptId,
+      this.activity.appendInTransaction({ schemaVersion: contractVersion, workspaceId: input.workspaceId, operationId: input.receiptId,
         attempt: 1, stage: "approval", kind: "start", occurredAt: review.requestedAt,
         changedState: "queued", impact: "informational", nextAction: "approve" });
       return project(review);
@@ -150,7 +150,7 @@ export class WorkspaceStorageReviews {
     const { workspaceId, receiptId } = review;
     this.database.prepare("UPDATE workspace_storage_review SET payload=? WHERE workspace_id=? AND id=?")
       .run(JSON.stringify(next), workspaceId, receiptId);
-    this.activity.append({ schemaVersion: contractVersion, workspaceId, operationId: receiptId, attempt: 1,
+    this.activity.appendInTransaction({ schemaVersion: contractVersion, workspaceId, operationId: receiptId, attempt: 1,
       occurredAt: new Date().toISOString(), stage: state === "denied" || state === "observing" ? "approval" : "verification",
       kind: state === "observed" ? "success" : state === "denied" || state === "observing" ? "decision" : "failure",
       changedState: state === "observed" ? "completed" : state === "observing" ? "running" : "unchanged",
