@@ -8,6 +8,7 @@ import { isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { HermesRuntime } from "@praxis/hermes-runtime";
+import { HermesKanban } from "@praxis/kanban";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { readSettings, settingsPath } from "@praxis/settings";
 import { parse } from "yaml";
@@ -31,6 +32,20 @@ export const managerOrigin = (state) => `${localhost(state.manager.port)}/p/${st
 export const mcpEndpoint = (state) => `${localhost(state.mcpPort)}/mcp`;
 const managerProfileHome = (root, state) => state.sharedCodexHome
   ? sharedCodexProfileDirectory(state, state.managerProfile) : join(managerHome(root), "profiles", state.managerProfile);
+
+export function managedKanbanEnvironment(root, state, executable, releaseRoot, board = process.env.PRAXIS_KANBAN_BOARD || "default") {
+  const home = managerHome(root);
+  const runtimeHome = state.sharedCodexHome ?? home;
+  const owner = new HermesKanban({ home, runtimeHome, executable, board, releaseRoot });
+  return {
+    PRAXIS_KANBAN_HERMES_HOME: home,
+    PRAXIS_KANBAN_HERMES_BIN: executable,
+    PRAXIS_KANBAN_HERMES_RUNTIME_HOME: runtimeHome,
+    PRAXIS_KANBAN_BOARD: board,
+    PRAXIS_KANBAN_WORKTREE_IDENTITY: owner.worktreeBoard,
+    ...(releaseRoot ? { PRAXIS_KANBAN_HERMES_RELEASE_ROOT: releaseRoot } : {}),
+  };
+}
 
 export async function prepareManagerAccess(root, state, binary = state.binary) {
   const profile = managerProfileHome(root, state);
@@ -297,13 +312,14 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
     PRAXIS_HERMES_API_KEY: state.manager.gateway,
     PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID: managerPrincipal,
   };
+  const kanban = managedKanbanEnvironment(root, state, binary, releaseRoot ?? process.env.PRAXIS_KANBAN_HERMES_RELEASE_ROOT);
   // These detached services can serve ongoing Hermes work after the window closes.
   void (async () => {
     if (!await mcpAvailable(state)) {
       const cli = fileURLToPath(new URL("./cli.js", import.meta.resolve("@praxis/mcp")));
       launch(process.execPath, [cli], {
-        ...hermesEnvironment(managerHome(root)), ...access, PRAXIS_MANAGED_HOME: root,
-        PRAXIS_KANBAN_HERMES_HOME: managerHome(root), PRAXIS_KANBAN_BOARD: process.env.PRAXIS_KANBAN_BOARD || 'default', PRAXIS_MCP_PORT: String(state.mcpPort), PRAXIS_MANAGED_REPORTING: '1',
+        ...hermesEnvironment(managerHome(root)), ...access, ...kanban, PRAXIS_MANAGED_HOME: root,
+        PRAXIS_MCP_PORT: String(state.mcpPort), PRAXIS_MANAGED_REPORTING: '1',
       });
     }
     const home = (profile, dedicated) => sharedCodex ? sharedCodexProfileDirectory(state, profile) : dedicated;
@@ -315,13 +331,9 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
       await startGateway(binary, home(workerProfile, workerHome(root)), workerProfile, state.worker, false, kanbanHome);
     }
   })().catch(() => {});
-  Object.assign(process.env, access, {
+  Object.assign(process.env, access, kanban, {
     PRAXIS_OPERATOR_TOKEN_DIGEST: digest(state.operatorToken),
-    PRAXIS_KANBAN_HERMES_BIN: binary,
-    PRAXIS_KANBAN_HERMES_HOME: managerHome(root),
-    PRAXIS_KANBAN_HERMES_RUNTIME_HOME: state.sharedCodexHome ?? managerHome(root),
     PRAXIS_KANBAN_HERMES_RECOVERY_ROOT: root,
-    ...(releaseRoot ? { PRAXIS_KANBAN_HERMES_RELEASE_ROOT: releaseRoot } : {}),
   });
   const profileHome = managerProfileHome(root, state);
   const runtimeHome = state.sharedCodexHome ?? managerHome(root);

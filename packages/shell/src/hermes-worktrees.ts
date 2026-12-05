@@ -24,6 +24,7 @@ import { canRetryVerification, localDelegationActor } from "./manager-delegation
 import type { HeldTicketSelection, WorkerProfileAuthority } from "./manager-delegation.js";
 import type { ManagerWorkflow } from "./manager-workflow.js";
 import { ManagerResumeService, matchesResumeProfile, originalResumeCard, type BeginResume } from "./manager-resume.js";
+import { WorkerStopReview } from "./worker-stop-review.js";
 import { workerKnowledgeFacts } from "./project-knowledge.js";
 import { prepareProject, stoppedReadiness } from "./project-preparation/index.js";
 import { workerBrowserDirectory } from "./project-preparation/browser.js";
@@ -123,10 +124,32 @@ function snapshot(record: Allocation, evidence?: NativeEvidence): RuntimeSession
   };
 }
 
+function overviewSnapshot(record: Allocation, live: NativeEvidence): RuntimeSessionSnapshot {
+  const view = snapshot(record, live);
+  if (!live || live.taskId !== record.native?.taskId) {
+    if (!record.native || record.retention === "removed") return view;
+    return { ...view, status: "unknown", output: { availability: "unavailable",
+      reason: "The current native state is unavailable. Reconnect to Hermes and refresh this attempt." } };
+  }
+  if (live.status === "blocked" || live.status === "triage") {
+    const reason = live.triage?.reason || live.summary;
+    const maxLength = 3_000;
+    return { ...view, status: "blocked", output: reason
+      ? { availability: "available", text: reason.slice(0, maxLength), truncated: reason.length > maxLength }
+      : { availability: "unavailable", reason: "Review the " + live.status + " card in Hermes to determine the next action." } };
+  }
+  if ((live.status === "done" || live.status === "archived") && !live.workerSettled) {
+    return { ...view, status: "unknown", output: { availability: "unavailable",
+      reason: "Hermes has a terminal card. Worker exit is awaiting confirmation." } };
+  }
+  return view;
+}
+
 export class HermesWorktreeService implements TaskDelegation {
   private readonly store: OperationalStore;
   private readonly lifecycle: OperationalStore["workerWorktrees"];
   private readonly resumes: ManagerResumeService;
+  private readonly stops: WorkerStopReview;
   private scanning?: ReturnType<HermesWorktreeService["observe"]>;
   private readonly verifying = new Map<string, Promise<void>>();
   private readonly checkedBrowserCleanup = new Set<string>();
@@ -140,6 +163,7 @@ export class HermesWorktreeService implements TaskDelegation {
     this.lifecycle = this.store.workerWorktrees;
     this.resumes = new ManagerResumeService(this.store, database, board,
       () => { this.readGrants(readFileSync(this.authorityFile, "utf8")); }, this.workers);
+    this.stops = new WorkerStopReview(this.store, board, () => { this.readGrants(readFileSync(this.authorityFile, "utf8")); });
   }
 
   close() {
@@ -209,6 +233,7 @@ export class HermesWorktreeService implements TaskDelegation {
   async applies(request: Request): Promise<boolean> {
     if (request.action.kind === "task.resume") return this.resumes.localRecord(request) !== undefined;
     if (request.action.kind === "task.archive") return this.archiveBinding(request) !== undefined;
+    if (request.action.kind === "task.stop") return this.stops.binding(request) !== undefined;
     return request.action.kind === "task.delegate" && request.action.target.kind === "task" &&
       (this.managed(request) !== undefined || await this.enrollment(request.action.target.id) !== undefined);
   }
@@ -228,6 +253,7 @@ export class HermesWorktreeService implements TaskDelegation {
       return resume !== undefined && this.store.workspaces.snapshot().selected?.id === resume.record.workspaceId;
     }
     if (request.action.kind === "task.archive") return this.archiveBinding(request) !== undefined;
+    if (request.action.kind === "task.stop") return this.stops.binding(request) !== undefined;
     const managed = this.managed(request);
     if (managed) return this.store.workspaces.snapshot().selected?.id === managed.workspaceId;
   }
@@ -267,6 +293,7 @@ export class HermesWorktreeService implements TaskDelegation {
   authorizesLocal(request: Request): boolean {
     if (request.action.kind === "task.resume") return this.localVisibility(request) === true;
     if (request.action.kind === "task.archive") return this.archiveBinding(request) !== undefined;
+    if (request.action.kind === "task.stop") return this.stops.binding(request) !== undefined;
     try {
       const managed = this.managed(request);
       if (!managed) return false;
@@ -381,7 +408,7 @@ export class HermesWorktreeService implements TaskDelegation {
     return { ...held, ...(jira && { jira }) };
   }
 
-  ticketExecution(workspaceId: Allocation["source"]["workspaceId"], tasks: KanbanTask[], activity: ApprovalActivity[]) {
+  ticketExecution(workspaceId: Allocation["source"]["workspaceId"], tasks: KanbanTask[], activity: ApprovalActivity[], canStop = false) {
     const views = new Map<string, object>();
     if (this.store.workspaces.snapshot().selected?.id !== workspaceId) return views;
     const decisions = new Map(activity.map((item) => [item.requestId, item.state]));
@@ -395,6 +422,9 @@ export class HermesWorktreeService implements TaskDelegation {
       const candidate = request && this.lifecycle.findRequest(request.requestId)?.record;
       const record = candidate?.source.workspaceId === workspaceId && candidate.board === this.board.worktreeBoard &&
         (!candidate.native || candidate.native.taskId === card) ? candidate : undefined;
+      const active = canStop && record?.adoption && task.status === "running"
+        ? this.board.observePreparedWorktrees([scope(record)]).get(record.id) : undefined;
+      const stopRunId = record && active?.taskId === card ? this.stops.runForReview(record, active.activeRunId) : undefined;
       const decision = request && decisions.get(request.requestId);
       const archive = record?.native?.runId && this.lifecycle.latestArchive(record.id, Number(record.native.runId));
       const archiveState = archive && decisions.get(archive.requestId);
@@ -412,7 +442,7 @@ export class HermesWorktreeService implements TaskDelegation {
       const worker = request && (decision || record) && {
         requestId: request.requestId,
         stage: archiveReceipt ? "archived" : record?.native?.status ?? decision ?? record?.dispatch,
-        runId: record?.native?.runId,
+        runId: active?.activeRunId ?? record?.native?.runId,
         branch: record?.branch,
         retention: record?.retention,
         retentionReason: record && retentionExplanation[record.retention],
@@ -422,6 +452,7 @@ export class HermesWorktreeService implements TaskDelegation {
         interactivePreviewRunId: record && this.previewSource(record) ? record.native?.runId : undefined,
         archiveRunId: record && this.archiveReady(record) && (!archive ||
           archiveState && ["denied", "expired", "invalidated", "refused"].includes(archiveState)) ? record.native?.runId : undefined,
+        ...(stopRunId && { stopRunId }),
         ...(archive && { archiveRequestId: archive.requestId, archiveState: archiveReceipt ? "resolved" : archiveState }),
         ...(archiveReceipt && { archiveReceipt }),
       };
@@ -476,7 +507,8 @@ export class HermesWorktreeService implements TaskDelegation {
         seen.add(nativeId);
       } catch { /* An unreadable native board cannot confirm an archived ticket. */ }
     }
-    return { tasks, views: this.ticketExecution(workspaceId, tasks, activity) };
+    const canStop = tasks.some(({ status }) => status === "running") && (await this.board.triageOwner.stopCapability()).available;
+    return { tasks, views: this.ticketExecution(workspaceId, tasks, activity, canStop) };
   }
 
   private verificationHistoryForTicket(record: Allocation) {
@@ -524,6 +556,9 @@ export class HermesWorktreeService implements TaskDelegation {
     }
     if (input.kind === "archive") {
       return this.requestArchive(record, input.submissionId, runId, lookup);
+    }
+    if (input.kind === "stop") {
+      return this.stops.request(record, input.submissionId, runId, lookup);
     }
     if (input.kind === "retry") {
       await this.retryVerification(record.requestId, workspaceId, runId);
@@ -748,6 +783,10 @@ export class HermesWorktreeService implements TaskDelegation {
 
   async preview(request: Request): ReturnType<TaskDelegation["preview"]> {
     if (request.action.kind === "task.resume") return this.resumes.preview(request);
+    if (request.action.kind === "task.stop") {
+      try { return await this.stops.preview(request); }
+      catch { return undefined; }
+    }
     if (request.action.kind === "task.archive") {
       try {
         await this.grants();
@@ -790,6 +829,7 @@ export class HermesWorktreeService implements TaskDelegation {
 
   async execute(request: Request, expected: string): Promise<RuntimeSessionSnapshot> {
     if (request.action.kind === "task.resume") return this.resumes.execute(request, expected);
+    if (request.action.kind === "task.stop") return this.stops.execute(request, expected);
     if (request.action.kind === "task.archive") {
       const current = this.archiveBinding(request);
       if (!current || current.archive.scopeDigest !== expected) throw invalidated();
@@ -1139,6 +1179,10 @@ export class HermesWorktreeService implements TaskDelegation {
     return request.action.kind === "task.resume" ? this.resumes.reconcile(request) : undefined;
   }
 
+  reconcileReviewedStop(request: Request) {
+    return this.stops.observe(request);
+  }
+
   async refreshManaged(workspaceId: Allocation["source"]["workspaceId"], preferredPlan?: string): Promise<void> {
     const requireScope = () => { this.store.workspaces.requireSelected(workspaceId); };
     requireScope();
@@ -1349,7 +1393,7 @@ export class HermesWorktreeService implements TaskDelegation {
       const retired = record.retention === "removed" || Boolean(nativeReceipt?.workerSettled &&
         nativeReceipt.outcome === "completed" && currentResult?.status === "complete" &&
         currentResult.runId === nativeReceipt.runId && record.native?.taskId === nativeReceipt.taskId);
-      rows.push({ taskId: record.taskId, sessionId: record.sessionId, snapshot: snapshot(record), retired,
+      rows.push({ taskId: record.taskId, sessionId: record.sessionId, snapshot: overviewSnapshot(record, nativeReceipt), retired,
         managedWorkspace: managed ? prior.source.workspaceId : undefined, worktree: {
         preparation: record.preparation, retention: record.retention, revision: record.source.revision, branch: record.branch,
         projectReadiness: record.projectReadiness,

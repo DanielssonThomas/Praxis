@@ -28,7 +28,7 @@ import { CompletionActuals } from "./completion-actuals.js";
 export { TicketForecasts } from "./ticket-forecasts.js";
 import { initializeWorkspaces, WorkspaceRegistry, WorkspaceRegistryError } from "./workspaces.js";
 import { initializeWorkerWorktrees, WorkerWorktrees, type WorkerCardAdoption } from "./worker-worktrees.js";
-export type { ManagedWorkerResult, WorkerArchiveRequest } from "./worker-worktrees.js";
+export type { ManagedWorkerResult, WorkerArchiveRequest, WorkerStopRequest } from "./worker-worktrees.js";
 export { workerDispatchScope } from "./worker-worktrees.js";
 import { initializeProviderInvestigations, ProviderInvestigations, InvestigationStoreError } from "./provider-investigation.js";
 import { WorkspaceRelocationConflict } from "./workspace-relocations.js";
@@ -52,6 +52,10 @@ export { WorkspaceRelocationConflict };
 
 type StoredRecord = Task | Session | Event | Usage;
 type WriteResult = "inserted" | "duplicate";
+export const workerReportPageSchema = z.strictObject({
+  before: eventIdSchema.optional(),
+  limit: z.int().min(1).max(20).default(10),
+});
 const workerIdentifier = /^(?:(?:task|session|run|worker|t)_[a-z0-9._-]+|[a-f0-9]{16,}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|\d+)$/i;
 
 function readableWorkerLabel(value?: string): string | undefined {
@@ -575,6 +579,26 @@ export class OperationalStore {
       .prepare("SELECT payload FROM operational_records WHERE subject_id = ? ORDER BY sequence")
       .all(subjectId)
       .map((row) => eventSchema.parse(JSON.parse(String(row.payload)))));
+  }
+
+  workerReportsFor(id: Session["id"], page: z.input<typeof workerReportPageSchema>) {
+    const sessionId = parseInput(sessionIdSchema, id);
+    const { before, limit } = parseInput(workerReportPageSchema, page);
+    return storage("read", () => {
+      const reports = `subject_id = ? AND json_extract(payload, '$.details.type') = 'worker_report'`;
+      const cursor = this.#database.prepare(`SELECT sequence FROM operational_records WHERE ${reports} AND id = ?`);
+      // Use the journal order rather than the worker-supplied occurredAt time.
+      cursor.setReadBigInts(true);
+      const position = before === undefined ? undefined : cursor.get(sessionId, before)?.sequence;
+      if (before !== undefined && typeof position !== "bigint") return;
+      const rows = typeof position === "bigint"
+        ? this.#database.prepare(`SELECT payload FROM operational_records WHERE ${reports} AND sequence < ?
+          ORDER BY sequence DESC LIMIT ?`).all(sessionId, position, limit + 1)
+        : this.#database.prepare(`SELECT payload FROM operational_records WHERE ${reports}
+          ORDER BY sequence DESC LIMIT ?`).all(sessionId, limit + 1);
+      const events = rows.slice(0, limit).map(row => eventSchema.parse(JSON.parse(String(row.payload))));
+      return { events, nextBefore: rows.length > limit ? events.at(-1)?.id : undefined };
+    });
   }
 
   eventsOfKind(kind: string): Event[] {
