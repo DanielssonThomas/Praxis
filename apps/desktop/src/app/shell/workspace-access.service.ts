@@ -1,20 +1,31 @@
-import { computed, effect, inject, Injectable, signal } from "@angular/core";
+import { computed, effect, inject, Injectable, signal, untracked } from "@angular/core";
+import type { EffectCleanupRegisterFn } from "@angular/core";
 import { toObservable } from "@angular/core/rxjs-interop";
 import { filter, map, take } from "rxjs";
 import { SetupActivity } from "../features/setup";
 import { HostLaunchService } from "../native/host-launch.service";
+import { WorkspaceOperatorService } from "../native/workspace-operator.service";
+import { ShellNavigationService } from "./shell-navigation.service";
+
+const WORKSPACE_RECHECK_MS = 1_000;
 
 @Injectable({ providedIn: "root" })
 export class WorkspaceAccessService {
   private readonly host = inject(HostLaunchService);
   private readonly setup = inject(SetupActivity);
-  private readonly phase = signal<"starting" | "setup" | "enrollment" | "workspace">("starting");
+  private readonly operator = inject(WorkspaceOperatorService);
+  private readonly navigation = inject(ShellNavigationService);
+  private readonly phase = signal<"starting" | "setup" | "enrollment" | "workspace" | "reconnecting">("starting");
   private readonly phases = toObservable(this.phase);
+  private overviewWorkspace?: string;
+  private readonly canRetainOverview = computed(() => this.navigation.view().id === "overview" &&
+    this.host.status() === null && this.host.deviceOperator() && !this.host.workspaceEnrollmentPending());
   readonly open = computed(() => this.phase() === "workspace" && this.host.managerConnection() === "connected");
   readonly enrolling = computed(() => this.phase() === "enrollment");
+  readonly reconnecting = computed(() => this.phase() === "reconnecting" && this.canRetainOverview());
 
   constructor() {
-    effect(() => {
+    effect(onCleanup => {
       const phase = this.phase();
       const status = this.host.managerConnection();
       if (phase === "starting") {
@@ -22,10 +33,62 @@ export class WorkspaceAccessService {
         else if (status === "connected") this.phase.set(this.host.workspaceEnrollmentPending() ? "enrollment" : "workspace");
         // An existing managed gateway may become ready after the local host starts.
         else if (status !== null && !this.host.deviceOperator()) this.phase.set("setup");
-      } else if (phase === "workspace" && status !== "connected") {
-        this.phase.set("setup");
+        return;
+      }
+
+      // Observe verified access before consulting the nonreactive scope.
+      const retain = this.canRetainOverview() && this.operator.overviewAuthorizationVerified() && this.operator.isManaged("overview");
+      if (phase === "workspace" && status !== "connected") {
+        if (status === "unavailable" && retain && this.overviewWorkspace) this.phase.set("reconnecting");
+        else this.returnToSetup();
+        return;
+      }
+
+      if (phase === "workspace") {
+        if (!retain) {
+          this.overviewWorkspace = undefined;
+          return;
+        }
+        this.verifyOverviewWorkspace(onCleanup, () => this.open() && this.canRetainOverview() &&
+          this.operator.overviewAuthorizationVerified() && this.operator.isManaged("overview"),
+        workspace => { this.overviewWorkspace = workspace; });
+      } else if (phase === "reconnecting") {
+        if (!retain || status === "unconfigured") {
+          this.returnToSetup();
+          return;
+        }
+        if (status !== "connected") return;
+        const previous = this.overviewWorkspace;
+        this.verifyOverviewWorkspace(onCleanup, () => this.reconnecting() && this.host.managerConnection() === "connected" &&
+          this.operator.isManaged("overview") && this.operator.overviewAuthorizationVerified(), workspace => {
+          if (previous && workspace === previous) this.phase.set("workspace");
+          else this.returnToSetup();
+        });
       }
     });
+  }
+
+  private returnToSetup(): void {
+    this.overviewWorkspace = undefined;
+    this.phase.set("setup");
+  }
+
+  private verifyOverviewWorkspace(
+    onCleanup: EffectCleanupRegisterFn,
+    eligible: () => boolean,
+    settled: (workspace?: string) => void,
+  ): void {
+    let active = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const check = async () => {
+      if (!active || !eligible()) return;
+      const result = await this.operator.observeSelectedWorkspace();
+      if (!active || !eligible()) return;
+      if (result.kind === "unavailable") retry = setTimeout(() => { void check(); }, WORKSPACE_RECHECK_MS);
+      else settled(result.kind === "verified" ? result.selected?.id : undefined);
+    };
+    onCleanup(() => { active = false; clearTimeout(retry); });
+    void untracked(check);
   }
 
   canOpen() {

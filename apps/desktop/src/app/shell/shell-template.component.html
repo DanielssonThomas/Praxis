@@ -6,7 +6,7 @@
   (activityToggled)="toggleActivity()" />
 <span class="navigation-announcement" role="status" aria-atomic="true">{{ navigation.announcement() }}</span>
 <div class="workspace">
-  <main [attr.data-view]="access.open() || navigation.view().id === 'health' ? navigation.view().id : 'setup'"
+  <main [attr.data-view]="access.open() || access.reconnecting() || navigation.view().id === 'health' ? navigation.view().id : 'setup'"
     [attr.data-view-arrival]="navigation.viewArrival()">
     <div class="page-content">
       @if (navigation.view().id !== 'health') {
@@ -14,6 +14,11 @@
       }
       @if (access.open() || navigation.view().id === 'health') {
         <router-outlet />
+      } @else if (access.reconnecting()) {
+        <section aria-labelledby="overview-reconnect-title">
+          <h1 id="overview-reconnect-title">Overview</h1>
+          <p role="status">Reconnecting to the Hermes Manager…</p>
+        </section>
       } @else if (access.enrolling()) {
         <praxis-workspace-enrollment [attr.inert]="handingOff() ? '' : null" (finished)="openWorkspace()" />
       } @else {
