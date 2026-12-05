@@ -17,8 +17,15 @@
           @if (presentation.message()) { <span role="status">{{ presentation.message() }}</span> }
         </aside>
       } @else if (presentation.recent(); as request) {
-        <aside class="presentation-request" aria-label="Manager presentation">
-          <span>Opened {{ presentation.title(request) }}</span>
+        <aside class="presentation-request" [attr.aria-label]="request.question ? 'Worker question' : 'Manager presentation'">
+          @if (request.question; as question) {
+            <section class="presentation-question">
+              <strong>{{ question.worker }}</strong>
+              <p>{{ question.message }}</p>
+            </section>
+          } @else {
+            <span>Opened {{ presentation.title(request) }}</span>
+          }
           <button type="button" (click)="presentation.dismiss(request)">Dismiss</button>
         </aside>
       }
