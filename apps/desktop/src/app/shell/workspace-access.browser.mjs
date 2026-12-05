@@ -34,6 +34,10 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
   let statusChecks = 0;
   let enrollmentPending = false;
   let diagnosticsCalls = 0;
+  let offer = null;
+  let automatic = true;
+  let presentationPolls = 0;
+  const presentationReceipts = [];
   window.workspaceFixture = {
     calls,
     disconnectManager() { connection = "unavailable"; authorized.clear(); },
@@ -52,6 +56,9 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
     get approved() { return approved; },
     get statusChecks() { return statusChecks; },
     get diagnosticsCalls() { return diagnosticsCalls; },
+    present(request, auto = true) { offer = request; automatic = auto; },
+    get presentationPolls() { return presentationPolls; },
+    presentationReceipts,
   };
   window.isTauri = true;
   window.__TAURI_INTERNALS__ = {
@@ -93,6 +100,18 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
           managed = true;
           return { ...inventory, managerReady: true, workerReady: true, localAccessReady: true, provider: "ready" };
         case "read_settings": return settings;
+        case "exchange_desktop_presentation": {
+          const { kind, submissionId, status } = args.operation;
+          if (kind === "poll") {
+            presentationPolls += 1;
+            return { accepted: connected, offer: connected ? offer : null, automatic };
+          }
+          if (kind === "acknowledge") {
+            presentationReceipts.push({ submissionId, status });
+            if (offer?.submissionId === submissionId) offer = null;
+          }
+          return { accepted: connected, offer: null, automatic };
+        }
         case "read_workspace_registry":
         case "unlock_workspace_registry": {
           if (temporaryWorkspaceFailure) {
@@ -175,6 +194,62 @@ function form(page, view) {
 function content(page, view) {
   return page.getByText(views[view].content, { exact: true });
 }
+
+test("desktop presentation respects the modal, saved preference, workspace guard and editor drafts", async (t) => {
+  const page = await start(t, "desktop-presentation", "#/manager");
+  const command = page.getByRole("textbox", { name: "Command", exact: true });
+  const request = (target, submissionId, automatic = true, workspaceId = "workspace_fixture") => page.evaluate(
+    ({ target, submissionId, automatic, workspaceId }) => window.workspaceFixture.present({ target, submissionId, workspaceId, reviewId: null }, automatic),
+    { target, submissionId, automatic, workspaceId });
+  const offer = page.getByRole("complementary", { name: "Manager presentation request" });
+  await command.fill("Keep this Manager draft");
+  await page.evaluate(() => {
+    const modal = document.createElement("dialog");
+    modal.id = "presentation-fixture-dialog";
+    modal.textContent = "Existing editor dialog";
+    document.body.append(modal);
+    modal.showModal();
+  });
+  await request("overview", "fixture-modal");
+  await page.locator(".presentation-request").waitFor();
+  assert.match(page.url(), /#\/manager$/);
+  assert.deepEqual(await page.evaluate(() => window.workspaceFixture.presentationReceipts), []);
+  await page.evaluate(() => document.getElementById("presentation-fixture-dialog").close());
+  await page.getByRole("heading", { level: 1, name: "Overview" }).waitFor();
+  await page.getByRole("button", { name: "Menu", exact: true }).click();
+  await page.getByRole("link", { name: "Manager", exact: true }).click();
+  await page.locator('main[data-view="manager"]').waitFor();
+  assert.equal(await command.inputValue(), "Keep this Manager draft");
+
+  await request("reports", "fixture-manual", false);
+  await offer.getByText("Reports requested").waitFor();
+  assert.match(page.url(), /#\/manager$/);
+  await offer.getByRole("button", { name: "Open", exact: true }).click();
+  await page.getByRole("heading", { level: 1, name: "Reports" }).waitFor();
+  await page.getByRole("complementary", { name: "Manager presentation", exact: true }).getByRole("button", { name: "Dismiss" }).click();
+  await page.waitForFunction(() => window.workspaceFixture.presentationReceipts.some((receipt) => receipt.status === "dismissed"));
+
+  const priorPolls = await page.evaluate(() => window.workspaceFixture.presentationPolls);
+  await request("overview", "fixture-wrong-workspace", true, "workspace_elsewhere");
+  await page.waitForFunction((previous) => window.workspaceFixture.presentationPolls > previous, priorPolls);
+  await offer.waitFor({ state: "hidden" });
+  assert.match(page.url(), /#\/reports$/);
+  assert.deepEqual(await page.evaluate(() => window.workspaceFixture.presentationReceipts), [
+    { submissionId: "fixture-modal", status: "displayed" }, { submissionId: "fixture-manual", status: "displayed" },
+    { submissionId: "fixture-manual", status: "dismissed" },
+  ]);
+
+  await navigate(page, "Settings", true);
+  const editor = page.getByRole("textbox", { name: "Manager model", exact: true });
+  await editor.fill("unsaved fixture model");
+  await editor.blur();
+  await request("overview", "fixture-editor");
+  await offer.getByText("Overview requested").waitFor();
+  await offer.getByRole("button", { name: "Open", exact: true }).click();
+  await offer.getByRole("status").getByText("Finish the current editor before opening this request.").waitFor();
+  assert.equal(await editor.inputValue(), "unsaved fixture model");
+  assert.match(page.url(), /#\/settings$/);
+});
 
 test("approved setup opens the workspace and lets the operator visit each protected view directly", async (t) => {
   const page = await start(t, "workspace-after-approval", "", { connection: "unconfigured", managed: false });
