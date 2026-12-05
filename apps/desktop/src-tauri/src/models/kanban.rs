@@ -101,6 +101,7 @@ pub(crate) struct KanbanTicketWorker {
     retry_run_id: Option<String>,
     interactive_preview_run_id: Option<String>,
     archive_run_id: Option<String>,
+    stop_run_id: Option<String>,
     archive_request_id: Option<String>,
     archive_state: Option<String>,
     archive_receipt: Option<KanbanArchiveReceipt>,
@@ -169,6 +170,13 @@ pub(crate) enum KanbanExecutionRequest {
         run_id: String,
         submission_id: String,
     },
+    Stop {
+        workspace_id: String,
+        board: String,
+        native_id: String,
+        run_id: String,
+        submission_id: String,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize, Type)]
@@ -183,6 +191,7 @@ pub(crate) enum KanbanExecutionReceipt {
     OpenPreview { preview_id: String },
     ClosePreview,
     Archive { request_id: String },
+    Stop { request_id: String },
 }
 
 #[derive(Debug, Serialize, Deserialize, Type)]

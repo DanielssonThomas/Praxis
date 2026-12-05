@@ -2,8 +2,9 @@ import type { Action, EventId, principalIdSchema } from "@praxis/contracts";
 import type { OperationalStore } from "@praxis/state";
 
 export type DelegationRequest = { requestId: EventId; action: Action; actorId: ReturnType<typeof principalIdSchema.parse> };
+type ReviewedTaskAction = "task.delegate" | "task.archive" | "task.resume" | "task.stop";
 
-export function taskActionRequest(store: OperationalStore, requestId: string, kind: "task.delegate" | "task.archive" | "task.resume"): DelegationRequest | undefined {
+export function taskActionRequest(store: OperationalStore, requestId: string, kind: ReviewedTaskAction): DelegationRequest | undefined {
   const record = store.getEvent(requestId);
   if (record?.kind !== "action.requested" || record.details?.type !== "action_request") return;
   const { action, actorId } = record.details;
@@ -15,7 +16,7 @@ export function delegationRequest(store: OperationalStore, requestId: string): D
 }
 
 export function confirmedTaskApproval(store: OperationalStore, requestId: string, scopeDigest: string,
-  now = Date.now(), kind: "task.delegate" | "task.archive" | "task.resume" = "task.delegate", recoveringDailyPlan = false) {
+  now = Date.now(), kind: ReviewedTaskAction = "task.delegate", recoveringDailyPlan = false) {
   const request = taskActionRequest(store, requestId, kind);
   if (!request) return;
   const stages = store.eventsFor(request.action.id).flatMap(({ details }) => details?.type === "action_lifecycle"
