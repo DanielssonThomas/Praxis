@@ -7,7 +7,7 @@ import { readInstallationReports } from "./report-projection.js";
 import { readAuthoritativeDailyPlan } from "./daily-plan-dispatch.js";
 import { readDailyPlanInsight } from "./daily-plan-insight.js";
 import { HermesWorktreeService } from "./hermes-worktrees.js";
-import { publishedManagerGrant } from "./worker-review-scope.js";
+import { managerReviewFence } from "./worker-review-scope.js";
 import { WorkerQuestions } from "./worker-questions.js";
 import type { ProveSharedManagerReview } from "./worker-review-scope.js";
 import type { WorkerProfileAuthority } from "./manager-delegation.js";
@@ -42,16 +42,17 @@ await runPraxisMcp([], async ({ store, database, authorityFile, board: registere
   const workers = process.argv[2] === "--qualify-workers" ? setup.managedWorkerAuthority(root, state, executable, releaseRoot) : undefined;
   const review = managedOwner && activationSecret
     ? new HermesWorktreeService(undefined, authorityFile, database, activationSecret, board, undefined, undefined, undefined, shared?.prove) : undefined;
-  const currentManager = managedOwner && activationSecret ? publishedManagerGrant(authorityFile, database, activationSecret) : undefined;
+  const storageFence = managedOwner && activationSecret ? managerReviewFence(authorityFile, database, activationSecret, shared?.prove) : undefined;
   return {
     readDailyPlan: (workspaceId) => readDailyPlanInsight(store, workspaceId, () => readAuthoritativeDailyPlan(store, database, board, workers)),
     readInstallationReports: (days, metrics) => readInstallationReports(store, settingsPath(), days, metrics),
     requestPreparedWorkerReview: review?.requestPreparedWorkerReview,
     managedQuestions: review?.questions ?? new WorkerQuestions(store, board),
-    requestWorkspaceStorageReview: currentManager && ((input, authorize) => store.workspaceStorageReviews.submit(input, manager => {
+    requestWorkspaceStorageReview: storageFence && (async (input, authorize) => {
+      const current = await storageFence.prepare(input.manager, input.workspaceId, "storage");
       authorize();
-      return currentManager(manager)?.storageReviewWorkspaces?.includes(input.workspaceId) === true;
-    })),
+      if (current) return store.workspaceStorageReviews.submit(input, current);
+    }),
     close: () => review?.close(),
   };
 });

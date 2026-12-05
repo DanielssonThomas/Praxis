@@ -12,7 +12,7 @@ import { taskActionRequest } from "./task-approval.js";
 type Request = Parameters<TaskDelegation["preview"]>[0];
 type Scope = Pick<WorkerStopRequest, "workspaceId" | "workerId" | "board" | "card">;
 export type ManagerReviewSubmission = { manager: WorkerReviewManager; authorize: () => void };
-type ReviewKind = "message" | "stop" | "question";
+type ReviewKind = "message" | "stop" | "question" | "storage";
 type ReviewGuard = () => boolean;
 export type ProveSharedManagerReview = (tokenDigest: string) => Promise<ReviewGuard | undefined>;
 export type ManagerReviewFence = {
@@ -80,20 +80,13 @@ function readPublishedManager(authorityFile: string, database: string, operatorD
   };
 }
 
-export function publishedManagerGrant(authorityFile: string, database: string, operatorDigest: string) {
-  const read = readPublishedManager(authorityFile, database, operatorDigest);
-  return (manager: WorkerReviewManager) => {
-    const current = read(manager);
-    if (current && !current.shared) return current.grant;
-  };
-}
-
 export function managerReviewFence(authorityFile: string, database: string, operatorDigest: string,
   proveShared?: ProveSharedManagerReview): ManagerReviewFence {
   const read = readPublishedManager(authorityFile, database, operatorDigest);
   const scoped = (manager: WorkerReviewManager, workspace: WorkspaceId, kind: ReviewKind) => {
     const current = read(manager);
     if (!current || (current.shared && !proveShared)) return;
+    if (kind === "storage") return current.grant.storageReviewWorkspaces?.includes(workspace) ? current : undefined;
     if (canRequestWorkerReview(current.grant.workerControl, workspace, kind === "question" ? "message" : kind) ||
         (kind === "question" && current.grant.presentation?.some(scope =>
           scope.workspaceId === workspace && scope.targets.includes("worker_question")))) return current;
