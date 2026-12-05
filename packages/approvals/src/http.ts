@@ -84,7 +84,7 @@ export function localOperatorGuard(digest: string) {
   };
 }
 
-export async function approvalRoutesFromEnv(taskDelegation?: TaskDelegation) {
+export async function approvalRoutesFromEnv(taskDelegation?: TaskDelegation, managerApiKey?: () => string) {
   const digest = process.env.PRAXIS_OPERATOR_TOKEN_DIGEST;
   const authorityFile = process.env.PRAXIS_MCP_CONFIG_FILE;
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
@@ -97,7 +97,7 @@ export async function approvalRoutesFromEnv(taskDelegation?: TaskDelegation) {
   const operator = localOperatorGuard(digest);
   const load = async () => mcpAuthoritySchema.parse(JSON.parse(await readFile(authorityFile, "utf8")));
   const initial = await load();
-  const runtime = new HermesRuntime({ origin, apiKey });
+  const runtime = new HermesRuntime({ origin, apiKey: managerApiKey ?? apiKey });
   const store = new OperationalStore(initial.database);
   const loadGrants = async () => {
     const config = await load();

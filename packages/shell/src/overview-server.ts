@@ -262,7 +262,7 @@ type DailyDispatchRoute = {
 };
 
 export async function overviewRoutesFromEnv(loadActivity?: () => Promise<ApprovalActivity[]>, loadCodex?: LoadCodex,
-    loadWorktrees?: LoadWorktrees, dailyDispatch?: DailyDispatchRoute) {
+    loadWorktrees?: LoadWorktrees, dailyDispatch?: DailyDispatchRoute, managerApiKey?: () => string) {
   const file = process.env.PRAXIS_MCP_CONFIG_FILE;
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
   const key = process.env.PRAXIS_HERMES_API_KEY;
@@ -288,7 +288,7 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
   };
   const guard = localOperatorGuard(digest);
   const store = new OperationalStore(database);
-  const runtime = new HermesRuntime({ origin, apiKey: key });
+  const runtime = new HermesRuntime({ origin, apiKey: managerApiKey ?? key });
   const controls = new SessionControlService({
     store, runtime,
     loadBinding: async (id) => {
