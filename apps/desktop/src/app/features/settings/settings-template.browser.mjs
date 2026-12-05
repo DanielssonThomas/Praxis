@@ -104,8 +104,9 @@ test("desktop appearance uses the legacy dark palette and restores a saved light
       muted: root.getPropertyValue("--muted").trim(), panel: root.getPropertyValue("--panel").trim() };
   });
   const luminance = value => {
-    const channels = value.startsWith("#")
-      ? value.substring(1).match(/../g).map(channel => Number.parseInt(channel, 16))
+    const hex = value.startsWith("#") ? value.substring(1) : undefined;
+    const expanded = hex?.length === 3 ? Array.from(hex, channel => channel.repeat(2)).join("") : hex;
+    const channels = expanded ? expanded.match(/../g).map(channel => Number.parseInt(channel, 16))
       : value.match(/\d+/g).map(Number);
     return channels.reduce((sum, channel, index) => {
       const linear = channel / 255;
@@ -119,6 +120,9 @@ test("desktop appearance uses the legacy dark palette and restores a saved light
   assert.ok(contrast(colors.foreground, colors.background) >= 4.5);
   assert.ok(contrast(colors.muted, colors.panel) >= 4.5);
   assert.ok(contrast(colors.accent, colors.panel) >= 3);
+  await page.keyboard.press("Tab");
+  await theme.focus();
+  assert.equal(await theme.evaluate(node => getComputedStyle(node).outlineStyle), "solid");
   await page.evaluate(() => { window.settingsFixture.display.theme = "dark"; });
   await page.waitForFunction(() => getComputedStyle(document.documentElement).colorScheme === "dark");
   assert.equal(await theme.inputValue(), "dark");
