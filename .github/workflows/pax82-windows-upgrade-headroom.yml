@@ -72,3 +72,6 @@ jobs:
             peakOtherSystemDriveBytes = $systemStart - $systemLow
             samples = $samples
           } | ConvertTo-Json
+          $rollback = Start-Process $old -ArgumentList '/S /D=Q:\Praxis' -WindowStyle Hidden -Wait -PassThru
+          if ($rollback.ExitCode -or (Get-FileHash $binary).Hash -ne $before) { throw 'Baseline executable did not return after rollback' }
+          Write-Output 'Rollback installer restored the exact original preview executable.'
