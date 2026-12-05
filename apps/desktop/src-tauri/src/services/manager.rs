@@ -14,12 +14,14 @@ use std::time::Duration;
 
 pub(crate) const SCOPE: &str = "manager";
 const PATH: &str = "/api/manager/turn";
+const GENERATION_HEADER: &str = "praxis-manager-generation";
 const MAX_FRAME: usize = 128 * 1024;
 
 pub(crate) async fn unlock(
     client: &HostClient,
     host: &ManagedHost,
     sessions: &OperatorSessions,
+    streams: &ManagerStreams,
     token: &str,
 ) -> Result<ManagerHistory, WorkflowError> {
     let authorization = sessions.resolve(token).ok_or_else(denied)?;
@@ -30,7 +32,10 @@ pub(crate) async fn unlock(
         .send()
         .await
         .map_err(transport_error)?;
-    let history = read_json(accepted(response)?, 1024 * 1024).await?;
+    let response = accepted(response)?;
+    let generation = reset_generation(&response);
+    let history = read_json(response, 1024 * 1024).await?;
+    streams.observe_reset_generation(generation);
     sessions.remember(SCOPE, authorization);
     Ok(history)
 }
@@ -210,20 +215,47 @@ pub(crate) async fn reset(
         )
     })?;
     let _active = streams.claim().ok_or_else(reset_busy)?;
-    let response = client
+    let previous = streams.reset_generation();
+    let mut request = client
         .request(host, Method::POST, "/api/manager/reset")?
         .header(AUTHORIZATION, authorization)
-        .timeout(Duration::from_secs(25))
-        .send()
-        .await
-        .map_err(transport_error)?;
+        .timeout(Duration::from_secs(25));
+    if let Some(generation) = &previous {
+        request = request
+            .header(GENERATION_HEADER, generation.as_str())
+            .header("idempotency-key", format!("desktop-reset-{generation}"));
+    }
+    let response = request.send().await.map_err(transport_error)?;
     match response.status() {
-        StatusCode::NO_CONTENT => Ok(()),
+        StatusCode::NO_CONTENT => {
+            let generation = reset_generation(&response);
+            if previous.is_some() && generation.is_none() {
+                return Err(WorkflowError::new(
+                    WorkflowErrorCode::Unavailable,
+                    "The reset receipt is unavailable. Reopen Manager to check the conversation.",
+                ));
+            }
+            streams.advance_reset_generation(previous.as_deref(), generation);
+            Ok(())
+        }
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
             sessions.clear(SCOPE);
+            streams.observe_reset_generation(None);
             Err(denied())
         }
-        StatusCode::CONFLICT => Err(reset_busy()),
+        StatusCode::CONFLICT => {
+            let reason = read_json::<ManagerConflict>(response, 1024)
+                .await
+                .ok()
+                .and_then(|body| body.code);
+            if reason.as_deref() == Some("reset_conflict") {
+                return Err(WorkflowError::new(
+                    WorkflowErrorCode::Conflict,
+                    "The Manager conversation or workspace changed. Reopen Manager before resetting.",
+                ));
+            }
+            Err(reset_busy())
+        }
         _ => Err(WorkflowError::new(
             WorkflowErrorCode::Unavailable,
             "The Manager conversation could not be reset. Try again.",
@@ -231,6 +263,14 @@ pub(crate) async fn reset(
     }
 }
 
+fn reset_generation(response: &Response) -> Option<String> {
+    let value = response.headers().get(GENERATION_HEADER)?.to_str().ok()?;
+    (value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+    .then(|| value.to_owned())
+}
 fn reset_busy() -> WorkflowError {
     WorkflowError::new(
         WorkflowErrorCode::Busy,
@@ -279,12 +319,12 @@ pub(crate) async fn stream(
 }
 
 #[derive(Deserialize)]
-struct WorkspaceInitConflict {
+struct ManagerConflict {
     code: Option<String>,
 }
 
 async fn workspace_init_conflict(response: Response) -> WorkflowError {
-    let reason = read_json::<WorkspaceInitConflict>(response, 1024)
+    let reason = read_json::<ManagerConflict>(response, 1024)
         .await
         .ok()
         .and_then(|body| body.code);

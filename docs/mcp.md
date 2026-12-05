@@ -2,6 +2,8 @@
 
 Praxis MCP is a local Streamable HTTP interface for inspecting operational state, recording worker reports and submitting scoped action requests. It reuses the local SQLite store and the native Hermes runtime adapter.
 
+See the [application operation inventory](mcp-operations.md) for existing entry points and tracked capability gaps.
+
 ## Start the local service
 
 After building, run `npm run mcp` with `PRAXIS_MCP_CONFIG_FILE` set to a user-owned authority file. The default endpoint is `http://127.0.0.1:3211/mcp`. Set `PRAXIS_MCP_PORT` to change the loopback port.
@@ -34,13 +36,38 @@ For native inspection, set `PRAXIS_HERMES_ORIGIN` and `PRAXIS_HERMES_API_KEY` in
 | --- | --- |
 | `inspect_task` | Read a canonical task in the principal's task scope. |
 | `inspect_worker` | Read a scoped worker session and its native runtime snapshot when available. |
+| `list_workspace_workers` | Managed Manager only. Discover approved prepared sessions in the selected workspace. Continue with `offset` set to `nextOffset`, including after an empty page. |
+| `inspect_workspace_worker` | Managed Manager only. Use a session ID from discovery to read its assignment, approval, preparation, allowed paths and workspace-relative work location. Returns the exact observed Hermes card and current run when verified. |
 | `report_worker` | Record a progress, result or blocked event for a session with `canReport`. |
 | `list_worker_reports` | Read a bounded page of recorded progress, questions, blockers and results for a granted task and session. [Worker reports and controls](worker-controls.md#read-recorded-reports) |
 | `request_action` | Persist a pending action request for a granted kind and target. The [approval service](approvals.md) owns execution. |
 
 Each operational write carries a caller-generated `submissionId` using the event ID format. Retry with the same identifier, timestamp and data to reuse the original record. The server derives the durable identity from the authenticated principal. Reusing the identifier with different content produces a conflict. The caller supplies `occurredAt` as reported event time. Approval enforcement and expiry require their own server-owned time.
 
+Manager discovery uses the desktop-configured Manager principal and the selected workspace's approved worktree enrollment. The task and session IDs match Overview worker panes. Use the session ID when issue labels repeat. A live read includes `observedAt`, bounded native attempt history, and verified blocker details when available. A cached receipt carries the recorded card status with no current run or fresh timestamp. After an owner or package change, the configured Hermes board must freshly confirm the exact card, checkout, receiver, and prepared key or adoption receipt. Each page reports how many of its approved earlier attempts could not be verified. The Manager tools provide read-only access. The existing per-session worker reporting grant and Activity approvals still govern writes.
+
 Run `npm test` for the MCP protocol round trip and scope checks. Run `npm run test:mcp:live` with `PRAXIS_HERMES_BIN` set to an installed Hermes executable to exercise the built MCP entry point from a native Hermes run. The live fixture was verified with Hermes Agent v0.23.3 on Linux at `caafe5389ae585ef77387a962aee05b1bcf17029`.
+
+## Presentation settings
+
+The operator can add a `settings` field to the individual grant for a Manager or other trusted integration. For example:
+
+```json
+{
+  "read": ["display.autoPresent", "reports.visibleMetrics", "display.theme"],
+  "write": ["display.autoPresent"]
+}
+```
+
+In this example, `read_setting` accepts a `field` and returns its `value` and whether this grant can write it. `update_setting` accepts a granted `field` and its desired `value`, then returns the persisted value. An empty list disables that operation for this principal. An omitted `settings` grant keeps both tools hidden. Restart MCP after changing the operator-owned authority file.
+
+| Field | Values |
+| --- | --- |
+| `display.autoPresent` | Boolean. Changes automatic contextual cards in Manager. |
+| `reports.visibleMetrics` | A list of distinct supported report metric IDs. The tool schema enumerates them. |
+| `display.theme` | Read-only. The current native desktop scheme is dark. |
+
+These settings are portable display preferences. The [settings service](settings.md) validates and serializes edits from the MCP process and the application. The operator owns the grant, and clients can use an independent Manager profile with its own approved token. Policy, authority grants, credentials, data-retention controls and model preferences are outside these tools.
 
 ## Project memory
 

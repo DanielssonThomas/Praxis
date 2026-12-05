@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { z } from "zod";
+import { SettingsWriterError, withSettingsWriter } from "./writer-lock.js";
 
 const identifier = z.string().max(80).regex(
   /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/,
@@ -116,13 +117,11 @@ export async function readSettings(path: string): Promise<Settings> {
   return parseSettings(value);
 }
 
-export async function saveSettings(path: string, value: unknown): Promise<Settings> {
-  const settings = parseSettings(value);
+async function replaceSettings(path: string, settings: Settings): Promise<Settings> {
   const directory = dirname(path);
   const temporary = join(directory, `.${basename(path)}.${randomUUID()}.tmp`);
 
   try {
-    await mkdir(directory, { recursive: true, mode: 0o700 });
     await writeFile(temporary, `${JSON.stringify(settings, null, 2)}\n`, { flag: "wx", mode: 0o600 });
     await rename(temporary, path);
   } catch (error) {
@@ -132,17 +131,24 @@ export async function saveSettings(path: string, value: unknown): Promise<Settin
   return settings;
 }
 
-const pendingSettings = new Map<string, Promise<Settings>>();
-
-export async function updateSettings(path: string, update: (current: Settings) => Settings): Promise<Settings> {
-  const file = resolve(path);
-  const previous = pendingSettings.get(file);
-  const next = Promise.resolve(previous).catch(() => undefined)
-    .then(async () => saveSettings(file, update(await readSettings(file))));
-  pendingSettings.set(file, next);
+async function writeSettings(path: string, operation: (file: string) => Promise<Settings>): Promise<Settings> {
   try {
-    return await next;
-  } finally {
-    if (pendingSettings.get(file) === next) pendingSettings.delete(file);
+    return await withSettingsWriter(path, operation);
+  } catch (error) {
+    if (!(error instanceof SettingsWriterError)) throw error;
+    throw new SettingsError("write_failed", "Could not save settings. Check the file and directory permissions or retry shortly.", { cause: error });
   }
+}
+
+export async function saveSettings(path: string, value: unknown): Promise<Settings> {
+  const settings = parseSettings(value);
+  return writeSettings(path, file => replaceSettings(file, settings));
+}
+
+export function updateSettings(path: string, update: (current: Settings) => Settings): Promise<Settings> {
+  return writeSettings(path, async file => replaceSettings(file, parseSettings(update(await readSettings(file)))));
+}
+
+export function setWorkerRuntime(path: string, runtime: Settings["worker"]["runtime"]): Promise<Settings> {
+  return updateSettings(path, current => ({ ...current, worker: { ...current.worker, runtime } }));
 }

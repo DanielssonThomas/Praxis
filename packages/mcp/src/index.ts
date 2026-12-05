@@ -26,6 +26,7 @@ import type { OperationalStore } from "@praxis/state";
 import { z } from "zod";
 import { MemoryError, memoryId, recordMemorySchema, retrieveMemorySchema } from "./memory.js";
 import { ProjectMemory } from "./memory.js";
+import { registerSettingsTools, settingsGrantSchema, SettingsToolError } from "./settings-tools.js";
 import { knowledgeScopeSchema, relevantKnowledge, workspaceKnowledgeDirectory } from "./project-knowledge.js";
 import { currentKnowledgeEvidence } from "./project-knowledge-source.js";
 export { MemoryError, ProjectMemory } from "./memory.js";
@@ -36,6 +37,7 @@ import {
   proposedSkillSchema, reviewProposalsSchema, SkillCurationError, skillSelectionSchema,
 } from "./skills.js";
 import type { CuratedSkills } from "./skills.js";
+import { cardStatus, inspectWorkspaceWorker, listWorkspaceWorkers } from "./workspace-workers.js";
 export { CuratedSkills, SkillCurationError, skillSelectionSchema } from "./skills.js";
 export type { PublishedSkill, SkillSelection } from "./skills.js";
 export { loadSkillValidator } from "./skills-axiom.js";
@@ -64,6 +66,7 @@ const grantSchema = z.strictObject({
   ),
   actionKinds: z.array(actionSchema.shape.kind),
   canReviewSkills: z.boolean().optional(),
+  settings: settingsGrantSchema.optional(),
   memoryProjects: z.array(z.strictObject({ projectId: memoryId, canWrite: z.boolean(), knowledge: knowledgeScopeSchema.optional() })).refine(
     (projects) => new Set(projects.map(({ projectId }) => projectId)).size === projects.length,
     "Granted memory projects must be unique",
@@ -92,11 +95,14 @@ export const mcpAuthoritySchema = z.strictObject({
 interface Options {
   managedReporting?: boolean;
   managedBoard?: { home: string; slug: string };
+  workspaceManager?: string;
+  workspaceBoard?: { home: string; slug: string; identity: string };
   store: OperationalStore;
   grants: unknown;
   runtime?: Pick<HermesRuntime, "inspectAssignment">;
   memory?: { service?: ProjectMemory; enabled: () => Promise<boolean> };
   skills?: { service: CuratedSkills; curatorPrincipalId: string };
+  settingsPath?: string;
 }
 type ToolErrorCode = "forbidden" | "not_found";
 
@@ -138,7 +144,7 @@ async function answer(operation: () => Record<string, unknown> | Promise<Record<
     return result(await operation());
   } catch (error) {
     if (error instanceof ToolError) return result({ code: error.code, message: error.message }, true);
-    if (error instanceof MemoryError || error instanceof SkillCurationError) {
+    if (error instanceof MemoryError || error instanceof SkillCurationError || error instanceof SettingsToolError) {
       return result({ code: error.code, message: error.message }, true);
     }
     if (error instanceof OperationalStoreError && error.code === "identity_conflict") {
@@ -157,8 +163,6 @@ export function inspectScopedTask(store: OperationalStore, grant: McpGrant, task
   permitTask(grant, taskId);
   return required(store.getTask(taskId));
 }
-
-const cardStatus = z.enum(['triage', 'todo', 'ready', 'running', 'scheduled', 'blocked', 'review', 'done', 'archived']);
 
 export async function inspectScopedWorker({ store, runtime, managedBoard }: Pick<Options, "store" | "runtime" | "managedBoard">, grant: McpGrant, sessionId: SessionId) {
   const { assignment } = permitSession(grant, sessionId);
@@ -226,8 +230,25 @@ async function captureManaged(store: OperationalStore, board: NonNullable<Option
   return {id,...receipt};
 }
 
-function makeMcp({ store, runtime, managedBoard, memory, skills }: Options, grant: Grant, curator: Grant | undefined, managed = false): McpServer {
+function makeMcp({ store, runtime, managedBoard, memory, skills, workspaceManager, workspaceBoard }: Options,
+  grant: Grant, curator: Grant | undefined, managed = false): McpServer {
   const mcp = new McpServer({ name: "praxis", version: "1.0.0" });
+  if (!managed && workspaceBoard && grant.principalId === workspaceManager) {
+    mcp.registerTool("list_workspace_workers", {
+      description: "Discover approved prepared worker sessions in the selected workspace. Continue with nextOffset even if a page has no verified workers.",
+      inputSchema: z.strictObject({ offset: z.int().nonnegative().optional() }),
+      annotations: { readOnlyHint: true },
+    }, ({ offset }) => answer(() => listWorkspaceWorkers(store, workspaceBoard, offset)));
+    mcp.registerTool("inspect_workspace_worker", {
+      description: "Read the exact approved worker and its latest available Hermes observation. Use a sessionId from list_workspace_workers.",
+      inputSchema: z.strictObject({ sessionId: sessionIdSchema }),
+      annotations: { readOnlyHint: true },
+    }, ({ sessionId }) => answer(() => {
+      const worker = inspectWorkspaceWorker(store, workspaceBoard, sessionId);
+      if (!worker) throw new ToolError("forbidden", "The worker is outside the current workspace scope.");
+      return { worker };
+    }));
+  }
   if (managed && managedBoard) mcp.registerTool('capture_checkpoint', {
     description:'Attest the approved changed input of the active prepared Windows worker. Does not execute a check.',
     inputSchema:z.strictObject({sessionId:sessionIdSchema, check:z.literal('workspace')}),
@@ -500,6 +521,7 @@ export function createPraxisMcpServer(options: Options) {
     }
 
     const mcp = makeMcp(options, grant, curator, Boolean(binding && binding.dispatch === 'queued'));
+    if (options.settingsPath && grant.settings) registerSettingsTools(mcp, options.settingsPath, grant.settings, answer);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     response.setHeader("Cache-Control", "no-store");
     response.once("close", () => { void mcp.close().catch(() => {}); });
