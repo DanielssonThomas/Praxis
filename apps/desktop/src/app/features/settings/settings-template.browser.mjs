@@ -23,6 +23,10 @@ function installSettingsFixture() {
       switch (command) {
         case "host_status": return { stage: "ready", nodeVersion: "24.22.3" };
         case "read_settings": return structuredClone(window.settingsFixture);
+        case "save_display_theme":
+          window.settingsFixture.display.theme = args.theme;
+          sessionStorage.setItem("fixture-display-theme", args.theme);
+          return args.theme;
         case "save_settings": {
           const settings = args.settings;
           if (settings.manager.profile === "INVALID PROFILE") {
@@ -36,6 +40,8 @@ function installSettingsFixture() {
     },
   };
   window.isTauri = true;
+  const savedTheme = sessionStorage.getItem("fixture-display-theme");
+  if (savedTheme) window.settingsFixture.display.theme = savedTheme;
 }
 
 function installWorkspaceRegistryFixture() {
@@ -81,6 +87,51 @@ function installWorkspaceRegistryFixture() {
     return snapshot(current);
   };
 }
+
+test("desktop appearance uses the legacy dark palette and restores a saved light palette", async t => {
+  const page = await open(t, { width: 900, height: 760 }, "desktop-appearance", "#/settings", {
+    initialize: `(${installSettingsFixture})(); (${installWorkspaceRegistryFixture})();`,
+  });
+  const theme = page.getByRole("combobox", { name: "Theme", exact: true });
+  await theme.waitFor({ timeout: 1_000 });
+  assert.equal(await theme.inputValue(), "dark");
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), "dark");
+  await theme.selectOption("light");
+  await page.waitForFunction(() => getComputedStyle(document.documentElement).colorScheme === "light");
+  const colors = await page.evaluate(() => {
+    const root = getComputedStyle(document.documentElement);
+    return { foreground: root.color, background: root.backgroundColor, accent: root.getPropertyValue("--accent").trim(),
+      muted: root.getPropertyValue("--muted").trim(), panel: root.getPropertyValue("--panel").trim() };
+  });
+  const luminance = value => {
+    const hex = value.startsWith("#") ? value.substring(1) : undefined;
+    const expanded = hex?.length === 3 ? Array.from(hex, channel => channel.repeat(2)).join("") : hex;
+    const channels = expanded ? expanded.match(/../g).map(channel => Number.parseInt(channel, 16))
+      : value.match(/\d+/g).map(Number);
+    return channels.reduce((sum, channel, index) => {
+      const linear = channel / 255;
+      return sum + [0.2126, 0.7152, 0.0722][index] * (linear <= 0.04045 ? linear / 12.92 : ((linear + 0.055) / 1.055) ** 2.4);
+    }, 0);
+  };
+  const contrast = (foreground, background) => {
+    const pair = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
+    return (pair[0] + 0.05) / (pair[1] + 0.05);
+  };
+  assert.ok(contrast(colors.foreground, colors.background) >= 4.5);
+  assert.ok(contrast(colors.muted, colors.panel) >= 4.5);
+  assert.ok(contrast(colors.accent, colors.panel) >= 3);
+  await page.keyboard.press("Tab");
+  await theme.focus();
+  assert.equal(await theme.evaluate(node => getComputedStyle(node).outlineStyle), "solid");
+  await page.evaluate(() => { window.settingsFixture.display.theme = "dark"; });
+  await page.waitForFunction(() => getComputedStyle(document.documentElement).colorScheme === "dark", null, { timeout: 7_000 });
+  assert.equal(await theme.inputValue(), "dark");
+  await theme.selectOption("light");
+  await page.waitForFunction(() => getComputedStyle(document.documentElement).colorScheme === "light");
+  await page.reload();
+  await page.waitForFunction(() => getComputedStyle(document.documentElement).colorScheme === "light");
+  assert.equal(await theme.inputValue(), "light");
+});
 
 test("PAX-20 rejected preference does not present On demand as saved", async t => {
   const page = await open(t, { width: 800, height: 700 }, 'preference-read', '#/settings', {

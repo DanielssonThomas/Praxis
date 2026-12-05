@@ -1,8 +1,9 @@
-use crate::models::settings::PortableSettings;
+use crate::models::settings::{DisplayTheme, PortableSettings};
 use crate::models::workflow_error::{WorkflowError, WorkflowErrorCode};
 use crate::services::host_http::{HostClient, read_json, transport_error};
 use crate::state::host::ManagedHost;
 use reqwest::{Method, StatusCode};
+use serde::{Serialize, de::DeserializeOwned};
 use std::time::Duration;
 
 const SETTINGS_PATH: &str = "/api/settings";
@@ -13,7 +14,7 @@ pub(crate) async fn read(
     client: &HostClient,
     host: &ManagedHost,
 ) -> Result<PortableSettings, WorkflowError> {
-    request(client, host, None).await
+    request::<PortableSettings, _>(client, host, Method::GET, None).await
 }
 
 pub(crate) async fn save(
@@ -21,24 +22,33 @@ pub(crate) async fn save(
     host: &ManagedHost,
     settings: PortableSettings,
 ) -> Result<PortableSettings, WorkflowError> {
-    request(client, host, Some(settings)).await
+    request(client, host, Method::PUT, Some(settings)).await
 }
 
-async fn request(
+pub(crate) async fn save_theme(
     client: &HostClient,
     host: &ManagedHost,
-    settings: Option<PortableSettings>,
-) -> Result<PortableSettings, WorkflowError> {
-    let method = if settings.is_some() {
-        Method::PUT
-    } else {
-        Method::GET
-    };
+    theme: DisplayTheme,
+) -> Result<DisplayTheme, WorkflowError> {
+    #[derive(Serialize)]
+    struct ThemeChange {
+        theme: DisplayTheme,
+    }
+
+    request(client, host, Method::PATCH, Some(ThemeChange { theme })).await
+}
+
+async fn request<Body: Serialize, Response: DeserializeOwned>(
+    client: &HostClient,
+    host: &ManagedHost,
+    method: Method,
+    body: Option<Body>,
+) -> Result<Response, WorkflowError> {
     let builder = client
         .request(host, method, SETTINGS_PATH)?
         .timeout(TIMEOUT);
-    let builder = match settings {
-        Some(settings) => builder.json(&settings),
+    let builder = match body {
+        Some(body) => builder.json(&body),
         None => builder,
     };
     let response = builder.send().await.map_err(transport_error)?;

@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { readdirSync } from "node:fs";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -28,7 +28,7 @@ function grant(principalId, token, settings) {
   };
 }
 
-async function setup(t) {
+async function setup(t, grantThemeWrite = false) {
   const root = await mkdtemp(join(tmpdir(), "praxis-mcp-settings-"));
   const settings = join(root, "settings.json");
   const authority = join(root, "authority.json");
@@ -37,8 +37,9 @@ async function setup(t) {
   await writeFile(authority, JSON.stringify({
     schemaVersion: 1, database: join(root, "operational.sqlite"),
     grants: [
-      grant("principal_replacement", editorToken, { read: [cards, metrics, theme], write: [cards, metrics] }),
-      grant("principal_observer", observerToken, { read: [cards], write: [] }),
+      grant("principal_replacement", editorToken, { read: [cards, metrics, theme],
+        write: grantThemeWrite ? [cards, metrics, theme] : [cards, metrics] }),
+      grant("principal_observer", observerToken, { read: [cards, theme], write: [] }),
       grant("principal_worker", workerToken),
     ],
   }));
@@ -64,7 +65,7 @@ async function setup(t) {
     await rm(root, { recursive: true, force: true });
   });
   return {
-    root, initial, stop,
+    root, initial, stop, persisted: () => readFile(settings, "utf8"),
     async start() {
       running = spawn(process.execPath, ["packages/mcp/dist/cli.js"], {
         stdio: ["ignore", "pipe", "pipe"],
@@ -92,6 +93,9 @@ async function setup(t) {
     get: async () => (await fetch(origin + "/api/settings")).json(),
     put: async value => fetch(origin + "/api/settings", {
       method: "PUT", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(value),
+    }),
+    scheme: async value => fetch(origin + "/api/settings", {
+      method: "PATCH", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify({ theme: value }),
     }),
   };
 }
@@ -159,6 +163,65 @@ test("a delayed Manager settings write requires authority after the cross-proces
   }
 });
 
+test("a delayed Manager theme write requires authority after the cross-process lock", { timeout: 15_000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), "praxis-mcp-settings-fence-"));
+  const path = join(root, "settings.json");
+  const initial = defaultSettings();
+  await writeFile(path, JSON.stringify(initial));
+  const store = new OperationalStore(join(root, "operations.sqlite"));
+  const old = grant("principal_previous", editorToken, { read: [theme], write: [theme] });
+  const current = grant("principal_replacement", observerToken, { read: [theme], write: [theme] });
+  let grants = [old];
+  const admitted = Promise.withResolvers();
+  let checks = 0;
+  let stagedAtLastCheck = false;
+  const server = createPraxisMcpServer({ store, settingsPath: path, grants, loadGrants: () => {
+    if (++checks === 2) admitted.resolve();
+    if (checks === 3) stagedAtLastCheck = readdirSync(root).some(name => name.endsWith(".tmp"));
+    return grants;
+  } }).listen(0, "127.0.0.1");
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    store.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+  await once(server, "listening");
+  const locker = spawn(process.execPath, ["--input-type=module", "--eval", `
+    import { DatabaseSync } from 'node:sqlite';
+    const lock = new DatabaseSync(process.argv[1]);
+    lock.exec('BEGIN IMMEDIATE');
+    process.send('locked');
+    process.once('message', () => { lock.close(); process.disconnect(); });
+    `, join(root, ".settings.json.writer-lock")], { windowsHide: true, stdio: ["ignore", "ignore", "ignore", "ipc"] });
+  const exited = once(locker, "exit");
+  try {
+    await Promise.race([once(locker, "message"), exited.then(() => assert.fail("Settings lock owner exited early."))]);
+    const update = token => fetch(`http://127.0.0.1:${server.address().port}/mcp`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call",
+        params: { name: "update_setting", arguments: { field: theme, value: "light" } } }),
+    }).then(response => response.json());
+    const pending = update(editorToken);
+    await Promise.race([admitted.promise, pending.then(() => assert.fail("The pending write settled before authority verification."))]);
+    assert.deepEqual(await readSettings(path), initial);
+    grants = [current];
+    locker.send("release");
+    assert.deepEqual(await exited, [0, null]);
+    const { result } = await pending;
+    assert.equal(result.structuredContent?.code, "forbidden");
+    assert.equal(stagedAtLastCheck, true, "Write authority is rechecked after staging the replacement.");
+    assert.deepEqual(await readSettings(path), initial);
+    assert.deepEqual((await update(observerToken)).result.structuredContent, { field: theme, value: "light", writable: true });
+    assert.deepEqual(await readSettings(path), { ...initial, display: { ...initial.display, theme: "light" } });
+    assert.equal((await readdir(root)).some(name => name.endsWith(".tmp")), false);
+  } finally {
+    if (locker.exitCode === null && locker.signalCode === null) locker.kill();
+    await exited;
+  }
+});
+
 test("the built MCP gives a replacement manager only operator-granted settings operations", { timeout: 20_000 }, async t => {
   const fixture = await setup(t);
   let connect = await fixture.start();
@@ -201,4 +264,31 @@ test("the built MCP gives a replacement manager only operator-granted settings o
   assert.deepEqual((await get(editor, metrics)).structuredContent?.value, ["taskMinutes"]);
   current = await fixture.get();
   assert.deepEqual(current.worker, { runtime: "hermes", model: null });
+});
+
+test("theme persists via independent desktop and replacement MCP writes with an exact grant", { timeout: 20_000 }, async t => {
+  const fixture = await setup(t, true);
+  const legacy = await fixture.persisted();
+  assert.equal(JSON.parse(legacy).display.theme, undefined);
+  let connect = await fixture.start();
+  const editor = await connect(editorToken);
+  const observer = await connect(observerToken);
+  assert.deepEqual((await get(observer, theme)).structuredContent, { field: theme, value: "dark", writable: false });
+  assert.deepEqual((await get(editor, theme)).structuredContent, { field: theme, value: "dark", writable: true });
+  assert.equal(await fixture.persisted(), legacy);
+  assert.equal((await set(observer, theme, "light")).isError, true);
+  assert.equal((await set(editor, theme, "unsupported")).isError, true);
+  assert.equal((await fixture.scheme("unsupported")).status, 400);
+  assert.equal(await fixture.persisted(), legacy);
+  assert.deepEqual((await set(editor, theme, "light")).structuredContent, { field: theme, value: "light", writable: true });
+  assert.equal((await fixture.get()).display.theme, "light");
+  assert.equal((await fixture.put(fixture.initial)).status, 200);
+  assert.equal((await fixture.get()).display.theme, "light");
+  const savedTheme = await fixture.scheme("dark");
+  assert.equal(savedTheme.status, 200);
+  assert.equal(await savedTheme.json(), "dark");
+  await fixture.stop();
+  connect = await fixture.start();
+  assert.equal((await get(await connect(editorToken), theme)).structuredContent?.value, "dark");
+  assert.equal(JSON.parse(await fixture.persisted()).display.theme, "dark");
 });

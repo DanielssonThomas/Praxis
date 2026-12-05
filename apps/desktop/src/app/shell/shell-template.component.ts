@@ -7,6 +7,7 @@ import { ActivityPanelOrganism, ActivityService } from "../features/activity";
 import { DailyPlanOrganism } from "../features/daily-plan";
 import { SetupActivity, SetupGuideOrganism, WorkspaceEnrollmentOrganism } from "../features/setup";
 import { DesktopBridge } from "../native/desktop-bridge.service";
+import { DesktopThemeService } from "../ui/theme/desktop-theme.service";
 import { CommandBarMolecule } from "./command-bar/command-bar-molecule.component";
 import { MANAGER_COMMANDS } from "./manager-commands";
 import { HostLaunchMolecule } from "./host-launch/host-launch-molecule.component";
@@ -43,6 +44,7 @@ export class ShellTemplate {
   private updating = false;
 
   constructor() {
+    inject(DesktopThemeService);
     const router = inject(Router), document = inject(DOCUMENT);
     router.events.pipe(takeUntilDestroyed()).subscribe(event => {
       if (!(event instanceof NavigationEnd)) return;
