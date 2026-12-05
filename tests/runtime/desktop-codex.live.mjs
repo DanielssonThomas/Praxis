@@ -12,7 +12,7 @@ import { createPraxisMcpServer } from "@praxis/mcp";
 import { defaultSettings } from "@praxis/settings";
 import { OperationalStore } from "@praxis/state";
 import { desktopPackageRoot, eventually, startDesktop } from "./desktop-fixture.mjs";
-import { scriptedUsage, startPackagedCodexProvider } from "./desktop-codex-provider.mjs";
+import { inspectPackagedCodexRun, scriptedUsage, startPackagedCodexProvider } from "./desktop-codex-provider.mjs";
 import { startNamedHermesFixture } from "./named-hermes-fixture.mjs";
 
 const profile = "praxis-codex-fixture-manager";
@@ -376,14 +376,7 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
     await desktop.element(navigation);
     t.diagnostic(JSON.stringify({ phase: "before Overview", native: desktop.nativeState() }));
     try {
-      // Separate link activation from WebDriver's navigation-completion behavior. This is the app's normal link handler.
-      const scheduled = await desktop.execute(`
-        const link = document.querySelector(arguments[0]);
-        if (!link || link.closest('[inert]') || !link.matches('a[href$="/overview"]')) return false;
-        setTimeout(() => link.click(), 0);
-        return true;
-      `, navigation);
-      assert.equal(scheduled, true);
+      await click(navigation);
       checkpoint("observe the Overview route and renderer");
       await eventually(() => desktop.execute(`return location.hash.endsWith('/overview')
         && document.querySelector('main')?.getAttribute('data-view') === 'overview';`), "The Overview link did not reach its renderer.");
@@ -402,9 +395,17 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
   const retired = () => eventually(() => desktop.execute("return !document.querySelector(arguments[0]);", pane),
     "The completed Codex session remained on active Overview.", account ? 115_000 : 20_000);
   const output = pane + ' pre[aria-label="Session output"]';
-  const status = (value) => eventually(() => desktop.execute(
-    "return !!document.querySelector(arguments[0] + ' [data-status=' + arguments[1] + ']');", pane, value,
-  ), "The native Overview did not observe " + value + ".", account ? 115_000 : 20_000);
+  const status = async (value) => {
+    try {
+      await eventually(() => desktop.execute(
+        "return !!document.querySelector(arguments[0] + ' [data-status=' + arguments[1] + ']');", pane, value,
+      ), "The native Overview did not observe " + value + ".", account ? 115_000 : 20_000);
+    } catch (error) {
+      const observation = await inspectPackagedCodexRun(desktop, configuration.workerRoot, intent.id, assignment);
+      t.diagnostic(JSON.stringify({ phase: "observe exact live assignment", ...observation, provider: provider?.diagnostic() }));
+      throw error;
+    }
+  };
   checkpoint("open active Overview");
   await openOverview(true);
   if (provider) {
