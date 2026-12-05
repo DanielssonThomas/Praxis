@@ -18,6 +18,10 @@ import { splitManagerReferences, unavailableManagerResources } from "./manager-r
 import type { ReadManagerResources } from "./manager-resources.js";
 import { parseManagerSkill, presentManagerPrompt, recordManagerSkillCommand } from "./manager-skill-command.js";
 import type { RenderManagerSkill } from "./manager-skill-command.js";
+import {
+  foregroundResetScope, handoverText, ManagerHandoverUncertainError, ManagerResetScopeError, managerGenerationHeader, resetRequest, sendResetReceipt,
+} from "./manager-reset.js";
+import type { ReadManagerResetScope } from "./manager-reset.js";
 
 const route = "/api/manager/turn";
 const resetRoute = "/api/manager/reset";
@@ -131,6 +135,7 @@ function definiteRefusal(error: unknown): boolean {
 export function managerForegroundFromEnv(
   settingsFile: string, readManagerResources?: ReadManagerResources, contextReader?: ReadManagerContext,
   readManagedSkills?: () => Promise<unknown>, renderManagerSkill?: RenderManagerSkill, initDependencies?: ManagerInitDependencies,
+  readResetWorkspace?: ReadManagerResetScope,
 ) {
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
   const apiKey = process.env.PRAXIS_HERMES_API_KEY;
@@ -138,10 +143,12 @@ export function managerForegroundFromEnv(
   const guard = digest ? localOperatorGuard(digest) : undefined;
   const pathname = origin && URL.parse(origin)?.pathname.replace(/\/$/, "");
   const gateway = origin && apiKey && guard ? new HermesRuntime({ origin, apiKey }) : undefined;
-  const onboarding = origin && apiKey && initDependencies && renderManagerSkill
-    ? new ManagerOnboarding(settingsFile, initDependencies,
-      createHash("sha256").update(origin).update("\0").update(apiKey).digest("hex"))
+  const gatewayBinding = origin && apiKey
+    ? createHash("sha256").update(origin).update("\0").update(apiKey).digest("hex") : "";
+  const onboarding = gatewayBinding && initDependencies && renderManagerSkill
+    ? new ManagerOnboarding(settingsFile, initDependencies, gatewayBinding)
     : undefined;
+  const resetScope = (profile: string) => foregroundResetScope(settingsFile, profile, gatewayBinding, readResetWorkspace);
   const preparingSkills = new Map<string, Promise<string>>();
   const selectedRuntime = async () => {
     if (!gateway) return;
@@ -239,18 +246,35 @@ export function managerForegroundFromEnv(
         return true;
       }
       try {
-        const { id } = conversation.current();
-        if (!await settlePending(runtime, conversation)) {
-          sendError(response, 409, "Wait for the current Manager turn to settle before resetting.");
-        } else if (!(await runtime.capabilities()).submission.available) {
-          sendError(response, 503, "The Manager conversation could not be reset.");
-        } else if (!conversation.reset(id)) {
-          sendError(response, 409, "The Manager conversation changed. Retry reset when the current turn settles.");
-        } else {
-          response.writeHead(204, { "Cache-Control": "no-store" }).end();
+        const scope = await resetScope(profile);
+        const current = conversation.resetGeneration(scope.binding, conversation.current().id);
+        const operation = resetRequest(request, current);
+        if (!operation) {
+          sendError(response, 400, "Supply a valid reset request ID and Manager generation.");
+          return true;
         }
-      } catch {
-        sendError(response, 503, "The Manager conversation could not be reset.");
+        let result = conversation.resetReceipt(operation, scope);
+        if (!result && operation.generation !== current) result = { kind: "conflict" };
+        if (!result) {
+          if (!await settlePending(runtime, conversation)) {
+            sendError(response, 409, "Wait for the current Manager turn to settle before resetting.");
+            return true;
+          }
+          if (!(await runtime.capabilities()).submission.available) {
+            sendError(response, 503, "The Manager conversation could not be reset.");
+            return true;
+          }
+          result = conversation.reset(operation, scope);
+        }
+        if (result.kind === "completed") sendResetReceipt(response, result.generation);
+        else if (result.kind === "busy") {
+          sendError(response, 409, "Wait for the current Manager turn or workspace initialization to settle before resetting.");
+        } else {
+          sendError(response, 409, "The Manager conversation changed. Reopen Manager before resetting.", "reset_conflict");
+        }
+      } catch (error) {
+        if (error instanceof ManagerResetScopeError) sendError(response, 409, error.message, "reset_conflict");
+        else sendError(response, 503, "The Manager conversation could not be reset.");
       }
       return true;
     }
@@ -261,9 +285,12 @@ export function managerForegroundFromEnv(
     if (request.method === "GET" && process.env.PRAXIS_DESKTOP_HOST === "1") {
       try {
         const session = conversation.current();
-        const [history, context, entry] = await Promise.all([
-          runtime.readTurnHistory(session, presentManagerPrompt), readContext(runtime, session, contextReader),
-          onboarding?.entry(profile).catch(() => null),
+        const handover = conversation.resetHandover(session.id)?.handover;
+        const suffix = handover ? handoverText(handover) : undefined;
+        const [history, context, entry, scope] = await Promise.all([
+          runtime.readTurnHistory(session, (text) => presentManagerPrompt(suffix && text.endsWith(suffix) ? text.slice(0, -suffix.length) : text)),
+          readContext(runtime, session, contextReader),
+          onboarding?.entry(profile).catch(() => null), resetScope(profile).catch(() => undefined),
         ]);
         const messages = history.map(({ role, text }) => ({
           role, text: role === "assistant" ? splitManagerReferences(text).text : text,
@@ -275,8 +302,14 @@ export function managerForegroundFromEnv(
           }).catch(() => []) : [];
         let workspaceInit = entry?.view ?? null;
         try { entry?.verify(); } catch { workspaceInit = null; }
+        let generation;
+        try {
+          scope?.verify();
+          if (scope) generation = conversation.resetGeneration(scope.binding, session.id);
+        } catch { /* History remains available while workspace selection is being repaired. */ }
         response.writeHead(200, {
           "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
+          ...(generation && { [managerGenerationHeader]: generation }),
         }).end(JSON.stringify({ messages, context, workspaceInit, workspaceHistory: workspaceInit ? workspaceHistory : [] }));
       } catch {
         sendError(response, 503, "The named manager history is unavailable.");
@@ -316,6 +349,9 @@ export function managerForegroundFromEnv(
         } finally { response.off("close", cancel); }
         return true;
       }
+      const pendingHandover = conversation.resetHandover(session.id, true);
+      const handoverScope = pendingHandover ? await resetScope(profile) : undefined;
+      if (pendingHandover && handoverScope?.binding !== pendingHandover.binding) throw new ManagerResetScopeError();
       let turn = conversation.beginTurn(session.id, turnId, prompt);
       if (turn.kind === "busy" && await settlePending(runtime, conversation)) {
         turn = conversation.beginTurn(session.id, turnId, prompt);
@@ -334,8 +370,22 @@ export function managerForegroundFromEnv(
         let submissionAttempted = false;
         try {
           const nativePrompt = turn.skillPrompt ?? await prepareSkill(runtime, conversation, session, turnId, prompt);
-          assignment = await runtime.submitTurn(session, nativePrompt, turnId, () => { submissionAttempted = true; });
+          const handover = turn.handover;
+          if (handover && handoverScope?.binding !== handover.binding) throw new ManagerResetScopeError();
+          const input = handover ? nativePrompt + handoverText(handover.handover) : nativePrompt;
+          assignment = await runtime.submitTurn(session, input, turnId, () => {
+            if (handover) {
+              handoverScope?.verify();
+              if (!conversation.claimHandoverSend(session.id, turnId)) throw new ManagerHandoverUncertainError();
+            }
+            submissionAttempted = true;
+          });
         } catch (error) {
+          if (error instanceof ManagerHandoverUncertainError) throw error;
+          if (error instanceof ManagerResetScopeError) {
+            conversation.refuseTurn(session.id, turnId);
+            throw error;
+          }
           if ((!submissionAttempted || definiteRefusal(error)) && conversation.refuseTurn(session.id, turnId)) {
             sendError(response, 409, "Hermes refused this turn. Check the Manager connection and send again.");
             return true;
@@ -346,7 +396,11 @@ export function managerForegroundFromEnv(
       }
     } catch (error) {
       if (response.destroyed) return true;
-      if (error instanceof ManagerInitError) {
+      if (error instanceof ManagerResetScopeError) {
+        sendError(response, 409, error.message, "reset_conflict");
+      } else if (error instanceof ManagerHandoverUncertainError) {
+        sendError(response, 409, error.message, "uncertain");
+      } else if (error instanceof ManagerInitError) {
         sendError(response, error.status, error.message, error.code);
       } else if (error instanceof ApprovalError) {
         sendError(response, 400, error.message);

@@ -3,12 +3,13 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { contractVersion, sessionSchema } from "@praxis/contracts";
-import type { RuntimeSessionStatus } from "@praxis/contracts";
+import type { RuntimeSessionStatus, WorkspaceStatus } from "@praxis/contracts";
 import { hermesAssignmentSchema } from "@praxis/hermes-runtime";
 import type { HermesAssignment } from "@praxis/hermes-runtime";
 
 const initialSessionId = "session_foreground_manager";
 const taskId = "task_foreground_manager";
+const nativeTurnReplayMs = 86_400_000;
 
 function managerSession(id: string) {
   return sessionSchema.parse({ schemaVersion: contractVersion, taskId, id });
@@ -40,8 +41,28 @@ export type WorkspaceInitReceipt = {
 
 export type ManagerTurn =
   | { kind: "busy" | "stale" }
-  | { kind: "ready"; assignment?: HermesAssignment; skillPrompt?: string };
+  | { kind: "ready"; assignment?: HermesAssignment; skillPrompt?: string; handover?: ResetHandover };
 
+export type ManagerHandover = {
+  workspaceId: string;
+  repositories: number;
+  initialization: WorkspaceStatus;
+};
+
+type ResetHandover = { binding: string; handover: ManagerHandover };
+
+export type ManagerResetScope = {
+  binding: string;
+  handover?: ManagerHandover;
+  verify(): void;
+};
+
+type ResetRequest = { key: string; generation: string };
+type ResetResult = { kind: "completed"; generation: string } | { kind: "busy" | "conflict" };
+type ResetRow = {
+  profile: string; binding: string; previous_generation: string; next_session: string;
+  workspace_id: string | null; repositories: number | null; initialization: ManagerHandover["initialization"] | null;
+};
 function assignmentFor(turn: Pick<TurnRow, "run_id" | "session_id">): HermesAssignment | undefined {
   if (turn.run_id === null) return;
   return hermesAssignmentSchema.parse({
@@ -79,12 +100,14 @@ export class ManagerConversation {
           .run(this.profile, turnId);
         const staged = db.prepare("SELECT prompt FROM foreground_skill_prompts WHERE profile = ? AND turn_id = ?")
           .get(this.profile, turnId) as { prompt: string } | undefined;
-        return { kind: "ready", skillPrompt: staged?.prompt };
+        const handover = this.readResetHandover(db, sessionId, true);
+        return { kind: "ready", skillPrompt: staged?.prompt, ...(handover && { handover }) };
       }
       if (this.unresolved(db)) return { kind: "busy" };
       db.prepare("INSERT INTO foreground_turns (profile, turn_id, session_id, prompt_digest) VALUES (?, ?, ?, ?)")
         .run(this.profile, turnId, sessionId, digest);
-      return { kind: "ready" };
+      const handover = this.readResetHandover(db, sessionId, true);
+      return { kind: "ready", ...(handover && { handover }) };
     });
   }
 
@@ -199,15 +222,90 @@ export class ManagerConversation {
     return { ...receipt, assignment: run_id === null ? undefined : assignmentFor({ run_id, session_id }) };
   }
 
-  reset(sessionId: string): boolean {
+  resetGeneration(binding: string, sessionId: string): string {
+    return createHash("sha256").update(JSON.stringify([this.profile, binding, sessionId])).digest("hex");
+  }
+
+  resetReceipt(request: ResetRequest, scope: ManagerResetScope): ResetResult | undefined {
+    scope.verify();
+    return this.use((db) => this.readResetReceipt(db, request, scope));
+  }
+
+  reset(request: ResetRequest, scope: ManagerResetScope): ResetResult {
     return this.write((db) => {
-      if (this.sessionId(db) !== sessionId || this.unresolved(db)) return false;
+      scope.verify();
+      const receipt = this.readResetReceipt(db, request, scope);
+      if (receipt) return receipt;
+      const previous = this.sessionId(db);
+      if (this.resetGeneration(scope.binding, previous) !== request.generation) return { kind: "conflict" };
+      const handover = scope.handover;
+      if (this.unresolved(db) || (handover && db.prepare(
+        "SELECT 1 FROM workspace_init_turns WHERE profile = ? AND outcome IS NULL LIMIT 1",
+      ).get(this.profile + "\0" + handover.workspaceId))) return { kind: "busy" };
+
+      const next = initialSessionId + "_" + randomUUID();
+      db.prepare(`
+        INSERT INTO foreground_resets
+          (reset_id, profile, binding, previous_generation, next_session, workspace_id, repositories, initialization)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(request.key, this.profile, scope.binding, request.generation, next,
+        handover?.workspaceId ?? null, handover?.repositories ?? null, handover?.initialization ?? null);
       db.prepare("INSERT INTO foreground_sessions VALUES (?, ?) ON CONFLICT(profile) DO UPDATE SET session_id = excluded.session_id")
-        .run(this.profile, initialSessionId + "_" + randomUUID());
-      return true;
+        .run(this.profile, next);
+      return { kind: "completed", generation: this.resetGeneration(scope.binding, next) };
     });
   }
 
+  claimHandoverSend(sessionId: string, turnId: string): boolean {
+    return this.write((db) => {
+      const row = db.prepare(`
+        SELECT first_turn_id, first_sent_at FROM foreground_resets WHERE profile = ? AND next_session = ?
+      `).get(this.profile, sessionId) as { first_turn_id: string | null; first_sent_at: number | null } | undefined;
+      if (!row) return false;
+      const now = Date.now();
+      if (row.first_turn_id === turnId && row.first_sent_at !== null) {
+        const elapsed = now - row.first_sent_at;
+        return elapsed >= 0 && elapsed < nativeTurnReplayMs;
+      }
+      if (row.first_turn_id && !db.prepare(`
+        SELECT 1 FROM foreground_turns WHERE profile = ? AND session_id = ? AND turn_id = ?
+          AND settled = 1 AND run_id IS NULL
+      `).get(this.profile, sessionId, row.first_turn_id)) return false;
+      return db.prepare(`
+        UPDATE foreground_resets SET first_turn_id = ?, first_sent_at = ?
+        WHERE profile = ? AND next_session = ? AND EXISTS (
+          SELECT 1 FROM foreground_turns WHERE profile = ? AND session_id = ? AND turn_id = ? AND settled = 0
+        )
+      `).run(turnId, now, this.profile, sessionId, this.profile, sessionId, turnId).changes === 1;
+    });
+  }
+  resetHandover(sessionId: string, awaitingFirstTurn = false) {
+    return this.use((db) => this.readResetHandover(db, sessionId, awaitingFirstTurn));
+  }
+
+  private readResetHandover(db: DatabaseSync, sessionId: string, awaitingFirstTurn: boolean): ResetHandover | undefined {
+    const row = db.prepare(`
+      SELECT binding, workspace_id, repositories, initialization
+      FROM foreground_resets WHERE profile = ? AND next_session = ?
+    `).get(this.profile, sessionId) as Pick<ResetRow, "binding" | "workspace_id" | "repositories" | "initialization"> | undefined;
+    if (!row?.workspace_id || row.repositories === null || !row.initialization) return;
+    if (awaitingFirstTurn && db.prepare(
+      "SELECT 1 FROM foreground_turns WHERE profile = ? AND session_id = ? AND run_id IS NOT NULL LIMIT 1",
+    ).get(this.profile, sessionId)) return;
+    return {
+      binding: row.binding,
+      handover: { workspaceId: row.workspace_id, repositories: row.repositories, initialization: row.initialization },
+    };
+  }
+  private readResetReceipt(db: DatabaseSync, request: ResetRequest, scope: ManagerResetScope): ResetResult | undefined {
+    const row = db.prepare("SELECT profile, binding, previous_generation, next_session FROM foreground_resets WHERE reset_id = ?")
+      .get(request.key) as Pick<ResetRow, "profile" | "binding" | "previous_generation" | "next_session"> | undefined;
+    if (!row) return;
+    if (row.profile !== this.profile || row.binding !== scope.binding || row.previous_generation !== request.generation) {
+      return { kind: "conflict" };
+    }
+    return { kind: "completed", generation: this.resetGeneration(row.binding, row.next_session) };
+  }
   private sessionId(db: DatabaseSync): string {
     const current = db.prepare("SELECT session_id FROM foreground_sessions WHERE profile = ?")
       .get(this.profile) as { session_id: string } | undefined;
@@ -232,6 +330,13 @@ export class ManagerConversation {
         PRAGMA secure_delete = ON;
         CREATE TABLE IF NOT EXISTS foreground_sessions (
           profile TEXT PRIMARY KEY, session_id TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS foreground_resets (
+          reset_id TEXT PRIMARY KEY, profile TEXT NOT NULL, binding TEXT NOT NULL,
+          previous_generation TEXT NOT NULL, next_session TEXT NOT NULL UNIQUE,
+          workspace_id TEXT, repositories INTEGER CHECK (repositories BETWEEN 0 AND 1000),
+          initialization TEXT CHECK (initialization IN ('waiting', 'ready', 'failed', 'skipped', 'preparing', 'unavailable')),
+          first_turn_id TEXT, first_sent_at INTEGER
         ) STRICT;
         CREATE TABLE IF NOT EXISTS foreground_turns (
           profile TEXT NOT NULL, turn_id TEXT NOT NULL, session_id TEXT NOT NULL,
