@@ -77,6 +77,11 @@ function assignmentsFor(grants: McpGrant[]): ControlBinding[] {
 interface AssignmentObservation {
   cursor?: HermesOutputCursor;
   pending?: Promise<PaneRuntime>;
+  completed?: boolean;
+}
+
+function assignmentKey({ taskId, sessionId, runId }: HermesAssignment) {
+  return JSON.stringify([taskId, sessionId, runId]);
 }
 
 function isPageNumber(page: number): boolean {
@@ -101,6 +106,12 @@ export class OverviewService {
     this.#options = options;
   }
 
+  rememberCompletion(assignment: HermesAssignment, status: RuntimeSessionSnapshot["status"], usage: Usage) {
+    if (status === "completed" && usage.sessionId === assignment.sessionId && usage.id === "usage_" + assignment.runId) {
+      this.#observations.set(assignmentKey(assignment), { completed: true });
+    }
+  }
+
   list(requestedPage = 1): Promise<OverviewProjection> {
     if (!isPageNumber(requestedPage)) return Promise.reject(new RangeError(invalidPage));
     const pending = this.#pending.get(requestedPage);
@@ -118,7 +129,7 @@ export class OverviewService {
       const session = store.getSession(assignment.sessionId);
       const task = store.getTask(assignment.taskId);
       return session !== undefined && task !== undefined && session.taskId === task.id
-        ? [{ kind: "hermes" as const, binding, assignment, session, task, key: JSON.stringify([task.id, session.id, assignment.runId]) }] : [];
+        ? [{ kind: "hermes" as const, binding, assignment, session, task, key: assignmentKey(assignment) }] : [];
     });
     const seen = new Set(hermes.map(({ session }) => session.id));
     const registrations = loadCodex === undefined ? [] : await loadCodex().catch(() => []);
@@ -143,7 +154,9 @@ export class OverviewService {
       if (entry.retired && entry.snapshot.status === "completed") return [];
       return [{ kind: "worktree" as const, task, session, ...entry }];
     });
-    const eligible = [...hermes, ...codex, ...worktrees];
+    const activeHermes = hermes.filter(({ key, binding }) =>
+      !this.#observations.get(key)?.completed || controls.view(binding, false).mode !== "read_only");
+    const eligible = [...activeHermes, ...codex, ...worktrees];
     const count = Math.max(1, Math.ceil(eligible.length / paneLimit));
     const number = Math.min(requestedPage, count);
     const offset = (number - 1) * paneLimit;
@@ -211,6 +224,9 @@ export class OverviewService {
             ? "A local record conflicts with this Reports measurement."
             : "Could not save runtime usage to Reports.";
         }
+      }
+      if (pane.kind === "hermes" && observed.availability === "available" && !usageNotice) {
+        this.rememberCompletion(pane.assignment, observed.snapshot.status, observed.usage);
       }
       return {
         task, session, sessionName: store.workerName(task, session), ticket, runtime: observed, usageNotice,
@@ -310,10 +326,13 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
         if (store.getSession(assignment.sessionId)?.taskId !== assignment.taskId) continue;
         const live = await runtime.inspectLiveAssignment(assignment).catch(() => undefined);
         if (!live || closed || live.snapshot.taskId !== assignment.taskId || live.snapshot.sessionId !== assignment.sessionId ||
-            live.usage.sessionId !== assignment.sessionId || live.usage.metering !== 'reported' || !settledStatuses.has(live.snapshot.status)) continue;
+            live.usage.sessionId !== assignment.sessionId || !settledStatuses.has(live.snapshot.status)) continue;
         const authorized = assignmentsFor(await loadGrants()).some(({assignment:a}) => a.sessionId === assignment.sessionId &&
           a.taskId === assignment.taskId && a.runId === assignment.runId);
-        if (authorized && !closed) store.recordUsageObservation(live.usage, new Date().toISOString());
+        if (authorized && !closed) {
+          if (live.usage.metering === "reported") store.recordUsageObservation(live.usage, new Date().toISOString());
+          view.rememberCompletion(assignment, live.snapshot.status, live.usage);
+        }
       }
     } finally { collecting = false; }
   }
