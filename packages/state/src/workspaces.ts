@@ -10,6 +10,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { initializeWorkspaceRepositories, WorkspaceRepositories, WorkspaceRepositoryConflict, type RepositoryChoice } from "./workspace-repositories.js";
 import { initializeWorkspaceRelocations, WorkspaceRelocations } from "./workspace-relocations.js";
 import { initializeWorkspaceStorage, WorkspaceStorage } from "./workspace-storage.js";
+import { WorkspaceHealth } from "./workspace-health.js";
 
 export class WorkspaceRegistryError extends Error {
   constructor(readonly code: "not_found" | "conflict" | "busy", message: string) {
@@ -68,6 +69,7 @@ export class WorkspaceRegistry {
   private readonly repositories: WorkspaceRepositories;
   readonly relocations: WorkspaceRelocations;
   readonly storage: WorkspaceStorage;
+  readonly health: WorkspaceHealth;
 
   constructor(
     private readonly database: DatabaseSync,
@@ -76,6 +78,7 @@ export class WorkspaceRegistry {
     this.repositories = new WorkspaceRepositories(database);
     this.relocations = new WorkspaceRelocations(database, transaction, (id) => this.requireSelected(id));
     this.storage = new WorkspaceStorage(database, transaction, (id) => this.requireSelected(id));
+    this.health = new WorkspaceHealth(database, transaction, (id) => this.requireSelected(id));
   }
 
   enrollmentPending(): boolean { return this.repositories.enrollmentPending(); }

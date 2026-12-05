@@ -30,6 +30,8 @@ import { initializeTicketForecasts, TicketForecasts } from "./ticket-forecasts.j
 import { CompletionActuals } from "./completion-actuals.js";
 export { TicketForecasts } from "./ticket-forecasts.js";
 import { initializeWorkspaces, WorkspaceRegistry, WorkspaceRegistryError } from "./workspaces.js";
+export { systemHealthCheckIdSchema } from "./workspace-health.js";
+export type { SystemHealthCheck } from "./workspace-health.js";
 import { initializeWorkerWorktrees, WorkerWorktrees, type WorkerCardAdoption } from "./worker-worktrees.js";
 export type { ManagedWorkerResult, WorkerArchiveRequest, WorkerStopRequest } from "./worker-worktrees.js";
 export { workerDispatchScope } from "./worker-worktrees.js";

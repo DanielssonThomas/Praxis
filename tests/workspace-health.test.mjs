@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promise
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -43,6 +44,7 @@ test("the configured Manager reads only current, granted desktop health evidence
     process.env[name] = value;
   }
   const store = new OperationalStore(database);
+  const evidenceDb = new DatabaseSync(database);
   const workspaces = workspaceRoutesFromEnv();
   const register = async name => {
     const path = join(root, name);
@@ -82,6 +84,7 @@ test("the configured Manager reads only current, granted desktop health evidence
     }
     workspaces.close();
     store.close();
+    evidenceDb.close();
     for (const [name, old] of restore) {
       if (old === undefined) delete process.env[name];
       else process.env[name] = old;
@@ -116,6 +119,8 @@ test("the configured Manager reads only current, granted desktop health evidence
   assert.equal(never.observation.status, "never_observed");
   assert.ok(never.checks.every(check => check.state === "unknown"));
   assert.equal(healthRuns, 0, "A Manager read cannot run System Health checks");
+  assert.equal(evidenceDb.prepare("SELECT name FROM sqlite_schema WHERE name='workspace_health_observation'").get(), undefined,
+    "Passive reads do not create an observation table");
   const response = await fetch(new URL("/api/desktop/system-health", hostOrigin));
   assert.equal(response.status, 200);
   const canonical = (await response.json()).checks;
@@ -138,6 +143,13 @@ test("the configured Manager reads only current, granted desktop health evidence
   assert.equal(stale.observation.ageSeconds, 301);
   assert.ok(stale.checks.every(check => check.state === "unknown"));
   clock -= 301;
+  const entry = evidenceDb.prepare("SELECT checks FROM workspace_health_observation WHERE workspace_id=?").get(primary.id);
+  const writeFixtureState = evidenceDb.prepare("UPDATE workspace_health_observation SET checks=? WHERE workspace_id=?");
+  writeFixtureState.run("unreadable fixture receipt", primary.id);
+  const unavailable = (await read()).structuredContent;
+  assert.equal(unavailable.observation.status, "unavailable");
+  assert.ok(unavailable.checks.every(check => check.state === "unknown"));
+  writeFixtureState.run(entry.checks, primary.id);
   store.workspaces.select(other.id);
   assert.equal((await read()).isError, true);
   store.workspaces.select(primary.id);
