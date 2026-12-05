@@ -106,8 +106,9 @@ export class OverviewService {
     this.#options = options;
   }
 
-  rememberCompletion(assignment: HermesAssignment, status: RuntimeSessionSnapshot["status"], usage: Usage) {
-    if (status === "completed" && usage.sessionId === assignment.sessionId && usage.id === "usage_" + assignment.runId) {
+  rememberCompletion(assignment: HermesAssignment, snapshot: RuntimeSessionSnapshot) {
+    // HermesRuntime has already checked the native run ID and its scoped native session.
+    if (snapshot.status === "completed" && snapshot.taskId === assignment.taskId && snapshot.sessionId === assignment.sessionId) {
       this.#observations.set(assignmentKey(assignment), { completed: true });
     }
   }
@@ -226,7 +227,7 @@ export class OverviewService {
         }
       }
       if (pane.kind === "hermes" && observed.availability === "available" && !usageNotice) {
-        this.rememberCompletion(pane.assignment, observed.snapshot.status, observed.usage);
+        this.rememberCompletion(pane.assignment, observed.snapshot);
       }
       return {
         task, session, sessionName: store.workerName(task, session), ticket, runtime: observed, usageNotice,
@@ -331,7 +332,7 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
           a.taskId === assignment.taskId && a.runId === assignment.runId);
         if (authorized && !closed) {
           if (live.usage.metering === "reported") store.recordUsageObservation(live.usage, new Date().toISOString());
-          view.rememberCompletion(assignment, live.snapshot.status, live.usage);
+          view.rememberCompletion(assignment, live.snapshot);
         }
       }
     } finally { collecting = false; }
