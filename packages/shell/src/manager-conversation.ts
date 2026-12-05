@@ -3,7 +3,7 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { contractVersion, sessionSchema } from "@praxis/contracts";
-import type { RuntimeSessionStatus } from "@praxis/contracts";
+import type { RuntimeSessionStatus, WorkspaceId } from "@praxis/contracts";
 import { hermesAssignmentSchema } from "@praxis/hermes-runtime";
 import type { HermesAssignment } from "@praxis/hermes-runtime";
 
@@ -40,7 +40,7 @@ export type WorkspaceInitReceipt = {
 
 export type ManagerTurn =
   | { kind: "busy" | "stale" }
-  | { kind: "ready"; assignment?: HermesAssignment; skillPrompt?: string };
+  | { kind: "ready"; assignment?: HermesAssignment; skillPrompt?: string; fresh?: true };
 
 function assignmentFor(turn: Pick<TurnRow, "run_id" | "session_id">): HermesAssignment | undefined {
   if (turn.run_id === null) return;
@@ -84,7 +84,7 @@ export class ManagerConversation {
       if (this.unresolved(db)) return { kind: "busy" };
       db.prepare("INSERT INTO foreground_turns (profile, turn_id, session_id, prompt_digest) VALUES (?, ?, ?, ?)")
         .run(this.profile, turnId, sessionId, digest);
-      return { kind: "ready" };
+      return { kind: "ready", fresh: true };
     });
   }
 
@@ -125,6 +125,18 @@ export class ManagerConversation {
     });
   }
 
+  acknowledgeBriefingActivity(workspaceId: WorkspaceId, now = Date.now()): void {
+    this.write((db) => db.prepare(`
+      INSERT INTO foreground_briefing_activity (profile, workspace_id, last_at) VALUES (?, ?, ?)
+      ON CONFLICT (profile, workspace_id) DO UPDATE SET last_at = MAX(last_at, excluded.last_at)
+    `).run(this.profile, workspaceId, now));
+  }
+
+  briefingActivity(workspaceId: WorkspaceId): number | undefined {
+    return this.use((db) => (db.prepare(
+      "SELECT last_at FROM foreground_briefing_activity WHERE profile = ? AND workspace_id = ?",
+    ).get(this.profile, workspaceId) as { last_at: number } | undefined)?.last_at);
+  }
   settleRun(assignment: HermesAssignment): void {
     this.use((db) => db.prepare(
       "UPDATE foreground_turns SET settled = 1 WHERE profile = ? AND session_id = ? AND run_id = ?",
@@ -232,6 +244,10 @@ export class ManagerConversation {
         PRAGMA secure_delete = ON;
         CREATE TABLE IF NOT EXISTS foreground_sessions (
           profile TEXT PRIMARY KEY, session_id TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS foreground_briefing_activity (
+          profile TEXT NOT NULL, workspace_id TEXT NOT NULL, last_at INTEGER NOT NULL,
+          PRIMARY KEY (profile, workspace_id)
         ) STRICT;
         CREATE TABLE IF NOT EXISTS foreground_turns (
           profile TEXT NOT NULL, turn_id TEXT NOT NULL, session_id TEXT NOT NULL,
