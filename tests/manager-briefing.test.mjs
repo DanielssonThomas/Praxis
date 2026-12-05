@@ -104,6 +104,13 @@ test("the authenticated Manager briefing is read-only and optional", async (t) =
   assert.deepEqual(await response.json(), { availability: "unconfigured" });
   assert.equal((await request("GET", "wrong-operator")).status, 401);
   assert.equal((await request("POST")).status, 405);
+  const confirm = (proposal, credential = token) => fetch(new URL("/api/manager/briefing/confirm", host.origin), {
+    method: "POST", headers: { Authorization: "Bearer " + credential, Origin: new URL(host.origin).origin,
+      "Content-Type": "application/json" }, body: JSON.stringify(proposal),
+  });
+  const forged = { decision: "yes", proposalId: "a".repeat(64), previewId: "b".repeat(64), generation: "c".repeat(64) };
+  assert.equal((await confirm(forged)).status, 409, "An operator can confirm only a current exact proposal");
+  assert.equal((await confirm(forged, "wrong-operator")).status, 401);
 
   const workspaceRequest = (operation, value) => fetch(new URL("/api/workspaces" + operation, host.origin), {
     method: "POST", headers: { Authorization: "Bearer " + token, Origin: new URL(host.origin).origin,
@@ -181,7 +188,7 @@ test("a workspace change during Daily preview refuses the briefing", async (t) =
     { version: 1, workspaceId, zone: "Europe/Mariehamn", afterDayChange: false, inactivityMinutes: 20 }));
   let selected = workspaceId;
   const scope = { workspaceId, anchor: "a".repeat(64), repositoryCount: 2, initialization: "ready",
-    async verify() {
+    verify() {
       if (selected !== workspaceId) throw new Error("Selection changed.");
     },
   };
