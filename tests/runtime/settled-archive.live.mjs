@@ -53,7 +53,7 @@ test("the pinned Windows owner archives and replays one exact settled native run
   assert.equal(capability.available, true);
   assert.equal(capability.capability, "conditional-settled-archive-v1");
   assert.equal(capability.revision, "a428f5344f777ccafe389c79d5b09384abef1437");
-  assert.match(capability.packageRevision, /^0\.23\.5\+praxis\.owner\.[45]$/);
+  assert.match(capability.packageRevision, /^0\.23\.5\+praxis\.owner\.[456]$/);
   t.diagnostic(`Hermes ${capability.packageRevision}, ${capability.revision}`);
   const key = "worker_" + "a".repeat(64);
   const card = (await board.submitPreparedWorktree({ key, path: checkout, assignee: "default" },
