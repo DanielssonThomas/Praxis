@@ -20,11 +20,12 @@ export function initializeIntake(db: DatabaseSync) {
 
 type Row = { id: string; board: string; source: string | null; native_id: string | null; confirmed: number; payload: string };
 type FirstTicketRow = Row & { request: string };
+type JiraImportProof = { sourceKey: string; issueId: string; verify(): boolean };
 export class TicketIntakeLedger {
   constructor(private db: DatabaseSync, private transaction: <T>(fn: () => T) => T,
     private investigations: ProviderInvestigations, private selected: () => string | undefined) {}
 
-  private observation({ workspaceId, source }: ImportTarget, inside = false) {
+  private observation({ workspaceId, source }: ImportTarget, inside = false, proof?: JiraImportProof) {
     if (this.selected() !== workspaceId) return;
     return this.investigations.withWorkflowSnapshots(workspaceId, [source], ([state]) => {
       if (state?.consent.status !== 'approved' || !state.consent.resources.some(resource => source.provider === 'github'
@@ -35,6 +36,8 @@ export class TicketIntakeLedger {
       if (source.provider === 'jira') {
         const issues = state.profile.jira?.issues ?? [];
         const issue = issues.find(i => i.key === source.issueKey && i.project.id === source.projectId);
+        if (source.connection === "atlassian_mcp" && (!proof || !issue || state.sourceKey !== proof.sourceKey
+          || issue.id !== proof.issueId || !proof.verify())) return;
         if (issue) {
           const title = issue.fields.find(f => f.id === 'summary' && !f.truncated)?.value;
           const explicit = issue.requirements.filter(c => c.kind === 'explicit').map(c => c.text);
@@ -63,7 +66,7 @@ export class TicketIntakeLedger {
     }, inside);
   }
 
-  preview(target: ImportTarget, inside = false) { return this.observation(target, inside)?.preview; }
+  preview(target: ImportTarget, inside = false, proof?: JiraImportProof) { return this.observation(target, inside, proof)?.preview; }
 
   private firstTicketRow(workspaceId: string) {
     return this.db.prepare(`SELECT t.*, f.request FROM first_ticket_intakes f JOIN ticket_intakes t
@@ -124,7 +127,7 @@ export class TicketIntakeLedger {
     return selected && owners.size === 1 && owners.has(selected) ? 'selected' : 'outside';
   }
 
-  reserve(board: string, request: TicketIntakeRequest) {
+  reserve(board: string, request: TicketIntakeRequest, proof?: JiraImportProof) {
     return this.transaction(() => {
       const { workspaceId, requestId, source, firstRun } = request;
       if (this.selected() !== workspaceId) return;
@@ -134,7 +137,7 @@ export class TicketIntakeLedger {
       const legacyKey = source ? JSON.stringify(source) : null;
       // A caller supplies only the approved locator; immutable identity comes from the
       // stored provider observation, never from a client-supplied issue identifier.
-      const observation = source && this.observation({ workspaceId, source }, true);
+      const observation = source && this.observation({ workspaceId, source }, true, proof);
       if (source && !observation) return;
       const preview = observation?.preview;
       if (request.revision && (!preview || preview.revision !== request.revision || preview.title !== request.title

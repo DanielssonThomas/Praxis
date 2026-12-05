@@ -15,6 +15,7 @@ const executionMessages: Record<KanbanExecutionRequest["kind"], string> = {
   close_preview: "Closing the owned preview application.",
   archive: "Requesting review of the exact settled run.",
   stop: "Requesting review of the active run.",
+  message: "Requesting review of the worker message.",
 };
 
 @Injectable()
@@ -167,7 +168,8 @@ export class KanbanService {
         this.showTaskFeedback(request.nativeId, result.data.kind === "open_preview" ? "Interactive preview opened in your browser."
           : result.data.kind === "close_preview" ? "Interactive preview closed."
             : result.data.kind === "archive" ? "Archive requested. Review the exact ticket and run in Activity."
-              : result.data.kind === "stop" ? "Stop review requested. Approve the exact ticket and run in Activity." : "");
+              : result.data.kind === "stop" ? "Stop review requested. Approve the exact ticket and run in Activity."
+                : result.data.kind === "message" ? "Message review requested. Check the note in Activity." : "");
         return result.data;
       }
       const board = await this.bridge.kanbanList();

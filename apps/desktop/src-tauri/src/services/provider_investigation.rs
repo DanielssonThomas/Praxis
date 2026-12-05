@@ -1,4 +1,4 @@
-use crate::models::jira_investigation::{JiraDecision, JiraInvestigation, JiraRun};
+use crate::models::jira_investigation::{JiraConnection, JiraDecision, JiraInvestigation, JiraRun};
 use crate::models::provider_investigation::{
     InvestigationDecision, InvestigationFailure, InvestigationRevoke, InvestigationRun,
     ProviderInvestigation,
@@ -15,14 +15,14 @@ use std::time::Duration;
 #[derive(Clone, Copy)]
 enum Provider {
     GitHub,
-    Jira,
+    Jira(Option<JiraConnection>),
 }
 
 impl Provider {
     fn scope(self) -> &'static str {
         match self {
             Self::GitHub => "provider-investigation",
-            Self::Jira => "jira-investigation",
+            Self::Jira(_) => "jira-investigation",
         }
     }
 
@@ -36,10 +36,12 @@ impl Provider {
             (Self::GitHub, Investigate(_)) => {
                 (Method::POST, "/api/provider-investigation/investigate")
             }
-            (Self::Jira, Read) => (Method::GET, "/api/provider-investigation/jira"),
-            (Self::Jira, Decide(_)) => (Method::POST, "/api/provider-investigation/jira/decision"),
-            (Self::Jira, Revoke(_)) => (Method::POST, "/api/provider-investigation/jira/revoke"),
-            (Self::Jira, Investigate(_)) => {
+            (Self::Jira(_), Read) => (Method::GET, "/api/provider-investigation/jira"),
+            (Self::Jira(_), Decide(_)) => {
+                (Method::POST, "/api/provider-investigation/jira/decision")
+            }
+            (Self::Jira(_), Revoke(_)) => (Method::POST, "/api/provider-investigation/jira/revoke"),
+            (Self::Jira(_), Investigate(_)) => {
                 (Method::POST, "/api/provider-investigation/jira/investigate")
             }
         }
@@ -48,7 +50,8 @@ impl Provider {
     fn limits(self) -> (Duration, usize) {
         match self {
             Self::GitHub => (Duration::from_secs(12), 192 * 1024),
-            Self::Jira => (Duration::from_secs(20), 2 * 1024 * 1024),
+            Self::Jira(Some(JiraConnection::Bearer)) => (Duration::from_secs(20), 2 * 1024 * 1024),
+            Self::Jira(_) => (Duration::from_secs(28), 2 * 1024 * 1024),
         }
     }
 }
@@ -92,7 +95,7 @@ pub(crate) async fn unlock_jira(
         host,
         sessions,
         credential,
-        Provider::Jira,
+        Provider::Jira(None),
         JiraInvestigationOperation::Read,
     )
     .await
@@ -112,8 +115,16 @@ pub(crate) async fn execute_jira(
     host: &ManagedHost,
     sessions: &OperatorSessions,
     operation: JiraInvestigationOperation,
+    connection: Option<JiraConnection>,
 ) -> Result<JiraInvestigation, WorkflowError> {
-    execute_scope(client, host, sessions, Provider::Jira, operation).await
+    execute_scope(
+        client,
+        host,
+        sessions,
+        Provider::Jira(connection),
+        operation,
+    )
+    .await
 }
 
 async fn unlock_scope<T: DeserializeOwned, D: Serialize, R: Serialize>(
@@ -145,7 +156,7 @@ async fn execute_scope<T: DeserializeOwned, D: Serialize, R: Serialize>(
             WorkflowErrorCode::Locked,
             match provider {
                 Provider::GitHub => "Enter the operator credential to investigate GitHub sources.",
-                Provider::Jira => "Enter the operator credential to investigate Jira sources.",
+                Provider::Jira(_) => "Enter the operator credential to investigate Jira sources.",
             },
         )
     })?;
@@ -169,6 +180,10 @@ async fn request<T: DeserializeOwned, D: Serialize, R: Serialize>(
         .request(host, method, path)?
         .header(AUTHORIZATION, authorization)
         .timeout(timeout);
+    let builder = match provider {
+        Provider::Jira(Some(connection)) => builder.query(&[("connection", connection)]),
+        _ => builder,
+    };
     let builder = match operation {
         InvestigationAction::Read => builder,
         InvestigationAction::SetJiraMirror(enabled) => builder.json(&enabled),
@@ -196,7 +211,7 @@ fn response_error(status: StatusCode, reason: &str, provider: Provider) -> Workf
             WorkflowErrorCode::Conflict,
             match provider {
                 Provider::GitHub => "This read is outside the approved GitHub scope.",
-                Provider::Jira => "This read is outside the approved Jira scope.",
+                Provider::Jira(_) => "This read is outside the approved Jira scope.",
             },
         ),
         (StatusCode::BAD_REQUEST, _) => (
@@ -205,7 +220,7 @@ fn response_error(status: StatusCode, reason: &str, provider: Provider) -> Workf
                 Provider::GitHub => {
                     "Review the GitHub repository, issue number and selected read scope."
                 }
-                Provider::Jira => {
+                Provider::Jira(_) => {
                     "Review the Jira project ID, issue key or type ID and selected read scope."
                 }
             },
@@ -218,7 +233,7 @@ fn response_error(status: StatusCode, reason: &str, provider: Provider) -> Workf
             WorkflowErrorCode::Conflict,
             "The selected workspace changed. Reload investigation settings.",
         ),
-        (StatusCode::CONFLICT, "provider_failed") if matches!(provider, Provider::Jira) => (
+        (StatusCode::CONFLICT, "provider_failed") if matches!(provider, Provider::Jira(_)) => (
             WorkflowErrorCode::Conflict,
             "Jira returned a different work item or project. Review the approved resource.",
         ),
@@ -236,7 +251,7 @@ fn response_error(status: StatusCode, reason: &str, provider: Provider) -> Workf
                 Provider::GitHub => {
                     "GitHub could not read the approved resource. Check resource access and retry."
                 }
-                Provider::Jira => {
+                Provider::Jira(_) => {
                     "Jira could not read the approved resource. Check resource access and retry."
                 }
             },
@@ -245,7 +260,7 @@ fn response_error(status: StatusCode, reason: &str, provider: Provider) -> Workf
             WorkflowErrorCode::SetupRequired,
             match provider {
                 Provider::GitHub => "The local GitHub connection is unavailable.",
-                Provider::Jira => "The local Jira connection is unavailable.",
+                Provider::Jira(_) => "The local Jira connection is unavailable.",
             },
         ),
         _ => (

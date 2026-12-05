@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { lstatSync, type BigIntStats } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -83,9 +84,16 @@ export async function requireLocalGitConfig(gitDirectory: string, commonDirector
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
-export async function gitDirectoryAnchor(path: string): Promise<string | null> {
-  const info = await lstat(path, { bigint: true });
+function directoryAnchor(info: BigIntStats): string | null {
   return info.isDirectory() && info.ino !== 0n ? digest([info.dev, info.ino, info.birthtimeNs].join("/")) : null;
+}
+
+export async function gitDirectoryAnchor(path: string): Promise<string | null> {
+  return directoryAnchor(await lstat(path, { bigint: true }));
+}
+
+export function gitDirectoryAnchorSync(path: string): string | null {
+  return directoryAnchor(lstatSync(path, { bigint: true }));
 }
 
 async function registeredDirectory(path: string, roots: readonly string[], expected?: string): Promise<string> {

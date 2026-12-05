@@ -75,8 +75,9 @@ export async function resolveJiraCodex(configured, {
   return executable;
 }
 
-export async function connectJira(codex) {
+export async function connectJira(codex, { signal, maxLineBytes } = {}) {
   const executable = await resolveJiraCodex(codex);
+  signal?.throwIfAborted();
   const env = Object.fromEntries(
     [
       "PATH",
@@ -104,7 +105,11 @@ export async function connectJira(codex) {
   });
   const pending = new Map();
   let next = 0;
+  let closed = false;
   function close() {
+    if (closed) return;
+    closed = true;
+    signal?.removeEventListener("abort", close);
     child.kill();
     for (const p of pending.values())
       p.reject(new Error("Codex connection closed."));
@@ -113,7 +118,22 @@ export async function connectJira(codex) {
   child.on("error", close);
   child.on("exit", close);
   child.stdin.on("error", close);
+  signal?.addEventListener("abort", close, { once: true });
+  if (maxLineBytes) {
+    let remaining = 0;
+    child.stdout.on("data", bytes => {
+      let start = 0;
+      for (let end = bytes.indexOf(10); end !== -1; end = bytes.indexOf(10, start)) {
+        if (remaining + end - start > maxLineBytes) return close();
+        start = end + 1;
+        remaining = 0;
+      }
+      remaining += bytes.length - start;
+      if (remaining > maxLineBytes) close();
+    });
+  }
   createInterface({ input: child.stdout }).on("line", (line) => {
+    if (closed) return;
     let msg;
     try {
       msg = JSON.parse(line);
@@ -127,6 +147,7 @@ export async function connectJira(codex) {
     else p.resolve(msg.result);
   });
   async function rpc(method, params) {
+    if (closed) throw new Error("Codex connection closed.");
     const id = ++next;
     let timer;
     try {

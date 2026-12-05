@@ -19,7 +19,7 @@ import {
   workerReportPhaseSchema,
   workspaceIdSchema,
 } from "@praxis/contracts";
-import type { Action, Event, SessionId, TaskId } from "@praxis/contracts";
+import type { Action, Event, SessionId, TaskId, WorkspaceId } from "@praxis/contracts";
 import { hermesAssignmentSchema, inspectNativeWorktree } from "@praxis/hermes-runtime";
 import type { HermesRuntime } from "@praxis/hermes-runtime";
 import { desktopPresentationSchema, desktopTargetSchema, OperationalStoreError, workerReportPageSchema } from "@praxis/state";
@@ -74,6 +74,10 @@ const grantSchema = z.strictObject({
       .refine((targets) => new Set(targets).size === targets.length),
   })).max(16).refine((scopes) => new Set(scopes.map(({ workspaceId }) => workspaceId)).size === scopes.length).optional(),
   canReviewSkills: z.boolean().optional(),
+  dailyPlanWorkspaces: z.array(workspaceIdSchema).max(64).refine(
+    (workspaces) => new Set(workspaces).size === workspaces.length,
+    "Granted Daily plan workspaces must be unique",
+  ).optional(),
   settings: settingsGrantSchema.optional(),
   memoryProjects: z.array(z.strictObject({ projectId: memoryId, canWrite: z.boolean(), knowledge: knowledgeScopeSchema.optional() })).refine(
     (projects) => new Set(projects.map(({ projectId }) => projectId)).size === projects.length,
@@ -84,9 +88,33 @@ export { inspectWorkspaceWorker } from "./workspace-workers.js";
 export type McpGrant = z.infer<typeof grantSchema>;
 type Grant = McpGrant;
 
+export function desktopPresentationQuestion(store: OperationalStore, input: DesktopPresentationRequest) {
+  if (input.target !== "worker_question" || !input.questionId) return;
+  const workspace = store.workspaces.snapshot().selected;
+  if (workspace?.id !== input.workspaceId) return;
+  const report = store.getEvent(input.questionId);
+  if (report?.kind !== "worker.question" || report.subject.kind !== "session" || report.details?.type !== "worker_report") return;
+  const session = store.getSession(report.subject.id);
+  if (!session) return;
+  const task = store.getTask(session.taskId);
+  const binding = task && store.workerWorktrees.preparedSession(session.id, task.id);
+  const record = binding && store.workerWorktrees.find(binding.key)?.record;
+  if (!task || !record || record.dispatch === "unsubmitted" || record.source?.workspaceId !== workspace.id ||
+      record.source.workspaceRoot !== workspace.root) return;
+  const enrollment = store.managerDelegations.request(record.requestId);
+  if (enrollment?.workspaceId !== workspace.id || enrollment.taskId !== task.id || enrollment.sessionId !== session.id ||
+      enrollment.repositoryId !== record.source.repositoryId || enrollment.checkoutId !== record.source.checkoutId) return;
+  return { taskId: task.id, question: { sessionId: session.id, worker: store.workerName(task, session), message: report.details.message } };
+}
+
 export function desktopPresentationAllowed(store: OperationalStore, grant: Grant, input: DesktopPresentationRequest): boolean {
   if (!grant.presentation?.some(({ workspaceId, targets }) => workspaceId === input.workspaceId && targets.includes(input.target))
     || store.workspaces.snapshot().selected?.id !== input.workspaceId) return false;
+  if (input.target === "worker_question") {
+    const report = desktopPresentationQuestion(store, input);
+    return report !== undefined && grant.taskIds.includes(report.taskId) &&
+      grant.sessions.some(({ sessionId }) => sessionId === report.question.sessionId);
+  }
   if (!input.reviewId) return true;
   const event = store.getEvent(input.reviewId);
   const delegation = store.managerDelegations.request(input.reviewId);
@@ -125,8 +153,9 @@ interface Options {
   memory?: { service?: ProjectMemory; enabled: () => Promise<boolean> };
   skills?: { service: CuratedSkills; curatorPrincipalId: string };
   settingsPath?: string;
+  readDailyPlan?: (workspaceId: WorkspaceId) => Promise<Record<string, unknown> | undefined>;
 }
-type ToolErrorCode = "forbidden" | "not_found";
+type ToolErrorCode = "forbidden" | "not_found" | "unavailable";
 
 class ToolError extends Error {
   constructor(readonly code: ToolErrorCode, message: string) {
@@ -262,7 +291,7 @@ async function captureManaged(store: OperationalStore, board: NonNullable<Option
   return {id,...receipt};
 }
 
-function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, workspaceManager, workspaceBoard }: Options,
+function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, workspaceManager, workspaceBoard, readDailyPlan }: Options,
   grant: Grant, curator: Grant | undefined, managed: boolean, isCurrent: () => boolean): McpServer {
   const mcp = new McpServer({ name: "praxis", version: "1.0.0" });
   const changed = () => new ToolError("forbidden", "The MCP authority changed. Reconnect with the current grant.");
@@ -279,6 +308,20 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     return write;
   };
   if (settingsPath && grant.settings) registerSettingsTools(mcp, settingsPath, grant.settings, answer, authorize);
+  if (!managed && grant.dailyPlanWorkspaces?.length) mcp.registerTool("inspect_daily_plan", {
+    description: "Read a bounded Daily plan for an explicitly granted selected workspace, including forecast and observed timing.",
+    inputSchema: z.strictObject({ workspaceId: workspaceIdSchema }),
+    annotations: { readOnlyHint: true },
+  }, ({ workspaceId }) => answer(async () => {
+    if (!grant.dailyPlanWorkspaces?.includes(workspaceId)) {
+      throw new ToolError("forbidden", "The Daily plan is outside the principal's scope.");
+    }
+    if (!readDailyPlan) throw new ToolError("unavailable", "The app's Daily plan reader is unavailable.");
+    const plan = await readDailyPlan(workspaceId);
+    authorize();
+    if (!plan) throw new ToolError("forbidden", "The Daily plan is outside the current workspace scope.");
+    return plan;
+  }));
   if (!managed && workspaceBoard && grant.principalId === workspaceManager) {
     mcp.registerTool("list_workspace_workers", {
       description: "Discover active or historical prepared worker sessions in the selected workspace. Keep the same view and continue with nextOffset after an empty page.",
@@ -313,11 +356,12 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     const mayPresent = (input: DesktopPresentationRequest) => isCurrent() && desktopPresentationAllowed(store, grant, input);
     const forbidden = () => new ToolError("forbidden", "The presentation is outside the principal's current workspace and target scope.");
     mcp.registerTool("request_desktop_presentation", {
-      description: "Request an explicitly granted view, Activity panel or exact scoped Activity review in the open operator desktop.",
+      description: "Request an explicitly granted view, Activity panel, exact Activity review or exact recorded worker question in the open operator desktop.",
       inputSchema: desktopPresentationSchema,
       annotations: { idempotentHint: true },
     }, (input) => answer(() => {
       const owner = store.desktopPresentation;
+      if (input.target === "worker_question" && !mayPresent(input)) throw forbidden();
       const receipt = owner.submit(grant, input, () => mayPresent(input));
       if (!receipt) throw forbidden();
       return receipt;

@@ -5,9 +5,10 @@ import { z } from "zod";
 import { ApprovalError } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { mcpAuthoritySchema } from "@praxis/mcp";
+import { reviewedWorkerMessageText } from "@praxis/hermes-runtime";
 import { OperationalStore } from "@praxis/state";
-import { importTargetSchema, operatorForecastEditSchema, workspaceIdSchema, type WorkspaceId } from "@praxis/contracts";
-import { githubIssueProviderFromEnv, HermesKanban, KanbanBoard, KanbanError, TicketIntake, type KanbanTask } from "./index.js";
+import { importTargetSchema, operatorForecastEditSchema, workspaceIdSchema, type ImportTarget, type WorkspaceId } from "@praxis/contracts";
+import { githubIssueProviderFromEnv, HermesKanban, KanbanBoard, KanbanError, TicketIntake, type KanbanTask, type VerifyJiraImport } from "./index.js";
 
 const endpoint = "/api/kanban";
 const forecastEndpoint = `${endpoint}/forecast`;
@@ -25,6 +26,7 @@ const executionSchema = z.discriminatedUnion("kind", [
   z.strictObject({ ...ticketRun, kind: z.literal("close_preview"), previewId: z.string().uuid() }),
   z.strictObject({ ...ticketRun, kind: z.literal("archive"), submissionId: z.string().uuid() }),
   z.strictObject({ ...ticketRun, kind: z.literal("stop"), submissionId: z.string().uuid() }),
+  z.strictObject({ ...ticketRun, kind: z.literal("message"), submissionId: z.string().uuid(), message: reviewedWorkerMessageText }),
 ]);
 export type TicketExecutionRequest = z.infer<typeof executionSchema>;
 const recoverySchema = z.strictObject({action:z.literal('recover'), workspaceId:z.string().min(1).max(128), requestId:z.string().uuid(), digest:z.string().regex(/^[a-f0-9]{64}$/)});
@@ -78,7 +80,8 @@ export function enrollNativeForecast(store: OperationalStore, reader: BoardKeys,
 }
 
 export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<EstimateReader>, ticketExecution?: ExecutionReader,
-  ticketAction?: (request: TicketExecutionRequest) => Promise<object>) {
+  ticketAction?: (request: TicketExecutionRequest) => Promise<object>,
+  verifyJiraImport?: (store: OperationalStore, target: ImportTarget, confirm: boolean) => ReturnType<VerifyJiraImport>) {
   const home = process.env.PRAXIS_KANBAN_HERMES_HOME;
   if (home === undefined) return;
   const digest = process.env.PRAXIS_OPERATOR_TOKEN_DIGEST;
@@ -103,12 +106,16 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
   const provider = githubIssueProviderFromEnv();
   const store = new OperationalStore(database);
   const board = new KanbanBoard({ reader, store, provider });
-  const intake = new TicketIntake(store.ticketIntake, reader);
   const operatorScopeAvailable = async () => {
     const current = await loadAuthority();
     return current === undefined || (resolve(current.database) === database &&
       !current.grants.some(({ tokenDigest }) => tokenDigest === digest));
   };
+  const intake = new TicketIntake(store.ticketIntake, reader, verifyJiraImport && (async (target, confirm) => {
+    if (!await operatorScopeAvailable()) return;
+    const proof = await verifyJiraImport(store, target, confirm);
+    return proof && await operatorScopeAvailable() ? proof : undefined;
+  }));
 
   const enroll = (cardId: string, selected?: WorkspaceId) => enrollNativeForecast(store,reader,cardId,selected);
 
@@ -168,7 +175,7 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
       } else if (path === previewEndpoint && request.method === "POST") {
         const target = importTargetSchema.safeParse(await readOperatorJson(request));
         if (!target.success) throw new KanbanError("invalid_input", "Choose an observed provider issue.");
-        const preview = store.ticketIntake.preview(target.data);
+        const preview = await intake.preview(target.data);
         if (!preview) throw new KanbanError("unauthorized", "No approved, identified issue observation is available.");
         send(response, 200, preview);
       } else if (path === recoveryEndpoint && request.method === "POST") {

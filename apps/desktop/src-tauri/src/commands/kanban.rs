@@ -5,9 +5,12 @@ use crate::models::kanban::{
 use crate::services::host_http::HostClient;
 use crate::services::kanban::{KanbanService, open_issue_in_browser};
 use crate::state::{host::ManagedHost, operator::OperatorSessions};
+use std::time::Duration;
 use tauri::State;
 
 const SCOPE: &str = "kanban";
+const JIRA_VERIFICATION_TIMEOUT: Duration = Duration::from_secs(28);
+const JIRA_HELD_CREATION_TIMEOUT: Duration = Duration::from_secs(36);
 
 use crate::models::kanban::{HeldIntakeOperation, HeldReceipt, ImportPreview, ImportTarget};
 
@@ -19,12 +22,16 @@ pub(crate) async fn kanban_import_preview(
     client: State<'_, HostClient>,
     sessions: State<'_, OperatorSessions>,
 ) -> Result<ImportPreview, KanbanError> {
+    let timeout = target
+        .existing_atlassian_sign_in()
+        .then_some(JIRA_VERIFICATION_TIMEOUT);
     KanbanService::new(&client, &host)
         .post_intake(
             sessions.get(SCOPE),
             "/api/kanban/import-preview",
             target,
             2 * 1024 * 1024,
+            timeout,
         )
         .await
 }
@@ -37,14 +44,21 @@ pub(crate) async fn kanban_intake(
     client: State<'_, HostClient>,
     sessions: State<'_, OperatorSessions>,
 ) -> Result<HeldReceipt, KanbanError> {
-    let path = match &request {
-        HeldIntakeOperation::Recovery(_) | HeldIntakeOperation::FirstTicketRecovery(_) => {
-            "/api/kanban/intake-recovery"
-        }
-        HeldIntakeOperation::Submit(_) => "/api/kanban/intake",
+    let (path, timeout) = match &request {
+        HeldIntakeOperation::Recovery(_) => (
+            "/api/kanban/intake-recovery",
+            Some(JIRA_VERIFICATION_TIMEOUT),
+        ),
+        HeldIntakeOperation::FirstTicketRecovery(_) => ("/api/kanban/intake-recovery", None),
+        HeldIntakeOperation::Submit(submission) => (
+            "/api/kanban/intake",
+            submission
+                .existing_atlassian_sign_in()
+                .then_some(JIRA_HELD_CREATION_TIMEOUT),
+        ),
     };
     KanbanService::new(&client, &host)
-        .post_intake(sessions.get(SCOPE), path, request, 2048)
+        .post_intake(sessions.get(SCOPE), path, request, 2048, timeout)
         .await
 }
 

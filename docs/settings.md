@@ -10,6 +10,8 @@ The file records selected Axiom profiles, the Hermes manager profile and model, 
 
 Operators can grant an MCP client access to selected [presentation settings](mcp.md#presentation-settings). Praxis serializes settings writes with a small hidden writer-lock file beside the JSON. The writer lock holds no settings. Reads work without it. Open the saved file or a fresh Settings view to see persisted changes.
 
+Open **Settings → Appearance → Theme** in the desktop app to choose **Dark** or **Light**. The app applies the saved appearance across views and restores it at launch. Older settings files use Dark. Saving the other Settings fields preserves the current theme.
+
 The [Reports view](reports.md) can add local reporting preferences to the same file. Existing configuration files without these preferences use report defaults. Saving through the general editor preserves report preferences and history settings.
 
 Only the declared preference fields are accepted. Keep tokens and other credentials in the selected host's native credential configuration. Axiom, memory and automatic presentation have independent preferences. Host authentication and permissions apply regardless of the Axiom setting. Runtime integrations own profile activation, model availability and budget enforcement.

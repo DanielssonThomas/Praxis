@@ -4,12 +4,14 @@ import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir } from "node:os";
 import { isAbsolute, join, parse, resolve } from "node:path";
+import { readFileSync as readAuthorityFileSync } from "node:fs";
 import { ApprovalError } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { contractVersion, createWorkspaceSchema, relocationDigestSchema, relocationIdSchema, workspaceIdSchema } from "@praxis/contracts";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { OperationalStore, WorkspaceRegistryError, WorkspaceRelocationConflict } from "@praxis/state";
 import { z } from "zod";
+import { gitDirectoryAnchor, gitDirectoryAnchorSync, readGitLayout } from "./git-layout.js";
 import { DiscoveryRequestError, WorkspaceDiscovery } from "./workspace-discovery.js";
 import type { ReadManagerResetScope } from "./manager-reset.js";
 import { decideRelocation, proposeRelocation, recoverRelocation, RelocationError } from "./workspace-relocation.js";
@@ -27,9 +29,10 @@ const storageInput = z.strictObject({ workspaceId: workspaceIdSchema, refresh: z
 const choiceSchema = selectSchema.extend({ decision: z.enum(["defer", "resume"]) });
 const draftSchema = selectSchema.extend({ scanId: z.uuid() });
 const scanSchema = draftSchema.extend({ roots: z.array(z.string().min(1).max(800).refine((path) => !/[\u0000-\u001f]/.test(path))).min(1).max(4) });
+const registrationLimit = 24;
 const registrationSchema = draftSchema.extend({ entries: z.array(z.strictObject({
   candidate: z.uuid(), alias: z.string().trim().min(1).max(64).regex(/^[\p{L}\p{N}][\p{L}\p{N} ._-]*$/u),
-})).min(1).max(24) });
+})).min(1).max(registrationLimit) });
 const relocationRequest = selectSchema.extend({
   repositoryId: z.templateLiteral(["repository_", z.uuid()]),
   checkoutId: z.templateLiteral(["checkout_", z.uuid()]),
@@ -141,6 +144,69 @@ export function workspaceRoutesFromEnv() {
     const { database } = authorityDatabase(await readFile(configuredAuthority, "utf8"));
     active ??= { database, store: new OperationalStore(database) };
     return active.store.workspaces;
+  }
+
+  async function establishedExistingWorkspace(registry: OperationalStore["workspaces"]) {
+    const { selected } = registry.snapshot();
+    if (selected?.mode !== "existing" || selected.onboarding.discovery !== "ready") return;
+    const { id, root } = selected;
+    if (!await rootReady(root)) return;
+    const rootAnchor = await gitDirectoryAnchor(root);
+    if (!rootAnchor) return;
+    const checkouts = registry.repositoriesFor(id).flatMap(({ id: repositoryId, checkouts }) =>
+      checkouts.map(({ id: checkoutId }) => ({ repositoryId, checkoutId })));
+    const deadline = AbortSignal.timeout(700);
+    for (const { repositoryId, checkoutId } of checkouts.slice(0, registrationLimit)) {
+      if (deadline.aborted) return;
+      const checkout = registry.registeredCheckout(id, repositoryId, checkoutId);
+      if (!checkout?.checkoutAnchor || !checkout.repositoryAnchor) continue;
+      const { path, repositoryAnchor, checkoutAnchor, checkoutRootAnchor } = checkout;
+      const markerPath = join(path, ".git");
+      const marker = await lstat(markerPath, { bigint: true }).catch(() => undefined);
+      if (!marker) continue;
+      const layout = await readGitLayout(path, ".git", [path], deadline, { repositoryAnchor, checkoutAnchor, checkoutRootAnchor })
+        .catch(() => undefined);
+      if (!layout) continue;
+      if (deadline.aborted) return;
+      const directories = [
+        [root, rootAnchor], [path, checkoutRootAnchor], [layout.gitDirectory, checkoutAnchor], [layout.commonDirectory, repositoryAnchor],
+      ] as const;
+      const { managed, folders } = locations(root);
+      const verify = () => {
+        authorityDatabase(readAuthorityFileSync(configuredAuthority, "utf8"));
+        const current = registry.requireSelected(id);
+        const registered = registry.registeredCheckout(id, repositoryId, checkoutId);
+        const currentMarker = lstatSync(markerPath, { bigint: true });
+        if (current.root !== root || current.onboarding.discovery !== "ready" ||
+            registered?.path !== path || registered.checkoutRootAnchor !== checkoutRootAnchor ||
+            registered.checkoutAnchor !== checkoutAnchor || registered.repositoryAnchor !== repositoryAnchor ||
+            currentMarker.dev !== marker.dev || currentMarker.ino !== marker.ino ||
+            currentMarker.birthtimeNs !== marker.birthtimeNs || (marker.isFile() &&
+              (currentMarker.ctimeNs !== marker.ctimeNs || currentMarker.mtimeNs !== marker.mtimeNs || currentMarker.size !== marker.size)) ||
+            directories.some(([directory, anchor]) =>
+              realpathSync(directory) !== directory || gitDirectoryAnchorSync(directory) !== anchor) ||
+            ![managed, ...Object.values(folders)].every((directory) => lstatSync(directory).isDirectory())) {
+          throw new WorkspaceRequestError(409, "The selected workspace or registered checkout changed. Reopen Manager.");
+        }
+      };
+      verify();
+      return {
+        registry, selected, ready: true, verify,
+        workerProfile() {
+          verify();
+          return active?.store.managerDelegations.profile(id);
+        },
+        checkActivityHistory() {
+          verify();
+          return active?.store.activityOperations.replay({ workspaceId: id, limit: 1 }) !== undefined;
+        },
+      };
+    }
+  }
+
+  async function desktopEnrollmentPending(): Promise<boolean> {
+    const registry = await loadRegistry();
+    return registry.enrollmentPending() && !await establishedExistingWorkspace(registry);
   }
 
   async function discover(path: string, body: unknown, registry: OperationalStore["workspaces"], response: ServerResponse) {
@@ -375,6 +441,10 @@ export function workspaceRoutesFromEnv() {
 
   return {
     close: () => active?.store.close(), serve,
+    desktopEnrollmentPending,
+    async desktopSelectedForManager() {
+      return await this.selectedForManager() ?? establishedExistingWorkspace(await loadRegistry());
+    },
     enrollmentPending: async () => (await loadRegistry()).enrollmentPending(),
     selectedForManager, resetScope,
     async presentationScope() {

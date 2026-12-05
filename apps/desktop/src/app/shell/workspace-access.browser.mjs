@@ -32,9 +32,11 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
   let observedWorkspace = false;
   let overviewReadFailure;
   let statusChecks = 0;
+  let enrollmentPending = false;
   let diagnosticsCalls = 0;
   let waitForDispatcher, managerWorkspace, disconnectedChecks = 0;
   let offer = null;
+  let displayedQuestion = null;
   let automatic = true;
   let presentationPolls = 0;
   const presentationReceipts = [];
@@ -46,6 +48,7 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
     releaseDispatcher() { waitForDispatcher?.resolve(); },
     disconnectManager() { connection = "unavailable"; authorized.clear(); },
     restoreManagerConnection(workspace = selectedWorkspace) { selectedWorkspace = workspace; connection = "connected"; },
+    selectWorkspaceAwaitingEnrollment() { selectedWorkspace = "workspace_unfinished"; enrollmentPending = true; },
     removeManagedAccess() { managed = false; },
     delayWorkspaceRead() {
       deferredWorkspace = Promise.withResolvers();
@@ -59,7 +62,8 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
     get approved() { return approved; },
     get statusChecks() { return statusChecks; },
     get diagnosticsCalls() { return diagnosticsCalls; },
-    present(request, auto = true) { offer = request; automatic = auto; },
+    present(request, auto = true) { offer = request; automatic = auto; displayedQuestion = null; },
+    revokeQuestionPresentation() { offer = null; displayedQuestion = null; },
     get presentationPolls() { return presentationPolls; },
     presentationReceipts,
   };
@@ -86,7 +90,8 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
         case "host_status":
           statusChecks += 1;
           if (!connected) disconnectedChecks += 1;
-          return { stage: "ready", nodeVersion: "24.22.3", managerConnection: connection, deviceOperator: managed, retryAfterMs: 120 };
+          return { stage: "ready", nodeVersion: "24.22.3", managerConnection: connection, deviceOperator: managed,
+            workspaceEnrollmentPending: enrollmentPending, retryAfterMs: 120 };
         case "plugin:window|is_decorated":
         case "plugin:window|is_maximized": return false;
         case "setup_environment": return { os: "windows", architecture: "x64", hostDirectory: "C:/fixture/host" };
@@ -107,10 +112,12 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
           const { kind, submissionId, status } = args.operation;
           if (kind === "poll") {
             presentationPolls += 1;
-            return { accepted: connected, offer: connected ? offer : null, automatic };
+            return { accepted: connected, offer: connected ? offer : null, displayedQuestion: connected ? displayedQuestion : null, automatic };
           }
           if (kind === "acknowledge") {
             presentationReceipts.push({ submissionId, status });
+            if (offer?.submissionId === submissionId && offer.target === "worker_question" && status === "displayed") displayedQuestion = submissionId;
+            if (displayedQuestion === submissionId && status === "dismissed") displayedQuestion = null;
             if (offer?.submissionId === submissionId) offer = null;
           }
           return { accepted: connected, offer: null, automatic };
@@ -206,6 +213,37 @@ function form(page, view) {
 function content(page, view) {
   return page.getByText(views[view].content, { exact: true });
 }
+
+test("the presented worker question is read-only text and closes when its scoped display is revoked", async (t) => {
+  const page = await start(t, "worker-question-presentation", "#/manager");
+  const text = "Use <button>the first fixture</button> or wait for approval?";
+  const present = (submissionId, automatic) => page.evaluate(({ submissionId, automatic, text }) => {
+    window.workspaceFixture.present({ submissionId, workspaceId: "workspace_fixture", target: "worker_question", reviewId: null,
+      questionId: "event_exact_question", question: { sessionId: "session_question_worker", worker: "Review worker", message: text } }, automatic);
+  }, { submissionId, automatic, text });
+  const pending = page.getByRole("complementary", { name: "Manager presentation request" });
+  const card = page.getByRole("complementary", { name: "Worker question", exact: true });
+
+  await present("fixture-question-manual", false);
+  await pending.getByText("Worker question requested").waitFor();
+  assert.equal(await page.getByText(text, { exact: true }).count(), 0);
+  await pending.getByRole("button", { name: "Open", exact: true }).click();
+  await card.getByText("Review worker", { exact: true }).waitFor();
+  await card.getByText(text, { exact: true }).waitFor();
+  assert.equal(await card.getByRole("button", { name: "the first fixture" }).count(), 0);
+  assert.match(page.url(), /#\/manager$/);
+  await card.getByRole("button", { name: "Dismiss" }).click();
+  await card.waitFor({ state: "hidden" });
+
+  await present("fixture-question-revoked", true);
+  await card.getByText(text, { exact: true }).waitFor();
+  await page.evaluate(() => window.workspaceFixture.revokeQuestionPresentation());
+  await card.waitFor({ state: "hidden" });
+  assert.deepEqual(await page.evaluate(() => window.workspaceFixture.presentationReceipts), [
+    { submissionId: "fixture-question-manual", status: "displayed" }, { submissionId: "fixture-question-manual", status: "dismissed" },
+    { submissionId: "fixture-question-revoked", status: "displayed" },
+  ]);
+});
 
 test("desktop presentation respects the modal, saved preference, workspace guard and editor drafts", async (t) => {
   const page = await start(t, "desktop-presentation", "#/manager");
@@ -319,6 +357,15 @@ test("a direct route waits for its existing managed connection during startup", 
   await content(page, "Reports").waitFor();
   assert.equal(new URL(page.url()).hash, route);
   assert.equal(await form(page, "Reports").count(), 0);
+});
+
+test("pending enrollment replaces the previously open workspace even when Manager stays connected", async (t) => {
+  const page = await start(t, "workspace-enrollment-after-selection", "#/overview");
+  await content(page, "Overview").waitFor();
+  await page.evaluate(() => window.workspaceFixture.selectWorkspaceAwaitingEnrollment());
+  await page.getByRole("region", { name: "Workspace enrollment" }).waitFor();
+  assert.equal(await content(page, "Overview").count(), 0);
+  assert.equal(await page.getByRole("textbox", { name: "Command", exact: true }).count(), 0);
 });
 
 test("manual configuration still validates an operator token", async (t) => {

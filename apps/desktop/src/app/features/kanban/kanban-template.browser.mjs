@@ -39,6 +39,7 @@ function installFixture(initial) {
             pngBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==" };
           if (args.request.kind === "archive") return { kind: "archive", requestId: "event_archive_fixture" };
           if (args.request.kind === "stop") return { kind: "stop", requestId: "event_stop_fixture" };
+          if (args.request.kind === "message") return { kind: "message", requestId: "event_message_fixture" };
           if (args.request.kind === "open_preview") return { kind: "open_preview", previewId: "01234567-89ab-cdef-0123-456789abcdef" };
           if (args.request.kind === "close_preview") return { kind: "close_preview" };
           return { kind: "retry" };
@@ -172,6 +173,28 @@ test("the original active ticket sends only the exact stop review request", asyn
   assert.deepEqual(request, { kind: "stop", runId: "22", workspaceId, board, nativeId });
   assert.match(submissionId, /^[a-f0-9-]{36}$/);
   assert.equal(await dialog.getByRole("button", { name: "Approve once" }).count(), 0);
+});
+
+test("the active ticket requests review of the exact worker message", async (t) => {
+  const workspaceId = "workspace_01234567-89ab-cdef-0123-456789abcdef";
+  const board = "b".repeat(64), nativeId = "t_aabb1234", runId = "24";
+  const ticket = { ...release, nativeId, status: "running", execution: {
+    workspaceId, board, canPrepare: false, admissionStatus: "The prepared worker is active.",
+    worker: { requestId: "event_held_fixture", runId, stage: "running", messageRunId: runId, verification: [] },
+  } };
+  const page = await openKanban(t, wide, "kanban-request-message", { tasks: [ticket] });
+  await unlock(page);
+  await page.getByRole("button", { name: ticket.task.title, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: ticket.task.title });
+  const message = "Continue the approved work.\nUse the résumé.";
+  await dialog.getByLabel("Worker message").fill(message, { timeout: 1_000 });
+  await dialog.getByRole("button", { name: "Request message review", exact: true }).click();
+  await dialog.getByText("Message review requested. Check the note in Activity.").waitFor();
+  const commands = await page.evaluate(() => window.kanbanFixture.executionRequests);
+  assert.equal(commands.length, 1);
+  const [{ submissionId, ...request }] = commands;
+  assert.deepEqual(request, { kind: "message", runId, workspaceId, board, nativeId, message });
+  assert.match(submissionId, /^[a-f0-9-]{36}$/);
 });
 
 test('ticket detail keeps forecast revisions, configured caps and actual coverage separate', async t => {

@@ -1,7 +1,8 @@
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
-import { parseSettings, readSettings, SettingsError, updateSettings } from "./index.js";
+import { z } from "zod";
+import { displayThemeSchema, parseSettings, readSettings, SettingsError, updateSettings } from "./index.js";
 
 const assets = new Map([
   ["/settings", { url: new URL("../web/settings.html", import.meta.url), type: "text/html; charset=utf-8" }],
@@ -9,6 +10,7 @@ const assets = new Map([
   ["/assets/settings.js", { url: new URL("./browser.js", import.meta.url), type: "text/javascript; charset=utf-8" }],
 ]);
 const settingsApi = "/api/settings";
+const appearanceChange = z.strictObject({ theme: displayThemeSchema });
 const jsonType = "application/json; charset=utf-8";
 const maxBodyBytes = 16_384;
 
@@ -75,19 +77,29 @@ export async function serveSettings(request: IncomingMessage, response: ServerRe
       } else {
         send(response, 200, asset.type, await readFile(asset.url), url === "/settings" ? "'self'" : "'none'");
       }
-    } else if (request.method === "PUT" && url === settingsApi) {
+    } else if ((request.method === "PUT" || request.method === "PATCH") && url === settingsApi) {
       if (request.headers.origin !== origin.origin) throw new RequestError(403, "Save settings from the local Praxis editor.");
       if (request.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
         throw new RequestError(415, "Send settings with the application/json content type.");
       }
-      const requested = parseSettings(await requestJson(request));
-      const saved = await updateSettings(path, ({ reports, projectPreparation, workerApplicationCapacity }) => ({
-        ...requested, reports, projectPreparation: requested.projectPreparation ?? projectPreparation,
+      const body = await requestJson(request);
+      if (request.method === "PATCH") {
+        const change = appearanceChange.safeParse(body);
+        if (!change.success) throw new RequestError(400, "Choose Dark or Light for the display theme.");
+        const { theme } = change.data;
+        const saved = await updateSettings(path, current => ({ ...current, display: { ...current.display, theme } }));
+        send(response, 200, jsonType, JSON.stringify(saved.display.theme));
+        return true;
+      }
+      const requested = parseSettings(body);
+      const saved = await updateSettings(path, ({ display, reports, projectPreparation, workerApplicationCapacity }) => ({
+        ...requested, display: { ...display, autoPresent: requested.display.autoPresent },
+        reports, projectPreparation: requested.projectPreparation ?? projectPreparation,
         workerApplicationCapacity: requested.workerApplicationCapacity ?? workerApplicationCapacity,
       }));
       send(response, 200, jsonType, JSON.stringify(saved));
     } else {
-      response.setHeader("Allow", asset === undefined ? "GET, PUT" : "GET");
+      response.setHeader("Allow", asset === undefined ? "GET, PUT, PATCH" : "GET");
       throw new RequestError(405, "This settings route does not support that method.");
     }
   } catch (error) {
