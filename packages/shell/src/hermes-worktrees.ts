@@ -27,13 +27,13 @@ import { ManagerResumeService, matchesResumeProfile, originalResumeCard, type Be
 import { workerKnowledgeFacts } from "./project-knowledge.js";
 import { prepareProject, stoppedReadiness } from "./project-preparation/index.js";
 import { workerBrowserDirectory } from "./project-preparation/browser.js";
-import { prepareBrowserCleanup } from "./project-preparation/browser-cleanup.js";
+import { SettledWorktreeRetention } from "./worktree-retention.js";
 import { verifyWorkerApplication } from "./worker-application/index.js";
 import { readOwnedPreview } from "./worker-application/preview.js";
 import { dailyPlanLanes, previewDailyDispatch, requireDailyPlanBinding, requireDailyPlanScope,
   type DailyDispatchDraft } from "./daily-plan-dispatch.js";
 import {
-  alreadyRemoved, collaborationWorkerChanges, hasTrackedWorkerPath, inspectWorktreeRetention, prepareWorkerWorktree, removeWorkerWorktree,
+  collaborationWorkerChanges, inspectWorktreeRetention, prepareWorkerWorktree,
   resolveWorkerBase, UntrackedWorkerFilesError, verifyWorkerPreparation, workerApplicationGitState, workerApplicationSource, workerChangedPaths, workerRootFor,
 } from "./worker-worktree-git.js";
 
@@ -125,6 +125,10 @@ function snapshot(record: Allocation, evidence?: NativeEvidence): RuntimeSession
 
 function overviewSnapshot(record: Allocation, live: NativeEvidence): RuntimeSessionSnapshot {
   const view = snapshot(record, live);
+  if (record.dispatch === "unsubmitted" && !record.native && !record.adoption) {
+    return { ...view, status: "unknown", output: { availability: "unavailable",
+      reason: "The approved worker has not been submitted to Hermes." } };
+  }
   if (!live || live.taskId !== record.native?.taskId) {
     if (!record.native || record.retention === "removed") return view;
     return { ...view, status: "unknown", output: { availability: "unavailable",
@@ -148,9 +152,9 @@ export class HermesWorktreeService implements TaskDelegation {
   private readonly store: OperationalStore;
   private readonly lifecycle: OperationalStore["workerWorktrees"];
   private readonly resumes: ManagerResumeService;
+  private readonly retention: SettledWorktreeRetention;
   private scanning?: ReturnType<HermesWorktreeService["observe"]>;
   private readonly verifying = new Map<string, Promise<void>>();
-  private readonly checkedBrowserCleanup = new Set<string>();
   private readonly previews = new Map<string, InteractivePreview>();
   private closing = false;
 
@@ -159,6 +163,7 @@ export class HermesWorktreeService implements TaskDelegation {
     private readonly workflows?: ManagerWorkflow, private readonly jiraAdmission?: ReadHeldJiraAdmission) {
     this.store = new OperationalStore(database);
     this.lifecycle = this.store.workerWorktrees;
+    this.retention = new SettledWorktreeRetention(this.store, database, board);
     this.resumes = new ManagerResumeService(this.store, database, board,
       () => { this.readGrants(readFileSync(this.authorityFile, "utf8")); }, this.workers);
   }
@@ -1374,9 +1379,13 @@ export class HermesWorktreeService implements TaskDelegation {
       const role = plan && [plan.coordinator, ...plan.workers].find(({ id }) => id === collaboration?.roleId);
       const attempt = role && this.store.managerCollaborations.attempt(record.requestId);
       const currentResult = currentVerification(record);
-      const retired = record.retention === "removed" || Boolean(nativeReceipt?.workerSettled &&
-        nativeReceipt.outcome === "completed" && currentResult?.status === "complete" &&
-        currentResult.runId === nativeReceipt.runId && record.native?.taskId === nativeReceipt.taskId);
+      // Prior owner identities permit exact readback on the configured board, never reconciliation or cleanup.
+      if (!nativeReceipt && managed && record.board !== this.board.worktreeBoard && record.native?.taskId) {
+        nativeReceipt = await this.board.observePreparedWorktree(scope(record));
+        if (this.store.workspaces.snapshot().selected?.id !== prior.source.workspaceId ||
+            this.lifecycle.find(record.id)?.revision !== observed.revision) continue;
+      }
+      const retired = this.lifecycle.workload(record, nativeReceipt) === "history";
       rows.push({ taskId: record.taskId, sessionId: record.sessionId, snapshot: overviewSnapshot(record, nativeReceipt), retired,
         managedWorkspace: managed ? prior.source.workspaceId : undefined, worktree: {
         preparation: record.preparation, retention: record.retention, revision: record.source.revision, branch: record.branch,
@@ -1410,10 +1419,7 @@ export class HermesWorktreeService implements TaskDelegation {
     const collaborative = managed?.collaboration;
     if (record.retention === "removed" || record.board !== this.board.worktreeBoard) return state;
     if (record.retention === "removing") {
-      if (!mayBeAlive(record.ownerPid)) {
-        save({ retention: await alreadyRemoved(record).catch(() => false) ? "removed" : "unverified" });
-      }
-      return state;
+      return mayBeAlive(record.ownerPid) ? state : this.retention.recoverRemoval(state, requireScope);
     }
     if (record.preparation === "preparing") {
       if (mayBeAlive(record.ownerPid)) return state;
@@ -1501,58 +1507,7 @@ export class HermesWorktreeService implements TaskDelegation {
       if (state.record.result?.status !== "complete" || state.record.result.runId !== native.runId) return state;
       retainedSource = state.record.result.sourceIdentity;
     }
-    if (!release || native.outcome !== "completed" || !record.staged || this.lifecycle.applications.preventsCleanup(record.id)) return state;
-    try {
-      const checkout = this.store.workspaces.registeredCheckout(record.source.workspaceId, record.source.repositoryId, record.source.checkoutId);
-      if (checkout?.path !== record.source.path) throw new Error("The source checkout registration changed.");
-      let retention = await inspectWorktreeRetention(record);
-      const browserAttempt = record.id + ":" + native.runId;
-      let cleanBrowsers: Awaited<ReturnType<typeof prepareBrowserCleanup>>;
-      if (native.status === "archived" && native.runId && !this.checkedBrowserCleanup.has(browserAttempt) &&
-          record.projectReadiness?.phases.some((phase) => phase.id === "browser" && phase.status === "completed")) {
-        this.checkedBrowserCleanup.add(browserAttempt);
-        if (!await hasTrackedWorkerPath(record, workerBrowserDirectory)) {
-          cleanBrowsers = await prepareBrowserCleanup(record.path, record.source.workspaceRoot).catch(() => undefined);
-        }
-      }
-      if (retention !== "clean" && !cleanBrowsers) {
-        save({ retention });
-        return state;
-      }
-      if (record.preparedBrief && (await workerApplicationSource(record, "post_work")).fingerprint !== retainedSource) {
-        save({ retention: "unverified" });
-        return state;
-      }
-      const stillReleased = async () => {
-        const fresh = await this.board.observePreparedWorktree(scope(state.record));
-        requireScope?.();
-        return fresh?.release && fresh.taskId === observed.taskId && fresh.runId === observed.runId ? fresh : undefined;
-      };
-      requireScope?.();
-      const cleanup = this.lifecycle.advance(state, { retention: "removing", ownerPid: process.pid });
-      if (!cleanup) return this.lifecycle.find(state.record.id) ?? state;
-      state = cleanup;
-      if (cleanBrowsers) {
-        await cleanBrowsers(async () => {
-          if (await hasTrackedWorkerPath(record, workerBrowserDirectory) || (await stillReleased())?.status !== "archived") {
-            throw new Error("The browser cleanup scope changed.");
-          }
-          if (managed) this.store.workspaces.requireSelected(record.source.workspaceId);
-        });
-        retention = await inspectWorktreeRetention(record);
-        if (retention !== "clean") {
-          save({ retention });
-          return state;
-        }
-      }
-      await removeWorkerWorktree(state.record, async () => Boolean(await stillReleased()));
-      state = this.lifecycle.advance(state, { retention: "removed" }) ?? this.lifecycle.find(record.id) ?? state;
-    } catch {
-      if (state.record.retention === "removing") {
-        state = this.lifecycle.advance(state, { retention: "unverified" }) ?? this.lifecycle.find(record.id) ?? state;
-      } else save({ retention: "unverified" });
-    }
-    return state;
+    return this.retention.apply(state, observed, { managed: Boolean(managed), retainedSource, requireScope });
   }
 }
 

@@ -1,15 +1,19 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
+import { createHash, createHmac } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { eventSchema } from "@praxis/contracts";
 import { createPraxisMcpServer } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
+import { readSettings } from "@praxis/settings";
+import { desktopPresentationRoutes } from "../packages/shell/dist/desktop-presentation.js";
 
 const task = { schemaVersion: 1, id: "task_1", title: "Check local work" };
 const session = { schemaVersion: 1, id: "session_1", taskId: task.id };
@@ -18,8 +22,32 @@ const otherSession = { schemaVersion: 1, id: "session_2", taskId: otherTask.id }
 const assignment = { schemaVersion: 1, taskId: task.id, sessionId: session.id, runId: "run_fixture1" };
 const workerToken = "fixture-worker-token-that-is-long-enough";
 const observerToken = "fixture-observer-token-that-is-long-enough";
+const replacementToken = "fixture-replacement-token-that-is-long-enough";
 const occurredAt = "2026-07-28T10:30:00Z";
 const digest = (token) => createHash("sha256").update(token).digest("hex");
+
+test("only the exact configured Manager on a live authority owner receives a signed handoff receipt", async (t) => {
+  const principalId = "principal_observer";
+  const ownerHandoff = { binding: digest("fixture-managed-owner"), secret: digest("private fixture operator binding") };
+  const challenge = digest("fresh fixture challenge");
+  const current = { principalId, tokenDigest: digest(observerToken), taskIds: [], sessions: [], actionKinds: [] };
+  let grants = [current];
+  const staticOwner = await fixture(t, undefined, { workspaceManager: principalId, ownerHandoff });
+  const liveOwner = await fixture(t, undefined, { workspaceManager: principalId, ownerHandoff, loadGrants: () => grants });
+  const receipt = (url, token = observerToken, nonce = challenge) => fetch(url, { method: "HEAD", headers: {
+    authorization: `Bearer ${token}`, "x-praxis-owner-challenge": nonce,
+  } });
+  assert.equal((await receipt(staticOwner.url)).headers.has("x-praxis-owner-proof"), false);
+  const qualified = await receipt(liveOwner.url);
+  assert.equal(qualified.status, 204);
+  assert.equal(qualified.headers.get("x-praxis-owner-proof"), createHmac("sha256", ownerHandoff.secret)
+    .update(JSON.stringify([ownerHandoff.binding, challenge])).digest("hex"));
+  assert.equal((await receipt(liveOwner.url, workerToken)).headers.has("x-praxis-owner-proof"), false);
+  assert.equal((await receipt(liveOwner.url, observerToken, "unscoped")).headers.has("x-praxis-owner-proof"), false);
+  grants = [{ ...current, tokenDigest: digest(replacementToken) }];
+  assert.equal((await receipt(liveOwner.url)).status, 401);
+  assert.equal((await receipt(liveOwner.url, replacementToken)).status, 204);
+});
 
 async function fixture(t, runtime, { additionalGrants = [], ...options } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "praxis-mcp-"));
@@ -59,6 +87,7 @@ async function fixture(t, runtime, { additionalGrants = [], ...options } = {}) {
 
   return {
     store,
+    server,
     grants,
     database,
     url,
@@ -72,6 +101,145 @@ async function fixture(t, runtime, { additionalGrants = [], ...options } = {}) {
     },
   };
 }
+
+test("desktop presentation requires the exact live grant, workspace, target and open operator desktop", async (t) => {
+  const token = "fixture-presentation-credential-long-enough";
+  const operator = "fixture-desktop-operator-credential-long-enough";
+  const workspaceId = "workspace_00000000-0000-4000-8000-000000000001";
+  const otherWorkspace = "workspace_00000000-0000-4000-8000-000000000002";
+  let live;
+  const owned = [];
+  t.after(async () => { for (const close of owned.reverse()) await close(); });
+  const { connect, store, database, grants } = await fixture(t, undefined, { loadGrants: () => live ?? grants, additionalGrants: [{
+    principalId: "principal_presenter", tokenDigest: digest(token), taskIds: [], sessions: [], actionKinds: [],
+    presentation: [{ workspaceId, targets: ["overview", "reports", "activity_review"] }],
+  }] });
+  for (const id of [workspaceId, otherWorkspace]) {
+    const draft = { name: id === workspaceId ? "Presentation" : "Another workspace", root: join(dirname(database), id),
+      kind: "personal", mode: "existing" };
+    store.workspaces.register(store.workspaces.beginPreparation(draft), {
+      ...draft, id, schemaVersion: 1, onboarding: { discovery: "ready", managerInit: "skipped" },
+    });
+  }
+  store.workspaces.select(workspaceId);
+  const denied = await connect();
+  assert.ok(!(await denied.listTools()).tools.some(({ name }) => name === "request_desktop_presentation"));
+  const allowed = await connect(token);
+  assert.ok((await allowed.listTools()).tools.some(({ name }) => name === "request_desktop_presentation"));
+  const uuid = (number) => `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
+  const request = (number, target = "overview", extra = {}) => call(allowed, "request_desktop_presentation", {
+    workspaceId, submissionId: uuid(number), target, ...extra,
+  });
+  const read = async (number) => (await call(allowed, "read_desktop_presentation", {
+    workspaceId, submissionId: uuid(number),
+  })).structuredContent;
+  const status = async (number, target, extra) => (await request(number, target, extra)).structuredContent.status;
+  assert.equal(await status(1), "unavailable");
+  assert.equal((await request(2, "reports", { workspaceId: otherWorkspace })).structuredContent.code, "forbidden");
+  assert.equal((await request(2, "settings")).structuredContent.code, "forbidden");
+  assert.equal((await request(2, "https://example.invalid")).isError, true);
+  assert.equal((await request(2, "overview", { url: "https://example.invalid" })).isError, true);
+  assert.equal((await request(2, "activity_review", { reviewId: "event_forged" })).structuredContent.code, "forbidden");
+
+  const desktopStore = new OperationalStore(database);
+  owned.push(() => desktopStore.close());
+  const path = join(dirname(database), "settings.json");
+  const savedDigest = process.env.PRAXIS_OPERATOR_TOKEN_DIGEST;
+  process.env.PRAXIS_OPERATOR_TOKEN_DIGEST = digest(operator);
+  let connection = "connected", anchor = "physical-root";
+  const presentation = desktopPresentationRoutes(path, {
+    async presentationScope() {
+      const { id } = desktopStore.workspaces.snapshot().selected;
+      return { workspaceId: id, store: desktopStore, binding: anchor,
+        verify: () => desktopStore.workspaces.requireSelected(id), currentAuthority: () => live ?? grants };
+    },
+  }, async () => connection);
+  if (savedDigest === undefined) delete process.env.PRAXIS_OPERATOR_TOKEN_DIGEST;
+  else process.env.PRAXIS_OPERATOR_TOKEN_DIGEST = savedDigest;
+  const server = createServer((req, res) => void presentation.serve(req, res));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  owned.push(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const exchange = (operation, credential = operator) => fetch(`${origin}/api/desktop/presentation`, { method: "POST",
+    headers: { authorization: `Bearer ${credential}`, origin, "content-type": "application/json" },
+    body: JSON.stringify({ desktopId: uuid(100), ...operation }),
+  });
+  const poll = async (desktopId = uuid(100)) => (await exchange({ kind: "poll", desktopId })).json();
+  const acknowledge = async (number, status) => (await exchange({ kind: "acknowledge", submissionId: uuid(number), status })).json();
+  assert.equal((await exchange({ kind: "poll" }, token)).status, 401);
+  assert.equal((await poll()).accepted, true);
+  assert.equal((await poll(uuid(101))).accepted, false);
+  assert.equal(await status(1), "unavailable", "a disconnected receipt cannot silently queue on reconnect");
+  assert.equal(await status(3), "pending");
+  assert.equal(await status(3), "pending");
+  assert.equal((await request(3, "reports")).structuredContent.code, "forbidden", "duplicate input must match");
+  assert.deepEqual((await poll()).offer, { workspaceId, submissionId: uuid(3), target: "overview" });
+  assert.equal(await status(4, "reports"), "pending");
+  assert.equal((await read(3)).status, "replaced");
+  assert.equal((await acknowledge(3, "displayed")).accepted, false);
+  await writeFile(path, JSON.stringify({ ...await readSettings(path), display: { autoPresent: false } }));
+  assert.equal((await poll()).automatic, false);
+  assert.equal((await acknowledge(4, "displayed")).accepted, true);
+  assert.equal((await read(4)).status, "displayed");
+  assert.equal((await acknowledge(4, "dismissed")).accepted, true);
+  assert.equal((await read(4)).status, "dismissed");
+
+  const seedReview = (id, workspace, task) => {
+    const target = { kind: "task", id: task.id };
+    const event = { schemaVersion: 1, id, kind: "action.requested", occurredAt, subject: target,
+      details: { type: "action_request", actorId: "principal_praxis_local_delegation", action: {
+        schemaVersion: 1, id: `action_${id}`, kind: "task.delegate", target,
+      } } };
+    store.appendEvent(event);
+    store.managerDelegations.insert({ requestId: id, workspaceId: workspace, taskId: task.id });
+    return event;
+  };
+  const review = seedReview("event_presentation_review", workspaceId, task);
+  const outsideReview = seedReview("event_foreign_review", otherWorkspace, otherTask);
+  assert.equal((await request(9, "activity_review", { reviewId: outsideReview.id })).structuredContent.code, "forbidden");
+  assert.equal(await status(9, "activity_review", { reviewId: review.id }), "pending");
+  assert.deepEqual((await poll()).offer, { workspaceId, submissionId: uuid(9), target: "activity_review", reviewId: review.id });
+  assert.equal((await acknowledge(9, "dismissed")).accepted, true);
+  assert.deepEqual(store.getEvent(review.id), review);
+  assert.deepEqual(store.eventsFor(review.details.action.id), []);
+
+  assert.equal(await status(5), "pending");
+  anchor = "replaced-physical-root";
+  assert.equal((await poll()).offer, null);
+  assert.equal((await read(5)).status, "unavailable");
+  assert.equal(await status(6), "pending");
+  store.workspaces.select(otherWorkspace);
+  assert.equal((await read(6)).code, "forbidden");
+  assert.equal((await poll()).offer, null);
+  store.workspaces.select(workspaceId);
+  assert.equal((await poll()).offer, null);
+  assert.equal(await status(7), "pending");
+  connection = "unavailable";
+  assert.equal((await poll()).accepted, false);
+  assert.equal((await read(7)).status, "unavailable");
+  connection = "connected";
+  assert.equal((await poll()).offer, null);
+  assert.equal(await status(10), "pending");
+  presentation.close();
+  assert.equal((await read(10)).status, "unavailable");
+  assert.equal((await poll()).offer, null);
+  assert.equal(await status(11), "pending");
+  live = grants.map((grant) => grant.principalId === "principal_presenter" ? {
+    ...grant, presentation: [{ workspaceId, targets: ["reports"] }],
+  } : grant);
+  assert.equal((await poll()).offer, null);
+  assert.equal((await read(11)).code, "forbidden");
+  live = undefined;
+  assert.equal((await read(11)).status, "unavailable");
+  assert.equal(await status(8), "pending");
+  const presenter = grants.find(({ principalId }) => principalId === "principal_presenter");
+  assert.equal(store.desktopPresentation.read(presenter, workspaceId, uuid(8), () => true, Date.now() + 61_000).status, "expired");
+  live = grants.filter(({ principalId }) => principalId !== "principal_presenter");
+  assert.equal((await poll()).offer, null, "a request pending at revocation must be withheld");
+  assert.equal((await acknowledge(8, "displayed")).accepted, false);
+  await assert.rejects(() => allowed.listTools(), /valid Praxis MCP credential is required/i);
+});
 
 test("prepared inspection distinguishes an unsubmitted card from a cached receipt", async (t) => {
   const { connect, store } = await fixture(t);
@@ -192,6 +360,94 @@ function request(overrides = {}) {
 }
 
 const call = (client, name, args) => client.callTool({ name, arguments: args });
+
+test("a delayed action body cannot persist after the Manager grant is replaced", { timeout: 10_000 }, async (t) => {
+  let replacementGrants;
+  const { connect, grants, server, store, url } = await fixture(t, undefined, { loadGrants: () => replacementGrants ?? grants });
+  const pendingRequest = request();
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "request_action", arguments: pendingRequest } });
+  const received = once(server, "request");
+  const pending = httpRequest(url, { method: "POST", headers: {
+    authorization: `Bearer ${workerToken}`, accept: "application/json, text/event-stream", "content-type": "application/json",
+    "content-length": Buffer.byteLength(body),
+  } });
+  t.after(() => pending.destroy());
+  const response = once(pending, "response");
+  pending.flushHeaders();
+  await received;
+  replacementGrants = [{ ...grants[0], tokenDigest: digest(replacementToken) }, grants[1]];
+  pending.end(body);
+  const [reply] = await response;
+  const chunks = [];
+  for await (const chunk of reply) chunks.push(chunk);
+  const result = JSON.parse(Buffer.concat(chunks).toString()).result;
+  assert.equal(result.structuredContent?.code, "forbidden");
+  assert.deepEqual(store.eventsOfKind("action.requested"), []);
+  await assert.rejects(connect(), /valid Praxis MCP credential is required/);
+  const replacement = await connect(replacementToken);
+  const recorded = (await call(replacement, "request_action", pendingRequest)).structuredContent;
+  assert.equal(recorded.status, "pending");
+  assert.equal((await call(replacement, "request_action", pendingRequest)).structuredContent.write, "duplicate");
+  assert.equal(store.eventsOfKind("action.requested").length, 1);
+  const observer = await connect(observerToken);
+  assert.equal((await call(observer, "inspect_task", { taskId: task.id })).structuredContent.task.id, task.id);
+});
+
+test("the scoped event write rechecks a Manager grant that was narrowed after tool entry", async (t) => {
+  let narrowed;
+  const { connect, grants, store } = await fixture(t, undefined, { loadGrants: () => narrowed ?? grants });
+  const client = await connect();
+  const persist = store.appendEventIf.bind(store);
+  store.appendEventIf = (event, authorize) => {
+    narrowed = [{ ...grants[0], actionKinds: [] }, grants[1]];
+    return persist(event, authorize);
+  };
+  const result = await call(client, "request_action", request());
+  assert.equal(result.structuredContent?.code, "forbidden");
+  assert.deepEqual(store.eventsOfKind("action.requested"), []);
+  assert.equal((await call(client, "inspect_task", { taskId: task.id })).structuredContent.task.id, task.id);
+});
+
+test("the detached MCP CLI denies a stale bearer after replacing the authority file", { timeout: 12_000 }, async (t) => {
+  const { database, grants } = await fixture(t);
+  const authority = join(dirname(database), "authority.json");
+  const publish = async (target, next) => {
+    const staged = authority + ".next";
+    await writeFile(staged, JSON.stringify({ schemaVersion: 1, database: target, grants: next }));
+    await rename(staged, authority);
+  };
+  await publish(database, grants);
+  const processHandle = spawn(process.execPath, ["packages/mcp/dist/cli.js"], { windowsHide: true,
+    stdio: ["ignore", "pipe", "ignore"], env: { Path: process.env.Path, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+      PRAXIS_MCP_CONFIG_FILE: authority, PRAXIS_MCP_PORT: "0" } });
+  const closed = once(processHandle, "close");
+  try {
+    const [stdout] = await Promise.race([once(processHandle.stdout, "data"), closed.then(() => {
+      throw new Error("The disposable MCP CLI could not start.");
+    })]);
+    const url = /http:\/\/127\.0\.0\.1:[0-9]+\/mcp/.exec(String(stdout))?.[0];
+    assert.ok(url);
+    const initialize = (token) => fetch(url, { method: "POST", headers: { authorization: `Bearer ${token}`,
+      accept: "application/json, text/event-stream", "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {
+      protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "revocation-fixture", version: "1" },
+    } }) }).then(async (reply) => { await reply.arrayBuffer(); return reply.status; });
+    assert.equal(await initialize(workerToken), 200);
+    const current = [{ ...grants[0], tokenDigest: digest(replacementToken) }, grants[1]];
+    await publish(database, current);
+    assert.equal(await initialize(workerToken), 401);
+    assert.equal(await initialize(replacementToken), 200);
+    assert.equal(await initialize(observerToken), 200);
+    await publish(join(dirname(database), "different.sqlite"), current);
+    assert.equal(await initialize(replacementToken), 500);
+    await publish(database, current);
+    assert.equal(await initialize(replacementToken), 200);
+  } finally {
+    processHandle.kill();
+    await closed;
+  }
+});
 
 test("authenticated MCP clients inspect canonical task and worker records, including native availability", async (t) => {
   const runtimeSnapshot = {

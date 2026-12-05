@@ -60,7 +60,7 @@ function settingChange(field: SettingsField, value: unknown): (current: Settings
 }
 
 export function registerSettingsTools(
-  mcp: McpServer, path: string, grant: SettingsGrant, reply: (operation: SettingOperation) => Promise<CallToolResult>,
+  mcp: McpServer, path: string, grant: SettingsGrant, reply: (operation: SettingOperation) => Promise<CallToolResult>, authorize: () => void,
 ): void {
   if (grant.read.length) {
     mcp.registerTool("read_setting", {
@@ -84,7 +84,7 @@ export function registerSettingsTools(
       annotations: { destructiveHint: false, idempotentHint: true },
     }, ({ field, value }) => reply(async () => {
       if (!grant.write.includes(field)) throw new SettingsToolError("forbidden", "This principal cannot change that setting.");
-      const saved = await updateSettings(path, settingChange(field, value));
+      const saved = await updateSettings(path, settingChange(field, value), authorize);
       return { field, value: readValue(saved, field), writable: true };
     }));
   }
