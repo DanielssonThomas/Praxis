@@ -30,6 +30,91 @@ async function listen(handler) {
   };
 }
 
+test("native replacement is separate from ordinary reset and publishes a new pointer only after authority changes", async t => {
+  const root = await mkdtemp(join(tmpdir(), "praxis-manager-replacement-"));
+  const settings = join(root, "settings.json");
+  const operator = "synthetic-managed-replacement-operator";
+  const previous = "synthetic-original-manager-credential";
+  const current = "synthetic-replacement-manager-credential";
+  let credential = previous;
+  let calls = 0;
+  const seen = new Set();
+  const native = await listen((request, response) => {
+    if (request.headers.authorization !== "Bearer " + credential) return response.writeHead(401).end();
+    seen.add(credential);
+    const path = request.url.replace("/p/praxis-manager", "");
+    const match = /^\/api\/sessions\/([^/]+)\/messages\?/.exec(path);
+    const body = match ? { session_id: match[1], pagination: { offset: 0, limit: 24, order: "latest", returned: 0 }, data: [] }
+      : { platform: "hermes-agent", auth: { type: "bearer", required: true }, features: { run_submission: true, run_status: true } };
+    response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(body));
+  });
+  const origin = native.origin + "/p/praxis-manager";
+  const env = { PRAXIS_HERMES_ORIGIN: origin, PRAXIS_HERMES_API_KEY: previous,
+    PRAXIS_OPERATOR_TOKEN_DIGEST: createHash("sha256").update(operator).digest("hex"), PRAXIS_DESKTOP_HOST: "1" };
+  const saved = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  let host;
+  t.after(async () => {
+    try { await host?.close(); await native.close(); }
+    finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+  async function open(activation) {
+    const scoped = async () => ({ binding: "fixture-selected-workspace", verify() {} });
+    const routes = managerForegroundFromEnv(settings, undefined, undefined, undefined, undefined, undefined, scoped, activation);
+    return listen(async (request, response) => { if (!await routes.serve(request, response)) response.writeHead(404).end(); });
+  }
+  const request = (path, method, headers = {}, body) => fetch(host.origin + path, { method, body,
+    headers: { Authorization: "Bearer " + operator, Origin: host.origin, ...headers } });
+  const generation = async () => (await request("/api/manager/turn", "GET")).headers.get(generationHeader);
+  const reset = (intent, key, generation) => request("/api/manager/" + intent, "POST", {
+    "Idempotency-Key": key, [generationHeader]: generation,
+  });
+  host = await open();
+  const prior = await generation();
+  assert.equal((await reset("replace", "unsupported", prior)).status, 503);
+  assert.equal(await generation(), prior);
+  const ordinary = await reset("reset", "ordinary", prior);
+  assert.equal(ordinary.status, 204);
+  const expected = ordinary.headers.get(generationHeader);
+  await host.close();
+  const activation = {
+    binding: createHash("sha256").update(origin).update("\0").update(previous).digest("hex"),
+    apiKey: () => credential,
+    eligible: async () => true,
+    async activate(operation, verify) {
+      assert.equal(operation.key, "replace-one");
+      verify();
+      if (++calls === 1) throw Error("Synthetic lost owner acknowledgement.");
+      credential = current;
+    },
+  };
+  host = await open(activation);
+  assert.equal((await reset("reset", "ordinary", prior)).status, 204);
+  assert.equal((await reset("replace", "ordinary", prior)).status, 409);
+  assert.equal((await reset("replace", "replace-one", expected)).status, 503);
+  assert.equal(await generation(), expected);
+  assert.equal((await reset("reset", "during-replacement", expected)).status, 409);
+  const blocked = await request("/api/manager/turn", "POST", { "Content-Type": "application/json" },
+    JSON.stringify({ turnId: "during-replacement", prompt: "An already admitted foreground pointer cannot be reused." }));
+  assert.equal(blocked.status, 423);
+  await host.close();
+  host = await open(activation);
+  const replaced = await reset("replace", "replace-one", expected);
+  assert.equal(replaced.status, 204);
+  assert.notEqual(replaced.headers.get(generationHeader), expected);
+  assert.equal(await generation(), replaced.headers.get(generationHeader));
+  assert.equal((await reset("replace", "replace-one", expected)).status, 204);
+  assert.equal((await reset("reset", "replace-one", expected)).status, 409);
+  assert.deepEqual([...seen], [previous, current]);
+  assert.equal(calls, 2);
+});
+
 test("keyed foreground reset commits once and replays its receipt after restart", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "praxis-manager-reset-"));
   const settings = join(root, "settings.json");
