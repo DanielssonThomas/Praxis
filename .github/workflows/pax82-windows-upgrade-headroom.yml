@@ -1,0 +1,74 @@
+name: PAX-82 Windows upgrade headroom
+on:
+  push:
+    branches: [codex/pax-82-installer-space]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  peak:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Fetch and authenticate the two installers
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $artifacts = Join-Path $env:RUNNER_TEMP packages
+          New-Item -ItemType Directory $artifacts | Out-Null
+          gh release download windows-preview --pattern Praxis_0.1.1-preview.8.1_x64-setup.exe --dir $artifacts --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE) { throw 'Baseline download failed' }
+          gh run download 47561570251 -n praxis-windows-x64-39e5ecb8740fb677cae09cad488a72a92537c482 --dir $artifacts --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE) { throw 'Candidate download failed' }
+          $old = Join-Path $artifacts Praxis_0.1.1-preview.8.1_x64-setup.exe
+          $new = Join-Path $artifacts Praxis_0.1.1-preview.8.1.qa.19.1_x64-setup.exe
+          if ((Get-FileHash $old).Hash -ne '442CEB1E3006CCA8C1452221081D4FAB7A6783E382862F4710CEFF4775202705' -or
+              (Get-FileHash $new).Hash -ne 'B04076ABD65861984CCD1609F33558D55C40A4D78EC3A3B465E7A93FF80F41BB') { throw 'Package identity differs' }
+      - name: Sample the in-place upgrade on a dedicated NTFS volume
+        shell: pwsh
+        run: |
+          if (Test-Path Q:\) { throw 'Requested test letter already exists' }
+          $vhd = Join-Path $env:RUNNER_TEMP headroom.vhd
+          if (Test-Path $vhd) { throw 'Requested test disk already exists' }
+          $instructions = @(
+            "create vdisk file=`"$vhd`" maximum=1536 type=fixed",
+            "select vdisk file=`"$vhd`"", 'attach vdisk', 'create partition primary',
+            'format fs=ntfs quick label=PraxisSizeTest', 'assign letter=Q'
+          )
+          $script = Join-Path $env:RUNNER_TEMP diskpart.txt
+          $instructions | Set-Content -Encoding ascii $script
+          diskpart /s $script
+          if ($LASTEXITCODE -or (Get-Volume -DriveLetter Q).FileSystemLabel -ne 'PraxisSizeTest') { throw 'Test disk unavailable' }
+          $artifacts = Join-Path $env:RUNNER_TEMP packages
+          $old = Join-Path $artifacts Praxis_0.1.1-preview.8.1_x64-setup.exe
+          $new = Join-Path $artifacts Praxis_0.1.1-preview.8.1.qa.19.1_x64-setup.exe
+          New-Item -ItemType Directory Q:\Temp | Out-Null
+          $env:TEMP = 'Q:\Temp'
+          $env:TMP = 'Q:\Temp'
+          $base = Start-Process $old -ArgumentList '/S /D=Q:\Praxis' -WindowStyle Hidden -Wait -PassThru
+          if ($base.ExitCode) { throw 'Baseline installation failed' }
+          $binary = 'Q:\Praxis\praxis-desktop.exe'
+          $before = (Get-FileHash $binary).Hash
+          $testDrive = [IO.DriveInfo]::new('Q')
+          $systemDrive = [IO.DriveInfo]::new($env:SystemDrive)
+          $start = $testDrive.AvailableFreeSpace
+          $systemStart = $systemDrive.AvailableFreeSpace
+          $low = $start
+          $systemLow = $systemStart
+          $samples = 0
+          $up = Start-Process $new -ArgumentList '/S /D=Q:\Praxis' -WindowStyle Hidden -PassThru
+          do {
+            $low = [Math]::Min($low, $testDrive.AvailableFreeSpace)
+            $systemLow = [Math]::Min($systemLow, $systemDrive.AvailableFreeSpace)
+            $samples++
+          } until ($up.WaitForExit(10))
+          if ($up.ExitCode -or (Get-FileHash $binary).Hash -eq $before) { throw 'Upgrade failed' }
+          [pscustomobject]@{
+            version = (Get-Item $binary).VersionInfo.ProductVersion
+            startFreeBytes = $start
+            peakAdditionalInstallAndTempBytes = $start - $low
+            finalAdditionalBytes = $start - $testDrive.AvailableFreeSpace
+            peakOtherSystemDriveBytes = $systemStart - $systemLow
+            samples = $samples
+          } | ConvertTo-Json
