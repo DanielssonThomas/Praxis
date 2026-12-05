@@ -7,6 +7,7 @@ import { ButtonAtom } from "../../../ui/button/button-atom.component";
   selector: "praxis-dispatcher-transfer",
   imports: [ButtonAtom],
   templateUrl: "./dispatcher-transfer-molecule.component.html",
+  styleUrl: "./dispatcher-transfer-molecule.component.css",
 })
 export class DispatcherTransferMolecule {
   readonly workspaceId = input.required<string>();
