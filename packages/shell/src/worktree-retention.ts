@@ -19,8 +19,15 @@ type Retention = Stored["record"]["retention"];
 export class SettledWorktreeRetention {
   private readonly checkedBrowserCleanup = new Set<string>();
   private readonly checkedNpmCleanup = new Set<string>();
+  private npmWork?: Promise<Stored | undefined>;
+  private closing = false;
 
   constructor(private readonly store: OperationalStore, private readonly database: string, private readonly owner: Owner) {}
+
+  close() {
+    this.closing = true;
+    return this.npmWork;
+  }
 
   async recoverRemoval(state: Stored, requireScope?: () => void): Promise<Stored> {
     const retention = await alreadyRemoved(state.record).catch(() => false) ? "removed" : "unverified";
@@ -29,17 +36,23 @@ export class SettledWorktreeRetention {
   }
 
   async apply(initial: Stored, observed: NativeEvidence, options: {
-    retainedSource?: string; managed: boolean; requireScope?: () => void;
+    retainedSource?: string; managed: boolean; requireScope?: () => void; requireNpmAuthority?: () => void;
   }): Promise<Stored> {
     const { record } = initial;
     const lifecycle = this.store.workerWorktrees;
-    if (!observed.release || observed.outcome !== "completed" || !record.staged ||
+    if (this.closing || !observed.release || observed.outcome !== "completed" || !record.staged ||
         lifecycle.applications.preventsCleanup(record.id)) return initial;
 
     let state = initial;
     const saveRetention = (retention: Retention) => {
       options.requireScope?.();
       if (state.record.retention !== retention) state = this.updateRetention(state, retention);
+    };
+    const preserveInterrupted = () => {
+      // An interrupted claim must keep its uncertainty even if authorization changed during cleanup.
+      if (state.record.retention === "removing") return this.updateRetention(state, "unverified");
+      saveRetention("unverified");
+      return state;
     };
     try {
       const { workspaceId, repositoryId, checkoutId } = record.source;
@@ -48,8 +61,11 @@ export class SettledWorktreeRetention {
       if (!await this.retentionElapsed(observed)) return state;
 
       let retention = await inspectWorktreeRetention(record);
-      const cleanBrowsers = await this.browserCleanup(record, observed);
       const npm = this.npmCandidate(record, observed);
+      // Small installs finish during reconciliation. Ordinary workspace installs can exceed a native read deadline.
+      const detached = Boolean(npm && (npm.owned.inventory.entries.length > 4_096 || npm.owned.inventory.logicalBytes > 32 * 1_024 ** 2));
+      if (detached && this.npmWork) return state;
+      const cleanBrowsers = detached ? undefined : await this.browserCleanup(record, observed);
       if (retention !== "clean" && !cleanBrowsers && !npm) {
         saveRetention(retention);
         return state;
@@ -59,6 +75,7 @@ export class SettledWorktreeRetention {
         return state;
       }
       const stillReleased = async () => {
+        if (this.closing) return;
         const fresh = await this.owner.observePreparedWorktree(workerDispatchScope(state.record));
         options.requireScope?.();
         if (!fresh?.release || fresh.taskId !== observed.taskId || fresh.runId !== observed.runId) return;
@@ -67,40 +84,52 @@ export class SettledWorktreeRetention {
         return oldEnough ? fresh : undefined;
       };
       options.requireScope?.();
+      if (this.closing || (detached && this.npmWork)) return state;
       const claimed = lifecycle.advance(state, { retention: "removing", ownerPid: process.pid });
       if (!claimed) return lifecycle.find(record.id) ?? state;
       state = claimed;
-      if (cleanBrowsers) {
-        await cleanBrowsers(async () => {
-          if (await hasTrackedWorkerPath(record, workerBrowserDirectory) || (await stillReleased())?.status !== "archived") {
-            throw new Error("The browser cleanup scope changed.");
-          }
-          if (options.managed) this.store.workspaces.requireSelected(workspaceId);
-        });
-        retention = await inspectWorktreeRetention(record);
-      }
-      if (npm) {
-        retention = await inspectWorktreeBeforeNpmCleanup(record);
+      const complete = async () => {
+        const browser = detached ? await this.browserCleanup(record, observed) : cleanBrowsers;
+        if (browser) {
+          await browser(async () => {
+            if (await hasTrackedWorkerPath(record, workerBrowserDirectory) || (await stillReleased())?.status !== "archived") {
+              throw new Error("The browser cleanup scope changed.");
+            }
+            if (options.managed) this.store.workspaces.requireSelected(workspaceId);
+          });
+          retention = await inspectWorktreeRetention(record);
+        }
+        if (npm) {
+          retention = await inspectWorktreeBeforeNpmCleanup(record);
+          if (retention !== "clean") { saveRetention(retention); return state; }
+          const currentScope = () => {
+            if (this.closing) throw new Error("The retention owner is closing.");
+            this.store.workspaces.requireSelected(workspaceId);
+            options.requireScope?.();
+            options.requireNpmAuthority?.();
+          };
+          await this.reclaimNpm(state, npm, async () => {
+            const fresh = await stillReleased();
+            if (fresh?.status !== "archived" || fresh.outcome !== "completed" || !fresh.workerSettled ||
+                lifecycle.applications.preventsCleanup(record.id) || await inspectWorktreeBeforeNpmCleanup(record) !== "clean") {
+              throw new Error("The npm cleanup authorization changed.");
+            }
+            currentScope();
+          }, currentScope);
+          retention = await inspectWorktreeRetention(record);
+        }
         if (retention !== "clean") { saveRetention(retention); return state; }
-        await this.reclaimNpm(state, npm, async () => {
-          const fresh = await stillReleased();
-          this.store.workspaces.requireSelected(workspaceId);
-          if (fresh?.status !== "archived" || fresh.outcome !== "completed" || !fresh.workerSettled ||
-              lifecycle.applications.preventsCleanup(record.id) || await inspectWorktreeBeforeNpmCleanup(record) !== "clean") {
-            throw new Error("The npm cleanup authorization changed.");
-          }
-          options.requireScope?.();
-        });
-        retention = await inspectWorktreeRetention(record);
-      }
-      if (retention !== "clean") { saveRetention(retention); return state; }
-      await removeWorkerWorktree(state.record, async () => Boolean(await stillReleased()));
-      return this.updateRetention(state, "removed");
-    } catch {
-      // An interrupted claim must keep its uncertainty even if authorization changed during cleanup.
-      if (state.record.retention === "removing") return this.updateRetention(state, "unverified");
-      saveRetention("unverified");
+        await removeWorkerWorktree(state.record, async () => Boolean(await stillReleased()));
+        return this.updateRetention(state, "removed");
+      };
+      if (!detached) return await complete();
+      // The durable worktree claim remains the owner even when independent Overview reads return.
+      this.npmWork = complete().catch(preserveInterrupted)
+        // A failed receipt update leaves the durable claim available for normal recovery.
+        .catch(() => undefined).finally(() => { this.npmWork = undefined; });
       return state;
+    } catch {
+      return preserveInterrupted();
     }
   }
 
@@ -137,7 +166,7 @@ export class SettledWorktreeRetention {
   }
 
   private async reclaimNpm(state: Stored, candidate: NonNullable<ReturnType<SettledWorktreeRetention["npmCandidate"]>>,
-    authorize: () => Promise<void>) {
+    authorize: () => Promise<void>, currentScope: () => void) {
     const { record, revision } = state;
     const { runId, owned, attempt } = candidate;
     if (this.checkedNpmCleanup.size >= 256) {
@@ -153,7 +182,7 @@ export class SettledWorktreeRetention {
     const outcome = await plan.apply(async () => {
       await authorize();
       if (!ledger.claim(record.id, revision, runId)) throw new Error("The npm cleanup claim changed.");
-    });
+    }, currentScope);
     if (!ledger.finish(record.id, revision, runId, outcome)) throw new Error("The npm cleanup result could not be recorded.");
   }
 }
