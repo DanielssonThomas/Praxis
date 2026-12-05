@@ -180,7 +180,7 @@ test("packaged Manager reconnects real named Hermes output and Overview restores
   await desktop.waitForText(feedback, "Open Manager with the operator token before resetting.");
 
   await unlock("Manager");
-  await eventually(() => visible("#manager-lock"), "Manager did not authorize.");
+  await eventually(() => visible("#manager-context-toggle"), "Manager did not authorize.");
   await command(firstPrompt);
   await eventually(() => containing('[role="log"] li', reply), "Manager did not stream native output.");
   assert.equal(managerCalls, 1);
@@ -246,7 +246,9 @@ test("packaged Manager reconnects real named Hermes output and Overview restores
   t.diagnostic(`Native Overview reached worker 11 and returned with focus at ${viewport.join(" × ")} in WebKit (${desktop.capabilities.browserVersion}).`);
 
   await command("/m");
-  await desktop.waitForText("#manager-lock", "Lock manager");
+  await desktop.element("#manager-context-toggle");
+  await (await desktop.element("#manager-context-toggle")).click();
+  await (await desktop.element("#manager-operations-link")).click();
   await (await desktop.element("#manager-lock")).click();
   await unlock("Manager");
   await (await desktop.element("#manager-reconnect")).click();

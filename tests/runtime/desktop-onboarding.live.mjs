@@ -222,7 +222,7 @@ test("packaged first run provisions a Manager and Worker with a reused model", {
   assert.equal(await readFile(join(source, "auth.json"), "utf8"), originalAuth);
   assert.equal(await desktop.execute("return document.querySelectorAll('input[type=password]').length"), 0);
   await (await desktop.element(complete)).click();
-  await desktop.waitForText("#manager-lock", "Lock manager");
+  await desktop.element("#manager-context-toggle");
   const command = await desktop.element('[aria-label="Command"]');
   await command.type("Confirm the approved connection." + enter);
   await eventually(() => desktop.execute("return document.querySelector('[role=log]')?.textContent.includes(arguments[0])", response),
@@ -231,7 +231,7 @@ test("packaged first run provisions a Manager and Worker with a reused model", {
 
   await desktop.close();
   desktop = await startDesktop(binary, { environment });
-  await desktop.waitForText("#manager-lock", "Lock manager");
+  await desktop.element("#manager-context-toggle");
   assert.equal(await desktop.execute("return document.querySelectorAll('input[type=password]').length"), 0);
   t.diagnostic("Inspected before consent, reused the configured Hermes model, and generated separate local credentials. The authenticated Manager answered with Axiom policy and reopened without a token prompt.");
 });
@@ -394,7 +394,7 @@ test("packaged first run reuses the shared Hermes Codex sign-in for both roles",
   await assert.rejects(managerKey.capabilities(), { code: "unauthorized" });
 
   await (await desktop.element(complete)).click();
-  await desktop.waitForText("#manager-lock", "Lock manager");
+  await desktop.element("#manager-context-toggle");
   await (await desktop.element('[aria-label="Command"]')).type(managerPrompt + enter);
   await eventually(() => desktop.execute("return document.querySelector('[role=log]')?.textContent.includes(arguments[0])", reply),
     "Manager did not answer through the shared Codex sign-in.", 35_000);
@@ -410,7 +410,7 @@ test("packaged first run reuses the shared Hermes Codex sign-in for both roles",
 
   await desktop.close();
   desktop = await startDesktop(binary, { environment });
-  await desktop.waitForText("#manager-lock", "Lock manager");
+  await desktop.element("#manager-context-toggle");
   await eventually(() => desktop.execute("return document.querySelector('[role=log]')?.textContent.includes(arguments[0])", reply),
     "The Manager transcript did not reopen through the same shared-sign-in profile.");
   for (const [file, contents] of seed) assert.equal((await readFile(file, "utf8")) === contents, true, `Preserved ${file}`);

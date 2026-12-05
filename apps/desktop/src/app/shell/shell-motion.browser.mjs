@@ -19,7 +19,7 @@ async function unlockManager(page) {
   const form = page.getByRole("form", { name: "Open Manager" });
   await form.getByLabel("Operator token").fill("test-operator");
   await form.getByRole("button", { name: "Open manager", exact: true }).click();
-  await page.getByRole("button", { name: "Lock manager" }).waitFor();
+  await page.locator("#manager-context-toggle").waitFor();
 }
 
 async function sample(page, selector, { event = "click", activations = 1 } = {}, action) {

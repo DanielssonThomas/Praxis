@@ -98,6 +98,8 @@ test("Manager locally inspects classified workflow evidence, requests review, an
         skill: { skillId: approval.skillId, version: 1, digest: "c".repeat(64) } }] },
     },
   });
+  await page.locator("#manager-context-toggle").click();
+  await page.getByRole("link", { name: "Manager operations" }).click();
   await page.getByRole("button", { name: "Workflow curation", exact: true }).click();
   assert.equal(await page.getByText("Verify the fixture output.").count(), 0);
   await page.getByRole("button", { name: "Inspect example", exact: true }).click();
@@ -128,6 +130,8 @@ test("Manager shows shared severity and the next step for a prepared approval", 
       action: { kind: "task.delegate", target: { kind: "task", id: "task_fixture" } },
       phase: { state: "resolved", native: { status: "running" } } }],
   });
+  await page.locator("#manager-context-toggle").click();
+  await page.getByRole("link", { name: "Manager operations" }).click();
   await page.getByRole("button", { name: "Delegate a task", exact: true }).click();
   const cards = page.getByRole("article", { name: "Prepared task" });
   const card = cards.filter({ hasText: request.title });
@@ -151,6 +155,8 @@ test("prepared Manager intake requires the operator to choose the registered non
     deviceOperator: true, workspaceInit: { workspaceId, state: "ready", canRefresh: true },
     delegationResponses: { list: view, create: { ...view, created: { requestId: "event_created" } } },
   });
+  await page.locator("#manager-context-toggle").click();
+  await page.getByRole("link", { name: "Manager operations" }).click();
   await page.getByRole("button", { name: "Delegate a task", exact: true }).click();
   const form = page.getByRole("form", { name: "Request a prepared Hermes task" });
   assert.equal(await page.getByRole("button", { name: "Plan collaboration" }).count(), 0);
@@ -199,6 +205,8 @@ test("Manager submits recovery review for the displayed held attempt", async (t)
       ...request, resumeReview: { ...request.resumeReview, unavailable },
     })) } },
   });
+  await older.locator("#manager-context-toggle").click();
+  await older.getByRole("link", { name: "Manager operations" }).click();
   await older.getByRole("button", { name: "Delegate a task", exact: true }).click();
   const unavailableRequest = older.getByRole("article", { name: "Prepared task" });
   await unavailableRequest.getByText(reason, { exact: true }).waitFor();
@@ -209,6 +217,8 @@ test("Manager submits recovery review for the displayed held attempt", async (t)
     deviceOperator: true, workspaceInit: { workspaceId, state: "ready", canRefresh: true },
     delegationResponses: { list: view, request_resume: { ...view, resumeRequestId: "event_fresh_resume" } },
   });
+  await page.locator("#manager-context-toggle").click();
+  await page.getByRole("link", { name: "Manager operations" }).click();
   await page.getByRole("button", { name: "Delegate a task", exact: true }).click();
   const held = page.getByRole("article", { name: "Prepared task" });
   await held.getByText(title, { exact: true }).waitFor();
@@ -246,6 +256,8 @@ test("Manager plans scoped roles and requests each worker through the existing a
     delegationResponses: { list: view, create_collaboration: { ...view, collaborations: [plan] },
       request_collaboration_attempt: { ...view, collaborations: [plan], created: { requestId: "event_role" } } },
   });
+  await page.locator("#manager-context-toggle").click();
+  await page.getByRole("link", { name: "Manager operations" }).click();
   await page.getByRole("button", { name: "Delegate a task", exact: true }).click();
   await page.getByRole("button", { name: "Plan collaboration", exact: true }).click();
   const form = page.getByRole("form", { name: "Plan a coordinated task" });
@@ -310,7 +322,7 @@ test("device entry resumes the observed workspace turn and leaves skipped or unc
     const optional = await open(t, wide, "manager-workspace-init-" + state, {
       deviceOperator: true, workspaceInit: { workspaceId, state, canRefresh: false },
     });
-    await optional.getByRole("button", { name: "Lock manager" }).waitFor();
+    await optional.locator("#manager-context-toggle").waitFor();
     assert.equal(await optional.evaluate(() => window.managerFixture.requests().length), 0);
     await command(optional, "Ask an ordinary Manager question.");
     await optional.waitForFunction(() => window.managerFixture.requests().length === 1);
@@ -405,7 +417,7 @@ test("overlapping Manager visits publish only the latest verified workspace", as
 test("a dismissed resource stays dismissed when a later snapshot repeats it", async (t) => {
   const page = await open(t, wide, "manager-dismissal");
   await unlock(page);
-  await page.getByRole("button", { name: "Lock manager" }).waitFor();
+  await page.locator("#manager-context-toggle").waitFor();
   await command(page, "Review fixture work");
   const card = page.getByRole("article", { name: task.task.title });
   await emit(page, "Here is the current fixture work.", { resources: [task, worker] });
@@ -485,7 +497,7 @@ test("Manager keeps setup-required distinct from the locked form", async (t) => 
 test("related-work selectors open, switch and restore focus with the keyboard", async (t) => {
   const page = await open(t, narrow, "manager-card-keyboard");
   await unlock(page);
-  await page.getByRole("button", { name: "Lock manager" }).waitFor();
+  await page.locator("#manager-context-toggle").waitFor();
   await command(page, "Find related fixture work.");
   const resources = [task, worker, { kind: "unavailable", resource: "task" }, { kind: "unavailable", resource: "session" }];
   await emit(page, "Four references came from the bridge.", { resources });
@@ -570,4 +582,19 @@ test("Manager retains history and the active turn across command navigation and 
   assert.equal(await log.getByText(prompt, { exact: true }).count(), 1);
   assert.equal(await log.getByText("Partial fixture response.", { exact: true }).count(), 0);
   assert.equal(await log.getByRole("complementary", { name: "Related work" }).count(), 0);
+});
+
+test("Manager keeps workspace operations out of the conversation until requested", async t => {
+  const page = await open(t, wide, "manager-on-demand-operations", { deviceOperator: true,
+    workspaceInit: { workspaceId: "workspace_manager_fixture", state: "ready", canRefresh: true } });
+  const context = page.getByRole("button", { name: /^Manager context/ });
+  await context.waitFor();
+  assert.equal(await page.getByRole("button", { name: "Delegate a task", exact: true }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Lock manager", exact: true }).count(), 0);
+  assert.equal(await page.getByText("Local Praxis host ready.", { exact: true }).count(), 0);
+  await context.click();
+  await page.getByRole("link", { name: "Manager operations" }).click();
+  await page.getByRole("button", { name: "Workflow curation", exact: true }).waitFor();
+  await page.getByRole("link", { name: "Close operations" }).click();
+  await page.getByRole("button", { name: "Workflow curation", exact: true }).waitFor({ state: "hidden" });
 });

@@ -22,7 +22,7 @@ async function unlockManager(page) {
   const form = page.getByRole("form", { name: "Open Manager" });
   await form.getByLabel("Operator token").fill("test-operator");
   await form.getByRole("button", { name: "Open manager", exact: true }).click();
-  await page.getByRole("button", { name: "Lock manager" }).waitFor();
+  await page.locator("#manager-context-toggle").waitFor();
 }
 
 async function assertLayout(page) {
@@ -256,7 +256,7 @@ for (const { platform, userAgent, customControls } of [
 }
 
 test("the ready host avoids rapid checks and refreshes as soon as the window returns", async (t) => {
-  const page = await open(t, { width: 1120, height: 760 }, "host-check-visibility", "", { initialize: installWindowFixture });
+  const page = await open(t, { width: 1120, height: 760 }, "host-check-visibility", "#/overview", { initialize: installWindowFixture });
   await page.getByText("Local Praxis host ready.", { exact: true }).waitFor();
   const checks = () => page.evaluate(() => window.windowFixture.checks);
   const first = await checks();
@@ -405,6 +405,8 @@ test("the composer suggests available Hermes skills without a skills panel", asy
   const tools = page.getByRole("region", { name: "Hermes toolsets" });
   await tools.getByText("kanban", { exact: true }).waitFor();
   await tools.getByText("Unavailable in this session", { exact: true }).waitFor();
+  await page.locator("#manager-context-toggle").click();
+  await page.getByRole("link", { name: "Manager operations" }).click();
   await page.getByRole("button", { name: "Lock manager" }).click();
   await tools.waitFor({ state: "hidden" });
 });

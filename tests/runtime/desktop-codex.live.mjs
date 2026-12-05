@@ -265,7 +265,7 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
   await open();
   await desktop.waitForText("h1", "Manager");
   await unlock("Open Manager");
-  await desktop.waitForText("#manager-lock", "Lock manager");
+  await desktop.element("#manager-context-toggle");
   if (!account) {
     assert.equal(await confirmManager(foreign, foreign.prompt, "The fixture request was outside the Manager scope."), undefined);
     const refusal = await confirmManager(denied);
@@ -353,7 +353,7 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
   t.diagnostic("The single native Codex run completed with its expected output and reported usage.");
   await command("/m");
   if (provider) await unlock("Open Manager");
-  await desktop.waitForText("#manager-lock", "Lock manager");
+  await desktop.element("#manager-context-toggle");
   if (provider) {
     assert.equal((await confirmManager(accepted, replayPrompt, "The original request was replayed.")).id, intent.id);
     assert.equal(store.eventsOfKind("action.requested").filter(({ details }) => details?.action.target.id === accepted.task.id).length, 1);

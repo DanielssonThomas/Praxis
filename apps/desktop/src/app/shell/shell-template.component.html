@@ -9,7 +9,7 @@
   <main [attr.data-view]="access.open() || access.reconnecting() || navigation.view().id === 'health' ? navigation.view().id : 'setup'"
     [attr.data-view-arrival]="navigation.viewArrival()">
     <div class="page-content">
-      @if (navigation.view().id !== 'health') {
+      @if (navigation.view().id !== 'health' && !(access.open() && navigation.view().id === 'manager')) {
         <praxis-host-launch [historyOnly]="!access.open() || navigation.view().id === 'setup'" />
       }
       @if (access.open() || navigation.view().id === 'health') {
