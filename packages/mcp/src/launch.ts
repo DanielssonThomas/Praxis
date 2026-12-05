@@ -17,9 +17,9 @@ type Startup = {
   memory?: ProjectMemory;
 };
 type Options = Parameters<typeof createPraxisMcpServer>[0];
-type ConfigureDailyPlan = (source: {
+type ConfigureManagedTools = (source: {
   store: OperationalStore; database: string; authorityFile: string; board: NonNullable<Options["workspaceBoard"]>;
-}) => Promise<Options["readDailyPlan"]>;
+}) => Promise<Pick<Options, "readDailyPlan" | "readInstallationReports"> | Options["readDailyPlan"]>;
 
 async function manageMemory(args: string[], memory: ProjectMemory | undefined): Promise<void> {
   const [resource, operation, value] = args;
@@ -35,7 +35,7 @@ async function manageMemory(args: string[], memory: ProjectMemory | undefined): 
   }
 }
 
-async function serve({ authorityFile, config, memory }: Startup, configureDailyPlan?: ConfigureDailyPlan): Promise<void> {
+async function serve({ authorityFile, config, memory }: Startup, configureManagedTools?: ConfigureManagedTools): Promise<void> {
   const port = Number(process.env.PRAXIS_MCP_PORT ?? 3211);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Set PRAXIS_MCP_PORT to an integer from 0 to 65535.");
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
@@ -77,13 +77,13 @@ async function serve({ authorityFile, config, memory }: Startup, configureDailyP
   } : undefined;
   const runtime = origin && apiKey ? new HermesRuntime({ origin, apiKey: managerConnection && activationSecret
     ? () => managedNativeKey(managerConnection, origin, activationSecret) : apiKey }) : undefined;
-  const readDailyPlan = workspaceManager && workspaceBoard && configureDailyPlan
-    ? await configureDailyPlan({ store, database, authorityFile: resolve(authorityFile), board: workspaceBoard }).catch(() => undefined)
+  const managedTools = workspaceManager && workspaceBoard && configureManagedTools
+    ? await configureManagedTools({ store, database, authorityFile: resolve(authorityFile), board: workspaceBoard }).catch(() => undefined)
     : undefined;
   const server = createPraxisMcpServer({
     store, grants: config.grants, loadGrants, ownerHandoff, runtime, skills, managedReporting, managedBoard, workspaceManager, workspaceBoard,
     memory: { service: memory, enabled: async () => (await readSettings(path)).memory.enabled },
-    settingsPath: path, readDailyPlan,
+    settingsPath: path, ...(typeof managedTools === "function" ? { readDailyPlan: managedTools } : managedTools),
   });
   server.once("close", () => {
     skills?.service.close();
@@ -97,11 +97,11 @@ async function serve({ authorityFile, config, memory }: Startup, configureDailyP
   });
 }
 
-export async function runPraxisMcp(args: string[], configureDailyPlan?: ConfigureDailyPlan) {
+export async function runPraxisMcp(args: string[], configureManagedTools?: ConfigureManagedTools) {
   const authorityFile = process.env.PRAXIS_MCP_CONFIG_FILE;
   if (!authorityFile) throw new Error("Set PRAXIS_MCP_CONFIG_FILE to the user-owned MCP authority file.");
   const config = mcpAuthoritySchema.parse(JSON.parse(await readFile(authorityFile, "utf8")));
   const memory = config.memory && new ProjectMemory(resolve(dirname(authorityFile), config.memory.directory));
-  if (args.length === 0) await serve({ authorityFile, config, memory }, configureDailyPlan);
+  if (args.length === 0) await serve({ authorityFile, config, memory }, configureManagedTools);
   else await manageMemory(args, memory);
 }
