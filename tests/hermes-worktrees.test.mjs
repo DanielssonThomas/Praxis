@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { access, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createServer } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -569,7 +569,14 @@ for (const kind of ["ignored", "unpublished", "clean"]) {
     }
     publishNativeAttempt(boardDatabase, worker.pid, "archived", { rowPid: worker.pid, afterBlocked: kind === "clean" });
     await host.close();
+    const policy = join(dirname(database), "workspace-storage-policy.json");
+    if (kind === "clean") await writeFile(policy, JSON.stringify({ schemaVersion: 1, minimumSettledDays: 1 }));
     const restarted = await open();
+    if (kind === "clean") {
+      assert.equal((await pane(restarted)).worktree.retention, "review", "A configured delay requires a qualified completion time");
+      await access(checkout);
+      await rm(policy);
+    }
     const expected = kind === "clean" ? "removed" : kind === "ignored" ? "modified" : "unpublished";
     if (kind === "clean") await assertRetired(restarted, database);
     else assert.equal((await pane(restarted)).worktree.retention, expected);
