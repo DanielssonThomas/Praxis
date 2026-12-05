@@ -361,6 +361,10 @@ export async function collaborationWorkerChanges(record: Record, ownedPaths: str
   return { head, changes: paths.sort().map((path) => entries.get(path) ?? { path, mode: null, object: null }) };
 }
 
+export async function hasTrackedWorkerPath(record: Record, path: string) {
+  await inspect(record);
+  return Boolean(await git(record.path, "ls-files", "-z", "--", ":(icase,literal)" + path));
+}
 export async function inspectWorktreeRetention(record: Record): Promise<"modified" | "unpublished" | "clean"> {
   await inspect(record);
   const index = (await git(record.path, "ls-files", "-v", "-z")).split("\0").filter(Boolean);
