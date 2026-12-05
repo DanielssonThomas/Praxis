@@ -16,7 +16,7 @@ pub(super) fn hold_runtime_folder(path: &Path) -> Result<Vec<File>, IpcError> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW,
+        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW,
     };
 
     const DRIVE_FIXED: u32 = 3;
@@ -37,7 +37,7 @@ pub(super) fn hold_runtime_folder(path: &Path) -> Result<Vec<File>, IpcError> {
         .rev()
         .map(|parent| {
             let file = OpenOptions::new()
-                .access_mode(FILE_READ_ATTRIBUTES)
+                .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)
                 .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
                 .open(parent)
@@ -55,4 +55,22 @@ pub(super) fn hold_runtime_folder(path: &Path) -> Result<Vec<File>, IpcError> {
 #[cfg(not(windows))]
 pub(super) fn hold_runtime_folder(_path: &Path) -> Result<Vec<File>, IpcError> {
     Err(unverified_folder())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reviewed_folder_cannot_move_while_held() {
+        let fixture = tempfile::tempdir().expect("create isolated runtime storage fixture");
+        let chosen = fixture.path().join("chosen");
+        let renamed = fixture.path().join("renamed");
+        std::fs::create_dir(&chosen).expect("create selected folder");
+        let handles = hold_runtime_folder(&chosen).expect("hold the reviewed local folder");
+        assert!(std::fs::rename(&chosen, &renamed).is_err());
+        assert!(chosen.is_dir());
+        drop(handles);
+        std::fs::rename(&chosen, &renamed).expect("rename works after the approval releases its handles");
+    }
 }
