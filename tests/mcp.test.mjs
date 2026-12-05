@@ -21,7 +21,7 @@ const observerToken = "fixture-observer-token-that-is-long-enough";
 const occurredAt = "2026-07-28T10:30:00Z";
 const digest = (token) => createHash("sha256").update(token).digest("hex");
 
-async function fixture(t, runtime, options = {}) {
+async function fixture(t, runtime, { additionalGrants = [], ...options } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "praxis-mcp-"));
   const database = join(directory, "state.sqlite");
   const store = new OperationalStore(database);
@@ -42,6 +42,7 @@ async function fixture(t, runtime, options = {}) {
       sessions: [{ sessionId: session.id, canReport: false }],
       actionKinds: [],
     },
+    ...additionalGrants,
   ];
   const server = createPraxisMcpServer({ store, grants, runtime, ...options });
   server.listen(0, "127.0.0.1");
@@ -107,6 +108,66 @@ test('only the queued managed reporter can request its fixed checkpoint', async 
     assert.equal((await capture({sessionId:otherSession.id,...input})).isError,true);
   }
   assert.equal((await capture({sessionId:otherSession.id,check:'workspace'})).isError,true,'missing retained authority');
+});
+
+test("read-only clients page recorded worker reports for the exact granted attempt", async (t) => {
+  const sessionOnlyToken = "fixture-session-only-token-long-enough";
+  const { connect, store, database } = await fixture(t, undefined, { additionalGrants: [{
+    principalId: "principal_session_only",
+    tokenDigest: digest(sessionOnlyToken),
+    taskIds: [],
+    sessions: [{ sessionId: session.id, canReport: false }],
+    actionKinds: [],
+  }] });
+  const worker = await connect();
+  const owner = await connect(observerToken);
+  const sessionOnly = await connect(sessionOnlyToken);
+  const list = (client, args = {}) => call(client, "list_worker_reports", { sessionId: session.id, ...args });
+  const tool = (await owner.listTools()).tools.find(({ name }) => name === "list_worker_reports");
+  assert.equal(tool?.annotations?.readOnlyHint, true, "the current grant can discover worker report reads");
+  assert.deepEqual((await list(owner)).structuredContent, { sessionId: session.id, taskId: task.id, reports: [] });
+  assert.equal((await list(sessionOnly)).structuredContent.code, "forbidden");
+
+  const reports = [];
+  for (const [index, phase] of ["progress", "question", "blocked", "result"].entries()) {
+    const stored = await call(worker, "report_worker", report({
+      submissionId: `event_history_${phase}`,
+      phase,
+      occurredAt: `2026-07-28T10:3${3 - index}:00Z`,
+      message: `Recorded ${phase}`,
+    }));
+    assert.equal(stored.isError, false);
+    reports.push(stored.structuredContent.event);
+  }
+  const nonReport = (await call(worker, "request_action", request())).structuredContent.event;
+  const sibling = { ...session, id: "session_sibling" };
+  store.recordSession(sibling);
+  store.appendEvent({
+    ...reports[0],
+    id: "event_sibling",
+    subject: { kind: "session", id: sibling.id },
+    details: { type: "worker_report", actorId: "principal_worker", message: "Other attempt evidence" },
+  });
+  assert.equal((await list(owner, { sessionId: sibling.id })).structuredContent.code, "forbidden");
+  assert.equal((await list(owner, { before: "event_sibling" })).structuredContent.code, "not_found");
+  assert.equal((await list(owner, { before: nonReport.id })).structuredContent.code, "not_found");
+  assert.equal((await list(owner, { limit: 21 })).isError, true);
+
+  const page = (await list(owner, { limit: 2 })).structuredContent;
+  const projection = ({ id, kind, occurredAt, details }) => ({ id, phase: kind.slice("worker.".length), occurredAt, message: details.message });
+  assert.deepEqual(page, {
+    sessionId: session.id, taskId: task.id, reports: reports.slice(2).reverse().map(projection), nextBefore: reports[2].id,
+  });
+  await owner.close();
+  const reconnected = await connect(observerToken);
+  const older = (await list(reconnected, { limit: 2, before: page.nextBefore })).structuredContent;
+  assert.deepEqual(older, { sessionId: session.id, taskId: task.id, reports: reports.slice(0, 2).reverse().map(projection) });
+  const reopened = new OperationalStore(database);
+  try {
+    assert.equal(reopened.getEvent(older.reports[0].id)?.details?.message, "Recorded question");
+  } finally {
+    reopened.close();
+  }
 });
 
 function report(overrides = {}) {
