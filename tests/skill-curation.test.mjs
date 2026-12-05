@@ -62,18 +62,21 @@ async function fixture(t) {
   ];
   const configuration = mcp.mcpAuthoritySchema.parse({ schemaVersion: 1, database, skills, grants });
   const validated = [];
-  const start = async (enabled = true) => {
+  const start = async (enabled = true, { validate, loadGrants } = {}) => {
     const store = new OperationalStore(database);
     stores.push(store);
     for (const task of [firstTask, secondTask, outsideTask]) store.recordTask(task);
     for (const session of [firstSession, secondSession, outsideSession]) store.recordSession(session);
     const service = enabled ? new mcp.CuratedSkills({
       directory: configuration.skills.directory,
-      validate: (published) => { validated.push(published); },
+      validate: (published, evaluation) => {
+        validated.push(published);
+        return validate?.(published, evaluation);
+      },
     }) : undefined;
     if (service) registries.push(service);
     const server = mcp.createPraxisMcpServer({
-      store, grants: configuration.grants,
+      store, grants: configuration.grants, loadGrants,
       ...(service && { skills: { service, curatorPrincipalId: configuration.skills.curatorPrincipalId } }),
     });
     servers.push(server);
@@ -207,6 +210,43 @@ test("the curator checks stale reviews and publishes immutable versions for sele
   assert.equal(rejected.decision, "reject");
   const final = await call(manager, "inspect_skill_proposals", { findingKey });
   assert.deepEqual(final.group.decisions.map(({ decision }) => decision), ["reject", "reuse", "update", "create"]);
+});
+
+test("the curator must still have the exact grant when validated guidance is published", { timeout: 15_000 }, async (t) => {
+  const { start, configuration } = await fixture(t);
+  let grants = configuration.grants;
+  let validation;
+  const { connect, service } = await start(true, { loadGrants: () => grants, validate: async () => {
+    const active = validation;
+    if (active) {
+      active.started.resolve();
+      await active.release.promise;
+    }
+  } });
+  const [worker, curator] = await Promise.all([connect("worker"), connect("curator")]);
+  const decisions = async () => (await call(curator, "inspect_skill_proposals", { findingKey })).group.decisions;
+  const delayed = async (input, earlierCount) => {
+    validation = { started: Promise.withResolvers(), release: Promise.withResolvers() };
+    const pending = call(curator, "decide_skill_proposal", input);
+    try {
+      await Promise.race([validation.started.promise, pending.then(() => assert.fail("A skill decision bypassed validation."))]);
+      grants = configuration.grants.map((grant) => grant.principalId === curatorId ? { ...grant, taskIds: [secondTask.id] } : grant);
+    } finally { validation.release.resolve(); }
+    assert.equal((await pending).code, "forbidden");
+    validation = undefined;
+    grants = configuration.grants;
+    assert.deepEqual(service.catalog().map(({ version }) => version), earlierCount ? [earlierCount] : []);
+    assert.equal((await decisions()).length, earlierCount);
+    assert.equal((await call(curator, "decide_skill_proposal", input)).write, "inserted");
+    assert.equal((await call(curator, "decide_skill_proposal", input)).write, "duplicate");
+  };
+  await call(worker, "propose_skill", finding());
+  await delayed(create(1), 0);
+  await call(worker, "propose_skill", finding(firstSession, "update"));
+  await delayed(create(2, { decision: "update", previousVersion: 1,
+    draft: { ...draft, body: draft.body + "\nCompare a later persisted revision.", evaluation: skillEvaluation(skillId, 2) },
+  }), 1);
+  assert.deepEqual((await decisions()).map(({ decision }) => decision), ["update", "create"]);
 });
 
 test("a separate finding cannot take over a published skill by updating it", async (t) => {
