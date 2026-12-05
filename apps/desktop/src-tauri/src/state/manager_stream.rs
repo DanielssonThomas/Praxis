@@ -4,6 +4,7 @@ use tokio::sync::Notify;
 #[derive(Default)]
 pub(crate) struct ManagerStreams {
     active: Mutex<Option<Reservation>>,
+    reset_generation: Mutex<Option<String>>,
 }
 
 struct Reservation {
@@ -12,6 +13,34 @@ struct Reservation {
 }
 
 impl ManagerStreams {
+    pub(crate) fn reset_generation(&self) -> Option<String> {
+        self.reset_generation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn observe_reset_generation(&self, generation: Option<String>) {
+        *self
+            .reset_generation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = generation;
+    }
+
+    pub(crate) fn advance_reset_generation(
+        &self,
+        previous: Option<&str>,
+        generation: Option<String>,
+    ) {
+        let mut current = self
+            .reset_generation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if current.as_deref() == previous {
+            *current = generation;
+        }
+    }
+
     pub(crate) fn claim(&self) -> Option<ManagerStream<'_>> {
         self.reserve(true)
     }
@@ -80,6 +109,17 @@ impl Drop for ManagerStream<'_> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_older_reset_receipt_keeps_the_newly_observed_generation() {
+        let state = ManagerStreams::default();
+        state.observe_reset_generation(Some(String::from("original")));
+        let original = state.reset_generation();
+        state.observe_reset_generation(Some(String::from("later-scope")));
+        state.advance_reset_generation(original.as_deref(), Some(String::from("old-receipt")));
+        assert_eq!(state.reset_generation().as_deref(), Some("later-scope"));
+        state.advance_reset_generation(Some("later-scope"), Some(String::from("replacement")));
+        assert_eq!(state.reset_generation().as_deref(), Some("replacement"));
+    }
     #[test]
     fn releasing_a_disconnected_stream_never_releases_its_replacement() {
         let state = ManagerStreams::default();

@@ -138,7 +138,7 @@ const managerInit: ManagerInitDependencies | undefined = desktopConnection && wo
 };
 const managerForeground = managerForegroundFromEnv(
   config, overview?.readManagerResources, desktopConnection?.readManagerContext, desktopConnection?.readManagerSkills,
-  desktopConnection?.renderManagerSkill, managerInit,
+  desktopConnection?.renderManagerSkill, managerInit, workspaces?.resetScope,
 );
 const reports = await reportsRoutesFromEnv(config);
 const projectKnowledge = projectKnowledgeRoutesFromEnv();
