@@ -205,6 +205,12 @@ test("ten real native sessions show live output, exclusive expansion and scoped 
   await card.getByText("Denied", { exact: true }).waitFor();
   await page.waitForFunction(() => document.querySelectorAll('.session-pane[data-highlighted="true"]').length === 0);
   assert.equal((await gateway.runtime.inspectAssignment(assignments[0])).status, "running");
+  const narrow = await browser.newPage({ reducedMotion: "reduce", viewport: { width: 360, height: 620 } });
+  await narrow.goto(shell.origin);
+  await command(narrow, "/o");
+  await openOverview(narrow);
+  assert.equal(await narrow.locator(".session-pane").first().evaluate(pane => getComputedStyle(pane).transitionDuration), "0s");
+  await narrow.close();
   release();
   await until(async () => (await gateway.runtime.inspectAssignment(assignments[0])).status === "completed",
     "The selected native worker did not continue after denial");
