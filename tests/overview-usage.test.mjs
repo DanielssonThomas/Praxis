@@ -21,7 +21,7 @@ test("Overview records only reported terminal usage for the verified run and sur
     output: { availability: "available", text: "Native fixture output", truncated: false },
   };
   let observed = usage;
-  const overview = new OverviewService({
+  const openOverview = () => new OverviewService({
     store,
     runtime: {
       inspectLiveAssignment: async (requested) => {
@@ -35,6 +35,7 @@ test("Overview records only reported terminal usage for the verified run and sur
     }],
     controls: { view: () => ({ mode: "read_only" }) },
   });
+  let overview = openOverview();
   const inspect = async () => (await overview.list()).panes[0];
 
   assert.equal((await inspect()).runtime.availability, "available");
@@ -50,6 +51,8 @@ test("Overview records only reported terminal usage for the verified run and sur
   assert.equal(store.getUsage(usage.id), undefined);
   assert.deepEqual(store.eventsFor(usage.id), []);
 
+  assert.equal(await inspect(), undefined);
+  overview = openOverview();
   snapshot = { ...snapshot, sessionId: "session_foreign" };
   observed = usage;
   assert.equal((await inspect()).runtime.availability, "unavailable");
@@ -69,6 +72,8 @@ test("Overview records only reported terminal usage for the verified run and sur
   const receipts = store.eventsFor(usage.id);
   assert.equal(receipts.length, 1);
 
+  assert.equal(await inspect(), undefined);
+  overview = openOverview();
   observed = { ...usage, inputTokens: 21 };
   const conflict = await inspect();
   assert.equal(conflict.usageNotice, "A local record conflicts with this Reports measurement.");
