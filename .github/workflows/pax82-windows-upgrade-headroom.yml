@@ -17,14 +17,14 @@ jobs:
         run: |
           $artifacts = Join-Path $env:RUNNER_TEMP packages
           New-Item -ItemType Directory $artifacts | Out-Null
-          gh release download windows-preview --pattern Praxis_0.1.1-preview.8.1_x64-setup.exe --dir $artifacts --repo $env:GITHUB_REPOSITORY
-          if ($LASTEXITCODE) { throw 'Baseline download failed' }
           gh run download 47561570251 -n praxis-windows-x64-39e5ecb8740fb677cae09cad488a72a92537c482 --dir $artifacts --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE) { throw 'Baseline download failed' }
+          gh run download 47568501236 -n praxis-windows-x64-db4365f9d7a7b00d34a5f6e1cf3f2974c6c2280c --dir $artifacts --repo $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE) { throw 'Candidate download failed' }
-          $old = Join-Path $artifacts Praxis_0.1.1-preview.8.1_x64-setup.exe
-          $new = Join-Path $artifacts Praxis_0.1.1-preview.8.1.qa.19.1_x64-setup.exe
-          if ((Get-FileHash $old).Hash -ne '442CEB1E3006CCA8C1452221081D4FAB7A6783E382862F4710CEFF4775202705' -or
-              (Get-FileHash $new).Hash -ne 'B04076ABD65861984CCD1609F33558D55C40A4D78EC3A3B465E7A93FF80F41BB') { throw 'Package identity differs' }
+          $old = Join-Path $artifacts Praxis_0.1.1-preview.8.1.qa.19.1_x64-setup.exe
+          $new = Join-Path $artifacts Praxis_0.1.1-preview.8.1.qa.22.1_x64-setup.exe
+          if ((Get-FileHash $old).Hash -ne 'B04076ABD65861984CCD1609F33558D55C40A4D78EC3A3B465E7A93FF80F41BB' -or
+              (Get-FileHash $new).Hash -ne 'E8F729AABD27F60EBD97132649A10EF31E4ED6D649692CE243309C63FB04B39A') { throw 'Package identity differs' }
       - name: Sample the in-place upgrade on a dedicated NTFS volume
         shell: pwsh
         run: |
@@ -41,8 +41,8 @@ jobs:
           diskpart /s $script
           if ($LASTEXITCODE -or (Get-Volume -DriveLetter Q).FileSystemLabel -ne 'PraxisSizeTest') { throw 'Test disk unavailable' }
           $artifacts = Join-Path $env:RUNNER_TEMP packages
-          $old = Join-Path $artifacts Praxis_0.1.1-preview.8.1_x64-setup.exe
-          $new = Join-Path $artifacts Praxis_0.1.1-preview.8.1.qa.19.1_x64-setup.exe
+          $old = Join-Path $artifacts Praxis_0.1.1-preview.8.1.qa.19.1_x64-setup.exe
+          $new = Join-Path $artifacts Praxis_0.1.1-preview.8.1.qa.22.1_x64-setup.exe
           New-Item -ItemType Directory Q:\Temp | Out-Null
           $env:TEMP = 'Q:\Temp'
           $env:TMP = 'Q:\Temp'
