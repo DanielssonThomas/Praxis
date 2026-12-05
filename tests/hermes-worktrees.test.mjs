@@ -30,7 +30,7 @@ const request = {
 
 async function prepare(t, { loseReceipt = false, holdVerification = false, launchNative, projectPreparation,
   applicationVerification = false, browserPreparation = false, changeTrackedSource = false, holdFinalAuthorization = false,
-  holdFinalSource = false, npmRetention = false } = {}) {
+  holdFinalSource = false, npmRetention = false, bundledHost } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-approved-worktree-")));
   const hosts = [];
   let runtime;
@@ -72,7 +72,7 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
     }));
     await writeFile(join(repository, ".npmrc"), "audit=false\nfund=false\n");
     await writeFile(join(repository, "materialize.cjs"), npmRetention
-      ? 'const fs = require("node:fs"); fs.mkdirSync("node_modules", { recursive: true }); fs.writeFileSync("node_modules/owned.bin", Buffer.alloc(1048576, 5));\n'
+      ? 'const fs = require("node:fs"); fs.mkdirSync("node_modules", { recursive: true }); fs.writeFileSync("node_modules/owned.bin", Buffer.alloc(1048576, 5)); fs.writeFileSync("node_modules/proof.txt", "Qualified npm fixture");\n'
       : 'require("node:fs").writeFileSync("prepared.marker", "native npm lifecycle");\n');
     await writeFile(join(root, "settings.json"), JSON.stringify({
       schemaVersion: 1, policy: { axiomEnabled: true, profiles: [] },
@@ -215,7 +215,7 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
     syncBuiltinESMExports();
   `);
   async function open() {
-    const packagedHost = runtime && process.env.PRAXIS_TEST_WINDOWS_HOST;
+    const packagedHost = bundledHost ?? (runtime && process.env.PRAXIS_TEST_WINDOWS_HOST);
     const node = packagedHost ? join(packagedHost, "bin", "node.exe") : process.execPath;
     const cli = packagedHost ? join(packagedHost, "app", "dist", "cli.js") : "packages/shell/dist/cli.js";
     const child = spawn(node, [...(runtime ? [] : ["--import", pathToFileURL(preload).href]), cli], {
@@ -230,6 +230,7 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
         PRAXIS_HERMES_WORKTREES_FILE: enrollment, PRAXIS_DESKTOP_HOST: "1", PRAXIS_PORT: "0",
       },
       stdio: ["pipe", "pipe", "inherit"],
+      windowsHide: true,
     });
     const exited = once(child, "exit");
     const output = await Promise.race([once(child.stdout, "data").then(([buffer]) => buffer.toString()), exited.then(() => "")]);
@@ -875,7 +876,7 @@ if ($receipt.start_time -ne $start -or $observed.Name -ne 'python.exe' -or $obse
 }
 Stop-Process -Id $owner
 `;
-async function launchNativeFixture(root, home) {
+async function launchNativeFixture(root, home, { readNpm = false } = {}) {
   const launcher = process.env.PRAXIS_HERMES_BIN;
   assert.ok(launcher, "Set PRAXIS_HERMES_BIN to the pinned native Hermes executable.");
   const executable = await resolveHermesExecutable(launcher);
@@ -885,16 +886,24 @@ async function launchNativeFixture(root, home) {
   const directory = join(root, "runtime");
   await mkdir(directory);
   let writes = 0;
+  let npmReads = 0;
+  let npmObserved = false;
   let completions = 0;
   const provider = await providerFixture(({ tools = [], messages = [] }) => {
     const offered = new Set(tools.map((tool) => tool.function?.name));
     const prior = messages.flatMap((message) => message.tool_calls ?? []).map((call) => call.function?.name);
-    const name = !prior.includes("write_file") && offered.has("write_file") ? "write_file"
+    const fileTool = readNpm ? "read_file" : "write_file";
+    if (readNpm && messages.some(({ role, content }) => role === "tool" && JSON.stringify(content).includes("Qualified npm fixture"))) {
+      npmObserved = true;
+    }
+    const name = !prior.includes(fileTool) && offered.has(fileTool) ? fileTool
       : !prior.includes("kanban_complete") && offered.has("kanban_complete") ? "kanban_complete" : undefined;
     if (!name) return { message: { role: "assistant", content: "Fixture canary check finished." } };
     if (name === "write_file") writes += 1;
+    else if (name === "read_file") npmReads += 1;
     else completions += 1;
-    const args = name === "write_file" ? { path: "native-canary.txt", content: canary } : { summary: "Relative canary verified." };
+    const args = name === "write_file" ? { path: "native-canary.txt", content: canary }
+      : name === "read_file" ? { path: "node_modules/proof.txt" } : { summary: "Relative canary verified." };
     return { finishReason: "tool_calls", message: { role: "assistant", content: null,
       tool_calls: [{ id: "call_" + name, type: "function", function: { name, arguments: JSON.stringify(args) } }] } };
   });
@@ -964,7 +973,7 @@ async function launchNativeFixture(root, home) {
         assert.match(taskId, /^t_[a-f0-9]{8,64}$/);
         await exec(executable, ["kanban", "--board", "default", "archive", taskId], { env, timeout: 15_000, windowsHide: true });
       },
-      metrics: () => ({ writes, completions }) };
+      metrics: () => readNpm ? { writes, npmReads, npmObserved, completions } : { writes, completions } };
   } catch (error) {
     await close();
     throw error;
@@ -1034,6 +1043,72 @@ test("pinned Windows Hermes owner writes a relative canary in the actual approve
   assert.equal(await readFile(join(repository, "untracked-local.txt"), "utf8"), "owner work\n");
   assert.equal((await git(repository, "worktree", "list", "--porcelain")).match(/^worktree /gm).length, 1);
   t.diagnostic("Windows Hermes and the reopened host retained the unpublished result, released the clean checkout and preserved history on retry.");
+});
+
+test("pinned Windows Hermes archive releases the exact host-produced npm install", {
+  timeout: 315_000, skip: process.platform !== "win32" || process.env.PRAXIS_HERMES_NPM_RETENTION_LIVE !== "1",
+}, async (t) => {
+  let runtime;
+  const bundledHost = process.env.PRAXIS_HERMES_NPM_RETENTION_BUNDLE;
+  if (bundledHost) {
+    const node = join(bundledHost, "bin", "node.exe");
+    const { stdout } = await exec(node, ["--version"], { windowsHide: true });
+    assert.equal(stdout.trim(), "v24.22.3");
+  }
+  const fixture = await prepare(t, { projectPreparation: "compatible_downloads", npmRetention: true, bundledHost,
+    launchNative: async (root, home) => runtime = await launchNativeFixture(root, home, { readNpm: true }),
+  });
+  const { host, open, boardDatabase, selected, database } = fixture;
+  assert.equal((await host.request("/api/activity/decision", await approval(host))).body.state, "resolved");
+  const card = await until(() => readNativeBoard(boardDatabase, (board) => {
+    const current = board.prepare("SELECT id, workspace_path, status FROM tasks").get();
+    return current?.status === "done" ? current : undefined;
+  }), "Hermes did not complete the exact prepared npm assignment.", 70_000);
+  assert.deepEqual(runtime.metrics(), { writes: 0, npmReads: 1, npmObserved: true, completions: 1 });
+  const install = join(card.workspace_path, "node_modules");
+  assert.ok(card.workspace_path.startsWith(selected.locations.checkouts));
+  assert.equal((await stat(join(install, "owned.bin"))).size, 1_048_576);
+  const shared = join(selected.locations.cache, "observer-evidence.txt");
+  await writeFile(shared, "Keep shared workspace evidence");
+  await until(() => readNativeBoard(boardDatabase, (board) => {
+    const records = board.prepare("SELECT kind, run_id FROM task_events WHERE task_id=? AND kind IN ('worker_bound','worker_result')").all(card.id);
+    return records.length === 2 && new Set(records.map(({ run_id }) => run_id)).size === 1;
+  }), "Hermes did not record the same-run native worker and result.", 45_000);
+  await until(async () => (await pane(host)).runtime.snapshot.status === "completed", "The host did not verify native settlement.", 55_000);
+  assert.equal(await readFile(join(install, "proof.txt"), "utf8"), "Qualified npm fixture");
+  await host.close();
+
+  const ledger = new OperationalStore(database);
+  try {
+    const current = ledger.workerWorktrees.list()[0];
+    assert.ok(ledger.workerWorktrees.npmInstalls.read(current.record.id));
+    // The test supplies the independent post-work receipt for the exact run observed from the actual board.
+    const runId = current.record.native.runId;
+    assert.ok(runId);
+    assert.ok(ledger.workerWorktrees.advance(current, { result: {
+      status: "complete", runId, ownerPid: process.pid, detail: "The fixture verified the retained npm canary.",
+    } }));
+  } finally { ledger.close(); }
+  await runtime.archive(card.id);
+  const reopened = await open();
+  await until(async () => {
+    const overview = await reopened.request("/api/overview");
+    assert.equal(overview.status, 200);
+    return access(card.workspace_path).then(() => false, (error) => {
+      assert.equal(error.code, "ENOENT");
+      return true;
+    });
+  }, "The exact archived Hermes run retained its host-created npm install.", 205_000);
+  await assertRetired(reopened, database);
+  assert.equal(await readFile(shared, "utf8"), "Keep shared workspace evidence");
+  const history = new DatabaseSync(database, { readOnly: true });
+  try {
+    const row = history.prepare("SELECT phase, outcome FROM worker_npm_install").get();
+    assert.equal(row.phase, "removed");
+    const receipt = JSON.parse(row.outcome);
+    assert.equal(receipt.removedLogicalBytes, 1_048_597);
+    t.diagnostic(JSON.stringify({ bundledShell: Boolean(bundledHost), nativeArchive: true, ...receipt }));
+  } finally { history.close(); }
 });
 
 
