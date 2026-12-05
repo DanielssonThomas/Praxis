@@ -51,6 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "clear_report_history",
         "read_settings",
         "save_settings",
+        "save_display_theme",
         "workspace_repository_discovery",
         "workspace_project_knowledge",
         "read_workspace_registry",

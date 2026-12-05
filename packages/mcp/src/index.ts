@@ -91,9 +91,33 @@ export { inspectWorkspaceWorker } from "./workspace-workers.js";
 export type McpGrant = z.infer<typeof grantSchema>;
 type Grant = McpGrant;
 
+export function desktopPresentationQuestion(store: OperationalStore, input: DesktopPresentationRequest) {
+  if (input.target !== "worker_question" || !input.questionId) return;
+  const workspace = store.workspaces.snapshot().selected;
+  if (workspace?.id !== input.workspaceId) return;
+  const report = store.getEvent(input.questionId);
+  if (report?.kind !== "worker.question" || report.subject.kind !== "session" || report.details?.type !== "worker_report") return;
+  const session = store.getSession(report.subject.id);
+  if (!session) return;
+  const task = store.getTask(session.taskId);
+  const binding = task && store.workerWorktrees.preparedSession(session.id, task.id);
+  const record = binding && store.workerWorktrees.find(binding.key)?.record;
+  if (!task || !record || record.dispatch === "unsubmitted" || record.source?.workspaceId !== workspace.id ||
+      record.source.workspaceRoot !== workspace.root) return;
+  const enrollment = store.managerDelegations.request(record.requestId);
+  if (enrollment?.workspaceId !== workspace.id || enrollment.taskId !== task.id || enrollment.sessionId !== session.id ||
+      enrollment.repositoryId !== record.source.repositoryId || enrollment.checkoutId !== record.source.checkoutId) return;
+  return { taskId: task.id, question: { sessionId: session.id, worker: store.workerName(task, session), message: report.details.message } };
+}
+
 export function desktopPresentationAllowed(store: OperationalStore, grant: Grant, input: DesktopPresentationRequest): boolean {
   if (!grant.presentation?.some(({ workspaceId, targets }) => workspaceId === input.workspaceId && targets.includes(input.target))
     || store.workspaces.snapshot().selected?.id !== input.workspaceId) return false;
+  if (input.target === "worker_question") {
+    const report = desktopPresentationQuestion(store, input);
+    return report !== undefined && grant.taskIds.includes(report.taskId) &&
+      grant.sessions.some(({ sessionId }) => sessionId === report.question.sessionId);
+  }
   if (!input.reviewId) return true;
   const event = store.getEvent(input.reviewId);
   const delegation = store.managerDelegations.request(input.reviewId);
@@ -347,11 +371,12 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     const mayPresent = (input: DesktopPresentationRequest) => isCurrent() && desktopPresentationAllowed(store, grant, input);
     const forbidden = () => new ToolError("forbidden", "The presentation is outside the principal's current workspace and target scope.");
     mcp.registerTool("request_desktop_presentation", {
-      description: "Request an explicitly granted view, Activity panel or exact scoped Activity review in the open operator desktop.",
+      description: "Request an explicitly granted view, Activity panel, exact Activity review or exact recorded worker question in the open operator desktop.",
       inputSchema: desktopPresentationSchema,
       annotations: { idempotentHint: true },
     }, (input) => answer(() => {
       const owner = store.desktopPresentation;
+      if (input.target === "worker_question" && !mayPresent(input)) throw forbidden();
       const receipt = owner.submit(grant, input, () => mayPresent(input));
       if (!receipt) throw forbidden();
       return receipt;

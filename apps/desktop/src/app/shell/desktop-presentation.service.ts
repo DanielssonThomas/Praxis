@@ -70,6 +70,7 @@ export class DesktopPresentationService {
   title({ target }: PresentationOffer) {
     if (target === "activity") return "Activity";
     if (target === "activity_review") return "Activity review";
+    if (target === "worker_question") return "Worker question";
     return views.find(({ id }) => id === target)?.label ?? "Desktop request";
   }
 
@@ -106,7 +107,9 @@ export class DesktopPresentationService {
       const request = offered && selected?.id === offered.workspaceId ? offered : null;
       if (request?.submissionId !== this.offer()?.submissionId) this.feedback.set("");
       this.offer.set(request);
-      if (!result?.accepted || request && this.displayed()?.submissionId !== request.submissionId) this.displayed.set(null);
+      const displayed = this.displayed();
+      if (!result?.accepted || (request && displayed?.submissionId !== request.submissionId) ||
+          (displayed?.target === "worker_question" && result.displayedQuestion !== displayed.submissionId)) this.displayed.set(null);
       if (request && result?.automatic) await this.apply(desktopId, request, true);
     } finally {
       this.polling = false;
@@ -122,13 +125,16 @@ export class DesktopPresentationService {
       const state = await this.exchange({ kind: "poll", desktopId });
       if (!this.eligible(desktopId) || this.blocked() || (automatic && !state?.automatic)
         || state?.offer?.submissionId !== request.submissionId || state.offer.workspaceId !== request.workspaceId
-        || state.offer.target !== request.target || state.offer.reviewId !== request.reviewId) return;
+        || state.offer.target !== request.target || state.offer.reviewId !== request.reviewId
+        || state.offer.questionId !== request.questionId) return;
       if (request.target === "activity") {
         this.activity.opened.set(true);
       } else if (request.target === "activity_review") {
         if (!request.reviewId) return;
         if (this.activity.selectedRequest() !== request.reviewId || !this.activity.opened()) this.activity.openRequest(request.reviewId);
         if (!this.activity.cards().some(({ requestId }) => requestId === request.reviewId)) return;
+      } else if (request.target === "worker_question") {
+        if (!state.offer.question || !request.questionId) return;
       } else {
         const view = views.find(({ id }) => id === request.target);
         if (!view) return;
@@ -139,7 +145,7 @@ export class DesktopPresentationService {
       const result = await this.exchange({ kind: "acknowledge", desktopId, submissionId: request.submissionId, status: "displayed" });
       if (this.eligible(desktopId) && result?.accepted) {
         this.feedback.set("");
-        this.displayed.set(request);
+        this.displayed.set(state.offer);
         this.offer.set(null);
       }
     } finally {

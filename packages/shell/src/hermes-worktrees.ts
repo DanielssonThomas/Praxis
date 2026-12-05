@@ -25,6 +25,7 @@ import type { HeldTicketSelection, WorkerProfileAuthority } from "./manager-dele
 import type { ManagerWorkflow } from "./manager-workflow.js";
 import { ManagerResumeService, matchesResumeProfile, originalResumeCard, type BeginResume } from "./manager-resume.js";
 import { WorkerStopReview } from "./worker-stop-review.js";
+import { WorkerMessageReview } from "./worker-message-review.js";
 import { workerKnowledgeFacts } from "./project-knowledge.js";
 import { prepareProject, stoppedReadiness } from "./project-preparation/index.js";
 import { workerBrowserDirectory } from "./project-preparation/browser.js";
@@ -154,6 +155,7 @@ export class HermesWorktreeService implements TaskDelegation {
   private readonly lifecycle: OperationalStore["workerWorktrees"];
   private readonly resumes: ManagerResumeService;
   private readonly stops: WorkerStopReview;
+  private readonly messages: WorkerMessageReview;
   private readonly retention: SettledWorktreeRetention;
   private scanning?: ReturnType<HermesWorktreeService["observe"]>;
   private readonly verifying = new Map<string, Promise<void>>();
@@ -169,13 +171,17 @@ export class HermesWorktreeService implements TaskDelegation {
     this.resumes = new ManagerResumeService(this.store, database, board,
       () => { this.readGrants(readFileSync(this.authorityFile, "utf8")); }, this.workers);
     this.stops = new WorkerStopReview(this.store, board, () => { this.readGrants(readFileSync(this.authorityFile, "utf8")); });
+    this.messages = new WorkerMessageReview(this.store, board, () => { this.readGrants(readFileSync(this.authorityFile, "utf8")); });
   }
 
   close() {
     this.closing = true;
     const active = [...this.previews.values()];
     for (const { controller } of active) controller.abort();
-    if (active.length) void Promise.allSettled(active.map(({ done }) => done)).then(() => this.store.close());
+    const pending: Promise<unknown>[] = active.map(({ done }) => done);
+    const retention = this.retention.close();
+    if (retention) pending.push(retention);
+    if (pending.length) void Promise.allSettled(pending).then(() => this.store.close());
     else this.store.close();
   }
 
@@ -239,6 +245,7 @@ export class HermesWorktreeService implements TaskDelegation {
     if (request.action.kind === "task.resume") return this.resumes.localRecord(request) !== undefined;
     if (request.action.kind === "task.archive") return this.archiveBinding(request) !== undefined;
     if (request.action.kind === "task.stop") return this.stops.binding(request) !== undefined;
+    if (request.action.kind === "task.message") return this.messages.binding(request) !== undefined;
     return request.action.kind === "task.delegate" && request.action.target.kind === "task" &&
       (this.managed(request) !== undefined || await this.enrollment(request.action.target.id) !== undefined);
   }
@@ -259,6 +266,7 @@ export class HermesWorktreeService implements TaskDelegation {
     }
     if (request.action.kind === "task.archive") return this.archiveBinding(request) !== undefined;
     if (request.action.kind === "task.stop") return this.stops.binding(request) !== undefined;
+    if (request.action.kind === "task.message") return this.messages.binding(request) !== undefined;
     const managed = this.managed(request);
     if (managed) return this.store.workspaces.snapshot().selected?.id === managed.workspaceId;
   }
@@ -299,6 +307,7 @@ export class HermesWorktreeService implements TaskDelegation {
     if (request.action.kind === "task.resume") return this.localVisibility(request) === true;
     if (request.action.kind === "task.archive") return this.archiveBinding(request) !== undefined;
     if (request.action.kind === "task.stop") return this.stops.binding(request) !== undefined;
+    if (request.action.kind === "task.message") return this.messages.binding(request) !== undefined;
     try {
       const managed = this.managed(request);
       if (!managed) return false;
@@ -413,7 +422,8 @@ export class HermesWorktreeService implements TaskDelegation {
     return { ...held, ...(jira && { jira }) };
   }
 
-  ticketExecution(workspaceId: Allocation["source"]["workspaceId"], tasks: KanbanTask[], activity: ApprovalActivity[], canStop = false) {
+  ticketExecution(workspaceId: Allocation["source"]["workspaceId"], tasks: KanbanTask[], activity: ApprovalActivity[],
+    controls = { stop: false, message: false }) {
     const views = new Map<string, object>();
     if (this.store.workspaces.snapshot().selected?.id !== workspaceId) return views;
     const decisions = new Map(activity.map((item) => [item.requestId, item.state]));
@@ -427,9 +437,11 @@ export class HermesWorktreeService implements TaskDelegation {
       const candidate = request && this.lifecycle.findRequest(request.requestId)?.record;
       const record = candidate?.source.workspaceId === workspaceId && candidate.board === this.board.worktreeBoard &&
         (!candidate.native || candidate.native.taskId === card) ? candidate : undefined;
-      const active = canStop && record?.adoption && task.status === "running"
+      const active = (controls.stop || controls.message) && record?.adoption && task.status === "running"
         ? this.board.observePreparedWorktrees([scope(record)]).get(record.id) : undefined;
-      const stopRunId = record && active?.taskId === card ? this.stops.runForReview(record, active.activeRunId) : undefined;
+      const stopRunId = controls.stop && record && active?.taskId === card ? this.stops.runForReview(record, active.activeRunId) : undefined;
+      const messageRunId = controls.message && active?.taskId === card ? active.activeRunId : undefined;
+      const heldReview = record?.native?.status === "triage" && record.resumeReview;
       const decision = request && decisions.get(request.requestId);
       const archive = record?.native?.runId && this.lifecycle.latestArchive(record.id, Number(record.native.runId));
       const archiveState = archive && decisions.get(archive.requestId);
@@ -458,6 +470,8 @@ export class HermesWorktreeService implements TaskDelegation {
         archiveRunId: record && this.archiveReady(record) && (!archive ||
           archiveState && ["denied", "expired", "invalidated", "refused"].includes(archiveState)) ? record.native?.runId : undefined,
         ...(stopRunId && { stopRunId }),
+        ...(messageRunId && { messageRunId }),
+        ...(heldReview && { heldReview }),
         ...(archive && { archiveRequestId: archive.requestId, archiveState: archiveReceipt ? "resolved" : archiveState }),
         ...(archiveReceipt && { archiveReceipt }),
       };
@@ -477,7 +491,7 @@ export class HermesWorktreeService implements TaskDelegation {
     const board = this.board.intakeBoard;
     const requireScope = () => { this.store.workspaces.requireSelected(workspaceId); };
     for (const { nativeId, status } of live) {
-      if (status !== "done") continue;
+      if (status !== "done" && status !== "triage") continue;
       const confirmed = this.store.ticketIntake.confirmedAdoption(board, nativeId, workspaceId);
       const request = this.store.managerDelegations.latestHeld(workspaceId, board, nativeId);
       if (!confirmed || request?.heldCard?.intakeKey !== confirmed.intakeKey) continue;
@@ -512,8 +526,11 @@ export class HermesWorktreeService implements TaskDelegation {
         seen.add(nativeId);
       } catch { /* An unreadable native board cannot confirm an archived ticket. */ }
     }
-    const canStop = tasks.some(({ status }) => status === "running") && (await this.board.triageOwner.stopCapability()).available;
-    return { tasks, views: this.ticketExecution(workspaceId, tasks, activity, canStop) };
+    const active = tasks.some(({ status }) => status === "running");
+    const owner = active ? this.board.triageOwner : undefined;
+    const [stop, message] = await Promise.all([owner?.stopCapability?.(), owner?.messageCapability?.()]);
+    return { tasks, views: this.ticketExecution(workspaceId, tasks, activity,
+      { stop: stop?.available === true, message: message?.available === true }) };
   }
 
   private verificationHistoryForTicket(record: Allocation) {
@@ -564,6 +581,9 @@ export class HermesWorktreeService implements TaskDelegation {
     }
     if (input.kind === "stop") {
       return this.stops.request(record, input.submissionId, runId, lookup);
+    }
+    if (input.kind === "message") {
+      return this.messages.request(record, input.submissionId, runId, input.message, lookup);
     }
     if (input.kind === "retry") {
       await this.retryVerification(record.requestId, workspaceId, runId);
@@ -792,6 +812,10 @@ export class HermesWorktreeService implements TaskDelegation {
       try { return await this.stops.preview(request); }
       catch { return undefined; }
     }
+    if (request.action.kind === "task.message") {
+      try { return this.messages.preview(request); }
+      catch { return undefined; }
+    }
     if (request.action.kind === "task.archive") {
       try {
         await this.grants();
@@ -835,6 +859,7 @@ export class HermesWorktreeService implements TaskDelegation {
   async execute(request: Request, expected: string): Promise<RuntimeSessionSnapshot> {
     if (request.action.kind === "task.resume") return this.resumes.execute(request, expected);
     if (request.action.kind === "task.stop") return this.stops.execute(request, expected);
+    if (request.action.kind === "task.message") return this.messages.execute(request, expected);
     if (request.action.kind === "task.archive") {
       const current = this.archiveBinding(request);
       if (!current || current.archive.scopeDigest !== expected) throw invalidated();
@@ -916,6 +941,10 @@ export class HermesWorktreeService implements TaskDelegation {
       let checkedClean = false;
       const readiness = await prepareProject({
         checkout: record.path, workspace: record.source.workspaceRoot, revision: record.source.revision, mode: plan.admission.mode,
+        recordNpmInstall: (inventory) => {
+          if (!state) throw uncertain();
+          this.lifecycle.npmInstalls.record(record.id, state.revision, inventory);
+        },
         runApplication: (authorize, budget, progress) => verifyWorkerApplication({
           lifecycle: this.lifecycle, workerId: record.id, capacity: plan.admission.applicationCapacity,
           stage: "pre_assignment", authorize, budget, progress,
@@ -1188,6 +1217,10 @@ export class HermesWorktreeService implements TaskDelegation {
 
   reconcileReviewedStop(request: Request) {
     return this.stops.observe(request);
+  }
+
+  reconcileReviewedMessage(request: Request) {
+    return this.messages.observe(request);
   }
 
   async refreshManaged(workspaceId: Allocation["source"]["workspaceId"], preferredPlan?: string): Promise<void> {
@@ -1490,6 +1523,10 @@ export class HermesWorktreeService implements TaskDelegation {
     if (!save({ native, resumeReview, dispatch: settled ? "settled" : "queued", retention })) return state;
     onObservation?.(observed);
     if (settled && workerSettled) this.lifecycle.releaseReporting(record.requestId);
+    else if (workerSettled && native.status === "blocked" && native.outcome === "failed" && native.runId) {
+      const stop = this.stops.confirmedStop(state.record, native.runId);
+      if (stop) this.lifecycle.releaseStoppedReporting(state, stop);
+    }
     if (managed?.dailyPlan && settled && workerSettled && (native.outcome === "completed" || dailyFailure) &&
         record.adoption?.card === native.taskId && native.runId) {
       const interval = attempts?.find(entry => entry.runId === native.runId);
@@ -1525,7 +1562,15 @@ export class HermesWorktreeService implements TaskDelegation {
       if (state.record.result?.status !== "complete" || state.record.result.runId !== native.runId) return state;
       retainedSource = state.record.result.sourceIdentity;
     }
-    return this.retention.apply(state, observed, { managed: Boolean(managed), retainedSource, requireScope });
+    return this.retention.apply(state, observed, { managed: Boolean(managed), retainedSource, requireScope,
+      requireNpmAuthority: () => {
+        const grants = this.readGrants(readFileSync(this.authorityFile, "utf8"));
+        if (managed) return;
+        const details = this.store.getEvent(record.requestId)?.details;
+        if (details?.type !== "action_request" || !grants.some((grant) => grant.principalId === details.actorId &&
+            grant.taskIds.includes(record.taskId) && grant.actionKinds.includes("task.delegate"))) throw invalidated();
+      },
+    });
   }
 }
 

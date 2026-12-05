@@ -1509,15 +1509,29 @@ test("the approved held-card dispatch retains its exact adoption when the native
     const activeTicket = { nativeId: card, task: { id: recovered.taskId, title }, status: "running", assignee: recovered.assignee, links: [] };
     const stopBoard = join(recovered.source.workspaceRoot, "native-stop-board.fixture");
     await writeFile(stopBoard, "Exact reviewed native board fixture.");
-    let stopGeneration = 2, stopRequests = 0, stopReceipt;
+    let stopGeneration = 2, stopRequests = 0, stopReceipt, messageRequests = 0, messageReceipt;
+    const originalMessageClaim = f.board.reviewedMessageClaim;
+    const originalObserveMessage = f.board.observeReviewedMessage;
     const originalObserve = f.board.observePreparedWorktrees;
     f.board.observePreparedWorktrees = (scopes) => new Map(scopes.map(({ key }) => [key, {
       taskId: card, status: "running", runId: activeRunId, activeRunId, workerSettled: false, release: false,
     }]));
     const ownerScope = () => ({ board: stopBoard, card, claim: "a".repeat(64), epoch: 1,
       generation: stopGeneration, identity: "c".repeat(64), run: Number(activeRunId) });
+    f.board.reviewedMessageClaim = (_worker, run) => run === Number(activeRunId) ?
+      { board: stopBoard, card, run, claim: String(stopGeneration).repeat(64) } : undefined;
+    f.board.observeReviewedMessage = (admission) => messageReceipt?.operation === admission.operation ? messageReceipt : undefined;
     Object.assign(f.board.triageOwner, {
       stopCapability: async () => ({ available: true }),
+      messageCapability: async () => ({ available: true }),
+      appendMessage: async (admission, authorize) => {
+        authorize();
+        messageRequests++;
+        assert.equal(admission.scope.text, "Review the retained test output.");
+        messageReceipt = { operation: admission.operation, digest: admission.digest, approval: admission.scope.approval,
+          card, run: Number(activeRunId), state: "queued", commentId: 1 };
+        return { uncertain: "The fixture suppressed the queued receipt response." };
+      },
       stopScope: async (target, run) => target === card && run === Number(activeRunId) ? ownerScope() : { denied: "active-run" },
       requestStop: async (admission, authorize) => {
         authorize();
@@ -1535,6 +1549,29 @@ test("the approved held-card dispatch retains its exact adoption when the native
     try {
       const activeView = await resumed.retainedTicketExecution(workspaceId, [activeTicket], await f.approvals.list());
       assert.equal(activeView.views.get(card).worker.stopRunId, activeRunId);
+      assert.equal(activeView.views.get(card).worker.messageRunId, activeRunId);
+      const message = (extra = {}) => resumed.ticketExecutionAction({ kind: "message", workspaceId, board, nativeId: card,
+        runId: activeRunId, submissionId: randomUUID(), message: "Review the retained test output.", ...extra });
+      await assert.rejects(message({ runId: "22" }), { code: "invalidated" });
+      await assert.rejects(message({ nativeId: "t_ffffffff" }), { code: "not_found" });
+      const deniedNote = await f.approvals.inspect((await message()).requestId);
+      assert.deepEqual(deniedNote.heldTicket.messageReview, { runId: activeRunId, text: "Review the retained test output." });
+      assert.equal((await f.approvals.decide({ requestId: deniedNote.requestId, approvalId: deniedNote.approval.id, decision: "deny" })).state, "denied");
+      const staleNote = await f.approvals.inspect((await message()).requestId);
+      stopGeneration++;
+      await assert.rejects(f.approvals.decide({ requestId: staleNote.requestId, approvalId: staleNote.approval.id, decision: "approve" }),
+        { code: "invalidated" });
+      assert.equal(messageRequests, 0);
+      const submissionId = randomUUID();
+      const requestedNote = await message({ submissionId });
+      assert.deepEqual(await message({ submissionId }), requestedNote);
+      await assert.rejects(message({ submissionId, message: "An edited note." }), { code: "invalidated" });
+      const reviewedNote = await f.approvals.inspect(requestedNote.requestId);
+      const noteApproval = { requestId: reviewedNote.requestId, approvalId: reviewedNote.approval.id, decision: "approve" };
+      assert.equal((await f.approvals.decide(noteApproval)).native.status, "queued");
+      assert.equal((await f.approvals.inspect(reviewedNote.requestId)).native.status, "queued");
+      await assert.rejects(f.approvals.decide(noteApproval), { code: "already_decided" });
+      assert.equal(messageRequests, 1, "Readback and replay never append another note");
       const stop = () => resumed.ticketExecutionAction({ kind: "stop", workspaceId, board, nativeId: card,
         runId: activeRunId, submissionId: randomUUID() });
       const denied = await f.approvals.inspect((await stop()).requestId);
@@ -1556,6 +1593,8 @@ test("the approved held-card dispatch retains its exact adoption when the native
       assert.equal(stopRequests, 1, "Observation and approval replay never send another stop");
     } finally {
       f.board.observePreparedWorktrees = originalObserve;
+      f.board.reviewedMessageClaim = originalMessageClaim;
+      f.board.observeReviewedMessage = originalObserveMessage;
     }
     const runId = "22";
     const ticket = { nativeId: card, task: { id: recovered.taskId, title }, status: "done", assignee: recovered.assignee, links: [] };

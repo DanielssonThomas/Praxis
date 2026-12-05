@@ -41,6 +41,7 @@ pub(crate) enum PresentationTarget {
     Settings,
     Activity,
     ActivityReview,
+    WorkerQuestion,
 }
 
 #[derive(Deserialize, Serialize, Type)]
@@ -50,12 +51,23 @@ pub(crate) struct PresentationOffer {
     submission_id: String,
     target: PresentationTarget,
     review_id: Option<String>,
+    question_id: Option<String>,
+    question: Option<PresentationQuestion>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PresentationQuestion {
+    session_id: String,
+    worker: String,
+    message: String,
 }
 
 #[derive(Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PresentationState {
     offer: Option<PresentationOffer>,
+    displayed_question: Option<String>,
     automatic: bool,
     accepted: bool,
 }

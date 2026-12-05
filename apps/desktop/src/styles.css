@@ -18,9 +18,28 @@
   --accent: #b1c5b5;
   --accent-soft: #282f2c;
   --button-text: #18211b;
+  --attention: #d3b584;
+  --capacity-warning: #edba72;
+  --capacity-limit: #f09189;
   --shell-gutter: clamp(0.75rem, 2vw, 1.25rem);
   background: var(--surface);
   color: var(--text);
+}
+
+:root[data-praxis-theme="light"] {
+  color-scheme: light;
+  --surface: #f5f7f6;
+  --panel: #fff;
+  --panel-raised: #e8edeb;
+  --text: #19241f;
+  --muted: #43504b;
+  --border: #788780;
+  --accent: #2c5d46;
+  --accent-soft: #dcece2;
+  --button-text: #fff;
+  --attention: #785317;
+  --capacity-warning: #785317;
+  --capacity-limit: #943d38;
 }
 
 body { margin: 0; }

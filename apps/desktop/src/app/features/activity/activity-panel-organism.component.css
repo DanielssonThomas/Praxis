@@ -1,6 +1,6 @@
 :host {
   min-block-size: 0;
-  --activity-attention: #d3b584;
+  --activity-attention: var(--attention);
 }
 
 aside {

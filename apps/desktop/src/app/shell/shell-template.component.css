@@ -90,6 +90,17 @@ main[data-view="reports"] .page-content { max-inline-size: 78rem; }
 }
 
 .presentation-request span { margin-inline-end: auto; }
+.presentation-question {
+  flex: 1 1 24rem;
+  max-block-size: 15rem;
+  min-inline-size: 0;
+  overflow: auto;
+}
+.presentation-question p {
+  margin: .25rem 0 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
 
 praxis-command-bar { grid-area: composer; }
 

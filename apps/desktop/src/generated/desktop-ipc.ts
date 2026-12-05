@@ -23,7 +23,7 @@ export const commands = {
 	kanbanUnlock: (credential: string, options?: InvokeOptions) => typedError<KanbanBoard_Serialize, KanbanError>(__TAURI_INVOKE("kanban_unlock", { credential }, options)),
 	kanbanLock: (options?: InvokeOptions) => __TAURI_INVOKE<void>("kanban_lock", undefined, options),
 	kanbanLinkIssue: (target: KanbanIssueTarget, options?: InvokeOptions) => typedError<KanbanLinkReceipt, KanbanError>(__TAURI_INVOKE("kanban_link_issue", { target }, options)),
-	kanbanImportPreview: (target: ImportTarget, options?: InvokeOptions) => typedError<ImportPreview, KanbanError>(__TAURI_INVOKE("kanban_import_preview", { target }, options)),
+	kanbanImportPreview: (target: ImportTarget_Deserialize, options?: InvokeOptions) => typedError<ImportPreview, KanbanError>(__TAURI_INVOKE("kanban_import_preview", { target }, options)),
 	kanbanIntake: (request: HeldIntakeOperation_Deserialize, options?: InvokeOptions) => typedError<HeldReceipt, KanbanError>(__TAURI_INVOKE("kanban_intake", { request }, options)),
 	kanbanSaveForecast: (request: KanbanForecastRequest_Deserialize, options?: InvokeOptions) => typedError<KanbanForecastReceipt, KanbanError>(__TAURI_INVOKE("kanban_save_forecast", { request }, options)),
 	kanbanOpenIssue: (target: KanbanIssueTarget, options?: InvokeOptions) => typedError<null, KanbanError>(__TAURI_INVOKE("kanban_open_issue", { target }, options)),
@@ -56,6 +56,7 @@ export const commands = {
 	clearReportHistory: (days: number, confirmation: ReportHistoryConfirmation, options?: InvokeOptions) => typedError<ReportResult_Serialize, WorkflowError>(__TAURI_INVOKE("clear_report_history", { days, confirmation }, options)),
 	readSettings: (options?: InvokeOptions) => typedError<PortableSettings_Serialize, WorkflowError>(__TAURI_INVOKE("read_settings", undefined, options)),
 	saveSettings: (settings: PortableSettings_Deserialize, options?: InvokeOptions) => typedError<PortableSettings_Serialize, WorkflowError>(__TAURI_INVOKE("save_settings", { settings }, options)),
+	saveDisplayTheme: (theme: DisplayTheme, options?: InvokeOptions) => typedError<DisplayTheme, WorkflowError>(__TAURI_INVOKE("save_display_theme", { theme }, options)),
 	workspaceRepositoryDiscovery: (request: DiscoveryRequest, options?: InvokeOptions) => typedError<DiscoveryResult_Serialize, WorkflowError>(__TAURI_INVOKE("workspace_repository_discovery", { request }, options)),
 	workspaceProjectKnowledge: (request: ProjectKnowledgeRequest_Deserialize, options?: InvokeOptions) => typedError<ProjectKnowledgeView_Serialize, WorkflowError>(__TAURI_INVOKE("workspace_project_knowledge", { request }, options)),
 	readWorkspaceRegistry: (options?: InvokeOptions) => typedError<WorkspaceRegistry_Serialize, WorkflowError>(__TAURI_INVOKE("read_workspace_registry", undefined, options)),
@@ -70,12 +71,12 @@ export const commands = {
 	decideProviderInvestigation: (decision: InvestigationDecision, options?: InvokeOptions) => typedError<ProviderInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("decide_provider_investigation", { decision }, options)),
 	revokeProviderInvestigation: (revocation: InvestigationRevoke, options?: InvokeOptions) => typedError<ProviderInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("revoke_provider_investigation", { revocation }, options)),
 	runProviderInvestigation: (run: InvestigationRun, options?: InvokeOptions) => typedError<ProviderInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("run_provider_investigation", { run }, options)),
-	readJiraInvestigation: (options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("read_jira_investigation", undefined, options)),
-	setJiraMirrorEnabled: (enabled: boolean, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("set_jira_mirror_enabled", { enabled }, options)),
+	readJiraInvestigation: (connection: JiraConnection | null, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("read_jira_investigation", { connection }, options)),
+	setJiraMirrorEnabled: (enabled: boolean, connection: JiraConnection | null, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("set_jira_mirror_enabled", { enabled, connection }, options)),
 	unlockJiraInvestigation: (credential: string, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_jira_investigation", { credential }, options)),
-	decideJiraInvestigation: (decision: JiraDecision, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("decide_jira_investigation", { decision }, options)),
-	revokeJiraInvestigation: (revocation: InvestigationRevoke, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("revoke_jira_investigation", { revocation }, options)),
-	runJiraInvestigation: (run: JiraRun, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("run_jira_investigation", { run }, options)),
+	decideJiraInvestigation: (decision: JiraDecision_Deserialize, connection: JiraConnection | null, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("decide_jira_investigation", { decision, connection }, options)),
+	revokeJiraInvestigation: (revocation: InvestigationRevoke, connection: JiraConnection | null, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("revoke_jira_investigation", { revocation, connection }, options)),
+	runJiraInvestigation: (run: JiraRun, connection: JiraConnection | null, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("run_jira_investigation", { run, connection }, options)),
 	updateDesktop: (progress: Channel<DesktopUpdateProgress>, options?: InvokeOptions) => typedError<DesktopUpdateResult, WorkflowError>(__TAURI_INVOKE("update_desktop", { progress }, options)),
 };
 
@@ -146,6 +147,7 @@ export type ActivityHeldTicketReview_Deserialize = {
 	allowedPaths: string[],
 	archiveRunId?: string | null,
 	stopRunId?: string | null,
+	messageReview?: ActivityWorkerMessageReview | null,
 	verifiedSource?: string | null,
 	plan?: ActivityDailyPlanReview | null,
 };
@@ -158,6 +160,7 @@ export type ActivityHeldTicketReview_Serialize = {
 	allowedPaths: string[],
 	archiveRunId?: string,
 	stopRunId?: string,
+	messageReview?: ActivityWorkerMessageReview,
 	verifiedSource?: string,
 	plan?: ActivityDailyPlanReview,
 };
@@ -205,6 +208,11 @@ export type ActivityTicket_Deserialize = {
 export type ActivityTicket_Serialize = {
 	nativeId: string,
 	estimate?: ActivityEstimate,
+};
+
+export type ActivityWorkerMessageReview = {
+	runId: string,
+	text: string,
 };
 
 export type ApprovalReference = {
@@ -622,9 +630,19 @@ export type DispatcherTransferApproval = {
 
 export type DispatcherTransferView = { status: "review"; id: string; proof: string } | { status: "pending"; id: string; proof: string } | { status: "complete" };
 
-export type DisplayPreferences = {
+export type DisplayPreferences = DisplayPreferences_Serialize | DisplayPreferences_Deserialize;
+
+export type DisplayPreferences_Deserialize = {
 	autoPresent: boolean,
+	theme?: DisplayTheme | null,
 };
+
+export type DisplayPreferences_Serialize = {
+	autoPresent: boolean,
+	theme?: DisplayTheme,
+};
+
+export type DisplayTheme = "dark" | "light";
 
 export type FirstTicket = FirstTicket_Serialize | FirstTicket_Deserialize;
 
@@ -710,7 +728,7 @@ export type HeldIntakeRequest_Deserialize = {
 	requestId: string,
 	title: string,
 	requirements: string,
-	source?: IntakeSource | null,
+	source?: IntakeSource_Deserialize | null,
 	revision?: string | null,
 	firstRun?: boolean | null,
 };
@@ -720,7 +738,7 @@ export type HeldIntakeRequest_Serialize = {
 	requestId: string,
 	title: string,
 	requirements: string,
-	source?: IntakeSource,
+	source?: IntakeSource_Serialize,
 	revision?: string,
 	firstRun?: boolean,
 };
@@ -799,9 +817,16 @@ export type ImportPreview = {
 	revision: string,
 };
 
-export type ImportTarget = {
+export type ImportTarget = ImportTarget_Serialize | ImportTarget_Deserialize;
+
+export type ImportTarget_Deserialize = {
 	workspaceId: string,
-	source: IntakeSource,
+	source: IntakeSource_Deserialize,
+};
+
+export type ImportTarget_Serialize = {
+	workspaceId: string,
+	source: IntakeSource_Serialize,
 };
 
 export type InspectActivityRequest = {
@@ -810,7 +835,11 @@ export type InspectActivityRequest = {
 
 export type InstalledAgentTool = "codex" | "claudeCode";
 
-export type IntakeSource = { provider: "github"; site: string; repository: string; issueNumber: IssueNumber } | { provider: "jira"; site: string; projectId: string; issueKey: string };
+export type IntakeSource = IntakeSource_Serialize | IntakeSource_Deserialize;
+
+export type IntakeSource_Deserialize = { provider: "github"; site: string; repository: string; issueNumber: IssueNumber } | { provider: "jira"; site: string; projectId: string; issueKey: string; connection?: JiraConnection | null };
+
+export type IntakeSource_Serialize = { provider: "github"; site: string; repository: string; issueNumber: IssueNumber } | { provider: "jira"; site: string; projectId: string; issueKey: string; connection?: JiraConnection };
 
 export type InvestigationAvailability = "available" | "unavailable";
 
@@ -939,6 +968,8 @@ export type JiraAdministrativeContext = "unknown";
 
 export type JiraAvailability = "available" | "permission_denied" | "unavailable";
 
+export type JiraConnection = "bearer" | "atlassian_mcp";
+
 export type JiraConsent = JiraConsent_Serialize | JiraConsent_Deserialize;
 
 export type JiraConsent_Deserialize = {
@@ -947,6 +978,7 @@ export type JiraConsent_Deserialize = {
 	workspaceId: string,
 	provider: JiraProvider,
 	site: string,
+	connection?: JiraConnection | null,
 	context: InvestigationContext,
 	resources: JiraResource[],
 	operations: JiraOperation[],
@@ -961,6 +993,7 @@ export type JiraConsent_Serialize = {
 	workspaceId: string,
 	provider: JiraProvider,
 	site: string,
+	connection?: JiraConnection,
 	context: InvestigationContext,
 	resources: JiraResource[],
 	operations: JiraOperation[],
@@ -969,11 +1002,24 @@ export type JiraConsent_Serialize = {
 	revokedAt: string | null,
 };
 
-export type JiraDecision = {
+export type JiraDecision = JiraDecision_Serialize | JiraDecision_Deserialize;
+
+export type JiraDecision_Deserialize = {
 	workspaceId: string,
 	provider: JiraProvider,
 	site: string,
 	contextId: string,
+	connectionRevision?: string | null,
+	decision: InvestigationDecisionKind,
+	resources: JiraResource[],
+};
+
+export type JiraDecision_Serialize = {
+	workspaceId: string,
+	provider: JiraProvider,
+	site: string,
+	contextId: string,
+	connectionRevision?: string,
 	decision: InvestigationDecisionKind,
 	resources: JiraResource[],
 };
@@ -1024,6 +1070,9 @@ export type JiraInvestigation_Deserialize = {
 	site?: string | null,
 	principal: string,
 	connected: boolean,
+	connection?: JiraConnection | null,
+	connections?: JiraConnection[] | null,
+	connectionRevision?: string | null,
 	context: InvestigationContext,
 	modelAssisted: InvestigationAvailability,
 	canInvestigate: boolean,
@@ -1043,6 +1092,9 @@ export type JiraInvestigation_Serialize = {
 	site: string | null,
 	principal: string,
 	connected: boolean,
+	connection?: JiraConnection,
+	connections?: JiraConnection[],
+	connectionRevision?: string,
 	context: InvestigationContext,
 	modelAssisted: InvestigationAvailability,
 	canInvestigate: boolean,
@@ -1306,9 +1358,9 @@ export type KanbanEstimateSection = {
 	rows: KanbanEstimateRow[],
 };
 
-export type KanbanExecutionReceipt = { kind: "preview"; pngBase64: string } | { kind: "retry" } | { kind: "open_preview"; previewId: string } | { kind: "close_preview" } | { kind: "archive"; requestId: string } | { kind: "stop"; requestId: string };
+export type KanbanExecutionReceipt = { kind: "preview"; pngBase64: string } | { kind: "retry" } | { kind: "open_preview"; previewId: string } | { kind: "close_preview" } | { kind: "archive"; requestId: string } | { kind: "stop"; requestId: string } | { kind: "message"; requestId: string };
 
-export type KanbanExecutionRequest = { kind: "preview"; workspaceId: string; board: string; nativeId: string; runId: string; attempt: number } | { kind: "retry"; workspaceId: string; board: string; nativeId: string; runId: string } | { kind: "open_preview"; workspaceId: string; board: string; nativeId: string; runId: string } | { kind: "close_preview"; workspaceId: string; board: string; nativeId: string; runId: string; previewId: string } | { kind: "archive"; workspaceId: string; board: string; nativeId: string; runId: string; submissionId: string } | { kind: "stop"; workspaceId: string; board: string; nativeId: string; runId: string; submissionId: string };
+export type KanbanExecutionRequest = { kind: "preview"; workspaceId: string; board: string; nativeId: string; runId: string; attempt: number } | { kind: "retry"; workspaceId: string; board: string; nativeId: string; runId: string } | { kind: "open_preview"; workspaceId: string; board: string; nativeId: string; runId: string } | { kind: "close_preview"; workspaceId: string; board: string; nativeId: string; runId: string; previewId: string } | { kind: "archive"; workspaceId: string; board: string; nativeId: string; runId: string; submissionId: string } | { kind: "stop"; workspaceId: string; board: string; nativeId: string; runId: string; submissionId: string } | { kind: "message"; workspaceId: string; board: string; nativeId: string; runId: string; submissionId: string; message: string };
 
 export type KanbanForecastEdit = {
 	workspaceId: string,
@@ -1362,6 +1414,20 @@ export type KanbanForecastRequest_Serialize = {
 	requestId: string,
 	basis: string,
 	ranges: KanbanForecastRanges_Serialize,
+};
+
+export type KanbanHeldWorkerReview = KanbanHeldWorkerReview_Serialize | KanbanHeldWorkerReview_Deserialize;
+
+export type KanbanHeldWorkerReview_Deserialize = {
+	runId: string,
+	reason: string,
+	unavailable?: string | null,
+};
+
+export type KanbanHeldWorkerReview_Serialize = {
+	runId: string,
+	reason: string,
+	unavailable: string | null,
 };
 
 export type KanbanIssue = {
@@ -1476,6 +1542,8 @@ export type KanbanTicketWorker_Deserialize = {
 	interactivePreviewRunId?: string | null,
 	archiveRunId?: string | null,
 	stopRunId?: string | null,
+	messageRunId?: string | null,
+	heldReview?: KanbanHeldWorkerReview_Deserialize | null,
 	archiveRequestId?: string | null,
 	archiveState?: string | null,
 	archiveReceipt?: KanbanArchiveReceipt | null,
@@ -1493,6 +1561,8 @@ export type KanbanTicketWorker_Serialize = {
 	interactivePreviewRunId: string | null,
 	archiveRunId: string | null,
 	stopRunId: string | null,
+	messageRunId: string | null,
+	heldReview: KanbanHeldWorkerReview_Serialize | null,
 	archiveRequestId: string | null,
 	archiveState: string | null,
 	archiveReceipt: KanbanArchiveReceipt | null,
@@ -2045,7 +2115,7 @@ export type PortableSettings_Deserialize = {
 	worker: WorkerPreferences_Deserialize,
 	budgets: BudgetPreferences_Deserialize,
 	memory: MemoryPreferences,
-	display: DisplayPreferences,
+	display: DisplayPreferences_Deserialize,
 	projectPreparation?: ProjectPreparationMode | null,
 	workerApplicationCapacity?: number | null,
 	reports?: ReportPreferences_Deserialize | null,
@@ -2058,7 +2128,7 @@ export type PortableSettings_Serialize = {
 	worker: WorkerPreferences_Serialize,
 	budgets: BudgetPreferences_Serialize,
 	memory: MemoryPreferences,
-	display: DisplayPreferences,
+	display: DisplayPreferences_Serialize,
 	projectPreparation?: ProjectPreparationMode,
 	workerApplicationCapacity?: number,
 	reports?: ReportPreferences_Serialize,
@@ -2079,6 +2149,8 @@ export type PresentationOffer_Deserialize = {
 	submissionId: string,
 	target: PresentationTarget,
 	reviewId?: string | null,
+	questionId?: string | null,
+	question?: PresentationQuestion | null,
 };
 
 export type PresentationOffer_Serialize = {
@@ -2086,25 +2158,35 @@ export type PresentationOffer_Serialize = {
 	submissionId: string,
 	target: PresentationTarget,
 	reviewId: string | null,
+	questionId: string | null,
+	question: PresentationQuestion | null,
 };
 
 export type PresentationOperation = { kind: "poll"; desktopId: string } | { kind: "leave"; desktopId: string } | { kind: "acknowledge"; desktopId: string; submissionId: string; status: PresentationAcknowledgment };
+
+export type PresentationQuestion = {
+	sessionId: string,
+	worker: string,
+	message: string,
+};
 
 export type PresentationState = PresentationState_Serialize | PresentationState_Deserialize;
 
 export type PresentationState_Deserialize = {
 	offer?: PresentationOffer_Deserialize | null,
+	displayedQuestion?: string | null,
 	automatic: boolean,
 	accepted: boolean,
 };
 
 export type PresentationState_Serialize = {
 	offer: PresentationOffer_Serialize | null,
+	displayedQuestion: string | null,
 	automatic: boolean,
 	accepted: boolean,
 };
 
-export type PresentationTarget = "manager" | "overview" | "today" | "kanban" | "reports" | "setup" | "health" | "settings" | "activity" | "activity_review";
+export type PresentationTarget = "manager" | "overview" | "today" | "kanban" | "reports" | "setup" | "health" | "settings" | "activity" | "activity_review" | "worker_question";
 
 export type ProjectCacheUse = "cold" | "warm";
 
