@@ -8,7 +8,7 @@
     }
   </header>
   @if (embedded() && plan(); as view) {
-    <p class="now"><strong>Current time</strong> <time [attr.datetime]="currentTime().iso">{{ currentTime().label }}</time> ({{ view.zone }})</p>
+    <p class="now"><strong>Current time</strong> · <time [attr.datetime]="currentTime().iso">{{ currentTime().label }}</time> ({{ view.zone }})</p>
   }
 </div>
 @if (!embedded()) { <p>Opening a ticket does not reserve a lane or start work.</p> }
