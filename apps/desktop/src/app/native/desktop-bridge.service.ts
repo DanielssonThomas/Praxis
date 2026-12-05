@@ -135,6 +135,7 @@ export class DesktopBridge {
   readonly unlockWorkspaceRegistry = commands.unlockWorkspaceRegistry;
   readonly createWorkspace = commands.createWorkspace;
   readonly workspaceRelocation = commands.workspaceRelocation;
+  readonly workspaceStorageReview = commands.workspaceStorageReview;
   readonly selectWorkspace = async (selection: Parameters<typeof commands.selectWorkspace>[0]) => {
     const result = await commands.selectWorkspace(selection);
     if (result.status === "ok") this.workspaceChange.update((revision) => revision + 1);

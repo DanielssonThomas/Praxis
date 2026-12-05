@@ -52,14 +52,16 @@ export class OperationObservationMolecule {
     const { operationId, stage } = this.observation();
     if (operationId.startsWith("operation_manager_skills_")) return "Manager skills";
     if (operationId.startsWith("operation_preparation_preference_")) return "Preparation preferences";
+    if (operationId.startsWith("operation_storage_review_")) return "Workspace storage observation";
     return stages[stage];
   });
   protected readonly status = computed<OperationStatus>(() => {
-    const { kind, nextAction, details } = this.observation();
+    const { kind, nextAction, details, operationId } = this.observation();
     return {
       ...states[kind],
       detail: details?.reason ? reasons[details.reason] : undefined,
-      nextAction: nextActions[nextAction],
+      nextAction: operationId.startsWith("operation_storage_review_") && nextAction === "approve"
+        ? "Review the observation in Workspace Settings." : nextActions[nextAction],
     };
   });
 }

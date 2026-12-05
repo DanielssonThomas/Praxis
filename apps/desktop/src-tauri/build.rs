@@ -60,6 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "unlock_workspace_registry",
         "create_workspace",
         "workspace_relocation",
+        "workspace_storage_review",
         "select_workspace",
         "choose_workspace_onboarding",
         "pick_workspace_root",

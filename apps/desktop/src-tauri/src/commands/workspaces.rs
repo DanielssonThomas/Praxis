@@ -2,6 +2,9 @@ use crate::models::project_knowledge::{ProjectKnowledgeRequest, ProjectKnowledge
 use crate::models::workflow_error::{WorkflowError, WorkflowErrorCode};
 use crate::models::workspace_discovery::{DiscoveryRequest, DiscoveryResult};
 use crate::models::workspace_relocation::{RelocationRequest, RelocationResult};
+use crate::models::workspace_storage_review::{
+    WorkspaceStorageReviewRequest, WorkspaceStorageReviewView,
+};
 use crate::models::workspaces::{
     ChooseWorkspaceOnboarding, CreateWorkspace, SelectWorkspace, WorkspaceRegistry,
 };
@@ -26,6 +29,17 @@ pub(crate) async fn workspace_relocation(
     request: RelocationRequest,
 ) -> Result<RelocationResult, WorkflowError> {
     workspace_relocation::execute(&client, &host, &sessions, request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn workspace_storage_review(
+    host: State<'_, ManagedHost>,
+    client: State<'_, HostClient>,
+    sessions: State<'_, OperatorSessions>,
+    request: WorkspaceStorageReviewRequest,
+) -> Result<WorkspaceStorageReviewView, WorkflowError> {
+    workspaces::review_storage(&client, &host, &sessions, request).await
 }
 
 #[tauri::command]

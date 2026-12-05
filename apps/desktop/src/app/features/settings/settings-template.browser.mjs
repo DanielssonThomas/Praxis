@@ -133,6 +133,41 @@ test("desktop appearance uses the legacy dark palette and restores a saved light
   assert.equal(await theme.inputValue(), "light");
 });
 
+test("Workspace Settings reviews one scoped storage pass and shows remaining observation", async t => {
+  const page = await open(t, { width: 900, height: 760 }, "workspace-storage-review", "#/settings", {
+    initialize: `(${installSettingsFixture})(); (${installWorkspaceRegistryFixture})();`,
+  });
+  await page.getByRole("button", { name: "Manage workspaces" }).click();
+  await page.getByRole("textbox", { name: "Workspace name" }).fill("Observed workspace");
+  await page.getByRole("button", { name: "Create workspace" }).click();
+  const receipt = { workspaceId: "workspace_1", receiptId: "operation_storage_review_fixture", digest: "a".repeat(64),
+    requestedAt: "2026-01-01T00:00:00.000Z", requestedBy: "principal_praxis_manager", state: "pending" };
+  await page.evaluate(receipt => {
+    const bridge = window.__TAURI_INTERNALS__;
+    const previous = bridge.invoke.bind(bridge);
+    window.storageFixtureDecisions = [];
+    bridge.invoke = async (command, args) => {
+      if (command !== "workspace_storage_review") return previous(command, args);
+      if (args.request.kind === "read") return { workspaceId: receipt.workspaceId, receipts: [receipt] };
+      window.storageFixtureDecisions.push(args.request.decision);
+      return { workspaceId: receipt.workspaceId, receipts: [{ ...receipt, state: "observed",
+        observation: { scanId: "fixture-scan", status: "scanning", measuredTargets: 1, totalTargets: 3 } }] };
+    };
+  }, receipt);
+  const openReview = page.getByRole("button", { name: "Review storage observations" });
+  await openReview.click();
+  const region = page.getByRole("region", { name: "Workspace storage observations" });
+  await region.getByText("Awaiting local review", { exact: true }).waitFor();
+  await region.getByText(receipt.requestedBy, { exact: true }).waitFor();
+  await region.getByRole("button", { name: "Approve observation pass" }).click();
+  await region.getByText("Observation pass recorded", { exact: true }).waitFor();
+  await region.getByText("1 of 3 targets measured · scanning", { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.storageFixtureDecisions), [{
+    workspaceId: receipt.workspaceId, receiptId: receipt.receiptId, digest: receipt.digest, choice: "approve",
+  }]);
+  assert.equal(await region.getByRole("button", { name: "Approve observation pass" }).count(), 0);
+});
+
 test("PAX-20 rejected preference does not present On demand as saved", async t => {
   const page = await open(t, { width: 800, height: 700 }, 'preference-read', '#/settings', {
     initialize: `(${installSettingsFixture})(); (${installWorkspaceRegistryFixture})();`,
