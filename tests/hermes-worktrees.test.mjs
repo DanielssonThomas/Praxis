@@ -215,7 +215,7 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
     syncBuiltinESMExports();
   `);
   async function open() {
-    const shell = bundledHost ? join(bundledHost, "node_modules", "@praxis", "shell", "dist", "cli.js") : "packages/shell/dist/cli.js";
+    const shell = bundledHost ? join(bundledHost, "app", "dist", "cli.js") : "packages/shell/dist/cli.js";
     const node = bundledHost ? join(bundledHost, "bin", "node.exe") : process.execPath;
     const child = spawn(node, [...(runtime ? [] : ["--import", pathToFileURL(preload).href]), shell], {
       env: {
