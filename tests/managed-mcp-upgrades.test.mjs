@@ -96,7 +96,25 @@ async function packagedEntry(t, directory, firstBuild) {
   };
   await writeBuild(firstBuild);
   const { managedMcpPackage } = await import(pathToFileURL(join(setup, "desktop-setup-mcp.mjs")).href);
-  return { entry, writeBuild, readPackage: managedMcpPackage };
+  const { inspectManagedMcpStartup } = await import(pathToFileURL(join(setup, "desktop-setup-runtime.mjs")).href);
+  return { entry, writeBuild, readPackage: managedMcpPackage, inspect: inspectManagedMcpStartup };
+}
+
+async function fixtureHermesRuntime(home) {
+  if (process.platform !== "win32") return { launcher: process.execPath, executable: process.execPath };
+  const checkout = join(home, "hermes-agent");
+  const bin = join(home, "bin");
+  const launcher = join(bin, "hermes.exe");
+  await Promise.all([checkout, bin].map(directory => mkdir(directory, { recursive: true })));
+  const releaseRoot = await realpath(checkout);
+  const key = createHash("sha256").update(releaseRoot).digest("hex").slice(0, 16);
+  const install = join(home, "installs", key);
+  const environment = join(install, "environments", "committed");
+  const executable = join(environment, "Scripts", "hermes.exe");
+  await mkdir(join(environment, "Scripts"), { recursive: true });
+  await Promise.all([writeFile(launcher, "fixture"), writeFile(executable, "fixture"),
+    writeFile(join(install, "facts.json"), JSON.stringify({ packages: { venv: { environment } } }))]);
+  return { launcher, executable, releaseRoot };
 }
 
 async function exerciseWindowsOwner(home, child, state, root, key) {
@@ -141,7 +159,7 @@ def exact_tick_lock(path):
   assert.equal(child.exitCode, 0);
 }
 
-test("the exact detached MCP reports its loaded build across same and different package paths", { timeout: 30_000 }, async (t) => {
+test("Setup verifies the detached MCP build across same and different package paths", { timeout: 30_000 }, async (t) => {
   const home = await realpath(await mkdtemp(join(tmpdir(), "praxis-mcp-loaded-build-")));
   const root = join(home, "setup");
   await mkdir(managerHome(root), { recursive: true });
@@ -153,14 +171,15 @@ test("the exact detached MCP reports its loaded build across same and different 
     await stopProcess(child);
     await rm(home, { recursive: true, force: true, maxRetries: 3 });
   });
-  const state = { ...await newConnection(process.execPath, "praxis-manager", false), prepared: true, installWorker: false,
+  const runtime = await fixtureHermesRuntime(join(home, "hermes"));
+  const state = { ...await newConnection(runtime.launcher, "praxis-manager", false), prepared: true, installWorker: false,
     managerModelReady: true };
   await writeFile(join(root, "connection.json"), JSON.stringify(state));
   await writeAuthority(root, state);
   const authority = join(root, "authority.json");
   const originalAuthority = await readFile(authority, "utf8");
   const key = createHash("sha256").update(state.operatorToken).digest("hex");
-  const kanban = managedKanbanEnvironment(root, state, process.execPath);
+  const kanban = managedKanbanEnvironment(root, state, runtime.executable, runtime.releaseRoot);
   const principal = "principal_praxis_manager";
   const binding = managerOwnerBinding(authority, join(root, "operations.sqlite"), kanban.PRAXIS_KANBAN_WORKTREE_IDENTITY, principal);
   const endpoint = `http://127.0.0.1:${state.mcpPort}/mcp`;
@@ -178,6 +197,7 @@ test("the exact detached MCP reports its loaded build across same and different 
     return status.state === "current" && status;
   }, "The authenticated old package did not become ready", 8000);
   assert.equal(original.evidence.pid, child.pid);
+  assert.equal(await same.inspect(root, state), "current", "Setup must verify the same runtime binding as the desktop host.");
 
   await same.writeBuild(newBuild);
   const replaced = await same.readPackage();
@@ -187,6 +207,9 @@ test("the exact detached MCP reports its loaded build across same and different 
     const stale = await observe(candidate);
     assert.deepEqual(stale, { state: "stale", evidence: original.evidence });
   }
+  assert.equal(await same.inspect(root, state), "stale");
+  assert.equal(await separate.inspect(root, state), "stale");
+  assert.equal(await same.inspect(root, { ...state, operatorToken: "z".repeat(43) }), "blocked");
   assert.deepEqual(await observe(before, "1".repeat(64)), { state: "blocked" });
   assert.equal(child.exitCode, null, "Readiness checks must preserve the older listener.");
 
@@ -203,6 +226,7 @@ test("the exact detached MCP reports its loaded build across same and different 
   assert.equal(current.evidence.pid, child.pid);
   assert.notEqual(current.evidence.instance, original.evidence.instance);
   assert.deepEqual(await observe(moved), current, "Ordinary readiness reuses the compatible listener.");
+  assert.equal(await separate.inspect(root, state), "current");
   assert.equal(await readFile(authority, "utf8"), originalAuthority);
 });
 
