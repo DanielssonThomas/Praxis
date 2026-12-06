@@ -12,7 +12,7 @@ import { readSettings } from "@praxis/settings";
 import { z } from "zod";
 import { ManagerConversation, confirmedManagerTurn } from "./manager-conversation.js";
 import type { WorkspaceInitReceipt } from "./manager-conversation.js";
-import type { ManagerBriefing } from "./manager-briefing.js";
+import { briefingConfirmation, type ManagerBriefing } from "./manager-briefing.js";
 import { ManagerInitError, ManagerOnboarding, workspaceInitSkill } from "./manager-onboarding.js";
 import type { ManagerInitDependencies } from "./manager-onboarding.js";
 import { splitManagerReferences, unavailableManagerResources } from "./manager-resources.js";
@@ -28,6 +28,7 @@ const route = "/api/manager/turn";
 const resetRoute = "/api/manager/reset";
 const briefingRoute = "/api/manager/briefing";
 const replaceRoute = "/api/manager/replace";
+const briefingConfirmRoute = "/api/manager/briefing/confirm";
 const skillCatalogRoute = "/api/manager/catalog/skills";
 const toolCatalogRoute = "/api/manager/catalog/tools";
 const requestSchema = z.strictObject({
@@ -222,7 +223,8 @@ export function managerForegroundFromEnv(
   const serve = async (request: IncomingMessage, response: ServerResponse): Promise<boolean> => {
     const catalogKind = request.url === skillCatalogRoute ? "skills" : request.url === toolCatalogRoute ? "tools" : undefined;
     const replace = request.url === replaceRoute;
-    if (request.url !== route && request.url !== resetRoute && !replace && request.url !== briefingRoute && !catalogKind) return false;
+    if (request.url !== route && request.url !== resetRoute && !replace && request.url !== briefingRoute &&
+        request.url !== briefingConfirmRoute && !catalogKind) return false;
     const selected = await selectedRuntime();
     if (!selected || !guard) {
       sendError(response, 503, "Configure the local operator and named Hermes manager.");
@@ -251,6 +253,28 @@ export function managerForegroundFromEnv(
       return true;
     }
     const conversation = new ManagerConversation(settingsFile + ".manager.sqlite", profile);
+    if (request.url === briefingConfirmRoute) {
+      if (request.method !== "POST") {
+        response.setHeader("Allow", "POST");
+        sendError(response, 405, "Confirm an exact Manager briefing proposal with POST.");
+        return true;
+      }
+      try {
+        const input = briefingConfirmation.safeParse(await readOperatorJson(request));
+        if (!input.success) {
+          sendError(response, 400, "Supply the exact Manager briefing proposal and generation.");
+          return true;
+        }
+        const receipt = await briefing?.confirm(profile, conversation, await resetScope(profile), input.data);
+        if (!receipt) throw new ManagerResetScopeError();
+        response.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
+        }).end(JSON.stringify(receipt));
+      } catch {
+        sendError(response, 409, "Review the current Manager briefing before confirming its proposal.");
+      }
+      return true;
+    }
     if (request.url === briefingRoute) {
       if (request.method !== "GET") {
         response.setHeader("Allow", "GET");
@@ -258,7 +282,7 @@ export function managerForegroundFromEnv(
         return true;
       }
       try {
-        const view = await briefing?.read(profile, conversation) ?? { availability: "unconfigured" };
+        const view = await briefing?.read(profile, conversation, () => resetScope(profile)) ?? { availability: "unconfigured" };
         response.writeHead(200, {
           "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
         }).end(JSON.stringify(view));
@@ -398,10 +422,15 @@ export function managerForegroundFromEnv(
       const handoverScope = pendingHandover ? await resetScope(profile) : undefined;
       if (pendingHandover && handoverScope?.binding !== pendingHandover.binding) throw new ManagerResetScopeError();
       const briefingContext = await briefing?.capture(profile).catch(() => undefined);
+      const verifiedBriefingActivity = () => {
+        try {
+          briefingContext?.scope.verify();
+          return briefingContext?.scope;
+        } catch { return; }
+      };
       let turn = conversation.beginTurn(session.id, turnId, prompt, briefingContext?.scope);
       if (turn.kind === "busy" && await settlePending(runtime, conversation)) {
-        const current = await briefingContext?.scope.verify().then(() => briefingContext.scope).catch(() => undefined);
-        turn = conversation.beginTurn(session.id, turnId, prompt, current);
+        turn = conversation.beginTurn(session.id, turnId, prompt, verifiedBriefingActivity());
       }
       if (turn.kind === "busy") {
         sendError(response, 423, "Wait for the current Manager turn to settle.");
@@ -439,8 +468,7 @@ export function managerForegroundFromEnv(
           }
           throw error;
         }
-        const current = await briefingContext?.scope.verify().then(() => briefingContext.scope).catch(() => undefined);
-        conversation.recordRun(turnId, assignment, current);
+        conversation.recordRun(turnId, assignment, verifiedBriefingActivity());
       }
     } catch (error) {
       if (response.destroyed) return true;

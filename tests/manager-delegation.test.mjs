@@ -22,10 +22,15 @@ import { delegationRequest } from '../packages/shell/dist/task-approval.js';
 import { gitDirectoryAnchor, readGitLayout } from "../packages/shell/dist/git-layout.js";
 import { HermesWorktreeService } from "../packages/shell/dist/hermes-worktrees.js";
 import { resolveManagerResource } from "../packages/shell/dist/manager-resources.js";
-import { OverviewService } from "../packages/shell/dist/overview-server.js";
+import { OverviewService, overviewRoutesFromEnv } from "../packages/shell/dist/overview-server.js";
 import { workerApplicationSource } from "../packages/shell/dist/worker-worktree-git.js";
 import { createDailyPlanDelegation, localDelegationActor, managerDelegationRoutesFromEnv } from "../packages/shell/dist/manager-delegation.js";
 import { ManagerWorkflow } from "../packages/shell/dist/manager-workflow.js";
+import { ManagerBriefing } from "../packages/shell/dist/manager-briefing.js";
+import { ManagerConversation } from "../packages/shell/dist/manager-conversation.js";
+import { managerForegroundFromEnv } from "../packages/shell/dist/manager-foreground.js";
+import { foregroundResetScope } from "../packages/shell/dist/manager-reset.js";
+import { workspaceRoutesFromEnv } from "../packages/shell/dist/workspaces.js";
 import { managedKanbanEnvironment } from "../scripts/desktop-setup-runtime.mjs";
 import { observeGitHubWorkflow } from "../packages/shell/dist/workflow-evidence.js";
 import { until } from "./runtime/hermes-fixture.mjs";
@@ -184,7 +189,7 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
   const payload = { kind: "create", workspaceId, submissionId: randomUUID(), repositoryId, checkoutId,
     base: "refs/heads/trunk", objective: "Change the fixture marker", acceptance: ["Keep the marker one line."],
     ownedPaths: ["marker.txt"], dependencies: ["Local fixture checkout."], uncertainties: [] };
-  return { store, request, approvals, board, workspaceId, addWorkspace, profile, second, tokenFor, mcpUrl, mcp, authority, workers, digest, payload, configure, enrollment, runtime, database, workflows, git,
+  return { store, request, approvals, board, workspaceId, addWorkspace, profile, second, tokenFor, mcpUrl, mcp, authority, workers, digest, operator, payload, configure, enrollment, runtime, database, workflows, git,
     discoveryPrincipal, managedBoard, managedKanban, repository, layout,
     currentGrants: () => grants,
     excludeTerminal() { terminalGit = false; },
@@ -1963,6 +1968,167 @@ test("Daily plan qualifies two named lanes without changing the Manager profile"
   ]);
   assert.ok(timeline[0].startedAt < timeline[1].startedAt && timeline[1].startedAt < timeline[0].endedAt);
   assert.ok(timeline[1].endedAt < timeline[2].startedAt && timeline[1].endedAt < timeline[0].endedAt);
+});
+
+test("exact briefing consent reuses one existing held-card Activity review across restart", { timeout: 30_000 }, async (t) => {
+  let cleanup;
+  t.after(() => cleanup?.());
+  const f = await fixture(t);
+  const { workspaceId, board } = f;
+  const root = f.store.workspaces.requireSelected(workspaceId).root;
+  for (const name of ["cache", "knowledge", "state", "artifacts"]) await mkdir(join(root, "praxis", name));
+  board.intakeBoard = "fixture-intake-board";
+  const nativeId = "t_aabb1234";
+  const title = "Review approved plan marker";
+  const requirements = "Keep the exact original ticket.";
+  const { id: intakeKey } = f.store.ticketIntake.reserve(board.intakeBoard, { workspaceId, requestId: "intake-briefing", title, requirements });
+  assert.ok(f.store.ticketIntake.bind(intakeKey, nativeId, true));
+  board.triageOwner = {
+    preparedCapability: async () => ({ available: true }), checkoutIdentity: async () => "a".repeat(16) + ":" + "b".repeat(32),
+  };
+  board.readIntake = (key, expected) => key === intakeKey ? {
+    nativeId, status: "blocked", assignee: null, started: false, task: { id: "task_original_held", title },
+    contentMatches: expected?.title === title && expected.body === requirements,
+  } : undefined;
+  assert.equal((await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name })).status, 200);
+  const revision = (await f.git("rev-parse", "HEAD")).stdout.trim();
+  const planPath = join(dirname(f.database), "daily-plan-dispatch.json");
+  const plan = { version: 1, enabled: true, workspaceId, zone: "UTC", opensAt: new Date(Date.now() - 60_000).toISOString(),
+    closesAt: new Date(Date.now() + 60 * 60_000).toISOString(), lane: f.profile.name,
+    budget: { period: "fixture-local-day", currency: "USD", allowanceMicros: 5000 },
+    tickets: [{ ticketId: board.intakeBoard + ":" + nativeId, repositoryId: f.payload.repositoryId, checkoutId: f.payload.checkoutId,
+      base: f.payload.base, revision, paths: ["marker.txt"], acceptance: ["Preserve the original scope."],
+      priority: 1, minutes: 1, costMicros: 2500 }] };
+  await writeFile(planPath, JSON.stringify(plan));
+  const settings = process.env.PRAXIS_CONFIG_FILE;
+  await writeFile(join(dirname(settings), "manager-briefing.json"), JSON.stringify(
+    { version: 1, workspaceId, zone: "Europe/Mariehamn", afterDayChange: false, inactivityMinutes: 20 }));
+  const profile = "praxis-manager";
+  const gateway = "http://127.0.0.1:9/p/" + profile;
+  const gatewayKey = "fixture-briefing-manager-key";
+  const principalId = "principal_briefing_manager";
+  const managerGrant = { principalId, tokenDigest: "a".repeat(64), taskIds: [], sessions: [], actionKinds: [] };
+  const replacedGrant = { ...managerGrant, tokenDigest: "c".repeat(64) };
+  const unrelated = { ...managerGrant, principalId: "principal_unrelated_reader", tokenDigest: "e".repeat(64) };
+  await f.configure([managerGrant]);
+  const savedPrincipal = process.env.PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID;
+  process.env.PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID = principalId;
+  const savedOrigin = process.env.PRAXIS_HERMES_ORIGIN;
+  const savedKey = process.env.PRAXIS_HERMES_API_KEY;
+  process.env.PRAXIS_HERMES_ORIGIN = gateway;
+  process.env.PRAXIS_HERMES_API_KEY = gatewayKey;
+  const workspaces = workspaceRoutesFromEnv();
+  let host;
+  cleanup = async () => {
+    await host?.close();
+    workspaces.close();
+    if (savedOrigin === undefined) delete process.env.PRAXIS_HERMES_ORIGIN;
+    else process.env.PRAXIS_HERMES_ORIGIN = savedOrigin;
+    if (savedKey === undefined) delete process.env.PRAXIS_HERMES_API_KEY;
+    else process.env.PRAXIS_HERMES_API_KEY = savedKey;
+    if (savedPrincipal === undefined) delete process.env.PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID;
+    else process.env.PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID = savedPrincipal;
+  };
+  const initialScope = await workspaces.resetScope();
+  const ledger = new ManagerConversation(settings + ".manager.sqlite", profile);
+  const sessionId = ledger.current().id;
+  const briefingScope = { workspaceId, anchor: initialScope.binding };
+  const last = { schemaVersion: 1, taskId: "task_foreground_manager", sessionId, runId: "run_briefing_fixture" };
+  ledger.beginTurn(sessionId, "prior", "Prior fixture activity", briefingScope);
+  ledger.recordRun("prior", last, briefingScope, Date.now() - 3_600_000);
+  ledger.settleRun(last);
+  let beforeReview;
+  const open = async () => {
+    const overview = await overviewRoutesFromEnv(undefined, undefined, undefined, {
+      preview: () => f.runtime.dailyDispatchPreview(),
+      confirm: (draft) => f.runtime.confirmDailyDispatch(draft),
+      request: ({ planned, revision, profile: _profile, ...draft }, submissionId, store, database, verify, commit) =>
+        createDailyPlanDelegation(draft, planned, revision, submissionId, store, database, verify, {
+          workers: f.workers, reviewHeldTicket: (id, ticket) => f.runtime.reviewHeldTicket(id, ticket),
+        }, commit),
+    });
+    const briefing = new ManagerBriefing(settings, {
+      async scope() {
+        const { binding, handover, verify } = await workspaces.resetScope();
+        return { workspaceId: handover.workspaceId, anchor: binding, repositoryCount: handover.repositories,
+          initialization: handover.initialization, verify };
+      },
+      preview: () => f.runtime.dailyDispatchPreview(),
+      review: {
+        ...overview.briefingReview,
+        async request(...args) {
+          await beforeReview?.();
+          return overview.briefingReview.request(...args);
+        },
+      },
+    });
+    const foreground = managerForegroundFromEnv(settings, undefined, undefined, undefined, undefined, undefined, workspaces.resetScope, undefined, briefing);
+    const server = createServer(async (request, response) => {
+      if (!await foreground.serve(request, response)) response.writeHead(404).end();
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    return {
+      origin: "http://127.0.0.1:" + server.address().port,
+      async close() {
+        server.closeAllConnections();
+        await new Promise((resolve) => server.close(resolve));
+        overview.close();
+      },
+    };
+  };
+  host = await open();
+  const request = (path, body) => fetch(host.origin + path, { method: body === undefined ? "GET" : "POST",
+    headers: { authorization: `Bearer ${f.operator}`, origin: host.origin, "content-type": "application/json" },
+    body: JSON.stringify(body) });
+  const proposal = async () => (await (await request("/api/manager/briefing")).json()).proposal;
+  const input = ({ proposalId, previewId, generation }) => ({ decision: "yes", proposalId, previewId, generation });
+  const consent = (body) => request("/api/manager/briefing/confirm", body);
+  const before = await proposal();
+  assert.equal(before.ticketId, board.intakeBoard + ":" + nativeId);
+  assert.equal((await consent({ ...input(before), generation: "0".repeat(64) })).status, 409);
+  const reset = await foregroundResetScope(settings, profile,
+    createHash("sha256").update(gateway).update("\0").update(gatewayKey).digest("hex"), workspaces.resetScope);
+  assert.equal(ledger.reset({ key: "fresh-review", generation: before.generation }, reset).kind, "completed");
+  assert.equal((await consent(input(before))).status, 409);
+
+  const current = await proposal();
+  await writeFile(planPath, JSON.stringify({ ...plan, closesAt: new Date(Date.now() - 1_000).toISOString() }));
+  assert.equal((await consent(input(current))).status, 409);
+  await writeFile(planPath, JSON.stringify(plan));
+  const originalAuthority = input(await proposal());
+  await f.configure([managerGrant, unrelated]);
+  assert.deepEqual(input(await proposal()), originalAuthority, "Unrelated grants leave the displayed proposal unchanged");
+  await f.configure([replacedGrant, unrelated]);
+  assert.equal((await consent(originalAuthority)).status, 409, "The old proposal cannot authorize a review under a replaced Manager grant");
+  assert.equal(f.store.managerDelegations.forWorkspace(workspaceId).length, 0);
+  const replacement = input(await proposal());
+  assert.notEqual(replacement.proposalId, originalAuthority.proposalId);
+  await f.configure([unrelated]);
+  assert.equal(await proposal(), null, "A removed named Manager grant cannot offer a fresh approval");
+  assert.equal((await consent(replacement)).status, 409);
+  await f.configure([replacedGrant, unrelated]);
+  beforeReview = () => f.configure([managerGrant, unrelated]);
+  assert.equal((await consent(replacement)).status, 409, "A Manager grant replaced during admission cannot create Activity");
+  assert.equal(f.store.managerDelegations.forWorkspace(workspaceId).length, 0);
+  beforeReview = undefined;
+  await f.configure([replacedGrant, unrelated]);
+  const exact = input(await proposal());
+  const responses = await Promise.all([consent(exact), consent(exact)]);
+  assert.deepEqual(responses.map(({ status }) => status), [200, 200]);
+  const accepted = await responses[0].json();
+  assert.deepEqual(await responses[1].json(), accepted);
+  assert.equal(f.store.managerDelegations.forWorkspace(workspaceId).length, 1);
+  const review = await f.approvals.inspect(accepted.requestId);
+  assert.equal(review.state, "attention");
+  assert.equal(review.heldTicket.title, title);
+  assert.equal(f.store.dailyPlanReservations.get(accepted.requestId), undefined);
+  assert.deepEqual(board.submissions, []);
+  await host.close();
+  host = await open();
+  await f.configure([{ ...replacedGrant, tokenDigest: "d".repeat(64) }, unrelated]);
+  assert.deepEqual(await (await consent(exact)).json(), accepted, "An already committed receipt replays after replacement without another request");
+  assert.equal(f.store.managerDelegations.forWorkspace(workspaceId).length, 1);
 });
 
 test("Daily plan approval holds one native dispatch through loss and restart", { timeout: 30_000 }, async (t) => {
