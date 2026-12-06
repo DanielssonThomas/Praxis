@@ -92,7 +92,8 @@ export async function recoverIdleManagedMcp({ root, state, python, releaseRoot, 
   const helper = fileURLToPath(new URL("./hermes-managed-mcp-owner.py", import.meta.url));
   const invoke = async (operation, expected) => {
     const processCall = run(python, ["-I", "-B", helper], { windowsHide: true, timeout: 14_000, maxBuffer: 8_192,
-      env: { ...hermesEnvironment(state.sharedCodexHome), HERMES_KANBAN_HOME: board.boardHome, HERMES_INSTALL_ROOT: releaseRoot },
+      env: { ...hermesEnvironment(state.sharedCodexHome ?? board.boardHome), HERMES_KANBAN_HOME: board.boardHome,
+        ...(releaseRoot && { HERMES_INSTALL_ROOT: releaseRoot }) },
     });
     processCall.child.stdin.on("error", () => {});
     processCall.child.stdin.end(JSON.stringify({ operation, expected, node: process.execPath, port: state.mcpPort, board, environment, key }));

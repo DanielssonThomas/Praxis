@@ -162,7 +162,7 @@ def pause_intent(profile):
     return "external"
 
 
-def owner_observation(home, name, board_home, lock, expected, port, runtime=None):
+def owner_observation(home, name, board_home, lock, expected, port, runtime=None, standalone=True):
     profile = physical(home / "profiles" / name, True)
     if os.path.lexists(home / "ESTOP"):
         raise ValueError("An existing fleet-wide pause is active.")
@@ -178,7 +178,7 @@ def owner_observation(home, name, board_home, lock, expected, port, runtime=None
         default_assignee = kanban.get("default_assignee")
         routing = fingerprint(json.dumps({key: value for key, value in kanban.items() if key != "dispatch_in_gateway"},
                                          sort_keys=True, separators=(",", ":")))
-        if (type(dispatch) is not bool or config.get("gateway", {}).get("standalone") is not True or
+        if (type(dispatch) is not bool or (standalone and config.get("gateway", {}).get("standalone") is not True) or
                 config.get("kanban", {}).get("auto_decompose") is not False):
             raise ValueError("The managed standalone profile cannot be verified.")
         paused = pause_intent(profile)

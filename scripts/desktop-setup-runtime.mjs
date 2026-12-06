@@ -380,20 +380,22 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
       (await managedMcpPackage())?.build === mcpPackage?.build;
   }
   async function recoverPreviousMcp(peer) {
-    if (process.platform !== "win32" || !["legacy", "stale"].includes(peer.state) || !state.sharedCodexHome ||
-        !state.installWorker || !state.workerModelReady || !releaseRoot || activating || dispatcherPlacement.pending) return false;
+    if (process.platform !== "win32" || !["legacy", "stale"].includes(peer.state) ||
+        !state.installWorker || !state.workerModelReady || activating || dispatcherPlacement.pending) return false;
     const runtime = approvedDispatcherWorkerRuntime(root, state);
     if (runtime === null) return false;
-    const python = await hermesPython(state.sharedCodexHome, [binary]);
+    const python = await hermesPython(state.sharedCodexHome ?? managerHome(root), [binary]);
     if (!python) return false;
-    const verifiedProfiles = () => Promise.all([state.managerProfile, workerProfile].map(profile => ownsSharedCodexProfile(state, profile)));
-    if (!(await verifiedProfiles()).every(Boolean)) return false;
-    const board = { home: state.sharedCodexHome, boardHome: managerHome(root), profiles: { manager: state.managerProfile, worker: workerProfile },
+    const verifiedProfiles = async () => !sharedCodex || (await Promise.all([state.managerProfile, workerProfile]
+      .map(profile => ownsSharedCodexProfile(state, profile)))).every(Boolean);
+    if (!await verifiedProfiles()) return false;
+    const board = { ...(sharedCodex ? { home: state.sharedCodexHome } : { managerHome: managerHome(root), workerHome: workerHome(root) }),
+      boardHome: managerHome(root), profiles: { manager: state.managerProfile, worker: workerProfile },
       ports: { manager: state.manager.port, worker: state.worker.port }, ...(runtime && { workerRuntime: runtime }) };
     const { PRAXIS_HERMES_API_KEY: _dynamicGatewayKey, ...ownerEnvironment } = environment;
     return recoverIdleManagedMcp({ root, state, python, releaseRoot, board, environment: ownerEnvironment, key: operatorDigest, observed: peer, observe: observeMcp,
       async verify() {
-        return await verifiedStartup() && (await verifiedProfiles()).every(Boolean) &&
+        return await verifiedStartup() && await verifiedProfiles() &&
           !activation?.pending() && !desktopDispatcherPlacement(root, state).pending &&
           approvedDispatcherWorkerRuntime(root, state)?.identity === runtime?.identity;
       },

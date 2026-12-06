@@ -106,10 +106,52 @@ def idle_board(state):
                     for role in ("manager", "worker")))
 
 
+def dedicated_board(native, manager_owner, request):
+    board_home = physical(request["boardHome"], True)
+    manager_home = physical(request["managerHome"], True)
+    worker_home = physical(request["workerHome"], True)
+    if manager_home != board_home or worker_home == manager_home:
+        return None
+    lock = physical(board_home / "kanban" / ".dispatcher.lock")
+    family, claims, queues, _ = native["prepared_board_family"](board_home)
+    manager = manager_owner["run"]({"operation": "observe", "home": str(manager_home), "profile": request["profiles"]["manager"]})
+    if not manager or manager["state"] != "served" or not manager["idle"]:
+        return None
+    live = native["get_running_pid_identity_strict"](manager_home / "gateway.pid")
+    if not live or listener(request["ports"]["manager"]) != live[0]:
+        return None
+    manager_process = psutil.Process(live[0])
+    manager_env = manager_process.environ()
+    gateway = native["identify_gateway"](manager_home)
+    work = native["query_gateway_control"](manager_home, "active-work", params={})
+    manager_binding = native["fingerprint"](live[0], live[1], gateway.get("instance_id")) if gateway else None
+    if (manager_binding != manager["incarnation"] or not work or work.get("pid") != live[0] or work.get("active_agents") != 0
+            or manager_process.create_time() != live[1] or physical(manager_env.get("HERMES_KANBAN_HOME", ""), True) != board_home
+            or manager_env.get("HERMES_KANBAN_DB")):
+        return None
+    worker, worker_dispatches, worker_live = native["owner_observation"](
+        worker_home, request["profiles"]["worker"], board_home, lock, None, request["ports"]["worker"],
+        request.get("workerRuntime"), standalone=False,
+    )
+    if not worker_live or worker_live[0] == live[0] or listener(request["ports"]["worker"]) != worker_live[0]:
+        return None
+    manager_dispatches = any(Path(item.path) == lock for item in manager_process.open_files())
+    if not native["_is_gateway_runtime_lock_active_strict"](lock) or manager_dispatches == worker_dispatches:
+        return None
+    return {"board": family, "claims": claims, "verifiedIdle": True, "queue": native["fingerprint"](queues),
+            "dispatcher": "manager" if manager_dispatches else "worker", "manager": {**manager, "state": "ready"},
+            "worker": worker}
+
+
 def retire(request):
     native = runpy.run_path(str(Path(__file__).with_name("hermes-dispatcher-transfer.py")))
     board_request = request["board"]
-    original = native["observe"](board_request)
+    if "workerHome" in board_request:
+        manager_owner = runpy.run_path(str(Path(__file__).with_name("hermes-manager-owner.py")))
+        observe_board = lambda: dedicated_board(native, manager_owner, board_request)
+    else:
+        observe_board = lambda: native["observe"](board_request)
+    original = observe_board()
     runtime = board_request.get("workerRuntime")
     if not idle_board(original) or (runtime and original["worker"].get("runtime") != runtime["identity"]):
         return False
@@ -119,7 +161,7 @@ def retire(request):
     with ExitStack() as locks:
         for path in sorted(paths):
             locks.enter_context(native["exact_tick_lock"](path))
-        if native["observe"](board_request) != original:
+        if observe_board() != original:
             return False
         pid = request["expected"]["pid"]
         with process_handle(pid, terminate=True) as handle:
@@ -129,7 +171,7 @@ def retire(request):
             # Keep the verified kernel handle across termination so PID reuse cannot redirect it.
             if not kernel.TerminateProcess(handle, 0) or kernel.WaitForSingleObject(handle, 3000) != 0:
                 return False
-        return native["observe"](board_request) == original
+        return observe_board() == original
 
 
 def run(request):
