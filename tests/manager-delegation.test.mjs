@@ -531,6 +531,7 @@ async function heldResumeFixture(t, blockKind = "needs_input") {
 test("an exact pending answer needs a fresh review before the settled Worker can continue", async (t) => {
   const f = await heldResumeFixture(t);
   f.board.intakeBoard = "fixture-intake-board";
+  f.board.observeReviewedMessage = () => undefined;
   const card = f.worker.native.taskId;
   const questionId = "event_" + "a".repeat(64);
   const replyId = "event_message_" + "b".repeat(64);
@@ -538,7 +539,8 @@ test("an exact pending answer needs a fresh review before the settled Worker can
   const question = "Proceed with the scoped change?";
   const answer = "Proceed with the exact fixture marker.";
   const scopeDigest = "d".repeat(64);
-  const claim = "c".repeat(64);
+  const priorNativeClaim = "fixture prior claim";
+  const claim = hash(priorNativeClaim);
   const boardIdentity = workerReviewBoardIdentity(f.boardPath);
   const reason = `Waiting for an answer to ${questionId}.`;
   const blockedQuestion = { ...f.held.triage, reason, questionId, claim };
@@ -609,6 +611,7 @@ test("an exact pending answer needs a fresh review before the settled Worker can
     await assert.rejects(() => activity.decide(decision), { code: "already_decided" });
   } finally { restarted.close(); restartedStore.close(); }
   assert.equal(f.calls.length, 1);
+  assert.ok(f.calls[0].scope.guidance.includes(`phase progress, replyId ${replyId}`));
   const { boardPath: _path, ...heldScope } = f.held.triage;
   assert.deepEqual({ ...f.calls[0].scope, guidance: undefined }, {
     ...heldScope, board: f.boardPath, reason, card, prior: 2,
@@ -616,6 +619,53 @@ test("an exact pending answer needs a fresh review before the settled Worker can
     priorClaim: claim, questionId, replyId, answer, guidance: undefined,
   });
   assert.equal(f.store.workerWorktrees.reportingOwner(f.worker.requestId), owner);
+  const grant = { principalId: `principal_managed_${owner}`, tokenDigest: hash(f.tokenFor(f.profile.name)),
+    taskIds: [f.worker.taskId], sessions: [f.worker.sessionId], actionKinds: [] };
+  const successorNativeClaim = "fixture successor claim";
+  const publishSuccessor = (run) => {
+    f.board.observed = { taskId: card, status: "running", runId: String(run), activeRunId: String(run), workerSettled: false };
+    f.board.reviewedMessageClaim = () => ({ board: f.boardPath, card, run, claim: hash(successorNativeClaim) });
+  };
+  const next = new DatabaseSync(f.boardPath);
+  try {
+    next.exec(`CREATE TABLE task_runs (id INTEGER,task_id TEXT,status TEXT,outcome TEXT,ended_at INTEGER,claim_lock TEXT);
+      CREATE TABLE tasks (id TEXT,status TEXT,current_run_id INTEGER,claim_lock TEXT,claim_expires INTEGER)`);
+    next.prepare("INSERT INTO task_runs VALUES (?,?,?, ?,?,?)").run(2, card, "blocked", "blocked", 1, priorNativeClaim);
+    next.prepare("INSERT INTO task_runs VALUES (?,?,?, ?,?,?)").run(3, card, "running", null, null, successorNativeClaim);
+    next.prepare("INSERT INTO tasks VALUES (?, ?, ?, ?, unixepoch()+60)").run(card, "running", 3, successorNativeClaim);
+    publishSuccessor(3);
+    assert.equal(f.runtime.questions.mayAcknowledge(grant, f.worker.sessionId, replyId), true);
+    assert.equal(f.runtime.questions.mayAcknowledge({ ...grant, principalId: "principal_foreign_fixture" }, f.worker.sessionId, replyId), false);
+    const mcp = createPraxisMcpServer({ store: f.store, managedReporting: true, grants: f.currentGrants(), managedQuestions: f.runtime.questions });
+    mcp.listen(0, "127.0.0.1");
+    await once(mcp, "listening");
+    const client = new Client({ name: "exact-continuation-ack", version: "1.0.0" });
+    try {
+      await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${mcp.address().port}/mcp`),
+        { requestInit: { headers: { authorization: `Bearer ${f.tokenFor(f.profile.name)}` } } }));
+      const params = { sessionId: f.worker.sessionId, phase: "progress", replyId, message: "I read the answer.",
+        occurredAt: new Date().toISOString(), submissionId: "event_ack_continuation_fixture" };
+      const send = () => client.callTool({ name: "report_worker", arguments: params });
+      assert.equal(f.runtime.questions.delivery(questionId), "queued");
+      const { event, write } = (await send()).structuredContent;
+      assert.equal(write, "inserted");
+      assert.equal(event.details.acknowledgesReply, replyId);
+      assert.equal(event.details.acknowledgementScope.run, 3);
+      assert.equal(event.details.acknowledgementScope.claim, hash(successorNativeClaim));
+      assert.equal(f.runtime.questions.delivery(questionId), "worker_acknowledged");
+      assert.equal((await send()).structuredContent.event.id, event.id);
+      next.prepare("UPDATE task_runs SET status='failed', outcome='failed', ended_at=2 WHERE id=3").run();
+      next.prepare("INSERT INTO task_runs VALUES (?,?,?, ?,?,?)").run(4, card, "running", null, null, successorNativeClaim);
+      next.prepare("UPDATE tasks SET current_run_id=4 WHERE id=?").run(card);
+      publishSuccessor(4);
+      assert.equal((await send()).isError, true, "A later claim cannot acknowledge the first successor's answer");
+      assert.equal(f.store.getEvent(event.id).details.acknowledgementScope.run, 3);
+    } finally {
+      await client.close();
+      mcp.closeAllConnections();
+      await new Promise(resolve => mcp.close(resolve));
+    }
+  } finally { next.close(); }
   assert.equal(f.store.workerWorktrees.latestQuestionReply(questionId).requestId, replyId);
   assert.deepEqual(f.store.eventsFor("action_message_" + "b".repeat(64)), []);
   assert.equal(f.board.submissions.length, 1);
