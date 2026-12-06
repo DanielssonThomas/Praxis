@@ -16,7 +16,8 @@ pub(super) fn hold_runtime_folder(path: &Path) -> Result<Vec<File>, IpcError> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW,
+        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        GetDriveTypeW,
     };
 
     const DRIVE_FIXED: u32 = 3;
@@ -71,6 +72,7 @@ mod tests {
         assert!(std::fs::rename(&chosen, &renamed).is_err());
         assert!(chosen.is_dir());
         drop(handles);
-        std::fs::rename(&chosen, &renamed).expect("rename works after the approval releases its handles");
+        std::fs::rename(&chosen, &renamed)
+            .expect("rename works after the approval releases its handles");
     }
 }
