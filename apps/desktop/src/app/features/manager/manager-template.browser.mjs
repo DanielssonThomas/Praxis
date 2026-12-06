@@ -82,7 +82,7 @@ test("Manager withholds cross-workspace and expired briefing actions", async (t)
       briefing: { availability: "briefing", reason: "new_day", day: "2026-12-05", zone: "Europe/Mariehamn",
         handover: { workspaceId: sameWorkspace ? workspaceId : "workspace_foreign", repositoryCount: 1, initialization: "ready" },
         proposal: { previewId: "a".repeat(64), proposalId: "b".repeat(64), generation: "c".repeat(64),
-          title: "Out of scope proposal", ticketId: "PAX-82", expiresAt: new Date(Date.now() - 5_000).toISOString() } },
+          title: "Out of scope proposal", ticketId: "PAX-82", expiresAt: new Date(Date.now() + (sameWorkspace ? -5_000 : 60_000)).toISOString() } },
     });
     await page.getByRole("heading", { name: "What are we working on?" }).waitFor();
     const region = page.getByRole("region", { name: "Manager briefing" });
@@ -159,6 +159,36 @@ test("Manager Yes cannot submit the next proposal while the old one is rendered"
   assert.deepEqual(await page.evaluate(() => window.managerFixture.briefingRequests()), [{
     decision: "yes", proposalId: replacement.proposalId, previewId: replacement.previewId, generation: replacement.generation,
   }]);
+});
+
+test("Manager refuses an expired or dismissed rendered proposal and keeps ordinary yes in chat", async (t) => {
+  const workspaceId = "workspace_manager_fixture";
+  const expiresAt = new Date(Date.now() + 60_000).toISOString();
+  const proposal = { previewId: "a".repeat(64), proposalId: "b".repeat(64), generation: "c".repeat(64),
+    title: "Present held proposal", ticketId: "PAX-82", expiresAt };
+  const options = { deviceOperator: true, workspaceInit: { workspaceId, state: "ready", canRefresh: true },
+    briefing: { availability: "briefing", reason: "inactivity", day: "2026-12-05", zone: "Europe/Mariehamn",
+      handover: { workspaceId, repositoryCount: 1, initialization: "ready" }, proposal } };
+  const expired = await open(t, wide, "manager-briefing-expired-during-click", options);
+  const expiredYes = expired.getByRole("button", { name: "Yes, request review" });
+  await expiredYes.waitFor();
+  // Move wall time across expiry while leaving the already rendered button in place.
+  await expired.clock.setFixedTime(new Date(Date.parse(expiresAt) + 1));
+  await expiredYes.click();
+  assert.deepEqual(await expired.evaluate(() => window.managerFixture.briefingRequests()), []);
+
+  const dismissed = await open(t, wide, "manager-briefing-dismissed-during-click", options);
+  const briefingRegion = dismissed.getByRole("region", { name: "Manager briefing" });
+  const dismissedYes = briefingRegion.getByRole("button", { name: "Yes, request review" });
+  await dismissedYes.evaluate((button) => {
+    const dismiss = [...button.closest("section").querySelectorAll("button")].find((item) => item.textContent === "Not now");
+    dismiss.click();
+    button.click();
+  });
+  await briefingRegion.waitFor({ state: "hidden" });
+  await command(dismissed, "yes");
+  await dismissed.waitForFunction(() => window.managerFixture.requests().some(({ prompt }) => prompt === "yes"));
+  assert.deepEqual(await dismissed.evaluate(() => window.managerFixture.briefingRequests()), []);
 });
 
 test("Manager locally inspects classified workflow evidence, requests review, and shows the exact decision", async (t) => {
