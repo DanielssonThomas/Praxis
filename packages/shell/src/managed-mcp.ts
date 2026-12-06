@@ -24,6 +24,9 @@ type DesktopRuntime = {
     } | undefined>;
 };
 
+// The package assembler embeds the build before the entry can be launched.
+const packagedBuild = "praxis-managed-mcp-development";
+
 await runPraxisMcp([], async ({ store, database, authorityFile, board: registered, managedOwner }) => {
   const root = process.env.PRAXIS_MANAGED_HOME;
   const executable = process.env.PRAXIS_KANBAN_HERMES_BIN;
@@ -55,4 +58,4 @@ await runPraxisMcp([], async ({ store, database, authorityFile, board: registere
     }),
     close: () => review?.close(),
   };
-});
+}, packagedBuild);

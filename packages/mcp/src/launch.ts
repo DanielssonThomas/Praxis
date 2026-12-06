@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -38,7 +39,8 @@ async function manageMemory(args: string[], memory: ProjectMemory | undefined): 
   }
 }
 
-async function serve({ authorityFile, config, memory }: Startup, configureManagedTools?: ConfigureManagedTools): Promise<void> {
+async function serve({ authorityFile, config, memory }: Startup, configureManagedTools?: ConfigureManagedTools,
+  packagedBuild?: string): Promise<void> {
   const port = Number(process.env.PRAXIS_MCP_PORT ?? 3211);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Set PRAXIS_MCP_PORT to an integer from 0 to 65535.");
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
@@ -72,12 +74,16 @@ async function serve({ authorityFile, config, memory }: Startup, configureManage
     ? principalIdSchema.safeParse(process.env.PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID).data : undefined;
   const workspaceBoard = managedBoard && identity && /^[0-9a-f]{64}$/.test(identity) ? { ...managedBoard, identity } : undefined;
   const activationSecret = process.env.PRAXIS_MANAGED_ACTIVATION_KEY;
-  const managerConnection = root && origin && workspaceManager && workspaceBoard && activationSecret &&
-    /^[a-f0-9]{64}$/.test(activationSecret) && database === resolve(root, "operations.sqlite") &&
-    resolve(authorityFile!) === resolve(root, "authority.json") ? resolve(root, "connection.json") : undefined;
-  const ownerHandoff = managerConnection && workspaceManager && workspaceBoard && activationSecret ? {
-    binding: managerOwnerBinding(resolve(authorityFile!), database, workspaceBoard.identity, workspaceManager), secret: activationSecret,
-  } : undefined;
+  const boundConnection = root && origin && workspaceManager && workspaceBoard && database === resolve(root, "operations.sqlite") &&
+    resolve(authorityFile) === resolve(root, "authority.json") ? resolve(root, "connection.json") : undefined;
+  const binding = boundConnection && workspaceManager && workspaceBoard
+    ? managerOwnerBinding(resolve(authorityFile), database, workspaceBoard.identity, workspaceManager) : undefined;
+  const ownerHandoff = binding && activationSecret && /^[a-f0-9]{64}$/.test(activationSecret)
+    ? { binding, secret: activationSecret } : undefined;
+  const managerConnection = ownerHandoff ? boundConnection : undefined;
+  const buildKey = process.env.PRAXIS_MANAGED_MCP_KEY;
+  const managedBuild = binding && packagedBuild && /^[a-f0-9]{64}$/.test(packagedBuild) && buildKey && /^[a-f0-9]{64}$/.test(buildKey)
+    ? { binding, secret: buildKey, build: packagedBuild, instance: randomBytes(32).toString("hex") } : undefined;
   const runtime = origin && apiKey ? new HermesRuntime({ origin, apiKey: managerConnection && activationSecret
     ? () => managedNativeKey(managerConnection, origin, activationSecret) : apiKey }) : undefined;
   const configured = workspaceManager && workspaceBoard && configureManagedTools
@@ -86,7 +92,7 @@ async function serve({ authorityFile, config, memory }: Startup, configureManage
     : undefined;
   const managedTools: ManagedTools | undefined = typeof configured === "function" ? { readDailyPlan: configured } : configured;
   const server = createPraxisMcpServer({
-    store, grants: config.grants, loadGrants, ownerHandoff, runtime, skills, managedReporting, managedBoard, workspaceManager, workspaceBoard,
+    store, grants: config.grants, loadGrants, ownerHandoff, managedBuild, runtime, skills, managedReporting, managedBoard, workspaceManager, workspaceBoard,
     memory: { service: memory, enabled: async () => (await readSettings(path)).memory.enabled },
     settingsPath: path, readDailyPlan: managedTools?.readDailyPlan, requestPreparedWorkerReview: managedTools?.requestPreparedWorkerReview,
     readInstallationReports: managedTools?.readInstallationReports,
@@ -106,11 +112,11 @@ async function serve({ authorityFile, config, memory }: Startup, configureManage
   });
 }
 
-export async function runPraxisMcp(args: string[], configureManagedTools?: ConfigureManagedTools) {
+export async function runPraxisMcp(args: string[], configureManagedTools?: ConfigureManagedTools, packagedBuild?: string) {
   const authorityFile = process.env.PRAXIS_MCP_CONFIG_FILE;
   if (!authorityFile) throw new Error("Set PRAXIS_MCP_CONFIG_FILE to the user-owned MCP authority file.");
   const config = mcpAuthoritySchema.parse(JSON.parse(await readFile(authorityFile, "utf8")));
   const memory = config.memory && new ProjectMemory(resolve(dirname(authorityFile), config.memory.directory));
-  if (args.length === 0) await serve({ authorityFile, config, memory }, configureManagedTools);
+  if (args.length === 0) await serve({ authorityFile, config, memory }, configureManagedTools, packagedBuild);
   else await manageMemory(args, memory);
 }

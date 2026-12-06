@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { stageConditionalTriageOwner } from "../../../scripts/vendor/hermes-owner-recovery/package.mjs";
 import { nativeReleaseConfig } from "./native-release.mjs";
+import { stampManagedMcpPackage } from "./managed-mcp-build.mjs";
 import { windowsPreviewVersion } from "./windows-preview.mjs";
 
 const repository = fileURLToPath(new URL("../../../", import.meta.url));
@@ -81,6 +82,7 @@ try {
     "install-hermes-manager.mjs", "install-hermes-worker.mjs", "hermes-profile-setup.mjs",
     "hermes-manager-soul.md", "hermes-worker-soul.md", "desktop-setup.mjs",
     "desktop-setup-downloads.mjs", "desktop-setup-profiles.mjs", "desktop-setup-providers.mjs", "desktop-setup-runtime.mjs",
+    "desktop-setup-mcp.mjs", "hermes-managed-mcp-owner.py",
     "desktop-setup-guided-worker.mjs",
     "desktop-setup-recovery.mjs",
     "desktop-manager-activation.mjs", "hermes-manager-owner.py",
@@ -105,6 +107,7 @@ try {
   for (const file of ["pin.json", "helper.py", "owner-extension.py"]) {
     await cp(join(repository, "scripts", "vendor", "hermes-recovery-companion", file), join(companion, file));
   }
+  await stampManagedMcpPackage(host);
   await bundleDesktopAxiom(workspace, join(setup, "axiom"));
   await bundleDesktopImportPython(workspace, join(setup, "import"));
 
