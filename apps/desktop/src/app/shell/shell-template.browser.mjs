@@ -421,11 +421,12 @@ test("the permanent composer sends multiline text and retains native status and 
   await page.getByText("Host exited with code 37.").waitFor();
   await page.getByText(/Manager, task updates and reports require/).waitFor();
   await page.getByRole("button", { name: "Retry local host" }).click();
+  await command(page, "/overview");
   await page.getByText("Local Praxis host ready.").waitFor();
+  await page.getByText("Last local host failure").click();
   await page.getByText("The host is ready. Resume your work.").waitFor();
   await page.getByText("Host exited with code 37.").waitFor();
-  await page.getByRole("button", { name: "Operator access" }).click();
-  await page.getByRole("button", { name: "Open workspace", exact: true }).click();
+  await command(page, "/manager");
 
   const menu = page.getByRole("button", { name: "Menu" });
   const activity = page.getByRole("button", { name: "Activity", exact: true });
@@ -466,8 +467,7 @@ test("the narrow shell keeps Activity controls and slash options within separate
     initialize: installSyntheticDesktop,
   });
   await page.getByRole("button", { name: "Retry local host" }).click();
-  await page.getByRole("button", { name: "Operator access" }).click();
-  await page.getByRole("button", { name: "Open workspace", exact: true }).click();
+  await heading(page, "Manager");
   await page.getByRole("button", { name: "Activity", exact: true }).click();
   const unlock = page.getByRole("form", { name: "Unlock activity" });
   await unlock.getByLabel("Operator token").fill("synthetic-browser-fixture");
