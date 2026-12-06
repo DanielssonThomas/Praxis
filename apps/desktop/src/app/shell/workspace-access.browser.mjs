@@ -862,7 +862,7 @@ test("a host timeout preserves verified Overview until the same workspace is rev
   assert.equal(new URL(page.url()).hash, "#/overview");
 });
 
-for (const view of ["Manager", "Kanban", "Reports", "Settings"]) test(
+for (const view of ["Manager", "Kanban", "Reports", "Settings", "Today"]) test(
   view + " resumes the same verified workspace after Manager returns", async t => {
     const route = "#/" + view.toLowerCase();
     const page = await start(t, "managed-route-recovery", route);
