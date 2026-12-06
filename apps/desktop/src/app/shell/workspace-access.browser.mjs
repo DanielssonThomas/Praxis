@@ -876,3 +876,29 @@ for (const view of ["Manager", "Kanban", "Reports", "Settings", "Today"]) test(
     await command.waitFor({ timeout: 5000 });
     assert.equal(new URL(page.url()).hash, route);
   });
+
+test("failed dismissal keeps the request until a retry is acknowledged", async t => {
+  const page = await start(t, "presentation-dismiss-retry", "#/manager");
+  await page.evaluate(() => window.workspaceFixture.present({
+    target: "reports", submissionId: "fixture-dismiss", workspaceId: "workspace_fixture", reviewId: null,
+  }, false));
+  const offer = page.getByRole("complementary", { name: "Manager presentation request" });
+  await offer.waitFor();
+  await page.evaluate(() => {
+    const api = window.__TAURI_INTERNALS__;
+    const invoke = api.invoke.bind(api);
+    api.invoke = async (command, args) => {
+      if (command === "exchange_desktop_presentation" && args.operation.kind === "acknowledge") {
+        api.invoke = invoke;
+        throw { code: "unavailable", message: "Try again." };
+      }
+      return invoke(command, args);
+    };
+  });
+  const dismiss = offer.getByRole("button", { name: "Dismiss" });
+  await dismiss.click();
+  await offer.getByRole("status").getByText(/dismiss/i).waitFor();
+  await dismiss.click();
+  await offer.waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => window.workspaceFixture.presentationReceipts.at(-1)?.status), "dismissed");
+});
