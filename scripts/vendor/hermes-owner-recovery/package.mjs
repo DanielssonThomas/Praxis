@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 
 const pinFile = new URL("./pin.json", import.meta.url);
 export const conditionalTriageOwnerPin = JSON.parse((await readFile(pinFile, "utf8")).replace(/^\uFEFF/, ""));
+export const retainedWorkerOwnerPin = JSON.parse(await readFile(new URL("./retained-owner-7.json", import.meta.url), "utf8"));
 const ownerModule = "kanban_db.py";
 const checkoutModule = "praxis_owner_checkout.py";
 const archiveModule = "praxis_owner_archive.py";
@@ -21,7 +22,7 @@ const normalizedSource = async (file) => (await readFile(new URL(file, import.me
 export async function stageConditionalTriageOwner(setup) {
   const owner = join(setup, "vendor", "hermes-owner-recovery");
   await mkdir(owner, { recursive: true });
-  for (const file of ["package.mjs", "pin.json", "owner-extension.py", "worker-stop-reclaim.py", ...reviewSources.values()]) {
+  for (const file of ["package.mjs", "pin.json", "retained-owner-7.json", "owner-extension.py", "worker-stop-reclaim.py", ...reviewSources.values()]) {
     await copyFile(new URL(file, import.meta.url), join(owner, file));
   }
   await copyFile(helperSource, join(setup, "hermes-triage-recovery.py"));

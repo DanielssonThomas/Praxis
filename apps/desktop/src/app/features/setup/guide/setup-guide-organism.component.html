@@ -132,9 +132,13 @@
             </p>
             @if (runtime.directory; as directory) { <p>Runtime folder <code>{{ directory }}</code></p> }
           }
+          @case ('retained') {
+            <p>The previously verified Hermes runtime was retained. Stage the current version before transfer.</p>
+            @if (runtime.directory; as directory) { <p>Runtime folder <code>{{ directory }}</code></p> }
+          }
           @default { <p>The reviewed Hermes worker runtime is needed for prepared Jira work and native worker controls.</p> }
         }
-        @if (current.managerReady && runtime.status === 'unavailable' && !runtimeDestination()) {
+        @if (current.managerReady && (runtime.status === 'unavailable' || runtime.status === 'retained') && !runtimeDestination()) {
           <button praxisButton type="button" [disabled]="busy()" (click)="stageReviewedHermes()">Approve staging the worker runtime</button>
         }
         @if (current.managerReady && runtime.status !== 'active') {

@@ -845,7 +845,7 @@ export type HermesWorkerRuntimeReview_Serialize = {
 	directory?: string,
 };
 
-export type HermesWorkerRuntimeStatus = "unavailable" | "staged" | "active";
+export type HermesWorkerRuntimeStatus = "unavailable" | "retained" | "staged" | "active";
 
 export type HostFailureCause = { kind: "exitCode"; value: number } | { kind: "terminated" } | { kind: "resourcesMissing" } | { kind: "runtimePreparation" } | { kind: "spawn" } | { kind: "monitor" } | { kind: "readiness" } | { kind: "timeout" };
 

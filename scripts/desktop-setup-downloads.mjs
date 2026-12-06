@@ -7,7 +7,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { policyInstalled } from "./desktop-setup-policy.mjs";
-import { conditionalTriageOwnerPin, prepareConditionalTriageOwner } from "./vendor/hermes-owner-recovery/package.mjs";
+import { conditionalTriageOwnerPin, prepareConditionalTriageOwner, retainedWorkerOwnerPin } from "./vendor/hermes-owner-recovery/package.mjs";
 
 export const run = promisify(execFile);
 const hermesRelease = {
@@ -356,7 +356,14 @@ export async function bundleDesktopImportPython(workspace, destination) {
   await unpack({ url, sha256 }, join(workspace, "hermes-import-python.tar.gz"), destination, tar, 128 * 1024 * 1024);
 }
 
-export async function verifyReviewedHermesWorker(binary, probe) {
+export function verifyReviewedHermesWorker(binary, probe) {
+  return verifyWorkerPackage(binary, probe, conditionalTriageOwnerPin);
+}
+
+export function verifyRetainedWorkerOwner(binary, probe) {
+  return verifyWorkerPackage(binary, probe, retainedWorkerOwnerPin);
+}
+async function verifyWorkerPackage(binary, probe, pin) {
   if (!supportsReviewedHermesWorker || !isAbsolute(binary)) return false;
   binary = resolve(binary);
   const scripts = dirname(binary);
@@ -371,9 +378,9 @@ export async function verifyReviewedHermesWorker(binary, probe) {
     const files = [binary, python, helper, source, ownerPin, stampPath];
     const physical = await Promise.all(files.map((path) => realpath(path)));
     if (physical.some((path, index) => path.toLowerCase() !== files[index].toLowerCase())) return false;
-    if (createHash("sha256").update(await readFile(helper)).digest("hex") !== conditionalTriageOwnerPin.helperSha256) return false;
+    if (createHash("sha256").update(await readFile(helper)).digest("hex") !== pin.helperSha256) return false;
     const installedPin = JSON.parse((await readFile(ownerPin, "utf8")).replace(/^\uFEFF/, ""));
-    if (JSON.stringify(installedPin) !== JSON.stringify(conditionalTriageOwnerPin)) return false;
+    if (JSON.stringify(installedPin) !== JSON.stringify(pin)) return false;
     const stamp = JSON.parse((await readFile(stampPath, "utf8")).replace(/^\uFEFF/, ""));
     if (stamp.commit !== hermesRelease.revision || stamp.baseVersion !== hermesRelease.version ||
         stamp.displayVersion !== hermesRelease.version || stamp.updateMechanism !== "external") return false;
@@ -395,8 +402,8 @@ export async function verifyReviewedHermesWorker(binary, probe) {
       const { stdout } = await run(python, ["-I", "-B", helper, flag], options);
       const observed = JSON.parse(stdout);
       return observed.capability === capability && observed.revision === hermesRelease.revision &&
-        observed.packageRevision === conditionalTriageOwnerPin.packageRevision &&
-        observed.ownerSha256 === conditionalTriageOwnerPin.sourceSha256["kanban_db.py"];
+        observed.packageRevision === pin.packageRevision &&
+        observed.ownerSha256 === pin.sourceSha256["kanban_db.py"];
     }));
     return results.every(Boolean);
   } catch {

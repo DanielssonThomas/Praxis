@@ -368,8 +368,9 @@ export class SetupGuideOrganism {
 
   protected async stageReviewedHermes(destination?: HermesWorkerDestinationReview): Promise<void> {
     const inventory = this.inventory();
-    if (!inventory?.managerReady || inventory.hermesWorkerRuntime?.status === "active" ||
-      (destination ? !destination.approval : inventory.hermesWorkerRuntime?.status !== "unavailable")) return;
+    const status = inventory?.hermesWorkerRuntime?.status;
+    if (!inventory?.managerReady || status === "active" ||
+      (destination ? !destination.approval : status !== "unavailable" && status !== "retained")) return;
     const attempt = this.begin("workerRuntimeStage");
     if (!attempt) return;
     this.operation.set({ kind: "working", stage: "checkingHermes" });
