@@ -1002,6 +1002,7 @@ for (const viewport of [wide, narrow]) {
     const page = await open(t, viewport, `setup-keyboard-${viewport.width}`, "", {
       initialize: installFixture, workspaceConnected: false,
     });
+    await page.getByRole("button", { name: "Open Setup", exact: true }).click();
     await page.getByRole("heading", { name: "Setup", level: 1 }).waitFor();
     const guide = page.getByRole("region", { name: "Check the local Praxis host" });
     const status = guide.getByRole("status");
