@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { HermesTriageOwner, hermesEnvironment } from "@praxis/hermes-runtime";
 import { hermesPackageReleaseRoot, resolveHermesExecutable } from "./desktop-setup-hermes.mjs";
 import { externalWorkspace, managerHome, readConnection } from "./desktop-setup-runtime.mjs";
+import { activeDispatcherWorkerRuntime, approvedDispatcherWorkerRuntime } from "./desktop-setup-dispatcher-transfer.mjs";
 import { profileConnectionReceipt, readLocalFile } from "./desktop-setup-profiles.mjs";
 
 async function existingOwner(root, verifyProfiles) {
@@ -14,28 +15,40 @@ async function existingOwner(root, verifyProfiles) {
   const releaseRoot = await hermesPackageReleaseRoot(state.binary, binary);
   const home = managerHome(root);
   const workerHome = state.sharedCodexHome ?? home;
+  const runtime = approvedDispatcherWorkerRuntime(root, state);
+  if (runtime === null) return;
+  const current = runtime && (() => activeDispatcherWorkerRuntime({ root, boardHome: home, state, binary, releaseRoot }, runtime));
+  if (current && !await current()) return;
+  const executable = runtime?.binary ?? binary;
+  const ownerRoot = runtime?.source ?? releaseRoot;
   const env = {
     ...hermesEnvironment(workerHome), HERMES_KANBAN_HOME: home,
     HERMES_KANBAN_BOARD: process.env.PRAXIS_KANBAN_BOARD || "default", PRAXIS_KANBAN_HERMES_RECOVERY_ROOT: root,
-    ...(releaseRoot ? { HERMES_INSTALL_ROOT: releaseRoot } : {}),
+    ...(ownerRoot ? { HERMES_INSTALL_ROOT: ownerRoot } : {}),
   };
-  return { owner: new HermesTriageOwner(binary, env), connection: JSON.stringify([state, binary, releaseRoot]) };
+  return { owner: new HermesTriageOwner(executable, env, current), connection: JSON.stringify([state, executable, ownerRoot, runtime?.identity]) };
 }
 
 export async function desktopRecovery(root, approved, verifyProfiles) {
   try {
     const existing = await existingOwner(root, verifyProfiles);
     if (!existing) return "unavailable";
-    if ((await existing.owner.recoveryCapability()).available) return "ready";
-    const legacy = await existing.owner.archiveCapability();
-    if (!legacy.available || legacy.packageRevision !== "0.23.5+praxis.owner.4") return "unavailable";
+    const recovery = await existing.owner.recoveryCapability();
+    const answers = recovery.available && recovery.packageRevision === "0.23.5+praxis.owner.7";
+    if (recovery.available && !answers) return "ready";
+    if (!answers) {
+      const legacy = await existing.owner.archiveCapability();
+      if (!legacy.available || legacy.packageRevision !== "0.23.5+praxis.owner.4") return "unavailable";
+    }
     if (!approved) return "available";
-    const files = ["./vendor/hermes-recovery-companion/pin.json", "./vendor/hermes-recovery-companion/helper.py",
-      "./vendor/hermes-recovery-companion/owner-extension.py"];
+    const files = answers
+      ? ["./vendor/hermes-owner-recovery/pin.json", "./hermes-triage-recovery.py", "./vendor/hermes-owner-recovery/owner-extension.py"]
+      : ["./vendor/hermes-recovery-companion/pin.json", "./vendor/hermes-recovery-companion/helper.py",
+        "./vendor/hermes-recovery-companion/owner-extension.py"];
     const [manifest, helper, recoveryExtension] = await Promise.all(files.map(file =>
       readFile(new URL(file, import.meta.url), "utf8")));
     const installed = await existing.owner.installRecovery({ manifest, helper, recoveryExtension },
-      async () => (await existingOwner(root, verifyProfiles))?.connection === existing.connection);
-    return installed.available ? "ready" : "failed";
+      async () => (await existingOwner(root, verifyProfiles))?.connection === existing.connection, answers);
+    return installed.available && (!answers || installed.answers) ? "ready" : "failed";
   } catch { return approved ? "failed" : "unavailable"; }
 }

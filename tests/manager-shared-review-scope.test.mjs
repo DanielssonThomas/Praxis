@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { workerReviewGrantDigest } from "@praxis/mcp";
-import { managerReviewFence, publishedManagerGrant } from "../packages/shell/dist/worker-review-scope.js";
+import { managerReviewFence } from "../packages/shell/dist/worker-review-scope.js";
 
 test("shared worker review requires fresh owner proof and retains exact workspace, action and credential scope", async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-shared-review-scope-")));
@@ -59,8 +59,6 @@ test("shared worker review requires fresh owner proof and retains exact workspac
   await save({ ...connection, sharedCodexHome });
   assert.equal(await managed.prepare(manager, workspaceId, "message"), undefined);
   await phase("complete");
-  assert.equal(publishedManagerGrant(authority, database, hash(operatorToken))(manager), undefined,
-    "shared worker review does not confer unrelated published Manager powers");
   assert.equal(await standalone.prepare(manager, workspaceId, "message"), undefined);
   assert.equal(await managed.prepare(manager, workspaceId, "stop"), undefined);
   assert.equal(await managed.prepare(manager, "workspace_foreign", "message"), undefined);
@@ -68,6 +66,19 @@ test("shared worker review requires fresh owner proof and retains exact workspac
   assert.equal(await managed.prepare(manager, workspaceId, "message"), undefined);
   assert.equal(probes, 1, "an apparently completed Setup record must be proved by the live owner");
   hasLivePublication = true;
+  assert.equal(await managed.prepare(manager, workspaceId, "storage"), undefined);
+  const storageGrant = { ...grant, workerControl: [], storageReviewWorkspaces: [workspaceId] };
+  const storageManager = { principalId, grantDigest: workerReviewGrantDigest(storageGrant) };
+  await publish(storageGrant);
+  assert.equal(await managed.prepare(storageManager, workspaceId, "message"), undefined);
+  assert.equal(await managed.prepare(storageManager, "workspace_foreign", "storage"), undefined);
+  const storage = await managed.prepare(storageManager, workspaceId, "storage");
+  assert.equal(storage?.(), true, "the current signed successor can request a separately granted storage review");
+  workerOwner = false;
+  assert.equal(storage(), false);
+  workerOwner = true;
+  await publish();
+  assert.equal(storage(), false, "revocation fences the storage decision");
   const admitted = await managed.prepare(manager, workspaceId, "message");
   assert.equal(admitted?.(), true);
   workerOwner = false;

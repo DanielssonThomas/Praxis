@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { companionCommand, installedRecoveryCommand, installRecoveryCompanion, matchesRecoveryPackage,
-  messageOwnerManifest, recoveryManifest, stopOwnerManifest, type HermesRecoveryCommand, type HermesRecoveryPayload } from "./recovery-companion.js";
+  answerOwnerManifest, answerOwnerRevision, messageOwnerManifest, recoveryManifest, stopOwnerManifest, type HermesRecoveryCommand, type HermesRecoveryPayload } from "./recovery-companion.js";
 import { archiveAdmission, archiveReceipt, matchesArchiveReceipt, type HermesArchiveAdmission } from "./settled-archive.js";
 import { matchesStopReceipt, workerStopAdmission, workerStopReceipt, workerStopScope, type HermesStopAdmission } from "./worker-stop.js";
 import { matchesMessageReceipt, workerMessageAdmission, workerMessageReceipt, type HermesMessageAdmission } from "./worker-message.js";
@@ -41,7 +41,8 @@ const unavailableResults = [
   z.strictObject({ unavailable: z.string().max(256) }),
 ] as const;
 const resultSchema = z.union([
-  z.strictObject({ operation: z.string(), digest: checksum, card: z.string(), prior: z.int().positive(), released: z.literal("todo") }),
+  z.strictObject({ operation: z.string(), digest: checksum, card: z.string(), prior: z.int().positive(), released: z.literal("todo"),
+    questionId: z.string().optional(), replyId: z.string().optional(), commentId: z.int().positive().optional() }),
   ...unavailableResults,
 ]);
 const preparedReceipt = z.strictObject({
@@ -69,6 +70,7 @@ export interface HermesTriageAdmission {
     guidance: string;
     blockKind?: "needs_input" | "transient";
     maxRetries?: 1 | null;
+    priorClaim?: string; questionId?: string; replyId?: string; answer?: string;
   };
 }
 
@@ -105,8 +107,11 @@ export class HermesTriageOwner {
     return unavailable;
   }
 
-  async #recoveryCommand() {
-    return await installedRecoveryCommand(this.executable, this.env) ?? await companionCommand(this.executable, this.env);
+  async #recoveryCommand(binding?: string) {
+    const companion = await companionCommand(this.executable, this.env);
+    if (companion && (binding === undefined || companion.binding === binding)) return companion;
+    const installed = await installedRecoveryCommand(this.executable, this.env);
+    if (installed && (binding === undefined || installed.binding === binding)) return installed;
   }
 
   async #qualifyRecovery(owner: HermesRecoveryCommand) {
@@ -119,19 +124,23 @@ export class HermesTriageOwner {
       const owner = await this.#recoveryCommand();
       if (owner) {
         const result = await this.#qualifyRecovery(owner);
-        if (result) return { available: true as const, ...result, binding: owner.binding, board: owner.board };
+        if (result) return { available: true as const, ...result, binding: owner.binding, board: owner.board,
+          answers: result.packageRevision === answerOwnerRevision };
       }
     } catch { /* Missing or unusable Windows recovery package. */ }
     return unavailable;
   }
 
-  async installRecovery(payload: HermesRecoveryPayload, authorize: () => Promise<boolean>) {
+  async installRecovery(payload: HermesRecoveryPayload, authorize: () => Promise<boolean>, answers = false) {
     try {
       if (this.runtimeCurrent && !await this.runtimeCurrent()) return this.recoveryCapability();
       const available = await this.recoveryCapability();
-      if (available.available) return available;
+      if (available.available && (!answers || available.answers)) return available;
       if (await installRecoveryCompanion(this.executable, this.env, payload, authorize,
-        async candidate => Boolean(await this.#qualifyRecovery(candidate)))) return this.recoveryCapability();
+        async candidate => {
+          const result = await this.#qualifyRecovery(candidate);
+          return Boolean(result && (!answers || result.packageRevision === answerOwnerRevision));
+        })) return this.recoveryCapability();
     } catch { /* The original owner and its local state remain usable. */ }
     return unavailable;
   }
@@ -258,7 +267,7 @@ export class HermesTriageOwner {
   }
 
   async releaseAdmitted(admission: HermesTriageAdmission, recoveryBinding?: string): Promise<z.infer<typeof resultSchema>> {
-    const owner = recoveryBinding === undefined ? await this.#qualifiedPackage() : await this.#recoveryCommand();
+    const owner = recoveryBinding === undefined ? await this.#qualifiedPackage() : await this.#recoveryCommand(recoveryBinding);
     if (!owner) return { unavailable: unavailable.reason };
     if ("binding" in owner ? owner.binding !== recoveryBinding : owner.recovery || admission.scope.blockKind !== undefined) {
       return { unavailable: unavailable.reason };
@@ -268,7 +277,9 @@ export class HermesTriageOwner {
     try {
       const result = resultSchema.parse("args" in owner ? await this.#run(owner, [], input) : await this.#invoke(owner, [], input));
       if ("released" in result && (result.operation !== admission.operation || result.digest !== admission.digest ||
-          result.card !== admission.scope.card || result.prior !== admission.scope.prior)) return unresolved;
+          result.card !== admission.scope.card || result.prior !== admission.scope.prior ||
+          result.questionId !== admission.scope.questionId || result.replyId !== admission.scope.replyId ||
+          (result.commentId !== undefined) !== (admission.scope.answer !== undefined))) return unresolved;
       return result;
     } catch { return unresolved; }
   }
@@ -299,7 +310,7 @@ export class HermesTriageOwner {
       const source = dirname(venv);
       const manifest = (await readFile(join(source, "praxis-hermes-owner.json"), "utf8")).replace(/\r\n/g, "\n");
       const hash = sha256(manifest);
-      const stop = hash === stopOwnerManifest;
+      const stop = hash === stopOwnerManifest || hash === answerOwnerManifest;
       const message = stop || hash === messageOwnerManifest;
       const recovery = message || hash === recoveryManifest;
       const archive = hash === archiveManifestSha256 || recovery;

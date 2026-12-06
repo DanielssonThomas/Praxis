@@ -197,7 +197,7 @@ interface Options {
   requestPreparedWorkerReview?: RequestPreparedWorkerReview;
   managedQuestions?: ManagedQuestionTools;
   requestWorkspaceStorageReview?: (input: { workspaceId: WorkspaceId; receiptId: ReturnType<typeof operationIdSchema.parse>;
-    manager: WorkerReviewManager }, authorize: () => void) => StorageReviewReceipt | undefined;
+    manager: WorkerReviewManager }, authorize: () => void) => Promise<StorageReviewReceipt | undefined> | StorageReviewReceipt | undefined;
   readDailyPlan?: (workspaceId: WorkspaceId) => Promise<Record<string, unknown> | undefined>;
   readInstallationReports?: (days: ReportDays, metrics: ReportMetric[]) => Promise<Record<string, unknown>>;
 }
@@ -504,11 +504,11 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
       description: "Request operator review for one bounded observation of the selected workspace's storage. No files are changed.",
       inputSchema: z.strictObject({ workspaceId: workspaceIdSchema, submissionId: eventIdSchema }),
       annotations: { destructiveHint: false, idempotentHint: true },
-    }, ({ workspaceId, submissionId }) => answer(() => {
+    }, ({ workspaceId, submissionId }) => answer(async () => {
       authorizeWorkspace(workspaceId);
       const manager = { principalId: grant.principalId, grantDigest: workerReviewGrantDigest(grant) };
       const receiptId = operationIdSchema.parse("operation_storage_review_" + workerReviewGrantDigest([manager, workspaceId, submissionId]));
-      const review = requestWorkspaceStorageReview({ workspaceId, receiptId, manager }, authorize);
+      const review = await requestWorkspaceStorageReview({ workspaceId, receiptId, manager }, authorize);
       if (!review) throw new ToolError("unavailable", "The workspace observation review could not be recorded.");
       return review;
     }));
@@ -549,12 +549,15 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     required(store.getSession(sessionId));
     const unavailableQuestion = () => new ToolError("forbidden", "The exact active worker question or reviewed reply is unavailable.");
     if (replyId) {
-      const current = () => managed && phase === "progress" && managedQuestions?.mayAcknowledge(grant, sessionId, replyId) === true;
+      const acknowledgementScope = workerQuestionScopeSchema.safeParse(managedQuestions?.bind(grant, sessionId)).data;
+      const current = () => managed && phase === "progress" && acknowledgementScope !== undefined &&
+        managedQuestions?.mayAcknowledge(grant, sessionId, replyId) === true &&
+        JSON.stringify(managedQuestions.bind(grant, sessionId)) === JSON.stringify(acknowledgementScope);
       if (!current()) throw unavailableQuestion();
       const id = workerReplyAcknowledgementId(replyId);
       const event = store.getEvent(id) ?? eventSchema.parse({ schemaVersion: contractVersion, id, occurredAt,
         kind: "worker.progress", subject: { kind: "session", id: sessionId },
-        details: { type: "worker_report", actorId: grant.principalId, message: "Worker acknowledged the reviewed answer.", acknowledgesReply: replyId } });
+        details: { type: "worker_report", actorId: grant.principalId, message: "Worker acknowledged the reviewed answer.", acknowledgesReply: replyId, acknowledgementScope } });
       return { event, write: append(event, current) };
     }
     const activeQuestion = managedReporter && phase === "question";

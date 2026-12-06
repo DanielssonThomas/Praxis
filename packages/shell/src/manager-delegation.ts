@@ -417,7 +417,9 @@ function summarize(delegation: ManagedDelegation, store: OperationalStore, datab
     ...(delegation.collaboration && { collaboration: {
       planId: delegation.collaboration.planId, roleId: delegation.collaboration.roleId, number: delegation.collaboration.number,
     } }),
-    stage, retention: native?.retention ?? null, ...(stage === "triage" && native?.resumeReview && { resumeReview: native.resumeReview }),
+    stage, retention: native?.retention ?? null,
+    ...((stage === "triage" || stage === "blocked") && native?.resumeReview && native.native?.runId === native.resumeReview.runId &&
+      { resumeReview: native.resumeReview }),
     ...(result && { result: {
       ...result, retryAvailable: canRetryVerification(result) && native?.retention !== "removed" && native?.retention !== "removing",
     } }),
