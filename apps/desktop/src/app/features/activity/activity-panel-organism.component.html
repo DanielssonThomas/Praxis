@@ -29,14 +29,16 @@
     }
   </div>
   }
-  @if (activity.unlocked() && (historyNavigated() || activity.selectedOperation() || activity.operations()?.operations?.length)) {
+  @if (activity.unlocked() && (activity.historyUnavailable() || historyNavigated() || activity.selectedOperation() || activity.operations()?.operations?.length)) {
     <section class="cards" aria-label="Operation history">
       <h3 #historyHeading tabindex="-1">Operation history</h3>
       @let feed = activity.operations();
       @if (activity.selectedOperation()) {
         <button praxisButton type="button" (click)="showHistory()">Show recent operations</button>
       }
-      @if (feed?.operations?.length) {
+      @if (activity.historyUnavailable()) {
+        <p role="status">Praxis could not load operation history. Retrying…</p>
+      } @else if (feed?.operations?.length) {
         @for (observation of feed?.operations; track activity.selectedOperation() ? observation.sequence : observation.operationId) {
           <praxis-operation-observation [observation]="observation" />
           @if (!activity.selectedOperation()) {

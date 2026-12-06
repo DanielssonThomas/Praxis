@@ -117,7 +117,7 @@ test("Activity identifies delegated Codex work in review and after approval", as
 
 test("Activity shows the exact message and distinguishes queueing from delivery", async (t) => {
   const page = await openActivity(t, { width: 1120, height: 760 }, "activity-worker-message");
-  const note = { runId: "24", text: "Continue the approved work.\nUse the résumé." };
+  const note = { runId: "24", text: "Continue the approved work.\nUse the rÃ©sumÃ©." };
   await setFeed(page, { ...pending(), targetName: "Review the retained output",
     action: { kind: "task.message", target: { kind: "task", id: "task_fixture_worker" } },
     heldTicket: { board: "b".repeat(64), card: "t_aabb1234", messageReview: note },
@@ -239,7 +239,7 @@ test("closed Activity announces newly pending approvals across routes and clears
 });
 
 for (const [viewport, decision] of [[{ width: 1280, height: 800 }, "approve"], [{ width: 360, height: 620 }, "deny"]]) {
-  test("exact Activity review and keyboard dismissal at " + viewport.width + " × " + viewport.height, async (t) => {
+  test("exact Activity review and keyboard dismissal at " + viewport.width + " Ã— " + viewport.height, async (t) => {
     const page = await openActivity(t, viewport, "activity-review-" + viewport.width);
     const card = pending();
     await setFeed(page, card);
@@ -373,7 +373,7 @@ test("Activity shows the original transient attempt and exact guidance through r
   await inbox(page).getByRole("button", { name: "Review", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Review request", exact: true });
   await dialog.getByText("Repeated transient block", { exact: true }).waitFor();
-  await dialog.getByText("fixture-worker · Hermes card t_12345678 · attempt 46", { exact: true }).waitFor();
+  await dialog.getByText("fixture-worker Â· Hermes card t_12345678 Â· attempt 46", { exact: true }).waitFor();
   await dialog.getByText(card.resumeReview.reason, { exact: true }).waitFor();
   await dialog.getByText(card.resumeReview.guidance, { exact: true }).waitFor();
   await dialog.getByText(card.resumeReview.jiraIssueId, { exact: true }).waitFor();
@@ -389,4 +389,31 @@ test("Activity shows the original transient attempt and exact guidance through r
   await approval.click();
   await dialog.getByText("Hermes released the original card for its dispatcher.", { exact: true }).waitFor();
   assert.deepEqual(await decisions(page), [{ requestId: card.requestId, approvalId, decision: "approve" }]);
+});
+
+test("operation history reports a failed read and recovers the original record", async t => {
+  const page = await openActivity(t, { width: 1120, height: 760 }, "history-read-recovery");
+  await page.evaluate(() => {
+    window.activityFixture.operations = [{
+      operationId: "operation_fixture", sequence: "1", attempt: 1, occurredAt: "2026-12-04T10:00:00Z",
+      kind: "failure", stage: "discovery", details: { reason: "unavailable" }, nextAction: "retry",
+    }];
+  });
+  await unlock(page);
+  const history = inbox(page).getByRole("region", { name: "Operation history" });
+  await history.getByRole("button", { name: "Open operation history" }).click();
+  await history.getByText("Failed", { exact: true }).waitFor();
+  await page.evaluate(() => {
+    const api = window.__TAURI_INTERNALS__;
+    const invoke = api.invoke.bind(api);
+    api.invoke = async (command, ...args) => {
+      if (command === "read_activity_operations") {
+        api.invoke = invoke;
+        throw { code: "unavailable", message: "History unavailable." };
+      }
+      return invoke(command, ...args);
+    };
+  });
+  await history.getByText(/could not load operation history/i).waitFor({ timeout: 5000 });
+  await history.getByText("Failed", { exact: true }).waitFor({ timeout: 5000 });
 });
