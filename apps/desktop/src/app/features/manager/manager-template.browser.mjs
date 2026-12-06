@@ -116,6 +116,51 @@ test("Manager briefing requests Activity review only for the displayed proposal"
   assert.deepEqual(await page.evaluate(() => window.managerFixture.requests()), []);
 });
 
+test("Manager Yes cannot submit the next proposal while the old one is rendered", async (t) => {
+  const workspaceId = "workspace_manager_fixture";
+  const original = { previewId: "a".repeat(64), proposalId: "b".repeat(64), generation: "c".repeat(64),
+    title: "Original held proposal", ticketId: "PAX-82", expiresAt: new Date(Date.now() + 60_000).toISOString() };
+  const replacement = { ...original, previewId: "d".repeat(64), proposalId: "e".repeat(64), title: "Replacement held proposal" };
+  const briefing = { availability: "briefing", reason: "inactivity", day: "2026-12-05", zone: "Europe/Mariehamn",
+    handover: { workspaceId, repositoryCount: 1, initialization: "ready" }, proposal: original };
+  const page = await open(t, wide, "manager-briefing-refresh-race", {
+    deviceOperator: true, workspaceInit: { workspaceId, state: "ready", canRefresh: true }, briefing,
+  });
+  const region = page.getByRole("region", { name: "Manager briefing" });
+  await region.getByText(original.title, { exact: true }).waitFor();
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 2_000));
+  const yes = region.getByRole("button", { name: "Yes, request review" });
+  const beforeRender = await yes.evaluate(async (button, next) => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    let read = false;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command !== "read_manager_briefing") return invoke(command, args);
+      read = true;
+      return structuredClone(next);
+    };
+    document.dispatchEvent(new Event("visibilitychange"));
+    // Let the IPC response settle without advancing Angular's render timers.
+    await new Promise((resolve) => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve(); };
+      channel.port2.postMessage(null);
+    });
+    const shown = button.closest("section").querySelector("strong").textContent;
+    button.click();
+    return { read, shown, requests: window.managerFixture.briefingRequests() };
+  }, { ...briefing, proposal: replacement });
+  assert.equal(beforeRender.read, true);
+  assert.equal(beforeRender.shown, original.title);
+  assert.deepEqual(beforeRender.requests, [], "The old button must send neither proposal");
+  await page.clock.resume();
+  await region.getByText(replacement.title, { exact: true }).waitFor();
+  await yes.click();
+  assert.deepEqual(await page.evaluate(() => window.managerFixture.briefingRequests()), [{
+    decision: "yes", proposalId: replacement.proposalId, previewId: replacement.previewId, generation: replacement.generation,
+  }]);
+});
+
 test("Manager locally inspects classified workflow evidence, requests review, and shows the exact decision", async (t) => {
   const workspaceId = "workspace_manager_fixture";
   const evidenceDigest = "a".repeat(64);
