@@ -348,7 +348,8 @@ for (const view of Object.keys(views)) {
 test("a direct route waits for its existing managed connection during startup", async (t) => {
   const route = "#/reports";
   const page = await start(t, "workspace-reopen-while-starting", route, { connection: "unavailable" });
-  await page.getByRole("heading", { level: 1, name: "Setup", exact: true }).waitFor();
+  await page.getByText("Checking workspace access…", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("heading", { name: "Setup", exact: true }).count(), 0);
   await page.waitForFunction(() => window.workspaceFixture.statusChecks > 1);
   await page.waitForFunction(() => window.workspaceFixture.diagnosticsCalls > 0);
   assert.equal(await content(page, "Reports").count(), 0);
