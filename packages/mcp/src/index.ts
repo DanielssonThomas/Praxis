@@ -541,12 +541,15 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     required(store.getSession(sessionId));
     const unavailableQuestion = () => new ToolError("forbidden", "The exact active worker question or reviewed reply is unavailable.");
     if (replyId) {
-      const current = () => managed && phase === "progress" && managedQuestions?.mayAcknowledge(grant, sessionId, replyId) === true;
+      const acknowledgementScope = workerQuestionScopeSchema.safeParse(managedQuestions?.bind(grant, sessionId)).data;
+      const current = () => managed && phase === "progress" && acknowledgementScope !== undefined &&
+        managedQuestions?.mayAcknowledge(grant, sessionId, replyId) === true &&
+        JSON.stringify(managedQuestions.bind(grant, sessionId)) === JSON.stringify(acknowledgementScope);
       if (!current()) throw unavailableQuestion();
       const id = workerReplyAcknowledgementId(replyId);
       const event = store.getEvent(id) ?? eventSchema.parse({ schemaVersion: contractVersion, id, occurredAt,
         kind: "worker.progress", subject: { kind: "session", id: sessionId },
-        details: { type: "worker_report", actorId: grant.principalId, message: "Worker acknowledged the reviewed answer.", acknowledgesReply: replyId } });
+        details: { type: "worker_report", actorId: grant.principalId, message: "Worker acknowledged the reviewed answer.", acknowledgesReply: replyId, acknowledgementScope } });
       return { event, write: append(event, current) };
     }
     const activeQuestion = managedReporter && phase === "question";

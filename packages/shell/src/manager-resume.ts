@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ApprovalError, type TaskDelegation } from "@praxis/approvals";
+import { digestReviewedMessage } from "@praxis/hermes-runtime";
 import { actionSchema, contractVersion, eventIdSchema, eventSchema, workspaceIdSchema } from "@praxis/contracts";
 import type { RuntimeSessionSnapshot } from "@praxis/contracts";
 import { ticketIntakeBody, type HermesKanban } from "@praxis/kanban";
@@ -12,17 +13,15 @@ import { localDelegationActor } from "./manager-delegation.js";
 import type { WorkerProfileAuthority } from "./manager-delegation.js";
 import { confirmedTaskApproval, taskActionRequest } from "./task-approval.js";
 import { workerRecoverySource } from "./worker-worktree-git.js";
+import { exactWorkerQuestion } from "./worker-questions.js";
+import { workerReviewBoardIdentity } from "./worker-review-scope.js";
+import { matchesRecoveryBoard, observeContinuation } from "./worker-continuation.js";
 
 type Request = Parameters<TaskDelegation["preview"]>[0];
 type Worker = NonNullable<ReturnType<OperationalStore["workerWorktrees"]["find"]>>["record"];
 type OwnerScope = ManagerResume["admission"]["scope"];
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 const fingerprint = (value: unknown) => sha256(JSON.stringify(value ?? null));
-function matchesRecoveryBoard(path: string, expected: ManagerResume["recoveryBoard"]) {
-  if (!expected || realpathSync.native(path) !== path) return false;
-  const file = lstatSync(path, { bigint: true });
-  return file.isFile() && file.ino !== 0n && file.dev.toString() === expected.device && file.ino.toString() === expected.file;
-}
 const invalidated = () => new ApprovalError("invalidated", "The prepared recovery scope changed or is unavailable. Review the current card.");
 const resumeRunId = z.string().regex(/^[1-9][0-9]{0,15}$/).refine((value) => Number.isSafeInteger(Number(value)));
 const guidance = z.string().trim().min(1).refine((value) => Buffer.byteLength(value, "utf8") <= 512 &&
@@ -61,6 +60,34 @@ const preparedLinks = z.object({
   })).max(100),
 });
 
+export function proposedBlockingAnswer(store: OperationalStore, board: HermesKanban, worker: Worker, run: number,
+  block: { boardPath: string; claim: string; questionId: string }) {
+  const questionId = eventIdSchema.safeParse(block.questionId).data;
+  const physical = workerReviewBoardIdentity(block.boardPath);
+  const card = worker.native?.taskId;
+  if (!questionId || !physical || !card || store.sessionControl(worker.sessionId) ||
+      !exactWorkerQuestion(store, questionId, worker, { card, run, claim: block.claim }, physical)) return;
+  const reply = store.workerWorktrees.latestQuestionReply(questionId);
+  if (!reply?.manager || reply.questionId !== questionId || reply.workerId !== worker.id || reply.workspaceId !== worker.source.workspaceId ||
+      reply.board !== board.intakeBoard || reply.boardIdentity !== physical || reply.card !== card || reply.run !== run) return;
+  const request = taskActionRequest(store, reply.requestId, "task.message");
+  const { admission: { scope } } = reply;
+  if (!request || request.action.target.id !== worker.taskId || request.actorId !== reply.manager.principalId ||
+      scope.author !== request.actorId || scope.approval !== reply.scopeDigest || scope.board !== block.boardPath ||
+      scope.card !== card || scope.run !== run || scope.claim !== block.claim ||
+      reply.admission.operation !== reply.requestId.replace("event_message_", "message_") ||
+      digestReviewedMessage(scope) !== reply.admission.digest) return;
+  // The pending answer is proposal text. The new operator decision is the only continuation authority.
+  if (store.eventsFor(request.action.id).some(({ details }) => details?.type === "action_lifecycle" &&
+      details.requestId === request.requestId && (details.transition.stage === "decision" || details.transition.stage === "settlement"))) return;
+  const prefix = `Reply to worker question ${questionId}. After reading the answer, acknowledge it with report_worker (phase progress, replyId ${reply.requestId}).\n\n`;
+  const question = store.getEvent(questionId);
+  const questionText = question?.details?.type === "worker_report" ? question.details.message : undefined;
+  if (!scope.text.startsWith(prefix) || !questionText) return;
+  const answer = scope.text.slice(prefix.length);
+  if (!answer || answer.trim() !== answer || Buffer.byteLength(answer) > 1400) return;
+  return { questionId, replyId: reply.requestId, priorClaim: block.claim, answer, questionText };
+}
 export class ManagerResumeService {
   constructor(private readonly store: OperationalStore, private readonly database: string,
     private readonly board: HermesKanban, private readonly authority: () => void, private readonly workers?: WorkerProfileAuthority) {}
@@ -107,35 +134,41 @@ export class ManagerResumeService {
     const { worker, original, jira } = this.requireScope(input.requestId, input.workspaceId);
     const expected = originalResumeCard(this.store, worker, original, this.board.intakeBoard);
     if (!expected) throw invalidated();
-    const maxRetries = expected.adoption ? null : 1;
+    const maxRetries = 1;
     const native = await this.board.observePreparedWorktree(workerDispatchScope(worker));
-    if (native?.taskId !== worker.native?.taskId || !native?.triage || !native.workerSettled || !native.blockLoop ||
-        native.status !== "triage" || native.runId !== input.runId ||
-        native.triage.title !== expected.title || native.triage.body !== expected.body ||
-        native.triage.maxRetries !== maxRetries) throw invalidated();
+    if (!native || native.taskId !== worker.native?.taskId || !native.workerSettled || native.runId !== input.runId) throw invalidated();
+    const question = native.status === "blocked" ? native.blockedQuestion : undefined;
+    const recovery = question ?? (native.status === "triage" && native.blockLoop ? native.triage : undefined);
+    if (!recovery || recovery.title !== expected.title || recovery.body !== expected.body || recovery.maxRetries !== maxRetries) throw invalidated();
+    const proposed = question && proposedBlockingAnswer(this.store, this.board, worker, Number(input.runId), question);
     const owner = this.board.triageOwner;
     const capability = await owner.recoveryCapability();
-    const blockKind = native.triage.blockKind;
-    if (!capability.available) throw invalidated();
+    if (!capability.available || (question && (!proposed || !capability.answers))) throw invalidated();
+    const blockKind = recovery.blockKind;
     const recoveryBinding = capability.binding;
     const [boardPath, device, file] = capability.board;
-    if (boardPath !== native.triage.boardPath) throw invalidated();
+    if (boardPath !== recovery.boardPath) throw invalidated();
     const recoveryBoard = { device, file };
     const checkoutIdentity = await owner.checkoutIdentity(worker.path);
     if (!checkoutIdentity || (expected.adoption && expected.adoption.checkoutIdentity !== checkoutIdentity)) throw invalidated();
     const recoverySource = await workerRecoverySource(worker, original.ownedPaths).catch(() => { throw invalidated(); });
     const current = this.requireScope(input.requestId, input.workspaceId);
     if (current.worker.id !== worker.id || fingerprint(current.jira) !== fingerprint(jira)) throw invalidated();
+    const { questionText, ...answer } = proposed ?? {};
+    const nativeGuidance = proposed
+      ? `${input.guidance} After reading the operator-reviewed answer, call report_worker (phase progress, replyId ${proposed.replyId}).`
+      : input.guidance;
+    if (!guidance.safeParse(nativeGuidance).success) throw invalidated();
     const scope: OwnerScope = {
-      board: native.triage.boardPath, card: native.taskId, prior: Number(input.runId), title: native.triage.title,
-      body: native.triage.body, receiver: worker.assignee, checkout: worker.path, checkoutIdentity,
-      reason: native.triage.reason, guidance: input.guidance,
-      blockKind, maxRetries,
+      board: recovery.boardPath, card: native.taskId, prior: Number(input.runId), title: recovery.title,
+      body: recovery.body, receiver: worker.assignee, checkout: worker.path, checkoutIdentity,
+      reason: recovery.reason, guidance: nativeGuidance,
+      blockKind, maxRetries, ...answer,
     };
     const digest = fingerprint(Object.fromEntries((Object.keys(scope) as (keyof OwnerScope)[]).sort().map(key => [key, scope[key]])));
     const scopeDigest = fingerprint([worker.id, worker.scopeDigest, worker.source, original.ownedPaths, recoverySource,
-      expected.source, expected.adoption, jira, digest, recoveryBinding, recoveryBoard]);
-    return { worker, jira, scope, digest, scopeDigest, recoverySource, recoveryBinding, recoveryBoard };
+      expected.source, expected.adoption, jira, digest, recoveryBinding, recoveryBoard, ...(questionText ? [questionText] : [])]);
+    return { worker, jira, scope, digest, scopeDigest, recoverySource, recoveryBinding, recoveryBoard, questionText };
   }
 
   async request(input: BeginResume, verify: () => void) {
@@ -143,11 +176,11 @@ export class ManagerResumeService {
     const recorded = this.store.managerResumes.request(requestId)?.record;
     if (recorded) {
       if (recorded.workspaceId !== input.workspaceId || recorded.admission.scope.prior !== Number(input.runId) ||
-          recorded.admission.scope.guidance !== input.guidance) throw invalidated();
+          (recorded.reviewerGuidance ?? recorded.admission.scope.guidance) !== input.guidance) throw invalidated();
       this.requireScope(recorded.originalRequestId, recorded.workspaceId);
       return requestId;
     }
-    const { worker, jira, scope, digest, scopeDigest, recoverySource, recoveryBinding, recoveryBoard } = await this.descriptor(input);
+    const { worker, jira, scope, digest, scopeDigest, recoverySource, recoveryBinding, recoveryBoard, questionText } = await this.descriptor(input);
     const pending = this.pending(worker.id, scope.prior);
     if (pending) {
       if (pending.scopeDigest === scopeDigest) return pending.requestId;
@@ -157,7 +190,7 @@ export class ManagerResumeService {
     const record = {
       requestId, originalRequestId: input.requestId, workerId: worker.id, workspaceId: input.workspaceId,
       taskId: worker.taskId, sessionId: worker.sessionId, ...(jira && { jira }), scopeDigest, recoverySource, recoveryBinding, recoveryBoard,
-      admission: { operation, scope, digest },
+      ...(questionText && { questionText, reviewerGuidance: input.guidance }), admission: { operation, scope, digest },
     };
     this.store.recordManagerResume(record, eventSchema.parse({
       schemaVersion: contractVersion, id: requestId, kind: "action.requested", occurredAt: new Date().toISOString(),
@@ -170,11 +203,21 @@ export class ManagerResumeService {
       verify();
       const current = this.requireScope(input.requestId, input.workspaceId);
       if (current.worker.id !== worker.id || fingerprint(current.jira) !== fingerprint(jira)) throw invalidated();
+      this.requireAnswer(record, current.worker);
       if (this.pending(worker.id, scope.prior)) throw invalidated();
     });
     return requestId;
   }
 
+  private requireAnswer(record: ManagerResume, worker: Worker) {
+    const { prior, questionId, replyId, priorClaim, answer } = record.admission.scope;
+    if (!questionId) return;
+    const observed = this.board.observePreparedWorktrees([workerDispatchScope(worker)]).get(worker.id);
+    const block = observed?.blockedQuestion;
+    const proposal = block && proposedBlockingAnswer(this.store, this.board, worker, prior, block);
+    if (!proposal || observed?.runId !== String(prior) ||
+        fingerprint(proposal) !== fingerprint({ questionId, replyId, priorClaim, answer, questionText: record.questionText })) throw invalidated();
+  }
   private pending(workerId: string, prior: number) {
     const row = this.store.managerResumes.latest(workerId, prior);
     if (!row || row.phase === "refused") return;
@@ -205,7 +248,7 @@ export class ManagerResumeService {
     try {
       const descriptor = await this.descriptor({
         requestId: record.originalRequestId, workspaceId: record.workspaceId,
-        runId: String(record.admission.scope.prior), guidance: record.admission.scope.guidance,
+        runId: String(record.admission.scope.prior), guidance: record.reviewerGuidance ?? record.admission.scope.guidance,
       });
       if (descriptor.scopeDigest === record.scopeDigest && descriptor.recoveryBinding === record.recoveryBinding &&
           fingerprint(descriptor.recoveryBoard) === fingerprint(record.recoveryBoard)) {
@@ -228,6 +271,7 @@ export class ManagerResumeService {
     try {
       const { worker, original } = this.requireScope(record.originalRequestId, record.workspaceId);
       const finalSource = await workerRecoverySource(worker, original.ownedPaths);
+      this.requireAnswer(record, worker);
       const final = this.requireScope(record.originalRequestId, record.workspaceId);
       if (worker.id !== record.workerId || final.worker.id !== record.workerId ||
           finalSource !== record.recoverySource || fingerprint(final.jira) !== fingerprint(record.jira) ||
@@ -258,14 +302,18 @@ export class ManagerResumeService {
       if (row.phase === "admitted") {
         const { operation, digest, scope } = record.admission;
         if (!matchesRecoveryBoard(scope.board, record.recoveryBoard)) return;
-        const database = new DatabaseSync(scope.board, { readOnly: true, timeout: 250 });
-        try {
-          const matching = database.prepare(`SELECT 1 FROM task_events WHERE task_id=? AND run_id=?
-            AND kind='admitted_triage_release' AND json_extract(payload,'$.operation')=?
-            AND json_extract(payload,'$.digest')=? AND json_extract(payload,'$.released')='todo' LIMIT 1`)
-            .get(scope.card, scope.prior, operation, digest);
-          if (!matching || !matchesRecoveryBoard(scope.board, record.recoveryBoard)) return;
-        } finally { database.close(); }
+        if (scope.questionId) {
+          if (!observeContinuation(record)) return;
+        } else {
+          const database = new DatabaseSync(scope.board, { readOnly: true, timeout: 250 });
+          try {
+            const matching = database.prepare(`SELECT 1 FROM task_events WHERE task_id=? AND run_id=?
+              AND kind='admitted_triage_release' AND json_extract(payload,'$.operation')=?
+              AND json_extract(payload,'$.digest')=? AND json_extract(payload,'$.released')='todo' LIMIT 1`)
+              .get(scope.card, scope.prior, operation, digest);
+            if (!matching) return;
+          } finally { database.close(); }
+        }
         if (!matchesRecoveryBoard(scope.board, record.recoveryBoard)) return;
         this.store.managerResumes.settle(record.requestId, "released");
       }

@@ -18,8 +18,10 @@ def validate_triage_admission(request):
         return {'denied': 'descriptor'}
     operation, scope = request['operation'], request['scope']
     keys = {'board', 'card', 'prior', 'title', 'body', 'receiver', 'checkout', 'checkoutIdentity', 'reason', 'guidance'}
+    exact = keys | {'blockKind', 'maxRetries'}
+    question_keys = {'priorClaim', 'questionId', 'replyId', 'answer'}
     if (not isinstance(operation, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,96}', operation)
-            or not isinstance(scope, dict) or set(scope) not in (keys, keys | {'blockKind'}, keys | {'blockKind', 'maxRetries'})
+            or not isinstance(scope, dict) or set(scope) not in (keys, keys | {'blockKind'}, exact, exact | question_keys)
             or type(scope['prior']) is not int or scope['prior'] < 1
             or any(not isinstance(scope[k], str) for k in keys - {'prior'})):
         return {'denied': 'descriptor'}
@@ -40,6 +42,20 @@ def validate_triage_admission(request):
     guidance = scope['guidance']
     if not guidance.strip() or len(guidance.encode()) > 512 or not guidance.isprintable():
         return {'denied': 'guidance'}
+    if 'answer' in scope:
+        if (scope['blockKind'] != 'needs_input'
+                or any(not isinstance(scope[key], str) for key in question_keys)
+                or not re.fullmatch(r'[a-f0-9]{64}', scope['priorClaim'])
+                or not re.fullmatch(r'event_[a-f0-9]{64}', scope['questionId'])
+                or not re.fullmatch(r'event_message_[a-f0-9]{64}', scope['replyId'])):
+            return {'denied': 'question'}
+        answer = scope['answer']
+        try:
+            if (not answer or answer.strip() != answer or len(answer.encode('utf-8', 'strict')) > 1400
+                    or any(not char.isprintable() and char not in '\n\t' for char in answer)):
+                return {'denied': 'answer'}
+        except UnicodeError:
+            return {'denied': 'answer'}
     return None
 
 
@@ -62,19 +78,29 @@ def resume_admitted_triage(conn, request):
     digest = hashlib.sha256(json.dumps(scope, sort_keys=True, ensure_ascii=False,
                                         separators=(',', ':')).encode()).hexdigest()
     card, prior = scope['card'], scope['prior']
+    answered_question = 'answer' in scope
+    event_kind = 'admitted_question_continuation' if answered_question else 'admitted_triage_release'
     with ExitStack() as checkout_handles, write_txn(conn):
         if request['digest'] != digest:
             return {'denied': 'digest'}
         board = next(row[2] for row in conn.execute('PRAGMA database_list') if row[1] == 'main')
         if str(Path(board).resolve(strict=True)) != scope['board']:
             return {'denied': 'board'}
-        old = conn.execute("SELECT payload FROM task_events WHERE kind='admitted_triage_release' "
-                           "AND json_extract(payload,'$.operation')=?", (operation,)).fetchone()
+        old = conn.execute("SELECT kind,task_id,run_id,payload FROM task_events WHERE kind IN "
+                           "('admitted_triage_release','admitted_question_continuation') "
+                           "AND json_extract(payload,'$.operation')=? LIMIT 2", (operation,)).fetchall()
         if old:
-            receipt = json.loads(old[0])
-            return receipt if receipt['digest'] == digest else {'denied': 'operation-conflict'}
+            receipt = json.loads(old[0]['payload'])
+            if len(old) != 1 or (old[0]['kind'], old[0]['task_id'], old[0]['run_id']) != (event_kind, card, prior) \
+                    or receipt.get('digest') != digest:
+                return {'denied': 'operation-conflict'}
+            if answered_question and not _matches_answer_receipt(conn, scope, receipt):
+                return {'denied': 'operation-conflict'}
+            return receipt
+        if answered_question and _question_reply_used(conn, scope):
+            return {'denied': 'reply-used'}
         row = conn.execute('SELECT * FROM tasks WHERE id=?', (card,)).fetchone()
-        if not row or row['status'] != 'triage' or any(row[k] is not None for k in (
+        if not row or row['status'] != ('blocked' if answered_question else 'triage') or any(row[k] is not None for k in (
                 'claim_lock', 'claim_expires', 'worker_pid', 'current_run_id')):
             return {'denied': 'state'}
         if scope['receiver'] != row['assignee'] or not scope['receiver']:
@@ -100,30 +126,82 @@ def resume_admitted_triage(conn, request):
         # evidence with liveness, or assume another host's PID is local.
         if not (run['claim_lock'] or '').startswith(_host_prefix()):
             return {'denied': 'prior-host'}
+        if answered_question and hashlib.sha256(run['claim_lock'].encode()).hexdigest() != scope['priorClaim']:
+            return {'denied': 'prior-claim'}
         pids = [run['worker_pid']] if run['worker_pid'] is not None else []
         for item in conn.execute("SELECT payload FROM task_events WHERE task_id=? AND run_id=? "
                                  "AND kind IN ('spawned','worker_bound','worker_registered')", (card, prior)):
             pids.append(json.loads(item[0]).get('pid'))
         if any(type(pid) is not int or pid <= 0 or pid_exists(pid) for pid in pids):
             return {'denied': 'prior-worker'}
-        event = conn.execute("SELECT payload FROM task_events WHERE task_id=? AND run_id=? "
-                             "AND kind='block_loop_detected' ORDER BY id DESC LIMIT 1", (card, prior)).fetchone()
-        block = json.loads(event[0]) if event else {}
-        if (row['block_kind'] != block_kind or block.get('kind') != block_kind
-                or block.get('reason') != scope['reason'] or run['summary'] != scope['reason']):
-            return {'denied': 'reason'}
-        if ('blockKind' in scope and (block.get('source_status') not in ('ready', 'review')
-                or (block_kind == 'transient' and block.get('source_status') != 'ready')
-                or block.get('limit') != BLOCK_RECURRENCE_LIMIT or type(block.get('recurrences')) is not int
-                or block['recurrences'] != row['block_recurrences'] or block['recurrences'] < BLOCK_RECURRENCE_LIMIT)):
-            return {'denied': 'block-loop'}
+        if answered_question:
+            refused = _validate_blocking_question(conn, row, run, scope)
+            if refused:
+                return refused
+        else:
+            event = conn.execute("SELECT payload FROM task_events WHERE task_id=? AND run_id=? "
+                                 "AND kind='block_loop_detected' ORDER BY id DESC LIMIT 1", (card, prior)).fetchone()
+            block = json.loads(event[0]) if event else {}
+            if (row['block_kind'] != block_kind or block.get('kind') != block_kind
+                    or block.get('reason') != scope['reason'] or run['summary'] != scope['reason']):
+                return {'denied': 'reason'}
+            if ('blockKind' in scope and (block.get('source_status') not in ('ready', 'review')
+                    or (block_kind == 'transient' and block.get('source_status') != 'ready')
+                    or block.get('limit') != BLOCK_RECURRENCE_LIMIT or type(block.get('recurrences')) is not int
+                    or block['recurrences'] != row['block_recurrences'] or block['recurrences'] < BLOCK_RECURRENCE_LIMIT)):
+                return {'denied': 'block-loop'}
         if redact_review_value(guidance) != guidance:
             return {'denied': 'guidance'}
         conn.execute("UPDATE tasks SET status='todo' WHERE id=?", (card,))
-        _insert_comment(conn, card, 'native-recovery', guidance, int(time.time()))
         receipt = dict(operation=operation, digest=digest, card=card, prior=prior, released='todo')
-        _append_event(conn, card, 'admitted_triage_release', receipt, run_id=prior)
+        _insert_comment(conn, card, 'native-recovery', guidance, int(time.time()))
+        if answered_question:
+            question, reply = scope['questionId'], scope['replyId']
+            _insert_comment(conn, card, 'native-recovery', _question_answer_note(scope), int(time.time()))
+            comment = conn.execute('SELECT last_insert_rowid()').fetchone()[0]
+            receipt.update(questionId=question, replyId=reply, commentId=comment)
+        _append_event(conn, card, event_kind, receipt, run_id=prior)
     return receipt
+
+def _question_answer_note(scope):
+    return (f'Operator-reviewed answer to Worker question {scope["questionId"]} (reply {scope["replyId"]}).\n\n'
+            f'{scope["answer"]}')
+
+
+def _matches_answer_receipt(conn, scope, receipt):
+    return ((receipt.get('questionId'), receipt.get('replyId')) == (scope['questionId'], scope['replyId'])
+            and type(receipt.get('commentId')) is int
+            and conn.execute("SELECT 1 FROM task_comments WHERE id=? AND task_id=? AND author='native-recovery' AND body=?",
+                             (receipt['commentId'], scope['card'], _question_answer_note(scope))).fetchone() is not None)
+
+def _question_reply_used(conn, scope):
+    message_operation = 'message_' + scope['replyId'].removeprefix('event_message_')
+    return conn.execute(
+        "SELECT 1 FROM task_events WHERE (kind='admitted_question_continuation' AND "
+        "(json_extract(payload,'$.questionId')=? OR json_extract(payload,'$.replyId')=? "
+        "OR (task_id=? AND run_id=?))) OR (kind='admitted_worker_message' AND json_extract(payload,'$.operation')=?) "
+        "LIMIT 1", (scope['questionId'], scope['replyId'], scope['card'], scope['prior'], message_operation),
+    ).fetchone() is not None
+
+
+def _validate_blocking_question(conn, row, run, scope):
+    import json
+    import re
+    from hermes_cli.kanban_db import redact_review_value
+
+    events = conn.execute("SELECT payload FROM task_events WHERE task_id=? AND run_id=? "
+                          "AND kind IN ('blocked','block_loop_detected') LIMIT 2",
+                          (scope['card'], scope['prior'])).fetchall()
+    block = json.loads(events[0][0]) if len(events) == 1 else {}
+    reason = scope['reason']
+    question = scope['questionId']
+    if (row['block_kind'] != 'needs_input' or row['block_recurrences'] != 1 or run['summary'] != reason
+            or block != dict(kind='needs_input', reason=reason, recurrences=1, source_status='ready')
+            or re.findall(r'(?<![A-Za-z0-9_])event_[a-f0-9]{64}(?![A-Za-z0-9_])', reason) != [question]):
+        return {'denied': 'question'}
+    if redact_review_value(scope['answer']) != scope['answer']:
+        return {'denied': 'answer'}
+    return None
 
 
 _PREPARED_ADOPTION_EVENT = 'admitted_prepared_adoption'

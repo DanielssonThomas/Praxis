@@ -2,9 +2,10 @@ import type { EventId, SessionId, WorkerQuestionScope, WorkspaceId } from "@prax
 import type { HermesKanban } from "@praxis/kanban";
 import { workerReplyAcknowledgementId, workerReviewGrantDigest } from "@praxis/mcp";
 import type { ManagedQuestionTools, McpGrant } from "@praxis/mcp";
-import { workerDispatchScope, type OperationalStore } from "@praxis/state";
+import { workerDispatchScope, type OperationalStore, type WorkerMessageRequest } from "@praxis/state";
 import { workerReviewBoardIdentity, workerReviewDigest } from "./worker-review-scope.js";
 import type { ManagerReviewFence } from "./worker-review-scope.js";
+import { observeContinuation } from "./worker-continuation.js";
 
 type WorkerRecord = Parameters<OperationalStore["workerWorktrees"]["reserve"]>[0];
 type MessageClaim = NonNullable<ReturnType<HermesKanban["reviewedMessageClaim"]>>;
@@ -67,9 +68,23 @@ export class WorkerQuestions implements ManagedQuestionTools {
     return { scope, current: () => JSON.stringify(currentScope()) === JSON.stringify(scope) };
   }
 
+  private continuation(answer: WorkerMessageRequest) {
+    const row = this.store.managerResumes.latest(answer.workerId, answer.run);
+    if (!row || (row.phase !== "admitted" && row.phase !== "released")) return;
+    const { record } = row;
+    const { scope } = record.admission;
+    if (record.workspaceId === answer.workspaceId && scope.card === answer.card && scope.prior === answer.run &&
+        scope.board === answer.admission.scope.board && scope.priorClaim === answer.admission.scope.claim &&
+        scope.questionId === answer.questionId && scope.replyId === answer.requestId) return record;
+  }
+
   delivery(questionId: EventId) {
     const answer = this.store.workerWorktrees.latestQuestionReply(questionId);
-    if (!answer || !this.board.observeReviewedMessage(answer.admission)) return "unresolved" as const;
+    if (!answer) return "unresolved" as const;
+    const continuation = this.continuation(answer);
+    if (!this.board.observeReviewedMessage(answer.admission) && (!continuation || !observeContinuation(continuation))) {
+      return "unresolved" as const;
+    }
     const acknowledgement = this.store.getEvent(workerReplyAcknowledgementId(answer.requestId));
     return acknowledgement?.details?.type === "worker_report" && acknowledgement.details.acknowledgesReply === answer.requestId
       ? "worker_acknowledged" as const : "queued" as const;
@@ -79,12 +94,16 @@ export class WorkerQuestions implements ManagedQuestionTools {
     const answer = this.store.workerWorktrees.messageRequest(replyId);
     if (!answer?.questionId || this.store.workerWorktrees.latestQuestionReply(answer.questionId)?.requestId !== replyId) return false;
     const current = this.bind(grant, sessionId);
-    const question = this.store.getEvent(answer.questionId);
-    const recorded = question?.details?.type === "worker_report" && question.details.actorId === grant.principalId ? question.details.questionScope : undefined;
-    return current !== undefined && recorded !== undefined && question?.subject.kind === "session" &&
-      question.subject.id === sessionId && workerReviewDigest(current) === workerReviewDigest(recorded) &&
-      answer.workerId === current.workerId && answer.card === current.card && answer.run === current.run &&
-      answer.boardIdentity === current.boardIdentity && answer.admission.scope.claim === current.claim &&
-      this.board.observeReviewedMessage(answer.admission) !== undefined;
+    const worker = current && this.store.workerWorktrees.find(current.workerId)?.record;
+    if (!current || !worker || answer.workerId !== current.workerId || answer.card !== current.card ||
+        answer.boardIdentity !== current.boardIdentity || answer.workspaceId !== current.workspaceId ||
+        !exactWorkerQuestion(this.store, answer.questionId, worker,
+          { card: answer.card, run: answer.run, claim: answer.admission.scope.claim }, answer.boardIdentity)) return false;
+    if (current.run === answer.run) {
+      return answer.admission.scope.claim === current.claim && this.board.observeReviewedMessage(answer.admission) !== undefined;
+    }
+    const continuation = current.run > answer.run && this.continuation(answer);
+    return Boolean(continuation && continuation.originalRequestId === worker.requestId && continuation.sessionId === sessionId &&
+      continuation.taskId === worker.taskId && observeContinuation(continuation, current));
   }
 }

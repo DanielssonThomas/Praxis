@@ -296,6 +296,7 @@ const eventDetailsSchema = z.discriminatedUnion("type", [
     message: workerReportMessageSchema,
     questionScope: workerQuestionScopeSchema.optional(),
     acknowledgesReply: eventIdSchema.optional(),
+    acknowledgementScope: workerQuestionScopeSchema.optional(),
   }),
   z.strictObject({
     type: z.literal("action_request"),
@@ -360,7 +361,8 @@ export const eventSchema = z.strictObject({
     context.addIssue({ code: "custom", path: ["details"], message: "Worker report details require a worker event and a session subject" });
   }
   if (details?.type === "worker_report" &&
-      ((details.questionScope && kind !== "worker.question") || (details.acknowledgesReply && kind !== "worker.progress"))) {
+      ((details.questionScope && kind !== "worker.question") || (details.acknowledgesReply && kind !== "worker.progress") ||
+        (details.acknowledgementScope && !details.acknowledgesReply))) {
     context.addIssue({ code: "custom", path: ["details"], message: "Question scope and reply acknowledgement require their exact worker event kind" });
   }
   if (details?.type === "action_request" && (kind !== "action.requested"

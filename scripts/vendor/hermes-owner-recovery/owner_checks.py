@@ -35,7 +35,7 @@ def digest(scope):
     return hashlib.sha256(json.dumps(scope, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
 
 
-def prepare(c, *, historical='exited', checkout_path=checkout, block_kind='needs_input', repeats=True):
+def prepare(c, *, historical='exited', checkout_path=checkout, block_kind='needs_input', repeats=True, reason='Fixture input'):
     t = owner.create_task(c, title='Fixture', body='Approved scope', assignee='fixture', workspace_kind='dir', workspace_path=str(checkout_path), project_id='')
     for status in ('blocked', 'triage') if repeats else ('blocked',):
         run = owner.claim_task(c,t,expect_assignee='fixture').current_run_id
@@ -48,7 +48,7 @@ def prepare(c, *, historical='exited', checkout_path=checkout, block_kind='needs
                 with subprocess.Popen([sys.executable,'-'],stdin=subprocess.PIPE) as probe:
                     assert adopt_worker_pid(c, t, run, probe.pid)
                     probe.communicate(timeout=10)
-        assert owner.block_task(c,t,kind=block_kind,reason='Fixture input',expected_run_id=run)
+        assert owner.block_task(c,t,kind=block_kind,reason=reason,expected_run_id=run)
         if status == 'triage' and historical != 'none':
             settled = c.execute('SELECT worker_pid,worker_started_at FROM tasks WHERE id=?',(t,)).fetchone()
             assert settled[0] is None and settled[1] is not None
@@ -56,7 +56,7 @@ def prepare(c, *, historical='exited', checkout_path=checkout, block_kind='needs
         if status == 'blocked' and repeats: assert owner.unblock_task(c,t)
     with ExitStack() as handles:
         identity = owner.lock_triage_checkout(str(checkout_path), handles)
-    scope = dict(board=str(db.resolve()), card=t, title='Fixture', body='Approved scope', receiver='fixture', checkout=str(checkout_path), checkoutIdentity=identity, prior=run, reason='Fixture input', guidance='Continue the verified fixture.')
+    scope = dict(board=str(db.resolve()), card=t, title='Fixture', body='Approved scope', receiver='fixture', checkout=str(checkout_path), checkoutIdentity=identity, prior=run, reason=reason, guidance='Continue the verified fixture.')
     if block_kind != 'needs_input':
         scope['blockKind'] = block_kind
     return dict(operation='operation-'+t, scope=scope, digest=digest(scope))
@@ -225,3 +225,40 @@ print(json.dumps(dict(receipt=one, prior=[r.id for r in before], continuation=th
                       physicalCheckout=dict(renameBlocked=True, ancestorRenameBlocked=True,
                                             refused=['replacement', 'missing', 'junction'], replayed=True),
                       ownerSha256=hashlib.sha256(Path(owner.__file__).read_bytes()).hexdigest())))
+
+# The blocked attempt remains immutable. Only the exact reviewed answer may release it.
+with connect() as connection:
+    question = 'event_' + 'a' * 64
+    unanswered = prepare(connection, repeats=False, reason=f'Waiting for the answer to {question}.')
+    scope = unanswered['scope']
+    card, prior = scope['card'], scope['prior']
+    previous = owner.list_runs(connection, card)
+    scope.update(blockKind='needs_input', maxRetries=None,
+                 priorClaim=hashlib.sha256(previous[0].claim_lock.encode()).hexdigest(),
+                 questionId=question, replyId='event_message_' + 'b' * 64,
+                 answer='The reviewed fixture answer.',
+                 guidance='Continue the verified fixture.')
+    request = dict(unanswered, scope=scope, digest=digest(scope))
+    wrong_claim = dict(scope, priorClaim='0' * 64)
+    assert owner.resume_admitted_triage(connection, dict(request, scope=wrong_claim,
+                                                       digest=digest(wrong_claim))) == {'denied': 'prior-claim'}
+    receipt = owner.resume_admitted_triage(connection, request)
+    assert receipt.get('questionId') == scope['questionId'] and receipt.get('replyId') == scope['replyId'], receipt
+    assert receipt.get('released') == 'todo'
+    assert owner.get_task(connection, card).status == 'todo'
+    assert owner.list_runs(connection, card) == previous
+    assert sum(scope['answer'] in comment.body for comment in owner.list_comments(connection, card)) == 1
+with connect() as connection:
+    assert owner.resume_admitted_triage(connection, request) == receipt
+    owner.recompute_ready(connection)
+    successor = owner.claim_task(connection, card, expect_assignee='fixture').current_run_id
+    assert successor != prior
+    native_context = owner.build_worker_context(connection, card)
+    assert native_context.count(scope["answer"]) == 1 and scope["replyId"] in native_context
+    assert owner.block_task(connection, card, reason='A later separate problem', kind='needs_input', expected_run_id=successor)
+    assert owner.resume_admitted_triage(connection, request) == receipt
+    second = dict(request, operation='new-operation-'+card)
+    assert owner.resume_admitted_triage(connection, second) == {'denied': 'reply-used'}
+    assert owner.get_task(connection, card).status == 'triage'
+    assert len(owner.list_runs(connection, card)) == 2
+    assert sum(scope['answer'] in comment.body for comment in owner.list_comments(connection, card)) == 1
