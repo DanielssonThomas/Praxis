@@ -85,6 +85,12 @@ export class WorkspaceStorageReviews {
     });
   }
 
+  pendingManager(input: Decision) {
+    if (!this.selected(input.workspaceId) || input.choice !== "approve") return;
+    const review = this.lookup(input);
+    if (review?.state === "pending" && review.digest === input.digest) return review.manager;
+  }
+
   decide(input: Decision, currentManager: Fence) {
     return this.transaction(() => {
       if (!this.selected(input.workspaceId)) return;
