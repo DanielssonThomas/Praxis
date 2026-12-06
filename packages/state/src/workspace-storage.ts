@@ -117,11 +117,12 @@ export class WorkspaceStorage {
   }
 
   begin(id: WorkspaceId, expected: string, targets: WorkspaceStorageTarget[], incompleteTargets: number,
-    policy: Policy, availableBytes: number | null, refresh: boolean) {
-    this.transaction(() => {
+    policy: Policy, availableBytes: number | null, refresh: boolean, previousScanId?: string | null) {
+    return this.transaction(() => {
       this.verify(id, expected);
       const current = this.load(id)?.current;
-      if (current?.binding === expected && (current.cursor < current.targets.length || !refresh)) return;
+      if (previousScanId !== undefined && (current?.id ?? null) !== previousScanId) return false;
+      if (current?.binding === expected && (current.cursor < current.targets.length || !refresh)) return false;
       const now = new Date().toISOString();
       const empty = () => ({ protectedBytes: 0, unknownBytes: 0 });
       const scan = scanSchema.parse({
@@ -130,18 +131,19 @@ export class WorkspaceStorage {
         areas: { worktrees: empty(), artifacts: empty(), cache: empty() },
       });
       this.save(id, scan);
+      return true;
     });
   }
 
   record(id: WorkspaceId, expected: string, scanId: string, cursor: number, revision: number, result: MeasurementResult,
     availableBytes: number | null) {
-    this.transaction(() => {
+    return this.transaction(() => {
       this.verify(id, expected);
       const scan = this.load(id)?.current;
       if (!scan || scan.id !== scanId || scan.cursor !== cursor || scan.binding !== expected ||
-          (scan.measurement?.revision ?? 0) !== revision) return;
+          (scan.measurement?.revision ?? 0) !== revision) return false;
       const target = scan.targets[cursor];
-      if (!target) return;
+      if (!target) return false;
       if ("pending" in result) {
         scan.measurement = { ...measurement.parse(result.pending), revision: revision + 1 };
       } else {
@@ -159,6 +161,7 @@ export class WorkspaceStorage {
       scan.observedAt = new Date().toISOString();
       scan.availableBytes = availableBytes;
       this.save(id, scan);
+      return true;
     });
   }
 

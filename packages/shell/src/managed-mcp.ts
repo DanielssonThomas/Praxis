@@ -6,6 +6,7 @@ import { readInstallationReports } from "./report-projection.js";
 import { readAuthoritativeDailyPlan } from "./daily-plan-dispatch.js";
 import { readDailyPlanInsight } from "./daily-plan-insight.js";
 import { HermesWorktreeService } from "./hermes-worktrees.js";
+import { publishedManagerGrant } from "./worker-review-scope.js";
 import type { WorkerProfileAuthority } from "./manager-delegation.js";
 
 type ManagedConnection = { prepared: boolean; managerModelReady: boolean };
@@ -30,10 +31,15 @@ await runPraxisMcp([], async ({ store, database, authorityFile, board: registere
   const workers = process.argv[2] === "--qualify-workers" ? setup.managedWorkerAuthority(root, state, executable, releaseRoot) : undefined;
   const activationSecret = process.env.PRAXIS_MANAGED_ACTIVATION_KEY;
   const review = managedOwner && activationSecret ? new HermesWorktreeService(undefined, authorityFile, database, activationSecret, board) : undefined;
+  const currentManager = managedOwner && activationSecret ? publishedManagerGrant(authorityFile, database, activationSecret) : undefined;
   return {
     readDailyPlan: (workspaceId) => readDailyPlanInsight(store, workspaceId, () => readAuthoritativeDailyPlan(store, database, board, workers)),
     requestPreparedWorkerReview: review?.requestPreparedWorkerReview,
     readInstallationReports: (days, metrics) => readInstallationReports(store, settingsPath(), days, metrics),
+    requestWorkspaceStorageReview: currentManager && ((input, authorize) => store.workspaceStorageReviews.submit(input, manager => {
+      authorize();
+      return currentManager(manager)?.storageReviewWorkspaces?.includes(input.workspaceId) === true;
+    })),
     close: () => review?.close(),
   };
 });

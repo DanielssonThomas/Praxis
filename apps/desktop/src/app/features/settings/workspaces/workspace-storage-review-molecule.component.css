@@ -1,0 +1,12 @@
+:host { display: block; }
+section { margin-block: 0.6rem; }
+p { margin: 0 0 0.5rem; }
+p:empty { display: none; }
+article {
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  margin-block: 0.5rem;
+  padding: 0.75rem;
+  overflow-wrap: anywhere;
+}
+article button { margin-inline-end: 0.4rem; margin-block: 0.15rem; }
