@@ -18,6 +18,7 @@ import {
   taskIdSchema,
   workerReportMessageSchema,
   workerReportPhaseSchema,
+  workerQuestionScopeSchema,
   workspaceIdSchema,
 } from "@praxis/contracts";
 import type { Action, Event, SessionId, TaskId, WorkspaceId } from "@praxis/contracts";
@@ -41,10 +42,10 @@ import {
 } from "./skills.js";
 import type { CuratedSkills } from "./skills.js";
 import { cardStatus, inspectWorkspaceWorker, listWorkspaceWorkers } from "./workspace-workers.js";
-import { canRequestWorkerReview, preparedWorkerReviewInput, workerControlGrant, workerReviewGrantDigest } from "./prepared-worker-review.js";
-import type { RequestPreparedWorkerReview } from "./prepared-worker-review.js";
-export { canRequestWorkerReview, workerReviewGrantDigest } from "./prepared-worker-review.js";
-export type { PreparedWorkerReviewInput, RequestPreparedWorkerReview } from "./prepared-worker-review.js";
+import { canRequestWorkerReview, preparedWorkerReviewInput, workerControlGrant, workerReplyAcknowledgementId, workerReviewGrantDigest } from "./prepared-worker-review.js";
+import type { ManagedQuestionTools, RequestPreparedWorkerReview } from "./prepared-worker-review.js";
+export { canRequestWorkerReview, workerReplyAcknowledgementId, workerReviewGrantDigest } from "./prepared-worker-review.js";
+export type { ManagedQuestionTools, PreparedWorkerReviewInput, RequestPreparedWorkerReview } from "./prepared-worker-review.js";
 export { CuratedSkills, SkillCurationError, skillSelectionSchema } from "./skills.js";
 export type { PublishedSkill, SkillSelection } from "./skills.js";
 export { loadSkillValidator } from "./skills-axiom.js";
@@ -123,13 +124,17 @@ export function desktopPresentationQuestion(store: OperationalStore, input: Desk
   return { taskId: task.id, question: { sessionId: session.id, worker: store.workerName(task, session), message: report.details.message } };
 }
 
-export function desktopPresentationAllowed(store: OperationalStore, grant: Grant, input: DesktopPresentationRequest): boolean {
+export function desktopPresentationAllowed(store: OperationalStore, grant: Grant, input: DesktopPresentationRequest,
+  managedQuestions?: Pick<ManagedQuestionTools, "mayRead">): boolean {
   if (!grant.presentation?.some(({ workspaceId, targets }) => workspaceId === input.workspaceId && targets.includes(input.target))
     || store.workspaces.snapshot().selected?.id !== input.workspaceId) return false;
   if (input.target === "worker_question") {
     const report = desktopPresentationQuestion(store, input);
-    return report !== undefined && grant.taskIds.includes(report.taskId) &&
-      grant.sessions.some(({ sessionId }) => sessionId === report.question.sessionId);
+    if (!report || !input.questionId) return false;
+    if (grant.taskIds.includes(report.taskId) && grant.sessions.some(({ sessionId }) => sessionId === report.question.sessionId)) return true;
+    const details = store.getEvent(input.questionId)?.details;
+    return details?.type === "worker_report" && details.questionScope !== undefined &&
+      managedQuestions?.mayRead(grant, input.workspaceId, details.questionScope, report.question.sessionId) === true;
   }
   if (!input.reviewId) return true;
   const event = store.getEvent(input.reviewId);
@@ -170,6 +175,7 @@ interface Options {
   skills?: { service: CuratedSkills; curatorPrincipalId: string };
   settingsPath?: string;
   requestPreparedWorkerReview?: RequestPreparedWorkerReview;
+  managedQuestions?: ManagedQuestionTools;
   requestWorkspaceStorageReview?: (input: { workspaceId: WorkspaceId; receiptId: ReturnType<typeof operationIdSchema.parse>;
     manager: WorkerReviewManager }, authorize: () => void) => StorageReviewReceipt | undefined;
   readDailyPlan?: (workspaceId: WorkspaceId) => Promise<Record<string, unknown> | undefined>;
@@ -322,8 +328,8 @@ async function captureManaged(store: OperationalStore, board: NonNullable<Option
 }
 
 function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, workspaceManager, workspaceBoard, readDailyPlan,
-  ownerHandoff, loadGrants, requestPreparedWorkerReview, readInstallationReports, requestWorkspaceStorageReview }: Options,
-  grant: Grant, curator: Grant | undefined, managed: boolean, isCurrent: () => boolean): McpServer {
+  ownerHandoff, loadGrants, requestPreparedWorkerReview, readInstallationReports, requestWorkspaceStorageReview, managedQuestions }: Options,
+  grant: Grant, curator: Grant | undefined, managed: boolean, managedReporter: boolean, isCurrent: () => boolean): McpServer {
   const mcp = new McpServer({ name: "praxis", version: "1.0.0" });
   const changed = () => new ToolError("forbidden", "The MCP authority changed. Reconnect with the current grant.");
   const authorize = () => {
@@ -333,8 +339,8 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     authorize();
     return operation();
   });
-  const append = (event: Event) => {
-    const write = store.appendEventIf(event, isCurrent);
+  const append = (event: Event, exact?: () => boolean) => {
+    const write = store.appendEventIf(event, () => isCurrent() && (exact?.() ?? true));
     if (write === undefined) throw changed();
     return write;
   };
@@ -361,6 +367,7 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
       }
     }));
   }
+  const managerQuestions = !managed && ownerHandoff && grant.principalId === workspaceManager ? managedQuestions : undefined;
   if (!managed && ownerHandoff && requestPreparedWorkerReview && grant.principalId === workspaceManager && grant.workerControl?.length) {
     mcp.registerTool("request_prepared_worker_review", {
       description: "Request local operator review of a message or stop for the exact prepared worker run in the selected workspace. Reuse the same submission ID to retry.",
@@ -433,7 +440,7 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     return store.workspaces.storage.inspect(workspaceId);
   }));
   if (grant.presentation?.length) {
-    const mayPresent = (input: DesktopPresentationRequest) => isCurrent() && desktopPresentationAllowed(store, grant, input);
+    const mayPresent = (input: DesktopPresentationRequest) => isCurrent() && desktopPresentationAllowed(store, grant, input, managerQuestions);
     const forbidden = () => new ToolError("forbidden", "The presentation is outside the principal's current workspace and target scope.");
     mcp.registerTool("request_desktop_presentation", {
       description: "Request an explicitly granted view, Activity panel, exact Activity review or exact recorded worker question in the open operator desktop.",
@@ -497,41 +504,64 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
   }, ({ sessionId }) => answer(() => inspectScopedWorker({ store, runtime, managedBoard }, grant, sessionId)));
 
   mcp.registerTool("report_worker", {
-    description: "Record progress, a question, a result or a blocker for a worker session authorized to report.",
+    description: "Record progress, a question, a result or a blocker for a worker session authorized to report. "
+      + "Use phase progress and the exact replyId from the reviewed note only after observing that answer.",
     inputSchema: z.strictObject({
       ...submission,
       sessionId: sessionIdSchema,
       phase: workerReportPhaseSchema,
       message: workerReportMessageSchema,
+      replyId: eventIdSchema.optional(),
     }),
     annotations: { destructiveHint: false, idempotentHint: true },
-  }, ({ sessionId, phase, message, occurredAt, submissionId }) => answer(() => {
+  }, ({ sessionId, phase, message, occurredAt, submissionId, replyId }) => answer(() => {
     if (!permitSession(grant, sessionId).canReport) throw new ToolError("forbidden", "This principal cannot report for the session.");
     required(store.getSession(sessionId));
+    const unavailableQuestion = () => new ToolError("forbidden", "The exact active worker question or reviewed reply is unavailable.");
+    if (replyId) {
+      const current = () => managed && phase === "progress" && managedQuestions?.mayAcknowledge(grant, sessionId, replyId) === true;
+      if (!current()) throw unavailableQuestion();
+      const id = workerReplyAcknowledgementId(replyId);
+      const event = store.getEvent(id) ?? eventSchema.parse({ schemaVersion: contractVersion, id, occurredAt,
+        kind: "worker.progress", subject: { kind: "session", id: sessionId },
+        details: { type: "worker_report", actorId: grant.principalId, message: "Worker acknowledged the reviewed answer.", acknowledgesReply: replyId } });
+      return { event, write: append(event, current) };
+    }
+    const activeQuestion = managedReporter && phase === "question";
+    const currentScope = () => workerQuestionScopeSchema.safeParse(managedQuestions?.bind(grant, sessionId)).data;
+    const questionScope = activeQuestion ? currentScope() : undefined;
+    if (activeQuestion && !questionScope) throw unavailableQuestion();
     const event = eventSchema.parse({
       schemaVersion: contractVersion,
       id: `event_${submissionDigest(grant, submissionId)}`,
       occurredAt,
       kind: `worker.${phase}`,
       subject: { kind: "session", id: sessionId },
-      details: { type: "worker_report", actorId: grant.principalId, message },
+      details: { type: "worker_report", actorId: grant.principalId, message, ...(questionScope && { questionScope }) },
     });
-    return { event, write: append(event) };
+    return { event, write: append(event, questionScope && (() => JSON.stringify(currentScope()) === JSON.stringify(questionScope))) };
   }));
 
-  if (grant.sessions.length) mcp.registerTool("list_worker_reports", {
+  if (grant.sessions.length || managerQuestions && (grant.workerControl?.length || grant.presentation?.length)) mcp.registerTool("list_worker_reports", {
     description: "Read a bounded page of recorded worker progress, questions, blockers and results for a granted task and session. "
-      + "Reports are newest first in journal order. Use nextBefore to read older reports for the same session.",
-    inputSchema: workerReportPageSchema.extend({ sessionId: sessionIdSchema }),
+      + "The managed Manager can supply its selected workspaceId to read exact active questions and their reply state. Reports are newest first.",
+    inputSchema: workerReportPageSchema.extend({ sessionId: sessionIdSchema, workspaceId: workspaceIdSchema.optional() }),
     annotations: { readOnlyHint: true },
-  }, ({ sessionId, ...page }) => answer(() => {
-    permitSession(grant, sessionId);
+  }, ({ sessionId, workspaceId, ...page }) => answer(() => {
+    const active = workspaceId && managerQuestions?.readScope(grant, workspaceId, sessionId);
+    if (workspaceId) {
+      if (!active) throw new ToolError("forbidden", "The active worker is outside this Manager's selected workspace.");
+    } else permitSession(grant, sessionId);
     const { taskId } = required(store.getSession(sessionId));
-    permitTask(grant, taskId);
+    if (!workspaceId) permitTask(grant, taskId);
     const { events, nextBefore } = required(store.workerReportsFor(sessionId, page));
-    const reports = events.flatMap(({ id, kind, occurredAt, details }) => details?.type === "worker_report"
-      ? [{ id, phase: kind.slice("worker.".length), occurredAt, message: details.message }]
-      : []);
+    const reports = events.flatMap(({ id, kind, occurredAt, details }) => {
+      if (details?.type !== "worker_report") return [];
+      if (active && JSON.stringify(details.questionScope) !== JSON.stringify(active)) return [];
+      return [{ id, phase: kind.slice("worker.".length), occurredAt, message: details.message,
+        ...(workspaceId && managerQuestions && { reply: managerQuestions.delivery(id) }) }];
+    });
+    if (workspaceId && active && JSON.stringify(managerQuestions?.readScope(grant, workspaceId, sessionId)) !== JSON.stringify(active)) throw changed();
     return { sessionId, taskId, reports, ...(nextBefore && { nextBefore }) };
   }));
 
@@ -785,7 +815,7 @@ export function createPraxisMcpServer(options: Options) {
       response.writeHead(204, { "cache-control": "no-store", "x-praxis-owner-proof": managerOwnerProof(ownerBinding, secret, challenge) }).end();
       return;
     }
-    const mcp = makeMcp(options, grant, curator, binding?.dispatch === "queued", isCurrent);
+    const mcp = makeMcp(options, grant, curator, binding?.dispatch === "queued", binding !== undefined, isCurrent);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     response.setHeader("Cache-Control", "no-store");
     response.once("close", () => { void mcp.close().catch(() => {}); });

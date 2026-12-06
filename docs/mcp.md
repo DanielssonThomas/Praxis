@@ -42,8 +42,8 @@ For native inspection, set `PRAXIS_HERMES_ORIGIN` and `PRAXIS_HERMES_API_KEY` in
 | `inspect_workspace_worker` | Managed Manager only. Use a session ID from discovery to read its assignment, approval, preparation, allowed paths and workspace-relative work location. Returns the exact observed Hermes card and current run when verified. |
 | `inspect_workspace_health` | Configured Manager only. Read explicitly granted checks from the selected workspace’s last System Health observation. |
 | `request_prepared_worker_review` | Managed Manager only. Request operator Activity review for an explicitly granted `message` or `stop` on an exact active prepared run. Returns a pending request ID. |
-| `report_worker` | Record a progress, result or blocked event for a session with `canReport`. |
-| `list_worker_reports` | Read a bounded page of recorded progress, questions, blockers and results for a granted task and session. [Worker reports and controls](worker-controls.md#read-recorded-reports) |
+| `report_worker` | Record progress, a question, a result or a blocker for a session with `canReport`. The active worker can explicitly acknowledge a reviewed answer. |
+| `list_worker_reports` | Read reports for a granted task and session, or active scoped questions for the selected, authorized managed Manager. [Worker reports and controls](worker-controls.md#read-recorded-reports) |
 | `request_action` | Persist a pending action request for a granted kind and target. The [approval service](approvals.md) owns execution. |
 | `request_desktop_presentation` | Ask the open operator desktop to show an explicitly granted view, Activity, a scoped Activity review, or an exact worker question. |
 | `read_desktop_presentation` | Read the bounded receipt for an exact desktop presentation request from this principal. |
@@ -80,7 +80,7 @@ Add `presentation` to an individual grant in the operator-owned authority file. 
 
 Use a unique UUID as `submissionId` and supply the granted `workspaceId` and `target`. For `activity_review`, include the `reviewId` from a recorded Manager delegation in this workspace. The receipt contains only the workspace, submission and current presentation status. Repeat the same request to retrieve its current receipt. After a disconnect, use a fresh submission ID only if you deliberately want to ask the reconnected desktop again.
 
-For `worker_question`, use `questionId` from a `question` in `list_worker_reports` for a prepared worker in the selected workspace. The presentation grant must include that target and the exact task and session. The desktop displays the recorded question and worker name. Dismissal leaves the report in the journal. Reply delivery is tracked in [PAX-89](https://thomasdanielsson03.atlassian.net/browse/PAX-89).
+For `worker_question`, use `questionId` from a `question` in `list_worker_reports` for a prepared worker in the selected workspace. Grant the target and use the exact task and session grant, or use the configured Manager’s presentation grant and a question bound to the current native attempt. The desktop displays the recorded question and worker name. Dismissal leaves the report in the journal. Use the [reviewed reply flow](worker-controls.md#reply-to-an-active-prepared-worker-question) to answer.
 
 `pending` means the authorized desktop can receive the offer. `displayed` means the desktop reported rendering it. The operator can dismiss an offer or its presentation without deciding or removing the underlying Activity review. A newer active offer can replace the existing one. Pending offers expire after one minute, and the latest receipts remain readable for up to 15 minutes after expiry. `unavailable` can mean the desktop is closed, disconnected, or at its receipt limit.
 
@@ -98,7 +98,7 @@ The operator can grant either action for a specific workspace using the authenti
 }
 ```
 
-Call `request_prepared_worker_review` with that selected `workspaceId`, the exact observed `sessionId` and active `runId`, a unique `submissionId`, and `kind: "message"` or `kind: "stop"`. A message also requires plain text in `message`. Retry the same submission with the original ID and exact scope. Activity requires a separate local operator approval and rechecks the grant and the native attempt before dispatch. [Worker controls](worker-controls.md)
+Call `request_prepared_worker_review` with that selected `workspaceId`, the exact observed `sessionId` and active `runId`, a unique `submissionId`, and `kind: "message"` or `kind: "stop"`. A message also requires plain text in `message`. To answer an active question, include its exact `questionId` from the workspace-scoped `list_worker_reports` result. Retry the same submission with the original ID and exact scope. Activity requires a separate local operator approval and rechecks the grant and the native attempt before dispatch. [Worker controls](worker-controls.md)
 
 ## Presentation settings
 
