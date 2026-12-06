@@ -1,9 +1,7 @@
 import { Injectable, inject, signal } from "@angular/core";
-import type { KanbanExecutionRequest } from "../../../generated/desktop-ipc";
+import type { ClosePreview } from "./kanban.model";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
 import { WorkspaceOperatorService } from "../../native/workspace-operator.service";
-
-type ClosePreview = Extract<KanbanExecutionRequest, { kind: "close_preview" }>;
 
 @Injectable({ providedIn: "root" })
 export class PreviewCleanupService {
