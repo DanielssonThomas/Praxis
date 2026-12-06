@@ -137,6 +137,7 @@ pub(crate) async fn hermes_recovery(
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn pick_hermes_worker_destination(
+    archive_for: Option<String>,
     window: WebviewWindow,
     sessions: State<'_, OperatorSessions>,
     setup: State<'_, DesktopSetup>,
@@ -147,12 +148,17 @@ pub(crate) async fn pick_hermes_worker_destination(
             "Open the prepared local connection before choosing runtime storage.",
         )
     })?;
+    let title = if archive_for.is_some() {
+        "Choose the reviewed Hermes release archive folder"
+    } else {
+        "Choose a folder for the Hermes worker runtime"
+    };
     let (send, receive) = oneshot::channel();
     window
         .dialog()
         .file()
         .set_parent(&window)
-        .set_title("Choose a folder for the Hermes worker runtime")
+        .set_title(title)
         .pick_folder(move |selection| {
             let _ = send.send(selection);
         });
@@ -176,16 +182,18 @@ pub(crate) async fn pick_hermes_worker_destination(
             )
         })?;
     let setup = setup.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || setup.review_worker_runtime_destination(directory))
-        .await
-        .map_err(|_| {
-            WorkflowError::new(
-                WorkflowErrorCode::Unavailable,
-                "Praxis could not review the selected runtime folder.",
-            )
-        })?
-        .map(Some)
-        .map_err(|error| WorkflowError::new(WorkflowErrorCode::InvalidInput, error.message))
+    tauri::async_runtime::spawn_blocking(move || {
+        setup.review_worker_runtime_destination(directory, archive_for)
+    })
+    .await
+    .map_err(|_| {
+        WorkflowError::new(
+            WorkflowErrorCode::Unavailable,
+            "Praxis could not review the selected runtime folder.",
+        )
+    })?
+    .map(Some)
+    .map_err(|error| WorkflowError::new(WorkflowErrorCode::InvalidInput, error.message))
 }
 
 #[tauri::command]
