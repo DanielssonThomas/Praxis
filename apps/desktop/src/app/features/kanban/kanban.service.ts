@@ -3,6 +3,7 @@ import type { KanbanBoard, KanbanError, KanbanExecutionReceipt, KanbanExecutionR
 import { DesktopBridge } from "../../native/desktop-bridge.service";
 import { WorkspaceOperatorService } from "../../native/workspace-operator.service";
 import { settlePending } from "../../ui/ticket-intake/pending-intake";
+import { PreviewCleanupService } from "./preview-cleanup.service";
 import { groupByNativeStatus } from "./kanban.model";
 import type { KanbanStage, KanbanTaskFeedback } from "./kanban.model";
 
@@ -23,6 +24,12 @@ export class KanbanService {
   private readonly bridge = inject(DesktopBridge);
   private readonly access = inject(WorkspaceOperatorService);
   private readonly board = signal<KanbanBoard | null>(null);
+  private readonly cleanup = inject(PreviewCleanupService);
+  readonly failedPreviews = computed(() => {
+    const board = this.board();
+    return this.cleanup.failed().filter(request => board?.selectedWorkspaceId === request.workspaceId ||
+      board?.tasks.some(task => task.execution?.workspaceId === request.workspaceId && task.execution.board === request.board));
+  });
   readonly stage = signal<KanbanStage>("loading");
   readonly busy = signal(false);
   readonly status = signal("Loading the native task board.");
@@ -188,7 +195,7 @@ export class KanbanService {
   }
 
   async dismissInteractivePreview(request: Extract<KanbanExecutionRequest, { kind: "close_preview" }>): Promise<void> {
-    if (this.access.canRead("kanban")) await this.bridge.kanbanTicketExecution(request).catch(() => undefined);
+    await this.cleanup.close(request);
   }
 
   async open(target: KanbanIssueTarget): Promise<void> {
