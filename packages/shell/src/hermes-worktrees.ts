@@ -1548,7 +1548,7 @@ export class HermesWorktreeService implements TaskDelegation {
     if (managed && mayReview && native.runId && workerSettled && reason) {
       const owner = await this.board.triageOwner.recoveryCapability();
       const originalScope = expectedCard && recovery && recovery.title === expectedCard.title && recovery.body === expectedCard.body &&
-        recovery.maxRetries === (expectedCard.adoption ? null : 1);
+        recovery.maxRetries === 1;
       const unavailable = !owner.available || (blockedQuestion && !owner.answers)
         ? "Install the reviewed Hermes recovery upgrade in System health."
         : !originalScope || !matchesResumeProfile(this.store, managed, this.workers)

@@ -1628,7 +1628,7 @@ test("the approved held-card dispatch retains its exact adoption when the native
     assert.deepEqual(f.board.submissions, []);
     const reason = "The adopted ticket needs its retained checkout repaired.";
     const triage = { boardPath: join(dirname(f.database), "fixture-board.sqlite"), title, body: requirements, reason,
-      blockKind: "needs_input", maxRetries: null };
+      blockKind: "needs_input", maxRetries: 1 };
     await writeFile(triage.boardPath, "", { flag: "wx" });
     const { dev, ino } = await lstat(triage.boardPath, { bigint: true });
     const held = { taskId: card, status: "triage", runId: "22", outcome: "failed", release: false, workerSettled: true,
@@ -1651,7 +1651,7 @@ test("the approved held-card dispatch retains its exact adoption when the native
         releases += 1;
         assert.equal(binding, recoveryBinding);
         assert.deepEqual(admission.scope, { board: triage.boardPath, card, prior: 22, title, body: requirements,
-          receiver: recovered.assignee, checkout: recovered.path, checkoutIdentity, reason, blockKind: "needs_input", maxRetries: null,
+          receiver: recovered.assignee, checkout: recovered.path, checkoutIdentity, reason, blockKind: "needs_input", maxRetries: 1,
           guidance: "Keep the approved original scope." });
         return { operation: admission.operation, digest: admission.digest, card, prior: 22, released: "todo" };
       },
@@ -1659,6 +1659,8 @@ test("the approved held-card dispatch retains its exact adoption when the native
     const input = { kind: "request_resume", workspaceId, requestId, runId: "22", submissionId: randomUUID(),
       guidance: "Keep the approved original scope." };
     assert.equal((await f.request(input)).status, 409, "The adopted card keeps its intake body, not the prepared instructions");
+    observed = { ...held, triage: { ...triage, maxRetries: null } };
+    assert.equal((await f.request(input)).status, 409, "Clearing the native prepared retry bound invalidates the historical review");
     observed = held;
     version = "conditional-triage-v2";
     assert.equal((await f.request(input)).status, 409, "Legacy owners cannot enforce the final reviewed execution settings");
@@ -2122,7 +2124,7 @@ test("Daily plan qualifies two named lanes without changing the Manager profile"
       if (scope.key !== worker.id) return priorObserve(scope);
       return { ...observed(scope), status: "triage", workerSettled: true, blockLoop: true, outcome: "failed",
         triage: { boardPath, title: item.title, body: item.requirements, reason: "Exact lane needs recovery",
-          blockKind: "transient", maxRetries: null } };
+          blockKind: "transient", maxRetries: 1 } };
     };
     try {
       const request = await f.request({ kind: "request_resume", workspaceId, requestId: worker.requestId, runId: item.runId,

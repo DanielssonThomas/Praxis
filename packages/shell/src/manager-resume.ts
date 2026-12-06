@@ -134,7 +134,7 @@ export class ManagerResumeService {
     const { worker, original, jira } = this.requireScope(input.requestId, input.workspaceId);
     const expected = originalResumeCard(this.store, worker, original, this.board.intakeBoard);
     if (!expected) throw invalidated();
-    const maxRetries = expected.adoption ? null : 1;
+    const maxRetries = 1;
     const native = await this.board.observePreparedWorktree(workerDispatchScope(worker));
     if (!native || native.taskId !== worker.native?.taskId || !native.workerSettled || native.runId !== input.runId) throw invalidated();
     const question = native.status === "blocked" ? native.blockedQuestion : undefined;
