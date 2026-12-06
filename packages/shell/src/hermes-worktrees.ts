@@ -24,7 +24,7 @@ import type { DelegationRequest } from "./task-approval.js";
 import { canRetryVerification, localDelegationActor } from "./manager-delegation.js";
 import type { HeldTicketSelection, WorkerProfileAuthority } from "./manager-delegation.js";
 import type { ManagerWorkflow } from "./manager-workflow.js";
-import { ManagerResumeService, proposedBlockingAnswer, matchesResumeProfile, originalResumeCard, type BeginResume } from "./manager-resume.js";
+import { ManagerResumeService, proposedBlockingAnswer, matchesResumeProfile, originalResumeCard, unansweredBlockingQuestion, type BeginResume } from "./manager-resume.js";
 import { WorkerStopReview } from "./worker-stop-review.js";
 import { WorkerMessageReview } from "./worker-message-review.js";
 import { managerReviewFence } from "./worker-review-scope.js";
@@ -1542,19 +1542,22 @@ export class HermesWorktreeService implements TaskDelegation {
     const reason = recovery?.reason ?? summary;
     const expectedCard = managed && originalResumeCard(this.store, record, managed, this.board.intakeBoard);
     let resumeReview: Allocation["resumeReview"];
+    const blocking = native.status === "blocked" && native.runId && blockedQuestion ? blockedQuestion : undefined;
+    const blockingQuestion = blocking && workerSettled && unansweredBlockingQuestion(this.store, record, Number(native.runId), blocking);
     const mayReview = native.status === "triage" && blockLoop ||
-      (native.status === "blocked" && blockedQuestion && native.runId &&
-        proposedBlockingAnswer(this.store, this.board, record, Number(native.runId), blockedQuestion));
+      (blocking && (blockingQuestion || proposedBlockingAnswer(this.store, this.board, record, Number(native.runId), blocking)));
     if (managed && mayReview && native.runId && workerSettled && reason) {
       const owner = await this.board.triageOwner.recoveryCapability();
       const originalScope = expectedCard && recovery && recovery.title === expectedCard.title && recovery.body === expectedCard.body &&
         recovery.maxRetries === 1;
+      const verified = originalScope && matchesResumeProfile(this.store, managed, this.workers);
       const unavailable = !owner.available || (blockedQuestion && !owner.answers)
         ? "Install the reviewed Hermes recovery upgrade in System health."
-        : !originalScope || !matchesResumeProfile(this.store, managed, this.workers)
+        : !verified
           ? "The original prepared card or worker profile could not be verified."
           : undefined;
-      resumeReview = { role: record.assignee, runId: native.runId, reason, ...(unavailable && { unavailable }) };
+      resumeReview = { role: record.assignee, runId: native.runId, reason,
+        ...(unavailable && { unavailable }), ...(verified && blockingQuestion && { blockingQuestion }) };
     }
     const settledFailure = Boolean(collaborative && workerSettled && native.outcome === "failed" && native.status !== "triage");
     const dailyFailure = managed?.dailyPlan?.version === 2 && workerSettled && native.outcome === "failed" &&

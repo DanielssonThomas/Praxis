@@ -84,7 +84,7 @@ export type WorkerWorktreeRecord = {
   preparedBrief?: string;
   adoption?: WorkerCardAdoption;
   result?: ManagedWorkerResult;
-  resumeReview?: { role: string; runId: string; reason: string; unavailable?: string };
+  resumeReview?: { role: string; runId: string; reason: string; unavailable?: string; blockingQuestion?: { id: EventId; text: string } };
   native?: { taskId: string; status: string; runId?: string; outcome?: "completed" | "failed" | "unknown" };
 };
 type Transition = Partial<Pick<WorkerWorktreeRecord,

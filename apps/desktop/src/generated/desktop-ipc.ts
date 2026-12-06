@@ -1720,6 +1720,16 @@ export type KnowledgeWorkspace = {
 
 export type ManagerAction = "inspect_task" | "inspect_worker" | "report_worker" | "request_action" | "search_web" | "read_web" | "read_file" | "search_files" | "edit_file" | "run_command" | "delegate" | "run_tool";
 
+export type ManagerBlockingAnswer = {
+	questionId: string,
+	text: string,
+};
+
+export type ManagerBlockingQuestion = {
+	id: string,
+	text: string,
+};
+
 export type ManagerBriefing = ManagerBriefing_Serialize | ManagerBriefing_Deserialize;
 
 export type ManagerBriefing_Deserialize = { availability: "current" } | { availability: "unconfigured" } | { availability: "briefing"; reason: BriefingReason; day: string; zone: string; handover: BriefingHandover; proposal?: BriefingProposal_Deserialize | null };
@@ -1801,9 +1811,9 @@ export type ManagerDelegationReceipt_Serialize = {
 
 export type ManagerDelegationRequest = ManagerDelegationRequest_Serialize | ManagerDelegationRequest_Deserialize;
 
-export type ManagerDelegationRequest_Deserialize = { kind: "list"; workspaceId?: string | null } | { kind: "read_profile"; workspaceId: string } | { kind: "select_profile"; workspaceId: string; profile?: string | null; preserveExisting?: boolean | null; expectedIdentity?: string | null } | { kind: "retry_verification"; workspaceId: string; requestId: string; runId: string } | { kind: "request_resume"; workspaceId: string; requestId: string; runId: string; submissionId: string; guidance: string } | { kind: "select_collaboration"; workspaceId: string; enabled: boolean; capacity: number } | { kind: "create_collaboration"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; coordinator: string; workers: CollaborationWorkerInput[] } | { kind: "request_collaboration_attempt"; workspaceId: string; planId: string; roleId: string; submissionId: string } | { kind: "record_collaboration_entry"; workspaceId: string; planId: string; entryKind: CollaborationEntryKind; text: string } | { kind: "create"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; ownedPaths: string[]; dependencies: string[]; uncertainties: string[]; workflow?: DelegationWorkflowSelection | null; heldTicket?: HeldTicketSelection | null };
+export type ManagerDelegationRequest_Deserialize = { kind: "list"; workspaceId?: string | null } | { kind: "read_profile"; workspaceId: string } | { kind: "select_profile"; workspaceId: string; profile?: string | null; preserveExisting?: boolean | null; expectedIdentity?: string | null } | { kind: "retry_verification"; workspaceId: string; requestId: string; runId: string } | { kind: "request_resume"; workspaceId: string; requestId: string; runId: string; submissionId: string; guidance: string; blockingAnswer?: ManagerBlockingAnswer | null } | { kind: "select_collaboration"; workspaceId: string; enabled: boolean; capacity: number } | { kind: "create_collaboration"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; coordinator: string; workers: CollaborationWorkerInput[] } | { kind: "request_collaboration_attempt"; workspaceId: string; planId: string; roleId: string; submissionId: string } | { kind: "record_collaboration_entry"; workspaceId: string; planId: string; entryKind: CollaborationEntryKind; text: string } | { kind: "create"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; ownedPaths: string[]; dependencies: string[]; uncertainties: string[]; workflow?: DelegationWorkflowSelection | null; heldTicket?: HeldTicketSelection | null };
 
-export type ManagerDelegationRequest_Serialize = { kind: "list"; workspaceId?: string } | { kind: "read_profile"; workspaceId: string } | { kind: "select_profile"; workspaceId: string; profile: string | null; preserveExisting?: boolean; expectedIdentity?: string } | { kind: "retry_verification"; workspaceId: string; requestId: string; runId: string } | { kind: "request_resume"; workspaceId: string; requestId: string; runId: string; submissionId: string; guidance: string } | { kind: "select_collaboration"; workspaceId: string; enabled: boolean; capacity: number } | { kind: "create_collaboration"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; coordinator: string; workers: CollaborationWorkerInput[] } | { kind: "request_collaboration_attempt"; workspaceId: string; planId: string; roleId: string; submissionId: string } | { kind: "record_collaboration_entry"; workspaceId: string; planId: string; entryKind: CollaborationEntryKind; text: string } | { kind: "create"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; ownedPaths: string[]; dependencies: string[]; uncertainties: string[]; workflow?: DelegationWorkflowSelection; heldTicket?: HeldTicketSelection };
+export type ManagerDelegationRequest_Serialize = { kind: "list"; workspaceId?: string } | { kind: "read_profile"; workspaceId: string } | { kind: "select_profile"; workspaceId: string; profile: string | null; preserveExisting?: boolean; expectedIdentity?: string } | { kind: "retry_verification"; workspaceId: string; requestId: string; runId: string } | { kind: "request_resume"; workspaceId: string; requestId: string; runId: string; submissionId: string; guidance: string; blockingAnswer?: ManagerBlockingAnswer } | { kind: "select_collaboration"; workspaceId: string; enabled: boolean; capacity: number } | { kind: "create_collaboration"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; coordinator: string; workers: CollaborationWorkerInput[] } | { kind: "request_collaboration_attempt"; workspaceId: string; planId: string; roleId: string; submissionId: string } | { kind: "record_collaboration_entry"; workspaceId: string; planId: string; entryKind: CollaborationEntryKind; text: string } | { kind: "create"; workspaceId: string; submissionId: string; repositoryId: string; checkoutId: string; base: string; objective: string; acceptance: string[]; ownedPaths: string[]; dependencies: string[]; uncertainties: string[]; workflow?: DelegationWorkflowSelection; heldTicket?: HeldTicketSelection };
 
 export type ManagerDelegationResult = ManagerDelegationResult_Serialize | ManagerDelegationResult_Deserialize;
 
@@ -1913,6 +1923,7 @@ export type ManagerResumeReview_Deserialize = {
 	runId: string,
 	reason: string,
 	unavailable?: string | null,
+	blockingQuestion?: ManagerBlockingQuestion | null,
 };
 
 export type ManagerResumeReview_Serialize = {
@@ -1920,6 +1931,7 @@ export type ManagerResumeReview_Serialize = {
 	runId: string,
 	reason: string,
 	unavailable?: string,
+	blockingQuestion?: ManagerBlockingQuestion,
 };
 
 export type ManagerRole = "user" | "assistant";

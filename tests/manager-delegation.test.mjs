@@ -528,6 +528,102 @@ async function heldResumeFixture(t, blockKind = "needs_input") {
     replaceRecovery() { recoveryBinding = "7".repeat(64); } };
 }
 
+test("an operator can discover and answer the exact settled question without a prior proposal", async (t) => {
+  const f = await heldResumeFixture(t);
+  const card = f.worker.native.taskId;
+  const questionId = "event_" + "a".repeat(64);
+  const question = "Which reviewed fixture marker should I preserve?";
+  const answer = "Preserve the exact plain-text marker and settle the work.";
+  const boardIdentity = workerReviewBoardIdentity(f.boardPath);
+  const firstClaim = "settled original native claim";
+  const claim = hash(firstClaim);
+  const reason = `Waiting for an answer to ${questionId}.`;
+  f.board.observed = { taskId: card, status: "blocked", runId: "2", outcome: "failed", workerSettled: true,
+    release: false, summary: reason, blockedQuestion: { ...f.held.triage, reason, questionId, claim } };
+  const recover = f.board.triageOwner.recoveryCapability;
+  f.board.triageOwner.recoveryCapability = async () => ({ ...await recover(), answers: true });
+  const selectedView = async () => (await f.request({ kind: "list", workspaceId: f.workspaceId })).body.requests
+    .find(({ requestId }) => requestId === f.input.requestId);
+  assert.equal((await selectedView()).resumeReview, undefined, "A native blocker reference alone does not disclose a question");
+  const owner = f.store.workerWorktrees.reportingOwner(f.worker.requestId);
+  assert.ok(owner);
+  f.store.appendEvent({ schemaVersion: 1, id: questionId, kind: "worker.question", occurredAt: new Date().toISOString(),
+    subject: { kind: "session", id: f.worker.sessionId },
+    details: { type: "worker_report", actorId: `principal_managed_${owner}`, message: question,
+      questionScope: { workspaceId: f.workspaceId, requestId: f.worker.requestId, workerId: f.worker.id,
+        boardIdentity, card, run: 2, claim } } });
+  assert.equal(f.store.workerWorktrees.latestQuestionReply(questionId), undefined);
+  const offered = (await selectedView()).resumeReview;
+  assert.deepEqual(offered?.blockingQuestion, { id: questionId, text: question });
+  const wrong = await f.request({ ...f.input, blockingAnswer: { questionId: "event_" + "b".repeat(64), text: answer } });
+  assert.equal(wrong.status, 409);
+  const request = await f.request({ ...f.input, blockingAnswer: { questionId, text: answer } });
+  assert.equal(request.status, 200);
+  const id = request.body.resumeRequestId;
+  const replyId = id.replace(/^event_/, "event_message_");
+  assert.equal((await f.request({ ...f.input, blockingAnswer: { questionId, text: answer } })).body.resumeRequestId, id);
+  assert.equal((await f.request({ ...f.input, blockingAnswer: { questionId, text: "A replacement without a review." } })).status, 409);
+  assert.equal(f.calls.length, 0);
+  const review = await f.approvals.inspect(id);
+  assert.equal(review.state, "attention");
+  assert.ok(review.resumeReview.guidance.includes(question));
+  assert.ok(review.resumeReview.guidance.includes(answer));
+  const release = f.board.triageOwner.releaseAdmitted;
+  f.board.triageOwner.releaseAdmitted = async (admission, binding) => {
+    const result = await release(admission, binding);
+    const db = new DatabaseSync(f.boardPath);
+    try { recordResumeReceipt(db, admission, card, questionId, replyId, answer); }
+    finally { db.close(); }
+    return result;
+  };
+  assert.equal((await approveFixtureRequest(f, id)).state, "resolved");
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].scope.questionId, questionId);
+  assert.equal(f.calls[0].scope.answer, answer);
+  assert.equal(f.calls[0].scope.priorClaim, claim);
+  assert.equal(f.calls[0].scope.replyId, replyId);
+  assert.equal(f.store.workerWorktrees.reportingOwner(f.worker.requestId), owner);
+  const reporting = { principalId: `principal_managed_${owner}`, tokenDigest: hash(f.tokenFor(f.profile.name)),
+    taskIds: [f.worker.taskId], sessions: [f.worker.sessionId], actionKinds: [] };
+  const successorClaim = "the fixture's first successor";
+  const database = new DatabaseSync(f.boardPath);
+  try {
+    const publish = setContinuationRuns(database, f, card, firstClaim, successorClaim);
+    assert.equal(f.runtime.questions.mayAcknowledge(reporting, f.worker.sessionId, replyId), true);
+    assert.equal(f.runtime.questions.mayAcknowledge({ ...reporting, tokenDigest: "0".repeat(64) }, f.worker.sessionId, replyId), false);
+    assert.equal(f.runtime.questions.mayAcknowledge(reporting, f.worker.sessionId, questionId), false);
+    database.prepare("UPDATE task_runs SET status='failed', outcome='failed', ended_at=2 WHERE id=3").run();
+    database.prepare("INSERT INTO task_runs VALUES (?,?,?, ?,?,?)").run(4, card, "running", null, null, successorClaim);
+    database.prepare("UPDATE tasks SET current_run_id=4 WHERE id=?").run(card);
+    publish(4);
+    assert.equal(f.runtime.questions.mayAcknowledge(reporting, f.worker.sessionId, replyId), false);
+  } finally { database.close(); }
+  assert.equal(f.board.submissions.length, 1);
+});
+
+function recordResumeReceipt(db, admission, card, questionId, replyId, answer) {
+  db.exec(`CREATE TABLE task_events (task_id TEXT,run_id INTEGER,kind TEXT,payload TEXT);
+    CREATE TABLE task_comments (id INTEGER,task_id TEXT,author TEXT,body TEXT)`);
+  db.prepare("INSERT INTO task_comments VALUES (?,?,?,?)").run(1, card, "native-recovery",
+    `Operator-reviewed answer to Worker question ${questionId} (reply ${replyId}).\n\n${answer}`);
+  db.prepare("INSERT INTO task_events VALUES (?,?,?,?)").run(card, 2, "admitted_question_continuation",
+    JSON.stringify({ operation: admission.operation, digest: admission.digest, released: "todo", questionId, replyId, commentId: 1 }));
+}
+
+function setContinuationRuns(db, fixture, card, oldClaim, currentClaim) {
+  db.exec(`CREATE TABLE task_runs (id INTEGER,task_id TEXT,status TEXT,outcome TEXT,ended_at INTEGER,claim_lock TEXT);
+    CREATE TABLE tasks (id TEXT,status TEXT,current_run_id INTEGER,claim_lock TEXT,claim_expires INTEGER)`);
+  db.prepare("INSERT INTO task_runs VALUES (?,?,?, ?,?,?)").run(2, card, "blocked", "blocked", 1, oldClaim);
+  db.prepare("INSERT INTO task_runs VALUES (?,?,?, ?,?,?)").run(3, card, "running", null, null, currentClaim);
+  db.prepare("INSERT INTO tasks VALUES (?, ?, ?, ?, unixepoch()+60)").run(card, "running", 3, currentClaim);
+  const publish = (run) => {
+    fixture.board.observed = { taskId: card, status: "running", runId: String(run), activeRunId: String(run), workerSettled: false };
+    fixture.board.reviewedMessageClaim = () => ({ board: fixture.boardPath, card, run, claim: hash(currentClaim) });
+  };
+  publish(3);
+  return publish;
+}
+
 test("an exact pending answer needs a fresh review before the settled Worker can continue", async (t) => {
   const f = await heldResumeFixture(t);
   f.board.intakeBoard = "fixture-intake-board";
@@ -572,6 +668,7 @@ test("an exact pending answer needs a fresh review before the settled Worker can
   const recovery = f.board.triageOwner.recoveryCapability;
   f.board.triageOwner.recoveryCapability = async () => ({ ...await recovery(), answers: true });
   assert.deepEqual((await read()).resumeReview, { role: f.worker.assignee, runId: "2", reason });
+  assert.equal((await f.request({ ...f.input, blockingAnswer: { questionId, text: "Replace the pending reply." } })).status, 409);
   assert.equal((await f.request({ ...f.input, runId: "3" })).status, 409);
   f.board.observed.blockedQuestion = { ...blockedQuestion, claim: "0".repeat(64) };
   assert.equal((await f.request(f.input)).status, 409);
@@ -589,14 +686,8 @@ test("an exact pending answer needs a fresh review before the settled Worker can
   f.board.triageOwner.releaseAdmitted = async (admission) => {
     f.calls.push(admission);
     const database = new DatabaseSync(f.boardPath);
-    try {
-      database.exec(`CREATE TABLE task_events (task_id TEXT,run_id INTEGER,kind TEXT,payload TEXT);
-        CREATE TABLE task_comments (id INTEGER,task_id TEXT,author TEXT,body TEXT)`);
-      database.prepare("INSERT INTO task_comments VALUES (?,?,?,?)").run(1, card, "native-recovery",
-        `Operator-reviewed answer to Worker question ${questionId} (reply ${replyId}).\n\n${answer}`);
-      database.prepare("INSERT INTO task_events VALUES (?,?,?,?)").run(card, 2, "admitted_question_continuation",
-        JSON.stringify({ operation: admission.operation, digest: admission.digest, released: "todo", questionId, replyId, commentId: 1 }));
-    } finally { database.close(); }
+    try { recordResumeReceipt(database, admission, card, questionId, replyId, answer); }
+    finally { database.close(); }
     f.board.observed = { taskId: card, status: "todo", runId: "2", workerSettled: false, release: false };
     return { uncertain: "The test discarded the owner's response after commit." };
   };
@@ -622,18 +713,9 @@ test("an exact pending answer needs a fresh review before the settled Worker can
   const grant = { principalId: `principal_managed_${owner}`, tokenDigest: hash(f.tokenFor(f.profile.name)),
     taskIds: [f.worker.taskId], sessions: [f.worker.sessionId], actionKinds: [] };
   const successorNativeClaim = "fixture successor claim";
-  const publishSuccessor = (run) => {
-    f.board.observed = { taskId: card, status: "running", runId: String(run), activeRunId: String(run), workerSettled: false };
-    f.board.reviewedMessageClaim = () => ({ board: f.boardPath, card, run, claim: hash(successorNativeClaim) });
-  };
   const next = new DatabaseSync(f.boardPath);
   try {
-    next.exec(`CREATE TABLE task_runs (id INTEGER,task_id TEXT,status TEXT,outcome TEXT,ended_at INTEGER,claim_lock TEXT);
-      CREATE TABLE tasks (id TEXT,status TEXT,current_run_id INTEGER,claim_lock TEXT,claim_expires INTEGER)`);
-    next.prepare("INSERT INTO task_runs VALUES (?,?,?, ?,?,?)").run(2, card, "blocked", "blocked", 1, priorNativeClaim);
-    next.prepare("INSERT INTO task_runs VALUES (?,?,?, ?,?,?)").run(3, card, "running", null, null, successorNativeClaim);
-    next.prepare("INSERT INTO tasks VALUES (?, ?, ?, ?, unixepoch()+60)").run(card, "running", 3, successorNativeClaim);
-    publishSuccessor(3);
+    const publishSuccessor = setContinuationRuns(next, f, card, priorNativeClaim, successorNativeClaim);
     assert.equal(f.runtime.questions.mayAcknowledge(grant, f.worker.sessionId, replyId), true);
     assert.equal(f.runtime.questions.mayAcknowledge({ ...grant, principalId: "principal_foreign_fixture" }, f.worker.sessionId, replyId), false);
     const mcp = createPraxisMcpServer({ store: f.store, managedReporting: true, grants: f.currentGrants(), managedQuestions: f.runtime.questions });
@@ -669,6 +751,15 @@ test("an exact pending answer needs a fresh review before the settled Worker can
   assert.equal(f.store.workerWorktrees.latestQuestionReply(questionId).requestId, replyId);
   assert.deepEqual(f.store.eventsFor("action_message_" + "b".repeat(64)), []);
   assert.equal(f.board.submissions.length, 1);
+  const actionId = "action_message_" + "b".repeat(64);
+  f.store.appendEvent({ schemaVersion: 1, id: "event_prior_answer_decided", occurredAt: new Date().toISOString(),
+    kind: "action.decision", subject: { kind: "action", id: actionId }, details: { type: "action_lifecycle", requestId: replyId, actionId,
+      transition: { stage: "decision", value: { kind: "deny", scopeDigest, approvalId: "approval_fixture_answer" } } } });
+  f.board.observed = { taskId: card, status: "blocked", runId: "2", outcome: "failed", workerSettled: true,
+    release: false, blockedQuestion, summary: reason };
+  assert.equal((await read()).resumeReview, undefined, "An accounting record for a decided answer cannot be treated as unanswered");
+  assert.equal((await f.request({ ...f.input, submissionId: randomUUID(), blockingAnswer: { questionId, text: "Replace the decided reply." } })).status, 409);
+  assert.equal(f.calls.length, 1);
 });
 test("exact resume review opens fresh Activity and repeats the original approved Hermes card only once", async (t) => {
   const f = await heldResumeFixture(t, "transient");
