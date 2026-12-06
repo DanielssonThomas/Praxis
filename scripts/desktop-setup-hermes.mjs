@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
   downloadHermes, findExecutable, findExecutables, minimumHermesVersion, portableHermesVersion, run,
-  reviewedHermesWorkerLauncher, supportsReviewedHermesWorker, verifyReviewedHermesWorker,
+  reviewedHermesWorkerLauncher, supportsReviewedHermesWorker, verifyReviewedHermesWorker, verifyRetainedWorkerOwner,
 } from "./desktop-setup-downloads.mjs";
 import {
   approveWorkerRuntimeDestination, externalRuntimeStageRecord, readExternalRuntimeStage, reviewedRuntimeArchives,
@@ -167,6 +167,13 @@ export async function inspectHermesWorkerRuntime(root, current, state) {
   if (staged) {
     const directory = staged.externalStage?.destination.directory;
     return { status: "staged", ...(directory && { directory }) };
+  }
+  const retained = await readExternalStage(root, state, workerRuntimeRecord(root));
+  if (retained?.binary && await withProbeHome(temp => verifyRetainedWorkerOwner(retained.binary, temp))) {
+    const current = await readExternalStage(root, state, workerRuntimeRecord(root));
+    if (JSON.stringify(current) === JSON.stringify(retained)) {
+      return { status: "retained", directory: retained.destination.directory };
+    }
   }
   return { status: "unavailable" };
 }

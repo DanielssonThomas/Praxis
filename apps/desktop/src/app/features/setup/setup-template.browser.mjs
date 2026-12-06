@@ -1085,6 +1085,25 @@ test("Windows Setup keeps worker runtime staging separate from an existing conne
   assert.equal(await fresh.evaluate(() => window.setupFixture.setupRequest().hermesWorkerRuntime), "use");
 });
 
+test("Windows Setup identifies a retained worker runtime and offers review of the current stage", async (t) => {
+  const directory = "D:/retained fixture runtime";
+  const page = await open(t, wide, "setup-retained-worker-runtime", "", {
+    initialize: installFixture, workspaceConnected: false, initializeArg: {
+      inventory: { ...onboardingInventory, hermesVersion: "0.23.5", hermesReady: true,
+        hermesWorkerRuntime: { status: "retained", directory },
+        managerReady: true, workerReady: true, localAccessReady: true, provider: "ready" },
+      host: "ready",
+    },
+  });
+  await page.getByText("The previously verified Hermes runtime was retained. Stage the current version before transfer.", { exact: true }).waitFor();
+  await page.getByText(directory, { exact: true }).waitFor();
+  const review = page.getByRole("button", { name: "Approve staging the worker runtime", exact: true });
+  assert.equal(await review.isEnabled(), true);
+  assert.equal(await page.getByText("The verified Hermes worker runtime is staged.", { exact: true }).count(), 0);
+  await review.click();
+  await page.getByText(/verified Hermes worker runtime is staged/).waitFor();
+  assert.equal((await page.evaluate(() => window.setupFixture.setupRequest())).hermesWorkerRuntime, "stage");
+});
 test("Windows runtime storage shows available and peak space before signing off on the chosen volume", async (t) => {
   const site = "D:\\Praxis runtime files";
   const estimate = { directory: site, requiredBytes: "1100000000", temporaryPeakBytes: "1500000000" };
