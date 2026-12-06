@@ -189,6 +189,7 @@ interface Options {
   grants: unknown;
   loadGrants?: () => unknown;
   ownerHandoff?: { binding: string; secret: string };
+  managedBuild?: { binding: string; secret: string; build: string; instance: string };
   runtime?: Pick<HermesRuntime, "inspectAssignment">;
   memory?: { service?: ProjectMemory; enabled: () => Promise<boolean> };
   skills?: { service: CuratedSkills; curatorPrincipalId: string };
@@ -218,6 +219,13 @@ export function managerOwnerBinding(authorityFile: string, database: string, boa
 
 export function managerOwnerProof(binding: string, secret: string, challenge: string): string {
   return createHmac("sha256", secret).update(JSON.stringify([binding, challenge])).digest("hex");
+}
+
+export function managerMcpBuildProof(binding: string, secret: string, challenge: string,
+  evidence: { build: string; instance: string; pid: number }): string {
+  return createHmac("sha256", secret).update(JSON.stringify([
+    "praxis-managed-mcp-build", binding, challenge, evidence.build, evidence.instance, evidence.pid,
+  ])).digest("hex");
 }
 
 function submissionDigest(grant: Grant, submissionId: string): string {
@@ -834,11 +842,20 @@ export function createPraxisMcpServer(options: Options) {
       }
     };
     const challenge = request.headers["x-praxis-owner-challenge"];
-    if (request.method === "HEAD" && options.loadGrants && options.ownerHandoff &&
+    if (request.method === "HEAD" && options.loadGrants && (options.ownerHandoff || options.managedBuild) &&
         grant.principalId === options.workspaceManager && typeof challenge === "string" && /^[a-f0-9]{64}$/.test(challenge)) {
       if (!isCurrent()) return reject(response, 401, "The Manager authority changed.");
-      const { binding: ownerBinding, secret } = options.ownerHandoff;
-      response.writeHead(204, { "cache-control": "no-store", "x-praxis-owner-proof": managerOwnerProof(ownerBinding, secret, challenge) }).end();
+      const owner = options.ownerHandoff;
+      if (owner) response.setHeader("x-praxis-owner-proof", managerOwnerProof(owner.binding, owner.secret, challenge));
+      const managed = options.managedBuild;
+      if (managed) {
+        const evidence = { build: managed.build, instance: managed.instance, pid: process.pid };
+        response.setHeader("x-praxis-managed-build", evidence.build);
+        response.setHeader("x-praxis-managed-instance", evidence.instance);
+        response.setHeader("x-praxis-managed-pid", String(evidence.pid));
+        response.setHeader("x-praxis-managed-proof", managerMcpBuildProof(managed.binding, managed.secret, challenge, evidence));
+      }
+      response.writeHead(204, { "cache-control": "no-store" }).end();
       return;
     }
     const mcp = makeMcp(options, grant, curator, binding?.dispatch === "queued", binding !== undefined, isCurrent);

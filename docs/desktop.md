@@ -113,6 +113,8 @@ Use **Advanced setup** for an explicitly configured gateway or a different Manag
 
 Node readiness reports the supervised local host. Workspace access requires an authenticated capabilities response from the selected named Manager with run submission and inspection available. The desktop rechecks while visible and shows Setup if the connection is lost. The Manager unlock reads the bounded transcript after operator authentication. [Hermes setup verification](hermes-manager.md#verify-the-setup)
 
+A managed connection also verifies the running MCP package. Reopening the window reuses an authenticated service with the current build. On Windows, Praxis can replace an exact idle listener after an upgrade when it can verify both native roles, the physical board and the local operation queue. If Setup cannot verify the current service, let active work settle and reopen Praxis. Existing grants, the board and its recorded work remain available to their owners.
+
 Run `node --test tests/runtime/desktop-onboarding.live.mjs` with the package, Hermes 0.23.5, and the display setup from native validation. It checks consent, progress, error recovery, and authenticated turns with disposable profiles and loopback providers. Run `node --test tests/runtime/desktop-setup.live.mjs` with the pinned Hermes 0.23.3 named Manager fixture to check host recovery and returning to Setup when the connection drops.
 
 On Windows, set `PRAXIS_HERMES_BIN` to the installed Hermes Agent 0.23.5 launcher, then run `node --test tests/runtime/desktop-windows-hermes.live.mjs` after building. The test checks that Setup verifies and reuses the installed runtime for both Praxis profiles in disposable homes.
