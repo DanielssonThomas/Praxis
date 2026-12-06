@@ -876,3 +876,21 @@ for (const view of ["Manager", "Kanban", "Reports", "Settings"]) test(
     await command.waitFor({ timeout: 5000 });
     assert.equal(new URL(page.url()).hash, route);
   });
+
+test("failed presentation dismissal keeps its request and offers recovery",async t=>{
+  const page=await start(t,"audit-dismiss","#/manager");
+  await page.evaluate(()=>window.workspaceFixture.present({target:"reports",submissionId:"audit",workspaceId:"workspace_fixture",reviewId:null},false));
+  const offer=page.getByRole("complementary",{name:"Manager presentation request"});
+  await offer.waitFor();
+  await page.evaluate(()=>{
+    const api=window.__TAURI_INTERNALS__, prior=api.invoke.bind(api);
+    api.invoke=async(command,args)=>{
+      if(command==="exchange_desktop_presentation" && args.operation.kind==="acknowledge")throw {code:"unavailable",message:"Try again."};
+      return prior(command,args)
+    };
+  });
+  await offer.getByRole("button",{name:"Dismiss"}).click();
+  await offer.getByRole("status").getByText(/dismiss/i).waitFor();
+  await offer.waitFor({timeout:4000});
+  assert.equal(await offer.getByRole("button",{name:"Dismiss"}).isVisible(),true);
+});
