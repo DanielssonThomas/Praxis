@@ -2037,6 +2037,7 @@ test("exact briefing consent reuses one existing held-card Activity review acros
   ledger.beginTurn(sessionId, "prior", "Prior fixture activity", briefingScope);
   ledger.recordRun("prior", last, briefingScope, Date.now() - 3_600_000);
   ledger.settleRun(last);
+  let beforeReview;
   const open = async () => {
     const overview = await overviewRoutesFromEnv(undefined, undefined, undefined, {
       preview: () => f.runtime.dailyDispatchPreview(),
@@ -2053,7 +2054,13 @@ test("exact briefing consent reuses one existing held-card Activity review acros
           initialization: handover.initialization, verify };
       },
       preview: () => f.runtime.dailyDispatchPreview(),
-      review: overview.briefingReview,
+      review: {
+        ...overview.briefingReview,
+        async request(...args) {
+          await beforeReview?.();
+          return overview.briefingReview.request(...args);
+        },
+      },
     });
     const foreground = managerForegroundFromEnv(settings, undefined, undefined, undefined, undefined, undefined, workspaces.resetScope, undefined, briefing);
     const server = createServer(async (request, response) => {
@@ -2100,6 +2107,11 @@ test("exact briefing consent reuses one existing held-card Activity review acros
   await f.configure([unrelated]);
   assert.equal(await proposal(), null, "A removed named Manager grant cannot offer a fresh approval");
   assert.equal((await consent(replacement)).status, 409);
+  await f.configure([replacedGrant, unrelated]);
+  beforeReview = () => f.configure([managerGrant, unrelated]);
+  assert.equal((await consent(replacement)).status, 409, "A Manager grant replaced during admission cannot create Activity");
+  assert.equal(f.store.managerDelegations.forWorkspace(workspaceId).length, 0);
+  beforeReview = undefined;
   await f.configure([replacedGrant, unrelated]);
   const exact = input(await proposal());
   const responses = await Promise.all([consent(exact), consent(exact)]);
