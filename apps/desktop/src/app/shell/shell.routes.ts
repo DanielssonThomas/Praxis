@@ -23,7 +23,7 @@ const pages = {
 
 const workspaceAvailable: CanMatchFn = (_route, segments) => {
   const access = inject(WorkspaceAccessService);
-  if (segments[0]?.path === "setup") access.showSetup();
+  if (segments[0]?.path === "setup" && access.starting()) return true;
   return access.canOpen();
 };
 const setupIdle: CanDeactivateFn<SetupGuideOrganism> = () => !inject(SetupActivity).busy();
