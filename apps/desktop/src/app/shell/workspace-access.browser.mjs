@@ -910,3 +910,10 @@ test("native Setup offers recovery for a failed platform lookup",async t=>{
   await page.getByRole("button",{name:"Hermes profile"}).click();
   await page.getByRole("button",{name:"Retry platform detection"}).waitFor();
 });
+
+test("an unavailable entry bundle leaves visible recovery instructions",async t=>{
+  const page=await start(t,"audit-entry","#/manager");
+  await page.route(/\/main-[^/]+\.js$/,route=>route.abort("failed"));
+  await page.reload();
+  await page.getByText(/reopen Praxis/i).waitFor();
+});
