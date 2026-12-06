@@ -1,0 +1,95 @@
+name: PAX-82 Windows candidate
+on:
+  push:
+    branches: [codex/pax-82-native-candidate]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  qualification:
+    runs-on: windows-2025
+    timeout-minutes: 70
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: npm ci
+      - name: Verify read-only Jira reconciliation on Windows
+        if: runner.os == 'Windows'
+        run: |
+          Write-Output ("Windows {0} ({1})" -f [System.Environment]::OSVersion.Version, [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)
+          node --version
+          node --test tests/jira-reconciliation.test.mjs tests/jira-mirror.test.mjs
+          exit $LASTEXITCODE
+      - name: Configure the private preview qualification build
+        shell: pwsh
+        run: |
+          $version = "0.1.1-preview.8.1.qa.$env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT"
+          $path = (Resolve-Path 'apps/desktop/src-tauri/tauri.conf.json').Path
+          $config = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+          $config.version = $version
+          if (!$config.plugins) { $config.plugins = @{} }
+          $config.plugins.updater = Get-Content 'apps/desktop/src-tauri/windows-preview.json' -Raw | ConvertFrom-Json -AsHashtable
+          if (!$config.plugins.updater.requireSignedVersion -or $config.plugins.updater.allowDowngrades) { throw 'Preview updater policy differs' }
+          [IO.File]::WriteAllText($path, ($config | ConvertTo-Json -Depth 100))
+          "PRAXIS_QA_VERSION=$version" >> $env:GITHUB_ENV
+      - run: npm run package:native --workspace @praxis/desktop -- --release
+      - run: node --test tests/desktop-host.test.mjs tests/hermes-manager-install.test.mjs tests/desktop-window-config.test.mjs
+      - name: Install the verified personal preview baseline on the disposable runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $baseline = 'Praxis_0.1.1-preview.8.1.qa.28.1_x64-setup.exe'
+          $saved = Join-Path $env:RUNNER_TEMP $baseline
+          gh run download 47580767239 -n praxis-windows-x64-8b7800e0eff1ecef2c2a8b520dca00a421b58092 --dir $env:RUNNER_TEMP --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $saved).Hash -ne 'B064B9D5401D4B8BA5410D9BACEE86BE288A46C405E039D33598F926D3966CC1') { throw 'Prior installer differs from verified rollback' }
+          $root = Join-Path $env:RUNNER_TEMP 'praxis-installed-validation'
+          $install = Join-Path $root 'install'
+          New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+          $previous = Start-Process -FilePath $saved -ArgumentList "/S /D=$install" -WindowStyle Hidden -Wait -PassThru
+          if ($previous.ExitCode -or !(Test-Path -LiteralPath "$install/praxis-desktop.exe" -PathType Leaf)) { throw 'Baseline installation failed' }
+          $priorBinary = (Get-FileHash -LiteralPath "$install/praxis-desktop.exe").Hash
+          if ($priorBinary -ne '9171382D7AAF34C58AF61C7CA95AC45894F57724436F975096146D23ADF86F61') { throw 'Prior executable differs from personal QA28' }
+          "PRAXIS_PRIOR_BINARY=$priorBinary" >> $env:GITHUB_ENV
+      - name: Exercise installed Windows package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $packages = @(Get-ChildItem 'apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe')
+          if ($packages.Count -ne 1) { throw 'Expected one NSIS package.' }
+          $root = Join-Path $env:RUNNER_TEMP 'praxis-installed-validation'
+          $install = Join-Path $root 'install'
+          if ($packages[0].Name -ne "Praxis_${env:PRAXIS_QA_VERSION}_x64-setup.exe") { throw 'Unexpected qualification version' }
+          $installer = Start-Process -FilePath $packages[0].FullName -ArgumentList "/S /D=$install" -WindowStyle Hidden -Wait -PassThru
+          if ($installer.ExitCode) { throw "Installer exited with $($installer.ExitCode)." }
+          $env:PRAXIS_TEST_WINDOWS_INSTALL = (Resolve-Path "$install/praxis-desktop.exe").Path
+          if ((Get-FileHash -LiteralPath $env:PRAXIS_TEST_WINDOWS_INSTALL).Hash -eq $env:PRAXIS_PRIOR_BINARY) { throw 'Installer did not replace the baseline executable' }
+          Get-FileHash -Algorithm SHA256 $packages[0].FullName
+          git rev-parse HEAD
+          & "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive -STA -File tests/runtime/installed-windows-health.ps1
+          exit $LASTEXITCODE
+      - name: Verify the previous executable after rollback
+        shell: pwsh
+        run: |
+          $saved = Join-Path $env:RUNNER_TEMP 'Praxis_0.1.1-preview.8.1.qa.28.1_x64-setup.exe'
+          $install = Join-Path $env:RUNNER_TEMP 'praxis-installed-validation/install'
+          $rollback = Start-Process -FilePath $saved -ArgumentList "/S /D=$install" -WindowStyle Hidden -Wait -PassThru
+          if ($rollback.ExitCode -or (Get-FileHash -LiteralPath "$install/praxis-desktop.exe").Hash -ne $env:PRAXIS_PRIOR_BINARY) { throw 'Rollback failed to restore the prior executable' }
+      - name: Retain Windows installer for local qualification
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: praxis-windows-x64-${{ github.sha }}
+          path: apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 2
