@@ -309,6 +309,55 @@ export function managedWorkerAuthority(root, state, binary, releaseRoot) {
   };
 }
 
+function createManagerActivation({ root, state, binary, releaseRoot, kanban, sharedOwner }) {
+  const authority = join(root, "authority.json");
+  const operatorDigest = digest(state.operatorToken);
+  const ownerBinding = managerOwnerBinding(authority, join(root, "operations.sqlite"), kanban.PRAXIS_KANBAN_WORKTREE_IDENTITY, managerPrincipal);
+  return managedManagerActivation({ root, home: managerHome(root), state, origin: managerOrigin(state),
+    endpoint: mcpEndpoint(state), principalId: managerPrincipal, sharedOwner, parseAuthority: value => mcpAuthoritySchema.parse(value),
+    async detachProof(credential) {
+      const challenge = randomBytes(32).toString("hex");
+      const response = await fetch(mcpEndpoint(state), { method: "HEAD", redirect: "error", signal: AbortSignal.timeout(1_500),
+        headers: { authorization: "Bearer " + credential, "x-praxis-owner-challenge": challenge } });
+      return response.status === 204 && response.headers.get("x-praxis-owner-proof") === managerOwnerProof(ownerBinding, operatorDigest, challenge);
+    },
+    async invoke(script, input) {
+      const python = releaseRoot && await hermesPython(managerHome(root), [binary]);
+      if (!python) return;
+      const operation = run(python, ["-I", "-B", script], { env: {
+        ...hermesEnvironment(managerHome(root)), HERMES_INSTALL_ROOT: releaseRoot,
+      }, timeout: 15_000, windowsHide: true, maxBuffer: 8_192 });
+      operation.child.stdin.on("error", () => {});
+      operation.child.stdin.end(JSON.stringify(input));
+      return JSON.parse((await operation).stdout);
+    },
+  });
+}
+
+function reviewedDispatcherRuntime(dispatcher) {
+  try {
+    const runtime = approvedDispatcherWorkerRuntime(dispatcher.root, dispatcher.state);
+    return runtime && { executable: runtime.binary, releaseRoot: runtime.source,
+      current: () => activeDispatcherWorkerRuntime(dispatcher, runtime) };
+  } catch {
+    return null;
+  }
+}
+
+export async function sharedWorkerReviewOwner(root, state, executable, boardIdentity, operatorDigest) {
+  if (!state.sharedCodexHome || digest(state.operatorToken) !== operatorDigest) return;
+  const binary = await resolveHermesExecutable(state.binary);
+  if (binary !== executable) return;
+  const releaseRoot = await hermesPackageReleaseRoot(state.binary, binary);
+  const kanban = managedKanbanEnvironment(root, state, binary, releaseRoot);
+  if (kanban.PRAXIS_KANBAN_WORKTREE_IDENTITY !== boardIdentity) return;
+  const dispatcher = { root, boardHome: managerHome(root), state, binary, releaseRoot };
+  const sharedOwner = managedSharedManagerOwner(dispatcher);
+  if (!sharedOwner) return;
+  const activation = createManagerActivation({ root, state, binary, releaseRoot, kanban, sharedOwner });
+  return { prove: activation.publishedSharedSuccessor, runtime: () => reviewedDispatcherRuntime(dispatcher) };
+}
+
 export async function restoreDesktopConnection(root, mirrorChanges) {
   if (externalWorkspace() || await readLocalFile(profileConnectionReceipt(root))) return;
   const state = await readConnection(root);
@@ -333,26 +382,7 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
   const operatorDigest = digest(state.operatorToken);
   const mcpPackage = await managedMcpPackage();
   const observeMcp = (connection = state) => managedMcpObservation(root, connection, mcpPackage, kanban.PRAXIS_KANBAN_WORKTREE_IDENTITY);
-  const ownerBinding = managerOwnerBinding(authority, join(root, "operations.sqlite"), kanban.PRAXIS_KANBAN_WORKTREE_IDENTITY, managerPrincipal);
-  const activation = managedManagerActivation({ root, home: managerHome(root), state, origin: managerOrigin(state),
-    endpoint: mcpEndpoint(state), principalId: managerPrincipal, sharedOwner, parseAuthority: value => mcpAuthoritySchema.parse(value),
-    async detachProof(credential) {
-      const challenge = randomBytes(32).toString("hex");
-      const response = await fetch(mcpEndpoint(state), { method: "HEAD", redirect: "error", signal: AbortSignal.timeout(1_500),
-        headers: { authorization: "Bearer " + credential, "x-praxis-owner-challenge": challenge } });
-      return response.status === 204 && response.headers.get("x-praxis-owner-proof") === managerOwnerProof(ownerBinding, operatorDigest, challenge);
-    },
-    async invoke(script, input) {
-      const python = releaseRoot && await hermesPython(managerHome(root), [binary]);
-      if (!python) return;
-      const operation = run(python, ["-I", "-B", script], { env: {
-        ...hermesEnvironment(managerHome(root)), HERMES_INSTALL_ROOT: releaseRoot,
-      }, timeout: 15_000, windowsHide: true, maxBuffer: 8_192 });
-      operation.child.stdin.on("error", () => {});
-      operation.child.stdin.end(JSON.stringify(input));
-      return JSON.parse((await operation).stdout);
-    },
-  });
+  const activation = createManagerActivation({ root, state, binary, releaseRoot, kanban, sharedOwner });
   const activating = activation?.pending();
   const firstObservation = await observeMcp();
   const canPrepareProfiles = ["absent", "current"].includes(firstObservation.state);
@@ -478,15 +508,7 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
       return result.eligibleForApproval ? { receipt: result.receipt } : { refusal: result.message };
     },
     dispatcherTransfer: transfer,
-    reviewedWorkerRuntime() {
-      try {
-        const runtime = approvedDispatcherWorkerRuntime(root, state);
-        return runtime && { executable: runtime.binary, releaseRoot: runtime.source,
-          current: () => activeDispatcherWorkerRuntime(dispatcher, runtime) };
-      } catch {
-        return null;
-      }
-    },
+    reviewedWorkerRuntime: () => reviewedDispatcherRuntime(dispatcher),
     workers: guarded ? managedWorkerAuthority(root, state, binary, releaseRoot) : undefined,
     async readManagerContext(sessionId) {
       const python = await hermesPython(runtimeHome, [binary]);

@@ -27,8 +27,9 @@ import type { ManagerWorkflow } from "./manager-workflow.js";
 import { ManagerResumeService, matchesResumeProfile, originalResumeCard, type BeginResume } from "./manager-resume.js";
 import { WorkerStopReview } from "./worker-stop-review.js";
 import { WorkerMessageReview } from "./worker-message-review.js";
-import { managerReviewFence, publishedManagerGrant } from "./worker-review-scope.js";
+import { managerReviewFence } from "./worker-review-scope.js";
 import { WorkerQuestions } from "./worker-questions.js";
+import type { ProveSharedManagerReview } from "./worker-review-scope.js";
 import { workerKnowledgeFacts } from "./project-knowledge.js";
 import { prepareProject, stoppedReadiness } from "./project-preparation/index.js";
 import { workerBrowserDirectory } from "./project-preparation/browser.js";
@@ -168,17 +169,17 @@ export class HermesWorktreeService implements TaskDelegation {
 
   constructor(private readonly file: string | undefined, private readonly authorityFile: string, private readonly database: string,
     private readonly operatorDigest: string, private readonly board: HermesKanban, private readonly workers?: WorkerProfileAuthority,
-    private readonly workflows?: ManagerWorkflow, private readonly jiraAdmission?: ReadHeldJiraAdmission) {
+    private readonly workflows?: ManagerWorkflow, private readonly jiraAdmission?: ReadHeldJiraAdmission, proveShared?: ProveSharedManagerReview) {
     this.store = new OperationalStore(database);
     this.lifecycle = this.store.workerWorktrees;
     this.retention = new SettledWorktreeRetention(this.store, database, board);
     this.resumes = new ManagerResumeService(this.store, database, board,
       () => { this.readGrants(readFileSync(this.authorityFile, "utf8")); }, this.workers);
     const operatorAuthority = () => { this.readGrants(readFileSync(this.authorityFile, "utf8")); };
-    const currentManager = managerReviewFence(authorityFile, database, operatorDigest);
+    const currentManager = managerReviewFence(authorityFile, database, operatorDigest, proveShared);
     this.stops = new WorkerStopReview(this.store, board, operatorAuthority, currentManager);
     this.messages = new WorkerMessageReview(this.store, board, operatorAuthority, currentManager);
-    this.questions = new WorkerQuestions(this.store, board, publishedManagerGrant(authorityFile, database, operatorDigest));
+    this.questions = new WorkerQuestions(this.store, board, currentManager);
   }
 
   close() {
@@ -849,7 +850,7 @@ export class HermesWorktreeService implements TaskDelegation {
       catch { return undefined; }
     }
     if (request.action.kind === "task.message") {
-      try { return this.messages.preview(request); }
+      try { return await this.messages.preview(request); }
       catch { return undefined; }
     }
     if (request.action.kind === "task.archive") {
@@ -1611,12 +1612,13 @@ export class HermesWorktreeService implements TaskDelegation {
 }
 
 export async function hermesWorktreesFromEnv(workers?: WorkerProfileAuthority, workflows?: ManagerWorkflow, jiraAdmission?: ReadHeldJiraAdmission,
-  reviewedRuntime?: () => ReviewedWorkerRuntime | null | undefined) {
+  reviewedRuntime?: () => ReviewedWorkerRuntime | null | undefined, proveShared?: ProveSharedManagerReview) {
   const { PRAXIS_HERMES_WORKTREES_FILE: file, PRAXIS_MCP_CONFIG_FILE: authorityFile, PRAXIS_OPERATOR_TOKEN_DIGEST: operatorDigest,
     PRAXIS_KANBAN_HERMES_HOME: home, PRAXIS_KANBAN_HERMES_RUNTIME_HOME: runtimeHome, PRAXIS_KANBAN_BOARD: board,
     PRAXIS_KANBAN_HERMES_RELEASE_ROOT: releaseRoot } = process.env;
   if ((!file && !workers) || (file && !isAbsolute(file)) || !authorityFile || !operatorDigest || !home) return;
   const { database } = mcpAuthoritySchema.parse(JSON.parse(await readFile(authorityFile, "utf8")));
   const kanban = new HermesKanban({ executable: process.env.PRAXIS_KANBAN_HERMES_BIN ?? "hermes", home, runtimeHome, board, releaseRoot, reviewedRuntime });
-  return new HermesWorktreeService(file ? resolve(file) : undefined, resolve(authorityFile), resolve(database), operatorDigest, kanban, workers, workflows, jiraAdmission);
+  return new HermesWorktreeService(file ? resolve(file) : undefined, resolve(authorityFile), resolve(database), operatorDigest, kanban, workers, workflows,
+    jiraAdmission, proveShared);
 }

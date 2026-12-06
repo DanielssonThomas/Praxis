@@ -36,7 +36,7 @@ export class WorkerStopReview {
       (stage === "decision" && (value.kind === "deny" || releasableReviews.has(value.kind))) ||
       (stage === "settlement" && value.outcome === "invalidated"));
     if (released) return true;
-    if (saved.manager && !this.managerCurrent?.(saved.manager, saved.workspaceId, "stop")) {
+    if (saved.manager && !this.managerCurrent?.current(saved.manager, saved.workspaceId, "stop")) {
       return !stages.some(({ stage, value }) => stage === "decision" && value.kind === "approve");
     }
     return false;
@@ -57,10 +57,11 @@ export class WorkerStopReview {
     const actor = manager?.principalId ?? stopActor;
     const key = digest([record.id, run, submissionId, ...(manager ? [manager] : [])]);
     const requestId = eventIdSchema.parse(`event_stop_${key}`);
+    const managerCurrent = manager && await this.managerCurrent?.prepare(manager, record.source.workspaceId, "stop");
     const verifySubmitter = () => {
       submitter?.authorize();
       this.checkOperatorAuthority();
-      if (manager && !this.managerCurrent?.(manager, record.source.workspaceId, "stop")) throw changed();
+      if (manager && !managerCurrent?.()) throw changed();
     };
     if (submitter) verifySubmitter();
     if (this.store.workerWorktrees.stopRequest(requestId)?.workerId === record.id) return { kind: "stop" as const, requestId };
@@ -99,7 +100,7 @@ export class WorkerStopReview {
     this.checkOperatorAuthority();
     if (!bound || this.store.sessionControl(bound.record.sessionId)) throw changed();
     if (requireCurrentManager && bound.saved.manager &&
-        !this.managerCurrent?.(bound.saved.manager, bound.saved.workspaceId, "stop")) throw changed();
+        !this.managerCurrent?.current(bound.saved.manager, bound.saved.workspaceId, "stop")) throw changed();
     const { approval, ...facts } = bound.saved.admission.scope;
     if ((expected !== undefined && bound.saved.scopeDigest !== expected) ||
         boardIdentity(facts.board) !== bound.saved.boardIdentity ||
@@ -107,20 +108,29 @@ export class WorkerStopReview {
     return bound;
   }
 
-  async preview(request: Request) {
-    const { saved, record } = this.verify(request);
+  private async prepareActiveReview(request: Request, expected?: string) {
+    const { saved, record } = this.verify(request, expected);
     const live = await this.board.triageOwner.stopScope(saved.card, saved.run);
     const { approval, ...reviewed } = saved.admission.scope;
     if (!("card" in live) || digest(live) !== digest(reviewed)) throw changed();
-    this.verify(request, approval);
+    const current = saved.manager && await this.managerCurrent?.prepare(saved.manager, saved.workspaceId, "stop");
+    const verify = () => {
+      if (saved.manager && !current?.()) throw changed();
+      return this.verify(request, approval);
+    };
+    verify();
+    return { saved, record, verify };
+  }
+
+  async preview(request: Request) {
+    const { saved, record } = await this.prepareActiveReview(request);
     return { scopeDigest: saved.scopeDigest, sessionId: record.sessionId };
   }
 
   async execute(request: Request, expected: string) {
-    await this.preview(request);
-    const { saved, record } = this.verify(request, expected);
+    const { saved, record, verify } = await this.prepareActiveReview(request, expected);
     const receipt = await this.board.triageOwner.requestStop(saved.admission, () => {
-      this.verify(request, expected);
+      verify();
       if (!confirmedTaskApproval(this.store, request.requestId, expected, Date.now(), "task.stop")) throw changed();
     });
     if ("denied" in receipt || "unavailable" in receipt) throw changed();

@@ -42,12 +42,19 @@ async function prepare(t, managerOrigin = false) {
   const managerGrant = mcp => ({ principalId, tokenDigest: hashToken(mcp), taskIds: [], sessions: [], actionKinds: [],
     workerControl: [{ workspaceId, actions: ["stop"] }] });
   const manager = managerOrigin ? { principalId, grantDigest: workerReviewGrantDigest(managerGrant(managerToken)) } : undefined;
+  let currentManagerToken = managerToken;
+  const proveShared = managerOrigin ? async expected => {
+    if (expected === hashToken(currentManagerToken)) return () => expected === hashToken(currentManagerToken);
+  } : undefined;
   const publish = async mcp => {
+    currentManagerToken = mcp;
     await writeFile(authority, JSON.stringify({ schemaVersion: 1, database, grants: [...grants, ...(manager ? [managerGrant(mcp)] : [])] }));
     if (manager) await writeFile(join(root, "connection.json"), JSON.stringify({ schemaVersion: 1,
-      prepared: true, managerModelReady: true, operatorToken, managerProfile: "fixture-manager", manager: { port: 31297, mcp } }));
+      prepared: true, managerModelReady: true, operatorToken, sharedCodexHome: join(root, "shared-codex"),
+      managerProfile: "fixture-manager", manager: { port: 31297, mcp } }));
   };
   if (manager) {
+    await writeFile(join(root, "manager-activation.json"), JSON.stringify({ schemaVersion: 1, phase: "complete" }));
     const managedEnvironment = { PRAXIS_MANAGED_HOME: root, PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID: principalId,
       PRAXIS_HERMES_ORIGIN: "http://127.0.0.1:31297/p/fixture-manager" };
     for (const [key, value] of Object.entries(managedEnvironment)) {
@@ -112,11 +119,11 @@ async function prepare(t, managerOrigin = false) {
     triageOwner: { stopScope: async () => facts } };
   const reopen = () => {
     owner?.close();
-    owner = new HermesWorktreeService(undefined, authority, database, operatorDigest, nativeOwner);
+    owner = new HermesWorktreeService(undefined, authority, database, operatorDigest, nativeOwner, undefined, undefined, undefined, proveShared);
     return owner;
   };
   return { store, first, successor, stop, reopen, boardPath, setNative: fields => { native = { ...native, ...fields }; },
-    stopReview: new WorkerStopReview(store, nativeOwner, () => {}, managerReviewFence(authority, database, operatorDigest)),
+    stopReview: new WorkerStopReview(store, nativeOwner, () => {}, managerReviewFence(authority, database, operatorDigest, proveShared)),
     rotate: () => publish("s".repeat(43)) };
 }
 
@@ -193,7 +200,7 @@ test("a changed worktree revision fences stop reporting release", async (t) => {
   assert.equal(store.workerWorktrees.reporting(tokenDigest)?.requestId, first.requestId);
 });
 
-test("Manager replacement releases reporting from a confirmed stop and denies new stops from the predecessor", async (t) => {
+test("shared Manager replacement releases reporting from a confirmed stop and denies new stops from the predecessor", async (t) => {
   const { store, first, stop, reopen, stopReview, rotate } = await prepare(t, true);
   const { actorId: managerActor, action } = store.getEvent(stop.requestId).details;
   const exactRequest = { requestId: stop.requestId, action, actorId: managerActor };
