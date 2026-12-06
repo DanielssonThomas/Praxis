@@ -6,7 +6,10 @@ use crate::models::setup::{
 };
 use crate::services::browser;
 use crate::services::setup_codex::{CodexLoginPlan, CodexSignIn};
-use crate::services::setup_runtime_destination::{hold_runtime_folder, unverified_folder};
+use crate::services::setup_runtime_destination::{
+    RuntimeArchiveReview, RuntimeDestinationDraft, RuntimeFolderReview, review_runtime_folders,
+    unverified_folder,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::future::Future;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -50,11 +53,6 @@ pub(crate) struct DesktopSetup {
     runtime_destination: Arc<Mutex<Option<RuntimeDestinationDraft>>>,
 }
 
-struct RuntimeDestinationDraft {
-    directory: PathBuf,
-    approval: String,
-}
-
 #[derive(Default)]
 struct SetupOperation {
     active: bool,
@@ -93,24 +91,29 @@ impl DesktopSetup {
     pub(crate) fn review_worker_runtime_destination(
         &self,
         directory: String,
+        archive_for: Option<String>,
     ) -> Result<HermesWorkerDestinationReview, IpcError> {
         let _lease = self.reserve()?;
-        let path = PathBuf::from(&directory);
-        let _folder = hold_runtime_folder(&path)?;
-        let review: HermesWorkerDestinationReview = self.run(
-            &["review-worker-runtime-destination"],
-            Some(&setup_input(&directory, 8192)?),
-            |_| {},
-        )?;
         let mut current = self.runtime_destination.lock().map_err(setup_failed)?;
-        *current = review
-            .approval
-            .as_ref()
-            .map(|approval| RuntimeDestinationDraft {
-                directory: path,
-                approval: approval.clone(),
-            });
-        Ok(review)
+        review_runtime_folders(&mut current, &directory, archive_for.as_deref(), |choice| {
+            match choice {
+                RuntimeFolderReview::Destination => self.run(
+                    &["review-worker-runtime-destination"],
+                    Some(&setup_input(&directory, 8192)?),
+                    |_| {},
+                ),
+                RuntimeFolderReview::Archives { approval } => {
+                    let selection =
+                        serde_json::json!({ "directory": directory, "approval": approval });
+                    self.run::<RuntimeArchiveReview>(
+                        &["review-worker-runtime-archives"],
+                        Some(&setup_input(&selection, 32_768)?),
+                        |_| {},
+                    )?
+                    .into_review()
+                }
+            }
+        })
     }
 
     pub(crate) fn hermes_recovery(&self, approved: bool) -> Result<HermesRecoveryStatus, IpcError> {
@@ -156,11 +159,10 @@ impl DesktopSetup {
         let lease = self.reserve()?;
         let _folder = if let Some(approval) = &request.hermes_worker_destination {
             let current = self.runtime_destination.lock().map_err(setup_failed)?;
-            let draft = current
+            current
                 .as_ref()
-                .filter(|draft| &draft.approval == approval)
-                .ok_or_else(unverified_folder)?;
-            hold_runtime_folder(&draft.directory)?
+                .ok_or_else(unverified_folder)?
+                .hold(approval)?
         } else {
             Vec::new()
         };

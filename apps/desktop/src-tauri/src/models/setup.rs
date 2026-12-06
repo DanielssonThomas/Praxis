@@ -33,6 +33,10 @@ pub(crate) struct HermesWorkerDestinationReview {
     available_bytes: String,
     required_bytes: String,
     temporary_peak_bytes: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archive_directory: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archive_files: Option<Vec<String>>,
     pub(crate) approval: Option<String>,
 }
 

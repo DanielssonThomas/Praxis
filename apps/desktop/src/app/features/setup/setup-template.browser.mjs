@@ -47,6 +47,7 @@ function installFixture(options = {}) {
   let finishSetup;
   let runtimeDestination;
   const runtimeDestinations = [...(options.runtimeDestinations ?? [])];
+  const runtimeArchiveApprovals = [];
   let settleConnection;
   let signInProgress;
   let finishSignIn;
@@ -62,6 +63,7 @@ function installFixture(options = {}) {
   const signInRequests = [];
   window.isTauri = true;
   window.setupFixture = {
+    runtimeArchiveApprovals,
     failHost() { host = "unavailable"; },
     setInventory(next) { inventory = next; },
     setManagerConnection(next) {
@@ -103,6 +105,7 @@ function installFixture(options = {}) {
           if (inventory) return inventory;
           throw new Error("Fixture uses manual setup");
         case "pick_hermes_worker_destination":
+          runtimeArchiveApprovals.push(args?.archiveFor ?? null);
           return runtimeDestination = runtimeDestinations.shift() ?? null;
         case "test_setup_connection":
           if (args.request.kind === "ollama") {
@@ -1113,6 +1116,36 @@ test("Windows runtime storage shows available and peak space before signing off 
     approved: true, provider: null, agentImport: null, hermesWorkerRuntime: "stage", hermesWorkerDestination: "signed-local-runtime-review",
   });
   assert.equal(await page.evaluate(() => window.setupFixture.setupCount), 1);
+});
+
+test("Setup binds the chosen local release archives to an independent destination approval", async (t) => {
+  const directory = "D:\\Praxis runtime files";
+  const archiveDirectory = "D:\\Verified Hermes release";
+  const estimate = { directory, requiredBytes: "1100000000", temporaryPeakBytes: "1500000000", availableBytes: "150000000000" };
+  const page = await open(t, wide, "setup-select-runtime-archives", "", {
+    initialize: installFixture, workspaceConnected: false, initializeArg: {
+      inventory: { ...onboardingInventory, hermesVersion: "0.23.5", hermesReady: true,
+        hermesWorkerRuntime: { status: "unavailable" }, managerReady: true, workerReady: true, localAccessReady: true, provider: "ready" },
+      runtimeDestinations: [
+        { ...estimate, approval: "signed-destination" }, null,
+        { ...estimate, approval: "signed-target-with-archives", archiveDirectory, archiveFiles: ["hermes.tar.gz", "uv.zip", "python.tar.gz"] },
+      ],
+      host: "ready",
+    },
+  });
+  const review = page.getByRole("region", { name: "Review runtime storage" });
+  await page.getByRole("button", { name: "Choose runtime folder", exact: true }).click();
+  await review.getByText(directory, { exact: true }).waitFor();
+  await review.getByRole("button", { name: "Choose local release archives" }).click();
+  await review.getByRole("button", { name: "Approve staging in this folder" }).waitFor();
+  await review.getByRole("button", { name: "Choose local release archives" }).click();
+  await review.getByText(archiveDirectory, { exact: true }).waitFor();
+  await review.getByRole("list", { name: "Verified release archives" }).getByText("uv.zip").waitFor();
+  assert.equal(await page.evaluate(() => window.setupFixture.setupCount), 0);
+  assert.deepEqual(await page.evaluate(() => window.setupFixture.runtimeArchiveApprovals), [null, "signed-destination", "signed-destination"]);
+  await review.getByRole("button", { name: "Approve staging from these archives" }).click();
+  await page.getByText(/verified Hermes worker runtime is staged/).waitFor();
+  assert.equal(await page.evaluate(() => window.setupFixture.setupRequest().hermesWorkerDestination), "signed-target-with-archives");
 });
 
 test("Setup reviews and clears imports before ordinary approval", async (t) => {

@@ -12,7 +12,7 @@ export const commands = {
 	retryHost: (options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("retry_host", undefined, options)),
 	setupEnvironment: (options?: InvokeOptions) => typedError<SetupEnvironment, IpcError>(__TAURI_INVOKE("setup_environment", undefined, options)),
 	inspectSetup: (options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("inspect_setup", undefined, options)),
-	pickHermesWorkerDestination: (options?: InvokeOptions) => typedError<HermesWorkerDestinationReview_Serialize | null, WorkflowError>(__TAURI_INVOKE("pick_hermes_worker_destination", undefined, options)),
+	pickHermesWorkerDestination: (archiveFor: string | null, options?: InvokeOptions) => typedError<HermesWorkerDestinationReview_Serialize | null, WorkflowError>(__TAURI_INVOKE("pick_hermes_worker_destination", { archiveFor }, options)),
 	hermesRecovery: (approved: boolean, options?: InvokeOptions) => typedError<HermesRecoveryStatus, IpcError>(__TAURI_INVOKE("hermes_recovery", { approved }, options)),
 	applySetup: (request: SetupRequest_Deserialize, progress: Channel<SetupProgress>, options?: InvokeOptions) => typedError<SetupInventory_Serialize, IpcError>(__TAURI_INVOKE("apply_setup", { request, progress }, options)),
 	setupModelCatalog: (request: SetupCatalogRequest_Deserialize, options?: InvokeOptions) => typedError<SetupModelCatalog_Serialize, IpcError>(__TAURI_INVOKE("setup_model_catalog", { request }, options)),
@@ -816,6 +816,8 @@ export type HermesWorkerDestinationReview_Deserialize = {
 	availableBytes: string,
 	requiredBytes: string,
 	temporaryPeakBytes: string,
+	archiveDirectory?: string | null,
+	archiveFiles?: string[] | null,
 	approval?: string | null,
 };
 
@@ -824,6 +826,8 @@ export type HermesWorkerDestinationReview_Serialize = {
 	availableBytes: string,
 	requiredBytes: string,
 	temporaryPeakBytes: string,
+	archiveDirectory?: string,
+	archiveFiles?: string[],
 	approval: string | null,
 };
 
