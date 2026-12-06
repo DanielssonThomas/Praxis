@@ -12,7 +12,10 @@ import { HermesKanban } from "@praxis/kanban";
 import { managerOwnerBinding, managerOwnerProof, mcpAuthoritySchema } from "@praxis/mcp";
 import { readSettings, settingsPath } from "@praxis/settings";
 import { parse } from "yaml";
-import { desktopDispatcherPlacement, managedDispatcherTransfer, managedSharedManagerOwner } from "./desktop-setup-dispatcher-transfer.mjs";
+import {
+  activeDispatcherWorkerRuntime, approvedDispatcherWorkerRuntime, desktopDispatcherPlacement,
+  managedDispatcherTransfer, managedSharedManagerOwner,
+} from "./desktop-setup-dispatcher-transfer.mjs";
 import { hermesPackageReleaseRoot, hermesPython, resolveHermesExecutable } from "./desktop-setup-hermes.mjs";
 import { run } from "./desktop-setup-downloads.mjs";
 import { disableManagedAutoDecomposition, installWorkspaceInitSkill, prepareManagerProfile } from "./desktop-setup-manager-profile.mjs";
@@ -318,8 +321,9 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
   // Hermes PM can publish a new environment between Praxis launches. Keep the persisted launcher stable.
   const binary = await resolveHermesExecutable(state.binary);
   const releaseRoot = await hermesPackageReleaseRoot(state.binary, binary);
-  const startSharedGateway = (home, profile, credential, intent, verify) =>
-    startGateway(binary, home, profile, credential, false, managerHome(root), { intent, verify, releaseRoot });
+  const startSharedGateway = (home, profile, credential, intent, verify, runtime) =>
+    startGateway(runtime?.binary ?? binary, home, profile, credential, false, managerHome(root),
+      { intent, verify, releaseRoot: runtime?.source ?? releaseRoot });
   const dispatcher = { root, boardHome: managerHome(root), state, binary, releaseRoot, startGateway: startSharedGateway };
   const transfer = managedDispatcherTransfer(dispatcher);
   const sharedOwner = managedSharedManagerOwner(dispatcher);
@@ -377,7 +381,17 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
     if (state.installWorker && state.workerModelReady) {
       // Hermes checks sibling gateways during startup. Let the Manager publish its profile before starting the Worker.
       if (sharedCodex && !await waitForGateway(state.managerProfile, state.manager)) return;
-      await startGateway(binary, home(workerProfile, workerHome(root)), workerProfile, state.worker, false, kanbanHome, startup);
+      const runtime = approvedDispatcherWorkerRuntime(root, state);
+      if (runtime === null) return;
+      await startGateway(runtime?.binary ?? binary, home(workerProfile, workerHome(root)), workerProfile, state.worker, false, kanbanHome, {
+        releaseRoot: runtime?.source ?? releaseRoot,
+        verify() {
+          startup.verify();
+          if (approvedDispatcherWorkerRuntime(root, state)?.identity !== runtime?.identity) {
+            throw new Error("The approved dispatcher worker runtime changed.");
+          }
+        },
+      });
     }
   })().catch(() => {});
   Object.assign(process.env, access, kanban, {
@@ -419,6 +433,15 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
       return result.eligibleForApproval ? { receipt: result.receipt } : { refusal: result.message };
     },
     dispatcherTransfer: transfer,
+    reviewedWorkerRuntime() {
+      try {
+        const runtime = approvedDispatcherWorkerRuntime(root, state);
+        return runtime && { executable: runtime.binary, releaseRoot: runtime.source,
+          current: () => activeDispatcherWorkerRuntime(dispatcher, runtime) };
+      } catch {
+        return null;
+      }
+    },
     workers: guarded ? managedWorkerAuthority(root, state, binary, releaseRoot) : undefined,
     async readManagerContext(sessionId) {
       const python = await hermesPython(runtimeHome, [binary]);

@@ -88,7 +88,8 @@ export function digestPreparedAdmission(scope: HermesPreparedAdmission["scope"])
 
 /** A local owner capability. Call only with the immutable descriptor from durable Activity admission. */
 export class HermesTriageOwner {
-  constructor(private readonly executable: string, private readonly env: NodeJS.ProcessEnv) {}
+  constructor(private readonly executable: string, private readonly env: NodeJS.ProcessEnv,
+    private readonly runtimeCurrent?: () => Promise<boolean>) {}
 
   async capability() {
     const owner = await this.#qualifiedPackage();
@@ -126,6 +127,7 @@ export class HermesTriageOwner {
 
   async installRecovery(payload: HermesRecoveryPayload, authorize: () => Promise<boolean>) {
     try {
+      if (this.runtimeCurrent && !await this.runtimeCurrent()) return this.recoveryCapability();
       const available = await this.recoveryCapability();
       if (available.available) return available;
       if (await installRecoveryCompanion(this.executable, this.env, payload, authorize,
@@ -316,6 +318,7 @@ export class HermesTriageOwner {
   }
 
   async #run(owner: { python: string; cwd: string; args: string[] }, args: string[], input?: string, timeout = 8_000) {
+    if (this.runtimeCurrent && !await this.runtimeCurrent()) throw new Error("The verified native Worker runtime changed.");
     const process = run(owner.python, [...owner.args, ...args], {
       env: this.env, cwd: owner.cwd, timeout, maxBuffer: 8 * 1024, windowsHide: true,
     });

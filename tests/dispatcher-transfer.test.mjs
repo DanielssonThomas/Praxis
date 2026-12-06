@@ -212,3 +212,27 @@ test("an earlier idle-only approval cannot start changing a nonempty dormant que
   await assert.rejects(f.run(review.proof));
   assert.deepEqual(f.operations, ["pause:manager"]);
 });
+
+test("the approved staged runtime and its exact native Worker generation are both required", async () => {
+  const f = fixture();
+  f.state.queue = "preserved-dormant-cards";
+  const reviewedRuntime = "a".repeat(64);
+  f.ports.workerRuntime = reviewedRuntime;
+  const review = await f.review();
+  f.ports.workerRuntime = "b".repeat(64);
+  await assert.rejects(f.run(review.proof));
+  assert.deepEqual(f.operations, [], "changing the candidate does not even pause the original profiles");
+  f.ports.workerRuntime = reviewedRuntime;
+  await assert.rejects(f.run(review.proof));
+  assert.equal(f.phase, "configured");
+  assert.equal(f.state.worker.pause, "review-one");
+  assert.equal(f.operations.includes("publish"), false, "an unproved runtime cannot take ownership");
+  f.state.worker.runtime = reviewedRuntime;
+  f.ports.workerRuntime = "b".repeat(64);
+  await assert.rejects(f.run(review.proof), "a different staged runtime cannot resume a recorded handoff");
+  assert.equal(f.state.worker.pause, "review-one");
+  f.ports.workerRuntime = reviewedRuntime;
+  assert.deepEqual(await f.run(review.proof), { board: f.state.board, dispatcher: "owned-worker" });
+  assert.equal(f.state.queue, "preserved-dormant-cards");
+  assert.equal(f.operations.filter(action => action === "start:worker").length, 1);
+});

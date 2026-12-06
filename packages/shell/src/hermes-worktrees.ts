@@ -7,7 +7,7 @@ import type { ApprovalActivity, TaskDelegation } from "@praxis/approvals";
 import { contractVersion, eventIdSchema, eventSchema, sessionIdSchema, taskIdSchema, workspaceIdSchema } from "@praxis/contracts";
 import type { RuntimeSessionSnapshot, SessionId, TaskId } from "@praxis/contracts";
 import { HermesKanban, KanbanError, ticketIntakeBody } from "@praxis/kanban";
-import type { KanbanTask } from "@praxis/kanban";
+import type { KanbanTask, ReviewedWorkerRuntime } from "@praxis/kanban";
 import type { TicketExecutionRequest } from "@praxis/kanban/http";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { observeWorkerScope } from "./worker-scope.js";
@@ -1574,12 +1574,13 @@ export class HermesWorktreeService implements TaskDelegation {
   }
 }
 
-export async function hermesWorktreesFromEnv(workers?: WorkerProfileAuthority, workflows?: ManagerWorkflow, jiraAdmission?: ReadHeldJiraAdmission) {
+export async function hermesWorktreesFromEnv(workers?: WorkerProfileAuthority, workflows?: ManagerWorkflow, jiraAdmission?: ReadHeldJiraAdmission,
+  reviewedRuntime?: () => ReviewedWorkerRuntime | null | undefined) {
   const { PRAXIS_HERMES_WORKTREES_FILE: file, PRAXIS_MCP_CONFIG_FILE: authorityFile, PRAXIS_OPERATOR_TOKEN_DIGEST: operatorDigest,
     PRAXIS_KANBAN_HERMES_HOME: home, PRAXIS_KANBAN_HERMES_RUNTIME_HOME: runtimeHome, PRAXIS_KANBAN_BOARD: board,
     PRAXIS_KANBAN_HERMES_RELEASE_ROOT: releaseRoot } = process.env;
   if ((!file && !workers) || (file && !isAbsolute(file)) || !authorityFile || !operatorDigest || !home) return;
   const { database } = mcpAuthoritySchema.parse(JSON.parse(await readFile(authorityFile, "utf8")));
-  const kanban = new HermesKanban({ executable: process.env.PRAXIS_KANBAN_HERMES_BIN ?? "hermes", home, runtimeHome, board, releaseRoot });
+  const kanban = new HermesKanban({ executable: process.env.PRAXIS_KANBAN_HERMES_BIN ?? "hermes", home, runtimeHome, board, releaseRoot, reviewedRuntime });
   return new HermesWorktreeService(file ? resolve(file) : undefined, resolve(authorityFile), resolve(database), operatorDigest, kanban, workers, workflows, jiraAdmission);
 }
