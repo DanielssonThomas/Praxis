@@ -21,7 +21,7 @@ export class WorkspaceAccessService {
   private readonly phases = toObservable(this.phase);
   private overviewWorkspace?: string;
   private readonly canRetainOverview = computed(() => this.navigation.view().id === "overview" &&
-    this.host.status() === null && this.host.deviceOperator() && !this.host.workspaceEnrollmentPending());
+    (this.host.canRetry() || (this.host.status() === null && this.host.deviceOperator())) && !this.host.workspaceEnrollmentPending());
   readonly starting = computed(() => this.phase() === "starting");
   readonly open = computed(() => this.phase() === "workspace" && this.host.managerConnection() === "connected"
     && !this.host.workspaceEnrollmentPending());

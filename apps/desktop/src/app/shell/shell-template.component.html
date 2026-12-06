@@ -30,7 +30,7 @@
         </aside>
       }
       @if (navigation.view().id !== 'health' && !(access.open() && navigation.view().id === 'manager')) {
-        <praxis-host-launch [historyOnly]="(!access.open() && !access.starting()) || navigation.view().id === 'setup'" />
+        <praxis-host-launch [historyOnly]="(!access.open() && !access.starting() && !access.reconnecting()) || navigation.view().id === 'setup'" />
       }
       @if (access.open() || access.retainingDispatcher() || navigation.view().id === 'health') {
         <router-outlet />

@@ -841,3 +841,23 @@ test("dispatcher retention discards a late receipt after a different workspace v
   await page.evaluate(() => window.workspaceFixture.releaseDispatcher());
   assert.equal(await panel.getByText("Prepared dispatch is assigned to the managed Worker.", { exact: true }).count(), 0);
 });
+
+test("a host timeout preserves verified Overview until the same workspace is reverified", async t => {
+  const page = await start(t, "overview-host-timeout", "#/overview");
+  await content(page, "Overview").waitFor();
+  await page.waitForFunction(() => window.workspaceFixture.observedWorkspace);
+  await page.evaluate(() => {
+    const api = window.__TAURI_INTERNALS__;
+    const invoke = api.invoke.bind(api);
+    api.invoke = async (command, ...args) => {
+      if (command === "host_status") throw { code: "host_timed_out", message: "Host took too long." };
+      return invoke(command, ...args);
+    };
+    window.releaseHostTimeout = () => { api.invoke = invoke; };
+  });
+  await content(page, "Overview").waitFor({ state: "hidden", timeout: 5000 });
+  assert.equal(await page.getByRole("heading", { name: "Setup", exact: true }).count(), 0);
+  await page.evaluate(() => window.releaseHostTimeout());
+  await content(page, "Overview").waitFor({ timeout: 7000 });
+  assert.equal(new URL(page.url()).hash, "#/overview");
+});
