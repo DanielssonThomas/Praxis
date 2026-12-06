@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ApprovalError, type TaskDelegation } from "@praxis/approvals";
@@ -15,17 +15,13 @@ import { confirmedTaskApproval, taskActionRequest } from "./task-approval.js";
 import { workerRecoverySource } from "./worker-worktree-git.js";
 import { exactWorkerQuestion } from "./worker-questions.js";
 import { workerReviewBoardIdentity } from "./worker-review-scope.js";
+import { matchesRecoveryBoard, observeContinuation } from "./worker-continuation.js";
 
 type Request = Parameters<TaskDelegation["preview"]>[0];
 type Worker = NonNullable<ReturnType<OperationalStore["workerWorktrees"]["find"]>>["record"];
 type OwnerScope = ManagerResume["admission"]["scope"];
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 const fingerprint = (value: unknown) => sha256(JSON.stringify(value ?? null));
-function matchesRecoveryBoard(path: string, expected: ManagerResume["recoveryBoard"]) {
-  if (!expected || realpathSync.native(path) !== path) return false;
-  const file = lstatSync(path, { bigint: true });
-  return file.isFile() && file.ino !== 0n && file.dev.toString() === expected.device && file.ino.toString() === expected.file;
-}
 const invalidated = () => new ApprovalError("invalidated", "The prepared recovery scope changed or is unavailable. Review the current card.");
 const resumeRunId = z.string().regex(/^[1-9][0-9]{0,15}$/).refine((value) => Number.isSafeInteger(Number(value)));
 const guidance = z.string().trim().min(1).refine((value) => Buffer.byteLength(value, "utf8") <= 512 &&
@@ -159,10 +155,14 @@ export class ManagerResumeService {
     const current = this.requireScope(input.requestId, input.workspaceId);
     if (current.worker.id !== worker.id || fingerprint(current.jira) !== fingerprint(jira)) throw invalidated();
     const { questionText, ...answer } = proposed ?? {};
+    const nativeGuidance = proposed
+      ? `${input.guidance} After reading the operator-reviewed answer, call report_worker (phase progress, replyId ${proposed.replyId}).`
+      : input.guidance;
+    if (!guidance.safeParse(nativeGuidance).success) throw invalidated();
     const scope: OwnerScope = {
       board: recovery.boardPath, card: native.taskId, prior: Number(input.runId), title: recovery.title,
       body: recovery.body, receiver: worker.assignee, checkout: worker.path, checkoutIdentity,
-      reason: recovery.reason, guidance: input.guidance,
+      reason: recovery.reason, guidance: nativeGuidance,
       blockKind, maxRetries, ...answer,
     };
     const digest = fingerprint(Object.fromEntries((Object.keys(scope) as (keyof OwnerScope)[]).sort().map(key => [key, scope[key]])));
@@ -176,7 +176,7 @@ export class ManagerResumeService {
     const recorded = this.store.managerResumes.request(requestId)?.record;
     if (recorded) {
       if (recorded.workspaceId !== input.workspaceId || recorded.admission.scope.prior !== Number(input.runId) ||
-          recorded.admission.scope.guidance !== input.guidance) throw invalidated();
+          (recorded.reviewerGuidance ?? recorded.admission.scope.guidance) !== input.guidance) throw invalidated();
       this.requireScope(recorded.originalRequestId, recorded.workspaceId);
       return requestId;
     }
@@ -190,7 +190,7 @@ export class ManagerResumeService {
     const record = {
       requestId, originalRequestId: input.requestId, workerId: worker.id, workspaceId: input.workspaceId,
       taskId: worker.taskId, sessionId: worker.sessionId, ...(jira && { jira }), scopeDigest, recoverySource, recoveryBinding, recoveryBoard,
-      ...(questionText && { questionText }), admission: { operation, scope, digest },
+      ...(questionText && { questionText, reviewerGuidance: input.guidance }), admission: { operation, scope, digest },
     };
     this.store.recordManagerResume(record, eventSchema.parse({
       schemaVersion: contractVersion, id: requestId, kind: "action.requested", occurredAt: new Date().toISOString(),
@@ -248,7 +248,7 @@ export class ManagerResumeService {
     try {
       const descriptor = await this.descriptor({
         requestId: record.originalRequestId, workspaceId: record.workspaceId,
-        runId: String(record.admission.scope.prior), guidance: record.admission.scope.guidance,
+        runId: String(record.admission.scope.prior), guidance: record.reviewerGuidance ?? record.admission.scope.guidance,
       });
       if (descriptor.scopeDigest === record.scopeDigest && descriptor.recoveryBinding === record.recoveryBinding &&
           fingerprint(descriptor.recoveryBoard) === fingerprint(record.recoveryBoard)) {
@@ -302,23 +302,18 @@ export class ManagerResumeService {
       if (row.phase === "admitted") {
         const { operation, digest, scope } = record.admission;
         if (!matchesRecoveryBoard(scope.board, record.recoveryBoard)) return;
-        const database = new DatabaseSync(scope.board, { readOnly: true, timeout: 250 });
-        try {
-          const rows = database.prepare(`SELECT payload FROM task_events WHERE task_id=? AND run_id=?
-            AND kind=? AND json_extract(payload,'$.operation')=?
-            AND json_extract(payload,'$.digest')=? AND json_extract(payload,'$.released')='todo' LIMIT 2`)
-            .all(scope.card, scope.prior, scope.questionId ? "admitted_question_continuation" : "admitted_triage_release", operation, digest);
-          if (rows.length !== 1 || typeof rows[0].payload !== "string" || rows[0].payload.length > 1024 ||
-              !matchesRecoveryBoard(scope.board, record.recoveryBoard)) return;
-          if (scope.questionId) {
-            const receipt = JSON.parse(rows[0].payload);
-            if (receipt.questionId !== scope.questionId || receipt.replyId !== scope.replyId ||
-                !Number.isSafeInteger(receipt.commentId) || receipt.commentId <= 0 ||
-                !database.prepare("SELECT 1 FROM task_comments WHERE id=? AND task_id=? AND author='native-recovery' AND body=?")
-                  .get(receipt.commentId, scope.card,
-                    `Operator-reviewed answer to Worker question ${scope.questionId} (reply ${scope.replyId}).\n\n${scope.answer}`)) return;
-          }
-        } finally { database.close(); }
+        if (scope.questionId) {
+          if (!observeContinuation(record)) return;
+        } else {
+          const database = new DatabaseSync(scope.board, { readOnly: true, timeout: 250 });
+          try {
+            const matching = database.prepare(`SELECT 1 FROM task_events WHERE task_id=? AND run_id=?
+              AND kind='admitted_triage_release' AND json_extract(payload,'$.operation')=?
+              AND json_extract(payload,'$.digest')=? AND json_extract(payload,'$.released')='todo' LIMIT 1`)
+              .get(scope.card, scope.prior, operation, digest);
+            if (!matching) return;
+          } finally { database.close(); }
+        }
         if (!matchesRecoveryBoard(scope.board, record.recoveryBoard)) return;
         this.store.managerResumes.settle(record.requestId, "released");
       }

@@ -454,7 +454,7 @@ export class ApprovalService {
       ...(resumeScope && { resumeReview: { role: resumeScope.receiver, runId: String(resumeScope.prior), nativeId: resumeScope.card,
         reason: resumeScope.reason, blockKind: resumeScope.blockKind ?? "needs_input",
         guidance: resume.questionText && resumeScope.answer
-          ? `Worker question\n${resume.questionText}\n\nProposed answer\n${resumeScope.answer}\n\nRecovery guidance\n${resumeScope.guidance}`
+          ? `Worker question\n${resume.questionText}\n\nProposed answer\n${resumeScope.answer}\n\nRecovery guidance\n${resume.reviewerGuidance ?? resumeScope.guidance}`
           : resumeScope.guidance,
         ...(resume.jira && { jiraIssueId: resume.jira.issueId }) } }),
       ...(managed && held && confirmed && confirmed.intakeKey === held.intakeKey && { heldTicket: {
