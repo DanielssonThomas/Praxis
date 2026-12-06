@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { cp, mkdir, mkdtemp, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -11,9 +11,11 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { HermesKanban } from "@praxis/kanban";
 import { managerOwnerBinding, managerOwnerProof } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
+import { defaultReportPreferences, updateSettings } from "@praxis/settings";
 import { stopProcess } from "./runtime/hermes-fixture.mjs";
+import { populateReports } from "./fixtures/reports.mjs";
 
-test("the detached managed layout serves the granted planner and scopes worker review to its signed Manager owner", async (t) => {
+test("the detached managed layout scopes planner, installation reports and signed Manager worker reviews", async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-managed-mcp-plan-")));
   const host = join(root, "host");
   const managed = join(root, "managed");
@@ -62,7 +64,9 @@ test("the detached managed layout serves the granted planner and scopes worker r
     ],
   }));
   const store = new OperationalStore(database);
+  const reportedDay = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
   try {
+    populateReports(store, reportedDay);
     const proposed = { name: "Managed plan fixture", root: workspace, kind: "personal", mode: "existing" };
     const preparation = store.workspaces.beginPreparation(proposed);
     store.workspaces.register(preparation, { ...proposed, schemaVersion: 1, id: workspaceId,
@@ -111,17 +115,17 @@ test("the detached managed layout serves the granted planner and scopes worker r
   assert.doesNotMatch(JSON.stringify(plan), /private-config-path|Private criterion|"dispatch"/);
   assert.equal((await read(observer)).isError, true);
 
-  const tool = "request_prepared_worker_review";
-  assert.ok((await managerClient.listTools()).tools.some(({ name }) => name === tool));
-  assert.equal((await observer.listTools()).tools.some(({ name }) => name === tool), false);
+  const reviewTool = "request_prepared_worker_review";
+  assert.ok((await managerClient.listTools()).tools.some(({ name }) => name === reviewTool));
+  assert.equal((await observer.listTools()).tools.some(({ name }) => name === reviewTool), false);
   const requested = { workspaceId, sessionId: "session_unavailable", runId: "1", submissionId: "event_worker_review_fixture" };
-  const stop = await managerClient.callTool({ name: tool, arguments: { ...requested, kind: "stop" } });
+  const stop = await managerClient.callTool({ name: reviewTool, arguments: { ...requested, kind: "stop" } });
   assert.equal(stop.structuredContent?.code, "forbidden");
-  const foreign = await managerClient.callTool({ name: tool, arguments: {
+  const foreign = await managerClient.callTool({ name: reviewTool, arguments: {
     ...requested, workspaceId: "workspace_12345678-2222-4333-8444-555555555556", kind: "message", message: "Review the test output.",
   } });
   assert.equal(foreign.structuredContent?.code, "forbidden");
-  const unavailable = await managerClient.callTool({ name: tool, arguments: { ...requested, kind: "message", message: "Review the test output." } });
+  const unavailable = await managerClient.callTool({ name: reviewTool, arguments: { ...requested, kind: "message", message: "Review the test output." } });
   assert.equal(unavailable.structuredContent?.code, "forbidden");
 
   const challenge = "a".repeat(64);
@@ -135,4 +139,27 @@ test("the detached managed layout serves the granted planner and scopes worker r
     authorization: "Bearer " + observerToken, "x-praxis-owner-challenge": challenge,
   } });
   assert.equal(deniedProof.headers.get("x-praxis-owner-proof"), null);
+
+  const reportsTool = "inspect_installation_reports";
+  assert.equal((await managerClient.listTools()).tools.some(({ name }) => name === reportsTool), false);
+  const config = JSON.parse(await readFile(authority));
+  config.grants[1].installationReportMetrics = ["tokens", "taskMinutes"];
+  await writeFile(authority, JSON.stringify(config));
+  const settings = join(managed, "settings.json");
+  await updateSettings(settings, current => ({ ...current, reports: { ...defaultReportPreferences(),
+    retentionDays: 7, visibleMetrics: ["tokens", "costUsd"] } }));
+  const reports = () => observer.callTool({ name: reportsTool, arguments: { days: 30 } });
+  const response = await reports();
+  assert.notEqual(response.isError, true, "The separately granted principal can read Reports");
+  const data = response.structuredContent;
+  assert.equal(data.scope, "installation");
+  assert.equal(data.days, 7);
+  assert.equal(data.buckets.length, 7);
+  assert.ok(data.buckets.some(bucket => bucket.day === reportedDay));
+  for (const bucket of data.buckets) assert.deepEqual(bucket.metrics, { tokens: bucket.day === reportedDay ? 20 : null });
+  await updateSettings(settings, current => ({ ...current, reports: { ...current.reports, collectionEnabled: false } }));
+  assert.deepEqual((await reports()).structuredContent.buckets, []);
+  delete config.grants[1].installationReportMetrics;
+  await writeFile(authority, JSON.stringify(config));
+  assert.equal((await reports()).isError, true);
 });

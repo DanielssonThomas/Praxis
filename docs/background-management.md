@@ -27,6 +27,24 @@ SQLite preserves input identity, attempt number, native run ID and claim ownersh
 
 An exhausted attempt creates **Needs human review** in Activity. Repeated native failures with an unknown execution outcome also produce a review card. That item holds its concurrency slot until the native outcome is investigated, so recovery cannot start an additional speculative turn. The coordinator stops automated submission replay before the native key can expire. Review cards carry the original work and task identity and grant no execution authority.
 
+## Read a foreground Manager briefing
+
+The local operator can read `GET /api/manager/briefing` for the configured named Manager. To enable it, place a `manager-briefing.json` beside the local Praxis settings with the selected workspace ID and an IANA time zone.
+
+```json
+{
+  "version": 1,
+  "workspaceId": "workspace_12345678-2222-4333-8444-555555555555",
+  "zone": "Europe/Mariehamn",
+  "afterDayChange": true,
+  "inactivityMinutes": 120
+}
+```
+
+`afterDayChange` is enabled by default. `inactivityMinutes` is optional and accepts 1–10,080 minutes. A briefing becomes due when the selected local day changes or the configured inactivity interval passes after the last acknowledged foreground turn. Praxis records that time against the named Manager and the physical workspace. A retry of a known turn keeps the previous timestamp. Older turns recorded without briefing configuration do not seed its activity clock.
+
+The briefing shows the selected workspace and up to one eligible held-ticket preview from the current Daily plan window. It exposes the existing preview identity and expiry. It leaves ticket review and dispatch on their existing approval paths. [Daily plan authority](overview.md#daily-plan-dispatch)
+
 ## Verification
 
 Run `npm test` for claim, retry and failure cases. After building, set `PRAXIS_HERMES_BIN` to pinned Hermes Agent v0.23.3 and run `npm run test:management:live`. The isolated loopback fixture verifies actual MCP worker reports, denied native background action requests, independent foreground progress, restart and separate metering.

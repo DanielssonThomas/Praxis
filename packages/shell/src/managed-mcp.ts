@@ -1,6 +1,8 @@
 import { isAbsolute, resolve } from "node:path";
 import { HermesKanban } from "@praxis/kanban";
 import { runPraxisMcp } from "@praxis/mcp/launch";
+import { settingsPath } from "@praxis/settings";
+import { readInstallationReports } from "./report-projection.js";
 import { readAuthoritativeDailyPlan } from "./daily-plan-dispatch.js";
 import { readDailyPlanInsight } from "./daily-plan-insight.js";
 import { HermesWorktreeService } from "./hermes-worktrees.js";
@@ -31,6 +33,7 @@ await runPraxisMcp([], async ({ store, database, authorityFile, board: registere
   return {
     readDailyPlan: (workspaceId) => readDailyPlanInsight(store, workspaceId, () => readAuthoritativeDailyPlan(store, database, board, workers)),
     requestPreparedWorkerReview: review?.requestPreparedWorkerReview,
+    readInstallationReports: (days, metrics) => readInstallationReports(store, settingsPath(), days, metrics),
     close: () => review?.close(),
   };
 });

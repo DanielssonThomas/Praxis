@@ -1,5 +1,6 @@
 import { providerDeliveryEventKindSchema } from "@praxis/contracts";
 import type { ReportDays, ReportMetric, ReportPreferences } from "@praxis/settings";
+import { defaultReportPreferences, readSettings } from "@praxis/settings";
 import type { OperationalStore } from "@praxis/state";
 import type { ForecastIdentity, ForecastRanges, TaskId, TicketForecast } from "@praxis/contracts";
 
@@ -53,6 +54,18 @@ export interface ReportProjection {
 }
 export interface ReportResult extends ReportProjection {
   preferences: ReportPreferences;
+}
+
+export async function readReport(store: OperationalStore, settingsFile: string, days: ReportDays): Promise<ReportResult> {
+  const preferences = (await readSettings(settingsFile)).reports ?? defaultReportPreferences();
+  return { preferences, ...projectReports(store, preferences, days, new Date()) };
+}
+
+export async function readInstallationReports(store: OperationalStore, settingsFile: string, requested: ReportDays, granted: ReportMetric[]) {
+  const { preferences, days, buckets } = await readReport(store, settingsFile, requested);
+  const metrics = granted.filter(metric => preferences.visibleMetrics.includes(metric));
+  return { scope: "installation", days, collectionEnabled: preferences.collectionEnabled,
+    buckets: buckets.map(bucket => ({ day: bucket.day, metrics: Object.fromEntries(metrics.map(metric => [metric, bucket.metrics[metric]])) })) };
 }
 
 export function projectReports(

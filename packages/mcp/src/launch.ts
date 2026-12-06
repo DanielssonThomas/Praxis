@@ -17,10 +17,12 @@ type Startup = {
   memory?: ProjectMemory;
 };
 type Options = Parameters<typeof createPraxisMcpServer>[0];
+type ManagedTools = Pick<Options, "readDailyPlan" | "readInstallationReports" | "requestPreparedWorkerReview">
+  & { close?: () => void };
 type ConfigureManagedTools = (source: {
   store: OperationalStore; database: string; authorityFile: string; board: NonNullable<Options["workspaceBoard"]>;
   managedOwner: boolean;
-}) => Promise<(Pick<Options, "readDailyPlan" | "requestPreparedWorkerReview"> & { close?: () => void }) | undefined>;
+}) => Promise<ManagedTools | Options["readDailyPlan"]>;
 
 async function manageMemory(args: string[], memory: ProjectMemory | undefined): Promise<void> {
   const [resource, operation, value] = args;
@@ -78,14 +80,16 @@ async function serve({ authorityFile, config, memory }: Startup, configureManage
   } : undefined;
   const runtime = origin && apiKey ? new HermesRuntime({ origin, apiKey: managerConnection && activationSecret
     ? () => managedNativeKey(managerConnection, origin, activationSecret) : apiKey }) : undefined;
-  const managedTools = workspaceManager && workspaceBoard && configureManagedTools
+  const configured = workspaceManager && workspaceBoard && configureManagedTools
     ? await configureManagedTools({ store, database, authorityFile: resolve(authorityFile), board: workspaceBoard,
       managedOwner: ownerHandoff !== undefined }).catch(() => undefined)
     : undefined;
+  const managedTools: ManagedTools | undefined = typeof configured === "function" ? { readDailyPlan: configured } : configured;
   const server = createPraxisMcpServer({
     store, grants: config.grants, loadGrants, ownerHandoff, runtime, skills, managedReporting, managedBoard, workspaceManager, workspaceBoard,
     memory: { service: memory, enabled: async () => (await readSettings(path)).memory.enabled },
     settingsPath: path, readDailyPlan: managedTools?.readDailyPlan, requestPreparedWorkerReview: managedTools?.requestPreparedWorkerReview,
+    readInstallationReports: managedTools?.readInstallationReports,
   });
   server.once("close", () => {
     managedTools?.close?.();
