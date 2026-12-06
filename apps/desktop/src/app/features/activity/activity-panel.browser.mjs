@@ -390,3 +390,21 @@ test("Activity shows the original transient attempt and exact guidance through r
   await dialog.getByText("Hermes released the original card for its dispatcher.", { exact: true }).waitFor();
   assert.deepEqual(await decisions(page), [{ requestId: card.requestId, approvalId, decision: "approve" }]);
 });
+
+test("operation history reports an unavailable read even when the workspace has records",async t=>{
+  const page=await openActivity(t,{width:1120,height:760},"audit-history");
+  await page.evaluate(()=>window.activityFixture.operations=[{operationId:"operation_audit",sequence:"1",attempt:1,occurredAt:"2026-12-04T10:00:00Z",kind:"failure",stage:"discovery",details:{reason:"unavailable"},nextAction:"retry"}]);
+  await unlock(page);
+  const history=inbox(page).getByRole("region",{name:"Operation history"});
+  await history.getByRole("button",{name:"Open operation history"}).click();
+  await history.getByText("Failed",{exact:true}).waitFor();
+  await page.evaluate(()=>{
+    const api=window.__TAURI_INTERNALS__,prior=api.invoke.bind(api);
+    api.invoke=async(command,...args)=>{
+      if(command==="read_activity_operations")throw {code:"unavailable",message:"History service unavailable."};
+      return prior(command,...args)
+    }
+  });
+  await history.getByText(/could not load operation history/i).waitFor({timeout:5000});
+  assert.equal(await page.evaluate(()=>window.activityFixture.operations.length),1);
+});

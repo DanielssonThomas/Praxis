@@ -348,7 +348,8 @@ for (const view of Object.keys(views)) {
 test("a direct route waits for its existing managed connection during startup", async (t) => {
   const route = "#/reports";
   const page = await start(t, "workspace-reopen-while-starting", route, { connection: "unavailable" });
-  await page.getByRole("heading", { level: 1, name: "Setup", exact: true }).waitFor();
+  await page.getByText("Checking workspace access…", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("heading", { name: "Setup", exact: true }).count(), 0);
   await page.waitForFunction(() => window.workspaceFixture.statusChecks > 1);
   await page.waitForFunction(() => window.workspaceFixture.diagnosticsCalls > 0);
   assert.equal(await content(page, "Reports").count(), 0);
@@ -839,4 +840,80 @@ test("dispatcher retention discards a late receipt after a different workspace v
   await panel.getByRole("button", { name: "Review transfer", exact: true }).waitFor();
   await page.evaluate(() => window.workspaceFixture.releaseDispatcher());
   assert.equal(await panel.getByText("Prepared dispatch is assigned to the managed Worker.", { exact: true }).count(), 0);
+});
+
+test("a host timeout preserves verified Overview until the same workspace is reverified", async t => {
+  const page = await start(t, "overview-host-timeout", "#/overview");
+  await content(page, "Overview").waitFor();
+  await page.waitForFunction(() => window.workspaceFixture.observedWorkspace);
+  await page.evaluate(() => {
+    const api = window.__TAURI_INTERNALS__;
+    const invoke = api.invoke.bind(api);
+    api.invoke = async (command, ...args) => {
+      if (command === "host_status") throw { code: "host_timed_out", message: "Host took too long." };
+      return invoke(command, ...args);
+    };
+    window.releaseHostTimeout = () => { api.invoke = invoke; };
+  });
+  await content(page, "Overview").waitFor({ state: "hidden", timeout: 5000 });
+  assert.equal(await page.getByRole("heading", { name: "Setup", exact: true }).count(), 0);
+  await page.evaluate(() => window.releaseHostTimeout());
+  await content(page, "Overview").waitFor({ timeout: 7000 });
+  assert.equal(new URL(page.url()).hash, "#/overview");
+});
+
+for (const view of ["Manager", "Kanban", "Reports", "Settings"]) test(
+  view + " resumes the same verified workspace after Manager returns", async t => {
+    const route = "#/" + view.toLowerCase();
+    const page = await start(t, "managed-route-recovery", route);
+    const command = page.getByRole("textbox", { name: "Command", exact: true });
+    await command.waitFor();
+    await page.waitForFunction(() => window.workspaceFixture.statusChecks > 1);
+    await page.evaluate(() => window.workspaceFixture.disconnectManager());
+    await command.waitFor({ state: "hidden", timeout: 5000 });
+    assert.equal(await page.getByRole("heading", { name: "Setup", exact: true }).count(), 0);
+    await page.evaluate(() => window.workspaceFixture.restoreManagerConnection());
+    await command.waitFor({ timeout: 5000 });
+    assert.equal(new URL(page.url()).hash, route);
+  });
+
+test("failed presentation dismissal keeps its request and offers recovery",async t=>{
+  const page=await start(t,"audit-dismiss","#/manager");
+  await page.evaluate(()=>window.workspaceFixture.present({target:"reports",submissionId:"audit",workspaceId:"workspace_fixture",reviewId:null},false));
+  const offer=page.getByRole("complementary",{name:"Manager presentation request"});
+  await offer.waitFor();
+  await page.evaluate(()=>{
+    const api=window.__TAURI_INTERNALS__, prior=api.invoke.bind(api);
+    api.invoke=async(command,args)=>{
+      if(command==="exchange_desktop_presentation" && args.operation.kind==="acknowledge")throw {code:"unavailable",message:"Try again."};
+      return prior(command,args)
+    };
+  });
+  await offer.getByRole("button",{name:"Dismiss"}).click();
+  await offer.getByRole("status").getByText(/dismiss/i).waitFor();
+  await offer.waitFor({timeout:4000});
+  assert.equal(await offer.getByRole("button",{name:"Dismiss"}).isVisible(),true);
+});
+
+test("native Setup offers recovery for a failed platform lookup",async t=>{
+  const page=await start(t,"audit-platform","#/manager");
+
+  await page.evaluate(()=>{
+    const api=window.__TAURI_INTERNALS__,prior=api.invoke.bind(api);
+    api.invoke=async(command,...args)=>{
+      if(command==="setup_environment")throw {code:"unavailable",message:"Platform lookup failed."};
+      return prior(command,...args);
+    };
+  });
+  await navigate(page,"Setup");
+  await page.getByRole("button",{name:"Advanced setup"}).click();
+  await page.getByRole("button",{name:"Hermes profile"}).click();
+  await page.getByRole("button",{name:"Retry platform detection"}).waitFor();
+});
+
+test("an unavailable entry bundle leaves visible recovery instructions",async t=>{
+  const page=await start(t,"audit-entry","#/manager");
+  await page.route(/\/main-[^/]+\.js$/,route=>route.abort("failed"));
+  await page.reload();
+  await page.getByText(/reopen Praxis/i).waitFor();
 });

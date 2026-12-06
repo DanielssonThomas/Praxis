@@ -38,6 +38,7 @@ export class SetupGuideOrganism {
   private readonly waitingTitle = viewChild<ElementRef<HTMLHeadingElement>>("waitingTitle");
   private providerSelectedByUser = false;
   private readonly environment = signal<SetupEnvironment | null>(null);
+  protected readonly platformFailed = signal(false);
   protected readonly platform = computed(() => {
     const environment = this.environment();
     return environment ? managerSetupFor(environment) : null;
@@ -184,9 +185,7 @@ export class SetupGuideOrganism {
       if (this.activeAttempt && this.activeAttempt.kind !== "connectionUpdate") this.end(this.activeAttempt);
     });
     if (this.host.native) {
-      void this.bridge.setupEnvironment().then((result) => {
-        if (result.status === "ok") this.environment.set(result.data);
-      }).catch(() => {});
+      void this.detectPlatform();
       effect(() => {
         if (this.step() === 1 && this.host.runtimeVersion() && this.profile() === null) {
           untracked(() => { void this.loadProfile(); });
@@ -198,6 +197,17 @@ export class SetupGuideOrganism {
           untracked(() => { if (!this.inventory()) void this.checkSetup(true); });
         }, { injector: this.injector });
       });
+    }
+  }
+
+  protected async detectPlatform(): Promise<void> {
+    this.platformFailed.set(false);
+    try {
+      const result = await this.bridge.setupEnvironment();
+      if (result.status === "ok") this.environment.set(result.data);
+      else this.platformFailed.set(true);
+    } catch {
+      this.platformFailed.set(true);
     }
   }
 
