@@ -10,6 +10,7 @@ import { HermesKanban, KanbanError, ticketIntakeBody } from "@praxis/kanban";
 import type { KanbanTask, ReviewedWorkerRuntime } from "@praxis/kanban";
 import type { TicketExecutionRequest } from "@praxis/kanban/http";
 import { mcpAuthoritySchema } from "@praxis/mcp";
+import type { RequestPreparedWorkerReview } from "@praxis/mcp";
 import { observeWorkerScope } from "./worker-scope.js";
 import { rejectRedirects } from "./git-layout.js";
 import { parseSettings, readSettings, settingsPath, type ProjectPreparationMode, type Settings } from "@praxis/settings";
@@ -26,6 +27,7 @@ import type { ManagerWorkflow } from "./manager-workflow.js";
 import { ManagerResumeService, matchesResumeProfile, originalResumeCard, type BeginResume } from "./manager-resume.js";
 import { WorkerStopReview } from "./worker-stop-review.js";
 import { WorkerMessageReview } from "./worker-message-review.js";
+import { managerReviewFence } from "./worker-review-scope.js";
 import { workerKnowledgeFacts } from "./project-knowledge.js";
 import { prepareProject, stoppedReadiness } from "./project-preparation/index.js";
 import { workerBrowserDirectory } from "./project-preparation/browser.js";
@@ -170,8 +172,10 @@ export class HermesWorktreeService implements TaskDelegation {
     this.retention = new SettledWorktreeRetention(this.store, database, board);
     this.resumes = new ManagerResumeService(this.store, database, board,
       () => { this.readGrants(readFileSync(this.authorityFile, "utf8")); }, this.workers);
-    this.stops = new WorkerStopReview(this.store, board, () => { this.readGrants(readFileSync(this.authorityFile, "utf8")); });
-    this.messages = new WorkerMessageReview(this.store, board, () => { this.readGrants(readFileSync(this.authorityFile, "utf8")); });
+    const operatorAuthority = () => { this.readGrants(readFileSync(this.authorityFile, "utf8")); };
+    const currentManager = managerReviewFence(authorityFile, database, operatorDigest);
+    this.stops = new WorkerStopReview(this.store, board, operatorAuthority, currentManager);
+    this.messages = new WorkerMessageReview(this.store, board, operatorAuthority, currentManager);
   }
 
   close() {
@@ -532,6 +536,35 @@ export class HermesWorktreeService implements TaskDelegation {
     return { tasks, views: this.ticketExecution(workspaceId, tasks, activity,
       { stop: stop?.available === true, message: message?.available === true }) };
   }
+
+  readonly requestPreparedWorkerReview: RequestPreparedWorkerReview = async (input, manager, authorize) => {
+    const lookup = () => {
+      if (this.store.workspaces.snapshot().selected?.id !== input.workspaceId) return;
+      const session = this.store.getSession(input.sessionId);
+      const prepared = session && this.lifecycle.preparedSession(input.sessionId, session.taskId);
+      const record = prepared && this.lifecycle.find(prepared.key)?.record;
+      const card = record?.native?.taskId;
+      if (!record || !card || record.dispatch !== "queued" || record.source.workspaceId !== input.workspaceId ||
+          record.board !== this.board.worktreeBoard || record.adoption?.card !== card || this.store.sessionControl(record.sessionId)) return;
+      const adoption = this.store.ticketIntake.confirmedAdoption(this.board.intakeBoard, card, input.workspaceId);
+      if (adoption?.intakeKey === record.adoption.intakeKey) return record;
+    };
+    authorize();
+    const record = lookup();
+    const active = record && this.board.observePreparedWorktrees([scope(record)]).get(record.id);
+    if (!record || !active || active.status !== "running" || active.activeRunId !== input.runId ||
+        active.taskId !== record.native?.taskId) return;
+    try {
+      const submitter = { manager, authorize };
+      const review = input.kind === "message"
+        ? await this.messages.request(record, input.submissionId, input.runId, input.message, lookup, submitter)
+        : await this.stops.request(record, input.submissionId, input.runId, lookup, submitter);
+      return { status: "pending", requestId: review.requestId };
+    } catch (error) {
+      if (error instanceof ApprovalError && error.code === "invalidated") return;
+      throw error;
+    }
+  };
 
   private verificationHistoryForTicket(record: Allocation) {
     const history = this.lifecycle.verificationHistory(record.id);
