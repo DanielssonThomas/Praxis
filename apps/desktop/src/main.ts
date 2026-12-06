@@ -18,4 +18,7 @@ void bootstrapApplication(ShellTemplate, {
       useFactory: () => inject(ManagerService),
     },
   ],
+}).then(() => document.getElementById("startup-fallback")?.remove()).catch(() => {
+  const heading = document.querySelector("#startup-fallback h1");
+  if (heading) heading.textContent = "Praxis could not start";
 });
