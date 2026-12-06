@@ -143,7 +143,7 @@ test('Overview: keyboard Daily plan preview, revised local lanes and return focu
   await suite.capture(page, 'daily-plan-overview-blocked');
   const calls = await page.evaluate(() => window.planCalls);
   assert.equal(calls.filter(c=>c==='read_daily_plan').length,1);
-  assert.deepEqual(calls.filter(c=>!['read_daily_plan','host_status','read_overview','read_activity','unlock_overview','manager_catalog','plugin:window|is_maximized'].includes(c)),[]);
+  assert.deepEqual(calls.filter(c=>!['read_daily_plan','read_workspace_registry','host_status','read_overview','read_activity','unlock_overview','manager_catalog','plugin:window|is_maximized'].includes(c)),[]);
   await plan.getByRole('link',{name:/Back to/}).press('Enter');
   await page.waitForFunction(() => document.activeElement?.id === 'overview-daily-plan');
 });

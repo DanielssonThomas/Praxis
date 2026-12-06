@@ -19,8 +19,8 @@ export class WorkspaceAccessService {
   private readonly navigation = inject(ShellNavigationService);
   private readonly phase = signal<"starting" | "setup" | "enrollment" | "workspace" | "reconnecting">("starting");
   private readonly phases = toObservable(this.phase);
-  private overviewWorkspace?: string;
-  private readonly canRetainOverview = computed(() => this.navigation.view().id === "overview" &&
+  private verifiedWorkspace?: string;
+  private readonly canRetainRoute = computed(() => !["setup", "health"].includes(this.navigation.view().id) &&
     (this.host.canRetry() || (this.host.status() === null && this.host.deviceOperator())) && !this.host.workspaceEnrollmentPending());
   readonly starting = computed(() => this.phase() === "starting");
   readonly open = computed(() => this.phase() === "workspace" && this.host.managerConnection() === "connected"
@@ -28,7 +28,7 @@ export class WorkspaceAccessService {
   readonly retainingDispatcher = computed(() => this.phase() === "workspace" && this.navigation.view().id === "manager" &&
     this.host.managerConnection() === "unavailable" && !this.host.workspaceEnrollmentPending() && this.dispatcherTransfer.active());
   readonly enrolling = computed(() => this.phase() === "enrollment");
-  readonly reconnecting = computed(() => this.phase() === "reconnecting" && this.canRetainOverview());
+  readonly reconnecting = computed(() => this.phase() === "reconnecting" && this.canRetainRoute());
 
   constructor() {
     effect(onCleanup => {
@@ -43,37 +43,37 @@ export class WorkspaceAccessService {
       }
       if ((phase === "workspace" || phase === "reconnecting") && status === "connected"
           && this.host.workspaceEnrollmentPending()) {
-        this.overviewWorkspace = undefined;
+        this.verifiedWorkspace = undefined;
         this.phase.set("enrollment");
         return;
       }
 
       // Observe verified access before consulting the nonreactive scope.
-      const retain = this.canRetainOverview() && this.operator.overviewAuthorizationVerified() && this.operator.isManaged("overview");
+      const authorized = this.navigation.view().id !== "overview" ||
+        (this.operator.overviewAuthorizationVerified() && this.operator.isManaged("overview"));
+      const retain = this.canRetainRoute() && authorized;
       if (phase === "workspace" && status !== "connected") {
         if (this.retainingDispatcher()) return;
-        if (status === "unavailable" && retain && this.overviewWorkspace) this.phase.set("reconnecting");
+        if (status === "unavailable" && retain && this.verifiedWorkspace) this.phase.set("reconnecting");
         else this.returnToSetup();
         return;
       }
 
       if (phase === "workspace") {
         if (!retain) {
-          this.overviewWorkspace = undefined;
+          this.verifiedWorkspace = undefined;
           return;
         }
-        this.verifyOverviewWorkspace(onCleanup, () => this.open() && this.canRetainOverview() &&
-          this.operator.overviewAuthorizationVerified() && this.operator.isManaged("overview"),
-        workspace => { this.overviewWorkspace = workspace; });
+        this.verifyWorkspace(onCleanup, () => this.open() && this.canRetainRoute(),
+        workspace => { this.verifiedWorkspace = workspace; });
       } else if (phase === "reconnecting") {
         if (!retain || status === "unconfigured") {
           this.returnToSetup();
           return;
         }
         if (status !== "connected") return;
-        const previous = this.overviewWorkspace;
-        this.verifyOverviewWorkspace(onCleanup, () => this.reconnecting() && this.host.managerConnection() === "connected" &&
-          this.operator.isManaged("overview") && this.operator.overviewAuthorizationVerified(), workspace => {
+        const previous = this.verifiedWorkspace;
+        this.verifyWorkspace(onCleanup, () => this.reconnecting() && this.host.managerConnection() === "connected", workspace => {
           if (previous && workspace === previous) this.phase.set("workspace");
           else this.returnToSetup();
         });
@@ -82,11 +82,11 @@ export class WorkspaceAccessService {
   }
 
   private returnToSetup(): void {
-    this.overviewWorkspace = undefined;
+    this.verifiedWorkspace = undefined;
     this.phase.set("setup");
   }
 
-  private verifyOverviewWorkspace(
+  private verifyWorkspace(
     onCleanup: EffectCleanupRegisterFn,
     eligible: () => boolean,
     settled: (workspace?: string) => void,

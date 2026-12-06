@@ -63,7 +63,7 @@ export class ShellTemplate {
       if (!this.activityVisible()) untracked(() => this.activity.close());
       if (!this.dailyPlanAvailable()) this.dailyPlanOpen.set(false);
       if (this.access.starting() && this.navigation.view().id !== "health") this.title.setTitle("Starting — Praxis");
-      else if (this.access.reconnecting()) this.title.setTitle("Overview — Praxis");
+      else if (this.access.reconnecting()) this.title.setTitle(this.navigation.view().label + " — Praxis");
       else if (!this.access.open()) {
         if (this.navigation.view().id !== "health") this.title.setTitle("Setup — Praxis");
       }
