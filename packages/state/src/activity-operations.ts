@@ -32,20 +32,23 @@ export class ActivityOperations {
   constructor(private readonly db: DatabaseSync, private readonly transaction: <T>(write: () => T) => T) {}
 
   append(value: unknown): ActivityRecord {
+    return this.transaction(() => this.appendInTransaction(value));
+  }
+
+  appendInTransaction(value: unknown): ActivityRecord {
+    if (!this.db.isTransaction) throw new OperationalStoreError("storage_failure", "Activity write requires the owning transaction");
     const parsed = activityObservationSchema.safeParse(value);
     if (!parsed.success) throw new OperationalStoreError("invalid_record", "Invalid Activity observation");
     const record = parsed.data;
-    return this.transaction(() => {
-      const prior = this.db.prepare("SELECT payload FROM activity_history WHERE operation_id=? ORDER BY sequence DESC LIMIT 1").get(record.operationId);
-      if (!permits(prior ? decode(prior.payload) : undefined, record)) {
-        throw new OperationalStoreError("identity_conflict", "Observation does not continue this operation attempt");
-      }
-      if (record.sessionId && record.taskId && !this.db.prepare("SELECT 1 FROM operational_records WHERE id=? AND parent_id=?").get(record.sessionId, record.taskId)) {
-        throw new OperationalStoreError("missing_reference", "Worker session does not belong to the affected task");
-      }
-      const result = this.db.prepare("INSERT INTO activity_history(payload) VALUES(?)").run(JSON.stringify(record));
-      return { sequence: Number(result.lastInsertRowid), ...record };
-    });
+    const prior = this.db.prepare("SELECT payload FROM activity_history WHERE operation_id=? ORDER BY sequence DESC LIMIT 1").get(record.operationId);
+    if (!permits(prior ? decode(prior.payload) : undefined, record)) {
+      throw new OperationalStoreError("identity_conflict", "Observation does not continue this operation attempt");
+    }
+    if (record.sessionId && record.taskId && !this.db.prepare("SELECT 1 FROM operational_records WHERE id=? AND parent_id=?").get(record.sessionId, record.taskId)) {
+      throw new OperationalStoreError("missing_reference", "Worker session does not belong to the affected task");
+    }
+    const result = this.db.prepare("INSERT INTO activity_history(payload) VALUES(?)").run(JSON.stringify(record));
+    return { sequence: Number(result.lastInsertRowid), ...record };
   }
 
   replay(query: ActivityReplay): ActivityRecord[] {

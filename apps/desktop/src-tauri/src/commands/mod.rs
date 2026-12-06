@@ -79,6 +79,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             workspaces::unlock_workspace_registry,
             workspaces::create_workspace,
             workspaces::workspace_relocation,
+            workspaces::workspace_storage_review,
             workspaces::select_workspace,
             workspaces::choose_workspace_onboarding,
             workspaces::pick_workspace_root,
