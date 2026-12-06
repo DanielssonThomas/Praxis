@@ -2006,6 +2006,13 @@ test("exact briefing consent reuses one existing held-card Activity review acros
   const profile = "praxis-manager";
   const gateway = "http://127.0.0.1:9/p/" + profile;
   const gatewayKey = "fixture-briefing-manager-key";
+  const principalId = "principal_briefing_manager";
+  const managerGrant = { principalId, tokenDigest: "a".repeat(64), taskIds: [], sessions: [], actionKinds: [] };
+  const replacedGrant = { ...managerGrant, tokenDigest: "c".repeat(64) };
+  const unrelated = { ...managerGrant, principalId: "principal_unrelated_reader", tokenDigest: "e".repeat(64) };
+  await f.configure([managerGrant]);
+  const savedPrincipal = process.env.PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID;
+  process.env.PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID = principalId;
   const savedOrigin = process.env.PRAXIS_HERMES_ORIGIN;
   const savedKey = process.env.PRAXIS_HERMES_API_KEY;
   process.env.PRAXIS_HERMES_ORIGIN = gateway;
@@ -2019,6 +2026,8 @@ test("exact briefing consent reuses one existing held-card Activity review acros
     else process.env.PRAXIS_HERMES_ORIGIN = savedOrigin;
     if (savedKey === undefined) delete process.env.PRAXIS_HERMES_API_KEY;
     else process.env.PRAXIS_HERMES_API_KEY = savedKey;
+    if (savedPrincipal === undefined) delete process.env.PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID;
+    else process.env.PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID = savedPrincipal;
   };
   const initialScope = await workspaces.resetScope();
   const ledger = new ManagerConversation(settings + ".manager.sqlite", profile);
@@ -2044,6 +2053,7 @@ test("exact briefing consent reuses one existing held-card Activity review acros
           initialization: handover.initialization, verify };
       },
       preview: () => f.runtime.dailyDispatchPreview(),
+      managerGrant: () => workspaces.briefingManagerGrant?.(),
       review: overview.briefingReview,
     });
     const foreground = managerForegroundFromEnv(settings, undefined, undefined, undefined, undefined, undefined, workspaces.resetScope, undefined, briefing);
@@ -2080,6 +2090,18 @@ test("exact briefing consent reuses one existing held-card Activity review acros
   await writeFile(planPath, JSON.stringify({ ...plan, closesAt: new Date(Date.now() - 1_000).toISOString() }));
   assert.equal((await consent(input(current))).status, 409);
   await writeFile(planPath, JSON.stringify(plan));
+  const originalAuthority = input(await proposal());
+  await f.configure([managerGrant, unrelated]);
+  assert.deepEqual(input(await proposal()), originalAuthority, "Unrelated grants leave the displayed proposal unchanged");
+  await f.configure([replacedGrant, unrelated]);
+  assert.equal((await consent(originalAuthority)).status, 409, "The old proposal cannot authorize a review under a replaced Manager grant");
+  assert.equal(f.store.managerDelegations.forWorkspace(workspaceId).length, 0);
+  const replacement = input(await proposal());
+  assert.notEqual(replacement.proposalId, originalAuthority.proposalId);
+  await f.configure([unrelated]);
+  assert.equal(await proposal(), null, "A removed named Manager grant cannot offer a fresh approval");
+  assert.equal((await consent(replacement)).status, 409);
+  await f.configure([replacedGrant, unrelated]);
   const exact = input(await proposal());
   const responses = await Promise.all([consent(exact), consent(exact)]);
   assert.deepEqual(responses.map(({ status }) => status), [200, 200]);
@@ -2093,7 +2115,8 @@ test("exact briefing consent reuses one existing held-card Activity review acros
   assert.deepEqual(board.submissions, []);
   await host.close();
   host = await open();
-  assert.deepEqual(await (await consent(exact)).json(), accepted);
+  await f.configure([{ ...replacedGrant, tokenDigest: "d".repeat(64) }, unrelated]);
+  assert.deepEqual(await (await consent(exact)).json(), accepted, "An already committed receipt replays after replacement without another request");
   assert.equal(f.store.managerDelegations.forWorkspace(workspaceId).length, 1);
 });
 
