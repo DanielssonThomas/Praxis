@@ -2053,7 +2053,6 @@ test("exact briefing consent reuses one existing held-card Activity review acros
           initialization: handover.initialization, verify };
       },
       preview: () => f.runtime.dailyDispatchPreview(),
-      managerGrant: () => workspaces.briefingManagerGrant?.(),
       review: overview.briefingReview,
     });
     const foreground = managerForegroundFromEnv(settings, undefined, undefined, undefined, undefined, undefined, workspaces.resetScope, undefined, briefing);

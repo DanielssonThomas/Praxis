@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readDailyPlan } from './daily-plan-view.js';
 import { dailyPlanDispatchInput, type previewDailyDispatch } from "./daily-plan-dispatch.js";
 import { readFileSync } from "node:fs";
@@ -308,10 +309,16 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
     if (resolve(current.database) !== database || current.grants.some(({ tokenDigest }) => tokenDigest === digest)) {
       throw new ApprovalError("invalidated", "The daily plan or local authority changed. Review it again.");
     }
+    return current.grants;
   };
   const guard = localOperatorGuard(digest);
   const store = new OperationalStore(database);
   const briefingReview: ManagerBriefingDependencies["review"] = dailyDispatch && {
+    managerGrant() {
+      if (!managerPrincipal) return;
+      const grant = requireCurrentAuthority().find(({ principalId }) => principalId === managerPrincipal);
+      return grant ? createHash("sha256").update(JSON.stringify(grant)).digest("hex") : null;
+    },
     async existing(workspaceId, submissionId, previewId) {
       await loadGrants();
       store.workspaces.requireSelected(workspaceId);

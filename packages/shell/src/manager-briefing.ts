@@ -30,12 +30,14 @@ type Preview = NonNullable<ReturnType<typeof previewDailyDispatch>>;
 type Scope = BriefingActivityScope & {
   repositoryCount: number;
   initialization: WorkspaceStatus;
+  managerGrant?: string | null;
   verify(): void;
 };
 export type ManagerBriefingDependencies = {
   scope(): Promise<Scope | undefined>;
   preview(): Promise<Preview | undefined>;
   review?: {
+    managerGrant(): string | null | undefined;
     existing(workspaceId: WorkspaceId, submissionId: string, previewId: string): Promise<{ requestId: string } | undefined>;
     request(draft: DailyDispatchDraft, submissionId: string, verify: () => void, commit: CommitDailyPlanReview):
       Promise<{ requestId: string }>;
@@ -70,12 +72,13 @@ export function projectManagerBriefing(policy: Policy, profile: string, scope: S
   if (!reason) return { availability: "current" as const };
 
   const expiresAt = preview?.window.closesAt;
-  const ready = preview?.enabled && preview.window.workspaceId === scope.workspaceId &&
+  const ready = scope.managerGrant !== null && preview?.enabled && preview.window.workspaceId === scope.workspaceId &&
     Date.parse(preview.window.opensAt) <= now && expiresAt && now < Date.parse(expiresAt);
   const planned = ready ? preview.opportunities.find((option) => option.workspaceId === scope.workspaceId) : undefined;
   const proposal = planned && expiresAt ? {
     proposalId: createHash("sha256").update(JSON.stringify([
       scope.workspaceId, scope.anchor, profile, generation, day, reason, lastActivity, planned.planned.previewId, expiresAt,
+      ...(scope.managerGrant ? [scope.managerGrant] : []),
     ])).digest("hex"),
     ticketId: planned.planned.hold.ticketId,
     previewId: planned.planned.previewId,
@@ -107,12 +110,14 @@ export class ManagerBriefing {
     const policy = policySchema.parse(JSON.parse(raw));
     const scope = await this.dependencies.scope();
     if (!scope || scope.workspaceId !== policy.workspaceId) return;
+    const managerGrant = this.dependencies.review?.managerGrant();
     const verify = () => {
       scope.verify();
-      if (policyIdentity(policyFile) !== identity || readManagerInitSettings(this.settingsFile).manager.profile !== profile) throw changed();
+      if (policyIdentity(policyFile) !== identity || readManagerInitSettings(this.settingsFile).manager.profile !== profile ||
+          this.dependencies.review?.managerGrant() !== managerGrant) throw changed();
     };
     verify();
-    return { policy, scope: { ...scope, verify } };
+    return { policy, scope: { ...scope, managerGrant, verify } };
   }
 
   async read(profile: string, conversation: ManagerConversation, loadReset?: () => Promise<ManagerResetScope>) {
