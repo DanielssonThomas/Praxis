@@ -84,6 +84,10 @@
     <p>The Manager helps clarify work and asks for approval. A worker runs the approved task in its own checkout.</p>
   }
 </header>
+@if (platformFailed()) {
+  <p role="status">Praxis could not detect the operating system.</p>
+  <button praxisButton type="button" (click)="detectPlatform()">Retry platform detection</button>
+}
 @if (!inventory() && setupStatus()) {
   <p class="feedback" role="status">{{ setupStatus() }}</p>
 }
@@ -484,7 +488,7 @@
           <p>Run this in {{ current.shell }}. Praxis looks for Hermes and prepares the selected profile.</p>
           <pre><code>{{ current.command }}</code></pre>
         </details>
-      } @else {
+      } @else if (!host.native) {
         <p>Open the installed Praxis app for instructions tailored to your operating system.</p>
       }
       <details [attr.inert]="busy() ? '' : null">
