@@ -6,7 +6,7 @@
   (activityToggled)="toggleActivity()" />
 <span class="navigation-announcement" role="status" aria-atomic="true">{{ navigation.announcement() }}</span>
 <div class="workspace">
-  <main [attr.data-view]="access.open() || access.reconnecting() || access.retainingDispatcher() || navigation.view().id === 'health' ? navigation.view().id : access.starting() ? 'starting' : 'setup'"
+  <main [attr.data-view]="access.open() || access.reconnecting() || access.retainingDispatcher() || navigation.view().id === 'health' ? navigation.view().id : access.starting() && navigation.view().id !== 'setup' ? 'starting' : 'setup'"
     [attr.data-view-arrival]="navigation.viewArrival()">
     <div class="page-content">
       @if (presentation.pending(); as request) {
@@ -33,7 +33,7 @@
       @if (navigation.view().id !== 'health' && !(access.open() && navigation.view().id === 'manager')) {
         <praxis-host-launch [historyOnly]="(!access.open() && !access.starting() && !access.reconnecting()) || navigation.view().id === 'setup'" />
       }
-      @if (access.open() || access.retainingDispatcher() || navigation.view().id === 'health') {
+      @if (access.open() || access.retainingDispatcher() || navigation.view().id === 'health' || (access.starting() && navigation.view().id === 'setup')) {
         <router-outlet />
       } @else if (access.starting()) {
         <p role="status">Checking workspace access…</p>
