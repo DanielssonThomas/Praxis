@@ -21,7 +21,8 @@ export class ManagerBriefingMolecule {
   private epoch = 0;
   private readSequence = 0;
   private dismissed?: string;
-  private refresh: () => void = () => {};
+  protected readonly readFailed = signal(false);
+  protected refresh: () => void = () => {};
 
   constructor() {
     effect((onCleanup) => {
@@ -30,6 +31,7 @@ export class ManagerBriefingMolecule {
       this.view.set(null);
       this.receipt.set(null);
       this.dismissed = undefined;
+      this.readFailed.set(false);
       this.notice.set("");
       this.busy.set(false);
       let expiry: ReturnType<typeof setTimeout>;
@@ -38,6 +40,7 @@ export class ManagerBriefingMolecule {
         const id = ++this.readSequence;
         const result = await this.native.readManagerBriefing().catch(() => undefined);
         if (epoch !== this.epoch || id !== this.readSequence || this.busy()) return;
+        this.readFailed.set(result?.status !== "ok");
         const view = result?.status === "ok" ? result.data : undefined;
         clearTimeout(expiry);
         if (view?.availability !== "briefing" || view.handover.workspaceId !== workspace) {
