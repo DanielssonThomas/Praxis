@@ -364,3 +364,34 @@ test("the forecast form sends the same approved operation after a lost response"
   await detail.getByRole("region", { name: "Revised estimate" }).getByText("Unavailable — no applicable tariff").waitFor();
   await capture(page, "kanban-operator-forecast");
 });
+
+test("failed automatic preview cleanup offers a retry for the same preview", async (t) => {
+  const workspaceId = "workspace_" + "01234567-89ab-cdef-0123-456789abcdef";
+  const board = "b".repeat(64), nativeId = "t_aabb1234";
+  const ticket = { ...release, nativeId, status: "done", execution: {
+    workspaceId, board, canPrepare: false, admissionStatus: "Original ticket verified.",
+    worker: { requestId: "event_held_fixture", runId: "22", stage: "done", interactivePreviewRunId: "22", verification: [] },
+  } };
+  const page = await openKanban(t, wide, "kanban-interactive-preview", { tasks: [ticket] });
+  await unlock(page);
+  await page.getByRole("button", { name: ticket.task.title, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: ticket.task.title });
+  await dialog.getByRole("button", { name: "Open interactive preview" }).click({ timeout: 1_000 });
+  await page.evaluate(() => {
+    const api = window.__TAURI_INTERNALS__;
+    const invoke = api.invoke.bind(api);
+    api.invoke = async (command, args) => {
+      if (command === "kanban_ticket_execution" && args.request.kind === "close_preview") {
+        api.invoke = invoke;
+        window.failedPreviewClose = args.request;
+        throw { kind: "unavailable" };
+      }
+      return invoke(command, args);
+    };
+  });
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "Retry closing preview" }).click();
+  assert.deepEqual(await page.evaluate(() => window.kanbanFixture.executionRequests.at(-1)),
+    await page.evaluate(() => window.failedPreviewClose));
+});
