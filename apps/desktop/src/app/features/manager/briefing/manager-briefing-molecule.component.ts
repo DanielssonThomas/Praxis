@@ -76,12 +76,14 @@ export class ManagerBriefingMolecule {
       timeZoneName: "short", month: "short", day: "numeric" }).format(new Date(instant));
   }
 
-  protected async confirm() {
+  protected async confirm(displayed: NonNullable<Briefing["proposal"]>) {
     const view = this.view();
-    const proposal = view?.proposal;
-    if (!view || view.handover.workspaceId !== this.workspaceId() || !proposal?.generation ||
-        this.busy() || this.receipt()?.proposalId === proposal.proposalId) return;
-    if (Date.parse(proposal.expiresAt) <= Date.now()) {
+    const current = view?.proposal;
+    if (!view || !current || view.handover.workspaceId !== this.workspaceId() || !displayed.generation ||
+        current.proposalId !== displayed.proposalId || current.previewId !== displayed.previewId ||
+        current.generation !== displayed.generation || this.busy() ||
+        this.receipt()?.proposalId === displayed.proposalId) return;
+    if (!(Date.parse(displayed.expiresAt) > Date.now())) {
       this.view.set({ ...view, proposal: null });
       return;
     }
@@ -89,7 +91,7 @@ export class ManagerBriefingMolecule {
     ++this.readSequence;
     this.busy.set(true);
     this.notice.set("");
-    const { proposalId, previewId, generation } = proposal;
+    const { proposalId, previewId, generation } = displayed;
     const result = await this.native.confirmManagerBriefing({ decision: "yes", proposalId, previewId, generation })
       .catch(() => undefined);
     if (epoch !== this.epoch) return;

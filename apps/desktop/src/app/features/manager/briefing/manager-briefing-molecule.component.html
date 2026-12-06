@@ -7,7 +7,7 @@
       <strong>{{ proposal.title }}</strong>
       <p>Available until <time [attr.datetime]="proposal.expiresAt">{{ expiry(proposal.expiresAt, briefing.zone) }}</time></p>
       @if (proposal.generation && receipt()?.proposalId !== proposal.proposalId) {
-        <button praxisButton type="button" [disabled]="busy()" (click)="confirm()">Yes, request review</button>
+        <button praxisButton type="button" [disabled]="busy()" (click)="confirm(proposal)">Yes, request review</button>
         <button praxisButton type="button" [disabled]="busy()" (click)="dismiss(proposal.proposalId)">Not now</button>
       }
     }
