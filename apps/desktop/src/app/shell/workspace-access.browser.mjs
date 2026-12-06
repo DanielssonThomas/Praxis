@@ -894,3 +894,19 @@ test("failed presentation dismissal keeps its request and offers recovery",async
   await offer.waitFor({timeout:4000});
   assert.equal(await offer.getByRole("button",{name:"Dismiss"}).isVisible(),true);
 });
+
+test("native Setup offers recovery for a failed platform lookup",async t=>{
+  const page=await start(t,"audit-platform","#/manager");
+
+  await page.evaluate(()=>{
+    const api=window.__TAURI_INTERNALS__,prior=api.invoke.bind(api);
+    api.invoke=async(command,...args)=>{
+      if(command==="setup_environment")throw {code:"unavailable",message:"Platform lookup failed."};
+      return prior(command,...args);
+    };
+  });
+  await navigate(page,"Setup");
+  await page.getByRole("button",{name:"Advanced setup"}).click();
+  await page.getByRole("button",{name:"Hermes profile"}).click();
+  await page.getByRole("button",{name:"Retry platform detection"}).waitFor();
+});
