@@ -8,8 +8,10 @@ import { readFileSync as readAuthorityFileSync } from "node:fs";
 import { ApprovalError } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { contractVersion, createWorkspaceSchema, relocationDigestSchema, relocationIdSchema, workspaceIdSchema } from "@praxis/contracts";
+import type { WorkspaceId } from "@praxis/contracts";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { OperationalStore, WorkspaceRegistryError, WorkspaceRelocationConflict } from "@praxis/state";
+import type { SystemHealthCheck } from "@praxis/state";
 import { z } from "zod";
 import { gitDirectoryAnchor, gitDirectoryAnchorSync, readGitLayout } from "./git-layout.js";
 import { DiscoveryRequestError, WorkspaceDiscovery } from "./workspace-discovery.js";
@@ -447,6 +449,16 @@ export function workspaceRoutesFromEnv() {
     },
     enrollmentPending: async () => (await loadRegistry()).enrollmentPending(),
     selectedForManager, resetScope,
+    prepareHealthObservation(workspaceId: WorkspaceId, verifySelection: () => void) {
+      const health = active?.store.workspaces.health;
+      if (!health) return;
+      const scope = health.scope(workspaceId);
+      const capturedAt = Date.now();
+      return (checks: readonly SystemHealthCheck[]) => health.record(scope, capturedAt, checks, () => {
+        currentAuthority();
+        verifySelection();
+      });
+    },
     async presentationScope() {
       const { handover, binding, verify } = await resetScope();
       if (!handover || !active) return;

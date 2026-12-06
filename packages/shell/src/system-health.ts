@@ -3,12 +3,13 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { HermesKanban } from "@praxis/kanban";
 import { defaultReportPreferences, readSettings } from "@praxis/settings";
+import type { SystemHealthCheck } from "@praxis/state";
 import { readGitLayout } from "./git-layout.js";
 import type { WorkerProfileAuthority } from "./manager-delegation.js";
 import type { workspaceRoutesFromEnv } from "./workspaces.js";
 
-type State = "ready" | "unavailable" | "unconfigured" | "disabled" | "stale" | "unverified";
-type Observation = { state: State; observedAt?: number };
+type State = SystemHealthCheck["state"];
+type Observation = Pick<SystemHealthCheck, "state" | "observedAt">;
 type Dependencies = {
   managerStatus(): Promise<"connected" | "unavailable" | "unconfigured">;
   workspaces: ReturnType<typeof workspaceRoutesFromEnv>;
@@ -24,7 +25,7 @@ const path = "/api/desktop/system-health";
 const now = () => Math.floor(Date.now() / 1000);
 const observed = (state: State): Observation => ({ state });
 
-async function check(id: string, inspect: () => Observation | Promise<Observation>) {
+async function check(id: SystemHealthCheck["id"], inspect: () => Observation | Promise<Observation>) {
   const checkedAt = now();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -82,6 +83,10 @@ export function desktopSystemHealth(dependencies: Dependencies) {
   function inspect() {
     const manager = Promise.resolve().then(dependencies.managerStatus);
     const workspace = Promise.resolve().then(() => dependencies.workspaces?.desktopSelectedForManager());
+    let publish: ((checks: readonly SystemHealthCheck[]) => void) | undefined;
+    void workspace.then(selection => {
+      if (selection?.ready) publish = dependencies.workspaces?.prepareHealthObservation(selection.selected.id, selection.verify);
+    }).catch(() => undefined);
     const boardHealth = () => home && new HermesKanban({ home, executable, runtimeHome, releaseRoot, board }).canReadBoard();
     return Promise.all([
       check("manager", async () => {
@@ -139,7 +144,11 @@ export function desktopSystemHealth(dependencies: Dependencies) {
         return observed(preferences.collectionEnabled ? "ready" : "disabled");
       }),
       check("sync", () => lastSync(managedHome)),
-    ]);
+    ]).then(checks => {
+      try { publish?.(checks); }
+      catch { /* The desktop still owns the live result when workspace evidence cannot be saved. */ }
+      return checks;
+    });
   }
 
   return async (request: IncomingMessage, response: ServerResponse) => {

@@ -23,7 +23,7 @@ import type { Action, Event, SessionId, TaskId, WorkspaceId } from "@praxis/cont
 import { hermesAssignmentSchema, inspectNativeWorktree } from "@praxis/hermes-runtime";
 import type { HermesRuntime } from "@praxis/hermes-runtime";
 import { reportDaysSchema, reportMetrics, type ReportDays, type ReportMetric } from "@praxis/settings";
-import { desktopPresentationSchema, desktopTargetSchema, OperationalStoreError, workerReportPageSchema } from "@praxis/state";
+import { desktopPresentationSchema, desktopTargetSchema, OperationalStoreError, systemHealthCheckIdSchema, workerReportPageSchema } from "@praxis/state";
 import type { DesktopPresentationRequest, OperationalStore } from "@praxis/state";
 import { z } from "zod";
 import { MemoryError, memoryId, recordMemorySchema, retrieveMemorySchema } from "./memory.js";
@@ -77,6 +77,11 @@ const grantSchema = z.strictObject({
   storageWorkspaces: z.array(workspaceIdSchema).max(16).refine(
     (ids) => new Set(ids).size === ids.length, "Storage workspace grants must be unique",
   ).optional(),
+  healthWorkspaces: z.array(z.strictObject({
+    workspaceId: workspaceIdSchema,
+    checks: z.array(systemHealthCheckIdSchema).min(1).max(systemHealthCheckIdSchema.options.length)
+      .refine(checks => new Set(checks).size === checks.length),
+  })).max(16).refine(scopes => new Set(scopes.map(({ workspaceId }) => workspaceId)).size === scopes.length).optional(),
   presentation: z.array(z.strictObject({ workspaceId: workspaceIdSchema,
     targets: z.array(desktopTargetSchema).min(1).max(desktopTargetSchema.options.length)
       .refine((targets) => new Set(targets).size === targets.length),
@@ -312,7 +317,7 @@ async function captureManaged(store: OperationalStore, board: NonNullable<Option
 }
 
 function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, workspaceManager, workspaceBoard, readDailyPlan,
-  ownerHandoff, requestPreparedWorkerReview, readInstallationReports }: Options,
+  ownerHandoff, loadGrants, requestPreparedWorkerReview, readInstallationReports }: Options,
   grant: Grant, curator: Grant | undefined, managed: boolean, isCurrent: () => boolean): McpServer {
   const mcp = new McpServer({ name: "praxis", version: "1.0.0" });
   const changed = () => new ToolError("forbidden", "The MCP authority changed. Reconnect with the current grant.");
@@ -329,6 +334,28 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     return write;
   };
   if (settingsPath && grant.settings) registerSettingsTools(mcp, settingsPath, grant.settings, answer, authorize);
+  if (!managed && ownerHandoff && loadGrants && grant.principalId === workspaceManager && grant.healthWorkspaces?.length) {
+    mcp.registerTool("inspect_workspace_health", {
+      description: "Read the granted redacted System Health checks from the selected workspace's last desktop observation. Never runs checks.",
+      inputSchema: z.strictObject({ workspaceId: workspaceIdSchema }),
+      annotations: { readOnlyHint: true },
+    }, ({ workspaceId }) => answer(() => {
+      const permitted = grant.healthWorkspaces?.find(scope => scope.workspaceId === workspaceId);
+      const forbidden = () => new ToolError("forbidden", "System Health is outside the current workspace grant.");
+      if (!permitted) throw forbidden();
+      const health = store.workspaces.health;
+      try {
+        const scope = health.scope(workspaceId);
+        const result = health.inspect(scope, permitted.checks);
+        authorize();
+        health.verify(scope);
+        return { workspaceId, ...result };
+      } catch (error) {
+        if (error instanceof ToolError) throw error;
+        throw forbidden();
+      }
+    }));
+  }
   if (!managed && ownerHandoff && requestPreparedWorkerReview && grant.principalId === workspaceManager && grant.workerControl?.length) {
     mcp.registerTool("request_prepared_worker_review", {
       description: "Request local operator review of a message or stop for the exact prepared worker run in the selected workspace. Reuse the same submission ID to retry.",
