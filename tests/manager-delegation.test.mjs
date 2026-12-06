@@ -624,7 +624,10 @@ function setContinuationRuns(db, fixture, card, oldClaim, currentClaim) {
   return publish;
 }
 
-test("an exact pending answer needs a fresh review before the settled Worker can continue", async (t) => {
+test("an exact pending answer needs a fresh review before the settled Worker can continue", (t) => exactAnswerContinuation(t, false));
+test("an exact expired answer needs a fresh review before the settled Worker can continue", (t) => exactAnswerContinuation(t, true));
+
+async function exactAnswerContinuation(t, expires) {
   const f = await heldResumeFixture(t);
   f.board.intakeBoard = "fixture-intake-board";
   f.board.observeReviewedMessage = () => undefined;
@@ -656,9 +659,10 @@ test("an exact pending answer needs a fresh review before the settled Worker can
   const replyScope = { board: f.boardPath, card, run: 2, claim, author: principalId, approval: scopeDigest,
     text: `Reply to worker question ${questionId}. After reading the answer, acknowledge it with report_worker (phase progress, replyId ${replyId}).\n\n${answer}` };
   const target = { kind: "task", id: f.worker.taskId };
+  const actionId = "action_message_" + "b".repeat(64);
   f.store.appendEvent({ schemaVersion: 1, id: replyId, occurredAt: new Date().toISOString(), kind: "action.requested",
     subject: target, details: { type: "action_request", actorId: principalId,
-      action: { schemaVersion: 1, id: "action_message_" + "b".repeat(64), kind: "task.message", target } } });
+      action: { schemaVersion: 1, id: actionId, kind: "task.message", target } } });
   assert.equal(f.store.workerWorktrees.reserveMessage({ requestId: replyId, questionId, workerId: f.worker.id,
     workspaceId: f.workspaceId, board: f.board.intakeBoard, boardIdentity, card, run: 2, scopeDigest,
     manager: { principalId, grantDigest: "e".repeat(64) },
@@ -667,6 +671,20 @@ test("an exact pending answer needs a fresh review before the settled Worker can
   assert.equal((await f.request(f.input)).status, 409, "Legacy owner cannot authorize the answered block");
   const recovery = f.board.triageOwner.recoveryCapability;
   f.board.triageOwner.recoveryCapability = async () => ({ ...await recovery(), answers: true });
+  if (expires) {
+    f.store.appendEvent({ schemaVersion: 1, id: `event_${hash(JSON.stringify([actionId, "evaluation"]))}`,
+      occurredAt: new Date(Date.now() - 600_000).toISOString(), kind: "action.evaluation",
+      subject: { kind: "action", id: actionId }, details: { type: "action_lifecycle", requestId: replyId, actionId,
+        transition: { stage: "evaluation", value: { mode: "approval", scopeDigest,
+          approval: { schemaVersion: 1, id: "approval_fixture_answer", actionId },
+          expiresAt: new Date(Date.now() - 300_000).toISOString(), sessionId: f.worker.sessionId } } } });
+    const previousApproval = new ApprovalService({ store: f.store, loadGrants: async () => f.currentGrants(),
+      runtime: {}, taskDelegation: { localVisibility: ({ requestId }) => requestId === replyId } });
+    assert.equal((await previousApproval.inspect(replyId)).state, "expired");
+    const outcome = f.store.eventsFor(actionId).find(({ kind }) => kind === "action.decision");
+    assert.equal(outcome.details.transition.value.kind, "expired");
+  }
+  const priorLifecycle = f.store.eventsFor(actionId);
   assert.deepEqual((await read()).resumeReview, { role: f.worker.assignee, runId: "2", reason });
   assert.equal((await f.request({ ...f.input, blockingAnswer: { questionId, text: "Replace the pending reply." } })).status, 409);
   assert.equal((await f.request({ ...f.input, runId: "3" })).status, 409);
@@ -749,18 +767,26 @@ test("an exact pending answer needs a fresh review before the settled Worker can
     }
   } finally { next.close(); }
   assert.equal(f.store.workerWorktrees.latestQuestionReply(questionId).requestId, replyId);
-  assert.deepEqual(f.store.eventsFor("action_message_" + "b".repeat(64)), []);
+  assert.deepEqual(f.store.eventsFor(actionId), priorLifecycle);
   assert.equal(f.board.submissions.length, 1);
-  const actionId = "action_message_" + "b".repeat(64);
-  f.store.appendEvent({ schemaVersion: 1, id: "event_prior_answer_decided", occurredAt: new Date().toISOString(),
-    kind: "action.decision", subject: { kind: "action", id: actionId }, details: { type: "action_lifecycle", requestId: replyId, actionId,
-      transition: { stage: "decision", value: { kind: "deny", scopeDigest, approvalId: "approval_fixture_answer" } } } });
-  f.board.observed = { taskId: card, status: "blocked", runId: "2", outcome: "failed", workerSettled: true,
-    release: false, blockedQuestion, summary: reason };
-  assert.equal((await read()).resumeReview, undefined, "An accounting record for a decided answer cannot be treated as unanswered");
+  f.board.observed = { taskId: card, status: "blocked", runId: "2", outcome: "failed",
+    workerSettled: true, release: false, blockedQuestion, summary: reason };
+  if (expires) {
+    const original = f.store.workerWorktrees.latestQuestionReply(questionId);
+    const newerId = "event_message_" + "c".repeat(64);
+    assert.equal(f.store.workerWorktrees.reserveMessage({ ...original, requestId: newerId, boardIdentity: "0".repeat(64) }), true);
+    assert.equal(f.store.workerWorktrees.latestQuestionReply(questionId).requestId, newerId);
+    assert.equal((await read()).resumeReview, undefined, "A superseding reply with the wrong binding must not revive the older proposal");
+  } else {
+    f.store.appendEvent({ schemaVersion: 1, id: "event_prior_answer_decided", occurredAt: new Date().toISOString(),
+      kind: "action.decision", subject: { kind: "action", id: actionId }, details: { type: "action_lifecycle", requestId: replyId, actionId,
+        transition: { stage: "decision", value: { kind: "deny", scopeDigest, approvalId: "approval_fixture_answer" } } } });
+    assert.equal((await read()).resumeReview, undefined, "An explicitly denied answer cannot be carried forward");
+  }
+  assert.equal((await f.request({ ...f.input, submissionId: randomUUID() })).status, 409);
   assert.equal((await f.request({ ...f.input, submissionId: randomUUID(), blockingAnswer: { questionId, text: "Replace the decided reply." } })).status, 409);
   assert.equal(f.calls.length, 1);
-});
+}
 test("exact resume review opens fresh Activity and repeats the original approved Hermes card only once", async (t) => {
   const f = await heldResumeFixture(t, "transient");
   const start = await f.request(f.input);

@@ -98,9 +98,12 @@ export function proposedBlockingAnswer(store: OperationalStore, board: HermesKan
       scope.card !== card || scope.run !== run || scope.claim !== block.claim ||
       reply.admission.operation !== reply.requestId.replace("event_message_", "message_") ||
       digestReviewedMessage(scope) !== reply.admission.digest) return;
-  // The pending answer is proposal text. The new operator decision is the only continuation authority.
-  if (store.eventsFor(request.action.id).some(({ details }) => details?.type === "action_lifecycle" &&
-      details.requestId === request.requestId && (details.transition.stage === "decision" || details.transition.stage === "settlement"))) return;
+  // An expired review can supply the original answer text. Continuation still requires a new operator decision.
+  const outcomes = store.eventsFor(request.action.id).flatMap(({ details }) => details?.type === "action_lifecycle" &&
+    details.requestId === request.requestId && (details.transition.stage === "decision" || details.transition.stage === "settlement")
+    ? [details.transition] : []);
+  if (outcomes.length > 1 || outcomes.some(outcome => outcome.stage !== "decision" ||
+      outcome.value.kind !== "expired" || outcome.value.scopeDigest !== reply.scopeDigest)) return;
   const prefix = `Reply to worker question ${questionId}. After reading the answer, acknowledge it with report_worker (phase progress, replyId ${reply.requestId}).\n\n`;
   if (!scope.text.startsWith(prefix) || !questionText) return;
   const answer = scope.text.slice(prefix.length);
