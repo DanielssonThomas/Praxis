@@ -17,14 +17,14 @@ jobs:
         run: |
           $artifacts = Join-Path $env:RUNNER_TEMP packages
           New-Item -ItemType Directory $artifacts | Out-Null
-          gh run download 47576773346 -n praxis-windows-x64-491ad44d70076309f64ab4d8c8a431539a3dd73e --dir $artifacts --repo $env:GITHUB_REPOSITORY
-          if ($LASTEXITCODE) { throw 'Baseline download failed' }
           gh run download 47580767239 -n praxis-windows-x64-8b7800e0eff1ecef2c2a8b520dca00a421b58092 --dir $artifacts --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE) { throw 'Baseline download failed' }
+          gh run download 47585965020 -n praxis-windows-x64-fe19339af4c8321efa155414cbb3978da00a5422 --dir $artifacts --repo $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE) { throw 'Candidate download failed' }
-          $old = Join-Path $artifacts Praxis_0.1.1-preview.8.1.qa.26.1_x64-setup.exe
-          $new = Join-Path $artifacts Praxis_0.1.1-preview.8.1.qa.28.1_x64-setup.exe
-          if ((Get-FileHash $old).Hash -ne '98F7A299228A5847A89205E3F5768861A0BA511F6D10B86353D8138B4852B0AB' -or
-              (Get-FileHash $new).Hash -ne 'B064B9D5401D4B8BA5410D9BACEE86BE288A46C405E039D33598F926D3966CC1') { throw 'Package identity differs' }
+          $old = Join-Path $artifacts Praxis_0.1.1-preview.8.1.qa.28.1_x64-setup.exe
+          $new = Join-Path $artifacts Praxis_0.1.1-preview.8.1.qa.31.1_x64-setup.exe
+          if ((Get-FileHash $old).Hash -ne 'B064B9D5401D4B8BA5410D9BACEE86BE288A46C405E039D33598F926D3966CC1' -or
+              (Get-FileHash $new).Hash -ne 'FE7A9ED92047EF048652C258DFD068ADBBE2EA7D4B2B7ED8FC8606EFFFB8E6C6') { throw 'Package identity differs' }
       - name: Sample the in-place upgrade on a dedicated NTFS volume
         shell: pwsh
         run: |
@@ -41,8 +41,8 @@ jobs:
           diskpart /s $script
           if ($LASTEXITCODE -or (Get-Volume -DriveLetter Q).FileSystemLabel -ne 'PraxisSizeTest') { throw 'Test disk unavailable' }
           $artifacts = Join-Path $env:RUNNER_TEMP packages
-          $old = Join-Path $artifacts Praxis_0.1.1-preview.8.1.qa.26.1_x64-setup.exe
-          $new = Join-Path $artifacts Praxis_0.1.1-preview.8.1.qa.28.1_x64-setup.exe
+          $old = Join-Path $artifacts Praxis_0.1.1-preview.8.1.qa.28.1_x64-setup.exe
+          $new = Join-Path $artifacts Praxis_0.1.1-preview.8.1.qa.31.1_x64-setup.exe
           New-Item -ItemType Directory Q:\Temp | Out-Null
           $env:TEMP = 'Q:\Temp'
           $env:TMP = 'Q:\Temp'
@@ -50,7 +50,7 @@ jobs:
           if ($base.ExitCode) { throw 'Baseline installation failed' }
           $binary = 'Q:\Praxis\praxis-desktop.exe'
           $before = (Get-FileHash $binary).Hash
-          if ($before -ne '13C2444915646F7C8CE7E5F239AEBA284AC3AD400E7C1C211A901E1812BCFA6F') { throw 'Baseline executable differs' }
+          if ($before -ne '9171382D7AAF34C58AF61C7CA95AC45894F57724436F975096146D23ADF86F61') { throw 'Baseline executable differs' }
           $testDrive = [IO.DriveInfo]::new('Q')
           $systemDrive = [IO.DriveInfo]::new($env:SystemDrive)
           $start = $testDrive.AvailableFreeSpace
@@ -64,7 +64,7 @@ jobs:
             $systemLow = [Math]::Min($systemLow, $systemDrive.AvailableFreeSpace)
             $samples++
           } until ($up.WaitForExit(10))
-          if ($up.ExitCode -or (Get-FileHash $binary).Hash -ne '9171382D7AAF34C58AF61C7CA95AC45894F57724436F975096146D23ADF86F61') { throw 'Upgrade executable differs' }
+          if ($up.ExitCode -or (Get-FileHash $binary).Hash -ne '3031DCC4496F4ADA80BA3EE832DE10E4331EC17023928A515C4EF2E6EA226BD3') { throw 'Upgrade executable differs' }
           [pscustomobject]@{
             version = (Get-Item $binary).VersionInfo.ProductVersion
             startFreeBytes = $start
