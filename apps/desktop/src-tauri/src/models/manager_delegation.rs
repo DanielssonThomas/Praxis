@@ -36,6 +36,8 @@ pub(crate) enum ManagerDelegationRequest {
         run_id: String,
         submission_id: String,
         guidance: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        blocking_answer: Option<ManagerBlockingAnswer>,
     },
     SelectCollaboration {
         workspace_id: String,
@@ -174,6 +176,22 @@ pub(crate) struct ManagerResumeReview {
     reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     unavailable: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocking_question: Option<ManagerBlockingQuestion>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ManagerBlockingAnswer {
+    question_id: String,
+    text: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ManagerBlockingQuestion {
+    id: String,
+    text: String,
 }
 
 #[derive(Deserialize, Serialize, Type)]
