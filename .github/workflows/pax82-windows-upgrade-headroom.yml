@@ -19,12 +19,12 @@ jobs:
           New-Item -ItemType Directory $artifacts | Out-Null
           gh run download 47580767239 -n praxis-windows-x64-8b7800e0eff1ecef2c2a8b520dca00a421b58092 --dir $artifacts --repo $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE) { throw 'Baseline download failed' }
-          gh run download 47587788885 -n praxis-windows-x64-1fb6bd39f3c533d379cea76bf513cf1afe6b1385 --dir $artifacts --repo $env:GITHUB_REPOSITORY
+          gh run download 47589444876 -n praxis-windows-x64-2f9530575339a17ede6f1c55515a65e8436da013 --dir $artifacts --repo $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE) { throw 'Candidate download failed' }
           $old = Join-Path $artifacts Praxis_0.1.1-preview.8.1.qa.28.1_x64-setup.exe
-          $new = Join-Path $artifacts Praxis_0.1.1-preview.8.1.qa.32.1_x64-setup.exe
+          $new = Join-Path $artifacts Praxis_0.1.1-preview.8.1.qa.33.1_x64-setup.exe
           if ((Get-FileHash $old).Hash -ne 'B064B9D5401D4B8BA5410D9BACEE86BE288A46C405E039D33598F926D3966CC1' -or
-              (Get-FileHash $new).Hash -ne '569E2A0312AC66559D921ADD0EF679D2F50EF1565B83A81BF3430D2586B3B6D8') { throw 'Package identity differs' }
+              (Get-FileHash $new).Hash -ne '9113164878F64C18989FA63741EA74C71AFC392F55F8A134ED475EA9A9BCC856') { throw 'Package identity differs' }
       - name: Sample the in-place upgrade on a dedicated NTFS volume
         shell: pwsh
         run: |
@@ -42,7 +42,7 @@ jobs:
           if ($LASTEXITCODE -or (Get-Volume -DriveLetter Q).FileSystemLabel -ne 'PraxisSizeTest') { throw 'Test disk unavailable' }
           $artifacts = Join-Path $env:RUNNER_TEMP packages
           $old = Join-Path $artifacts Praxis_0.1.1-preview.8.1.qa.28.1_x64-setup.exe
-          $new = Join-Path $artifacts Praxis_0.1.1-preview.8.1.qa.32.1_x64-setup.exe
+          $new = Join-Path $artifacts Praxis_0.1.1-preview.8.1.qa.33.1_x64-setup.exe
           New-Item -ItemType Directory Q:\Temp | Out-Null
           $env:TEMP = 'Q:\Temp'
           $env:TMP = 'Q:\Temp'
@@ -64,7 +64,7 @@ jobs:
             $systemLow = [Math]::Min($systemLow, $systemDrive.AvailableFreeSpace)
             $samples++
           } until ($up.WaitForExit(10))
-          if ($up.ExitCode -or (Get-FileHash $binary).Hash -ne '138FFA3A4FF764995768C6220192BD068B24755761B17803FAE79D1BD0449EA8') { throw 'Upgrade executable differs' }
+          if ($up.ExitCode -or (Get-FileHash $binary).Hash -ne 'FF57705494728425792F24F4EFA31343503E61ACA84C8C631FA8FE9B16888824') { throw 'Upgrade executable differs' }
           [pscustomobject]@{
             version = (Get-Item $binary).VersionInfo.ProductVersion
             startFreeBytes = $start
