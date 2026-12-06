@@ -1,9 +1,16 @@
 <p>Held worker {{ review().role }} · Hermes attempt {{ review().runId }}</p>
 <p>{{ review().reason }}</p>
+@if (review().blockingQuestion; as question) {
+  <p>Worker question</p>
+  <p>{{ question.text }}</p>
+}
 @if (review().unavailable; as reason) {
   <p>{{ reason }}</p>
 } @else {
   <form (submit)="submit($event)" (reset)="resetSubmission()">
+    @if (review().blockingQuestion) {
+      <label>Answer to the Worker <textarea name="answer" maxlength="1400" required [disabled]="busy()"></textarea></label>
+    }
     <label>Recovery guidance <input name="guidance" maxlength="512" required [disabled]="busy()" /></label>
     <button praxisButton type="submit" [disabled]="busy()">Request resume review</button>
   </form>

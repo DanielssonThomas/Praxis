@@ -1,4 +1,4 @@
-import type { EventId, SessionId, WorkerQuestionScope, WorkspaceId } from "@praxis/contracts";
+import { eventIdSchema, type EventId, type SessionId, type WorkerQuestionScope, type WorkspaceId } from "@praxis/contracts";
 import type { HermesKanban } from "@praxis/kanban";
 import { workerReplyAcknowledgementId, workerReviewGrantDigest } from "@praxis/mcp";
 import type { ManagedQuestionTools, McpGrant } from "@praxis/mcp";
@@ -92,6 +92,7 @@ export class WorkerQuestions implements ManagedQuestionTools {
 
   mayAcknowledge(grant: McpGrant, sessionId: SessionId, replyId: EventId): boolean {
     const answer = this.store.workerWorktrees.messageRequest(replyId);
+    if (!answer) return this.acknowledgeLocalContinuation(grant, sessionId, replyId);
     if (!answer?.questionId || this.store.workerWorktrees.latestQuestionReply(answer.questionId)?.requestId !== replyId) return false;
     const current = this.bind(grant, sessionId);
     const worker = current && this.store.workerWorktrees.find(current.workerId)?.record;
@@ -105,5 +106,23 @@ export class WorkerQuestions implements ManagedQuestionTools {
     const continuation = current.run > answer.run && this.continuation(answer);
     return Boolean(continuation && continuation.originalRequestId === worker.requestId && continuation.sessionId === sessionId &&
       continuation.taskId === worker.taskId && observeContinuation(continuation, current));
+  }
+
+  private acknowledgeLocalContinuation(grant: McpGrant, sessionId: SessionId, replyId: EventId): boolean {
+    if (!/^event_message_[a-f0-9]{64}$/.test(replyId)) return false;
+    const requestId = eventIdSchema.parse(replyId.replace(/^event_message_/, "event_"));
+    const row = this.store.managerResumes.request(requestId);
+    if (!row?.record.localBlockingAnswer || (row.phase !== "admitted" && row.phase !== "released")) return false;
+    const { record } = row;
+    const { scope } = record.admission;
+    if (scope.replyId !== replyId || !scope.questionId || !scope.priorClaim || record.sessionId !== sessionId ||
+        this.store.workerWorktrees.latestQuestionReply(scope.questionId)) return false;
+    const current = this.bind(grant, sessionId);
+    const worker = current && this.store.workerWorktrees.find(current.workerId)?.record;
+    return Boolean(current && worker && current.run > scope.prior && current.card === scope.card &&
+      current.workspaceId === record.workspaceId && current.requestId === record.originalRequestId &&
+      current.workerId === record.workerId && worker.taskId === record.taskId &&
+      exactWorkerQuestion(this.store, scope.questionId, worker,
+        { card: scope.card, run: scope.prior, claim: scope.priorClaim }, current.boardIdentity) && observeContinuation(record, current));
   }
 }

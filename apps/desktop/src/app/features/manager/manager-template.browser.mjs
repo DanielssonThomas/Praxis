@@ -353,6 +353,39 @@ test("Manager submits recovery review for the displayed held attempt", async (t)
   await screenshot(page, "manager-prepared-resume-review");
 });
 
+test("Manager shows the settled Worker question and requests review of its answer", async (t) => {
+  const workspaceId = "workspace_manager_fixture";
+  const requestId = "event_prepared_original";
+  const questionId = "event_" + "a".repeat(64);
+  const question = "Which marker value should I retain?";
+  const answer = "Keep the exact reviewed marker value.";
+  const view = { workspaceId, availability: "ready", workflows: [], checkouts: [], collaborations: [], created: null,
+    profile: { name: "fixture-worker", provider: "custom", model: "fixture-model" },
+    requests: [{ requestId, title: "Complete the held fixture marker", stage: "blocked", nativeId: "t_12345678",
+      base: "refs/heads/trunk", revision: "a".repeat(40), resumeReview: { role: "fixture-worker", runId: "46",
+        reason: "Waiting for the operator's answer.", blockingQuestion: { id: questionId, text: question } } }] };
+  const page = await open(t, wide, "manager-worker-question-after-stop", {
+    deviceOperator: true, workspaceInit: { workspaceId, state: "ready", canRefresh: true },
+    delegationResponses: { list: view, request_resume: { ...view, resumeRequestId: "event_fresh_resume" } },
+  });
+  await page.locator("#manager-context-toggle").click();
+  await page.getByRole("link", { name: "Manager operations" }).click();
+  await page.getByRole("button", { name: "Delegate a task", exact: true }).click();
+  const held = page.getByRole("article", { name: "Prepared task" });
+  await held.getByText(question, { exact: true }).waitFor();
+  await held.getByLabel("Recovery guidance").fill("Preserve the prepared source.");
+  const review = held.getByRole("button", { name: "Request resume review", exact: true });
+  await review.click();
+  assert.equal(await page.evaluate(() => window.managerFixture.delegationRequests().length), 1);
+  await held.getByLabel("Answer to the Worker").fill(answer);
+  await review.click();
+  await page.getByText("Resume requested. Open Activity to review the held attempt and guidance.", { exact: true }).waitFor();
+  const { submissionId, ...submitted } = await page.evaluate(() => window.managerFixture.delegationRequests().at(-1));
+  assert.match(submissionId, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(submitted, { kind: "request_resume", workspaceId, requestId, runId: "46", guidance: "Preserve the prepared source.",
+    blockingAnswer: { questionId, text: answer } });
+});
+
 test("Manager plans scoped roles and requests each worker through the existing approval entry", async (t) => {
   const workspaceId = "workspace_manager_fixture";
   const checkoutId = "checkout_fixture";

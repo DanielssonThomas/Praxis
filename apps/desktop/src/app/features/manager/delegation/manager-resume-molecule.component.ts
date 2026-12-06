@@ -31,9 +31,21 @@ export class ManagerResumeMolecule {
       field.setCustomValidity("");
       return;
     }
-    const { runId } = this.review();
-    if (this.submission?.guidance !== guidance || this.submission.runId !== runId) {
-      this.submission = { runId, guidance, submissionId: crypto.randomUUID() };
+    const { runId, blockingQuestion } = this.review();
+    const answerField = form.elements.namedItem("answer");
+    const answer = answerField instanceof HTMLTextAreaElement ? answerField.value.trim() : undefined;
+    if (blockingQuestion && answerField instanceof HTMLTextAreaElement &&
+        (!answer || new TextEncoder().encode(answer).length > 1400 || /[\p{C}\p{Z}]/u.test(answer.replace(/[ \t\n]/g, "")))) {
+      answerField.setCustomValidity("Enter up to 1400 UTF-8 bytes for the reviewed answer.");
+      answerField.reportValidity();
+      answerField.setCustomValidity("");
+      return;
+    }
+    if (blockingQuestion && !answer) return;
+    if (this.submission?.guidance !== guidance || this.submission.runId !== runId ||
+        this.submission.blockingAnswer?.questionId !== blockingQuestion?.id || this.submission.blockingAnswer?.text !== answer) {
+      this.submission = { runId, guidance, submissionId: crypto.randomUUID(),
+        ...(blockingQuestion && answer && { blockingAnswer: { questionId: blockingQuestion.id, text: answer } }) };
     }
     this.requested.emit({ input: this.submission, form });
   }
