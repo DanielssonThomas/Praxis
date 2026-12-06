@@ -162,7 +162,7 @@ def pause_intent(profile):
     return "external"
 
 
-def owner_observation(home, name, board_home, lock, expected, port):
+def owner_observation(home, name, board_home, lock, expected, port, runtime=None):
     profile = physical(home / "profiles" / name, True)
     if os.path.lexists(home / "ESTOP"):
         raise ValueError("An existing fleet-wide pause is active.")
@@ -214,6 +214,14 @@ def owner_observation(home, name, board_home, lock, expected, port):
         result = {"binding": binding, "incarnation": fingerprint(pid, started, identity["instance_id"]),
                   "state": "ready", "idle": work["active_agents"] == 0, "dispatch": dispatch,
                   "routing": routing, "defaultAssignee": bool(default_assignee)}
+        if runtime:
+            argv = process.cmdline()
+            release_path = gateway_env.get("HERMES_INSTALL_ROOT")
+            if (argv and release_path and re.fullmatch(r"[a-f0-9]{64}", runtime["identity"]) and
+                    Path(argv[0]).resolve(strict=True) == physical(runtime["python"]) and
+                    Path(process.exe()).resolve(strict=True) == physical(runtime["image"]) and
+                    Path(release_path).resolve(strict=True) == physical(runtime["source"], True)):
+                result["runtime"] = runtime["identity"]
         if paused is not None:
             result["pause"] = paused
         started_for = gateway_env.get(TRANSFER_INTENT)
@@ -237,7 +245,8 @@ def observe(request):
         name = names[role]
         if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name) or len(name) > 64 or name == "default":
             return None
-        owner, held, _ = owner_observation(home, name, board_home, lock, expected.get(role), request["ports"][role])
+        runtime = request.get("workerRuntime") if role == "worker" else None
+        owner, held, _ = owner_observation(home, name, board_home, lock, expected.get(role), request["ports"][role], runtime)
         result[role] = owner
         if held:
             holders.append(role)
@@ -272,8 +281,9 @@ def stop_exact(request, state):
     board_home = physical(request["boardHome"], True)
     lock = physical(board_home / "kanban" / ".dispatcher.lock")
     with _home_env(profile):
+        runtime = request.get("workerRuntime") if role == "worker" else None
         current, _, live = owner_observation(home, request["profiles"][role], board_home, lock, original,
-                                             request["ports"][role])
+                                             request["ports"][role], runtime)
         if current != owner or not live:
             return None
         # A Windows planned stop drains this exact gateway. It never escalates to killing
@@ -316,6 +326,17 @@ def stop_with_dormant_queue(request, state):
 
 
 def run(request):
+    if request["operation"] == "observe-worker-runtime":
+        home = physical(request["home"], True)
+        board_home = physical(request["boardHome"], True)
+        lock = physical(board_home / "kanban" / ".dispatcher.lock")
+        runtime = request["workerRuntime"]
+        board, _, _, _ = prepared_board_family(board_home)
+        owner, held, _ = owner_observation(home, request["profiles"]["worker"], board_home, lock, None,
+                                           request["ports"]["worker"], runtime)
+        return bool(board == request["board"] and held and _is_gateway_runtime_lock_active_strict(lock) and
+                    owner["dispatch"] and owner["state"] == "ready" and not owner.get("pause") and
+                    owner.get("runtime") == runtime["identity"] and owner["binding"] == request["workerBinding"])
     state = observe(request)
     operation = request["operation"]
     if not state or operation == "observe":
@@ -336,6 +357,9 @@ def run(request):
             or state["worker"]["incarnation"] != request["dispatcherIncarnation"] or
             state["manager"]["dispatch"] or not state["worker"]["dispatch"] or
             state["manager"].get("pause") != intent or not state["manager"]["idle"]):
+        return None
+    runtime = request.get("workerRuntime")
+    if runtime and state["worker"].get("runtime") != runtime["identity"]:
         return None
     return stop_exact(request, state)
 
