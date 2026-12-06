@@ -198,6 +198,40 @@ async function prepareExtraction(destination, verifyOwner) {
   if (verifyOwner && !await physicalDirectory(destination)) throw new Error("The runtime extraction directory changed.");
 }
 
+// Windows bsdtar silently skips uv.exe when reading the pinned uv ZIP from a pipe.
+// Give the Windows ZIP decoder a seekable memory stream of the same revalidated blocks.
+const extractWindowsUv = String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression
+$memory = New-Object IO.MemoryStream
+try {
+  [Console]::OpenStandardInput().CopyTo($memory)
+  $memory.Position = 0
+  $zip = [IO.Compression.ZipArchive]::new($memory, [IO.Compression.ZipArchiveMode]::Read)
+  try {
+    $expected = @('uv.exe', 'uvw.exe', 'uvx.exe')
+    if ($zip.Entries.Count -ne $expected.Count -or
+        @($zip.Entries | Where-Object { $_.FullName -cnotin $expected -or $_.Length -le 0 -or $_.Length -gt 67108864 }).Count -gt 0 -or
+        @($zip.Entries.FullName | Select-Object -Unique).Count -ne $expected.Count) { throw 'Unexpected pinned uv archive layout.' }
+    foreach ($entry in $zip.Entries) {
+      $in = $entry.Open()
+      try {
+        $out = [IO.File]::Open((Join-Path $env:PRAXIS_UV_EXTRACT_DIRECTORY $entry.FullName), 'CreateNew', 'Write', 'None')
+        try { $in.CopyTo($out) } finally { $out.Dispose() }
+      } finally { $in.Dispose() }
+    }
+  } finally { $zip.Dispose() }
+} finally { $memory.Dispose() }
+`;
+
+function verifiedExtraction(archive, tar, destination) {
+  const options = { timeout: 120_000, windowsHide: true };
+  if (process.platform !== "win32" || basename(archive) !== "uv.zip") return run(tar, ["-xf", "-", "-C", destination], options);
+  const powershell = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  return run(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(extractWindowsUv, "utf16le").toString("base64")],
+    { ...options, env: { ...process.env, PRAXIS_UV_EXTRACT_DIRECTORY: destination } });
+}
+
 export async function extractVerifiedSetupArchive({ archive, verifyOwner }, tar, destination, limit, checksum, verifyDestination) {
   const verify = async () => {
     await verifyOwner();
@@ -205,7 +239,7 @@ export async function extractVerifiedSetupArchive({ archive, verifyOwner }, tar,
   };
   return withVerifiedSetupArchive(archive, limit, checksum, verify, async (chunks) => {
     await prepareExtraction(destination, verifyDestination);
-    const extraction = run(tar, ["-xf", "-", "-C", destination], { timeout: 120_000, windowsHide: true });
+    const extraction = verifiedExtraction(archive, tar, destination);
     const input = pipeline(Readable.from(chunks), extraction.child.stdin);
     try { await Promise.all([input, extraction]); }
     catch (error) {
