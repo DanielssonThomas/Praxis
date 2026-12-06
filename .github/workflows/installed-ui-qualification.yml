@@ -1,0 +1,38 @@
+name: Installed Windows UI failure regressions
+on:
+  push:
+    branches: [codex/ui-windows-qualification]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  installed:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .node-version
+      - run: npm ci
+      - name: Install exact QA package in the disposable Windows user
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run watch 47683922925 --interval 20 --exit-status
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dir = Join-Path $env:RUNNER_TEMP 'qa'
+          gh run download 47683922925 -n praxis-windows-x64-d25668efd52f1d1410aae54d91f7bff1116a48f5 --dir $dir
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $package = @(Get-ChildItem "$dir/*-setup.exe")
+          if ($package.Count -ne 1) { throw 'Expected one installed candidate.' }
+          Get-FileHash $package[0].FullName
+          $install = Join-Path $env:RUNNER_TEMP 'installed'
+          $p = Start-Process $package[0].FullName -ArgumentList "/S /D=$install" -WindowStyle Hidden -Wait -PassThru
+          if ($p.ExitCode) { throw "Install failed: $($p.ExitCode)" }
+          $exe = (Resolve-Path "$install/praxis-desktop.exe").Path
+          Get-FileHash $exe
+          "PRAXIS_TEST_WINDOWS_INSTALL=$exe" >> $env:GITHUB_ENV
+      - run: node tests/runtime/installed-ui-qualification.mjs
+
