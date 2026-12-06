@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -126,6 +127,14 @@ def exact_tick_lock(path):
   assert.equal(call("observe", { environment: { ...environment, PRAXIS_MANAGED_HOME: home } }), null);
   assert.equal(call("retire", { expected: { ...owner, birth: "1" } }), false);
   assert.equal(call("retire", { expected: owner, board: { ...board, claims: { ...board.claims, queued: 1 } } }), false);
+  const active = createConnection({ port: state.mcpPort, host: "127.0.0.1" });
+  await once(active, "connect");
+  try { assert.equal(call("retire", { expected: owner }), false); }
+  finally {
+    const closed = once(active, "close");
+    active.destroy();
+    await closed;
+  }
   assert.equal(child.exitCode, null, "Foreign, replaced and busy owners must not be retired.");
   assert.equal(call("retire", { expected: owner }), true);
   if (child.exitCode === null) await once(child, "exit");
