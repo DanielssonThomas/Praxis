@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { ApprovalError, type TaskDelegation } from "@praxis/approvals";
 import { digestReviewedMessage } from "@praxis/hermes-runtime";
 import { actionSchema, contractVersion, eventIdSchema, eventSchema, workspaceIdSchema } from "@praxis/contracts";
-import type { RuntimeSessionSnapshot } from "@praxis/contracts";
+import type { EventId, RuntimeSessionSnapshot } from "@praxis/contracts";
 import { ticketIntakeBody, type HermesKanban } from "@praxis/kanban";
 import { workerDispatchScope, type ManagedDelegation, type ManagerResume, type OperationalStore } from "@praxis/state";
 import { z } from "zod";
@@ -26,9 +26,11 @@ const invalidated = () => new ApprovalError("invalidated", "The prepared recover
 const resumeRunId = z.string().regex(/^[1-9][0-9]{0,15}$/).refine((value) => Number.isSafeInteger(Number(value)));
 const guidance = z.string().trim().min(1).refine((value) => Buffer.byteLength(value, "utf8") <= 512 &&
   !/[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}]/u.test(value));
+const blockingAnswer = z.strictObject({ questionId: eventIdSchema, text: z.string().trim().min(1).refine((value) =>
+  Buffer.byteLength(value, "utf8") <= 1400 && !/[\p{C}\p{Z}]/u.test(value.replace(/[ \t\n]/g, ""))) });
 export const resumeRequest = z.strictObject({
   kind: z.literal("request_resume"), workspaceId: workspaceIdSchema, requestId: eventIdSchema,
-  runId: resumeRunId, submissionId: z.uuid(), guidance,
+  runId: resumeRunId, submissionId: z.uuid(), guidance, blockingAnswer: blockingAnswer.optional(),
 });
 export type BeginResume = z.infer<typeof resumeRequest>;
 
@@ -60,13 +62,32 @@ const preparedLinks = z.object({
   })).max(100),
 });
 
-export function proposedBlockingAnswer(store: OperationalStore, board: HermesKanban, worker: Worker, run: number,
-  block: { boardPath: string; claim: string; questionId: string }) {
+type BlockedQuestion = { boardPath: string; claim: string; questionId: string };
+
+function exactBlockingQuestion(store: OperationalStore, worker: Worker, run: number, block: BlockedQuestion) {
   const questionId = eventIdSchema.safeParse(block.questionId).data;
   const physical = workerReviewBoardIdentity(block.boardPath);
   const card = worker.native?.taskId;
   if (!questionId || !physical || !card || store.sessionControl(worker.sessionId) ||
       !exactWorkerQuestion(store, questionId, worker, { card, run, claim: block.claim }, physical)) return;
+  const question = store.getEvent(questionId);
+  if (question?.details?.type === "worker_report") {
+    return { questionId, questionText: question.details.message, card, physical };
+  }
+}
+
+export function unansweredBlockingQuestion(store: OperationalStore, worker: Worker, run: number, block: BlockedQuestion) {
+  const question = exactBlockingQuestion(store, worker, run, block);
+  if (question && !store.workerWorktrees.latestQuestionReply(question.questionId)) {
+    return { id: question.questionId, text: question.questionText };
+  }
+}
+
+export function proposedBlockingAnswer(store: OperationalStore, board: HermesKanban, worker: Worker, run: number,
+  block: BlockedQuestion) {
+  const question = exactBlockingQuestion(store, worker, run, block);
+  if (!question) return;
+  const { questionId, questionText, card, physical } = question;
   const reply = store.workerWorktrees.latestQuestionReply(questionId);
   if (!reply?.manager || reply.questionId !== questionId || reply.workerId !== worker.id || reply.workspaceId !== worker.source.workspaceId ||
       reply.board !== board.intakeBoard || reply.boardIdentity !== physical || reply.card !== card || reply.run !== run) return;
@@ -81,8 +102,6 @@ export function proposedBlockingAnswer(store: OperationalStore, board: HermesKan
   if (store.eventsFor(request.action.id).some(({ details }) => details?.type === "action_lifecycle" &&
       details.requestId === request.requestId && (details.transition.stage === "decision" || details.transition.stage === "settlement"))) return;
   const prefix = `Reply to worker question ${questionId}. After reading the answer, acknowledge it with report_worker (phase progress, replyId ${reply.requestId}).\n\n`;
-  const question = store.getEvent(questionId);
-  const questionText = question?.details?.type === "worker_report" ? question.details.message : undefined;
   if (!scope.text.startsWith(prefix) || !questionText) return;
   const answer = scope.text.slice(prefix.length);
   if (!answer || answer.trim() !== answer || Buffer.byteLength(answer) > 1400) return;
@@ -130,7 +149,21 @@ export class ManagerResumeService {
     return { worker, original, jira: this.jiraBinding(worker) };
   }
 
-  private async descriptor(input: Pick<BeginResume, "requestId" | "workspaceId" | "runId" | "guidance">) {
+  private answer(worker: Worker, prior: number, question: BlockedQuestion, requestId: EventId,
+    direct?: BeginResume["blockingAnswer"]) {
+    if (!direct) return proposedBlockingAnswer(this.store, this.board, worker, prior, question);
+    const unanswered = unansweredBlockingQuestion(this.store, worker, prior, question);
+    if (unanswered?.id !== direct.questionId) return;
+    return { questionId: unanswered.id, replyId: eventIdSchema.parse(requestId.replace(/^event_/, "event_message_")),
+      priorClaim: question.claim, answer: direct.text, questionText: unanswered.text };
+  }
+
+  private directAnswer(record: ManagerResume) {
+    const { questionId, answer: text } = record.admission.scope;
+    if (record.localBlockingAnswer && questionId && text) return { questionId, text };
+  }
+
+  private async descriptor(input: Omit<BeginResume, "kind" | "submissionId">, requestId: EventId) {
     const { worker, original, jira } = this.requireScope(input.requestId, input.workspaceId);
     const expected = originalResumeCard(this.store, worker, original, this.board.intakeBoard);
     if (!expected) throw invalidated();
@@ -140,10 +173,10 @@ export class ManagerResumeService {
     const question = native.status === "blocked" ? native.blockedQuestion : undefined;
     const recovery = question ?? (native.status === "triage" && native.blockLoop ? native.triage : undefined);
     if (!recovery || recovery.title !== expected.title || recovery.body !== expected.body || recovery.maxRetries !== maxRetries) throw invalidated();
-    const proposed = question && proposedBlockingAnswer(this.store, this.board, worker, Number(input.runId), question);
+    const proposed = question && this.answer(worker, Number(input.runId), question, requestId, input.blockingAnswer);
     const owner = this.board.triageOwner;
     const capability = await owner.recoveryCapability();
-    if (!capability.available || (question && (!proposed || !capability.answers))) throw invalidated();
+    if (!capability.available || (question && (!proposed || !capability.answers)) || (input.blockingAnswer && !question)) throw invalidated();
     const blockKind = recovery.blockKind;
     const recoveryBinding = capability.binding;
     const [boardPath, device, file] = capability.board;
@@ -167,7 +200,8 @@ export class ManagerResumeService {
     };
     const digest = fingerprint(Object.fromEntries((Object.keys(scope) as (keyof OwnerScope)[]).sort().map(key => [key, scope[key]])));
     const scopeDigest = fingerprint([worker.id, worker.scopeDigest, worker.source, original.ownedPaths, recoverySource,
-      expected.source, expected.adoption, jira, digest, recoveryBinding, recoveryBoard, ...(questionText ? [questionText] : [])]);
+      expected.source, expected.adoption, jira, digest, recoveryBinding, recoveryBoard, ...(questionText ? [questionText] : []),
+      ...(input.blockingAnswer ? ["local_operator"] : [])]);
     return { worker, jira, scope, digest, scopeDigest, recoverySource, recoveryBinding, recoveryBoard, questionText };
   }
 
@@ -176,11 +210,12 @@ export class ManagerResumeService {
     const recorded = this.store.managerResumes.request(requestId)?.record;
     if (recorded) {
       if (recorded.workspaceId !== input.workspaceId || recorded.admission.scope.prior !== Number(input.runId) ||
-          (recorded.reviewerGuidance ?? recorded.admission.scope.guidance) !== input.guidance) throw invalidated();
+          (recorded.reviewerGuidance ?? recorded.admission.scope.guidance) !== input.guidance ||
+          fingerprint(this.directAnswer(recorded)) !== fingerprint(input.blockingAnswer)) throw invalidated();
       this.requireScope(recorded.originalRequestId, recorded.workspaceId);
       return requestId;
     }
-    const { worker, jira, scope, digest, scopeDigest, recoverySource, recoveryBinding, recoveryBoard, questionText } = await this.descriptor(input);
+    const { worker, jira, scope, digest, scopeDigest, recoverySource, recoveryBinding, recoveryBoard, questionText } = await this.descriptor(input, requestId);
     const pending = this.pending(worker.id, scope.prior);
     if (pending) {
       if (pending.scopeDigest === scopeDigest) return pending.requestId;
@@ -190,6 +225,7 @@ export class ManagerResumeService {
     const record = {
       requestId, originalRequestId: input.requestId, workerId: worker.id, workspaceId: input.workspaceId,
       taskId: worker.taskId, sessionId: worker.sessionId, ...(jira && { jira }), scopeDigest, recoverySource, recoveryBinding, recoveryBoard,
+      ...(input.blockingAnswer && { localBlockingAnswer: true as const }),
       ...(questionText && { questionText, reviewerGuidance: input.guidance }), admission: { operation, scope, digest },
     };
     this.store.recordManagerResume(record, eventSchema.parse({
@@ -214,7 +250,7 @@ export class ManagerResumeService {
     if (!questionId) return;
     const observed = this.board.observePreparedWorktrees([workerDispatchScope(worker)]).get(worker.id);
     const block = observed?.blockedQuestion;
-    const proposal = block && proposedBlockingAnswer(this.store, this.board, worker, prior, block);
+    const proposal = block && this.answer(worker, prior, block, record.requestId, this.directAnswer(record));
     if (!proposal || observed?.runId !== String(prior) ||
         fingerprint(proposal) !== fingerprint({ questionId, replyId, priorClaim, answer, questionText: record.questionText })) throw invalidated();
   }
@@ -249,7 +285,8 @@ export class ManagerResumeService {
       const descriptor = await this.descriptor({
         requestId: record.originalRequestId, workspaceId: record.workspaceId,
         runId: String(record.admission.scope.prior), guidance: record.reviewerGuidance ?? record.admission.scope.guidance,
-      });
+        blockingAnswer: this.directAnswer(record),
+      }, record.requestId);
       if (descriptor.scopeDigest === record.scopeDigest && descriptor.recoveryBinding === record.recoveryBinding &&
           fingerprint(descriptor.recoveryBoard) === fingerprint(record.recoveryBoard)) {
         return { scopeDigest: record.scopeDigest, sessionId: record.sessionId };

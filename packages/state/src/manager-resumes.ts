@@ -16,6 +16,7 @@ export type ManagerResume = {
   scopeDigest: string;
   recoverySource: string;
   questionText?: string;
+  localBlockingAnswer?: true;
   reviewerGuidance?: string;
   recoveryBinding?: string;
   recoveryBoard?: { device: string; file: string };
