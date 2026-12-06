@@ -27,17 +27,26 @@ pub(crate) enum DispatcherTransferView {
     Review {
         id: String,
         proof: String,
-        #[serde(rename = "verifiedWorkerRuntime", skip_serializing_if = "Option::is_none")]
+        #[serde(
+            rename = "verifiedWorkerRuntime",
+            skip_serializing_if = "Option::is_none"
+        )]
         verified_worker_runtime: Option<bool>,
     },
     Pending {
         id: String,
         proof: String,
-        #[serde(rename = "verifiedWorkerRuntime", skip_serializing_if = "Option::is_none")]
+        #[serde(
+            rename = "verifiedWorkerRuntime",
+            skip_serializing_if = "Option::is_none"
+        )]
         verified_worker_runtime: Option<bool>,
     },
     Complete {
-        #[serde(rename = "verifiedWorkerRuntime", skip_serializing_if = "Option::is_none")]
+        #[serde(
+            rename = "verifiedWorkerRuntime",
+            skip_serializing_if = "Option::is_none"
+        )]
         verified_worker_runtime: Option<bool>,
     },
 }
