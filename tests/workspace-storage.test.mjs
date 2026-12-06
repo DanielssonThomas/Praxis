@@ -12,6 +12,11 @@ import { startShell, stopProcess } from "./runtime/hermes-fixture.mjs";
 
 test("a workspace observation stays pending after restart and records one reviewed pass", async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-storage-review-")));
+  let store;
+  t.after(async () => {
+    try { store?.close(); }
+    finally { await rm(root, { recursive: true, force: true, maxRetries: 3 }); }
+  });
   const database = join(root, "operations.sqlite");
   const workspaceId = "workspace_12345678-2222-4333-8444-555555555555";
   const receiptId = "operation_storage_review_fixture";
@@ -19,8 +24,7 @@ test("a workspace observation stays pending after restart and records one review
   for (const area of ["worktrees", "artifacts", "cache"]) await mkdir(join(root, "praxis", area), { recursive: true });
   const cache = join(root, "praxis", "cache", "keep.txt");
   await writeFile(cache, "retained evidence");
-  let store = new OperationalStore(database);
-  t.after(() => store.close());
+  store = new OperationalStore(database);
   const workspace = { root, name: "Storage review fixture", kind: "personal", mode: "new" };
   store.workspaces.register(store.workspaces.beginPreparation(workspace), { ...workspace, schemaVersion: 1, id: workspaceId,
     onboarding: { discovery: "waiting", managerInit: "waiting" } });
@@ -32,6 +36,7 @@ test("a workspace observation stays pending after restart and records one review
   assert.deepEqual(submit(), pending);
   assert.equal(store.workspaces.storage.inspect(workspaceId).current, null);
   store.close();
+  store = undefined;
   store = new OperationalStore(database);
   assert.deepEqual(reviews().read(workspaceId, receiptId), pending);
   assert.equal(store.activityOperations.recent(workspaceId)[0].nextAction, "approve");
