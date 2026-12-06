@@ -95,7 +95,10 @@ def checked_owner(request, pid, handle):
     if (len(local) != 1 or local[0].laddr.ip != "127.0.0.1" or local[0].laddr.port != request["port"]
             or listener(request["port"]) != pid):
         raise ValueError("The bound MCP listener changed.")
-    busy = any(item.status not in (psutil.CONN_LISTEN, psutil.CONN_TIME_WAIT, psutil.CONN_CLOSE) for item in connections)
+    # A connection that has received our FIN can remain visible after the response is closed.
+    closing = {psutil.CONN_LISTEN, psutil.CONN_FIN_WAIT1, psutil.CONN_FIN_WAIT2, psutil.CONN_CLOSING,
+               psutil.CONN_LAST_ACK, psutil.CONN_TIME_WAIT, psutil.CONN_CLOSE}
+    busy = any(item.status not in closing for item in connections)
     return {"pid": pid, "birth": birth}, busy or has_work_children(process)
 
 
