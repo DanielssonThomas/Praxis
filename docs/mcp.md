@@ -41,6 +41,7 @@ For native inspection, set `PRAXIS_HERMES_ORIGIN` and `PRAXIS_HERMES_API_KEY` in
 | `list_workspace_workers` | Managed Manager only. Discover `active` prepared sessions by default. Choose `view: "history"` for retired sessions. Continue with `offset` set to `nextOffset` and the same view, including after an empty page. |
 | `inspect_workspace_worker` | Managed Manager only. Use a session ID from discovery to read its assignment, approval, preparation, allowed paths and workspace-relative work location. Returns the exact observed Hermes card and current run when verified. |
 | `inspect_workspace_health` | Configured Manager only. Read explicitly granted checks from the selected workspace’s last System Health observation. |
+| `request_prepared_worker_review` | Managed Manager only. Request operator Activity review for an explicitly granted `message` or `stop` on an exact active prepared run. Returns a pending request ID. |
 | `report_worker` | Record a progress, result or blocked event for a session with `canReport`. |
 | `list_worker_reports` | Read a bounded page of recorded progress, questions, blockers and results for a granted task and session. [Worker reports and controls](worker-controls.md#read-recorded-reports) |
 | `request_action` | Persist a pending action request for a granted kind and target. The [approval service](approvals.md) owns execution. |
@@ -84,6 +85,20 @@ For `worker_question`, use `questionId` from a `question` in `list_worker_report
 `pending` means the authorized desktop can receive the offer. `displayed` means the desktop reported rendering it. The operator can dismiss an offer or its presentation without deciding or removing the underlying Activity review. A newer active offer can replace the existing one. Pending offers expire after one minute, and the latest receipts remain readable for up to 15 minutes after expiry. `unavailable` can mean the desktop is closed, disconnected, or at its receipt limit.
 
 The open desktop uses normal workspace and route guards. The operator can open or dismiss a pending offer when automatic presentation is disabled. Active editors and modal dialogs defer presentation. Requests leave operating system window focus unchanged.
+
+## Prepared worker review
+
+The operator can grant either action for a specific workspace using the authenticated Manager’s `workerControl` entries in the managed authority file. Add each workspace at most once. Apply changes after Setup and Manager replacement are settled, using an atomic replacement of the physical authority file. Preserve unrelated grants and credential digests.
+
+```json
+{
+  "workerControl": [
+    { "workspaceId": "workspace_12345678-2222-4333-8444-555555555555", "actions": ["message", "stop"] }
+  ]
+}
+```
+
+Call `request_prepared_worker_review` with that selected `workspaceId`, the exact observed `sessionId` and active `runId`, a unique `submissionId`, and `kind: "message"` or `kind: "stop"`. A message also requires plain text in `message`. Retry the same submission with the original ID and exact scope. Activity requires a separate local operator approval and rechecks the grant and the native attempt before dispatch. [Worker controls](worker-controls.md)
 
 ## Presentation settings
 

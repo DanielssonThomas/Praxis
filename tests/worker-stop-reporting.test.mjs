@@ -6,9 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { digestReviewedStop } from "@praxis/hermes-runtime";
-import { createPraxisMcpServer } from "@praxis/mcp";
+import { createPraxisMcpServer, workerReviewGrantDigest } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
 import { HermesWorktreeService } from "../packages/shell/dist/hermes-worktrees.js";
+import { WorkerStopReview } from "../packages/shell/dist/worker-stop-review.js";
+import { managerReviewFence } from "../packages/shell/dist/worker-review-scope.js";
 
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const actorId = "principal_worktree_fixture";
@@ -21,7 +23,7 @@ const card = "t_12345678";
 const run = 12;
 const stamp = "2026-12-05T00:00:00.000Z";
 
-async function prepare(t) {
+async function prepare(t, managerOrigin = false) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-stop-reporting-")));
   const database = join(root, "operations.sqlite");
   const authority = join(root, "authority.json");
@@ -32,7 +34,32 @@ async function prepare(t) {
   const store = new OperationalStore(database);
   let owner;
   const grants = [{ principalId: actorId, tokenDigest: "b".repeat(64), taskIds: ["task_stopped"], sessions: [], actionKinds: ["task.delegate"] }];
-  await writeFile(authority, JSON.stringify({ schemaVersion: 1, database, grants }));
+  const operatorToken = "o".repeat(43);
+  const hashToken = value => createHash("sha256").update(value).digest("hex");
+  const operatorDigest = hashToken(operatorToken);
+  const principalId = "principal_manager_fixture";
+  const managerToken = "m".repeat(43);
+  const managerGrant = mcp => ({ principalId, tokenDigest: hashToken(mcp), taskIds: [], sessions: [], actionKinds: [],
+    workerControl: [{ workspaceId, actions: ["stop"] }] });
+  const manager = managerOrigin ? { principalId, grantDigest: workerReviewGrantDigest(managerGrant(managerToken)) } : undefined;
+  const publish = async mcp => {
+    await writeFile(authority, JSON.stringify({ schemaVersion: 1, database, grants: [...grants, ...(manager ? [managerGrant(mcp)] : [])] }));
+    if (manager) await writeFile(join(root, "connection.json"), JSON.stringify({ schemaVersion: 1,
+      prepared: true, managerModelReady: true, operatorToken, managerProfile: "fixture-manager", manager: { port: 31297, mcp } }));
+  };
+  if (manager) {
+    const managedEnvironment = { PRAXIS_MANAGED_HOME: root, PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID: principalId,
+      PRAXIS_HERMES_ORIGIN: "http://127.0.0.1:31297/p/fixture-manager" };
+    for (const [key, value] of Object.entries(managedEnvironment)) {
+      const previous = process.env[key];
+      process.env[key] = value;
+      t.after(() => {
+        if (previous === undefined) delete process.env[key];
+        else process.env[key] = previous;
+      });
+    }
+  }
+  await publish(managerToken);
   t.after(async () => {
     owner?.close();
     store.close();
@@ -70,24 +97,27 @@ async function prepare(t) {
   store.workerWorktrees.advance(store.workerWorktrees.find(first.id), { adoption, dispatch: "queued",
     native: { taskId: card, runId: String(run), status: "running", outcome: "unknown" } });
   const facts = { board: boardPath, card, run, claim: "e".repeat(64), epoch: 1, generation: 1, identity: "f".repeat(64) };
-  const scopeDigest = digest([first.id, workspaceId, first.scopeDigest, adoption, boardIdentity, facts]);
+  const scopeDigest = digest([first.id, workspaceId, first.scopeDigest, adoption, boardIdentity, facts,
+    ...(manager ? [first.sessionId, manager] : [])]);
   const scope = { ...facts, approval: scopeDigest };
   const stop = { requestId: "event_stop_fixture", workerId: first.id, workspaceId, board: intakeBoard, boardIdentity,
-    card, run, scopeDigest, admission: { operation: "fixture-stop", digest: digestReviewedStop(scope), scope } };
+    card, run, scopeDigest, ...(manager && { manager }), admission: { operation: "fixture-stop", digest: digestReviewedStop(scope), scope } };
   store.appendEvent({ schemaVersion: 1, id: stop.requestId, kind: "action.requested", subject: { kind: "task", id: first.taskId },
-    occurredAt: stamp, details: { type: "action_request", actorId: "principal_local_worker_stop", action: {
+    occurredAt: stamp, details: { type: "action_request", actorId: manager?.principalId ?? "principal_local_worker_stop", action: {
       schemaVersion: 1, id: "action_stop_fixture", kind: "task.stop", target: { kind: "task", id: first.taskId },
     } } });
   assert(store.workerWorktrees.reserveStop(stop));
   let native = { taskId: card, runId: String(run), status: "blocked", outcome: "failed", workerSettled: true, release: false };
+  const nativeOwner = { intakeBoard, worktreeBoard: board, observePreparedWorktree: async () => ({ ...native }),
+    triageOwner: { stopScope: async () => facts } };
   const reopen = () => {
     owner?.close();
-    owner = new HermesWorktreeService(undefined, authority, database, "a".repeat(64), {
-      intakeBoard, worktreeBoard: board, observePreparedWorktree: async () => ({ ...native }),
-    });
+    owner = new HermesWorktreeService(undefined, authority, database, operatorDigest, nativeOwner);
     return owner;
   };
-  return { store, first, successor, stop, reopen, boardPath, setNative: fields => { native = { ...native, ...fields }; } };
+  return { store, first, successor, stop, reopen, boardPath, setNative: fields => { native = { ...native, ...fields }; },
+    stopReview: new WorkerStopReview(store, nativeOwner, () => {}, managerReviewFence(authority, database, operatorDigest)),
+    rotate: () => publish("s".repeat(43)) };
 }
 
 test("reopened Overview releases only the exact settled reviewed stop reporting reservation", async (t) => {
@@ -161,4 +191,21 @@ test("a changed worktree revision fences stop reporting release", async (t) => {
   store.workerWorktrees.advance(observed, { native: { taskId: card, runId: String(run + 1), status: "running", outcome: "unknown" } });
   store.workerWorktrees.releaseStoppedReporting(observed, stop);
   assert.equal(store.workerWorktrees.reporting(tokenDigest)?.requestId, first.requestId);
+});
+
+test("Manager replacement releases reporting from a confirmed stop and denies new stops from the predecessor", async (t) => {
+  const { store, first, stop, reopen, stopReview, rotate } = await prepare(t, true);
+  const { actorId: managerActor, action } = store.getEvent(stop.requestId).details;
+  const exactRequest = { requestId: stop.requestId, action, actorId: managerActor };
+  assert.equal((await stopReview.preview(exactRequest)).scopeDigest, stop.scopeDigest);
+  store.workerWorktrees.settleStop(stop, "confirmed");
+  await rotate();
+  await assert.rejects(stopReview.preview(exactRequest), { code: "invalidated" });
+  await assert.rejects(stopReview.request(store.workerWorktrees.find(first.id).record, "event_predecessor_new_stop", String(run + 1),
+    () => assert.fail("the stale Manager must be refused before loading a new run"), { manager: stop.manager, authorize() {} }),
+  { code: "invalidated" });
+  await reopen().list();
+  assert.equal(store.workerWorktrees.reporting(tokenDigest), undefined, "a confirmed stop remains readable after Manager replacement");
+  assert.equal(store.workerWorktrees.stopRequest(stop.requestId).outcome, "confirmed");
+  assert.equal(await readFile(first.path, "utf8"), "stopped checkout artifact");
 });

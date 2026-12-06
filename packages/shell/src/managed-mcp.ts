@@ -5,6 +5,7 @@ import { settingsPath } from "@praxis/settings";
 import { readInstallationReports } from "./report-projection.js";
 import { readAuthoritativeDailyPlan } from "./daily-plan-dispatch.js";
 import { readDailyPlanInsight } from "./daily-plan-insight.js";
+import { HermesWorktreeService } from "./hermes-worktrees.js";
 import type { WorkerProfileAuthority } from "./manager-delegation.js";
 
 type ManagedConnection = { prepared: boolean; managerModelReady: boolean };
@@ -14,7 +15,7 @@ type DesktopRuntime = {
   managedWorkerAuthority(root: string, state: ManagedConnection, executable: string, releaseRoot?: string): WorkerProfileAuthority;
 };
 
-await runPraxisMcp([], async ({ store, database, authorityFile, board: registered }) => {
+await runPraxisMcp([], async ({ store, database, authorityFile, board: registered, managedOwner }) => {
   const root = process.env.PRAXIS_MANAGED_HOME;
   const executable = process.env.PRAXIS_KANBAN_HERMES_BIN;
   if (!root || !isAbsolute(root) || !executable || !isAbsolute(executable) ||
@@ -27,8 +28,12 @@ await runPraxisMcp([], async ({ store, database, authorityFile, board: registere
     runtimeHome: process.env.PRAXIS_KANBAN_HERMES_RUNTIME_HOME });
   if (board.worktreeBoard !== registered.identity) return;
   const workers = process.argv[2] === "--qualify-workers" ? setup.managedWorkerAuthority(root, state, executable, releaseRoot) : undefined;
+  const activationSecret = process.env.PRAXIS_MANAGED_ACTIVATION_KEY;
+  const review = managedOwner && activationSecret ? new HermesWorktreeService(undefined, authorityFile, database, activationSecret, board) : undefined;
   return {
-    readDailyPlan: workspaceId => readDailyPlanInsight(store, workspaceId, () => readAuthoritativeDailyPlan(store, database, board, workers)),
+    readDailyPlan: (workspaceId) => readDailyPlanInsight(store, workspaceId, () => readAuthoritativeDailyPlan(store, database, board, workers)),
+    requestPreparedWorkerReview: review?.requestPreparedWorkerReview,
     readInstallationReports: (days, metrics) => readInstallationReports(store, settingsPath(), days, metrics),
+    close: () => review?.close(),
   };
 });

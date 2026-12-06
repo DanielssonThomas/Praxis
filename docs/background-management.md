@@ -48,3 +48,9 @@ The briefing shows the selected workspace and up to one eligible held-ticket pre
 ## Verification
 
 Run `npm test` for claim, retry and failure cases. After building, set `PRAXIS_HERMES_BIN` to pinned Hermes Agent v0.23.3 and run `npm run test:management:live`. The isolated loopback fixture verifies actual MCP worker reports, denied native background action requests, independent foreground progress, restart and separate metering.
+
+## Request Activity review for an exact briefing proposal
+
+Pass the displayed `proposalId`, `previewId` and `generation` to the authenticated local `POST /api/manager/briefing/confirm` route with `decision` set to `"yes"`. Praxis returns the request ID for the existing Activity review. Activity owns the separate decision that can authorize execution.
+
+Resend the same confirmation to recover an already recorded receipt in the same foreground scope, including after a host restart. A changed Manager grant, workspace, Daily plan or expired proposal requires a fresh briefing before creating a review. Ordinary Manager chat continues to use its conversation route.

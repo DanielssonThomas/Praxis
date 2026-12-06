@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readDailyPlan } from './daily-plan-view.js';
 import { dailyPlanDispatchInput, type previewDailyDispatch } from "./daily-plan-dispatch.js";
 import { readFileSync } from "node:fs";
@@ -14,6 +15,8 @@ import type { HermesAssignment, HermesOutputCursor } from "@praxis/hermes-runtim
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import type { McpGrant } from "@praxis/mcp";
 import { OperationalStore, OperationalStoreError } from "@praxis/state";
+import type { ManagerBriefingDependencies } from "./manager-briefing.js";
+import { existingDailyPlanReview, type CommitDailyPlanReview } from "./manager-delegation.js";
 import { resolveManagerResource, unavailableManagerResources } from "./manager-resources.js";
 import type { ManagerReference, ManagerWorkspaceAccess } from "./manager-resources.js";
 import { SessionControlError, SessionControlService } from "./session-control.js";
@@ -279,7 +282,7 @@ type DailyDispatchRoute = {
   reconcile?(): Promise<void>;
   confirm(draft: DailyDispatchPreview["opportunities"][number]): void;
   request(draft: DailyDispatchPreview["opportunities"][number], submissionId: string,
-    store: OperationalStore, database: string, verify: () => void): Promise<{ requestId: string }>;
+    store: OperationalStore, database: string, verify: () => void, commit?: CommitDailyPlanReview): Promise<{ requestId: string }>;
 };
 
 export async function overviewRoutesFromEnv(loadActivity?: () => Promise<ApprovalActivity[]>, loadCodex?: LoadCodex,
@@ -306,9 +309,32 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
     if (resolve(current.database) !== database || current.grants.some(({ tokenDigest }) => tokenDigest === digest)) {
       throw new ApprovalError("invalidated", "The daily plan or local authority changed. Review it again.");
     }
+    return current.grants;
   };
   const guard = localOperatorGuard(digest);
   const store = new OperationalStore(database);
+  const briefingReview: ManagerBriefingDependencies["review"] = dailyDispatch && {
+    managerGrant() {
+      if (!managerPrincipal) return;
+      const grant = requireCurrentAuthority().find(({ principalId }) => principalId === managerPrincipal);
+      return grant ? createHash("sha256").update(JSON.stringify(grant)).digest("hex") : null;
+    },
+    async existing(workspaceId, submissionId, previewId) {
+      await loadGrants();
+      store.workspaces.requireSelected(workspaceId);
+      requireCurrentAuthority();
+      return existingDailyPlanReview(store, workspaceId, submissionId, previewId);
+    },
+    async request(draft, submissionId, verifyProposal, commit) {
+      await loadGrants();
+      const verify = () => {
+        requireCurrentAuthority();
+        verifyProposal();
+        dailyDispatch.confirm(draft);
+      };
+      return dailyDispatch.request(draft, submissionId, store, database, verify, commit);
+    },
+  };
   const runtime = new HermesRuntime({ origin, apiKey: managerApiKey ?? key });
   const controls = new SessionControlService({
     store, runtime,
@@ -414,5 +440,5 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
     }
     return resources;
   };
-  return { serve, readManagerResources, collectUsage, close: () => { closed = true; store.close(); } };
+  return { serve, readManagerResources, briefingReview, collectUsage, close: () => { closed = true; store.close(); } };
 }

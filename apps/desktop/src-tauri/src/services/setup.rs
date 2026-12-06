@@ -1,11 +1,12 @@
 use crate::models::ipc_error::{IpcError, IpcErrorCode};
 use crate::models::setup::{
-    HermesRecoveryStatus, SetupCatalogRequest, SetupCodexRequest, SetupCodexStatus,
-    SetupConnectionTest, SetupInventory, SetupModelCatalog, SetupProgress, SetupProviderPage,
-    SetupRequest,
+    HermesRecoveryStatus, HermesWorkerDestinationReview, SetupCatalogRequest, SetupCodexRequest,
+    SetupCodexStatus, SetupConnectionTest, SetupInventory, SetupModelCatalog, SetupProgress,
+    SetupProviderPage, SetupRequest,
 };
 use crate::services::browser;
 use crate::services::setup_codex::{CodexLoginPlan, CodexSignIn};
+use crate::services::setup_runtime_destination::{hold_runtime_folder, unverified_folder};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::future::Future;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -46,6 +47,12 @@ pub(crate) struct DesktopSetup {
     data: PathBuf,
     codex: Arc<CodexSignIn>,
     operation: Arc<Mutex<SetupOperation>>,
+    runtime_destination: Arc<Mutex<Option<RuntimeDestinationDraft>>>,
+}
+
+struct RuntimeDestinationDraft {
+    directory: PathBuf,
+    approval: String,
 }
 
 #[derive(Default)]
@@ -74,12 +81,36 @@ impl DesktopSetup {
             data,
             codex: Arc::default(),
             operation: Arc::default(),
+            runtime_destination: Arc::default(),
         }
     }
 
     pub(crate) fn inspect(&self) -> Result<SetupInventory, IpcError> {
         let _lease = self.reserve()?;
         self.run(&["inspect"], None, |_| {})
+    }
+
+    pub(crate) fn review_worker_runtime_destination(
+        &self,
+        directory: String,
+    ) -> Result<HermesWorkerDestinationReview, IpcError> {
+        let _lease = self.reserve()?;
+        let path = PathBuf::from(&directory);
+        let _folder = hold_runtime_folder(&path)?;
+        let review: HermesWorkerDestinationReview = self.run(
+            &["review-worker-runtime-destination"],
+            Some(&setup_input(&directory, 8192)?),
+            |_| {},
+        )?;
+        let mut current = self.runtime_destination.lock().map_err(setup_failed)?;
+        *current = review
+            .approval
+            .as_ref()
+            .map(|approval| RuntimeDestinationDraft {
+                directory: path,
+                approval: approval.clone(),
+            });
+        Ok(review)
     }
 
     pub(crate) fn hermes_recovery(&self, approved: bool) -> Result<HermesRecoveryStatus, IpcError> {
@@ -123,9 +154,24 @@ impl DesktopSetup {
             ));
         }
         let lease = self.reserve()?;
+        let _folder = if let Some(approval) = &request.hermes_worker_destination {
+            let current = self.runtime_destination.lock().map_err(setup_failed)?;
+            let draft = current
+                .as_ref()
+                .filter(|draft| &draft.approval == approval)
+                .ok_or_else(unverified_folder)?;
+            hold_runtime_folder(&draft.directory)?
+        } else {
+            Vec::new()
+        };
+        let limit = if request.hermes_worker_destination.is_some() {
+            32_768
+        } else {
+            8192
+        };
         let result = self.run(
             &["apply", "--approved", "--progress"],
-            Some(&setup_input(&request, 8192)?),
+            Some(&setup_input(&request, limit)?),
             progress,
         )?;
         Ok((result, lease))
@@ -377,6 +423,7 @@ mod tests {
             connection_update: None,
             guided_worker: None,
             hermes_worker_runtime: None,
+            hermes_worker_destination: None,
         };
         assert!(
             matches!(setup.apply(approve(), |_| {}), Err(error) if error.code == IpcErrorCode::SetupBusy)
@@ -411,6 +458,7 @@ mod tests {
                     connection_update: None,
                     guided_worker: None,
                     hermes_worker_runtime: None,
+                    hermes_worker_destination: None,
                 },
                 |_| {},
             );

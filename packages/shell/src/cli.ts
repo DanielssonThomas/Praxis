@@ -6,6 +6,7 @@ import type { TaskDelegation } from "@praxis/approvals";
 import { approvalRoutesFromEnv } from "@praxis/approvals/http";
 import { workspaceIdSchema } from "@praxis/contracts";
 import { kanbanRoutesFromEnv } from "@praxis/kanban/http";
+import type { ReviewedWorkerRuntime } from "@praxis/kanban";
 import { readTicketEstimate } from "./ticket-forecast-queue.js";
 import { readSettings, settingsPath } from "@praxis/settings";
 import { serveSettings } from "@praxis/settings/http";
@@ -45,6 +46,7 @@ const desktopConnection: {
   workers?: WorkerProfileAuthority;
   jiraAdmission?: ReadHeldJiraAdmission;
   dispatcherTransfer?: DesktopDispatcherTransfer;
+  reviewedWorkerRuntime?(): ReviewedWorkerRuntime | null | undefined;
 } | undefined = desktopLaunch && process.env.PRAXIS_MANAGED_HOME
   ? await import(new URL("../../setup/desktop-setup-runtime.mjs", import.meta.url).href)
     .then(({ restoreDesktopConnection }) => restoreDesktopConnection(process.env.PRAXIS_MANAGED_HOME, mirrorChanges))
@@ -65,7 +67,7 @@ const loadJiraMcp: LoadJiraMcpImport | undefined = desktopLaunch && managedHome 
 } : undefined;
 const providerInvestigation = providerInvestigationRoutesFromEnv(loadJiraMcp);
 const hermesWorktrees = await hermesWorktreesFromEnv(desktopConnection?.workers, providerInvestigation?.workflow,
-  desktopConnection?.jiraAdmission);
+  desktopConnection?.jiraAdmission, desktopConnection?.reviewedWorkerRuntime);
 async function enrolledRuntime(request: Parameters<TaskDelegation["preview"]>[0]) {
   if (!hermesWorktrees || !await hermesWorktrees.applies(request)) return codex;
   if (await codex?.applies(request)) throw new ApprovalError("invalidated", "The task is enrolled in two worker runtimes.");
@@ -112,11 +114,11 @@ const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => cod
     preview: authorizeJournal => hermesWorktrees.dailyDispatchPreview(authorizeJournal),
     reconcile: () => hermesWorktrees.refreshDailyDispatch(),
     confirm: (draft) => hermesWorktrees.confirmDailyDispatch(draft),
-    request: ({ planned, revision, profile: _profile, ...draft }, submissionId, store, database, verify) =>
+    request: ({ planned, revision, profile: _profile, ...draft }, submissionId, store, database, verify, commit) =>
       createDailyPlanDelegation(draft, planned, revision, submissionId, store, database, verify, {
         workers: desktopConnection?.workers,
         reviewHeldTicket: (workspaceId, ticket) => hermesWorktrees.reviewHeldTicket(workspaceId, ticket),
-      }),
+      }, commit),
   }, desktopConnection?.activation?.apiKey);
 const workspaces = workspaceRoutesFromEnv();
 const dispatcherTransfer = dispatcherTransferRoutes(process.env.PRAXIS_OPERATOR_TOKEN_DIGEST,
@@ -168,6 +170,7 @@ const managerForeground = managerForegroundFromEnv(
         initialization: handover.initialization, verify };
     },
     preview: async () => hermesWorktrees?.dailyDispatchPreview(),
+    review: overview?.briefingReview,
   }),
 );
 const reports = await reportsRoutesFromEnv(config);

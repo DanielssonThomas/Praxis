@@ -44,6 +44,9 @@ export type ManagerTurn =
   | { kind: "ready"; assignment?: HermesAssignment; skillPrompt?: string; handover?: ResetHandover };
 
 export type BriefingActivityScope = { workspaceId: WorkspaceId; anchor: string };
+export type BriefingGeneration = {
+  binding: string; generation: string; activity: BriefingActivityScope; lastActivity: number;
+};
 
 export type ManagerHandover = {
   workspaceId: string;
@@ -166,9 +169,31 @@ export class ManagerConversation {
   }
 
   briefingActivity(scope: BriefingActivityScope): number | undefined {
-    return this.use((db) => (db.prepare(
-      "SELECT last_at FROM foreground_briefing_activity WHERE profile = ? AND workspace_id = ? AND binding = ?",
-    ).get(this.profile, scope.workspaceId, scope.anchor) as { last_at: number } | undefined)?.last_at);
+    return this.use((db) => this.readBriefingActivity(db, scope));
+  }
+
+  verifyBriefingGeneration(expected: BriefingGeneration): void {
+    this.use((db) => this.requireBriefingGeneration(db, expected));
+  }
+
+  withBriefingGeneration<T>(expected: BriefingGeneration, write: (verify: () => void) => T): T {
+    return this.write((db) => {
+      const verify = () => this.requireBriefingGeneration(db, expected);
+      verify();
+      return write(verify);
+    });
+  }
+
+  private requireBriefingGeneration(db: DatabaseSync, expected: BriefingGeneration): void {
+    if (this.resetGeneration(expected.binding, this.sessionId(db)) !== expected.generation ||
+        this.readBriefingActivity(db, expected.activity) !== expected.lastActivity) {
+      throw new Error("The Manager generation or its briefing activity changed.");
+    }
+  }
+
+  private readBriefingActivity(db: DatabaseSync, scope: BriefingActivityScope): number | undefined {
+    return (db.prepare("SELECT last_at FROM foreground_briefing_activity WHERE profile = ? AND workspace_id = ? AND binding = ?")
+      .get(this.profile, scope.workspaceId, scope.anchor) as { last_at: number } | undefined)?.last_at;
   }
   settleRun(assignment: HermesAssignment): void {
     this.use((db) => db.prepare(

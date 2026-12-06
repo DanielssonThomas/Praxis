@@ -1,13 +1,14 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { linkSync, lstatSync, readFileSync, realpathSync, renameSync, unlinkSync } from "node:fs";
 import { rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isMap, parseDocument } from "yaml";
 import { applyDispatcherTransfer, reviewDispatcherTransfer } from "./desktop-dispatcher-transfer.mjs";
-import { hermesPython } from "./desktop-setup-hermes.mjs";
+import { hermesPython, stagedHermesWorkerOwner } from "./desktop-setup-hermes.mjs";
+import { readExternalRuntimeStage } from "./desktop-setup-runtime-destination.mjs";
 import { run } from "./desktop-setup-downloads.mjs";
 import { workerProfile } from "./desktop-setup-profiles.mjs";
 import { ownsSharedCodexProfile, sharedCodexProfileDirectory } from "./desktop-setup-shared-codex.mjs";
@@ -35,12 +36,79 @@ function installationBinding(root, state) {
     state.managerProfile, state.manager?.port, state.worker?.port, state.operatorToken])).digest("hex");
 }
 
+function workerRuntimeIdentity(root, binary, state, externalStage) {
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw unavailable();
+  const stage = externalStage && readExternalRuntimeStage(root, state, externalStage);
+  if (stage && stage.binary !== binary) throw unavailable();
+  const child = relative(stage?.folder.directory ?? root, binary);
+  if (!child || isAbsolute(child) || child === ".." || child.startsWith(".." + sep)) throw unavailable();
+  const scripts = dirname(binary);
+  const source = dirname(dirname(scripts));
+  const python = join(scripts, "python.exe");
+  const image = join(dirname(dirname(source)), "python", "python.exe");
+  const paths = [binary, python, image, source, join(source, "install-stamp.json"),
+    join(source, "praxis-hermes-owner.json"), join(source, "praxis-hermes-triage-recovery.py")];
+  const files = paths.map(path => {
+    const stat = lstatSync(path, { bigint: true });
+    if (realpathSync.native(path) !== path || !stat.ino || (path === source ? !stat.isDirectory() : !stat.isFile())) throw unavailable();
+    const identity = [path, stat.dev, stat.ino];
+    if (path !== source) identity.push(stat.size, stat.mtimeNs, stat.ctimeNs);
+    return identity.map(String);
+  });
+  return { binary, python, image, source,
+    identity: createHash("sha256").update(JSON.stringify(stage ? [files, externalStage] : files)).digest("hex"),
+    ...(stage && { externalStage }) };
+}
+
+function sealRuntime(root, state, row, runtime) {
+  return createHmac("sha256", state.operatorToken).update(JSON.stringify([
+    installationBinding(root, state), row.id, row.scope, row.proof, row.phase, row.owners, runtime,
+  ])).digest("hex");
+}
+
+function journalRuntime(root, state, row) {
+  if (!row?.workerRuntime) return;
+  const runtime = workerRuntimeIdentity(root, row.runtimeBinary, state, row.runtimeExternalStage);
+  if (runtime.identity !== row.workerRuntime || sealRuntime(root, state, row, runtime) !== row.runtimeSeal) throw unavailable();
+  return runtime;
+}
+
+export function approvedDispatcherWorkerRuntime(root, state) {
+  const row = readJournal(root, installationBinding(root, state));
+  if (!row?.workerRuntime) return;
+  if (row.phase !== "complete") return null;
+  return journalRuntime(root, state, row);
+}
+
+export async function activeDispatcherWorkerRuntime({ root, boardHome, state, binary, releaseRoot }, expected) {
+  try {
+    const installation = installationBinding(root, state);
+    const current = JSON.parse(readFile(join(root, "connection.json")));
+    if (installationBinding(root, current) !== installation) return false;
+    const row = readJournal(root, installation);
+    const runtime = row?.phase === "complete" && journalRuntime(root, state, row);
+    if (!runtime || runtime.identity !== expected.identity || !releaseRoot) return false;
+    const python = await hermesPython(state.sharedCodexHome, [binary]);
+    if (!python || !(await ownsSharedCodexProfile(state, workerProfile))) return false;
+    const proved = await invokeNative(python, state, boardHome, releaseRoot, {
+      operation: "observe-worker-runtime", home: state.sharedCodexHome, boardHome, board: row.owners.board,
+      profiles: { worker: workerProfile }, ports: { worker: state.worker.port },
+      workerBinding: row.owners.worker.binding, workerRuntime: runtime,
+    });
+    return proved === true && approvedDispatcherWorkerRuntime(root, state)?.identity === expected.identity;
+  } catch {
+    return false;
+  }
+}
+
 function readJournal(root, installation) {
   const snapshot = readFile(journalPath(root), true);
   if (snapshot === undefined) return;
   const row = JSON.parse(snapshot);
   if (row.schemaVersion !== 1 || row.installation !== installation || !digest.test(row.id) || !digest.test(row.scope) || !digest.test(row.proof) ||
       !phases.has(row.phase) || !digest.test(row.owners?.board) ||
+      (row.workerRuntime !== undefined && (!digest.test(row.workerRuntime) || !digest.test(row.runtimeSeal))) ||
+      (row.workerRuntime === undefined && (row.runtimeBinary !== undefined || row.runtimeSeal !== undefined || row.runtimeExternalStage !== undefined)) ||
       (row.owners.queue !== undefined && !digest.test(row.owners.queue)) || !roles.every(role =>
         digest.test(row.owners?.[role]?.binding) && digest.test(row.owners?.[role]?.incarnation))) throw unavailable();
   return row;
@@ -62,7 +130,7 @@ async function replaceFile(path, expected, updated, validate) {
   } finally { await rm(temporary, { force: true }); }
 }
 
-function buildJournal(root, verify, installation) {
+function buildJournal(root, state, verify, installation, runtime) {
   const path = journalPath(root);
   const lockPath = join(root, "setup-lock.sqlite");
   let current;
@@ -70,8 +138,11 @@ function buildJournal(root, verify, installation) {
     entry: () => current ?? readJournal(root, installation),
     read() { return current = readJournal(root, installation); },
     async write(row) {
-      await replaceFile(path, readFile(path, true), JSON.stringify({ ...row, schemaVersion: 1, installation }) + "\n", verify);
-      current = row;
+      const sealed = { ...row, schemaVersion: 1, installation,
+        ...(runtime && { runtimeBinary: runtime.binary, runtimeSeal: sealRuntime(root, state, row, runtime) }) };
+      if (runtime?.externalStage) sealed.runtimeExternalStage = runtime.externalStage;
+      await replaceFile(path, readFile(path, true), JSON.stringify(sealed) + "\n", verify);
+      current = sealed;
     },
     async withWriter(work) {
       if (realpathSync.native(root) !== root) throw unavailable();
@@ -99,11 +170,12 @@ async function invokeNative(python, state, boardHome, releaseRoot, request) {
   return JSON.parse((await child).stdout);
 }
 
-async function waitReady(read, role, id) {
-  const deadline = Date.now() + 25_000;
+async function waitReady(read, role, id, runtime) {
+  const deadline = Date.now() + (runtime ? 65_000 : 25_000);
   do {
     const result = await read();
     if (result?.[role]?.state === "ready" && result[role].startIntent === id &&
+        (!runtime || result[role].runtime === runtime.identity) &&
         (role === "manager" || result.dispatcher === "worker")) return;
     await delay(350);
   } while (Date.now() < deadline);
@@ -121,24 +193,31 @@ export function managedDispatcherTransfer({ root, boardHome, state, binary, rele
     const snapshot = readFile(connection);
     const current = JSON.parse(snapshot);
     if (current.sharedCodexHome !== state.sharedCodexHome || current.managerProfile !== state.managerProfile ||
-        current.manager?.port !== state.manager.port || current.worker?.port !== state.worker.port ||
+        current.binary !== state.binary || current.manager?.port !== state.manager.port || current.worker?.port !== state.worker.port ||
         current.operatorToken !== state.operatorToken) throw unavailable();
+    const installation = installationBinding(root, current);
+    const existing = readJournal(root, installation);
+    const staged = existing ? undefined : await stagedHermesWorkerOwner(root, current);
+    const runtime = existing ? journalRuntime(root, current, existing)
+      : staged && workerRuntimeIdentity(root, staged.binary, current, staged.externalStage);
     const owners = roles.map(role => join(directories[role], ".praxis-codex-owner"));
     const ownerSnapshots = owners.map(path => readFile(path));
     function verify() {
       workspace.verify();
       if (readFile(connection) !== snapshot || owners.some((path, index) => readFile(path) !== ownerSnapshots[index])) throw unavailable();
+      if (runtime && workerRuntimeIdentity(root, runtime.binary, current, runtime.externalStage).identity !== runtime.identity) throw unavailable();
     }
     const verified = await Promise.all(roles.map(role => ownsSharedCodexProfile(current, profiles[role])));
     if (!verified.every(Boolean)) throw unavailable();
     const python = await hermesPython(state.sharedCodexHome, [binary]);
     if (!python) throw unavailable();
     verify();
-    const journal = buildJournal(root, verify, installationBinding(root, current));
+    const journal = buildJournal(root, current, verify, installation, runtime);
     async function runNative(operation, fields = {}) {
       const row = journal.entry();
       const ports = { manager: current.manager.port, worker: current.worker.port };
-      const request = { operation, home: state.sharedCodexHome, boardHome, profiles, ports, originals: row?.owners, ...fields };
+      const request = { operation, home: state.sharedCodexHome, boardHome, profiles, ports, originals: row?.owners,
+        ...(runtime && { workerRuntime: runtime }), ...fields };
       verify();
       return invokeNative(python, current, boardHome, releaseRoot, request);
     }
@@ -163,8 +242,9 @@ export function managedDispatcherTransfer({ root, boardHome, state, binary, rele
       },
       async start(role, id) {
         verify();
-        await startGateway(directories[role], profiles[role], current[role], id, verify);
-        await waitReady(native.read, role, id);
+        const destination = role === "worker" ? runtime : undefined;
+        await startGateway(directories[role], profiles[role], current[role], id, verify, destination);
+        await waitReady(native.read, role, id, destination);
       },
       publish() { verify(); },
       resume(role, id) {
@@ -177,20 +257,20 @@ export function managedDispatcherTransfer({ root, boardHome, state, binary, rele
     const ports = { journal, verifyScope: scope => {
       if (scope !== workspace.binding) throw unavailable();
       verify();
-    }, native };
+    }, native, workerRuntime: runtime?.identity };
     if (request) {
       if (!digest.test(request.id) || !digest.test(request.proof)) throw unavailable();
       await applyDispatcherTransfer({ ...request, scope: workspace.binding }, ports);
-      return { status: "complete" };
+      return { status: "complete", ...(runtime && { verifiedWorkerRuntime: true }) };
     }
     const active = journal.entry();
     if (active) {
       if (active.scope !== workspace.binding) throw unavailable();
-      return active.phase === "complete" ? { status: "complete" } :
-        { status: "pending", id: active.id, proof: active.proof };
+      return active.phase === "complete" ? { status: "complete", ...(runtime && { verifiedWorkerRuntime: true }) } :
+        { status: "pending", id: active.id, proof: active.proof, ...(runtime && { verifiedWorkerRuntime: true }) };
     }
     const reviewed = await reviewDispatcherTransfer(workspace.binding, ports);
-    return { status: "review", id: randomBytes(32).toString("hex"), proof: reviewed.proof };
+    return { status: "review", id: randomBytes(32).toString("hex"), proof: reviewed.proof, ...(runtime && { verifiedWorkerRuntime: true }) };
   };
 }
 
@@ -206,6 +286,7 @@ export function managedSharedManagerOwner({ root, boardHome, state, binary, rele
     async function readNative(expected, operation = "observe", verify = () => {}) {
       const row = readJournal(root, installation);
       if (row?.phase !== "complete") return;
+      const runtime = journalRuntime(root, state, row);
       const current = JSON.parse(readFile(join(root, "connection.json")));
       if (installationBinding(root, current) !== installation) return;
       const ownership = await Promise.all(roles.map(role => ownsSharedCodexProfile(current, profiles[role])));
@@ -217,12 +298,14 @@ export function managedSharedManagerOwner({ root, boardHome, state, binary, rele
       const native = await invokeNative(python, current, boardHome, releaseRoot, {
         operation, home: current.sharedCodexHome, boardHome, profiles, ports, originals, intent, role: "manager",
         board: row.owners.board, dispatcher: "worker", dispatcherIncarnation: expected?.dispatcher,
+        ...(runtime && { workerRuntime: runtime }),
       });
       if (operation === "stop-manager") return native === true;
       if (native?.board !== row.owners.board || native.dispatcher !== "worker" ||
           native.manager.binding !== row.owners.manager.binding || native.manager.dispatch !== false ||
           native.worker.binding !== row.owners.worker.binding || native.worker.dispatch !== true ||
           native.worker.state !== "ready" || native.worker.pause !== undefined ||
+          (runtime && native.worker.runtime !== runtime.identity) ||
           (native.manager.pause !== undefined && native.manager.pause !== intent)) return;
       return native;
     }
