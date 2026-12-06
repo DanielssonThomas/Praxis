@@ -19,7 +19,7 @@ import { DiscoveryRequestError, WorkspaceDiscovery } from "./workspace-discovery
 import type { ReadManagerResetScope } from "./manager-reset.js";
 import { decideRelocation, proposeRelocation, recoverRelocation, RelocationError } from "./workspace-relocation.js";
 import { observeWorkspaceStorage, WorkspaceObservationChanged } from "./workspace-storage.js";
-import { publishedManagerGrant } from "./worker-review-scope.js";
+import { managerReviewFence, type ProveSharedManagerReview } from "./worker-review-scope.js";
 
 const route = "/api/workspaces";
 const discoveryRoute = `${route}/discovery`;
@@ -125,7 +125,7 @@ function input<T>(schema: z.ZodType<T>, body: unknown, message: string): T {
   return parsed.data;
 }
 
-export function workspaceRoutesFromEnv() {
+export function workspaceRoutesFromEnv(proveShared?: ProveSharedManagerReview) {
   const { PRAXIS_OPERATOR_TOKEN_DIGEST: digest, PRAXIS_MCP_CONFIG_FILE: authorityFile } = process.env;
   if (!digest || !authorityFile) return;
   const operator = localOperatorGuard(digest);
@@ -311,10 +311,13 @@ export function workspaceRoutesFromEnv() {
     if (workspaceId !== selected.id || storageActive.has(workspaceId)) {
       throw new WorkspaceRequestError(409, "This storage observation is outside the available workspace.");
     }
-    const currentManager = publishedManagerGrant(resolve(configuredAuthority), database, digest!);
-    const verify = (manager: Parameters<typeof currentManager>[0]) => currentManager(manager)?.storageReviewWorkspaces?.includes(workspaceId) === true;
     storageActive.add(workspaceId);
     try {
+      const requestedBy = reviews.pendingManager(decision);
+      const fence = managerReviewFence(resolve(configuredAuthority), database, digest!, proveShared);
+      const current = requestedBy && await fence.prepare(requestedBy, workspaceId, "storage");
+      const verify = (manager: NonNullable<typeof requestedBy>) => requestedBy?.principalId === manager.principalId &&
+        requestedBy.grantDigest === manager.grantDigest && current?.() === true;
       const review = reviews.decide(decision, verify);
       if (!review) throw new WorkspaceRequestError(409, "This storage observation review has already changed.");
       if (review.state !== "observing") {
@@ -328,6 +331,7 @@ export function workspaceRoutesFromEnv() {
             await loadRegistry();
             if (!reviews.stillApproved(workspaceId, receiptId, verify)) throw new WorkspaceObservationChanged();
           }, true, { requireAdvance: true });
+        if (!reviews.stillApproved(workspaceId, receiptId, verify)) throw new WorkspaceObservationChanged();
         const result = report.current && reviews.complete(workspaceId, receiptId, report.current);
         if (!result) throw new Error("The bounded report did not produce an observation.");
         send(response, 200, { workspaceId, receipts: [result] });
