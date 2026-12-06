@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { ApprovalError } from "@praxis/approvals";
 import type { TaskDelegation } from "@praxis/approvals";
 import { approvalRoutesFromEnv } from "@praxis/approvals/http";
+import { workspaceIdSchema } from "@praxis/contracts";
 import { kanbanRoutesFromEnv } from "@praxis/kanban/http";
 import { readTicketEstimate } from "./ticket-forecast-queue.js";
 import { readSettings, settingsPath } from "@praxis/settings";
@@ -11,6 +12,7 @@ import { serveSettings } from "@praxis/settings/http";
 import { CodexDelegationError, codexDelegationFromEnv } from "./codex-delegation.js";
 import { hermesWorktreesFromEnv, type ReadHeldJiraAdmission } from "./hermes-worktrees.js";
 import { managerForegroundFromEnv } from "./manager-foreground.js";
+import { ManagerBriefing } from "./manager-briefing.js";
 import { dispatcherTransferRoutes, type DesktopDispatcherTransfer } from "./manager-dispatcher-transfer.js";
 import type { ManagedManagerActivation } from "./manager-foreground.js";
 import { createDailyPlanDelegation, managerDelegationRoutesFromEnv } from "./manager-delegation.js";
@@ -158,7 +160,15 @@ const managerInit: ManagerInitDependencies | undefined = desktopConnection && wo
 const managerForeground = managerForegroundFromEnv(
   config, overview && (references => overview.readManagerResources(references, desktopConnection?.workspaceManager)),
   desktopConnection?.readManagerContext, desktopConnection?.readManagerSkills, desktopConnection?.renderManagerSkill,
-  managerInit, workspaces?.resetScope, desktopConnection?.activation,
+  managerInit, workspaces?.resetScope, desktopConnection?.activation, workspaces && new ManagerBriefing(config, {
+    async scope() {
+      const { binding, handover, verify } = await workspaces.resetScope();
+      if (!handover) return;
+      return { workspaceId: workspaceIdSchema.parse(handover.workspaceId), anchor: binding, repositoryCount: handover.repositories,
+        initialization: handover.initialization, verify };
+    },
+    preview: async () => hermesWorktrees?.dailyDispatchPreview(),
+  }),
 );
 const reports = await reportsRoutesFromEnv(config);
 const projectKnowledge = projectKnowledgeRoutesFromEnv();
