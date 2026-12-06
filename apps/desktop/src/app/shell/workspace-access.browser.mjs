@@ -923,9 +923,14 @@ test("native Setup retries a failed platform lookup", async t => {
   await page.getByText("Praxis detected Windows (x64).").waitFor();
 });
 
-test("an unavailable entry bundle leaves visible recovery instructions",async t=>{
-  const page=await start(t,"audit-entry","#/manager");
-  await page.route(/\/main-[^/]+\.js$/,route=>route.abort("failed"));
+test("an unavailable entry bundle leaves visible recovery instructions", async t => {
+  const page = await start(t, "entry-bundle-recovery", "#/manager");
+  const entry = /\/main-[^/]+\.js$/;
+  await page.route(entry, route => route.abort("failed"));
   await page.reload();
   await page.getByText(/reopen Praxis/i).waitFor();
+  await page.unroute(entry);
+  await page.reload();
+  await page.getByRole("textbox", { name: "Command", exact: true }).waitFor();
+  assert.equal(await page.locator("#startup-fallback").count(), 0);
 });
