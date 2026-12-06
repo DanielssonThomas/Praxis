@@ -132,6 +132,15 @@ Call `retrieve_memory` with `projectId`, a task-related `query`, and `knowledge`
 
 Sourced facts and their recent superseded inspections live in the workspace’s `praxis/knowledge` location. The legacy note export and prune commands operate on the manually configured Markdown vault. [Workspace Settings](settings.md#workspaces)
 
+## Read installation reports
+
+The managed desktop MCP host serves `inspect_installation_reports` to principals with an explicit
+`installationReportMetrics` grant, for example `["tokens", "taskMinutes"]`. These aggregates cover
+the whole installation. The requested range is 7, 30 or 90 UTC days. The result includes only metrics
+both granted to the caller and visible in Reports. Retention and cleared-history preferences apply.
+Missing measurements are null. Disabled collection returns no buckets. A standalone host without
+the application reader reports that the operation is unavailable.
+
 ## Read Daily plan insight
 
 The `inspect_daily_plan` tool uses an explicit `dailyPlanWorkspaces` array of workspace IDs in the principal's grant. Its `workspaceId` must match the selected physical workspace before and after the application reads the plan. The opt-in reader reports whether a plan is configured, and returns bounded ticket forecasts and observed native run times. The control tokens for review and dispatch remain in the existing application flows. [Daily plan authority](overview.md#daily-plan-dispatch)
