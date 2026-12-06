@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+export { fenceIdleManagedMcpOperations } from "./managed-mcp-upgrade.js";
 import { DailyPlanReservations, initializeDailyPlanReservations } from './daily-plan-reservations.js';
 import { DailyPlanJournal, initializeDailyPlanJournal } from "./daily-plan-journal.js";
 export type { DailyDecisionObservation, DailyPlanRevision } from "./daily-plan-journal.js";

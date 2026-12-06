@@ -24,7 +24,7 @@ import {
   setupProviderOptions, SetupProviderError, testSetupProviderConnection,
 } from "./desktop-setup-providers.mjs";
 import {
-  connectionFile, externalWorkspace, managedPolicyReady, managerHome, mcpEndpoint, newConnection, prepareManagerAccess,
+  connectionFile, externalWorkspace, inspectManagedMcpStartup, managedPolicyReady, managerHome, mcpEndpoint, newConnection, prepareManagerAccess,
   readConnection, workerHome, writeAuthority,
 } from "./desktop-setup-runtime.mjs";
 import {
@@ -102,12 +102,14 @@ async function inspect(problem = null, verifiedProviders = false, guidedProblem 
   const manual = externalWorkspace();
   const state = manual ? undefined : await readConnection(root);
   const codex = manual ? Promise.resolve({ found: false }) : detectCodex(state);
-  const [hermes, systemNodeVersion, axiomReady, installedTools, providers, hermesCodex, likelyProjects] = await Promise.all([
+  const [hermes, systemNodeVersion, axiomReady, installedTools, providers, hermesCodex, likelyProjects, managedMcp] = await Promise.all([
     nativeHermesHome().then((home) => inspectHermes(root, state, home)), systemNode(), policyInstalled(bundledPolicy),
     installedAgentTools(), manual ? [] : codex.then(({ sharedHome }) =>
       setupProviderOptions(fetch, !state?.prepared || state.sharedCodexHome === sharedHome ? sharedHome : undefined,
-        providerHomes(state))), codex, likelyWorkspaceProjects(),
+        providerHomes(state))), codex, likelyWorkspaceProjects(), inspectManagedMcpStartup(root, state),
   ]);
+  const mcpProblem = ["legacy", "stale", "blocked"].includes(managedMcp)
+    ? "Praxis could not verify the current managed Manager service. Review the existing service and retry." : null;
   const installed = Boolean(state?.prepared);
   const selectedRuntime = !installed || hermes.launcher === state.binary ? hermes : null;
   const hermesWorkerRuntime = manual ? null : await inspectWorkerRuntime(state, selectedRuntime);
@@ -133,12 +135,12 @@ async function inspect(problem = null, verifiedProviders = false, guidedProblem 
     hermesReady: hermes.ready, hermesUpdateRequired: hermes.updateRequired, hermesWorkerRuntime,
     hermesCodexSignIn: hermesCodex.found,
     axiomRequired: settings.policy.axiomEnabled, axiomReady, managerProfile, managerReady: installed,
-    workerProfile, workerReady: installed && state.installWorker, localAccessReady: installed && !repairPolicy,
+    workerProfile, workerReady: installed && state.installWorker, localAccessReady: installed && !repairPolicy && !mcpProblem,
     managerModelReady, workerModelReady, likelyProjects,
     provider, installedTools, providers, agentImport, linkedAgentImport,
     useLinkedAgentImport: Boolean(state?.sharedCodexHome), agentImportReceipt, manual,
     guidedWorker: guidedWorker && guidedProblem ? { ...guidedWorker, problem: guidedProblem } : guidedWorker,
-    problem: problem ?? (!guidedWorker ? guidedProblem : null) ?? policyProblem ?? (state && await readLocalFile(profileConnectionReceipt(root))
+    problem: problem ?? (!guidedWorker ? guidedProblem : null) ?? policyProblem ?? mcpProblem ?? (state && await readLocalFile(profileConnectionReceipt(root))
       ? "The previous connection update was interrupted. Approve Setup or a connection update to restore it." : null),
   };
 }

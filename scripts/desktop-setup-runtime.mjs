@@ -24,6 +24,7 @@ import { hermesEnvironment } from "./hermes-profile-setup.mjs";
 import { installedWorkerReporting, profileConnectionReceipt, readLocalFile, workerProfile, writeLocalFile } from "./desktop-setup-profiles.mjs";
 import { ownsSharedCodexProfile, sharedCodexProfileDirectory } from "./desktop-setup-shared-codex.mjs";
 import { managedManagerActivation } from "./desktop-manager-activation.mjs";
+import { managedMcpPackage, observeManagedMcp, recoverIdleManagedMcp, waitForManagedMcp, withManagedMcpStartup } from "./desktop-setup-mcp.mjs";
 
 const managerPrincipal = "principal_praxis_manager";
 const workerPrincipal = "principal_praxis_worker";
@@ -149,24 +150,23 @@ export async function writeAuthority(root, state, addWorker = false) {
     throw new Error("The managed authority file does not match these profiles.");
   }
   // A legacy manager-only server reads its grants at startup. Avoid restarting a service with work in progress.
-  if (await mcpAvailable(state)) throw new Error("The manager-only authority is currently in use.");
+  const service = await observeManagedMcp({ endpoint: mcpEndpoint(state), credential: state.manager.mcp });
+  if (service.state !== "absent") throw new Error("The manager-only authority is currently in use.");
   await writeLocalFile(file, JSON.stringify(mcpAuthoritySchema.parse({ ...prior, grants: [...prior.grants, ...missing] })) + "\n");
 }
 
-async function mcpAvailable(state) {
+function managedMcpObservation(root, state, expected, board) {
+  return observeManagedMcp({ endpoint: mcpEndpoint(state), credential: state.manager.mcp, expected,
+    binding: managerOwnerBinding(join(root, "authority.json"), join(root, "operations.sqlite"), board, managerPrincipal),
+    key: digest(state.operatorToken) });
+}
+
+export async function inspectManagedMcpStartup(root, state) {
+  if (!state?.prepared || !state.managerModelReady) return;
   try {
-    const response = await fetch(mcpEndpoint(state), {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(700),
-      headers: { authorization: "Bearer " + state.manager.mcp, "content-type": "application/json",
-        accept: "application/json, text/event-stream" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {
-        protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "praxis-desktop", version: "1" },
-      } }),
-    });
-    if (!response.ok) { await response.body?.cancel(); return false; }
-    const value = await response.json();
-    return value.result?.serverInfo?.name === "praxis";
-  } catch { return false; }
+    const board = managedKanbanEnvironment(root, state, state.binary).PRAXIS_KANBAN_WORKTREE_IDENTITY;
+    return (await managedMcpObservation(root, state, await managedMcpPackage(), board)).state;
+  } catch { return "blocked"; }
 }
 
 export async function managedPolicyReady(root, state) {
@@ -331,6 +331,8 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
   const kanban = managedKanbanEnvironment(root, state, binary, releaseRoot ?? process.env.PRAXIS_KANBAN_HERMES_RELEASE_ROOT);
   const authority = join(root, "authority.json");
   const operatorDigest = digest(state.operatorToken);
+  const mcpPackage = await managedMcpPackage();
+  const observeMcp = (connection = state) => managedMcpObservation(root, connection, mcpPackage, kanban.PRAXIS_KANBAN_WORKTREE_IDENTITY);
   const ownerBinding = managerOwnerBinding(authority, join(root, "operations.sqlite"), kanban.PRAXIS_KANBAN_WORKTREE_IDENTITY, managerPrincipal);
   const activation = managedManagerActivation({ root, home: managerHome(root), state, origin: managerOrigin(state),
     endpoint: mcpEndpoint(state), principalId: managerPrincipal, sharedOwner, parseAuthority: value => mcpAuthoritySchema.parse(value),
@@ -352,25 +354,66 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
     },
   });
   const activating = activation?.pending();
-  // Apply defaults to the managed profile without interrupting its running gateway.
-  if (!activating && !dispatcherPlacement.pending) await prepareManagerAccess(root, state, binary).catch(() => {});
-  const guarded = dispatcherPlacement.pending || await Promise.all(managedGatewayHomes(root, state).map(disableManagedAutoDecomposition)).then(() => true, () => false);
+  const firstObservation = await observeMcp();
+  const canPrepareProfiles = ["absent", "current"].includes(firstObservation.state);
+  const gatewayHomes = managedGatewayHomes(root, state);
+  // An unverified listener cannot authorize preparation of the currently serving native profiles.
+  if (canPrepareProfiles && !activating && !dispatcherPlacement.pending) await prepareManagerAccess(root, state, binary).catch(() => {});
+  const guarded = dispatcherPlacement.pending || await Promise.all(gatewayHomes.map(async home => {
+    if (canPrepareProfiles) {
+      await disableManagedAutoDecomposition(home);
+      return true;
+    }
+    const config = await readLocalFile(join(home, "config.yaml"));
+    return config !== undefined && parse(config, { maxAliasCount: 0, logLevel: "silent" })?.kanban?.auto_decompose === false;
+  })).then(results => results.every(Boolean), () => false);
   const access = {
     PRAXIS_MCP_CONFIG_FILE: authority,
     PRAXIS_HERMES_ORIGIN: managerOrigin(state),
     PRAXIS_HERMES_API_KEY: state.manager.gateway,
     PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID: managerPrincipal,
   };
+  const environment = { ...access, ...kanban, PRAXIS_MANAGED_HOME: root,
+    PRAXIS_MCP_PORT: String(state.mcpPort), PRAXIS_MANAGED_REPORTING: "1" };
+  async function verifiedStartup() {
+    return JSON.stringify(await readConnection(root)) === JSON.stringify(state) &&
+      (await managedMcpPackage())?.build === mcpPackage?.build;
+  }
+  async function recoverPreviousMcp(peer) {
+    if (process.platform !== "win32" || !["legacy", "stale"].includes(peer.state) || !state.sharedCodexHome ||
+        !state.installWorker || !state.workerModelReady || !releaseRoot || activating || dispatcherPlacement.pending) return false;
+    const runtime = approvedDispatcherWorkerRuntime(root, state);
+    if (runtime === null) return false;
+    const python = await hermesPython(state.sharedCodexHome, [binary]);
+    if (!python) return false;
+    const verifiedProfiles = () => Promise.all([state.managerProfile, workerProfile].map(profile => ownsSharedCodexProfile(state, profile)));
+    if (!(await verifiedProfiles()).every(Boolean)) return false;
+    const board = { home: state.sharedCodexHome, boardHome: managerHome(root), profiles: { manager: state.managerProfile, worker: workerProfile },
+      ports: { manager: state.manager.port, worker: state.worker.port }, ...(runtime && { workerRuntime: runtime }) };
+    const { PRAXIS_HERMES_API_KEY: _dynamicGatewayKey, ...ownerEnvironment } = environment;
+    return recoverIdleManagedMcp({ root, state, python, releaseRoot, board, environment: ownerEnvironment, key: operatorDigest, observed: peer, observe: observeMcp,
+      async verify() {
+        return await verifiedStartup() && (await verifiedProfiles()).every(Boolean) &&
+          !activation?.pending() && !desktopDispatcherPlacement(root, state).pending &&
+          approvedDispatcherWorkerRuntime(root, state)?.identity === runtime?.identity;
+      },
+    });
+  }
   // These detached services can serve ongoing Hermes work after the window closes.
   void (async () => {
-    if (!await mcpAvailable(state)) {
-      const cli = fileURLToPath(new URL("../app/dist/managed-mcp.js", import.meta.url));
-      launch(process.execPath, guarded ? [cli, "--qualify-workers"] : [cli], {
-        ...hermesEnvironment(managerHome(root)), ...access, ...kanban, PRAXIS_MANAGED_HOME: root,
-        PRAXIS_MCP_PORT: String(state.mcpPort), PRAXIS_MANAGED_REPORTING: '1',
+    const current = firstObservation.state === "current" || mcpPackage && await withManagedMcpStartup(root, async () => {
+      const peer = await observeMcp();
+      if (peer.state === "current") return true;
+      if (!await verifiedStartup()) return false;
+      if (peer.state !== "absent" && !await recoverPreviousMcp(peer)) return false;
+      if ((await observeMcp()).state !== "absent" || !await verifiedStartup()) return false;
+      launch(process.execPath, guarded ? [mcpPackage.entry, "--qualify-workers"] : [mcpPackage.entry], {
+        ...hermesEnvironment(managerHome(root)), ...environment, PRAXIS_MANAGED_MCP_KEY: operatorDigest,
         ...(activation && { PRAXIS_MANAGED_ACTIVATION_KEY: operatorDigest }),
       });
-    }
+      return waitForManagedMcp(observeMcp);
+    });
+    if (!current) return;
     if (activating || desktopDispatcherPlacement(root, state).pending) return;
     const home = (profile, dedicated) => sharedCodex ? sharedCodexProfileDirectory(state, profile) : dedicated;
     const kanbanHome = managerHome(root);
@@ -426,7 +469,7 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
     ready: async () => {
       if (activation?.pending()) return false;
       const current = activation ? await readConnection(root) : state;
-      return current ? mcpAvailable(current) : false;
+      return current ? (await observeMcp(current)).state === "current" : false;
     },
     async jiraAdmission(binding, expected) {
       const result = await readHeldJiraAdmission(root, binding, expected);
