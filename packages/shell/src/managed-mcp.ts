@@ -1,6 +1,8 @@
 import { isAbsolute, resolve } from "node:path";
 import { HermesKanban } from "@praxis/kanban";
 import { runPraxisMcp } from "@praxis/mcp/launch";
+import { settingsPath } from "@praxis/settings";
+import { readInstallationReports } from "./report-projection.js";
 import { readAuthoritativeDailyPlan } from "./daily-plan-dispatch.js";
 import { readDailyPlanInsight } from "./daily-plan-insight.js";
 import type { WorkerProfileAuthority } from "./manager-delegation.js";
@@ -25,5 +27,8 @@ await runPraxisMcp([], async ({ store, database, authorityFile, board: registere
     runtimeHome: process.env.PRAXIS_KANBAN_HERMES_RUNTIME_HOME });
   if (board.worktreeBoard !== registered.identity) return;
   const workers = process.argv[2] === "--qualify-workers" ? setup.managedWorkerAuthority(root, state, executable, releaseRoot) : undefined;
-  return (workspaceId) => readDailyPlanInsight(store, workspaceId, () => readAuthoritativeDailyPlan(store, database, board, workers));
+  return {
+    readDailyPlan: workspaceId => readDailyPlanInsight(store, workspaceId, () => readAuthoritativeDailyPlan(store, database, board, workers)),
+    readInstallationReports: (days, metrics) => readInstallationReports(store, settingsPath(), days, metrics),
+  };
 });

@@ -300,7 +300,8 @@ export function previewDailyDispatch(store: OperationalStore, database: string, 
       id, title, lane, decision, reason, finish, carry, ...journals.get(id)!,
     })),
   } : undefined;
-  return { workspaceId: selected.id, view, opportunities, enabled: authority.enabled, journal };
+  return { workspaceId: selected.id, view, opportunities, enabled: authority.enabled, journal,
+    window: { workspaceId: selected.id, opensAt: authority.opensAt, closesAt: authority.closesAt } };
 }
 
 export type DailyDispatchDraft = NonNullable<ReturnType<typeof previewDailyDispatch>>["opportunities"][number];

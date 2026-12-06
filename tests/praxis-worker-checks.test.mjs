@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, lstatSync, readdirSync, symlinkSync, renameSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, lstatSync, readdirSync, realpathSync, symlinkSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 
@@ -21,6 +24,172 @@ test('captured input binds approved changed bytes and refuses source drift', {sk
   // An unprovisioned build cache is outside this approval, even at checkout root.
   mkdirSync(join(root, 'node_modules')); writeFileSync(join(root,'node_modules','generated.js'),'unapproved');
   assert.throws(() => checkpointInput(root,base,['test.js']));
+});
+
+function prepareCheckpointCheckout() {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'prepared-clean-')));
+  const cleanup = () => rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+  const id = 'a'.repeat(64);
+  const repo = join(root, 'repo');
+  const worktreeRoot = join(root, 'praxis', 'worktrees');
+  const path = join(worktreeRoot, 'worker_' + id);
+  const branch = 'praxis/worker/' + id;
+  mkdirSync(repo);
+  mkdirSync(worktreeRoot, { recursive: true });
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid',
+    '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8' }).trim();
+  git(repo, 'init', '-q');
+  writeFileSync(join(repo, 'fixture.txt'), 'approved base');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-qm', 'approved base');
+  git(repo, 'worktree', 'add', '-qb', branch, path);
+  const revision = git(path, 'rev-parse', 'HEAD');
+  const anchor = (directory) => {
+    const stat = lstatSync(directory, { bigint: true });
+    return createHash('sha256').update([stat.dev, stat.ino, stat.birthtimeNs].join('/')).digest('hex');
+  };
+  const admin = resolve(readFileSync(join(path, '.git'), 'utf8').trimEnd().slice(8));
+  const record = { id: 'worker_' + id, path, branch,
+    source: { revision, workspaceRoot: root, worktreeRoot, worktreeRootAnchor: anchor(worktreeRoot), repositoryAnchor: anchor(join(repo, '.git')) },
+    staged: { rootAnchor: anchor(path), gitAnchor: anchor(admin) } };
+  return { root, repo, path, record, anchor, git, cleanup };
+}
+
+test('clean checkpoint attests an approved index and physical checkout', { skip: process.platform !== 'win32' }, async t => {
+  const { capturePreparedInput } = await import('../packages/mcp/src/worker-checkpoint.ts');
+  const { path, record, git, cleanup } = prepareCheckpointCheckout();
+  t.after(cleanup);
+  const paths = ['fixture.txt'];
+  const clean = () => capturePreparedInput(record, paths, 'clean');
+  const observed = clean();
+  assert.deepEqual(observed.paths, []);
+  assert.match(observed.digest, /^[0-9a-f]{64}$/);
+  assert.throws(() => capturePreparedInput(record, paths), 'legacy changed-input capture still requires a change');
+
+  const file = join(path, 'fixture.txt');
+  writeFileSync(file, 'changed');
+  assert.throws(clean, 'an unstaged owned change is not clean');
+  assert.deepEqual(capturePreparedInput(record, paths).paths, ['fixture.txt']);
+  git(path, 'add', 'fixture.txt');
+  writeFileSync(file, 'approved base');
+  assert.throws(clean, 'a staged-only owned change is not clean');
+  git(path, 'reset', '-q', 'HEAD', '--', 'fixture.txt');
+  writeFileSync(join(path, 'untracked.txt'), 'unapproved');
+  assert.throws(clean, 'an untracked file is not clean');
+  rmSync(join(path, 'untracked.txt'));
+  assert.deepEqual(clean(), observed);
+});
+
+test('clean checkpoint stays bound to the exact active reporting request', { skip: process.platform !== 'win32' }, async t => {
+  const { createPraxisMcpServer } = await import('@praxis/mcp');
+  const { OperationalStore } = await import('@praxis/state');
+  const { root, repo, path, record, anchor, cleanup } = prepareCheckpointCheckout();
+  const storePath = join(root, 'operations.sqlite');
+  const store = new OperationalStore(storePath);
+  const evidence = new DatabaseSync(storePath, { readOnly: true });
+  const board = new DatabaseSync(join(root, 'kanban.db'));
+  const server = createPraxisMcpServer({ store, managedReporting: true, managedBoard: { home: root, slug: 'default' },
+    grants: [{ principalId: 'principal_unrelated_fixture', tokenDigest: 'b'.repeat(64), taskIds: [], sessions: [], actionKinds: [] }] });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    evidence.close();
+    board.close();
+    store.close();
+    cleanup();
+  });
+  const workspaceId = 'workspace_checkpoint';
+  const foreignWorkspace = 'workspace_foreign_checkpoint';
+  const foreign = mkdtempSync(join(tmpdir(), 'foreign-checkpoint-'));
+  t.after(() => rmSync(foreign, { recursive: true, force: true, maxRetries: 3 }));
+  for (const [id, folder] of [[foreignWorkspace, foreign], [workspaceId, root]]) {
+    const workspace = { name: id, root: folder, kind: 'work', mode: 'existing' };
+    store.workspaces.register(store.workspaces.beginPreparation(workspace), { ...workspace, schemaVersion: 1, id,
+      onboarding: { discovery: 'ready', managerInit: 'skipped' } });
+  }
+  store.workspaces.registerRepositories(workspaceId, [{ path: repo, label: 'Fixture', alias: 'fixture',
+    repositoryAnchor: record.source.repositoryAnchor, checkoutAnchor: record.source.repositoryAnchor,
+    checkoutRootAnchor: anchor(repo), remoteKey: null }]);
+  const [{ id: repositoryId, checkouts: [{ id: checkoutId }] }] = store.workspaces.repositoriesFor(workspaceId);
+  const digest = value => createHash('sha256').update(value).digest('hex');
+  const profile = { name: 'fixture-worker', provider: 'fixture', model: 'fixture', identity: 'fixture' };
+  const token = 'isolated-clean-checkpoint-managed-reporting-bearer';
+  const task = { schemaVersion: 1, id: 'task_clean_checkpoint', title: 'Verify clean checked-out input' };
+  const session = { schemaVersion: 1, id: 'session_clean_checkpoint', taskId: task.id };
+  const requestId = 'event_delegate_clean_checkpoint';
+  const actorId = 'principal_praxis_local_delegation';
+  const action = { schemaVersion: 1, id: 'action_clean_checkpoint', kind: 'task.delegate', target: { kind: 'task', id: task.id } };
+  const checkout = store.workspaces.registeredCheckout(workspaceId, repositoryId, checkoutId);
+  const source = { ...record.source, workspaceId, repositoryId, checkoutId, path: repo, checkoutAnchor: checkout.checkoutAnchor,
+    checkoutRootAnchor: checkout.checkoutRootAnchor, base: 'refs/heads/main' };
+  const delegation = { workspaceId, taskId: task.id, sessionId: session.id, requestId, repositoryId, checkoutId,
+    inputDigest: digest('clean fixture'), title: task.title, base: source.base, revision: source.revision,
+    checkoutIdentity: digest(JSON.stringify(checkout)), ownedPaths: ['fixture.txt'], profile, brief: 'Verify the exact clean worktree.' };
+  const mode = 'on_demand';
+  const scopeDigest = digest(JSON.stringify(store.workerWorktrees.scopeDigestInput({ requestId, action, actorId },
+    { ...delegation, assignee: profile.name }, task, session, source, 'default', mode, 1)));
+  const card = 't_12345678';
+  const worktree = { ...record, source, requestId, taskId: task.id, sessionId: session.id, scopeDigest, board: 'default',
+    assignee: profile.name, preparation: 'ready', dispatch: 'unsubmitted', retention: 'active',
+    projectReadiness: { mode, status: 'prepared', detail: 'Fixture ready', phases: [] } };
+  store.recordTask(task);
+  store.recordSession(session);
+  store.managerDelegations.selectProfile(workspaceId, profile);
+  store.managerDelegations.insert(delegation);
+  const event = { schemaVersion: 1, occurredAt: '2026-12-05T00:00:00.000Z' };
+  store.appendEvent({ ...event, id: requestId, kind: 'action.requested', subject: action.target,
+    details: { type: 'action_request', action, actorId } });
+  const approval = { schemaVersion: 1, id: 'approval_clean_checkpoint', actionId: action.id };
+  for (const transition of [
+    { stage: 'evaluation', value: { mode: 'approval', approval, scopeDigest, expiresAt: '2027-01-01T00:00:00.000Z' } },
+    { stage: 'decision', value: { kind: 'approve', scopeDigest, approvalId: approval.id } },
+    { stage: 'settlement', value: { outcome: 'resolved', native: { schemaVersion: 1, taskId: task.id, sessionId: session.id,
+      status: 'queued', output: { availability: 'unavailable', reason: 'Output is still pending.' } } } },
+  ]) store.appendEvent({ ...event, id: 'event_clean_' + transition.stage, kind: 'action.' + transition.stage,
+    subject: { kind: 'action', id: action.id }, details: { type: 'action_lifecycle', requestId, actionId: action.id, transition } });
+  assert(store.workerWorktrees.reserve(worktree));
+  assert(store.workerWorktrees.reserveReporting(requestId, profile.identity, digest(token)));
+  store.workerWorktrees.advance(store.workerWorktrees.find(record.id), { dispatch: 'queued', native: { taskId: card } });
+  board.exec(`CREATE TABLE tasks (id, status, assignee, workspace_kind, workspace_path, current_run_id, claim_lock, claim_expires, worker_pid, idempotency_key);
+    CREATE TABLE task_runs (id, task_id, status, outcome, ended_at, worker_pid, claim_lock);
+    CREATE TABLE task_events (kind, task_id, run_id, payload);`);
+  board.prepare(`INSERT INTO tasks VALUES (?, 'running', ?, 'dir', ?, 1, 'fixture-claim', NULL, NULL, ?)`).run(card, profile.name, path, record.id);
+  board.prepare(`INSERT INTO task_runs VALUES (1, ?, 'running', NULL, NULL, NULL, 'fixture-claim')`).run(card);
+  const endpoint = `http://127.0.0.1:${server.address().port}/mcp`;
+  const headers = { authorization: `Bearer ${token}`, accept: 'application/json, text/event-stream', 'content-type': 'application/json' };
+  const capture = async () => (await (await fetch(endpoint, { method: 'POST', headers,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
+      name: 'capture_checkpoint', arguments: { sessionId: session.id, check: 'clean' },
+    } }) })).json()).result.structuredContent;
+  const clean = await capture();
+  assert.deepEqual(clean, { kind: 'host_clean_observation', check: 'clean', sessionId: session.id, runId: '1',
+    base: source.revision, digest: clean.digest, clean: true });
+  assert.match(clean.digest, /^[0-9a-f]{64}$/);
+  assert.equal(evidence.prepare('SELECT COUNT(*) AS count FROM worker_checkpoint').get().count, 0);
+
+  store.workspaces.select(foreignWorkspace);
+  assert.equal((await capture()).code, 'unavailable');
+  store.workspaces.select(workspaceId);
+  const duringAuthorityRead = async (change, at = 2) => {
+    const find = store.managerDelegations.request.bind(store.managerDelegations);
+    let reads = 0;
+    const mocked = t.mock.method(store.managerDelegations, 'request', id => {
+      if (++reads === at) change();
+      return find(id);
+    });
+    try { return await capture(); }
+    finally { mocked.mock.restore(); }
+  };
+  assert.equal((await duringAuthorityRead(() => board.exec('UPDATE tasks SET current_run_id=2; UPDATE task_runs SET id=2;'))).code, 'unavailable');
+  board.exec('UPDATE tasks SET current_run_id=1; UPDATE task_runs SET id=1;');
+  const file = join(path, 'fixture.txt');
+  assert.equal((await duringAuthorityRead(() => writeFileSync(file, 'changed during native read'))).code, 'unavailable');
+  writeFileSync(file, 'approved base');
+  assert.deepEqual(await capture(), clean);
+  assert.equal((await duringAuthorityRead(() => store.workerWorktrees.releaseReporting(requestId), 3)).code, 'forbidden');
+  assert.equal((await fetch(endpoint, { method: 'HEAD', headers })).status, 401);
 });
 
 const command = fileURLToPath(new URL('../scripts/praxis-worker-checks.mjs', import.meta.url));
