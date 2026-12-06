@@ -196,7 +196,7 @@ interface Options {
   requestPreparedWorkerReview?: RequestPreparedWorkerReview;
   managedQuestions?: ManagedQuestionTools;
   requestWorkspaceStorageReview?: (input: { workspaceId: WorkspaceId; receiptId: ReturnType<typeof operationIdSchema.parse>;
-    manager: WorkerReviewManager }, authorize: () => void) => StorageReviewReceipt | undefined;
+    manager: WorkerReviewManager }, authorize: () => void) => Promise<StorageReviewReceipt | undefined> | StorageReviewReceipt | undefined;
   readDailyPlan?: (workspaceId: WorkspaceId) => Promise<Record<string, unknown> | undefined>;
   readInstallationReports?: (days: ReportDays, metrics: ReportMetric[]) => Promise<Record<string, unknown>>;
 }
@@ -496,11 +496,11 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
       description: "Request operator review for one bounded observation of the selected workspace's storage. No files are changed.",
       inputSchema: z.strictObject({ workspaceId: workspaceIdSchema, submissionId: eventIdSchema }),
       annotations: { destructiveHint: false, idempotentHint: true },
-    }, ({ workspaceId, submissionId }) => answer(() => {
+    }, ({ workspaceId, submissionId }) => answer(async () => {
       authorizeWorkspace(workspaceId);
       const manager = { principalId: grant.principalId, grantDigest: workerReviewGrantDigest(grant) };
       const receiptId = operationIdSchema.parse("operation_storage_review_" + workerReviewGrantDigest([manager, workspaceId, submissionId]));
-      const review = requestWorkspaceStorageReview({ workspaceId, receiptId, manager }, authorize);
+      const review = await requestWorkspaceStorageReview({ workspaceId, receiptId, manager }, authorize);
       if (!review) throw new ToolError("unavailable", "The workspace observation review could not be recorded.");
       return review;
     }));
