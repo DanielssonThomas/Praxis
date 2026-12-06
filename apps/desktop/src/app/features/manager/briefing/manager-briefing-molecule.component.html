@@ -1,0 +1,19 @@
+@if (view(); as briefing) {
+  <section aria-label="Manager briefing">
+    <h2>{{ briefing.reason === "new_day" ? "New day briefing" : "Welcome back" }}</h2>
+    <p>{{ briefing.day }} · {{ briefing.zone }} · {{ briefing.handover.repositoryCount }} repositories · Workspace {{ briefing.handover.initialization }}</p>
+    @if (briefing.proposal; as proposal) {
+      <p>{{ proposal.ticketId }}</p>
+      <strong>{{ proposal.title }}</strong>
+      <p>Available until <time [attr.datetime]="proposal.expiresAt">{{ expiry(proposal.expiresAt, briefing.zone) }}</time></p>
+      @if (proposal.generation && receipt()?.proposalId !== proposal.proposalId) {
+        <button praxisButton type="button" [disabled]="busy()" (click)="confirm()">Yes, request review</button>
+        <button praxisButton type="button" [disabled]="busy()" (click)="dismiss(proposal.proposalId)">Not now</button>
+      }
+    }
+    @if (notice()) { <p role="status">{{ notice() }}</p> }
+    @if (receipt(); as review) {
+      <button praxisButton type="button" (click)="activity.open('request', review.requestId)">Open request in Activity</button>
+    }
+  </section>
+}

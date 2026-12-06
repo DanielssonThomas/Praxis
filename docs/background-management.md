@@ -51,6 +51,8 @@ Run `npm test` for claim, retry and failure cases. After building, set `PRAXIS_H
 
 ## Request Activity review for an exact briefing proposal
 
+Open Manager when a briefing is due to see the workspace handover and proposed ticket. Choose **Yes, request review** on that ticket, then **Open request in Activity** to review the exact request.
+
 Pass the displayed `proposalId`, `previewId` and `generation` to the authenticated local `POST /api/manager/briefing/confirm` route with `decision` set to `"yes"`. Praxis returns the request ID for the existing Activity review. Activity owns the separate decision that can authorize execution.
 
 Resend the same confirmation to recover an already recorded receipt in the same foreground scope, including after a host restart. A changed Manager grant, workspace, Daily plan or expired proposal requires a fresh briefing before creating a review. Ordinary Manager chat continues to use its conversation route.

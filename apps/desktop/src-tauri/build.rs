@@ -25,6 +25,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "unlock_manager",
         "manager_catalog",
         "manager_dispatcher_transfer",
+        "read_manager_briefing",
+        "confirm_manager_briefing",
         "manager_workflow",
         "manager_delegation",
         "lock_manager",
