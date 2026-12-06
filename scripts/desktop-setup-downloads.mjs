@@ -226,7 +226,11 @@ try {
 
 function verifiedExtraction(archive, tar, destination) {
   const options = { timeout: 120_000, windowsHide: true };
-  if (process.platform !== "win32" || basename(archive) !== "uv.zip") return run(tar, ["-xf", "-", "-C", destination], options);
+  if (process.platform !== "win32" || basename(archive) !== "uv.zip") {
+    // GNU tar cannot infer gzip compression from stdin as it can from a named archive.
+    const extract = archive.endsWith(".tar.gz") ? "-xzf" : "-xf";
+    return run(tar, [extract, "-", "-C", destination], options);
+  }
   const powershell = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   return run(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(extractWindowsUv, "utf16le").toString("base64")],
     { ...options, env: { ...process.env, PRAXIS_UV_EXTRACT_DIRECTORY: destination } });
