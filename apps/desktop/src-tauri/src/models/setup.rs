@@ -59,6 +59,7 @@ pub(crate) struct HermesWorkerRuntimeReview {
 #[serde(rename_all = "camelCase")]
 pub(crate) enum HermesWorkerRuntimeStatus {
     Unavailable,
+    Retained,
     Staged,
     Active,
 }
