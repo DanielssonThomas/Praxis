@@ -1,4 +1,6 @@
-import type { KanbanIssueTarget, KanbanTask } from "../../../generated/desktop-ipc";
+import type { KanbanExecutionRequest, KanbanIssueTarget, KanbanTask } from "../../../generated/desktop-ipc";
+
+export type ClosePreview = Extract<KanbanExecutionRequest, { kind: "close_preview" }>;
 
 export type KanbanStage = "loading" | "setup" | "locked" | "ready" | "unavailable";
 

@@ -348,7 +348,7 @@ for (const view of Object.keys(views)) {
 test("a direct route waits for its existing managed connection during startup", async (t) => {
   const route = "#/reports";
   const page = await start(t, "workspace-reopen-while-starting", route, { connection: "unavailable" });
-  await page.getByText("Checking workspace access…", { exact: true }).waitFor();
+  await page.getByText("Checking workspace accessÃ¢â‚¬Â¦", { exact: true }).waitFor();
   assert.equal(await page.getByRole("heading", { name: "Setup", exact: true }).count(), 0);
   await page.waitForFunction(() => window.workspaceFixture.statusChecks > 1);
   await page.waitForFunction(() => window.workspaceFixture.diagnosticsCalls > 0);
@@ -413,7 +413,7 @@ test("Overview holds its route and automatically reopens the same workspace afte
   await navigate(page, "Activity");
   await content(page, "Activity").waitFor();
   await page.evaluate(() => window.workspaceFixture.disconnectManager());
-  await page.getByText("Reconnecting to the Hermes Manager…", { exact: true }).waitFor({ timeout: 5000 });
+  await page.getByText("Reconnecting to the Hermes ManagerÃ¢â‚¬Â¦", { exact: true }).waitFor({ timeout: 5000 });
   assert.equal(new URL(page.url()).hash, route);
   await page.getByRole("heading", { level: 1, name: "Overview", exact: true }).waitFor();
   assert.equal(await content(page, "Overview").count(), 0);
@@ -433,7 +433,7 @@ for (const workspace of ["workspace_other", null]) test(
   await content(page, "Overview").waitFor();
   await page.waitForFunction(() => window.workspaceFixture.statusChecks > 1);
   await page.evaluate(() => window.workspaceFixture.disconnectManager());
-  await page.getByText("Reconnecting to the Hermes Manager…", { exact: true }).waitFor({ timeout: 5000 });
+  await page.getByText("Reconnecting to the Hermes ManagerÃ¢â‚¬Â¦", { exact: true }).waitFor({ timeout: 5000 });
   await page.evaluate((selected) => window.workspaceFixture.restoreManagerConnection(selected), workspace);
   await page.getByRole("heading", { level: 1, name: "Setup", exact: true }).waitFor();
   assert.equal(await content(page, "Overview").count(), 0);
@@ -447,7 +447,7 @@ test("Overview discards a pending reconnect after the operator opens System heal
   await content(page, "Overview").waitFor();
   await page.waitForFunction(() => window.workspaceFixture.statusChecks > 1);
   await page.evaluate(() => window.workspaceFixture.disconnectManager());
-  await page.getByText("Reconnecting to the Hermes Manager…", { exact: true }).waitFor();
+  await page.getByText("Reconnecting to the Hermes ManagerÃ¢â‚¬Â¦", { exact: true }).waitFor();
   await page.evaluate(() => {
     window.workspaceFixture.delayWorkspaceRead();
     window.workspaceFixture.restoreManagerConnection();
@@ -472,7 +472,7 @@ test("Overview retries an unavailable workspace read while keeping protected con
   await content(page, "Overview").waitFor();
   await page.waitForFunction(() => window.workspaceFixture.statusChecks > 1);
   await page.evaluate(() => window.workspaceFixture.disconnectManager());
-  const reconnect = page.getByText("Reconnecting to the Hermes Manager…", { exact: true });
+  const reconnect = page.getByText("Reconnecting to the Hermes ManagerÃ¢â‚¬Â¦", { exact: true });
   await reconnect.waitFor();
   await page.evaluate(() => {
     window.workspaceFixture.failNextWorkspaceRead();
@@ -491,7 +491,7 @@ test("Overview retries its first workspace observation before a later Manager in
   await page.waitForFunction(() => window.workspaceFixture.workspaceReadFailures === 1);
   await page.waitForFunction(() => window.workspaceFixture.observedWorkspace, undefined, { timeout: 5000 });
   await page.evaluate(() => window.workspaceFixture.disconnectManager());
-  await page.getByText("Reconnecting to the Hermes Manager…", { exact: true }).waitFor({ timeout: 5000 });
+  await page.getByText("Reconnecting to the Hermes ManagerÃ¢â‚¬Â¦", { exact: true }).waitFor({ timeout: 5000 });
   await page.evaluate(() => window.workspaceFixture.restoreManagerConnection());
   await content(page, "Overview").waitFor();
 });
@@ -506,7 +506,7 @@ for (const code of ["unavailable", "denied"]) test(
   assert.equal(await content(page, "Overview").count(), 0);
   await page.evaluate(() => window.workspaceFixture.disconnectManager());
   if (code === "unavailable") {
-    await page.getByText("Reconnecting to the Hermes Manager…", { exact: true }).waitFor({ timeout: 5000 });
+    await page.getByText("Reconnecting to the Hermes ManagerÃ¢â‚¬Â¦", { exact: true }).waitFor({ timeout: 5000 });
     await page.evaluate(() => window.workspaceFixture.restoreManagerConnection());
     await content(page, "Overview").waitFor();
   } else {
@@ -519,7 +519,7 @@ test("Overview stops automatic recovery when device operator access disappears",
   await content(page, "Overview").waitFor();
   await page.waitForFunction(() => window.workspaceFixture.statusChecks > 1);
   await page.evaluate(() => window.workspaceFixture.disconnectManager());
-  await page.getByText("Reconnecting to the Hermes Manager…", { exact: true }).waitFor();
+  await page.getByText("Reconnecting to the Hermes ManagerÃ¢â‚¬Â¦", { exact: true }).waitFor();
   await page.evaluate(() => window.workspaceFixture.removeManagedAccess());
   await page.getByRole("heading", { level: 1, name: "Setup", exact: true }).waitFor();
   await page.evaluate(() => window.workspaceFixture.restoreManagerConnection());
@@ -661,7 +661,7 @@ for (const reopenBeforeGo of [false, true, "scan", "resume scan"]) test(
   if (reopenBeforeGo === "resume scan") {
     await enrollment.getByRole("textbox", { name: "Search folder 1" }).fill("C:/fixture/edited");
     await enrollment.getByRole("button", { name: "Scan selected folders" }).click();
-    await enrollment.getByText("Scanning the selected folders…").waitFor();
+    await enrollment.getByText("Scanning the selected foldersÃ¢â‚¬Â¦").waitFor();
     await page.reload();
     const root = enrollment.getByRole("textbox", { name: "Search folder 1" });
     await root.waitFor();
@@ -701,7 +701,7 @@ for (const reopenBeforeGo of [false, true, "scan", "resume scan"]) test(
     const root = enrollment.getByRole("textbox", { name: "Search folder 1" });
     const scan = enrollment.getByRole("button", { name: "Scan selected folders" });
     await scan.click();
-    await enrollment.getByText("Scanning the selected folders…").waitFor();
+    await enrollment.getByText("Scanning the selected foldersÃ¢â‚¬Â¦").waitFor();
     assert.deepEqual(await page.evaluate(() => window.discoveryFixture.roots), [["C:/fixture/workspace"]]);
     assert.equal(await scan.isDisabled(), true, "a pending scan disables another scan");
     await enrollment.getByRole("form", { name: "Select repository folders" }).dispatchEvent("submit");
@@ -711,7 +711,7 @@ for (const reopenBeforeGo of [false, true, "scan", "resume scan"]) test(
     await enrollment.getByText("1 folders inspected. 1 exclusions. 0 failures.").waitFor();
     await enrollment.getByText("Project", { exact: false }).first().waitFor();
     await enrollment.getByText("Excluded paths").click();
-    await enrollment.getByText("C:/fixture/node_modules · Generated folder").waitFor();
+    await enrollment.getByText("C:/fixture/node_modules Ã‚Â· Generated folder").waitFor();
     await root.fill("");
     await scan.click();
     await enrollment.getByText("Enter or choose a folder to scan, or defer discovery to continue later.").waitFor();
@@ -725,12 +725,12 @@ for (const reopenBeforeGo of [false, true, "scan", "resume scan"]) test(
     await page.evaluate(() => window.discoveryFixture.releaseScan());
     await enrollment.getByText("C:/fixture/edited/project", { exact: true }).waitFor();
     await enrollment.getByRole("checkbox", { name: /Project/ }).check();
-    await enrollment.getByText("Found: 1 · Already registered: 1").waitFor();
-    await enrollment.getByText("Skipped: 1 · Excluded: 1 · Inaccessible: 1").waitFor();
+    await enrollment.getByText("Found: 1 Ã‚Â· Already registered: 1").waitFor();
+    await enrollment.getByText("Skipped: 1 Ã‚Â· Excluded: 1 Ã‚Â· Inaccessible: 1").waitFor();
     await enrollment.getByRole("button", { name: "Retry inaccessible root: C:/fixture/repair" }).click();
     assert.deepEqual(await page.evaluate(() => window.discoveryFixture.roots.slice(2)), [["C:/fixture/repair"]]);
     await page.evaluate(() => window.discoveryFixture.releaseScan());
-    await enrollment.getByText("Skipped: 1 · Excluded: 1 · Inaccessible: 0").waitFor();
+    await enrollment.getByText("Skipped: 1 Ã‚Â· Excluded: 1 Ã‚Â· Inaccessible: 0").waitFor();
     assert.equal(await enrollment.getByRole("checkbox", { name: /Project/ }).isChecked(), true);
     await enrollment.getByRole("button", { name: "Register selected checkouts" }).click();
     await page.waitForFunction(() => window.discoveryFixture.registrations.length === 1);
@@ -862,7 +862,7 @@ test("a host timeout preserves verified Overview until the same workspace is rev
   assert.equal(new URL(page.url()).hash, "#/overview");
 });
 
-for (const view of ["Manager", "Kanban", "Reports", "Settings"]) test(
+for (const view of ["Manager", "Kanban", "Reports", "Settings", "Today"]) test(
   view + " resumes the same verified workspace after Manager returns", async t => {
     const route = "#/" + view.toLowerCase();
     const page = await start(t, "managed-route-recovery", route);
@@ -877,43 +877,60 @@ for (const view of ["Manager", "Kanban", "Reports", "Settings"]) test(
     assert.equal(new URL(page.url()).hash, route);
   });
 
-test("failed presentation dismissal keeps its request and offers recovery",async t=>{
-  const page=await start(t,"audit-dismiss","#/manager");
-  await page.evaluate(()=>window.workspaceFixture.present({target:"reports",submissionId:"audit",workspaceId:"workspace_fixture",reviewId:null},false));
-  const offer=page.getByRole("complementary",{name:"Manager presentation request"});
+test("failed dismissal keeps the request until a retry is acknowledged", async t => {
+  const page = await start(t, "presentation-dismiss-retry", "#/manager");
+  await page.evaluate(() => window.workspaceFixture.present({
+    target: "reports", submissionId: "fixture-dismiss", workspaceId: "workspace_fixture", reviewId: null,
+  }, false));
+  const offer = page.getByRole("complementary", { name: "Manager presentation request" });
   await offer.waitFor();
-  await page.evaluate(()=>{
-    const api=window.__TAURI_INTERNALS__, prior=api.invoke.bind(api);
-    api.invoke=async(command,args)=>{
-      if(command==="exchange_desktop_presentation" && args.operation.kind==="acknowledge")throw {code:"unavailable",message:"Try again."};
-      return prior(command,args)
+  await page.evaluate(() => {
+    const api = window.__TAURI_INTERNALS__;
+    const invoke = api.invoke.bind(api);
+    api.invoke = async (command, args) => {
+      if (command === "exchange_desktop_presentation" && args.operation.kind === "acknowledge") {
+        api.invoke = invoke;
+        throw { code: "unavailable", message: "Try again." };
+      }
+      return invoke(command, args);
     };
   });
-  await offer.getByRole("button",{name:"Dismiss"}).click();
+  const dismiss = offer.getByRole("button", { name: "Dismiss" });
+  await dismiss.click();
   await offer.getByRole("status").getByText(/dismiss/i).waitFor();
-  await offer.waitFor({timeout:4000});
-  assert.equal(await offer.getByRole("button",{name:"Dismiss"}).isVisible(),true);
+  await dismiss.click();
+  await offer.waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => window.workspaceFixture.presentationReceipts.at(-1)?.status), "dismissed");
 });
 
-test("native Setup offers recovery for a failed platform lookup",async t=>{
-  const page=await start(t,"audit-platform","#/manager");
-
-  await page.evaluate(()=>{
-    const api=window.__TAURI_INTERNALS__,prior=api.invoke.bind(api);
-    api.invoke=async(command,...args)=>{
-      if(command==="setup_environment")throw {code:"unavailable",message:"Platform lookup failed."};
-      return prior(command,...args);
+test("native Setup retries a failed platform lookup", async t => {
+  const page = await start(t, "setup-platform-recovery", "#/manager");
+  await page.evaluate(() => {
+    const api = window.__TAURI_INTERNALS__;
+    const invoke = api.invoke.bind(api);
+    api.invoke = async (command, ...args) => {
+      if (command === "setup_environment") {
+        api.invoke = invoke;
+        throw { code: "unavailable", message: "Platform lookup failed." };
+      }
+      return invoke(command, ...args);
     };
   });
-  await navigate(page,"Setup");
-  await page.getByRole("button",{name:"Advanced setup"}).click();
-  await page.getByRole("button",{name:"Hermes profile"}).click();
-  await page.getByRole("button",{name:"Retry platform detection"}).waitFor();
+  await navigate(page, "Setup");
+  await page.getByRole("button", { name: "Advanced setup" }).click();
+  await page.getByRole("button", { name: "Hermes profile" }).click();
+  await page.getByRole("button", { name: "Retry platform detection" }).click();
+  await page.getByText("Praxis detected Windows (x64).").waitFor();
 });
 
-test("an unavailable entry bundle leaves visible recovery instructions",async t=>{
-  const page=await start(t,"audit-entry","#/manager");
-  await page.route(/\/main-[^/]+\.js$/,route=>route.abort("failed"));
+test("an unavailable entry bundle leaves visible recovery instructions", async t => {
+  const page = await start(t, "entry-bundle-recovery", "#/manager");
+  const entry = /\/main-[^/]+\.js$/;
+  await page.route(entry, route => route.abort("failed"));
   await page.reload();
   await page.getByText(/reopen Praxis/i).waitFor();
+  await page.unroute(entry);
+  await page.reload();
+  await page.getByRole("textbox", { name: "Command", exact: true }).waitFor();
+  assert.equal(await page.locator("#startup-fallback").count(), 0);
 });
