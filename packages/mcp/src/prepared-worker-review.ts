@@ -32,8 +32,8 @@ export type RequestPreparedWorkerReview = (input: PreparedWorkerReviewInput, man
 
 export type ManagedQuestionTools = {
   bind(grant: McpGrant, sessionId: SessionId): WorkerQuestionScope | undefined;
-  readScope(grant: McpGrant, workspaceId: WorkspaceId, sessionId: SessionId): WorkerQuestionScope | undefined;
-  mayRead(grant: McpGrant, workspaceId: WorkspaceId, question: WorkerQuestionScope, sessionId: SessionId): boolean;
+  readScope(grant: McpGrant, workspaceId: WorkspaceId, sessionId: SessionId):
+    Promise<{ scope: WorkerQuestionScope; current(): boolean } | undefined>;
   delivery(questionId: EventId): "unresolved" | "queued" | "worker_acknowledged";
   mayAcknowledge(grant: McpGrant, sessionId: SessionId, replyId: EventId): boolean;
 };

@@ -326,6 +326,18 @@ export function managedSharedManagerOwner({ root, boardHome, state, binary, rele
 
     return {
       read,
+      retainDispatcher() {
+        const row = readJournal(root, installation);
+        if (row?.phase !== "complete") return;
+        const runtime = journalRuntime(root, state, row);
+        const retained = JSON.stringify(row);
+        return () => {
+          try {
+            const current = readJournal(root, installation);
+            return JSON.stringify(current) === retained && journalRuntime(root, state, current)?.identity === runtime?.identity;
+          } catch { return false; }
+        };
+      },
       acceptSuccessor: (previous, current) => current.binding === previous.binding &&
         current.incarnation !== previous.incarnation && current.intentOwner,
       async park(expected, verify) {

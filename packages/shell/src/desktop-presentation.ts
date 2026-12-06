@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
-import { desktopPresentationAllowed, desktopPresentationQuestion } from "@praxis/mcp";
+import { desktopPresentationAllowed, desktopPresentationQuestion, prepareDesktopPresentation, workerReviewGrantDigest } from "@praxis/mcp";
 import type { ManagedQuestionTools } from "@praxis/mcp";
 import { readSettings } from "@praxis/settings";
 import type { DesktopPresentationRequest } from "@praxis/state";
@@ -22,7 +22,7 @@ function send(response: ServerResponse, status: number, body: unknown) {
 }
 
 export function desktopPresentationRoutes(settings: string, workspaces: ReturnType<typeof workspaceRoutesFromEnv>,
-  connected: () => Promise<string>, questions?: Pick<ManagedQuestionTools, "mayRead">) {
+  connected: () => Promise<string>, questions?: Pick<ManagedQuestionTools, "readScope">) {
   const digest = process.env.PRAXIS_OPERATOR_TOKEN_DIGEST;
   if (!digest || !workspaces) return;
   const guard = localOperatorGuard(digest);
@@ -54,14 +54,27 @@ export function desktopPresentationRoutes(settings: string, workspaces: ReturnTy
       const { store, workspaceId, binding, verify, currentAuthority } = scope;
       const automatic = (await readSettings(settings)).display.autoPresent;
       verify();
-      const authorized = (actor: { principalId: string; tokenDigest: string }, candidate: DesktopPresentationRequest) => {
-        const grant = currentAuthority().find(({ principalId, tokenDigest }) => principalId === actor.principalId && tokenDigest === actor.tokenDigest);
-        return grant !== undefined && desktopPresentationAllowed(store, grant, candidate, questions);
-      };
       const presentation = store.desktopPresentation;
       // Prepare lazy owner tables before the presentation transaction revalidates a question.
       void store.workerWorktrees;
       void store.managerDelegations;
+      const currentGrant = (actor: { principalId: string; tokenDigest: string }) =>
+        currentAuthority().find(({ principalId, tokenDigest }) => principalId === actor.principalId && tokenDigest === actor.tokenDigest);
+      const question = presentation.questionForDesktop(desktop, workspaceId, binding, data.kind === "acknowledge" ? data.submissionId : undefined);
+      const preparedGrant = question && currentGrant(question.actor);
+      const preparedDigest = preparedGrant && workerReviewGrantDigest(preparedGrant);
+      const prepared = question && preparedGrant && await prepareDesktopPresentation(store, preparedGrant, question.input, questions);
+      verify();
+      const authorized = (actor: { principalId: string; tokenDigest: string }, candidate: DesktopPresentationRequest) => {
+        verify();
+        const grant = currentGrant(actor);
+        if (!grant) return false;
+        const direct = desktopPresentationAllowed(store, grant, candidate);
+        if (direct || candidate.target !== "worker_question") return direct;
+        if (!question || question.actor.principalId !== actor.principalId || question.actor.tokenDigest !== actor.tokenDigest ||
+            JSON.stringify(question.input) !== JSON.stringify(candidate)) return;
+        return preparedDigest === workerReviewGrantDigest(grant) && prepared?.() === true;
+      };
       if (data.kind === "poll") {
         const lease = presentation.poll(desktop, workspaceId, binding, authorized);
         if (lease) active = { desktop, release: () => presentation.leave(desktop) };
