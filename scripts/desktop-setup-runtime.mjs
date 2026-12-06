@@ -161,11 +161,19 @@ function managedMcpObservation(root, state, expected, board) {
     key: digest(state.operatorToken) });
 }
 
+async function resolveManagedRuntime(root, state) {
+  // Hermes PM can publish a new environment behind the persisted launcher.
+  const binary = await resolveHermesExecutable(state.binary);
+  const releaseRoot = await hermesPackageReleaseRoot(state.binary, binary);
+  const kanban = managedKanbanEnvironment(root, state, binary, releaseRoot ?? process.env.PRAXIS_KANBAN_HERMES_RELEASE_ROOT);
+  return { binary, releaseRoot, kanban };
+}
+
 export async function inspectManagedMcpStartup(root, state) {
   if (!state?.prepared || !state.managerModelReady) return;
   try {
-    const board = managedKanbanEnvironment(root, state, state.binary).PRAXIS_KANBAN_WORKTREE_IDENTITY;
-    return (await managedMcpObservation(root, state, await managedMcpPackage(), board)).state;
+    const { kanban } = await resolveManagedRuntime(root, state);
+    return (await managedMcpObservation(root, state, await managedMcpPackage(), kanban.PRAXIS_KANBAN_WORKTREE_IDENTITY)).state;
   } catch { return "blocked"; }
 }
 
@@ -367,9 +375,7 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
   const sharedCodex = state.sharedCodexHome !== undefined;
   if (sharedCodex && (!await ownsSharedCodexProfile(state, state.managerProfile) ||
       !await ownsSharedCodexProfile(state, workerProfile))) return;
-  // Hermes PM can publish a new environment between Praxis launches. Keep the persisted launcher stable.
-  const binary = await resolveHermesExecutable(state.binary);
-  const releaseRoot = await hermesPackageReleaseRoot(state.binary, binary);
+  const { binary, releaseRoot, kanban } = await resolveManagedRuntime(root, state);
   const startSharedGateway = (home, profile, credential, intent, verify, runtime) =>
     startGateway(runtime?.binary ?? binary, home, profile, credential, false, managerHome(root),
       { intent, verify, releaseRoot: runtime?.source ?? releaseRoot });
@@ -377,7 +383,6 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
   const transfer = managedDispatcherTransfer(dispatcher);
   const sharedOwner = managedSharedManagerOwner(dispatcher);
   const dispatcherPlacement = desktopDispatcherPlacement(root, state);
-  const kanban = managedKanbanEnvironment(root, state, binary, releaseRoot ?? process.env.PRAXIS_KANBAN_HERMES_RELEASE_ROOT);
   const authority = join(root, "authority.json");
   const operatorDigest = digest(state.operatorToken);
   const mcpPackage = await managedMcpPackage();
