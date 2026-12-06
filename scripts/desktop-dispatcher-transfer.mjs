@@ -28,6 +28,7 @@ function originalOwners(state) {
   }
   return {
     board: state.board,
+    ...(state.queue !== undefined && { queue: state.queue }),
     manager: { binding: manager.binding, incarnation: manager.incarnation },
     worker: { binding: worker.binding, incarnation: worker.incarnation, dispatch: worker.dispatch },
   };
@@ -88,6 +89,11 @@ export async function applyDispatcherTransfer({ id, scope, proof }, { journal, v
       authorize();
       requireEvidence(state && state.board === intent.owners.board &&
         state.manager.binding === intent.owners.manager.binding && state.worker.binding === intent.owners.worker.binding);
+      if (intent.phase !== "published" && intent.phase !== "complete") {
+        requireEvidence(intent.owners.queue === undefined
+          ? (state.claims?.dormant ?? 0) === 0
+          : state.queue === intent.owners.queue);
+      }
       for (const owner of [state.manager, state.worker]) {
         requireEvidence(owner.pause === undefined || owner.pause === id);
       }
