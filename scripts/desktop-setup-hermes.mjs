@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, realpath, rm, stat } from "node:fs/promises";
+import { lstat, mkdtemp, opendir, readdir, realpath, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
@@ -18,6 +18,8 @@ const windowsHermes = windows && process.env.LOCALAPPDATA && join(process.env.LO
 const runtimeRecord = (root) => join(root, "hermes-runtime.json");
 const workerRuntimeRecord = (root) => join(root, "hermes-worker-runtime.json");
 const pendingWorkerRuntime = (root) => join(root, "hermes-worker-runtime-pending.json");
+const maxSetupEntriesForArchiveLookup = 512;
+const maxHistoricalArchiveReceipts = 16;
 const minimumVersionParts = minimumHermesVersion.split(".").map(Number);
 
 export async function systemNode() {
@@ -198,6 +200,37 @@ async function readExternalStage(root, state, file) {
   } catch { /* An absent, changed or inaccessible candidate must be reviewed again. */ }
 }
 
+async function retainedArchiveReader(root, state, destination, previous) {
+  const receiptName = (record) => "hermes-worker-" + basename(record.folder.directory) + ".json";
+  const names = new Set(previous ? [receiptName(previous)] : []);
+  const history = [];
+  let scanned = 0;
+  for await (const entry of await opendir(root)) {
+    if (++scanned > maxSetupEntriesForArchiveLookup) {
+      history.length = 0;
+      break;
+    }
+    if (entry.isFile() && /^hermes-worker-hermes-runtime-[a-zA-Z0-9]{6}\.json$/.test(entry.name)) history.push(entry.name);
+  }
+  for (const name of history.sort().slice(0, maxHistoricalArchiveReceipts)) names.add(name);
+  const candidates = [];
+  for (const name of names) {
+    const file = join(root, name);
+    const record = await readExternalStage(root, state, file);
+    if (!record || record.binary !== null || receiptName(record) !== name ||
+        JSON.stringify(record.destination) !== JSON.stringify(destination)) continue;
+    const verifyOwner = async () => {
+      const current = await readExternalStage(root, state, file);
+      if (current?.proof !== record.proof) throw new Error("The retained Setup attempt changed.");
+      try { await lstat(reviewedHermesWorkerLauncher(record.folder.directory)); }
+      catch (error) { if (error.code === "ENOENT") return; throw error; }
+      throw new Error("The retained Setup attempt already has a launcher.");
+    };
+    candidates.push({ directory: record.folder.directory, verifyOwner });
+  }
+  return (name) => candidates.map(({ directory, verifyOwner }) => ({ archive: join(directory, name), verifyOwner }));
+}
+
 async function stageExternalWorkerRuntime(root, { approval, state }, progress) {
   const destination = await approveWorkerRuntimeDestination(root, state, approval);
   const matches = (entry) => entry && JSON.stringify(entry.destination) === JSON.stringify(destination);
@@ -212,6 +245,7 @@ async function stageExternalWorkerRuntime(root, { approval, state }, progress) {
       return binary;
     }
   }
+  const reuse = await retainedArchiveReader(root, state, destination, previous);
   // A new unique directory is the only external path the installer may populate.
   const directory = await mkdtemp(join(destination.directory, "hermes-runtime-"));
   const pending = externalRuntimeStageRecord(root, state, destination, directory);
@@ -219,7 +253,7 @@ async function stageExternalWorkerRuntime(root, { approval, state }, progress) {
   const validate = () => readExternalRuntimeStage(root, state, pending);
   await writeLocalFile(pendingWorkerRuntime(root), JSON.stringify(pending) + "\n", { beforeCommit: validate });
   if ((await readdir(directory)).length) throw new Error("The new runtime folder contains unowned files.");
-  const binary = await downloadHermes(directory, progress, validate);
+  const binary = await downloadHermes(directory, progress, validate, reuse);
   progress("verifyingHermes");
   const record = externalRuntimeStageRecord(root, state, destination, directory, binary);
   await publishExternalStage(root, state, record);

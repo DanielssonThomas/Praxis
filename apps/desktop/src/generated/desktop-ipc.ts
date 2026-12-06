@@ -31,6 +31,8 @@ export const commands = {
 	unlockManager: (token: string, options?: InvokeOptions) => typedError<ManagerHistory_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_manager", { token }, options)),
 	managerCatalog: (kind: ManagerCatalogKind, options?: InvokeOptions) => typedError<ManagerCatalogEntry[], WorkflowError>(__TAURI_INVOKE("manager_catalog", { kind }, options)),
 	managerDispatcherTransfer: (approval: DispatcherTransferApproval | null, options?: InvokeOptions) => typedError<DispatcherTransferView_Serialize, WorkflowError>(__TAURI_INVOKE("manager_dispatcher_transfer", { approval }, options)),
+	readManagerBriefing: (options?: InvokeOptions) => typedError<ManagerBriefing_Serialize, WorkflowError>(__TAURI_INVOKE("read_manager_briefing", undefined, options)),
+	confirmManagerBriefing: (request: BriefingConfirmation, options?: InvokeOptions) => typedError<BriefingReceipt, WorkflowError>(__TAURI_INVOKE("confirm_manager_briefing", { request }, options)),
 	managerWorkflow: (request: ManagerWorkflowRequest_Deserialize, options?: InvokeOptions) => typedError<ManagerWorkflowView_Serialize, WorkflowError>(__TAURI_INVOKE("manager_workflow", { request }, options)),
 	managerDelegation: (request: ManagerDelegationRequest_Deserialize, options?: InvokeOptions) => typedError<ManagerDelegationView_Serialize, WorkflowError>(__TAURI_INVOKE("manager_delegation", { request }, options)),
 	lockManager: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_manager", undefined, options),
@@ -219,6 +221,40 @@ export type ActivityWorkerMessageReview = {
 
 export type ApprovalReference = {
 	id: string,
+};
+
+export type BriefingConfirmation = { decision: "yes"; proposalId: string; previewId: string; generation: string };
+
+export type BriefingHandover = {
+	workspaceId: string,
+	repositoryCount: number,
+	initialization: string,
+};
+
+export type BriefingProposal = BriefingProposal_Serialize | BriefingProposal_Deserialize;
+
+export type BriefingProposal_Deserialize = {
+	title: string,
+	ticketId: string,
+	expiresAt: string,
+	generation?: string | null,
+	proposalId: string,
+	previewId: string,
+};
+
+export type BriefingProposal_Serialize = {
+	title: string,
+	ticketId: string,
+	expiresAt: string,
+	generation: string | null,
+	proposalId: string,
+	previewId: string,
+};
+
+export type BriefingReason = "new_day" | "inactivity";
+
+export type BriefingReceipt = {
+	requestId: string,
 };
 
 export type BudgetPreferences = BudgetPreferences_Serialize | BudgetPreferences_Deserialize;
@@ -1679,6 +1715,12 @@ export type KnowledgeWorkspace = {
 };
 
 export type ManagerAction = "inspect_task" | "inspect_worker" | "report_worker" | "request_action" | "search_web" | "read_web" | "read_file" | "search_files" | "edit_file" | "run_command" | "delegate" | "run_tool";
+
+export type ManagerBriefing = ManagerBriefing_Serialize | ManagerBriefing_Deserialize;
+
+export type ManagerBriefing_Deserialize = { availability: "current" } | { availability: "unconfigured" } | { availability: "briefing"; reason: BriefingReason; day: string; zone: string; handover: BriefingHandover; proposal?: BriefingProposal_Deserialize | null };
+
+export type ManagerBriefing_Serialize = { availability: "current" } | { availability: "unconfigured" } | { availability: "briefing"; reason: BriefingReason; day: string; zone: string; handover: BriefingHandover; proposal: BriefingProposal_Serialize | null };
 
 export type ManagerCatalogEntry = {
 	name: string,
