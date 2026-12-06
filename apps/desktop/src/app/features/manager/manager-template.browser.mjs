@@ -748,3 +748,28 @@ test("Manager keeps workspace operations out of the conversation until requested
   await page.getByRole("link", { name: "Close operations" }).click();
   await page.getByRole("button", { name: "Workflow curation", exact: true }).waitFor({ state: "hidden" });
 });
+
+test("an unavailable Manager briefing can be retried after a read failure", async t => {
+  const workspaceId = "workspace_manager_fixture";
+  const page = await open(t, wide, "manager-briefing-read-failure", {
+    deviceOperator: true, workspaceInit: { workspaceId, state: "ready", canRefresh: true },
+    briefing: { availability: "briefing", reason: "new_day", day: "2026-12-05", zone: "Europe/Mariehamn",
+      handover: { workspaceId, repositoryCount: 1, initialization: "ready" }, proposal: null },
+  });
+  const title = page.getByRole("heading", { name: "New day briefing" });
+  await title.waitFor();
+  await page.evaluate(() => {
+    const api = window.__TAURI_INTERNALS__;
+    const invoke = api.invoke.bind(api);
+    api.invoke = async (command, args) => {
+      if (command === "read_manager_briefing") {
+        api.invoke = invoke;
+        throw { code: "unavailable", message: "Briefing unavailable." };
+      }
+      return invoke(command, args);
+    };
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.getByRole("button", { name: "Retry briefing" }).click();
+  await title.waitFor();
+});
