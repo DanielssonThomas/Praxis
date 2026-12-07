@@ -22,6 +22,7 @@ export class WorkspaceAccessService {
   private overviewWorkspace?: string;
   private readonly canRetainOverview = computed(() => this.navigation.view().id === "overview" &&
     this.host.status() === null && this.host.deviceOperator() && !this.host.workspaceEnrollmentPending());
+  readonly starting = computed(() => this.phase() === "starting");
   readonly open = computed(() => this.phase() === "workspace" && this.host.managerConnection() === "connected"
     && !this.host.workspaceEnrollmentPending());
   readonly retainingDispatcher = computed(() => this.phase() === "workspace" && this.navigation.view().id === "manager" &&
@@ -37,7 +38,7 @@ export class WorkspaceAccessService {
         if (this.setup.preparing()) this.phase.set("setup");
         else if (status === "connected") this.phase.set(this.host.workspaceEnrollmentPending() ? "enrollment" : "workspace");
         // An existing managed gateway may become ready after the local host starts.
-        else if (status !== null && !this.host.deviceOperator()) this.phase.set("setup");
+        else if (status !== null && !this.host.deviceOperator() && !this.host.canRetry()) this.phase.set("setup");
         return;
       }
       if ((phase === "workspace" || phase === "reconnecting") && status === "connected"
@@ -101,6 +102,10 @@ export class WorkspaceAccessService {
     };
     onCleanup(() => { active = false; clearTimeout(retry); });
     void untracked(check);
+  }
+
+  showSetup(): void {
+    if (this.starting()) this.returnToSetup();
   }
 
   canOpen() {
