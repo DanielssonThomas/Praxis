@@ -18,6 +18,10 @@
 }
 
 @if (kanban.stage() === "ready") {
+  @for (preview of kanban.failedPreviews(); track preview.previewId) {
+    <p role="status">Praxis could not confirm that the preview for {{ preview.nativeId }} closed.</p>
+    <button praxisButton type="button" (click)="kanban.dismissInteractivePreview(preview)">Retry closing preview</button>
+  }
   @if (firstRunWorkspace(); as workspaceId) {
     <section class="first-ticket" aria-labelledby="first-ticket-heading">
       <h2 id="first-ticket-heading">First ticket</h2>
