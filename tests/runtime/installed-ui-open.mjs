@@ -14,10 +14,12 @@ export async function open(t, viewport, observation, fragment = "", options = {}
   await once(listener, "listening");
   const { port } = listener.address();
   await new Promise(resolve => listener.close(resolve));
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    /^(SystemRoot|windir|USERPROFILE|LOCALAPPDATA|APPDATA|TEMP|TMP|PATH|ProgramFiles(?:\(x86\))?|ProgramW6432|ProgramData|COMSPEC|SystemDrive|USERNAME|USERDOMAIN|COMPUTERNAME|PROCESSOR_ARCHITECTURE)$/i.test(key)));
   const app = spawn(process.env.PRAXIS_TEST_WINDOWS_INSTALL, [], {
     cwd: dirname(process.env.PRAXIS_TEST_WINDOWS_INSTALL),
-    env: { ...process.env, WEBVIEW2_USER_DATA_FOLDER: profile, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-address=127.0.0.1 --remote-debugging-port=" + port },
-    stdio: "ignore", windowsHide: true,
+    env: { ...environment, WEBVIEW2_USER_DATA_FOLDER: profile, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-address=127.0.0.1 --remote-debugging-port=" + port },
+    stdio: "ignore", windowsHide: false,
   });
   let browser;
   t.after(async () => {
@@ -33,7 +35,12 @@ export async function open(t, viewport, observation, fragment = "", options = {}
       .then(response => response.ok).catch(() => false);
     if (!ready) await delay(250);
   }
-  assert.ok(ready, "WebView2 diagnostic port available");
+  if (!ready) {
+    const report = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      "$p=Get-Process -Id " + app.pid + "; $w=@(Get-CimInstance Win32_Process -Filter \"name='msedgewebview2.exe'\"); [pscustomobject]@{window=($p.MainWindowHandle -ne 0);webviews=$w.Count;attached=@($w|Where-Object ParentProcessId -eq " + app.pid + ").Count;requestedPort=@($w|Where-Object CommandLine -match 'remote-debugging-port=" + port + "').Count;listeners=@(Get-NetTCPConnection -State Listen -LocalPort " + port + " -ErrorAction SilentlyContinue).Count}|ConvertTo-Json -Compress"],
+      { encoding: "utf8", windowsHide: true });
+    throw new Error("Installed WebView2 connection failed: " + report.trim());
+  }
   browser = await chromium.connectOverCDP("http://127.0.0.1:" + port);
   let page;
   for (let i = 0; i < 100 && !page; ++i) {

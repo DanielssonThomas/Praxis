@@ -25,5 +25,6 @@ save("kanban", "const open = nativeOpen;\n" + kanban.slice(kanban.indexOf("funct
 const manager = read("features/manager/manager-template.browser.mjs");
 const managerFixture = read("features/manager/manager-browser-fixture.mjs");
 save("manager", managerFixture.replace("export function installManagerFixture", "function installManagerFixture") + '\nconst wide = {width:1120,height:760};\nconst open = (t, viewport, observation, options) => nativeOpen(t,viewport,observation,"#/manager",{initialize:installManagerFixture,initializeArg:options});\n' + manager.slice(manager.indexOf('test("an unavailable Manager briefing')));
+execFileSync(process.execPath, ["--test", "--test-name-pattern=root launch waits", cases[0]], { stdio: "inherit" });
 execFileSync(process.execPath, ["--test", "--test-concurrency=1", ...cases], { stdio: "inherit" });
 
