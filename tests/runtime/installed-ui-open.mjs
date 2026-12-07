@@ -19,8 +19,10 @@ export async function open(t, viewport, observation, fragment = "", options = {}
   const app = spawn(process.env.PRAXIS_TEST_WINDOWS_INSTALL, [], {
     cwd: dirname(process.env.PRAXIS_TEST_WINDOWS_INSTALL),
     env: { ...environment, WEBVIEW2_USER_DATA_FOLDER: profile, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-address=127.0.0.1 --remote-debugging-port=" + port },
-    stdio: "ignore", windowsHide: false,
+    stdio: ["ignore", "ignore", "pipe"], windowsHide: false,
   });
+  let launchError = "";
+  app.stderr.on("data", chunk => { launchError = (launchError + chunk).slice(-1800); });
   let browser;
   t.after(async () => {
     if (app.exitCode === null && app.pid) {
@@ -30,7 +32,7 @@ export async function open(t, viewport, observation, fragment = "", options = {}
   });
   let ready = false;
   for (let i = 0; i < 160 && !ready; ++i) {
-    assert.equal(app.exitCode, null, "Installed Praxis stayed open");
+    assert.equal(app.exitCode, null, "Installed Praxis stayed open: " + launchError);
     ready = await fetch("http://127.0.0.1:" + port + "/json/version", { signal: AbortSignal.timeout(600) })
       .then(response => response.ok).catch(() => false);
     if (!ready) await delay(250);

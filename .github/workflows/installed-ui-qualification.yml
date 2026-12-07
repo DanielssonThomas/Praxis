@@ -62,6 +62,11 @@ jobs:
           `$env:PRAXIS_TEST_WINDOWS_INSTALL = '$env:PRAXIS_TEST_WINDOWS_INSTALL'
           `$env:GITHUB_ACTIONS = 'true'
           `$env:RUNNER_TEMP = '$root'
+          `$env:USERPROFILE = [Environment]::GetFolderPath('UserProfile')
+          `$env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
+          `$env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
+          `$env:TEMP = '$root'
+          `$env:TMP = '$root'
           & '$node' tests/runtime/installed-ui-qualification.mjs
           exit `$LASTEXITCODE
           "@ | Set-Content $test
