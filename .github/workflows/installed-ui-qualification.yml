@@ -34,5 +34,41 @@ jobs:
           $exe = (Resolve-Path "$install/praxis-desktop.exe").Path
           Get-FileHash $exe
           "PRAXIS_TEST_WINDOWS_INSTALL=$exe" >> $env:GITHUB_ENV
-      - run: node tests/runtime/installed-ui-qualification.mjs
+      - name: Run installed UI checks as a standard Windows user
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $account = 'PraxisUiTester'
+          $secret = ConvertTo-SecureString (([guid]::NewGuid().ToString('N')) + 'aA!5') -AsPlainText -Force
+          $user = New-LocalUser -Name $account -Password $secret
+          Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
+          $root = Join-Path $env:SystemDrive 'praxis-installed-ui'
+          New-Item $root -ItemType Directory | Out-Null
+          icacls $root /grant "*$($user.SID.Value):(OI)(CI)M" | Out-Null
+          $checkout = Join-Path $root 'checkout'
+          # Give the fixture its own source and generated files, without checkout credentials.
+          git clone --quiet --local --no-hardlinks $env:GITHUB_WORKSPACE $checkout
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $modules = Join-Path $env:GITHUB_WORKSPACE 'node_modules'
+          New-Item -ItemType Junction -Path "$checkout/node_modules" -Target $modules | Out-Null
+          icacls $modules /grant "*$($user.SID.Value):(OI)(CI)RX" | Out-Null
+          $install = Split-Path $env:PRAXIS_TEST_WINDOWS_INSTALL
+          icacls $install /grant "*$($user.SID.Value):(OI)(CI)RX" | Out-Null
+          $node = (Get-Command node.exe).Source
+          $test = Join-Path $root 'run.ps1'
+          @"
+          Set-Location '$checkout'
+          if ([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Expected a standard Windows user' }
+          `$env:PRAXIS_TEST_WINDOWS_INSTALL = '$env:PRAXIS_TEST_WINDOWS_INSTALL'
+          `$env:GITHUB_ACTIONS = 'true'
+          `$env:RUNNER_TEMP = '$root'
+          & '$node' tests/runtime/installed-ui-qualification.mjs
+          exit `$LASTEXITCODE
+          "@ | Set-Content $test
+          $credential = [pscredential]::new("$env:COMPUTERNAME\$account", $secret)
+          $out = Join-Path $root 'result.log'
+          $err = Join-Path $root 'error.log'
+          $p = Start-Process powershell.exe -Credential $credential -LoadUserProfile -WindowStyle Hidden -WorkingDirectory $root -ArgumentList "-NoProfile -File $test" -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -Wait
+          Get-Content $out,$err
+          exit $p.ExitCode
 
