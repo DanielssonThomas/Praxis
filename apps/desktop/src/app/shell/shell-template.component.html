@@ -38,8 +38,8 @@
         <p role="status">Checking workspace access…</p>
         <button type="button" (click)="access.showSetup()">Open Setup</button>
       } @else if (access.reconnecting()) {
-        <section aria-labelledby="overview-reconnect-title">
-          <h1 id="overview-reconnect-title">Overview</h1>
+        <section aria-labelledby="workspace-reconnect-title">
+          <h1 id="workspace-reconnect-title">{{ navigation.view().label }}</h1>
           <p role="status">Reconnecting to the Hermes Manager…</p>
         </section>
       } @else if (access.enrolling()) {

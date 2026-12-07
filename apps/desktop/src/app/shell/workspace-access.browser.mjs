@@ -861,3 +861,18 @@ test("a host timeout preserves verified Overview until the same workspace is rev
   await content(page, "Overview").waitFor({ timeout: 7000 });
   assert.equal(new URL(page.url()).hash, "#/overview");
 });
+
+for (const view of ["Manager", "Kanban", "Reports", "Settings", "Today"]) test(
+  view + " resumes the same verified workspace after Manager returns", async t => {
+    const route = "#/" + view.toLowerCase();
+    const page = await start(t, "managed-route-recovery", route);
+    const command = page.getByRole("textbox", { name: "Command", exact: true });
+    await command.waitFor();
+    await page.waitForFunction(() => window.workspaceFixture.statusChecks > 1);
+    await page.evaluate(() => window.workspaceFixture.disconnectManager());
+    await command.waitFor({ state: "hidden", timeout: 5000 });
+    assert.equal(await page.getByRole("heading", { name: "Setup", exact: true }).count(), 0);
+    await page.evaluate(() => window.workspaceFixture.restoreManagerConnection());
+    await command.waitFor({ timeout: 5000 });
+    assert.equal(new URL(page.url()).hash, route);
+  });
