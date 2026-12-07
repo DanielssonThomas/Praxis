@@ -20,10 +20,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run watch 47798541939 --interval 20 --exit-status
+          gh run watch 47798846685 --interval 20 --exit-status
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $dir = Join-Path $env:RUNNER_TEMP 'qa'
-          gh run download 47798541939 -n praxis-windows-x64-92881230b1665dce4b49376edab9a2abfe7bae9f --dir $dir
+          gh run download 47798846685 -n praxis-windows-x64-04a8177313d1aafef581d0f8c894f0bd9d3499ab --dir $dir
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $package = @(Get-ChildItem "$dir/*-setup.exe")
           if ($package.Count -ne 1) { throw 'Expected one installed candidate.' }
