@@ -17,3 +17,8 @@
     }
   </section>
 }
+
+@if (readFailed()) {
+  <p role="status">Praxis could not read the Manager briefing.</p>
+  <button praxisButton type="button" (click)="refresh()">Retry briefing</button>
+}
