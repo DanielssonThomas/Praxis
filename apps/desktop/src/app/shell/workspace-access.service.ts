@@ -38,7 +38,7 @@ export class WorkspaceAccessService {
         if (this.setup.preparing()) this.phase.set("setup");
         else if (status === "connected") this.phase.set(this.host.workspaceEnrollmentPending() ? "enrollment" : "workspace");
         // An existing managed gateway may become ready after the local host starts.
-        else if (status !== null && !this.host.deviceOperator() && !this.host.canRetry()) this.phase.set("setup");
+        else if (!this.host.native || (status !== null && this.host.status() === null && !this.host.deviceOperator())) this.phase.set("setup");
         return;
       }
       if ((phase === "workspace" || phase === "reconnecting") && status === "connected"
