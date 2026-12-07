@@ -1,15 +1,22 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdtemp } from "node:fs/promises";
+import { createServer } from "node:net";
+import { once } from "node:events";
+import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
 
 export async function open(t, viewport, observation, fragment = "", options = {}) {
   assert.equal(process.env.GITHUB_ACTIONS, "true", "Use an isolated Windows runner");
   const profile = await mkdtemp(join(process.env.RUNNER_TEMP, "praxis-installed-ui-"));
+  const listener = createServer().listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const { port } = listener.address();
+  await new Promise(resolve => listener.close(resolve));
   const app = spawn(process.env.PRAXIS_TEST_WINDOWS_INSTALL, [], {
-    env: { ...process.env, WEBVIEW2_USER_DATA_FOLDER: profile, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-address=127.0.0.1 --remote-debugging-port=0" },
+    cwd: dirname(process.env.PRAXIS_TEST_WINDOWS_INSTALL),
+    env: { ...process.env, WEBVIEW2_USER_DATA_FOLDER: profile, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-address=127.0.0.1 --remote-debugging-port=" + port },
     stdio: "ignore", windowsHide: true,
   });
   let browser;
@@ -19,16 +26,14 @@ export async function open(t, viewport, observation, fragment = "", options = {}
     }
     await browser?.close().catch(() => undefined);
   });
-  let port;
-  for (let i = 0; i < 160 && !port; ++i) {
-    for (const file of [join(profile, "DevToolsActivePort"), join(profile, "EBWebView", "DevToolsActivePort")]) {
-      const first = (await readFile(file, "utf8").catch(() => "")).split(/\r?\n/)[0];
-      if (/^\d+$/.test(first)) port = first;
-    }
+  let ready = false;
+  for (let i = 0; i < 160 && !ready; ++i) {
     assert.equal(app.exitCode, null, "Installed Praxis stayed open");
-    if (!port) await delay(250);
+    ready = await fetch("http://127.0.0.1:" + port + "/json/version", { signal: AbortSignal.timeout(600) })
+      .then(response => response.ok).catch(() => false);
+    if (!ready) await delay(250);
   }
-  assert.ok(port, "WebView2 diagnostic port available");
+  assert.ok(ready, "WebView2 diagnostic port available");
   browser = await chromium.connectOverCDP("http://127.0.0.1:" + port);
   let page;
   for (let i = 0; i < 100 && !page; ++i) {

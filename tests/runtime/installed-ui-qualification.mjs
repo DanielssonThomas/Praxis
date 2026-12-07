@@ -16,7 +16,7 @@ function save(name, src) {
 }
 const shell = read("shell/workspace-access.browser.mjs");
 const helpers = shell.slice(shell.indexOf("const viewport"), shell.indexOf('test("the presented worker question'));
-const cold = shell.slice(shell.indexOf('test("a direct route waits'), shell.indexOf('test("pending enrollment replaces'));
+const cold = shell.slice(shell.indexOf('test("root launch waits'), shell.indexOf('test("pending enrollment replaces'));
 save("routing", "const open = nativeOpen;\n" + helpers + cold + shell.slice(shell.indexOf('test("a host timeout preserves')));
 const history = read("features/activity/activity-panel.browser.mjs");
 save("activity", "const open = nativeOpen;\n" + history.slice(history.indexOf("const requestId"), history.indexOf('test("Activity identifies')) + history.slice(history.indexOf('test("operation history reports a failed read')));
