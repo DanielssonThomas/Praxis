@@ -27,6 +27,7 @@
             <span>Opened {{ presentation.title(request) }}</span>
           }
           <button type="button" (click)="presentation.dismiss(request)">Dismiss</button>
+          @if (presentation.message()) { <span role="status">{{ presentation.message() }}</span> }
         </aside>
       }
       @if (navigation.view().id !== 'health' && !(access.open() && navigation.view().id === 'manager')) {

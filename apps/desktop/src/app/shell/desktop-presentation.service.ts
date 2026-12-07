@@ -88,6 +88,13 @@ export class DesktopPresentationService {
     if (!desktopId || !this.access.open()) return;
     const result = await this.exchange({ kind: "acknowledge", desktopId, submissionId: request.submissionId, status: "dismissed" });
     if (this.desktopId !== desktopId) return;
+    if (!result?.accepted) {
+      if (this.offer()?.submissionId === request.submissionId || this.displayed()?.submissionId === request.submissionId) {
+        this.feedback.set("Praxis could not dismiss the request. Try Dismiss again.");
+      }
+      return;
+    }
+    this.feedback.set("");
     if (this.offer()?.submissionId === request.submissionId) this.offer.set(null);
     if (this.displayed()?.submissionId === request.submissionId) this.displayed.set(null);
     if (result?.accepted && request.target === "activity_review" && this.activity.selectedRequest() === request.reviewId) {
