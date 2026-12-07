@@ -12,7 +12,7 @@ const views = {
 };
 const disposableToken = "disposable-workspace-fixture";
 
-function installWorkspaceAccess({ connection, managed, acceptManaged, disposableToken, initialWorkspaceUnavailable = false, dispatcherTransfer = false }) {
+function installWorkspaceAccess({ connection, managed, acceptManaged, disposableToken, recoveringStartup = false, initialWorkspaceUnavailable = false, dispatcherTransfer = false }) {
   const model = "fixture-local-model";
   const authorized = new Set();
   const calls = [];
@@ -89,6 +89,8 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
           return null;
         case "host_status":
           statusChecks += 1;
+          if (recoveringStartup && statusChecks === 1) throw { code: "host_timed_out" };
+          if (recoveringStartup && statusChecks <= 3) return { stage: "starting", retryAfterMs: 120 };
           if (!connected) disconnectedChecks += 1;
           return { stage: "ready", nodeVersion: "24.22.3", managerConnection: connection, deviceOperator: managed,
             workspaceEnrollmentPending: enrollmentPending, retryAfterMs: 120 };
@@ -344,6 +346,14 @@ for (const view of Object.keys(views)) {
     await content(page, view).waitFor();
   });
 }
+
+test("root launch waits through a timeout and starting reports before opening Manager", async t => {
+  const page = await start(t, "workspace-recovering-root", "#/", { recoveringStartup: true });
+  await page.waitForFunction(() => window.workspaceFixture.statusChecks >= 4, undefined, { timeout: 10000 });
+  await page.getByRole("heading", { name: "Manager", exact: true }).waitFor({ timeout: 3000 });
+  assert.equal(new URL(page.url()).hash, "#/manager");
+  assert.equal(await page.evaluate(() => window.workspaceFixture.approved), false);
+});
 
 test("a direct route waits for its existing managed connection during startup", async (t) => {
   const route = "#/reports";
