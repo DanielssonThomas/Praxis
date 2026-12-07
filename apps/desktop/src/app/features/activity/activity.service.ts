@@ -22,6 +22,7 @@ export class ActivityService {
   readonly busy = signal(false);
   readonly cards = this.navigation.cards;
   readonly operations = signal<OperationFeed | null>(null);
+  readonly historyUnavailable = signal(false);
   readonly historyBusy = signal(false);
   readonly selectedOperation = signal<string | undefined>(undefined);
   readonly selectedRequest = signal<string | undefined>(undefined);
@@ -96,6 +97,7 @@ export class ActivityService {
 
   selectOperation(operationId?: string): void {
     this.selectedOperation.set(operationId);
+    this.historyUnavailable.set(false);
     this.operations.set(null);
     void this.refreshOperations();
   }
@@ -181,6 +183,7 @@ export class ActivityService {
     if (revision !== this.revision || selected !== this.selectedOperation()
       || read !== this.operationsRevision || workspace !== this.bridge.workspaceRevision()
       || !this.opened() || !this.access.canRead("activity")) return;
+    this.historyUnavailable.set(result?.status !== "ok");
     this.operations.set(result?.status === "ok" ? result.data : null);
   }
 
@@ -235,6 +238,7 @@ export class ActivityService {
 
   private clearFeed(): void {
     this.unlocked.set(false);
+    this.historyUnavailable.set(false);
     this.cards.set([]);
     this.operations.set(null);
     this.historyBusy.set(false);

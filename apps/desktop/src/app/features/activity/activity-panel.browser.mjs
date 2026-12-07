@@ -390,3 +390,30 @@ test("Activity shows the original transient attempt and exact guidance through r
   await dialog.getByText("Hermes released the original card for its dispatcher.", { exact: true }).waitFor();
   assert.deepEqual(await decisions(page), [{ requestId: card.requestId, approvalId, decision: "approve" }]);
 });
+
+test("operation history reports a failed read and recovers the original record", async t => {
+  const page = await openActivity(t, { width: 1120, height: 760 }, "history-read-recovery");
+  await page.evaluate(() => {
+    window.activityFixture.operations = [{
+      operationId: "operation_fixture", sequence: "1", attempt: 1, occurredAt: "2026-12-04T10:00:00Z",
+      kind: "failure", stage: "discovery", details: { reason: "unavailable" }, nextAction: "retry",
+    }];
+  });
+  await unlock(page);
+  const history = inbox(page).getByRole("region", { name: "Operation history" });
+  await history.getByRole("button", { name: "Open operation history" }).click();
+  await history.getByText("Failed", { exact: true }).waitFor();
+  await page.evaluate(() => {
+    const api = window.__TAURI_INTERNALS__;
+    const invoke = api.invoke.bind(api);
+    api.invoke = async (command, ...args) => {
+      if (command === "read_activity_operations") {
+        api.invoke = invoke;
+        throw { code: "unavailable", message: "History unavailable." };
+      }
+      return invoke(command, ...args);
+    };
+  });
+  await history.getByText(/could not load operation history/i).waitFor({ timeout: 5000 });
+  await history.getByText("Failed", { exact: true }).waitFor({ timeout: 5000 });
+});
