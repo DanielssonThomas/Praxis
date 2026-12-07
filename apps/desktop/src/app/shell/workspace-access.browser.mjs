@@ -902,3 +902,23 @@ test("failed dismissal keeps the request until a retry is acknowledged", async t
   await offer.waitFor({ state: "hidden" });
   assert.equal(await page.evaluate(() => window.workspaceFixture.presentationReceipts.at(-1)?.status), "dismissed");
 });
+
+test("native Setup retries a failed platform lookup", async t => {
+  const page = await start(t, "setup-platform-recovery", "#/manager");
+  await page.evaluate(() => {
+    const api = window.__TAURI_INTERNALS__;
+    const invoke = api.invoke.bind(api);
+    api.invoke = async (command, ...args) => {
+      if (command === "setup_environment") {
+        api.invoke = invoke;
+        throw { code: "unavailable", message: "Platform lookup failed." };
+      }
+      return invoke(command, ...args);
+    };
+  });
+  await navigate(page, "Setup");
+  await page.getByRole("button", { name: "Advanced setup" }).click();
+  await page.getByRole("button", { name: "Hermes profile" }).click();
+  await page.getByRole("button", { name: "Retry platform detection" }).click();
+  await page.getByText("Praxis detected Windows (x64).").waitFor();
+});
