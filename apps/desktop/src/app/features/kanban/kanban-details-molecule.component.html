@@ -37,6 +37,27 @@
           @if (worker.archiveRunId; as run) {
             <button praxisButton type="button" [disabled]="busy()" (click)="requestReview(item, run, { kind: 'archive' })">Request archive review</button>
           }
+          @if (worker.mergedReleaseRunId; as run) {
+            <details>
+              <summary>Release the merged checkout</summary>
+              <form class="worker-message" (submit)="releaseMergedCheckout($event, item, run)">
+                <p>Verify the merge in your repository before confirming release of this Worker checkout.</p>
+                <label for="kanban-merged-commit">Full merge commit</label>
+                <input id="kanban-merged-commit" name="mergeCommit" required pattern="[a-f0-9]{40}|[a-f0-9]{64}" maxlength="64">
+                <label for="kanban-merged-destination">Full local destination ref</label>
+                <input id="kanban-merged-destination" name="destinationRef" required maxlength="255" placeholder="refs/remotes/origin/main">
+                <label><input type="checkbox" name="confirmed" required> I reviewed this merge and approve releasing this exact checkout.</label>
+                <button praxisButton type="submit" [disabled]="busy()">Confirm checkout release</button>
+              </form>
+            </details>
+          }
+          @if (worker.mergedRelease; as release) {
+            <details>
+              <summary>Open checkout release receipt</summary>
+              <p>Reviewed merge <code>{{ release.mergeCommit }}</code> · <code>{{ release.destinationRef }}</code></p>
+              <p>Release <code>{{ release.releaseId }}</code></p>
+            </details>
+          }
           @if (worker.stopRunId; as run) {
             <button praxisButton type="button" [disabled]="busy()" (click)="requestReview(item, run, { kind: 'stop' })">Request stop review</button>
           }

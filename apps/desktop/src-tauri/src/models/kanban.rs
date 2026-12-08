@@ -105,12 +105,22 @@ pub(crate) struct KanbanTicketWorker {
     retry_run_id: Option<String>,
     interactive_preview_run_id: Option<String>,
     archive_run_id: Option<String>,
+    merged_release_run_id: Option<String>,
+    merged_release: Option<KanbanMergedRelease>,
     stop_run_id: Option<String>,
     message_run_id: Option<String>,
     held_review: Option<KanbanHeldWorkerReview>,
     archive_request_id: Option<String>,
     archive_state: Option<String>,
     archive_receipt: Option<KanbanArchiveReceipt>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KanbanMergedRelease {
+    release_id: String,
+    merge_commit: String,
+    destination_ref: String,
 }
 
 #[derive(Debug, Deserialize, Serialize, Type)]
@@ -184,6 +194,15 @@ pub(crate) enum KanbanExecutionRequest {
         run_id: String,
         submission_id: String,
     },
+    ReleaseMerged {
+        workspace_id: String,
+        board: String,
+        native_id: String,
+        run_id: String,
+        submission_id: String,
+        merge_commit: String,
+        destination_ref: String,
+    },
     Stop {
         workspace_id: String,
         board: String,
@@ -208,13 +227,27 @@ pub(crate) enum KanbanExecutionRequest {
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum KanbanExecutionReceipt {
-    Preview { png_base64: String },
+    Preview {
+        png_base64: String,
+    },
     Retry,
-    OpenPreview { preview_id: String },
+    OpenPreview {
+        preview_id: String,
+    },
     ClosePreview,
-    Archive { request_id: String },
-    Stop { request_id: String },
-    Message { request_id: String },
+    Archive {
+        request_id: String,
+    },
+    ReleaseMerged {
+        release_id: String,
+        retention: String,
+    },
+    Stop {
+        request_id: String,
+    },
+    Message {
+        request_id: String,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize, Type)]

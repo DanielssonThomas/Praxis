@@ -151,7 +151,7 @@ export type ActivityHeldTicketReview_Deserialize = {
 	allowedPaths: string[],
 	archiveRunId?: string | null,
 	stopRunId?: string | null,
-	messageReview?: ActivityWorkerMessageReview | null,
+	messageReview?: ActivityWorkerMessageReview_Deserialize | null,
 	verifiedSource?: string | null,
 	plan?: ActivityDailyPlanReview | null,
 };
@@ -164,7 +164,7 @@ export type ActivityHeldTicketReview_Serialize = {
 	allowedPaths: string[],
 	archiveRunId?: string,
 	stopRunId?: string,
-	messageReview?: ActivityWorkerMessageReview,
+	messageReview?: ActivityWorkerMessageReview_Serialize,
 	verifiedSource?: string,
 	plan?: ActivityDailyPlanReview,
 };
@@ -214,9 +214,18 @@ export type ActivityTicket_Serialize = {
 	estimate?: ActivityEstimate,
 };
 
-export type ActivityWorkerMessageReview = {
+export type ActivityWorkerMessageReview = ActivityWorkerMessageReview_Serialize | ActivityWorkerMessageReview_Deserialize;
+
+export type ActivityWorkerMessageReview_Deserialize = {
 	runId: string,
 	text: string,
+	acknowledgedRunId?: string | null,
+};
+
+export type ActivityWorkerMessageReview_Serialize = {
+	runId: string,
+	text: string,
+	acknowledgedRunId?: string,
 };
 
 export type ApprovalReference = {
@@ -1430,9 +1439,9 @@ export type KanbanEstimateSection = {
 	rows: KanbanEstimateRow[],
 };
 
-export type KanbanExecutionReceipt = { kind: "preview"; pngBase64: string } | { kind: "retry" } | { kind: "open_preview"; previewId: string } | { kind: "close_preview" } | { kind: "archive"; requestId: string } | { kind: "stop"; requestId: string } | { kind: "message"; requestId: string };
+export type KanbanExecutionReceipt = { kind: "preview"; pngBase64: string } | { kind: "retry" } | { kind: "open_preview"; previewId: string } | { kind: "close_preview" } | { kind: "archive"; requestId: string } | { kind: "release_merged"; releaseId: string; retention: string } | { kind: "stop"; requestId: string } | { kind: "message"; requestId: string };
 
-export type KanbanExecutionRequest = { kind: "preview"; workspaceId: string; board: string; nativeId: string; runId: string; attempt: number } | { kind: "retry"; workspaceId: string; board: string; nativeId: string; runId: string } | { kind: "open_preview"; workspaceId: string; board: string; nativeId: string; runId: string } | { kind: "close_preview"; workspaceId: string; board: string; nativeId: string; runId: string; previewId: string } | { kind: "archive"; workspaceId: string; board: string; nativeId: string; runId: string; submissionId: string } | { kind: "stop"; workspaceId: string; board: string; nativeId: string; runId: string; submissionId: string } | { kind: "message"; workspaceId: string; board: string; nativeId: string; runId: string; submissionId: string; message: string };
+export type KanbanExecutionRequest = { kind: "preview"; workspaceId: string; board: string; nativeId: string; runId: string; attempt: number } | { kind: "retry"; workspaceId: string; board: string; nativeId: string; runId: string } | { kind: "open_preview"; workspaceId: string; board: string; nativeId: string; runId: string } | { kind: "close_preview"; workspaceId: string; board: string; nativeId: string; runId: string; previewId: string } | { kind: "archive"; workspaceId: string; board: string; nativeId: string; runId: string; submissionId: string } | { kind: "release_merged"; workspaceId: string; board: string; nativeId: string; runId: string; submissionId: string; mergeCommit: string; destinationRef: string } | { kind: "stop"; workspaceId: string; board: string; nativeId: string; runId: string; submissionId: string } | { kind: "message"; workspaceId: string; board: string; nativeId: string; runId: string; submissionId: string; message: string };
 
 export type KanbanForecastEdit = {
 	workspaceId: string,
@@ -1517,6 +1526,12 @@ export type KanbanIssueTarget = {
 export type KanbanLinkReceipt = {
 	taskId: string,
 	issue: KanbanIssue,
+};
+
+export type KanbanMergedRelease = {
+	releaseId: string,
+	mergeCommit: string,
+	destinationRef: string,
 };
 
 export type KanbanProvider = KanbanProvider_Serialize | KanbanProvider_Deserialize;
@@ -1613,6 +1628,8 @@ export type KanbanTicketWorker_Deserialize = {
 	retryRunId?: string | null,
 	interactivePreviewRunId?: string | null,
 	archiveRunId?: string | null,
+	mergedReleaseRunId?: string | null,
+	mergedRelease?: KanbanMergedRelease | null,
 	stopRunId?: string | null,
 	messageRunId?: string | null,
 	heldReview?: KanbanHeldWorkerReview_Deserialize | null,
@@ -1632,6 +1649,8 @@ export type KanbanTicketWorker_Serialize = {
 	retryRunId: string | null,
 	interactivePreviewRunId: string | null,
 	archiveRunId: string | null,
+	mergedReleaseRunId: string | null,
+	mergedRelease: KanbanMergedRelease | null,
 	stopRunId: string | null,
 	messageRunId: string | null,
 	heldReview: KanbanHeldWorkerReview_Serialize | null,

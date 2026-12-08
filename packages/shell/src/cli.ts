@@ -68,7 +68,8 @@ const loadJiraMcp: LoadJiraMcpImport | undefined = desktopLaunch && managedHome 
 } : undefined;
 const providerInvestigation = providerInvestigationRoutesFromEnv(loadJiraMcp);
 const hermesWorktrees = await hermesWorktreesFromEnv(desktopConnection?.workers, providerInvestigation?.workflow,
-  desktopConnection?.jiraAdmission, desktopConnection?.reviewedWorkerRuntime, desktopConnection?.activation?.publishedSharedSuccessor);
+  desktopConnection?.jiraAdmission, desktopConnection?.reviewedWorkerRuntime, desktopConnection?.activation?.publishedSharedSuccessor,
+  loadJiraMcp && ((store, target) => verifyJiraMcpIntake(loadJiraMcp, store, target, false)));
 async function enrolledRuntime(request: Parameters<TaskDelegation["preview"]>[0]) {
   if (!hermesWorktrees || !await hermesWorktrees.applies(request)) return codex;
   if (await codex?.applies(request)) throw new ApprovalError("invalidated", "The task is enrolled in two worker runtimes.");

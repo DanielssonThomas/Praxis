@@ -16,6 +16,7 @@ import type {
 import { z } from "zod";
 import { resolveWorkerBase, workerGitEnvironment, workerInstructions } from "./worker-worktree-git.js";
 import type { ManagerWorkflow } from "./manager-workflow.js";
+import type { HeldJiraImportProof } from "./jira-mcp-import.js";
 import { readManagerInitSettings } from "./manager-onboarding.js";
 import { settingsPath } from "@praxis/settings";
 import { workerKnowledgeFacts } from "./project-knowledge.js";
@@ -29,6 +30,7 @@ export type WorkerProfileAuthority = {
   reporting?(profile: PreparedWorkerProfile): { token: string; endpoint: string } | undefined;
 };
 export type CommitDailyPlanReview = <T>(write: () => T) => T;
+export type HeldTicketReview = { heldCard: NonNullable<ManagedDelegation["heldCard"]>; importProof?: HeldJiraImportProof };
 type DelegationDependencies = {
   workers?: WorkerProfileAuthority;
   workflows?: ManagerWorkflow;
@@ -36,7 +38,7 @@ type DelegationDependencies = {
   activity?(): Promise<ApprovalActivity[]>;
   retryVerification?(requestId: ManagedDelegation["requestId"], workspaceId: WorkspaceId, runId: string): Promise<void>;
   requestResume?(input: BeginResume, verify: () => void): Promise<EventId>;
-  reviewHeldTicket?(workspaceId: WorkspaceId, ticket: HeldTicketSelection): Promise<ManagedDelegation["heldCard"]>;
+  reviewHeldTicket?(workspaceId: WorkspaceId, ticket: HeldTicketSelection): Promise<HeldTicketReview | undefined>;
 };
 export async function createDailyPlanDelegation(
   draft: Pick<z.infer<typeof create>, "workspaceId" | "repositoryId" | "checkoutId" | "base" | "objective" | "acceptance" | "ownedPaths" | "heldTicket">,
@@ -172,7 +174,8 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
     if (previous.inputDigest !== inputDigest) throw new DelegationError(409, "scope_changed", "This submission already records a different task.");
     return previous;
   }
-  const heldCard = request.heldTicket && await reviewHeldTicket?.(workspaceId, request.heldTicket);
+  const heldReview = request.heldTicket && await reviewHeldTicket?.(workspaceId, request.heldTicket);
+  const heldCard = heldReview?.heldCard;
   if (request.heldTicket && !heldCard) {
     throw new DelegationError(409, "scope_changed", "The held ticket is unavailable for prepared review.");
   }
@@ -264,7 +267,7 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
       const { source, revision } = current.original;
       if (source?.provider === "jira") {
         const jira = heldCard.jira;
-        const preview = heldIntakes?.preview({ workspaceId, source }, true);
+        const preview = heldIntakes?.heldJiraPreview(heldCard.board, heldCard.card, workspaceId, true, heldReview?.importProof);
         if (!jira || !preview || jira.scope.issueId !== current.jiraIssueId || jira.scope.issueId !== preview.issueId ||
             jira.scope.site !== source.site || jira.held.sourceRevision !== revision || jira.held.sourceRevision !== preview.revision) {
           throw new OperationalStoreError("identity_conflict", "The verified Jira intake or its admission changed.");

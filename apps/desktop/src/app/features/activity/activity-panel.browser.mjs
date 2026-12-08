@@ -118,10 +118,11 @@ test("Activity identifies delegated Codex work in review and after approval", as
 test("Activity shows the exact message and distinguishes queueing from delivery", async (t) => {
   const page = await openActivity(t, { width: 1120, height: 760 }, "activity-worker-message");
   const note = { runId: "24", text: "Continue the approved work.\nUse the résumé." };
-  await setFeed(page, { ...pending(), targetName: "Review the retained output",
+  const card = { ...pending(), targetName: "Review the retained output",
     action: { kind: "task.message", target: { kind: "task", id: "task_fixture_worker" } },
     heldTicket: { board: "b".repeat(64), card: "t_aabb1234", messageReview: note },
-  });
+  };
+  await setFeed(page, card);
   await unlock(page);
   await inbox(page).getByRole("button", { name: "Review", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Review request", exact: true });
@@ -130,6 +131,11 @@ test("Activity shows the exact message and distinguishes queueing from delivery"
   await dialog.getByRole("button", { name: "Approve once" }).click();
   await dialog.getByText("Message queued", { exact: true }).first().waitFor();
   await dialog.getByText("Hermes recorded the note. Worker delivery is unverified.", { exact: true }).waitFor();
+  await setFeed(page, { ...card, phase: { state: "resolved", native: { status: "queued" } },
+    heldTicket: { ...card.heldTicket, messageReview: { ...note, acknowledgedRunId: note.runId } },
+  });
+  await dialog.getByText("Worker acknowledged", { exact: true }).first().waitFor();
+  await dialog.getByText("Worker run 24 acknowledged the reviewed answer.", { exact: true }).waitFor();
   assert.deepEqual(await decisions(page), [{ requestId, approvalId, decision: "approve" }]);
 });
 

@@ -3,7 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { writeFileSync } from "node:fs";
-import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -41,7 +41,7 @@ const hash = (value) => createHash("sha256").update(value).digest("hex");
 const discoveryToken = "workspace-manager-discovery-fixture";
 
 async function fixture(t, { legacy = false, protectedWorkflow = false, application = false, workspaceChecks = false,
-  reporting = true, liveReader = true, jiraAdmission, workspaceDiscovery = false, managedQuestions = false } = {}) {
+  reporting = true, liveReader = true, jiraAdmission, heldJiraProof, workspaceDiscovery = false, managedQuestions = false } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-manager-delegation-")));
   const database = join(root, "operations.sqlite");
   const authority = join(root, "authority.json");
@@ -119,7 +119,7 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
     loadValidator: async () => () => {}, refreshEvidence: async () => {},
   }) : undefined;
   const runtime = new HermesWorktreeService(legacy ? enrollment : undefined, authority, database, digest, board,
-    legacy ? undefined : workers, workflows, jiraAdmission, proveShared);
+    legacy ? undefined : workers, workflows, jiraAdmission, proveShared, heldJiraProof);
   const manager = managerDelegationRoutesFromEnv({ workers, workflows, refresh: (workspaceId, planId) => runtime.refreshManaged(workspaceId, planId),
     activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId),
     requestResume: (input, verify) => runtime.requestResume(input, verify),
@@ -1923,10 +1923,19 @@ test("the approved held-card dispatch retains its exact adoption when the native
         f.setSharedReviewOwner(true);
         await workerCall("report_worker", { ...report, phase: "progress", submissionId: "event_plain_progress" });
         assert.equal((await read())[0].reply, "queued");
+        assert.equal((await f.approvals.inspect(pending.requestId)).heldTicket.messageReview.acknowledgedRunId, undefined);
+        assert.equal((await ack(reviewedNote.requestId)).isError, true, "A general note has no scoped answer acknowledgment.");
         const accepted = (await ack(pending.requestId)).structuredContent;
         assert.equal(accepted.event.details.acknowledgesReply, pending.requestId);
         assert.equal((await ack(pending.requestId, { submissionId: "event_retried_question_ack" })).structuredContent.write, "duplicate");
         assert.equal((await read())[0].reply, "worker_acknowledged");
+        const delivered = await f.approvals.inspect(pending.requestId);
+        assert.equal(delivered.native.status, "queued", "The recorded native state still describes the queue receipt.");
+        assert.equal(delivered.heldTicket.messageReview.acknowledgedRunId, activeRunId);
+        assert.equal((await f.approvals.list()).find(item => item.requestId === pending.requestId)
+          .heldTicket.messageReview.acknowledgedRunId, activeRunId);
+        assert.equal((await f.approvals.inspect(deniedReply.requestId)).heldTicket.messageReview.acknowledgedRunId, undefined);
+        assert.equal((await f.approvals.inspect(reviewedNote.requestId)).heldTicket.messageReview.acknowledgedRunId, undefined);
         assert.equal((await reply()).isError, true);
         const previousRun = activeRunId;
         activeRunId = "24";
@@ -1988,6 +1997,9 @@ test("the approved held-card dispatch retains its exact adoption when the native
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==", "base64");
     await writeFile(screenshot, png);
     const ownerPid = process.pid;
+    await writeFile(join(recovered.path, "marker.txt"), "Reviewed result\n");
+    await f.git("-C", recovered.path, "commit", "-am", "Implement reviewed result");
+    const workerHead = (await f.git("-C", recovered.path, "rev-parse", "HEAD")).stdout.trim();
     const sourceIdentity = (await workerApplicationSource(recovered, "post_work")).fingerprint;
     const first = f.store.workerWorktrees.findRequest(requestId);
     assert.equal(first.record.result.attempt, 1);
@@ -2062,7 +2074,68 @@ test("the approved held-card dispatch retains its exact adoption when the native
       assert.deepEqual(retained.tasks.map(({ nativeId, status }) => [nativeId, status]), [[card, "archived"]]);
       assert.equal(retained.views.get(card).worker.stage, "archived");
       assert.deepEqual(retained.views.get(card).worker.archiveReceipt, archiveReceipt);
-      assert.equal((await readFile(join(recovered.path, "marker.txt"), "utf8")).trim(), "Before");
+      assert.equal((await readFile(join(recovered.path, "marker.txt"), "utf8")).trim(), "Reviewed result");
+      await f.git("merge", "--no-ff", "-m", "Merge reviewed Worker result", workerHead);
+      const mergeCommit = (await f.git("rev-parse", "HEAD")).stdout.trim();
+      const branch = (await f.git("symbolic-ref", "HEAD")).stdout.trim();
+      const release = { kind: "release_merged", workspaceId, board, nativeId: card, runId,
+        submissionId: randomUUID(), mergeCommit, destinationRef: branch };
+      await assert.rejects(reopened.ticketExecutionAction({ ...release, runId: "23" }), { code: "invalidated" });
+      await assert.rejects(reopened.ticketExecutionAction({ ...release, mergeCommit: workerHead }), { code: "unavailable" });
+      await f.git("branch", "unmerged-destination", mergeCommit + "^1");
+      await assert.rejects(reopened.ticketExecutionAction({ ...release, destinationRef: "refs/heads/unmerged-destination" }),
+        { code: "unavailable" });
+      const dirty = join(recovered.path, "keep-after-merge.txt");
+      await writeFile(dirty, "Unreviewed local file.");
+      await assert.rejects(reopened.ticketExecutionAction(release), { code: "unavailable" });
+      assert.equal(await readFile(dirty, "utf8"), "Unreviewed local file.");
+      await rm(dirty);
+      const reflog = (await f.git("-C", recovered.path, "rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD")).stdout.trim();
+      const originalLog = await readFile(reflog);
+      await f.git("-C", recovered.path, "commit", "--allow-empty", "-m", "Unmerged intermediate Worker commit");
+      const hidden = (await f.git("-C", recovered.path, "rev-parse", "HEAD")).stdout.trim();
+      await f.git("-C", recovered.path, "reset", "--hard", workerHead);
+      await f.git("-C", recovered.path, "reflog", "delete", "HEAD@{1}");
+      assert.doesNotMatch((await f.git("-C", recovered.path, "reflog", "show", "--format=%H", "HEAD")).stdout, new RegExp(hidden));
+      assert.match(await readFile(reflog, "utf8"), new RegExp(`^${hidden} `, "m"));
+      await assert.rejects(reopened.ticketExecutionAction(release), { code: "unavailable" });
+      await writeFile(reflog, originalLog);
+      const repositoryGit = (await f.git("rev-parse", "--absolute-git-dir")).stdout.trim();
+      await writeFile(join(repositoryGit, "info", "exclude"), "dist/\n");
+      const lateDirectory = join(recovered.path, "dist");
+      const lateFile = join(lateDirectory, "late-retained.txt");
+      let nativeReads = 0;
+      const observeArchived = f.board.observePreparedWorktree;
+      f.board.observePreparedWorktree = async (...args) => {
+        if (++nativeReads === 3) {
+          await mkdir(lateDirectory, { recursive: true });
+          await writeFile(lateFile, "Ignored file arrived during the final native release read.");
+          assert.match((await f.git("-C", recovered.path, "status", "--short", "--ignored")).stdout, /^!! dist\//m);
+        }
+        return observeArchived(...args);
+      };
+      try {
+        const heldRelease = await reopened.ticketExecutionAction(release);
+        assert.notEqual(heldRelease.retention, "removed", "Late ignored work prevents the physical removal.");
+        assert.equal(await readFile(lateFile, "utf8"), "Ignored file arrived during the final native release read.");
+      } finally { f.board.observePreparedWorktree = observeArchived; }
+      await rm(lateFile);
+      await rmdir(lateDirectory);
+      const released = await reopened.ticketExecutionAction(release);
+      assert.deepEqual(released, { kind: "release_merged", releaseId: release.submissionId, retention: "removed" });
+      await assert.rejects(lstat(recovered.path), { code: "ENOENT" });
+      assert.equal((await readFile(join(recovered.source.path, "marker.txt"), "utf8")).trim(), "Reviewed result");
+      assert.deepEqual(await reopened.ticketExecutionAction(release), released);
+      const restarted = new HermesWorktreeService(undefined, f.authority, f.database, f.digest, f.board, f.workers);
+      try {
+        assert.deepEqual(await restarted.ticketExecutionAction(release), released);
+        const history = await restarted.retainedTicketExecution(workspaceId, [], await f.approvals.list());
+        assert.deepEqual(history.views.get(card).worker.archiveReceipt, archiveReceipt);
+        assert.deepEqual(history.views.get(card).worker.mergedRelease, { releaseId: release.submissionId,
+          mergeCommit, destinationRef: branch });
+        assert.equal(history.views.get(card).worker.retention, "removed");
+        assert.deepEqual(await readFile(screenshot), Buffer.concat([png, Buffer.from("changed")]));
+      } finally { restarted.close(); }
     } finally { reopened.close(); }
   } finally { resumed.close(); }
 });
@@ -2746,14 +2819,20 @@ test("Jira intake does not admit held native dispatch without verified Jira sour
   assert.deepEqual(f.board.submissions, []);
 });
 
-async function jiraHeldFixture(t) {
+async function jiraHeldFixture(t, atlassianMcp = false) {
   const checks = [];
-  const control = { hold: true, onRead: undefined };
-  const source = { provider: "jira", site: "fixture.atlassian.net", projectId: "42", issueKey: "PAX-7" };
+  const control = { hold: true, onRead: undefined, signIn: true, proofs: 0 };
+  const service = { provider: "jira", site: "fixture.atlassian.net", ...(atlassianMcp && { connection: "atlassian_mcp" }) };
+  const source = { ...service, projectId: "42", issueKey: "PAX-7" };
   const issueId = "456";
   const cloudId = "fixture-cloud";
   const nativeId = "t_1122aa99";
-  const f = await fixture(t, { jiraAdmission: async (binding, expected) => {
+  const proof = () => ({ sourceKey: "fixture", issueId, verify: () => control.signIn });
+  const f = await fixture(t, { heldJiraProof: atlassianMcp ? async (_store, target) => {
+    assert.deepEqual(target.source, source);
+    control.proofs += 1;
+    return control.signIn ? proof() : undefined;
+  } : undefined, jiraAdmission: async (binding, expected) => {
     await control.onRead?.(expected);
     checks.push({ binding, expected, hold: control.hold });
     if (control.hold) return { refusal: "Jira marks this issue On Hold." };
@@ -2768,7 +2847,7 @@ async function jiraHeldFixture(t) {
   await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
   const board = f.board.intakeBoard = "fixture-intake-board";
   const resource = { kind: "jira_issue", projectId: source.projectId, issueKey: source.issueKey };
-  const siteSource = { provider: "jira", site: source.site };
+  const siteSource = service;
   f.store.providerInvestigations.decide({ workspaceId, ...siteSource, decision: "approve", resources: [resource] },
     investigationContext, "fixture");
   const consentId = f.store.providerInvestigations.snapshot(siteSource).state.consent.id;
@@ -2781,10 +2860,11 @@ async function jiraHeldFixture(t) {
     fields: [], fieldsOmitted: false, requirements: [{ kind: "explicit", fieldId: "description", text: "Keep it held." }],
     questions: [],
   } }, observation);
-  const current = f.store.ticketIntake.preview({ workspaceId, source });
+  const intakeProof = atlassianMcp ? proof() : undefined;
+  const current = f.store.ticketIntake.preview({ workspaceId, source }, false, intakeProof);
   const { id: intakeKey } = f.store.ticketIntake.reserve(board, {
     workspaceId, requestId: randomUUID(), source, title: current.title, requirements: current.explicit.join("\n"), revision: current.revision,
-  });
+  }, intakeProof);
   assert.ok(f.store.ticketIntake.bind(intakeKey, nativeId, true));
   f.board.readIntake = () => ({ nativeId, status: "blocked", started: false, assignee: null, contentMatches: true,
     task: { id: "task_original_held", title: current.title } });
@@ -2792,6 +2872,53 @@ async function jiraHeldFixture(t) {
   const selection = { ...f.payload, heldTicket: { board, nativeId } };
   return { ...f, selection, checks, control, issueId, cloudId, intakeKey, current, source, siteSource, consentId };
 }
+
+test("Atlassian MCP held intake survives review and claims the original card exactly once", { timeout: 20_000 }, async (t) => {
+  const f = await jiraHeldFixture(t, true);
+  const { control, selection, workspaceId } = f;
+  control.hold = false;
+  const accepted = await f.request(selection);
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+  const { requestId } = accepted.body.created;
+  const reviewed = await f.approvals.inspect(requestId);
+  assert.equal(reviewed.state, "attention");
+  assert.equal(control.proofs, 1);
+  let starts = 0;
+  f.board.prepareHeldCardAdoption = async (operation, scope) => ({ operation, scope, digest: "d".repeat(64) });
+  f.board.adoptPreparedWorktree = async ({ scope }) => {
+    starts += 1;
+    assert.equal(scope.card, selection.heldTicket.nativeId);
+    assert.equal(scope.intakeKey, f.intakeKey);
+    return { released: "todo", card: scope.card };
+  };
+  const decision = { requestId, approvalId: reviewed.approval.id, decision: "approve" };
+  const approved = await f.approvals.decide(decision);
+  assert.equal(approved.state, "resolved", JSON.stringify(approved));
+  assert.equal(starts, 1);
+  assert.equal(control.proofs, 2);
+  assert.equal(f.store.managerDelegations.request(requestId).workspaceId, workspaceId);
+  await assert.rejects(() => f.approvals.decide(decision), { code: "already_decided" });
+  assert.equal(starts, 1);
+});
+
+test("Atlassian MCP held intake refuses a changed sign-in before native admission", { timeout: 20_000 }, async (t) => {
+  const f = await jiraHeldFixture(t, true);
+  f.control.hold = false;
+  const accepted = await f.request(f.selection);
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+  const { requestId } = accepted.body.created;
+  const review = await f.approvals.inspect(requestId);
+  f.board.prepareHeldCardAdoption = async (operation, scope) => {
+    f.control.signIn = false;
+    return { operation, scope, digest: "d".repeat(64) };
+  };
+  let starts = 0;
+  f.board.adoptPreparedWorktree = async () => { starts += 1; throw new Error("Unproved native claim"); };
+  const outcome = await f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
+  assert.equal(outcome.state, "invalidated");
+  assert.equal(starts, 0);
+  assert.equal(f.store.workerWorktrees.findRequest(requestId).record.dispatch, "unsubmitted");
+});
 
 test("Jira held work verifies its immutable binding before review and again before native adoption", { timeout: 20_000 }, async (t) => {
   const f = await jiraHeldFixture(t);
