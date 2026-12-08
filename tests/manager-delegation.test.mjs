@@ -532,8 +532,11 @@ test("an operator can discover and answer the exact settled question without a p
 test("a repeated settled question requires an exact reviewed answer and unchanged predecessor checkpoint", {
   skip: process.platform !== "win32",
 }, (t) => directQuestionContinuation(t, true));
+test("a repeated settled question can use an unchanged authenticated checkpoint from its own run", {
+  skip: process.platform !== "win32",
+}, (t) => directQuestionContinuation(t, true, true));
 
-async function directQuestionContinuation(t, repeated = false) {
+async function directQuestionContinuation(t, repeated = false, capturedOnCurrentRun = false) {
   const f = await heldResumeFixture(t);
   const card = f.worker.native.taskId;
   const questionId = "event_" + "a".repeat(64);
@@ -549,7 +552,7 @@ async function directQuestionContinuation(t, repeated = false) {
     const approval = f.store.eventsFor(original.details.action.id).find(({ kind }) => kind === "action.evaluation")
       .details.transition.value.approval.id;
     captured = JSON.stringify({ kind: "host_capture", check: "workspace", sessionId: f.worker.sessionId, approval,
-      scopeDigest: f.worker.scopeDigest, runId: "1", base: f.worker.source.revision, ...input });
+      scopeDigest: f.worker.scopeDigest, runId: capturedOnCurrentRun ? "2" : "1", base: f.worker.source.revision, ...input });
     checkpoint = hash(captured);
     question += ` Please confirm checkout checkpoint ${checkpoint}.`;
   }
@@ -559,7 +562,7 @@ async function directQuestionContinuation(t, repeated = false) {
   const claim = hash(firstClaim);
   const reason = `Waiting for an answer to ${questionId}.`;
   const blockedQuestion = { ...f.held.triage, reason, questionId, claim,
-    ...(repeated && { blockLoop: true, checkpointRun: 1, blockRecurrences: 3 }) };
+    ...(repeated && { blockLoop: true, previousRun: capturedOnCurrentRun ? undefined : 1, blockRecurrences: 3 }) };
   f.board.observed = { taskId: card, status: repeated ? "triage" : "blocked", runId: "2", outcome: "failed", workerSettled: true,
     release: false, summary: reason, blockedQuestion, ...(repeated && { blockLoop: true, triage: { ...f.held.triage, reason } }) };
   const recover = f.board.triageOwner.recoveryCapability;
@@ -590,9 +593,11 @@ async function directQuestionContinuation(t, repeated = false) {
       assert.equal((await requestAnswer()).status, 409, "The retained bytes must hash to the reference");
       database.prepare("UPDATE worker_checkpoint SET receipt=? WHERE id=?").run(captured, checkpoint);
     } finally { database.close(); }
-    f.board.observed.blockedQuestion = { ...blockedQuestion, checkpointRun: undefined };
-    assert.equal((await requestAnswer()).status, 409, "The checkpoint must belong to the immediately preceding attempt");
-    f.board.observed.blockedQuestion = blockedQuestion;
+    if (!capturedOnCurrentRun) {
+      f.board.observed.blockedQuestion = { ...blockedQuestion, previousRun: undefined };
+      assert.equal((await requestAnswer()).status, 409, "An older checkpoint must belong to the immediately preceding attempt");
+      f.board.observed.blockedQuestion = blockedQuestion;
+    }
     const file = join(f.worker.path, "marker.txt");
     await writeFile(file, "Changed since the captured checkpoint.\n");
     assert.equal((await requestAnswer()).status, 409,
@@ -631,7 +636,7 @@ async function directQuestionContinuation(t, repeated = false) {
   if (repeated) {
     assert.equal(f.calls[0].scope.blockLoop, true);
     assert.equal(f.calls[0].scope.checkpoint, checkpoint);
-    assert.equal(f.calls[0].scope.checkpointRun, 1);
+    assert.equal(f.calls[0].scope.checkpointRun, capturedOnCurrentRun ? 2 : 1);
     assert.equal(f.calls[0].scope.blockRecurrences, 3);
   }
   assert.equal(f.store.workerWorktrees.reportingOwner(f.worker.requestId), owner);

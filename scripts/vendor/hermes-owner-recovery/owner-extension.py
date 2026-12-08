@@ -56,7 +56,7 @@ def validate_triage_admission(request):
                                       or not re.fullmatch(r'[a-f0-9]{64}', scope['checkpoint'])):
             return {'denied': 'question'}
         if 'blockLoop' in scope and (scope['blockLoop'] is not True or type(scope['checkpointRun']) is not int
-                                     or not 1 <= scope['checkpointRun'] < scope['prior']):
+                                     or not 1 <= scope['checkpointRun'] <= scope['prior']):
             return {'denied': 'checkpoint-run'}
         if 'blockLoop' in scope and (type(scope['blockRecurrences']) is not int or scope['blockRecurrences'] < BLOCK_RECURRENCE_LIMIT):
             return {'denied': 'block-loop'}
@@ -214,11 +214,12 @@ def _validate_blocking_question(conn, row, run, scope):
         if (len(events) != 1 or events[0]['kind'] != 'block_loop_detected'
                 or type(recurrences) is not int or recurrences != scope['blockRecurrences']):
             return {'denied': 'block-loop'}
-        previous = conn.execute('SELECT id,status,outcome,ended_at FROM task_runs WHERE task_id=? AND id<? '
-                                'ORDER BY id DESC LIMIT 1', (scope['card'], scope['prior'])).fetchone()
-        if (not previous or previous['id'] != scope['checkpointRun'] or previous['ended_at'] is None
-                or previous['status'] != 'blocked' or previous['outcome'] != 'blocked'):
-            return {'denied': 'checkpoint-run'}
+        if scope['checkpointRun'] != scope['prior']:
+            previous = conn.execute('SELECT id,status,outcome,ended_at FROM task_runs WHERE task_id=? AND id<? '
+                                    'ORDER BY id DESC LIMIT 1', (scope['card'], scope['prior'])).fetchone()
+            if (not previous or previous['id'] != scope['checkpointRun'] or previous['ended_at'] is None
+                    or previous['status'] != 'blocked' or previous['outcome'] != 'blocked'):
+                return {'denied': 'checkpoint-run'}
         linked = (questions == [scope['questionId']] and len(re.findall(
             r'(?<![A-Za-z0-9_])event_', reason, re.IGNORECASE | re.ASCII)) == 1)
     elif 'checkpoint' in scope:

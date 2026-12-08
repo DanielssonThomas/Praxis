@@ -306,6 +306,26 @@ with connect() as connection:
     assert sum(scope['answer'] in comment.body for comment in owner.list_comments(connection, card)) == 1
 print('repeated needs-input resume: exact preceding run, bound block loop and reviewed answer replay verified')
 
+# A question may instead name the current settled run's own checkpoint.
+with connect() as connection:
+    question = 'event_' + '4' * 64
+    same_run = prepare(connection, reason=f'Waiting for reviewed answer to {question}.')
+    scope = same_run['scope']
+    card, prior = scope['card'], scope['prior']
+    runs = owner.list_runs(connection, card)
+    held = next(run for run in runs if run.id == prior)
+    scope.update(blockKind='needs_input', maxRetries=None, blockLoop=True, blockRecurrences=owner.BLOCK_RECURRENCE_LIMIT,
+                 checkpoint='5' * 64, checkpointRun=prior,
+                 priorClaim=hashlib.sha256(held.claim_lock.encode()).hexdigest(),
+                 questionId=question, replyId='event_message_' + '6' * 64,
+                 answer='Use the fixture checkpoint from this attempt.')
+    reviewed = dict(same_run, scope=scope, digest=digest(scope))
+    result = owner.resume_admitted_triage(connection, reviewed)
+    assert result.get('released') == 'todo', result
+    assert owner.resume_admitted_triage(connection, reviewed) == result
+    assert owner.list_runs(connection, card) == runs
+print('repeated needs-input resume: the same settled run can supply its checkpoint')
+
 # The blocked attempt remains immutable. Only the exact reviewed answer may release it.
 with connect() as connection:
     question = 'event_' + 'a' * 64

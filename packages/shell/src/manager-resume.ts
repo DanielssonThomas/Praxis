@@ -71,7 +71,7 @@ const checkpointReceipt = z.strictObject({
   base: z.string().regex(/^[a-f0-9]{40}$/), paths: z.array(z.string().min(1)).min(1).max(128), digest: checkpointDigest,
 });
 
-function authenticCheckpoint(store: OperationalStore, worker: Worker, run: number, checkpoint: string) {
+function authenticCheckpoint(store: OperationalStore, worker: Worker, checkpoint: string, runs: readonly (number | undefined)[]) {
   const raw = store.workerWorktrees.checkpoint(checkpoint, worker.requestId);
   if (!raw || sha256(raw) !== checkpoint) return false;
   let value: unknown;
@@ -83,7 +83,7 @@ function authenticCheckpoint(store: OperationalStore, worker: Worker, run: numbe
       request?.actorId !== localDelegationActor || request.action.target.id !== worker.taskId) return false;
   const { data: receipt } = result;
   if (receipt.sessionId !== worker.sessionId || receipt.scopeDigest !== worker.scopeDigest ||
-      receipt.runId !== String(run) || receipt.base !== worker.source.revision ||
+      !runs.includes(Number(receipt.runId)) || receipt.base !== worker.source.revision ||
       !receipt.paths.every(path => original.ownedPaths.some(owned => path === owned || path.startsWith(owned + "/")))) return false;
   const stages = store.eventsFor(request.action.id).flatMap(({ details }) => details?.type === "action_lifecycle" &&
     details.requestId === worker.requestId && details.actionId === request.action.id ? [details.transition] : []);
@@ -105,7 +105,7 @@ function exactBlockingQuestion(store: OperationalStore, worker: Worker, run: num
   const nativeClaim = { card, run, claim: block.claim };
   let questionId = eventIdSchema.safeParse(block.questionId).data;
   if (block.checkpoint) {
-    if (block.questionId !== undefined || !authenticCheckpoint(store, worker, run, block.checkpoint)) return;
+    if (block.questionId !== undefined || !authenticCheckpoint(store, worker, block.checkpoint, [run])) return;
     const matches = store.eventsFor(worker.sessionId).filter(({ id, kind }) => kind === "worker.question" &&
       exactWorkerQuestion(store, id, worker, nativeClaim, physical));
     if (matches.length !== 1) return;
@@ -126,16 +126,17 @@ export function repeatedBlockingQuestion(store: OperationalStore, worker: Worker
   const matches = store.eventsFor(worker.sessionId).filter(({ id, kind }) => kind === "worker.question" &&
     exactWorkerQuestion(store, id, worker, nativeClaim, question.physical));
   if (matches.length !== 1) return { question };
-  const { checkpointRun } = block;
-  const references = question.questionText.match(/(?<![A-Za-z0-9_])[a-f0-9]{64}(?![A-Za-z0-9_])/g);
+  const references = question.questionText.match(/(?<![A-Za-z0-9_])[a-f0-9]{64}(?![A-Za-z0-9_])/gi);
   const checkpoint = references?.length === 1 ? references[0] : undefined;
-  if (!checkpoint || !checkpointRun || checkpointRun >= run) return { question };
-  const proof = authenticCheckpoint(store, worker, checkpointRun, checkpoint);
+  if (!checkpoint) return { question };
+  const previous = block.previousRun && block.previousRun < run ? block.previousRun : undefined;
+  const proof = authenticCheckpoint(store, worker, checkpoint, [run, previous]);
   if (!proof) return { question };
   try {
     const source = capturePreparedInput(worker, proof.ownedPaths);
     if (source.digest === proof.receipt.digest && fingerprint(source.paths) === fingerprint(proof.receipt.paths)) {
-      return { question, evidence: { blockLoop: true as const, checkpoint, checkpointRun, blockRecurrences: block.blockRecurrences } };
+      return { question, evidence: { blockLoop: true as const, checkpoint, checkpointRun: Number(proof.receipt.runId),
+        blockRecurrences: block.blockRecurrences } };
     }
   } catch { /* An incomplete or changed materialized checkout supplies no answer scope. */ }
   return { question };

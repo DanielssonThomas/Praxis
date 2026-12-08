@@ -1633,7 +1633,7 @@ export class HermesWorktreeService implements TaskDelegation {
       const verified = originalScope && matchesResumeProfile(this.store, managed, this.workers);
       let unavailable: string | undefined;
       if (triageQuestionUncertain || (repeated && !repeated.evidence)) {
-        unavailable = "The exact triage question and its unchanged predecessor checkpoint could not be verified.";
+        unavailable = "The exact triage question and its unchanged checkpoint could not be verified.";
       } else if (!owner.available || (blocking && (!owner.answers || (blocking.checkpoint && !owner.checkpointAnswers) ||
           (repeated && !owner.triageAnswers)))) {
         unavailable = "Install the reviewed Hermes recovery upgrade in System health.";

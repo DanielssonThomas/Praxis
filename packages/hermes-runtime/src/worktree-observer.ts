@@ -46,7 +46,7 @@ type NativeRecovery = { boardPath: string; title: string; body: string; reason: 
 export type NativeBlockedQuestion = NativeRecovery & { claim: string } & (
   { questionId: string; checkpoint?: never; blockLoop?: never } |
   { questionId?: never; checkpoint: string; blockLoop?: never } |
-  { questionId: string; checkpoint?: never; blockLoop: true; checkpointRun?: number; blockRecurrences: number }
+  { questionId: string; checkpoint?: never; blockLoop: true; previousRun?: number; blockRecurrences: number }
 );
 const handoffItems = z.array(z.string().trim().min(1).max(350).refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value))).max(8).optional();
 const collaborationShape = z.strictObject({ facts: handoffItems, decisions: handoffItems, messages: handoffItems, evidence: handoffItems });
@@ -219,16 +219,16 @@ function readNativeWorktree(database: DatabaseSync, boardPath: string, scope: Na
       observation.blockLoop = true;
       observation.triage = snapshot;
       const questions = questionTokens(triage.reason);
-      if (triage.blockKind === "needs_input" && /(?<![A-Za-z0-9_])event_/i.test(triage.reason)) {
+      if (triage.blockKind === "needs_input" && questions.length > 0) {
         const receipts = database.prepare("SELECT kind FROM task_events WHERE task_id=? AND run_id=? "
           + "AND kind IN ('blocked','block_loop_detected') LIMIT 2").all(task.id, latest.id);
         const references = triage.reason.match(/(?<![A-Za-z0-9_])event_/gi);
         if (questions.length === 1 && references?.length === 1 && latest.claim_lock && sourceStatus === "ready" &&
             receipts.length === 1 && receipts[0].kind === "block_loop_detected") {
           const previous = runs[1];
-          const checkpointRun = previous?.status === "blocked" && previous.outcome === "blocked" && previous.ended_at !== null
+          const previousRun = previous?.status === "blocked" && previous.outcome === "blocked" && previous.ended_at !== null
             ? previous.id : undefined;
-          observation.blockedQuestion = { ...snapshot, questionId: questions[0], blockLoop: true, checkpointRun, blockRecurrences,
+          observation.blockedQuestion = { ...snapshot, questionId: questions[0], blockLoop: true, previousRun, blockRecurrences,
             claim: createHash("sha256").update(latest.claim_lock).digest("hex") };
         } else {
           observation.triageQuestionUncertain = true;
