@@ -167,6 +167,8 @@ pub(crate) struct ActivityResumeReview {
     guidance: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     jira_issue_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    acknowledged_run_id: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Type)]

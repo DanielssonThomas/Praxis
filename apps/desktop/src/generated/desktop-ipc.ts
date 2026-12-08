@@ -183,6 +183,7 @@ export type ActivityResumeReview_Deserialize = {
 	blockKind: ActivityResumeBlockKind,
 	guidance: string,
 	jiraIssueId?: string | null,
+	acknowledgedRunId?: string | null,
 };
 
 export type ActivityResumeReview_Serialize = {
@@ -193,6 +194,7 @@ export type ActivityResumeReview_Serialize = {
 	blockKind: ActivityResumeBlockKind,
 	guidance: string,
 	jiraIssueId?: string,
+	acknowledgedRunId?: string,
 };
 
 export type ActivityTarget = {
