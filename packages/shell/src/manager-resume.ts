@@ -208,7 +208,7 @@ export class ManagerResumeService {
     if (record.localBlockingAnswer && questionId && text) return { questionId, text };
   }
 
-  private async descriptor(input: Omit<BeginResume, "kind" | "submissionId">, requestId: EventId) {
+  private async descriptor(input: Omit<BeginResume, "kind" | "submissionId">, requestId: EventId, binding?: string) {
     const { worker, original, jira } = this.requireScope(input.requestId, input.workspaceId);
     const expected = originalResumeCard(this.store, worker, original, this.board.intakeBoard);
     if (!expected) throw invalidated();
@@ -220,7 +220,7 @@ export class ManagerResumeService {
     if (!recovery || recovery.title !== expected.title || recovery.body !== expected.body || recovery.maxRetries !== maxRetries) throw invalidated();
     const proposed = question && this.answer(worker, Number(input.runId), question, requestId, input.blockingAnswer);
     const owner = this.board.triageOwner;
-    const capability = await owner.recoveryCapability();
+    const capability = await owner.recoveryCapability(binding);
     if (!capability.available || (question && (!proposed || !capability.answers ||
         (question.checkpoint && !capability.checkpointAnswers))) || (input.blockingAnswer && !question)) throw invalidated();
     const blockKind = recovery.blockKind;
@@ -332,7 +332,7 @@ export class ManagerResumeService {
         requestId: record.originalRequestId, workspaceId: record.workspaceId,
         runId: String(record.admission.scope.prior), guidance: record.reviewerGuidance ?? record.admission.scope.guidance,
         blockingAnswer: this.directAnswer(record),
-      }, record.requestId);
+      }, record.requestId, record.recoveryBinding);
       if (descriptor.scopeDigest === record.scopeDigest && descriptor.recoveryBinding === record.recoveryBinding &&
           fingerprint(descriptor.recoveryBoard) === fingerprint(record.recoveryBoard)) {
         return { scopeDigest: record.scopeDigest, sessionId: record.sessionId };

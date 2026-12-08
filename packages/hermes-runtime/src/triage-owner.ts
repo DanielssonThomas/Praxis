@@ -120,9 +120,9 @@ export class HermesTriageOwner {
     if (result.success && matchesRecoveryPackage(result.data)) return result.data;
   }
 
-  async recoveryCapability() {
+  async recoveryCapability(binding?: string) {
     try {
-      const owner = await this.#recoveryCommand();
+      const owner = await this.#recoveryCommand(binding);
       if (owner) {
         const result = await this.#qualifyRecovery(owner);
         if (result) return { available: true as const, ...result, binding: owner.binding, board: owner.board,

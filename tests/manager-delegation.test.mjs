@@ -926,6 +926,19 @@ test("the approved resume cannot move to another qualified recovery binding", as
   assert.equal(f.board.observed.status, "triage");
 });
 
+test("publishing a newer companion preserves a review when its original binding is still qualified", async (t) => {
+  const f = await heldResumeFixture(t, "transient");
+  const { body: { resumeRequestId } } = await f.request(f.input);
+  const review = await f.approvals.inspect(resumeRequestId);
+  assert.equal(review.state, "attention");
+  const original = await f.board.triageOwner.recoveryCapability();
+  f.board.triageOwner.recoveryCapability = async binding => binding === original.binding ? original
+    : { ...original, binding: "7".repeat(64), answers: true, checkpointAnswers: true };
+  assert.equal((await f.approvals.decide({ requestId: resumeRequestId, approvalId: review.approval.id, decision: "approve" })).state,
+    "resolved");
+  assert.equal(f.calls.length, 1);
+});
+
 test("a lost resume acknowledgement cannot reconcile a replaced physical board", async (t) => {
   const f = await heldResumeFixture(t);
   f.board.triageOwner.releaseAdmitted = async (admission) => {
