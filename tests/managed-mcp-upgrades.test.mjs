@@ -133,6 +133,9 @@ class Board:
         return "fixture:"
     def _has_sticky_block(self, database, card):
         return database.execute("SELECT 1 FROM task_events WHERE task_id=? AND kind='blocked'", (card,)).fetchone() is not None
+    def _parents_satisfied(self, database, card):
+        return database.execute("SELECT 1 FROM task_links JOIN tasks ON tasks.id=parent_id WHERE child_id=? "
+                                "AND status NOT IN ('done','archived')", (card,)).fetchone() is None
 kanban_db = Board()
 def list_boards(include_archived):
     return [{"slug": "default"}, {"slug": "history", "archived": True}]
@@ -154,7 +157,9 @@ def exact_tick_lock(path):
   for (const name of ["default", "history"]) {
     const database = new DatabaseSync(join(home, `${name}.sqlite`));
     database.exec(`CREATE TABLE tasks(id, idempotency_key, workspace_kind, workspace_path, assignee, branch_name,
-      status, current_run_id, claim_lock, claim_expires, worker_pid);
+      status, current_run_id, claim_lock, claim_expires, worker_pid, started_at, completed_at, worker_started_at,
+      last_heartbeat_at, session_id, last_failure_error, result, consecutive_failures INTEGER NOT NULL DEFAULT 0,
+      block_kind, block_recurrences INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE task_runs(id INTEGER,task_id,status,outcome,started_at,ended_at,claim_lock,worker_pid,worker_started_at);
       CREATE TABLE task_events(task_id,run_id INTEGER,kind,payload);
       CREATE TABLE task_links(parent_id,child_id);`);
@@ -171,8 +176,9 @@ def exact_tick_lock(path):
     adoption: { operation: adoptionScope.key, digest: "e".repeat(64), approval: "f".repeat(64),
       intakeKey: "intake_aabbccdd-1234-4321-8888-001122334455" } };
   const work = new DatabaseSync(join(home, "default.sqlite"));
+  const taskFields = "id,idempotency_key,workspace_kind,workspace_path,assignee,branch_name,status,current_run_id,claim_lock,claim_expires,worker_pid";
   for (const candidate of [ended, adopted]) {
-    work.prepare("INSERT INTO tasks VALUES (?,?,'dir',?, ?,?,'blocked',NULL,NULL,NULL,NULL)")
+    work.prepare(`INSERT INTO tasks (${taskFields}) VALUES (?,?,'dir',?, ?,?,'blocked',NULL,NULL,NULL,NULL)`)
       .run(candidate.card, candidate.adoption?.intakeKey ?? candidate.key, candidate.path, candidate.assignee,
         candidate.adoption ? candidate.branch : null);
     work.prepare("INSERT INTO task_runs VALUES (?,?,'blocked','blocked',1,2,'fixture:claim',NULL,NULL)")
@@ -225,7 +231,7 @@ def exact_tick_lock(path):
     } finally { archive.close(); }
     const shared = "t_abcd9876";
     work.prepare("UPDATE tasks SET status='todo' WHERE id=?").run(ended.card);
-    work.prepare("INSERT INTO tasks VALUES (?,NULL,'dir',?, ?,NULL,'blocked',NULL,NULL,NULL,NULL)")
+    work.prepare(`INSERT INTO tasks (${taskFields}) VALUES (?,NULL,'dir',?, ?,NULL,'blocked',NULL,NULL,NULL,NULL)`)
       .run(shared, ended.path, ended.assignee);
     work.prepare("INSERT INTO task_runs VALUES (12,?,'blocked','blocked',1,2,'fixture:child',NULL,NULL)").run(shared);
     const event = work.prepare("INSERT INTO task_events VALUES (?,?,?,?)");
@@ -251,6 +257,34 @@ def exact_tick_lock(path):
     work.prepare("UPDATE task_runs SET claim_lock='fixture:changed' WHERE task_id=?").run(shared);
     assert.equal(call("retire", maintenance), false, "The child's terminal claim requires its exact owner receipts.");
     work.prepare("UPDATE task_runs SET claim_lock='fixture:child' WHERE task_id=?").run(shared);
+    const waiting = "t_abcd9877", dependency = "t_abcd9878";
+    const addTask = work.prepare(`INSERT INTO tasks (${taskFields}) VALUES (?,NULL,'dir',?, ?,NULL,?,NULL,NULL,NULL,NULL)`);
+    addTask.run(waiting, ended.path, ended.assignee, "todo");
+    addTask.run(dependency, join(home, "separate-directory"), ended.assignee, "blocked");
+    work.prepare("UPDATE task_events SET payload=? WHERE task_id=? AND kind='decomposed'")
+      .run(JSON.stringify({ child_ids: [shared, waiting, dependency], root_assignee: ended.assignee }), ended.card);
+    const link = work.prepare("INSERT INTO task_links VALUES (?,?)");
+    for (const card of [waiting, dependency]) {
+      link.run(card, ended.card);
+      event.run(card, null, "created", JSON.stringify({ from_decompose_of: ended.card }));
+    }
+    link.run(dependency, waiting);
+    event.run(waiting, null, "linked", JSON.stringify({ parent: dependency, child: waiting }));
+    event.run(waiting, null, "commented", JSON.stringify({ author: "fixture", len: 8 }));
+    work.prepare("UPDATE tasks SET started_at=1 WHERE id=?").run(waiting);
+    assert.equal(call("retire", maintenance), false, "A zero-run row with a recorded start is not a never-started child.");
+    work.prepare("UPDATE tasks SET started_at=NULL WHERE id=?").run(waiting);
+    event.run(waiting, null, "worker_bound", JSON.stringify({ pid: 2147483642, started_at: "fixture|2" }));
+    assert.equal(call("retire", maintenance), false, "An orphan native worker receipt cannot establish never-started ownership.");
+    work.prepare("DELETE FROM task_events WHERE task_id=? AND kind='worker_bound'").run(waiting);
+    work.prepare("UPDATE tasks SET status='done' WHERE id=?").run(dependency);
+    assert.equal(call("retire", maintenance), false, "A dependency change can make the zero-run child eligible to dispatch.");
+    work.prepare("UPDATE tasks SET status='blocked' WHERE id=?").run(dependency);
+    for (let index = 0; index < 64; index++) {
+      addTask.run(`t_e${index.toString(16).padStart(7, "0")}`, ended.path, ended.assignee, "blocked");
+    }
+    assert.equal(call("retire", maintenance), false, "Checkout alias enumeration rejects overflow.");
+    work.exec("DELETE FROM tasks WHERE id LIKE 't_e%'");
   } finally { work.close(); }
   const active = createConnection({ port: state.mcpPort, host: "127.0.0.1" });
   await once(active, "connect");

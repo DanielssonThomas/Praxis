@@ -258,30 +258,80 @@ def graph_receipt(db, card, kind):
     return {}
 
 
-def historical_decomposition_child(native, db, root, child, operation, owned):
-    if (operation.get("adoption") or root["status"] != "todo" or not isinstance(owned, list) or len(owned) > 20_000
-            or any(not isinstance(card, str) or not re.fullmatch(r"t_[a-f0-9]{8,64}", card) for card in owned)
-            or root["id"] not in owned or child["id"] in owned or child["idempotency_key"] is not None
-            or child["branch_name"] is not None or child["workspace_kind"] != "dir" or child["workspace_path"] != operation["path"]
-            or child["assignee"] != operation["assignee"] or child["status"] != "blocked"
-            or any(child[field] is not None for field in ("current_run_id", "claim_lock", "claim_expires", "worker_pid"))):
-        return False
-    if (not native["kanban_db"]._has_sticky_block(db, child["id"]) or db.execute(
-            "SELECT 1 FROM task_events WHERE kind='admitted_prepared_adoption' "
-            "AND (task_id=? OR json_extract(payload,'$.card')=?) LIMIT 1", (child["id"], child["id"])).fetchone()):
-        return False
+def decomposition_graph(db, root):
     # Hermes writes these receipts and the inverted dependency edges in one transaction.
     # The prepared root waits for its generated children, which can inherit a dir checkout.
-    children = graph_receipt(db, root["id"], "decomposed").get("child_ids")
+    children = graph_receipt(db, root, "decomposed").get("child_ids")
     if (not isinstance(children, list) or not 1 <= len(children) <= 64
             or any(not isinstance(card, str) or not re.fullmatch(r"t_[a-f0-9]{8,64}", card) for card in children)
-            or len(set(children)) != len(children) or child["id"] not in children or root["id"] in children):
-        return False
+            or len(set(children)) != len(children) or root in children):
+        return
     parents = [row[0] for row in db.execute("SELECT t.id FROM task_links AS l LEFT JOIN tasks AS t ON t.id=l.parent_id "
-                                          "WHERE l.child_id=? LIMIT 65", (root["id"],))]
-    return (len(parents) == len(children) and set(parents) == set(children)
-            and all(graph_receipt(db, card, "created").get("from_decompose_of") == root["id"] for card in children)
-            and settled_attempts(native, db, child["id"]))
+                                          "WHERE l.child_id=? LIMIT 65", (root,))]
+    if len(parents) != len(children) or set(parents) != set(children):
+        return
+    graph = {}
+    for card in children:
+        if graph_receipt(db, card, "created").get("from_decompose_of") != root:
+            return
+        links = [row[0] for row in db.execute("SELECT parent_id FROM task_links WHERE child_id=? LIMIT 65", (card,))]
+        if len(links) != len(set(links)) or any(parent not in children or parent == card for parent in links):
+            return
+        link_receipts = []
+        for run, payload in db.execute("SELECT run_id,CASE WHEN length(payload)<=16384 THEN payload END FROM task_events "
+                                       "WHERE task_id=? AND kind='linked' LIMIT 65", (card,)):
+            if run is not None or payload is None:
+                return
+            value = json.loads(payload)
+            if not isinstance(value, dict) or value.get("child") != card or value.get("parent") not in links:
+                return
+            link_receipts.append(value["parent"])
+        if len(link_receipts) != len(links) or set(link_receipts) != set(links):
+            return
+        graph[card] = set(links)
+    pending = set(graph)
+    while pending:
+        leaves = {card for card in pending if not graph[card] & pending}
+        if not leaves:
+            return
+        pending -= leaves
+    return graph
+
+
+def never_started_dependency(native, db, card):
+    if native["kanban_db"]._parents_satisfied(db, card):
+        return False
+    # Native comments only record a note. Execution, claim or control events, including orphaned
+    # events without a task_run row, are outside this closed set of runless observations.
+    return (not db.execute("SELECT 1 FROM task_runs WHERE task_id=? LIMIT 1", (card,)).fetchone()
+            and not db.execute("SELECT 1 FROM task_events WHERE task_id=? AND (run_id IS NOT NULL OR kind IS NULL "
+                               "OR kind NOT IN ('created','linked','commented')) LIMIT 1", (card,)).fetchone()
+            and bool(db.execute("SELECT 1 FROM tasks WHERE id=? AND started_at IS NULL AND completed_at IS NULL "
+                                "AND worker_started_at IS NULL AND last_heartbeat_at IS NULL AND session_id IS NULL "
+                                "AND last_failure_error IS NULL AND result IS NULL AND consecutive_failures=0 "
+                                "AND block_kind IS NULL AND block_recurrences=0", (card,)).fetchone()))
+
+
+def settled_decomposition_child(native, db, child, operation, graph, owned):
+    card = child["id"]
+    if (card not in graph or card in owned or child["idempotency_key"] is not None or child["branch_name"] is not None
+            or child["workspace_kind"] != "dir" or child["workspace_path"] != operation["path"] or child["assignee"] != operation["assignee"]
+            or any(child[field] is not None for field in ("current_run_id", "claim_lock", "claim_expires", "worker_pid"))
+            or db.execute("SELECT 1 FROM task_events WHERE kind='admitted_prepared_adoption' "
+                          "AND (task_id=? OR json_extract(payload,'$.card')=?) LIMIT 1", (card, card)).fetchone()):
+        return False
+    if child["status"] == "todo":
+        return never_started_dependency(native, db, card)
+    return bool(child["status"] == "blocked" and native["kanban_db"]._has_sticky_block(db, card) and settled_attempts(native, db, card))
+
+
+def historical_decomposition(native, db, root, children, operation, owned):
+    if (operation.get("adoption") or root["status"] != "todo" or not isinstance(owned, list) or len(owned) > 20_000
+            or any(not isinstance(card, str) or not re.fullmatch(r"t_[a-f0-9]{8,64}", card) for card in owned)
+            or root["id"] not in owned):
+        return False
+    graph = decomposition_graph(db, root["id"])
+    return bool(graph and all(settled_decomposition_child(native, db, child, operation, graph, owned) for child in children))
 
 
 def adoption_matches(rows, selected, operation):
@@ -326,7 +376,7 @@ def corroborate_operations(native, request, operations, native_paths, locks):
             matches.extend((database_path, card) for card in db.execute(
                 "SELECT id,idempotency_key,workspace_kind,workspace_path,assignee,branch_name,status,current_run_id,"
                 "claim_lock,claim_expires,worker_pid FROM tasks WHERE id=? OR idempotency_key IN (?,?) "
-                "OR workspace_path=? COLLATE NOCASE OR branch_name=? COLLATE NOCASE LIMIT 3",
+                "OR workspace_path=? COLLATE NOCASE OR branch_name=? COLLATE NOCASE LIMIT 66",
                 (operation.get("card"), key, intake_key, path, branch)))
             adoptions.extend((database_path, event) for event in db.execute(
                 "SELECT task_id,run_id,CASE WHEN length(payload)<=16384 THEN payload END AS payload FROM task_events "
@@ -335,7 +385,7 @@ def corroborate_operations(native, request, operations, native_paths, locks):
                 "json_extract(payload,'$.operation')=? OR json_extract(payload,'$.branch')=? OR "
                 "json_extract(payload,'$.intakeKey')=? OR json_extract(payload,'$.checkout')=? COLLATE NOCASE END) LIMIT 2",
                 (operation.get("card"), key, key, branch, intake_key, path)))
-            if len(matches) > 2 or len(adoptions) > 1:
+            if len(matches) > 65 or len(adoptions) > 1:
                 return False
         if not adoption_matches(adoptions, selected, operation):
             return False
@@ -347,11 +397,12 @@ def corroborate_operations(native, request, operations, native_paths, locks):
             exact = [card for path, card in matches if path == selected and card["id"] == operation["card"]]
             if len(exact) != 1 or not ended_worker(native, databases[selected], exact[0], operation):
                 return False
-            if len(matches) == 2:
-                other_path, other_card = next((path, card) for path, card in matches
-                                             if path != selected or card["id"] != operation["card"])
-                if other_path != selected or not historical_decomposition_child(
-                        native, databases[selected], exact[0], other_card, operation, request.get("independentlyOwnedCards")):
+            if len(matches) > 1:
+                if any(path != selected for path, _ in matches):
+                    return False
+                children = [card for _, card in matches if card["id"] != operation["card"]]
+                if not historical_decomposition(native, databases[selected], exact[0], children, operation,
+                                                request.get("independentlyOwnedCards")):
                     return False
         else:
             return False
