@@ -4,6 +4,8 @@ import { closeSync, lstatSync, openSync, readFileSync, writeFileSync } from 'nod
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 
+export const nativeCargoScratch = Object.freeze({ target: 'target', home: 'cargo-home' });
+
 // Only the prepared-worktree entry point calls this function. None of its parameters are CLI options.
 export function runNative({ build, run, childEnv, receipt, directory, guard }) {
   const crate = join(build, 'apps/desktop/src-tauri');
@@ -43,7 +45,8 @@ export function runNative({ build, run, childEnv, receipt, directory, guard }) {
     ({msvc,sdk} = dev);
     assert.match(msvc,/^\d+(?:\.\d+){2,3}$/); assert.match(sdk,/^\d+(?:\.\d+){3}$/);
     nativeEnv = {...bootstrap, PATH:bin+';'+dev.PATH, LIB:dev.LIB, LIBPATH:dev.LIBPATH, INCLUDE:dev.INCLUDE,
-      RUSTC:rustc, RUSTDOC:join(bin,'rustdoc.exe'), CARGO_HOME:join(run,'cargo-home'), CARGO_TARGET_DIR:join(run,'target'), CARGO_INCREMENTAL:'0'};
+      RUSTC:rustc, RUSTDOC:join(bin,'rustdoc.exe'), CARGO_HOME:join(run,nativeCargoScratch.home),
+      CARGO_TARGET_DIR:join(run,nativeCargoScratch.target), CARGO_INCREMENTAL:'0'};
     receipt.toolchain = {rust:pin,cargo:pin,host,msvc,sdk,node:process.versions.node};
   } catch {
     guard(); writeFileSync(join(run,qualification),cause+'\n',{flag:'wx'}); fail(cause,repair);

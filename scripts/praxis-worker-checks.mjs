@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { checkpointInput } from '../packages/mcp/src/worker-checkpoint.ts';
 import { desktopBrowserSelector, runBrowser } from './praxis-worker-browser-checks.mjs';
-import { runNative } from './praxis-worker-native-checks.mjs';
+import { nativeCargoScratch, runNative } from './praxis-worker-native-checks.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -47,10 +47,10 @@ function compactScratch(run, scratch, owned) {
     return {status:'incomplete',reason:'scratch-removal-failed',removed,pending:names.filter(name=>!removed.includes(name))};
   }
 }
-function recordScratchRetention(run, scratch, outcome) {
+function recordScratchRetention(run, scratch, outcome, scope) {
   const fd = openSync(join(run,'scratch-retention.jsonl'),'wx');
   const append = entry => {
-    writeFileSync(fd,JSON.stringify({schemaVersion:1,...entry})+'\n');
+    writeFileSync(fd,JSON.stringify({schemaVersion:1,...scope,...entry})+'\n');
     fsyncSync(fd);
   };
   try {
@@ -96,6 +96,8 @@ async function run() {
   const options = process.argv.slice(3);
   const keepScratch = options.at(-1) === '--keep-scratch';
   if (keepScratch) options.pop();
+  const compactNative = options.at(-1) === '--compact-native-scratch';
+  if (compactNative) options.pop();
   const browser = options.at(-2) === '--browser';
   const selector = browser ? options.pop() : undefined;
   if (browser) {
@@ -104,7 +106,8 @@ async function run() {
   }
   const native = !browser && options.length === 1 && options[0] === '--native';
   const checkpoint = options.length === 3 && options[0] === '--checkpoint';
-  assert.ok(native || checkpoint || options.length === 0, 'Expected a full revision, optionally --native or --checkpoint <capture-id> <input-digest>, an optional --browser <desktop-test>, and an optional final --keep-scratch');
+  assert.ok(!compactNative || native, 'Use --compact-native-scratch only after --native');
+  assert.ok(native || checkpoint || options.length === 0, 'Expected a full revision, optionally --native [--compact-native-scratch] or --checkpoint <capture-id> <input-digest>, an optional --browser <desktop-test>, and an optional final --keep-scratch');
   assert.match(revision,/^[0-9a-f]{40}$/);
   const [, captureId, digest] = options;
   if (checkpoint) { assert.match(captureId,/^[0-9a-f]{64}$/); assert.match(digest,/^[0-9a-f]{64}$/); }
@@ -126,6 +129,10 @@ async function run() {
   };
   const build = join(run,'src'), tmp = join(run,'tmp'), npmCache = join(run,'npm-cache'), receiptPath = join(run,'receipt.json');
   let scratch;
+  const identifyScratch = names => names.map(name => {
+    const path = join(run,name);
+    return {name,path,identity:directoryIdentity(path)};
+  });
   const receipt = { revision, ...(checkpoint && {kind:'worker_outcome', captureId, digest}),
     ...(browser && {mode:'browser', selector}), status:'failed', checks:[] };
   const guard = () => { owned(); directory(build); directory(tmp); head(); };
@@ -141,12 +148,13 @@ async function run() {
   };
   try {
     mkdirSync(build); mkdirSync(tmp);
-    if (!native && !browser) {
+    if (compactNative) {
+      const names = Object.values(nativeCargoScratch);
+      for (const name of names) mkdirSync(join(run,name));
+      scratch = identifyScratch(names);
+    } else if (!native && !browser) {
       mkdirSync(npmCache);
-      scratch = ['npm-cache','tmp','src'].map(name => {
-        const path = join(run,name);
-        return {name,path,identity:directoryIdentity(path)};
-      });
+      scratch = identifyScratch(['npm-cache','tmp','src']);
     }
     if (checkpoint) {
       capture((path,data)=>{
@@ -180,12 +188,14 @@ async function run() {
     owned();
     writeFileSync(receiptPath,JSON.stringify(receipt,null,2)+'\n',{flag:'wx',flush:true});
     if (scratch) {
+      const scope = compactNative ? { mode:'native', revision, rootIdentity, runIdentity:identity,
+        targets:scratch.map(({name,identity})=>({name,identity})) } : undefined;
       try {
         recordScratchRetention(run,scratch,() => {
           if (receipt.status === 'passed' && !keepScratch) return compactScratch(run,scratch,owned);
           const reason = receipt.status === 'passed' ? 'requested' : 'verification-failed';
           return {status:'retained',reason,removed:[],pending:scratch.map(({name})=>name)};
-        });
+        },scope);
       } catch {
         console.warn('Could not write scratch retention evidence. The verification receipt is available.');
       }

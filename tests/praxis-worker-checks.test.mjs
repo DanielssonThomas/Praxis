@@ -377,7 +377,8 @@ test('prepared checks build the exact commit outside source and reject invalid a
   const unauthorizedReceipt = JSON.parse(readFileSync(unauthorized.stdout.trim(),'utf8'));
   assert.equal(unauthorizedReceipt.cause,'browser-profile-unavailable');
   assert.deepEqual(unauthorizedReceipt.checks,[]);
-  for (const extra of [['--native','C:/other'],['cargo test'],['--output']]) {
+  for (const extra of [['--native','C:/other'],['cargo test'],['--output'],['--compact-native-scratch'],
+    ['--browser',browserTest,'--compact-native-scratch'],['--native','--keep-scratch','--compact-native-scratch']]) {
     const invalid = spawnSync(process.execPath,[command,revision,...extra],{cwd:source,encoding:'utf8'});
     assert.notEqual(invalid.status,0); assert.equal(invalid.stdout,'');
   }
@@ -435,7 +436,7 @@ test('opt-in native checks compact only new Cargo scratch after a successful Win
   writeFileSync(join(crate,'Cargo.lock'),'version = 4\n\n[[package]]\nname = "scratch-fixture"\nversion = "0.1.0"\n');
   writeFileSync(join(crate,'rust-toolchain.toml'),'[toolchain]\nchannel = "1.100.0"\n');
   writeFileSync(join(crate,'src/lib.rs'),
-    '#[test]\nfn cargo_uses_the_owned_target() {\n    assert!(std::env::var("CARGO_TARGET_DIR").unwrap().ends_with("target"));\n}\n');
+    '#[test]\nfn cargo_uses_the_owned_target() {\n    let target = std::env::var("CARGO_TARGET_DIR").unwrap();\n    assert!(target.ends_with("target"));\n}\n');
   const toolchain = new URL('../scripts/praxis-worker-native-toolchain.ps1',import.meta.url);
   writeFileSync(join(repo,'scripts/praxis-worker-native-toolchain.ps1'),readFileSync(toolchain));
   writeFileSync(join(repo,'apps/desktop/scripts/ipc-bindings.mjs'),`
@@ -472,7 +473,9 @@ test('opt-in native checks compact only new Cargo scratch after a successful Win
   }
   const compact = '--compact-native-scratch';
   const successful = run('pass',compact);
-  assert.equal(successful.result.status,0,successful.result.stderr);
+  const formatLog = successful.receiptPath && join(dirname(successful.receiptPath),'native-format.log');
+  assert.equal(successful.result.status,0,successful.result.stderr +
+    (formatLog && existsSync(formatLog) ? readFileSync(formatLog,'utf8') : ''));
   const compactedRun = dirname(successful.receiptPath);
   const passed = JSON.parse(readFileSync(successful.receiptPath,'utf8'));
   assert.equal(passed.status,'passed');
