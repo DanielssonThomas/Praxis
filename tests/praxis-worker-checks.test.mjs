@@ -377,7 +377,8 @@ test('prepared checks build the exact commit outside source and reject invalid a
   const unauthorizedReceipt = JSON.parse(readFileSync(unauthorized.stdout.trim(),'utf8'));
   assert.equal(unauthorizedReceipt.cause,'browser-profile-unavailable');
   assert.deepEqual(unauthorizedReceipt.checks,[]);
-  for (const extra of [['--native','C:/other'],['cargo test'],['--output']]) {
+  for (const extra of [['--native','C:/other'],['cargo test'],['--output'],['--compact-native-scratch'],
+    ['--browser',browserTest,'--compact-native-scratch'],['--native','--keep-scratch','--compact-native-scratch']]) {
     const invalid = spawnSync(process.execPath,[command,revision,...extra],{cwd:source,encoding:'utf8'});
     assert.notEqual(invalid.status,0); assert.equal(invalid.stdout,'');
   }
@@ -404,4 +405,120 @@ test('prepared checks build the exact commit outside source and reject invalid a
   // Git can represent symlinks even when the host cannot create one.
   git(source,'update-index','--add','--cacheinfo',`120000,${git(source,'rev-parse','HEAD:build.cjs')},unsafe`);
   git(source,'commit','-qm','unsupported entry'); assert.notEqual(run(git(source,'rev-parse','HEAD')).status,0);
+});
+
+
+test('opt-in native checks compact only new Cargo scratch after a successful Windows run',
+  { skip: process.platform !== 'win32' || process.env.PRAXIS_NATIVE_SCRATCH_LIVE !== '1' }, t => {
+  const root = mkdtempSync(join(tmpdir(), 'native-scratch-'));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 4 }));
+  const repo = join(root, 'repo'), managed = join(root, 'praxis'), id = 'a'.repeat(64);
+  const source = join(managed, 'worktrees', 'worker_' + id), artifacts = join(managed, 'artifacts');
+  const historical = join(artifacts, 'checks-historical');
+  const outside = join(root, 'operator-private');
+  for (const path of [repo, outside, join(historical,'target'), join(historical,'cargo-home'),
+    join(repo,'apps/desktop/src-tauri/src'), join(repo,'apps/desktop/scripts'), join(repo,'scripts')]) {
+    mkdirSync(path, { recursive: true });
+  }
+  writeFileSync(join(historical,'target','old-build'),'old compiled output');
+  writeFileSync(join(historical,'cargo-home','old-cache'),'old downloaded file');
+  writeFileSync(join(historical,'receipt.json'),'historical receipt');
+  writeFileSync(join(outside,'keep'),'operator content');
+  writeFileSync(join(repo,'.node-version'),process.versions.node);
+  writeFileSync(join(repo,'package.json'),JSON.stringify({
+    name:'praxis', version:'1.0.0', scripts:{ 'build:desktop':'node --version' },
+  }));
+  writeFileSync(join(repo,'package-lock.json'),JSON.stringify({
+    name:'praxis', version:'1.0.0', lockfileVersion:3, packages:{ '':{name:'praxis',version:'1.0.0'} },
+  }));
+  const crate = join(repo,'apps/desktop/src-tauri');
+  writeFileSync(join(crate,'Cargo.toml'),'[package]\nname = "scratch-fixture"\nversion = "0.1.0"\nedition = "2024"\n');
+  writeFileSync(join(crate,'Cargo.lock'),'version = 4\n\n[[package]]\nname = "scratch-fixture"\nversion = "0.1.0"\n');
+  writeFileSync(join(crate,'rust-toolchain.toml'),'[toolchain]\nchannel = "1.100.0"\n');
+  writeFileSync(join(crate,'src/lib.rs'),
+    '#[test]\nfn cargo_uses_the_owned_target() {\n    let target = std::env::var("CARGO_TARGET_DIR").unwrap();\n    assert!(target.ends_with("target"));\n}\n');
+  const toolchain = new URL('../scripts/praxis-worker-native-toolchain.ps1',import.meta.url);
+  writeFileSync(join(repo,'scripts/praxis-worker-native-toolchain.ps1'),readFileSync(toolchain));
+  writeFileSync(join(repo,'apps/desktop/scripts/ipc-bindings.mjs'),`
+    import { readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+    import { dirname, join } from 'node:path';
+    if (process.argv[2] === 'test-drift') {
+      const mode = readFileSync(new URL('../../../scratch-mode.txt', import.meta.url), 'utf8');
+      const target = process.env.CARGO_TARGET_DIR;
+      writeFileSync(join(dirname(target), 'other-scratch'), 'keep unrelated new scratch');
+      if (mode === 'fail') process.exitCode = 17;
+      if (mode === 'replace') {
+        renameSync(target, target + '-displaced');
+        symlinkSync(${JSON.stringify(outside)}, target, 'junction');
+      }
+    }
+  `);
+  const git = (cwd, ...args) => execFileSync('git',['-c','user.name=Fixture','-c','user.email=test@example.invalid',...args],
+    { cwd, encoding:'utf8' }).trim();
+  writeFileSync(join(repo,'scratch-mode.txt'),'pass');
+  git(repo,'init','-q');
+  git(repo,'add','.');
+  git(repo,'commit','-qm','native fixture');
+  git(repo,'worktree','add','-qb','praxis/worker/'+id,source);
+
+  function run(mode, ...flags) {
+    const path = join(source,'scratch-mode.txt');
+    if (readFileSync(path,'utf8') !== mode) {
+      writeFileSync(path,mode);
+      git(source,'commit','-qm',mode,'--','scratch-mode.txt');
+    }
+    const rev = git(source,'rev-parse','HEAD');
+    const result = spawnSync(process.execPath,[command,rev,'--native',...flags],{cwd:source,encoding:'utf8'});
+    return { result, rev, receiptPath:result.stdout.trim() };
+  }
+  const compact = '--compact-native-scratch';
+  const successful = run('pass',compact);
+  const formatLog = successful.receiptPath && join(dirname(successful.receiptPath),'native-format.log');
+  assert.equal(successful.result.status,0,successful.result.stderr +
+    (formatLog && existsSync(formatLog) ? readFileSync(formatLog,'utf8') : ''));
+  const compactedRun = dirname(successful.receiptPath);
+  const passed = JSON.parse(readFileSync(successful.receiptPath,'utf8'));
+  assert.equal(passed.status,'passed');
+  assert.equal(passed.revision,successful.rev);
+  assert.equal(passed.toolchain.rust,'1.100.0');
+  assert.ok(passed.checks.every(({log})=>existsSync(join(compactedRun,log))));
+  assert.match(readFileSync(join(compactedRun,'native-tests.log'),'utf8'), /cargo_uses_the_owned_target.*ok/);
+  const compacted = retention(successful.receiptPath);
+  const cargoScratch = ['target','cargo-home'];
+  assert.equal(compacted.status,'compacted');
+  assert.deepEqual(compacted.removed,cargoScratch);
+  assert.deepEqual(compacted.pending,[]);
+  assert.deepEqual(compacted.targets.map(({name})=>name),cargoScratch);
+  for (const target of compacted.targets) assert.match(target.identity,/^[0-9]+\/[0-9]+\/[0-9]+$/);
+  for (const name of cargoScratch) assert.equal(existsSync(join(compactedRun,name)),false);
+  for (const name of ['src','tmp','other-scratch','native-qualification.log']) assert.ok(existsSync(join(compactedRun,name)));
+
+  const defaults = run('pass');
+  assert.equal(defaults.result.status,0,defaults.result.stderr);
+  const defaultRun = dirname(defaults.receiptPath);
+  assert.equal(existsSync(join(defaultRun,'scratch-retention.jsonl')),false);
+  for (const name of cargoScratch) assert.ok(existsSync(join(defaultRun,name)));
+
+  const kept = run('pass',compact,'--keep-scratch');
+  assert.equal(kept.result.status,0,kept.result.stderr);
+  assert.equal(retention(kept.receiptPath).reason,'requested');
+  for (const name of cargoScratch) assert.ok(existsSync(join(dirname(kept.receiptPath),name)));
+
+  const failed = run('fail',compact);
+  assert.equal(failed.result.status,1,failed.result.stderr);
+  assert.equal(JSON.parse(readFileSync(failed.receiptPath,'utf8')).cause,'native-ipc-drift-failed');
+  assert.equal(retention(failed.receiptPath).reason,'verification-failed');
+  for (const name of cargoScratch) assert.ok(existsSync(join(dirname(failed.receiptPath),name)));
+
+  const replaced = run('replace',compact);
+  assert.equal(replaced.result.status,0,replaced.result.stderr);
+  assert.equal(retention(replaced.receiptPath).reason,'ownership-unverified');
+  assert.ok(existsSync(join(dirname(replaced.receiptPath),'target-displaced')));
+  assert.ok(existsSync(join(dirname(replaced.receiptPath),'cargo-home')));
+  assert.equal(readFileSync(join(outside,'keep'),'utf8'),'operator content');
+
+  assert.equal(readFileSync(join(historical,'receipt.json'),'utf8'),'historical receipt');
+  assert.equal(readFileSync(join(historical,'target','old-build'),'utf8'),'old compiled output');
+  assert.equal(readFileSync(join(historical,'cargo-home','old-cache'),'utf8'),'old downloaded file');
+  assert.ok(existsSync(join(source,'apps/desktop/src-tauri/src/lib.rs')));
 });
