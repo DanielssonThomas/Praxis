@@ -11,6 +11,7 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import { ApprovalService } from "@praxis/approvals";
 import { HermesRuntimeError } from "@praxis/hermes-runtime";
+import { workerReplyAcknowledgementId } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
 
 const task = { schemaVersion: 1, id: "task_approval", title: "Scoped Runtime Fixture" };
@@ -69,10 +70,10 @@ function fixture(t, settings = {}) {
       },
     });
   }
-  function request(id, kind = "session.stop", target = { kind: "session", id: session.id }) {
+  function request(id, kind = "session.stop", target = { kind: "session", id: session.id }, eventId = `event_request_${id}`) {
     const event = {
       schemaVersion: 1,
-      id: `event_request_${id}`,
+      id: eventId,
       kind: "action.requested",
       subject: target,
       occurredAt: "2030-01-01T00:00:00Z",
@@ -91,6 +92,85 @@ function fixture(t, settings = {}) {
 function decision(activity, value = "approve") {
   return { requestId: activity.requestId, approvalId: activity.approval.id, decision: value };
 }
+
+test("a reviewed continuation presents only its exact durable successor acknowledgement", async (t) => {
+  for (const [name, scopeChange, reporter, expected] of [
+    ["exact successor", {}, "principal_managed_fixture", "86"],
+    ["original run", { run: 85 }, "principal_managed_fixture", undefined],
+    ["wrong workspace", { workspaceId: "workspace_other" }, "principal_managed_fixture", undefined],
+    ["wrong card", { card: "t_abcd0001" }, "principal_managed_fixture", undefined],
+    ["wrong board", { boardIdentity: "f".repeat(64) }, "principal_managed_fixture", undefined],
+    ["wrong original Worker request", { requestId: "event_other_worker" }, "principal_managed_fixture", undefined],
+    ["wrong reporter", {}, "principal_managed_other", undefined],
+  ]) await t.test(name, async (t) => {
+    const scopeDigest = "d".repeat(64);
+    const selected = fixture(t, { taskDelegation: {
+      authorizesLocal: ({ action }) => action.kind === "task.resume",
+      localVisibility: () => true,
+      preview: async () => ({ scopeDigest, sessionId: session.id }),
+      async execute({ requestId }, expectedScope) {
+        resumeCalls += 1;
+        assert.equal(expectedScope, scopeDigest);
+        assert.ok(store.managerResumes.admit(requestId, scopeDigest));
+        store.managerResumes.settle(requestId, "released");
+        return { schemaVersion: 1, taskId: task.id, sessionId: session.id, status: "queued",
+          output: { availability: "unavailable", reason: "The dispatcher owns the next claim." } };
+      },
+    } });
+    let resumeCalls = 0;
+    const store = selected.open();
+    const target = { kind: "task", id: task.id };
+    const message = selected.request("refused_worker_answer", "task.message", target, `event_message_${"a".repeat(64)}`);
+    const resume = selected.request("approved_worker_resume", "task.resume", target);
+    const questionId = "event_worker_question_fixture";
+    const workerId = `worker_${"b".repeat(64)}`;
+    const questionScope = { workspaceId: "workspace_fixture", requestId: "event_original_worker", workerId,
+      boardIdentity: "a".repeat(64), card: "t_12345678", run: 85, claim: "e".repeat(64) };
+    const { workspaceId, requestId: originalRequestId, card, claim: priorClaim } = questionScope;
+    assert.ok(store.workerWorktrees.reserve({ schemaVersion: 1, id: workerId, requestId: originalRequestId,
+      taskId: task.id, sessionId: session.id, path: join(selected.directory, "worker"), source: { workspaceId }, native: { taskId: card } }));
+    const boardPath = join(selected.directory, "kanban.db");
+    assert.ok(store.workerWorktrees.reserveMessage({ requestId: message.id, workerId, workspaceId, board: "fixture-board",
+      boardIdentity: questionScope.boardIdentity, card, run: 85, questionId, scopeDigest: "b".repeat(64),
+      manager: { principalId: actor, grantDigest: "7".repeat(64) }, admission: { operation: "message_fixture", digest: "b".repeat(64),
+        scope: { card, run: 85, claim: priorClaim, board: boardPath, author: actor, text: "Use the approved value." } } }));
+    const report = (id, kind, details) => ({ schemaVersion: 1, id, kind, occurredAt: "2026-07-28T10:30:01Z",
+      subject: { kind: "session", id: session.id }, details: { type: "worker_report", actorId: "principal_managed_fixture",
+        message: "Review the captured answer.", ...details } });
+    store.appendEvent(report(questionId, "worker.question", { questionScope }));
+    assert.ok(store.managerResumes.record({ requestId: resume.id, originalRequestId, workerId, workspaceId, taskId: task.id,
+      sessionId: session.id, scopeDigest, recoverySource: "fixture", questionText: "Review the captured answer.", admission: {
+      operation: "resume_fixture", digest: "b".repeat(64), scope: { card, board: boardPath, prior: 85, priorClaim, questionId,
+          replyId: message.id, answer: "Use the approved value.", receiver: "fixture", reason: "Awaiting an answer.",
+          guidance: "Proceed after reading the approved answer.", blockKind: "needs_input",
+        },
+      } }));
+    const service = selected.service();
+    const refused = await service.inspect(message.id);
+    assert.equal(refused.state, "refused");
+    const attention = await service.inspect(resume.id);
+    assert.equal(attention.state, "attention");
+    const approval = decision(attention);
+    const released = await service.decide(approval);
+    assert.equal(released.state, "resolved");
+    assert.equal(released.resumeReview.acknowledgedRunId, undefined);
+
+    const ack = report(workerReplyAcknowledgementId(message.id), "worker.progress", { actorId: reporter,
+      acknowledgesReply: message.id, acknowledgementScope: { ...questionScope, run: 86, claim: "c".repeat(64), ...scopeChange } });
+    assert.equal(store.appendEvent(ack), "inserted");
+    assert.equal(store.appendEvent(ack), "duplicate");
+    const reopened = selected.service(selected.open());
+    const inspected = await reopened.inspect(resume.id);
+    assert.equal(inspected.state, "resolved");
+    assert.equal(inspected.resumeReview.runId, "85");
+    assert.equal(inspected.resumeReview.acknowledgedRunId, expected);
+    const activities = await reopened.list();
+    assert.equal(activities.find(activity => activity.requestId === resume.id).resumeReview.acknowledgedRunId, expected);
+    assert.deepEqual(activities.find(activity => activity.requestId === message.id), refused);
+    await assert.rejects(reopened.decide(approval), { code: "already_decided" });
+    assert.equal(resumeCalls, 1);
+  });
+});
 
 test("read observation rejects an operator now listed as a scoped grant", async t => {
   const { database, directory, grants, open } = fixture(t);
