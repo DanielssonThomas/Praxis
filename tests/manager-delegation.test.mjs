@@ -41,7 +41,7 @@ const hash = (value) => createHash("sha256").update(value).digest("hex");
 const discoveryToken = "workspace-manager-discovery-fixture";
 
 async function fixture(t, { legacy = false, protectedWorkflow = false, application = false, workspaceChecks = false,
-  reporting = true, liveReader = true, jiraAdmission, workspaceDiscovery = false, managedQuestions = false } = {}) {
+  reporting = true, liveReader = true, jiraAdmission, heldJiraProof, workspaceDiscovery = false, managedQuestions = false } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-manager-delegation-")));
   const database = join(root, "operations.sqlite");
   const authority = join(root, "authority.json");
@@ -119,7 +119,7 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
     loadValidator: async () => () => {}, refreshEvidence: async () => {},
   }) : undefined;
   const runtime = new HermesWorktreeService(legacy ? enrollment : undefined, authority, database, digest, board,
-    legacy ? undefined : workers, workflows, jiraAdmission, proveShared);
+    legacy ? undefined : workers, workflows, jiraAdmission, proveShared, heldJiraProof);
   const manager = managerDelegationRoutesFromEnv({ workers, workflows, refresh: (workspaceId, planId) => runtime.refreshManaged(workspaceId, planId),
     activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId),
     requestResume: (input, verify) => runtime.requestResume(input, verify),
@@ -2755,14 +2755,20 @@ test("Jira intake does not admit held native dispatch without verified Jira sour
   assert.deepEqual(f.board.submissions, []);
 });
 
-async function jiraHeldFixture(t) {
+async function jiraHeldFixture(t, atlassianMcp = false) {
   const checks = [];
-  const control = { hold: true, onRead: undefined };
-  const source = { provider: "jira", site: "fixture.atlassian.net", projectId: "42", issueKey: "PAX-7" };
+  const control = { hold: true, onRead: undefined, signIn: true, proofs: 0 };
+  const service = { provider: "jira", site: "fixture.atlassian.net", ...(atlassianMcp && { connection: "atlassian_mcp" }) };
+  const source = { ...service, projectId: "42", issueKey: "PAX-7" };
   const issueId = "456";
   const cloudId = "fixture-cloud";
   const nativeId = "t_1122aa99";
-  const f = await fixture(t, { jiraAdmission: async (binding, expected) => {
+  const proof = () => ({ sourceKey: "fixture", issueId, verify: () => control.signIn });
+  const f = await fixture(t, { heldJiraProof: atlassianMcp ? async (_store, target) => {
+    assert.deepEqual(target.source, source);
+    control.proofs += 1;
+    return control.signIn ? proof() : undefined;
+  } : undefined, jiraAdmission: async (binding, expected) => {
     await control.onRead?.(expected);
     checks.push({ binding, expected, hold: control.hold });
     if (control.hold) return { refusal: "Jira marks this issue On Hold." };
@@ -2777,7 +2783,7 @@ async function jiraHeldFixture(t) {
   await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
   const board = f.board.intakeBoard = "fixture-intake-board";
   const resource = { kind: "jira_issue", projectId: source.projectId, issueKey: source.issueKey };
-  const siteSource = { provider: "jira", site: source.site };
+  const siteSource = service;
   f.store.providerInvestigations.decide({ workspaceId, ...siteSource, decision: "approve", resources: [resource] },
     investigationContext, "fixture");
   const consentId = f.store.providerInvestigations.snapshot(siteSource).state.consent.id;
@@ -2790,10 +2796,11 @@ async function jiraHeldFixture(t) {
     fields: [], fieldsOmitted: false, requirements: [{ kind: "explicit", fieldId: "description", text: "Keep it held." }],
     questions: [],
   } }, observation);
-  const current = f.store.ticketIntake.preview({ workspaceId, source });
+  const intakeProof = atlassianMcp ? proof() : undefined;
+  const current = f.store.ticketIntake.preview({ workspaceId, source }, false, intakeProof);
   const { id: intakeKey } = f.store.ticketIntake.reserve(board, {
     workspaceId, requestId: randomUUID(), source, title: current.title, requirements: current.explicit.join("\n"), revision: current.revision,
-  });
+  }, intakeProof);
   assert.ok(f.store.ticketIntake.bind(intakeKey, nativeId, true));
   f.board.readIntake = () => ({ nativeId, status: "blocked", started: false, assignee: null, contentMatches: true,
     task: { id: "task_original_held", title: current.title } });
@@ -2801,6 +2808,53 @@ async function jiraHeldFixture(t) {
   const selection = { ...f.payload, heldTicket: { board, nativeId } };
   return { ...f, selection, checks, control, issueId, cloudId, intakeKey, current, source, siteSource, consentId };
 }
+
+test("Atlassian MCP held intake survives review and claims the original card exactly once", { timeout: 20_000 }, async (t) => {
+  const f = await jiraHeldFixture(t, true);
+  const { control, selection, workspaceId } = f;
+  control.hold = false;
+  const accepted = await f.request(selection);
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+  const { requestId } = accepted.body.created;
+  const reviewed = await f.approvals.inspect(requestId);
+  assert.equal(reviewed.state, "attention");
+  assert.equal(control.proofs, 1);
+  let starts = 0;
+  f.board.prepareHeldCardAdoption = async (operation, scope) => ({ operation, scope, digest: "d".repeat(64) });
+  f.board.adoptPreparedWorktree = async ({ scope }) => {
+    starts += 1;
+    assert.equal(scope.card, selection.heldTicket.nativeId);
+    assert.equal(scope.intakeKey, f.intakeKey);
+    return { released: "todo", card: scope.card };
+  };
+  const decision = { requestId, approvalId: reviewed.approval.id, decision: "approve" };
+  const approved = await f.approvals.decide(decision);
+  assert.equal(approved.state, "resolved", JSON.stringify(approved));
+  assert.equal(starts, 1);
+  assert.equal(control.proofs, 2);
+  assert.equal(f.store.managerDelegations.request(requestId).workspaceId, workspaceId);
+  await assert.rejects(() => f.approvals.decide(decision), { code: "already_decided" });
+  assert.equal(starts, 1);
+});
+
+test("Atlassian MCP held intake refuses a changed sign-in before native admission", { timeout: 20_000 }, async (t) => {
+  const f = await jiraHeldFixture(t, true);
+  f.control.hold = false;
+  const accepted = await f.request(f.selection);
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+  const { requestId } = accepted.body.created;
+  const review = await f.approvals.inspect(requestId);
+  f.board.prepareHeldCardAdoption = async (operation, scope) => {
+    f.control.signIn = false;
+    return { operation, scope, digest: "d".repeat(64) };
+  };
+  let starts = 0;
+  f.board.adoptPreparedWorktree = async () => { starts += 1; throw new Error("Unproved native claim"); };
+  const outcome = await f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
+  assert.equal(outcome.state, "invalidated");
+  assert.equal(starts, 0);
+  assert.equal(f.store.workerWorktrees.findRequest(requestId).record.dispatch, "unsubmitted");
+});
 
 test("Jira held work verifies its immutable binding before review and again before native adoption", { timeout: 20_000 }, async (t) => {
   const f = await jiraHeldFixture(t);

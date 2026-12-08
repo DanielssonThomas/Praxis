@@ -130,6 +130,9 @@ export async function usingJiraMcpImport<T>(load: LoadJiraMcpImport, workspace: 
   } finally { session?.close(); }
 }
 
+export type VerifyHeldJiraImport = (store: OperationalStore, target: ImportTarget) => ReturnType<typeof verifyJiraMcpIntake>;
+export type HeldJiraImportProof = NonNullable<Awaited<ReturnType<VerifyHeldJiraImport>>>;
+
 export async function verifyJiraMcpIntake(load: LoadJiraMcpImport, store: OperationalStore, target: ImportTarget, confirm: boolean) {
   const { workspaceId, source } = target;
   if (source.provider !== "jira" || source.connection !== "atlassian_mcp") return;
