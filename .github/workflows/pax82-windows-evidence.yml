@@ -49,18 +49,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $baseline = 'Praxis_0.1.1-preview.8.1.qa.44.1_x64-setup.exe'
+          $baseline = 'Praxis_0.1.1-preview.8.1.qa.45.1_x64-setup.exe'
           $saved = Join-Path $env:RUNNER_TEMP $baseline
-          gh run download 48040156805 -n praxis-windows-x64-73f6f5f2631a3245d25788efd381a28dc3314bc1 --dir $env:RUNNER_TEMP --repo $env:GITHUB_REPOSITORY
-          if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $saved).Hash -ne 'F2ED96E21361A5BF4FD43AE61B272467F8A657510EA546FA836B90DF3BD7E0A3') { throw 'Prior installer differs from verified rollback' }
+          gh run download 48047705876 -n praxis-windows-x64-d0052b67d36ef1d1c65f8164f7cf4f8488bb7c03 --dir $env:RUNNER_TEMP --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $saved).Hash -ne 'FD913A78331113E9234D321A1B8C60EBED3896382625E60CD605557DFB9C6556') { throw 'Prior installer differs from verified rollback' }
           $root = Join-Path $env:RUNNER_TEMP 'praxis-installed-validation'
           $install = Join-Path $root 'install'
           New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
           $previous = Start-Process -FilePath $saved -ArgumentList "/S /D=$install" -WindowStyle Hidden -Wait -PassThru
           if ($previous.ExitCode -or !(Test-Path -LiteralPath "$install/praxis-desktop.exe" -PathType Leaf)) { throw 'Baseline installation failed' }
           $priorBinary = (Get-FileHash -LiteralPath "$install/praxis-desktop.exe").Hash
-          if ($priorBinary -ne '5BE7EA97E7C12105803FE00AA0B10F1ACED2C11FAC6B651C00CA12ACF0A00798') { throw 'Prior executable differs from verified QA44.1' }
+          if ($priorBinary -ne '32F09712AA9781182B0B53CE9886AD406B660286AB4961BE872D6F0FFA21B0F4') { throw 'Prior executable differs from verified QA45.1' }
           "PRAXIS_PRIOR_BINARY=$priorBinary" >> $env:GITHUB_ENV
+          $priorHelper = (Get-FileHash -LiteralPath "$install/host/setup/hermes-managed-mcp-owner.py" -Algorithm SHA256).Hash
+          if ($priorHelper -ne 'CED1197B4988210EA1ABFDBFE1B6F0ECEB8DB4FFAB1529D863D21C2D37D5ACEA') { throw 'Prior native helper differs from verified QA45.1' }
+          $priorBuild = (Get-Content -LiteralPath "$install/host/app/dist/managed-mcp-build" -Raw).Trim()
+          if ($priorBuild -cne 'f0d62dd697b748a2be1c47942183aea4d302306bb6622dcc375612861d0d1435') { throw 'Prior managed MCP marker differs from verified QA45.1' }
+          "PRAXIS_PRIOR_MCP_HELPER=$priorHelper" >> $env:GITHUB_ENV
+          "PRAXIS_PRIOR_MCP_BUILD=$priorBuild" >> $env:GITHUB_ENV
       - name: Exercise installed Windows package
         if: runner.os == 'Windows'
         shell: pwsh
@@ -76,6 +82,14 @@ jobs:
           $candidateBinary = (Get-FileHash -LiteralPath $env:PRAXIS_TEST_WINDOWS_INSTALL -Algorithm SHA256).Hash
           if ($candidateBinary -eq $env:PRAXIS_PRIOR_BINARY) { throw 'Installer did not replace the baseline executable' }
           $candidateInstaller = (Get-FileHash -LiteralPath $packages[0].FullName -Algorithm SHA256).Hash
+          $expectedHelper = (Get-FileHash -LiteralPath 'scripts/hermes-managed-mcp-owner.py' -Algorithm SHA256).Hash
+          $candidateHelper = (Get-FileHash -LiteralPath "$install/host/setup/hermes-managed-mcp-owner.py" -Algorithm SHA256).Hash
+          if ($candidateHelper -ne $expectedHelper -or $candidateHelper -eq $env:PRAXIS_PRIOR_MCP_HELPER) { throw 'Installed MCP owner helper fails reviewed-source comparison' }
+          $candidateBuild = (Get-Content -LiteralPath "$install/host/app/dist/managed-mcp-build" -Raw).Trim()
+          $candidateEntry = Get-Content -LiteralPath "$install/host/app/dist/managed-mcp.js" -Raw
+          if ($candidateBuild -cnotmatch '^[a-f0-9]{64}$' -or $candidateBuild -ceq $env:PRAXIS_PRIOR_MCP_BUILD -or !$candidateEntry.Contains('"' + $candidateBuild + '"')) { throw 'Installed managed MCP marker is missing, old or mismatched' }
+          Write-Output "Installed owner helper SHA-256: $candidateHelper"
+          Write-Output "Installed managed MCP build: $candidateBuild"
           Write-Output "Candidate installer SHA-256: $candidateInstaller"
           Write-Output "Installed candidate executable SHA-256: $candidateBinary"
           git rev-parse HEAD
@@ -84,10 +98,12 @@ jobs:
       - name: Verify the previous executable after rollback
         shell: pwsh
         run: |
-          $saved = Join-Path $env:RUNNER_TEMP 'Praxis_0.1.1-preview.8.1.qa.44.1_x64-setup.exe'
+          $saved = Join-Path $env:RUNNER_TEMP 'Praxis_0.1.1-preview.8.1.qa.45.1_x64-setup.exe'
           $install = Join-Path $env:RUNNER_TEMP 'praxis-installed-validation/install'
           $rollback = Start-Process -FilePath $saved -ArgumentList "/S /D=$install" -WindowStyle Hidden -Wait -PassThru
           if ($rollback.ExitCode -or (Get-FileHash -LiteralPath "$install/praxis-desktop.exe").Hash -ne $env:PRAXIS_PRIOR_BINARY) { throw 'Rollback failed to restore the prior executable' }
+          if ((Get-FileHash -LiteralPath "$install/host/setup/hermes-managed-mcp-owner.py" -Algorithm SHA256).Hash -ne $env:PRAXIS_PRIOR_MCP_HELPER) { throw 'Rollback failed to restore the prior MCP owner helper' }
+          if ((Get-Content -LiteralPath "$install/host/app/dist/managed-mcp-build" -Raw).Trim() -cne $env:PRAXIS_PRIOR_MCP_BUILD) { throw 'Rollback failed to restore the prior managed MCP marker' }
       - name: Retain Windows installer for local qualification
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
