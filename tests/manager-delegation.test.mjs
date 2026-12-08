@@ -3,7 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { writeFileSync } from "node:fs";
-import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -2090,6 +2090,37 @@ test("the approved held-card dispatch retains its exact adoption when the native
       await assert.rejects(reopened.ticketExecutionAction(release), { code: "unavailable" });
       assert.equal(await readFile(dirty, "utf8"), "Unreviewed local file.");
       await rm(dirty);
+      const reflog = (await f.git("-C", recovered.path, "rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD")).stdout.trim();
+      const originalLog = await readFile(reflog);
+      await f.git("-C", recovered.path, "commit", "--allow-empty", "-m", "Unmerged intermediate Worker commit");
+      const hidden = (await f.git("-C", recovered.path, "rev-parse", "HEAD")).stdout.trim();
+      await f.git("-C", recovered.path, "reset", "--hard", workerHead);
+      await f.git("-C", recovered.path, "reflog", "delete", "HEAD@{1}");
+      assert.doesNotMatch((await f.git("-C", recovered.path, "reflog", "show", "--format=%H", "HEAD")).stdout, new RegExp(hidden));
+      assert.match(await readFile(reflog, "utf8"), new RegExp(`^${hidden} `, "m"));
+      await assert.rejects(reopened.ticketExecutionAction(release), { code: "unavailable" });
+      await writeFile(reflog, originalLog);
+      const repositoryGit = (await f.git("rev-parse", "--absolute-git-dir")).stdout.trim();
+      await writeFile(join(repositoryGit, "info", "exclude"), "dist/\n");
+      const lateDirectory = join(recovered.path, "dist");
+      const lateFile = join(lateDirectory, "late-retained.txt");
+      let nativeReads = 0;
+      const observeArchived = f.board.observePreparedWorktree;
+      f.board.observePreparedWorktree = async (...args) => {
+        if (++nativeReads === 3) {
+          await mkdir(lateDirectory, { recursive: true });
+          await writeFile(lateFile, "Ignored file arrived during the final native release read.");
+          assert.match((await f.git("-C", recovered.path, "status", "--short", "--ignored")).stdout, /^!! dist\//m);
+        }
+        return observeArchived(...args);
+      };
+      try {
+        const heldRelease = await reopened.ticketExecutionAction(release);
+        assert.notEqual(heldRelease.retention, "removed", "Late ignored work prevents the physical removal.");
+        assert.equal(await readFile(lateFile, "utf8"), "Ignored file arrived during the final native release read.");
+      } finally { f.board.observePreparedWorktree = observeArchived; }
+      await rm(lateFile);
+      await rmdir(lateDirectory);
       const released = await reopened.ticketExecutionAction(release);
       assert.deepEqual(released, { kind: "release_merged", releaseId: release.submissionId, retention: "removed" });
       await assert.rejects(lstat(recovered.path), { code: "ENOENT" });

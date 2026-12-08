@@ -119,7 +119,7 @@ export class SettledWorktreeRetention {
           retention = await inspectWorktreeRetention(record);
         }
         if (retention !== "clean") { saveRetention(retention); return state; }
-        await removeWorkerWorktree(state.record, async () => Boolean(await stillReleased()));
+        await removeWorkerWorktree(state.record, async () => Boolean(await stillReleased()), options.requireScope);
         return this.updateRetention(state, "removed");
       };
       if (!detached) return await complete();

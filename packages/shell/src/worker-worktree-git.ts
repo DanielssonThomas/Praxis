@@ -4,7 +4,7 @@ import { lstat, open, opendir, realpath } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import type { CollaborationChange, OperationalStore } from "@praxis/state";
-import { gitDirectoryAnchor, isWithin, readGitLayout, rejectRedirects, requireLocalGitConfig } from "./git-layout.js";
+import { gitDirectoryAnchor, isWithin, readGitLayout, readGitMetadata, rejectRedirects, requireLocalGitConfig } from "./git-layout.js";
 
 const run = promisify(execFile);
 const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -195,7 +195,7 @@ async function inspect(record: Record) {
   if (record.staged && (record.staged.rootAnchor !== layout.checkoutRootAnchor || record.staged.gitAnchor !== layout.checkoutAnchor)) {
     throw new Error("The allocated worktree directory changed.");
   }
-  return { rootAnchor: layout.checkoutRootAnchor, gitAnchor: layout.checkoutAnchor };
+  return { rootAnchor: layout.checkoutRootAnchor, gitAnchor: layout.checkoutAnchor, gitDirectory: layout.gitDirectory };
 }
 
 export async function prepareWorkerWorktree(record: Record) {
@@ -207,11 +207,11 @@ export async function prepareWorkerWorktree(record: Record) {
 }
 
 export async function verifyWorkerPreparation(record: Record) {
-  const staged = await inspect(record);
+  const { rootAnchor, gitAnchor } = await inspect(record);
   if ((await git(record.path, "rev-parse", "--verify", "HEAD")).trim() !== record.source.revision) {
     throw new Error("The staged revision differs from the approved Git base.");
   }
-  return staged;
+  return { rootAnchor, gitAnchor };
 }
 
 async function materializedSource(checkout: string, staged: string) {
@@ -369,10 +369,9 @@ export async function hasTrackedWorkerPath(record: Record, path: string) {
 
 type MergeProof = Pick<NonNullable<Record["mergedRelease"]>, "workerHead" | "mergeCommit" | "destinationRef">;
 
-async function assertReviewedMerge(record: Record, head: string, seen: string[], proof: MergeProof) {
+async function assertReviewedMerge(record: Record, gitDirectory: string, head: string, proof: MergeProof) {
   const { mergeCommit, destinationRef, workerHead } = proof;
   if (head !== workerHead || head === record.source.revision || !objectId.test(head) || !objectId.test(mergeCommit) ||
-      seen.some((commit) => !objectId.test(commit)) || !seen.includes(head) ||
       !/^refs\/(?:heads|remotes)\/[A-Za-z0-9._/-]+$/.test(destinationRef) ||
       destinationRef.startsWith("refs/heads/praxis/worker/")) throw new Error("The confirmed merge does not match this Worker.");
   await git(record.source.path, "check-ref-format", destinationRef);
@@ -383,44 +382,70 @@ async function assertReviewedMerge(record: Record, head: string, seen: string[],
     throw new Error("Use a two-parent merge whose second parent is the exact verified Worker commit.");
   }
   await git(record.path, "merge-base", "--is-ancestor", mergeCommit, destination);
-  const prior = [...new Set(seen)];
-  if (prior.length > 256 || await git(record.path, "rev-list", "--max-count=1", ...prior, "--not", mergeCommit)) {
+  const prior = await recordedWorkerHeads(gitDirectory, record.source.revision, head);
+  if (await git(record.path, "rev-list", "--max-count=1", ...prior, "--not", mergeCommit)) {
     throw new Error("An earlier Worker revision was not preserved by the reviewed merge.");
   }
 }
 
-async function worktreeHeads(record: Record) {
-  const head = (await git(record.path, "rev-parse", "--verify", "HEAD")).trim();
-  const seen = (await git(record.path, "reflog", "show", "--format=%H", "HEAD")).trim().split(/\r?\n/);
-  return { head, seen };
+async function recordedWorkerHeads(gitDirectory: string, base: string, head: string) {
+  const logs = join(gitDirectory, "logs");
+  await rejectRedirects(logs);
+  const path = join(logs, "HEAD");
+  const before = await lstat(path, { bigint: true });
+  const log = await readGitMetadata(path, 256 * 1024);
+  const after = await lstat(path, { bigint: true });
+  if (!log?.endsWith("\n") || before.nlink !== 1n || after.nlink !== 1n ||
+      before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size ||
+      before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) {
+    throw new Error("The Worker HEAD history could not be verified.");
+  }
+  const entries = log.slice(0, -1).split(/\r?\n/);
+  if (entries.length > 256) throw new Error("The Worker HEAD history exceeds the release limit.");
+  const outsideHistory = "0".repeat(head.length);
+  let previous = outsideHistory;
+  const revisions = new Set<string>();
+  for (const [index, entry] of entries.entries()) {
+    // Both sides must link back to creation. Git's reflog view can omit an old-side revision after an entry is dropped.
+    const [, oldHead, newHead] = /^([a-f0-9]+) ([a-f0-9]+) [^\t\r\n]+(?:\t[^\r\n]*)?$/.exec(entry) ?? [];
+    if (oldHead !== previous || !newHead || newHead.length !== head.length || newHead === outsideHistory ||
+        (index === 0 && newHead !== base)) throw new Error("The Worker HEAD history is incomplete.");
+    revisions.add(newHead);
+    previous = newHead;
+  }
+  if (previous !== head) throw new Error("The Worker HEAD changed during release verification.");
+  return [...revisions];
 }
 
 export async function qualifyWorkerMerge(record: Record, sourceIdentity: string, merge: Omit<MergeProof, "workerHead">) {
   const { head, fingerprint } = await workerApplicationSource(record, "post_work", true);
-  const { head: current, seen } = await worktreeHeads(record);
+  const { gitDirectory } = await inspect(record);
+  const current = (await git(record.path, "rev-parse", "--verify", "HEAD")).trim();
   if (fingerprint !== sourceIdentity || current !== head) throw new Error("The verified Worker source changed.");
   const proof = { ...merge, workerHead: head };
-  await assertReviewedMerge(record, head, seen, proof);
+  await assertReviewedMerge(record, gitDirectory, head, proof);
   return proof;
 }
 
 async function inspectRetention(record: Record, excludeOwnedNpm: boolean): Promise<"modified" | "unpublished" | "clean"> {
-  await inspect(record);
+  const { gitDirectory } = await inspect(record);
   const index = (await git(record.path, "ls-files", "-v", "-z")).split("\0").filter(Boolean);
   if (index.some((entry) => !entry.startsWith("H "))) return "modified";
   const staged = (await git(record.path, "ls-files", "--stage", "-z")).split("\0");
   if (staged.some((entry) => entry.startsWith("160000 "))) return "modified";
   if (excludeOwnedNpm && await git(record.path, "ls-files", "-z", "--", ":(icase,literal)node_modules")) return "modified";
-  const status = await git(record.path, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none");
+  const head = (await git(record.path, "rev-parse", "--verify", "HEAD")).trim();
+  const published = record.mergedRelease
+    ? await assertReviewedMerge(record, gitDirectory, head, record.mergedRelease).then(() => true, () => false)
+    : head === record.source.revision && (await git(record.path, "reflog", "show", "--format=%H", "HEAD"))
+      .trim().split(/\r?\n/).every((revision) => revision === record.source.revision);
+  // Git can remove ignored files without force. Make status the final filesystem check.
+  const status = (await git(record.path, "status", "--porcelain=v2", "-z", "--branch", "--no-ahead-behind",
+    "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none")).split("\0");
+  if (!status.includes("# branch.oid " + head) || !status.includes("# branch.head " + record.branch)) return "modified";
   // Git's ignored-directory entries are still emitted when the folder is excluded with a pathspec.
-  if (status.split("\0").some((entry) => entry && (!excludeOwnedNpm || !/^[!?] node_modules\//.test(entry)))) return "modified";
-  const { head, seen } = await worktreeHeads(record);
-  if (record.mergedRelease) {
-    try { await assertReviewedMerge(record, head, seen, record.mergedRelease); return "clean"; }
-    catch { return "unpublished"; }
-  }
-  if (head !== record.source.revision || seen.some((revision) => revision !== record.source.revision)) return "unpublished";
-  return "clean";
+  if (status.some((entry) => entry && !entry.startsWith("# ") && (!excludeOwnedNpm || !/^[!?] node_modules\//.test(entry)))) return "modified";
+  return published ? "clean" : "unpublished";
 }
 
 export function inspectWorktreeRetention(record: Record) {
@@ -437,9 +462,14 @@ export async function alreadyRemoved(record: Record) {
   return !await present(record.path) && !(await entries(record)).has(record.path);
 }
 
-export async function removeWorkerWorktree(record: Record, confirmRelease: () => Promise<boolean>) {
-  if (await inspectWorktreeRetention(record) !== "clean") throw new Error("The checkout contains work.");
+export async function removeWorkerWorktree(record: Record, confirmRelease: () => Promise<boolean>, requireScope?: () => void) {
   if (!await confirmRelease()) throw new Error("The native worker has not released this worktree.");
+  if (record.mergedRelease &&
+      (await workerApplicationSource(record, "post_work", true)).fingerprint !== record.mergedRelease.sourceIdentity) {
+    throw new Error("The verified Worker source changed before checkout release.");
+  }
+  if (await inspectWorktreeRetention(record) !== "clean") throw new Error("The checkout contains work.");
+  requireScope?.();
   await git(record.source.path, "worktree", "remove", "--", record.path);
   if (!await alreadyRemoved(record)) throw new Error("Git removal could not be verified.");
 }
