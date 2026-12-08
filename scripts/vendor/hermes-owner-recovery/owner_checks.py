@@ -262,6 +262,70 @@ with connect() as connection:
         assert owner.get_task(connection, fresh['card']).status == 'blocked'
 print('checkpoint-linked resume: exact native release and replay, prior attempt preserved, conflicting evidence refused')
 
+# Repeated needs-input needs its own exact reviewed answer to the latest block.
+with connect() as connection:
+    question = 'event_' + '1' * 64
+    repeated = prepare(connection, reason=f'Waiting for reviewed answer to {question}.')
+    scope = repeated['scope']
+    card, prior = scope['card'], scope['prior']
+    runs = owner.list_runs(connection, card)
+    held = next(run for run in runs if run.id == prior)
+    predecessor = next(run for run in runs if run.id < prior)
+    scope.update(blockKind='needs_input', maxRetries=None, blockLoop=True, blockRecurrences=owner.BLOCK_RECURRENCE_LIMIT,
+                 checkpoint='2' * 64, checkpointRun=predecessor.id,
+                 priorClaim=hashlib.sha256(held.claim_lock.encode()).hexdigest(),
+                 questionId=question, replyId='event_message_' + '3' * 64,
+                 answer='Use the fixture checkpoint.')
+    reviewed = dict(repeated, scope=scope, digest=digest(scope))
+    for changed, expected in ((dict(scope, blockRecurrences=scope['blockRecurrences'] + 1), 'block-loop'),
+                              (dict(scope, checkpointRun=scope['checkpointRun'] - 1), 'checkpoint-run'),
+                              (dict(scope, priorClaim='0' * 64), 'prior-claim'),
+                              (dict(scope, questionId='event_' + '0' * 64), 'question')):
+        denied = owner.resume_admitted_triage(connection, dict(reviewed, scope=changed, digest=digest(changed)))
+        assert denied == {'denied': expected}, (expected, denied)
+    with owner.write_txn(connection):
+        connection.execute("UPDATE task_events SET kind='blocked' WHERE task_id=? AND run_id=? AND kind='block_loop_detected'",
+                           (card, prior))
+    assert owner.resume_admitted_triage(connection, reviewed) == {'denied': 'block-loop'}
+    with owner.write_txn(connection):
+        connection.execute("UPDATE task_events SET kind='block_loop_detected' WHERE task_id=? AND run_id=? AND kind='blocked'",
+                           (card, prior))
+        duplicate = connection.execute(
+            "INSERT INTO task_events (task_id,run_id,kind,payload,created_at) "
+            "SELECT task_id,run_id,kind,payload,created_at FROM task_events "
+            "WHERE task_id=? AND run_id=? AND kind='block_loop_detected'", (card, prior)).lastrowid
+    assert owner.resume_admitted_triage(connection, reviewed) == {'denied': 'block-loop'}
+    with owner.write_txn(connection):
+        connection.execute("DELETE FROM task_events WHERE id=?", (duplicate,))
+    result = owner.resume_admitted_triage(connection, reviewed)
+    assert result.get('released') == 'todo', result
+    assert owner.resume_admitted_triage(connection, reviewed) == result
+    changed = dict(scope, checkpoint='0' * 64)
+    assert owner.resume_admitted_triage(connection, dict(reviewed, scope=changed, digest=digest(changed))) == {'denied': 'operation-conflict'}
+    assert owner.list_runs(connection, card) == runs
+    assert sum(scope['answer'] in comment.body for comment in owner.list_comments(connection, card)) == 1
+print('repeated needs-input resume: exact preceding run, bound block loop and reviewed answer replay verified')
+
+# A question may instead name the current settled run's own checkpoint.
+with connect() as connection:
+    question = 'event_' + '4' * 64
+    same_run = prepare(connection, reason=f'Waiting for reviewed answer to {question}.')
+    scope = same_run['scope']
+    card, prior = scope['card'], scope['prior']
+    runs = owner.list_runs(connection, card)
+    held = next(run for run in runs if run.id == prior)
+    scope.update(blockKind='needs_input', maxRetries=None, blockLoop=True, blockRecurrences=owner.BLOCK_RECURRENCE_LIMIT,
+                 checkpoint='5' * 64, checkpointRun=prior,
+                 priorClaim=hashlib.sha256(held.claim_lock.encode()).hexdigest(),
+                 questionId=question, replyId='event_message_' + '6' * 64,
+                 answer='Use the fixture checkpoint from this attempt.')
+    reviewed = dict(same_run, scope=scope, digest=digest(scope))
+    result = owner.resume_admitted_triage(connection, reviewed)
+    assert result.get('released') == 'todo', result
+    assert owner.resume_admitted_triage(connection, reviewed) == result
+    assert owner.list_runs(connection, card) == runs
+print('repeated needs-input resume: the same settled run can supply its checkpoint')
+
 # The blocked attempt remains immutable. Only the exact reviewed answer may release it.
 with connect() as connection:
     question = 'event_' + 'a' * 64

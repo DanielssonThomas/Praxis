@@ -34,21 +34,22 @@ export async function desktopRecovery(root, approved, verifyProfiles) {
     const existing = await existingOwner(root, verifyProfiles);
     if (!existing) return "unavailable";
     const recovery = await existing.owner.recoveryCapability();
-    const checkpoint = recovery.available && ["0.23.5+praxis.owner.7", "0.23.5+praxis.owner.8"].includes(recovery.packageRevision);
-    if (recovery.available && !checkpoint) return "ready";
-    if (!checkpoint) {
+    const triageAnswers = recovery.available && ["0.23.5+praxis.owner.7", "0.23.5+praxis.owner.8",
+      "0.23.5+praxis.owner.9"].includes(recovery.packageRevision);
+    if (recovery.available && !triageAnswers) return "ready";
+    if (!triageAnswers) {
       const legacy = await existing.owner.archiveCapability();
       if (!legacy.available || legacy.packageRevision !== "0.23.5+praxis.owner.4") return "unavailable";
     }
     if (!approved) return "available";
-    const files = checkpoint
+    const files = triageAnswers
       ? ["./vendor/hermes-owner-recovery/pin.json", "./hermes-triage-recovery.py", "./vendor/hermes-owner-recovery/owner-extension.py"]
       : ["./vendor/hermes-recovery-companion/pin.json", "./vendor/hermes-recovery-companion/helper.py",
         "./vendor/hermes-recovery-companion/owner-extension.py"];
     const [manifest, helper, recoveryExtension] = await Promise.all(files.map(file =>
       readFile(new URL(file, import.meta.url), "utf8")));
     const installed = await existing.owner.installRecovery({ manifest, helper, recoveryExtension },
-      async () => (await existingOwner(root, verifyProfiles))?.connection === existing.connection, checkpoint);
-    return installed.available && (!checkpoint || installed.checkpointAnswers) ? "ready" : "failed";
+      async () => (await existingOwner(root, verifyProfiles))?.connection === existing.connection, triageAnswers);
+    return installed.available && (!triageAnswers || installed.triageAnswers) ? "ready" : "failed";
   } catch { return approved ? "failed" : "unavailable"; }
 }

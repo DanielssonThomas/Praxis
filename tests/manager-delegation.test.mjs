@@ -528,23 +528,50 @@ async function heldResumeFixture(t, blockKind = "needs_input") {
     replaceRecovery() { recoveryBinding = "7".repeat(64); } };
 }
 
-test("an operator can discover and answer the exact settled question without a prior proposal", async (t) => {
+test("an operator can discover and answer the exact settled question without a prior proposal", (t) => directQuestionContinuation(t));
+test("a repeated settled question requires an exact reviewed answer and unchanged predecessor checkpoint", {
+  skip: process.platform !== "win32",
+}, (t) => directQuestionContinuation(t, true));
+test("a repeated settled question can use an unchanged authenticated checkpoint from its own run", {
+  skip: process.platform !== "win32",
+}, (t) => directQuestionContinuation(t, true, true));
+
+async function directQuestionContinuation(t, repeated = false, capturedOnCurrentRun = false) {
   const f = await heldResumeFixture(t);
   const card = f.worker.native.taskId;
   const questionId = "event_" + "a".repeat(64);
-  const question = "Which reviewed fixture marker should I preserve?";
+  let question = "Which reviewed fixture marker should I preserve?";
+  let checkpoint;
+  let captured;
+  if (repeated) {
+    const { capturePreparedInput } = await import("../packages/mcp/dist/worker-checkpoint.js");
+    const file = join(f.worker.path, "marker.txt");
+    await writeFile(file, "Captured fixture marker.\n");
+    const input = capturePreparedInput(f.worker, f.payload.ownedPaths);
+    const original = f.store.getEvent(f.worker.requestId);
+    const approval = f.store.eventsFor(original.details.action.id).find(({ kind }) => kind === "action.evaluation")
+      .details.transition.value.approval.id;
+    captured = JSON.stringify({ kind: "host_capture", check: "workspace", sessionId: f.worker.sessionId, approval,
+      scopeDigest: f.worker.scopeDigest, runId: capturedOnCurrentRun ? "2" : "1", base: f.worker.source.revision, ...input });
+    checkpoint = hash(captured);
+    question += ` Please confirm checkout checkpoint ${checkpoint}.`;
+  }
   const answer = "Preserve the exact plain-text marker and settle the work.";
   const boardIdentity = workerReviewBoardIdentity(f.boardPath);
   const firstClaim = "settled original native claim";
   const claim = hash(firstClaim);
   const reason = `Waiting for an answer to ${questionId}.`;
-  f.board.observed = { taskId: card, status: "blocked", runId: "2", outcome: "failed", workerSettled: true,
-    release: false, summary: reason, blockedQuestion: { ...f.held.triage, reason, questionId, claim } };
+  const blockedQuestion = { ...f.held.triage, reason, questionId, claim,
+    ...(repeated && { blockLoop: true, previousRun: capturedOnCurrentRun ? undefined : 1, blockRecurrences: 3 }) };
+  f.board.observed = { taskId: card, status: repeated ? "triage" : "blocked", runId: "2", outcome: "failed", workerSettled: true,
+    release: false, summary: reason, blockedQuestion, ...(repeated && { blockLoop: true, triage: { ...f.held.triage, reason } }) };
   const recover = f.board.triageOwner.recoveryCapability;
   f.board.triageOwner.recoveryCapability = async () => ({ ...await recover(), answers: true });
   const selectedView = async () => (await f.request({ kind: "list", workspaceId: f.workspaceId })).body.requests
     .find(({ requestId }) => requestId === f.input.requestId);
-  assert.equal((await selectedView()).resumeReview, undefined, "A native blocker reference alone does not disclose a question");
+  const uncorroborated = (await selectedView()).resumeReview;
+  assert.equal(repeated ? uncorroborated?.blockingQuestion : uncorroborated, undefined,
+    "A native blocker reference alone does not disclose a question");
   const owner = f.store.workerWorktrees.reportingOwner(f.worker.requestId);
   assert.ok(owner);
   f.store.appendEvent({ schemaVersion: 1, id: questionId, kind: "worker.question", occurredAt: new Date().toISOString(),
@@ -553,6 +580,30 @@ test("an operator can discover and answer the exact settled question without a p
       questionScope: { workspaceId: f.workspaceId, requestId: f.worker.requestId, workerId: f.worker.id,
         boardIdentity, card, run: 2, claim } } });
   assert.equal(f.store.workerWorktrees.latestQuestionReply(questionId), undefined);
+  if (repeated) {
+    assert.equal((await f.request(f.input)).status, 409, "A generic review cannot replace the exact pending answer");
+    assert.equal((await f.request({ ...f.input, blockingAnswer: { questionId, text: answer } })).status, 409,
+      "The first-block owner has no repeated-answer capability");
+    f.board.triageOwner.recoveryCapability = async () => ({ ...await recover(), answers: true, triageAnswers: true });
+    const requestAnswer = () => f.request({ ...f.input, blockingAnswer: { questionId, text: answer } });
+    assert.equal((await requestAnswer()).status, 409, "The question's checkpoint must exist under the original Worker");
+    const database = new DatabaseSync(f.database);
+    try {
+      database.prepare("INSERT INTO worker_checkpoint VALUES (?,?,?)").run(checkpoint, f.worker.requestId, captured + " ");
+      assert.equal((await requestAnswer()).status, 409, "The retained bytes must hash to the reference");
+      database.prepare("UPDATE worker_checkpoint SET receipt=? WHERE id=?").run(captured, checkpoint);
+    } finally { database.close(); }
+    if (!capturedOnCurrentRun) {
+      f.board.observed.blockedQuestion = { ...blockedQuestion, previousRun: undefined };
+      assert.equal((await requestAnswer()).status, 409, "An older checkpoint must belong to the immediately preceding attempt");
+      f.board.observed.blockedQuestion = blockedQuestion;
+    }
+    const file = join(f.worker.path, "marker.txt");
+    await writeFile(file, "Changed since the captured checkpoint.\n");
+    assert.equal((await requestAnswer()).status, 409,
+      "An answer requires the same retained source as the referenced checkpoint");
+    await writeFile(file, "Captured fixture marker.\n");
+  }
   const offered = (await selectedView()).resumeReview;
   assert.deepEqual(offered?.blockingQuestion, { id: questionId, text: question });
   const wrong = await f.request({ ...f.input, blockingAnswer: { questionId: "event_" + "b".repeat(64), text: answer } });
@@ -582,6 +633,12 @@ test("an operator can discover and answer the exact settled question without a p
   assert.equal(f.calls[0].scope.answer, answer);
   assert.equal(f.calls[0].scope.priorClaim, claim);
   assert.equal(f.calls[0].scope.replyId, replyId);
+  if (repeated) {
+    assert.equal(f.calls[0].scope.blockLoop, true);
+    assert.equal(f.calls[0].scope.checkpoint, checkpoint);
+    assert.equal(f.calls[0].scope.checkpointRun, capturedOnCurrentRun ? 2 : 1);
+    assert.equal(f.calls[0].scope.blockRecurrences, 3);
+  }
   assert.equal(f.store.workerWorktrees.reportingOwner(f.worker.requestId), owner);
   const reporting = { principalId: `principal_managed_${owner}`, tokenDigest: hash(f.tokenFor(f.profile.name)),
     taskIds: [f.worker.taskId], sessions: [f.worker.sessionId], actionKinds: [] };
@@ -599,7 +656,7 @@ test("an operator can discover and answer the exact settled question without a p
     assert.equal(f.runtime.questions.mayAcknowledge(reporting, f.worker.sessionId, replyId), false);
   } finally { database.close(); }
   assert.equal(f.board.submissions.length, 1);
-});
+}
 
 function recordResumeReceipt(db, admission, card, questionId, replyId, answer) {
   db.exec(`CREATE TABLE task_events (task_id TEXT,run_id INTEGER,kind TEXT,payload TEXT);
