@@ -201,15 +201,19 @@ def ended_worker(native, db, card, candidate):
     idempotency_key = adoption["intakeKey"] if adoption else candidate["key"]
     # Ordinary Hermes create does not receive a branch. Reviewed adoption binds it in the receipt.
     branch = candidate["branch"] if adoption else None
-    if (card["id"] != candidate["card"] or card["idempotency_key"] != idempotency_key
+    if (not isinstance(candidate["run"], str) or card["id"] != candidate["card"] or card["idempotency_key"] != idempotency_key
             or card["workspace_kind"] != "dir" or card["workspace_path"] != candidate["path"]
             or card["assignee"] != candidate["assignee"] or card["branch_name"] != branch
             or card["status"] not in ("blocked", "triage", "todo")
             or any(card[field] is not None for field in ("current_run_id", "claim_lock", "claim_expires", "worker_pid"))):
         return False
+    return settled_attempts(native, db, card["id"], candidate["run"])
+
+
+def settled_attempts(native, db, card_id, expected_run=None):
     runs = db.execute("SELECT id,status,outcome,started_at,ended_at,claim_lock,worker_pid,worker_started_at "
-                      "FROM task_runs WHERE task_id=? ORDER BY id DESC LIMIT 65", (card["id"],)).fetchall()
-    if not runs or len(runs) > 64 or str(runs[0]["id"]) != candidate["run"]:
+                      "FROM task_runs WHERE task_id=? ORDER BY id DESC LIMIT 65", (card_id,)).fetchall()
+    if not runs or len(runs) > 64 or (expected_run is not None and str(runs[0]["id"]) != expected_run):
         return False
     if (runs[0]["status"], runs[0]["outcome"]) not in (("blocked", "blocked"), ("blocked", "interrupted"), ("crashed", "crashed")):
         return False
@@ -223,7 +227,7 @@ def ended_worker(native, db, card, candidate):
         for event in db.execute("SELECT kind,CASE WHEN length(payload)<=16384 THEN payload END "
                                 "FROM task_events WHERE task_id=? AND run_id=? "
                                 "AND kind IN ('claimed','spawned','worker_bound','worker_result','worker_registered') LIMIT 6",
-                                (card["id"], run["id"])):
+                                (card_id, run["id"])):
             if event[0] in receipts:
                 return False
             receipts[event[0]] = json.loads(event[1])
@@ -242,6 +246,42 @@ def ended_worker(native, db, card, candidate):
                 or not all(exact_exit(native, owner) for owner in owners)):
             return False
     return True
+
+
+def graph_receipt(db, card, kind):
+    rows = db.execute("SELECT run_id,CASE WHEN length(payload)<=16384 THEN payload END FROM task_events "
+                      "WHERE task_id=? AND kind=? LIMIT 2", (card, kind)).fetchall()
+    if len(rows) == 1 and rows[0][0] is None and rows[0][1] is not None:
+        value = json.loads(rows[0][1])
+        if isinstance(value, dict):
+            return value
+    return {}
+
+
+def historical_decomposition_child(native, db, root, child, operation, owned):
+    if (operation.get("adoption") or root["status"] != "todo" or not isinstance(owned, list) or len(owned) > 20_000
+            or any(not isinstance(card, str) or not re.fullmatch(r"t_[a-f0-9]{8,64}", card) for card in owned)
+            or root["id"] not in owned or child["id"] in owned or child["idempotency_key"] is not None
+            or child["branch_name"] is not None or child["workspace_kind"] != "dir" or child["workspace_path"] != operation["path"]
+            or child["assignee"] != operation["assignee"] or child["status"] != "blocked"
+            or any(child[field] is not None for field in ("current_run_id", "claim_lock", "claim_expires", "worker_pid"))):
+        return False
+    if (not native["kanban_db"]._has_sticky_block(db, child["id"]) or db.execute(
+            "SELECT 1 FROM task_events WHERE kind='admitted_prepared_adoption' "
+            "AND (task_id=? OR json_extract(payload,'$.card')=?) LIMIT 1", (child["id"], child["id"])).fetchone()):
+        return False
+    # Hermes writes these receipts and the inverted dependency edges in one transaction.
+    # The prepared root waits for its generated children, which can inherit a dir checkout.
+    children = graph_receipt(db, root["id"], "decomposed").get("child_ids")
+    if (not isinstance(children, list) or not 1 <= len(children) <= 64
+            or any(not isinstance(card, str) or not re.fullmatch(r"t_[a-f0-9]{8,64}", card) for card in children)
+            or len(set(children)) != len(children) or child["id"] not in children or root["id"] in children):
+        return False
+    parents = [row[0] for row in db.execute("SELECT t.id FROM task_links AS l LEFT JOIN tasks AS t ON t.id=l.parent_id "
+                                          "WHERE l.child_id=? LIMIT 65", (root["id"],))]
+    return (len(parents) == len(children) and set(parents) == set(children)
+            and all(graph_receipt(db, card, "created").get("from_decompose_of") == root["id"] for card in children)
+            and settled_attempts(native, db, child["id"]))
 
 
 def adoption_matches(rows, selected, operation):
@@ -286,7 +326,7 @@ def corroborate_operations(native, request, operations, native_paths, locks):
             matches.extend((database_path, card) for card in db.execute(
                 "SELECT id,idempotency_key,workspace_kind,workspace_path,assignee,branch_name,status,current_run_id,"
                 "claim_lock,claim_expires,worker_pid FROM tasks WHERE id=? OR idempotency_key IN (?,?) "
-                "OR workspace_path=? COLLATE NOCASE OR branch_name=? COLLATE NOCASE LIMIT 2",
+                "OR workspace_path=? COLLATE NOCASE OR branch_name=? COLLATE NOCASE LIMIT 3",
                 (operation.get("card"), key, intake_key, path, branch)))
             adoptions.extend((database_path, event) for event in db.execute(
                 "SELECT task_id,run_id,CASE WHEN length(payload)<=16384 THEN payload END AS payload FROM task_events "
@@ -295,7 +335,7 @@ def corroborate_operations(native, request, operations, native_paths, locks):
                 "json_extract(payload,'$.operation')=? OR json_extract(payload,'$.branch')=? OR "
                 "json_extract(payload,'$.intakeKey')=? OR json_extract(payload,'$.checkout')=? COLLATE NOCASE END) LIMIT 2",
                 (operation.get("card"), key, key, branch, intake_key, path)))
-            if len(matches) > 1 or len(adoptions) > 1:
+            if len(matches) > 2 or len(adoptions) > 1:
                 return False
         if not adoption_matches(adoptions, selected, operation):
             return False
@@ -304,8 +344,15 @@ def corroborate_operations(native, request, operations, native_paths, locks):
             if matches or type(pid) is not int or pid <= 0 or psutil.pid_exists(pid):
                 return False
         elif operation["kind"] == "ended-worker":
-            if len(matches) != 1 or matches[0][0] != selected or not ended_worker(native, databases[selected], matches[0][1], operation):
+            exact = [card for path, card in matches if path == selected and card["id"] == operation["card"]]
+            if len(exact) != 1 or not ended_worker(native, databases[selected], exact[0], operation):
                 return False
+            if len(matches) == 2:
+                other_path, other_card = next((path, card) for path, card in matches
+                                             if path != selected or card["id"] != operation["card"])
+                if other_path != selected or not historical_decomposition_child(
+                        native, databases[selected], exact[0], other_card, operation, request.get("independentlyOwnedCards")):
+                    return False
         else:
             return False
     if maintenance_boards(native, home) == (active, identities):

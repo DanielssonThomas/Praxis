@@ -131,6 +131,8 @@ class Board:
         return Path(os.environ["FIXTURE_BOARDS"])
     def _host_prefix(self):
         return "fixture:"
+    def _has_sticky_block(self, database, card):
+        return database.execute("SELECT 1 FROM task_events WHERE task_id=? AND kind='blocked'", (card,)).fetchone() is not None
 kanban_db = Board()
 def list_boards(include_archived):
     return [{"slug": "default"}, {"slug": "history", "archived": True}]
@@ -154,7 +156,8 @@ def exact_tick_lock(path):
     database.exec(`CREATE TABLE tasks(id, idempotency_key, workspace_kind, workspace_path, assignee, branch_name,
       status, current_run_id, claim_lock, claim_expires, worker_pid);
       CREATE TABLE task_runs(id INTEGER,task_id,status,outcome,started_at,ended_at,claim_lock,worker_pid,worker_started_at);
-      CREATE TABLE task_events(task_id,run_id INTEGER,kind,payload);`);
+      CREATE TABLE task_events(task_id,run_id INTEGER,kind,payload);
+      CREATE TABLE task_links(parent_id,child_id);`);
     database.close();
   }
   const operationScope = n => {
@@ -196,7 +199,7 @@ def exact_tick_lock(path):
   assert.equal(call("observe", { environment: { ...environment, PRAXIS_MANAGED_HOME: home } }), null);
   assert.equal(call("retire", { expected: { ...owner, birth: "1" } }), false);
   assert.equal(call("retire", { expected: owner, board: { ...board, claims: { ...board.claims, queued: 1 } } }), false);
-  const maintenance = { expected: owner, operations: [ended, unsubmitted, adopted] };
+  const maintenance = { expected: owner, operations: [ended, unsubmitted, adopted], independentlyOwnedCards: [ended.card, adopted.card] };
   try {
     work.exec("BEGIN IMMEDIATE");
     try { assert.equal(call("retire", maintenance), null, "The native writer cannot be displaced."); }
@@ -220,6 +223,34 @@ def exact_tick_lock(path):
       assert.equal(call("retire", maintenance), false, "An archived native receipt keeps pre-submit uncertainty held.");
       archive.exec("DELETE FROM tasks WHERE id='t_conflict'");
     } finally { archive.close(); }
+    const shared = "t_abcd9876";
+    work.prepare("UPDATE tasks SET status='todo' WHERE id=?").run(ended.card);
+    work.prepare("INSERT INTO tasks VALUES (?,NULL,'dir',?, ?,NULL,'blocked',NULL,NULL,NULL,NULL)")
+      .run(shared, ended.path, ended.assignee);
+    work.prepare("INSERT INTO task_runs VALUES (12,?,'blocked','blocked',1,2,'fixture:child',NULL,NULL)").run(shared);
+    const event = work.prepare("INSERT INTO task_events VALUES (?,?,?,?)");
+    for (const [kind, receipt] of Object.entries({ claimed: { lock: "fixture:child", run_id: 12 },
+      spawned: { pid: 2147483644, started_at: "fixture|1" }, worker_bound: { pid: 2147483643, started_at: "fixture|2", claim_lock: "fixture:child" },
+      worker_result: { pid: 2147483643, exit_code: 1, claim_lock: "fixture:child" }, blocked: {} })) {
+      event.run(shared, 12, kind, JSON.stringify(receipt));
+    }
+    assert.equal(call("retire", maintenance), false, "An unrelated matching checkout remains held.");
+    event.run(ended.card, null, "decomposed", JSON.stringify({ child_ids: [shared], root_assignee: ended.assignee }));
+    event.run(shared, null, "created", JSON.stringify({ from_decompose_of: ended.card }));
+    assert.equal(call("retire", maintenance), false, "The historical receipts do not substitute for the graph edge.");
+    work.prepare("INSERT INTO task_links VALUES (?,?)").run(shared, ended.card);
+    assert.equal(call("retire", { ...maintenance, independentlyOwnedCards: undefined }), false,
+      "An unavailable reservation projection keeps the shared checkout held.");
+    assert.equal(call("retire", { ...maintenance, independentlyOwnedCards: [...maintenance.independentlyOwnedCards, shared] }), false,
+      "A separately owned card remains protected even when the native graph matches.");
+    work.prepare("UPDATE task_events SET payload=? WHERE task_id=? AND kind='created'")
+      .run(JSON.stringify({ from_decompose_of: adopted.card }), shared);
+    assert.equal(call("retire", maintenance), false, "The child's creation receipt must name the exact ordinary prepared root.");
+    work.prepare("UPDATE task_events SET payload=? WHERE task_id=? AND kind='created'")
+      .run(JSON.stringify({ from_decompose_of: ended.card }), shared);
+    work.prepare("UPDATE task_runs SET claim_lock='fixture:changed' WHERE task_id=?").run(shared);
+    assert.equal(call("retire", maintenance), false, "The child's terminal claim requires its exact owner receipts.");
+    work.prepare("UPDATE task_runs SET claim_lock='fixture:child' WHERE task_id=?").run(shared);
   } finally { work.close(); }
   const active = createConnection({ port: state.mcpPort, host: "127.0.0.1" });
   await once(active, "connect");
@@ -383,9 +414,10 @@ test("the maintenance handoff fences ended Worker history for an exact native ow
   other = new DatabaseSync(path, { timeout: 0 });
   const saved = other.prepare("SELECT payload,revision FROM worker_worktree").get();
   assert.equal(fenceIdleManagedMcpOperations(path), undefined);
-  assert.equal(await fenceIdleManagedMcpOperations(path, { board, async proveAndRetire(candidates) {
+  assert.equal(await fenceIdleManagedMcpOperations(path, { board, async proveAndRetire(candidates, independentlyOwnedCards) {
     assert.deepEqual(candidates, [{ kind: "ended-worker", key: id, path: worker.path, branch, assignee: worker.assignee,
       card: worker.native.taskId, run: worker.native.runId }]);
+    assert.deepEqual(independentlyOwnedCards, [worker.native.taskId]);
     assert.throws(() => other.exec("BEGIN IMMEDIATE"), { errcode: 5 });
     return true;
   } }), true);
@@ -462,8 +494,15 @@ test("the maintenance handoff fences ended Worker history for an exact native ow
     .run(JSON.stringify({ board: intakeBoard, card: worker.native.taskId, intakeKey }), requestId);
   other.prepare("INSERT INTO ticket_intakes (id,workspace,board,payload,native_id,confirmed) VALUES(?,?,?,?,?,1)")
     .run(intakeKey, workspaceId, intakeBoard, JSON.stringify({ workspaceId }), worker.native.taskId);
-  assert.equal(await fenceIdleManagedMcpOperations(path, { board, intakeBoard, proveAndRetire(candidates) {
+  const foreignHeld = "t_ef001122";
+  other.prepare("INSERT INTO ticket_intakes (id,workspace,board,payload,native_id,confirmed) VALUES(?,?,?,?,?,0)")
+    .run("intake_unconfirmed", secondId, intakeBoard, JSON.stringify({ workspaceId: secondId }), foreignHeld);
+  const formerlyOwned = "t_ef334455";
+  other.prepare("INSERT INTO worker_archive_request (request_id,worker_id,run_id,payload) VALUES(?,?,?,?)")
+    .run("event_prior_archive_review", id, 11, JSON.stringify({ card: formerlyOwned }));
+  assert.equal(await fenceIdleManagedMcpOperations(path, { board, intakeBoard, proveAndRetire(candidates, independentlyOwnedCards) {
     assert.deepEqual(candidates.find(candidate => candidate.key === id).adoption, adoption);
+    assert.deepEqual(new Set(independentlyOwnedCards), new Set([worker.native.taskId, foreignHeld, formerlyOwned]));
     return true;
   } }), true);
   assert.equal(await fenceIdleManagedMcpOperations(path, { board, intakeBoard: "1".repeat(64),
