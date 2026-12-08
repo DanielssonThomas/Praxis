@@ -12,6 +12,9 @@ const answerOwnerChecksum = "4fd91605325d552d461424961de9b10428765886cdd968b5ee5
 export const checkpointOwnerManifest = "c0eef59971d1adaf61e4667f05b3736e1fcdf8f094e8e6feeb017e38c5e01909";
 export const checkpointOwnerRevision = "0.23.5+praxis.owner.9";
 const checkpointOwnerChecksum = "c36db430a9c3e56f307b1e357495e92ab6e2ed6eca1ef5c8222392f78d97d214";
+export const triageAnswerOwnerManifest = "5e30034f5f45743dcefacea0bdd028371f75828017d6cef13c819bc768f75ad0";
+export const triageAnswerOwnerRevision = "0.23.5+praxis.owner.10";
+const triageAnswerOwnerChecksum = "02eb82c253638f3d504de10cf97868b79730595a31022d922bf43b6c817b3da7";
 const ownerModule = "kanban_db.py";
 const ownerRevision = "0.23.5+praxis.owner.5";
 const messageOwnerRevision = "0.23.5+praxis.owner.6";
@@ -84,6 +87,8 @@ async function companionLocations(executable: string, env: NodeJS.ProcessEnv) {
       hash(await readFile(runtime.ownerFile)) !== runtime.manifest.sourceSha256[ownerModule]) return;
   const base = runtime.manifestHash;
   const upgrades = [
+    { path: [stopOwnerManifest, answerOwnerManifest, checkpointOwnerManifest],
+      target: triageAnswerOwnerManifest, checksum: triageAnswerOwnerChecksum },
     { path: [stopOwnerManifest, answerOwnerManifest], target: checkpointOwnerManifest, checksum: checkpointOwnerChecksum },
     { path: [stopOwnerManifest], target: answerOwnerManifest, checksum: answerOwnerChecksum },
     { path: [originalManifest], target: recoveryManifest, checksum: ownerChecksum },
@@ -227,7 +232,8 @@ export async function companionCommand(executable: string, env: NodeJS.ProcessEn
 export async function installedRecoveryCommand(executable: string, env: NodeJS.ProcessEnv) {
   try {
     const runtime = await locate(executable);
-    if (!runtime || ![recoveryManifest, messageOwnerManifest, stopOwnerManifest, answerOwnerManifest, checkpointOwnerManifest].includes(runtime.manifestHash)) return;
+    if (!runtime || ![recoveryManifest, messageOwnerManifest, stopOwnerManifest, answerOwnerManifest, checkpointOwnerManifest,
+      triageAnswerOwnerManifest].includes(runtime.manifestHash)) return;
     const helper = join(runtime.source, "praxis-hermes-triage-recovery.py");
     const helperIdentity = await physicalIdentity(helper);
     if (hash(normalize(await readFile(helper, "utf8"))) !== runtime.manifest.helperSha256) return;
@@ -277,5 +283,6 @@ export function matchesRecoveryPackage(pin: { revision: string; packageRevision:
   if (pin.revision !== upstreamRevision) return false;
   if (pin.packageRevision === answerOwnerRevision) return pin.ownerSha256 === answerOwnerChecksum;
   if (pin.packageRevision === checkpointOwnerRevision) return pin.ownerSha256 === checkpointOwnerChecksum;
+  if (pin.packageRevision === triageAnswerOwnerRevision) return pin.ownerSha256 === triageAnswerOwnerChecksum;
   return [ownerRevision, messageOwnerRevision, stopOwnerRevision].includes(pin.packageRevision) && pin.ownerSha256 === ownerChecksum;
 }

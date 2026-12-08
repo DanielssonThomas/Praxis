@@ -20,9 +20,11 @@ def validate_triage_admission(request):
     keys = {'board', 'card', 'prior', 'title', 'body', 'receiver', 'checkout', 'checkoutIdentity', 'reason', 'guidance'}
     exact = keys | {'blockKind', 'maxRetries'}
     question_keys = {'priorClaim', 'questionId', 'replyId', 'answer'}
+    checkpoint_keys = exact | question_keys | {'checkpoint'}
     if (not isinstance(operation, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,96}', operation)
             or not isinstance(scope, dict) or set(scope) not in (
-                keys, keys | {'blockKind'}, exact, exact | question_keys, exact | question_keys | {'checkpoint'})
+                keys, keys | {'blockKind'}, exact, exact | question_keys, checkpoint_keys,
+                checkpoint_keys | {'blockLoop', 'checkpointRun', 'blockRecurrences'})
             or type(scope['prior']) is not int or scope['prior'] < 1
             or any(not isinstance(scope[k], str) for k in keys - {'prior'})):
         return {'denied': 'descriptor'}
@@ -53,6 +55,11 @@ def validate_triage_admission(request):
         if 'checkpoint' in scope and (not isinstance(scope['checkpoint'], str)
                                       or not re.fullmatch(r'[a-f0-9]{64}', scope['checkpoint'])):
             return {'denied': 'question'}
+        if 'blockLoop' in scope and (scope['blockLoop'] is not True or type(scope['checkpointRun']) is not int
+                                     or not 1 <= scope['checkpointRun'] < scope['prior']):
+            return {'denied': 'checkpoint-run'}
+        if 'blockLoop' in scope and (type(scope['blockRecurrences']) is not int or scope['blockRecurrences'] < BLOCK_RECURRENCE_LIMIT):
+            return {'denied': 'block-loop'}
         answer = scope['answer']
         try:
             if (not answer or answer.strip() != answer or len(answer.encode('utf-8', 'strict')) > 1400
@@ -104,7 +111,8 @@ def resume_admitted_triage(conn, request):
         if answered_question and _question_reply_used(conn, scope):
             return {'denied': 'reply-used'}
         row = conn.execute('SELECT * FROM tasks WHERE id=?', (card,)).fetchone()
-        if not row or row['status'] != ('blocked' if answered_question else 'triage') or any(row[k] is not None for k in (
+        expected_status = 'blocked' if answered_question and 'blockLoop' not in scope else 'triage'
+        if not row or row['status'] != expected_status or any(row[k] is not None for k in (
                 'claim_lock', 'claim_expires', 'worker_pid', 'current_run_id')):
             return {'denied': 'state'}
         if scope['receiver'] != row['assignee'] or not scope['receiver']:
@@ -193,21 +201,37 @@ def _validate_blocking_question(conn, row, run, scope):
     import re
     from hermes_cli.kanban_db import redact_review_value
 
-    events = conn.execute("SELECT payload FROM task_events WHERE task_id=? AND run_id=? "
+    events = conn.execute("SELECT kind,payload FROM task_events WHERE task_id=? AND run_id=? "
                           "AND kind IN ('blocked','block_loop_detected') LIMIT 2",
                           (scope['card'], scope['prior'])).fetchall()
-    block = json.loads(events[0][0]) if len(events) == 1 else {}
+    block = json.loads(events[0]['payload']) if len(events) == 1 else {}
     reason = scope['reason']
     questions = re.findall(r'(?<![A-Za-z0-9_])event_[a-f0-9]{64}(?![A-Za-z0-9_])', reason)
-    if 'checkpoint' in scope:
+    if 'blockLoop' in scope:
+        recurrences = row['block_recurrences']
+        expected = dict(kind='needs_input', reason=reason, recurrences=recurrences, source_status='ready',
+                        limit=BLOCK_RECURRENCE_LIMIT)
+        if (len(events) != 1 or events[0]['kind'] != 'block_loop_detected'
+                or type(recurrences) is not int or recurrences != scope['blockRecurrences']):
+            return {'denied': 'block-loop'}
+        previous = conn.execute('SELECT id,status,outcome,ended_at FROM task_runs WHERE task_id=? AND id<? '
+                                'ORDER BY id DESC LIMIT 1', (scope['card'], scope['prior'])).fetchone()
+        if (not previous or previous['id'] != scope['checkpointRun'] or previous['ended_at'] is None
+                or previous['status'] != 'blocked' or previous['outcome'] != 'blocked'):
+            return {'denied': 'checkpoint-run'}
+        linked = (questions == [scope['questionId']] and len(re.findall(
+            r'(?<![A-Za-z0-9_])event_', reason, re.IGNORECASE | re.ASCII)) == 1)
+    elif 'checkpoint' in scope:
+        expected = dict(kind='needs_input', reason=reason, recurrences=1, source_status='ready')
         checkpoints = re.findall(r'(?<![A-Za-z0-9_])checkpoint ([a-f0-9]{64})(?![A-Za-z0-9_])', reason)
         runs = re.findall(r'(?<![A-Za-z0-9_])native run ([0-9]+)(?![A-Za-z0-9_])', reason)
         linked = (not re.search(r'(?<![A-Za-z0-9_])event_', reason, re.IGNORECASE | re.ASCII)
                   and checkpoints == [scope['checkpoint']] and runs == [str(scope['prior'])])
     else:
+        expected = dict(kind='needs_input', reason=reason, recurrences=1, source_status='ready')
         linked = questions == [scope['questionId']]
-    if (row['block_kind'] != 'needs_input' or row['block_recurrences'] != 1 or run['summary'] != reason
-            or block != dict(kind='needs_input', reason=reason, recurrences=1, source_status='ready')
+    if (row['block_kind'] != 'needs_input' or row['block_recurrences'] != expected['recurrences'] or run['summary'] != reason
+            or block != expected
             or not linked):
         return {'denied': 'question'}
     if redact_review_value(scope['answer']) != scope['answer']:

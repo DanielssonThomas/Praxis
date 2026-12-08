@@ -1,11 +1,11 @@
 {
-  "packageRevision": "0.23.5+praxis.owner.9",
+  "packageRevision": "0.23.5+praxis.owner.10",
   "upstreamRevision": "a428f5344f777ccafe389c79d5b09384abef1437",
   "archiveSha256": "8feafc6ad484d69363c34e6f9f071ab08af8dc6933b5892951b9221a99d8dc78",
   "pristineOwnerSha256": "9988bf3353a7fe84e1c61aba8fc1ed110f8d4fab30564fe2eea13915a9407e0d",
   "pristineRecoverySha256": "863de33f8becd9c064acee396d3f08d1b7e5c628fb6f31d930b44b97db5c9ea7",
   "sourceSha256": {
-    "kanban_db.py": "c36db430a9c3e56f307b1e357495e92ab6e2ed6eca1ef5c8222392f78d97d214",
+    "kanban_db.py": "02eb82c253638f3d504de10cf97868b79730595a31022d922bf43b6c817b3da7",
     "kanban_db_connect.py": "d5ca3ae950197cfdb7f6f0ab71623b7c01e8d1c8c92efaab94e0ed629db2d855",
     "kanban_db_dispatch.py": "d85172a0351687c2fb2b634deadd12b651e459e54ef0849cb5faa5867aed5eec",
     "praxis_owner_checkout.py": "e00f068eb06bd907cbeb61905b23d348394fe6c7bf773130ee7fddee4d8cf9f2",

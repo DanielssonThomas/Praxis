@@ -6,7 +6,8 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { companionCommand, installedRecoveryCommand, installRecoveryCompanion, matchesRecoveryPackage,
   answerOwnerManifest, answerOwnerRevision, checkpointOwnerManifest, checkpointOwnerRevision, messageOwnerManifest,
-  recoveryManifest, stopOwnerManifest, type HermesRecoveryCommand, type HermesRecoveryPayload } from "./recovery-companion.js";
+  recoveryManifest, stopOwnerManifest, triageAnswerOwnerManifest, triageAnswerOwnerRevision,
+  type HermesRecoveryCommand, type HermesRecoveryPayload } from "./recovery-companion.js";
 import { archiveAdmission, archiveReceipt, matchesArchiveReceipt, type HermesArchiveAdmission } from "./settled-archive.js";
 import { matchesStopReceipt, workerStopAdmission, workerStopReceipt, workerStopScope, type HermesStopAdmission } from "./worker-stop.js";
 import { matchesMessageReceipt, workerMessageAdmission, workerMessageReceipt, type HermesMessageAdmission } from "./worker-message.js";
@@ -72,6 +73,7 @@ export interface HermesTriageAdmission {
     blockKind?: "needs_input" | "transient";
     maxRetries?: 1 | null;
     priorClaim?: string; questionId?: string; replyId?: string; answer?: string; checkpoint?: string;
+    blockLoop?: true; checkpointRun?: number; blockRecurrences?: number;
   };
 }
 
@@ -126,8 +128,9 @@ export class HermesTriageOwner {
       if (owner) {
         const result = await this.#qualifyRecovery(owner);
         if (result) return { available: true as const, ...result, binding: owner.binding, board: owner.board,
-          answers: [answerOwnerRevision, checkpointOwnerRevision].includes(result.packageRevision),
-          checkpointAnswers: result.packageRevision === checkpointOwnerRevision };
+          answers: [answerOwnerRevision, checkpointOwnerRevision, triageAnswerOwnerRevision].includes(result.packageRevision),
+          checkpointAnswers: [checkpointOwnerRevision, triageAnswerOwnerRevision].includes(result.packageRevision),
+          triageAnswers: result.packageRevision === triageAnswerOwnerRevision };
       }
     } catch { /* Missing or unusable Windows recovery package. */ }
     return unavailable;
@@ -136,14 +139,17 @@ export class HermesTriageOwner {
   async installRecovery(payload: HermesRecoveryPayload, authorize: () => Promise<boolean>, answers = false) {
     try {
       if (this.runtimeCurrent && !await this.runtimeCurrent()) return this.recoveryCapability();
-      const checkpoint = createHash("sha256").update(payload.manifest.replace(/\r\n/g, "\n")).digest("hex") === checkpointOwnerManifest;
+      const manifestHash = createHash("sha256").update(payload.manifest.replace(/\r\n/g, "\n")).digest("hex");
+      const target = manifestHash === triageAnswerOwnerManifest ? triageAnswerOwnerRevision :
+        manifestHash === checkpointOwnerManifest ? checkpointOwnerRevision :
+          answers ? answerOwnerRevision : undefined;
       const available = await this.recoveryCapability();
-      if (available.available && (checkpoint ? available.checkpointAnswers : !answers || available.answers)) return available;
+      if (available.available && (target === triageAnswerOwnerRevision ? available.triageAnswers :
+        target === checkpointOwnerRevision ? available.checkpointAnswers : !target || available.answers)) return available;
       if (await installRecoveryCompanion(this.executable, this.env, payload, authorize,
         async candidate => {
           const result = await this.#qualifyRecovery(candidate);
-          return Boolean(result && (checkpoint ? result.packageRevision === checkpointOwnerRevision :
-            !answers || result.packageRevision === answerOwnerRevision));
+          return Boolean(result && (!target || result.packageRevision === target));
         })) return this.recoveryCapability();
     } catch { /* The original owner and its local state remain usable. */ }
     return unavailable;
@@ -314,7 +320,7 @@ export class HermesTriageOwner {
       const source = dirname(venv);
       const manifest = (await readFile(join(source, "praxis-hermes-owner.json"), "utf8")).replace(/\r\n/g, "\n");
       const hash = sha256(manifest);
-      const stop = [stopOwnerManifest, answerOwnerManifest, checkpointOwnerManifest].includes(hash);
+      const stop = [stopOwnerManifest, answerOwnerManifest, checkpointOwnerManifest, triageAnswerOwnerManifest].includes(hash);
       const message = stop || hash === messageOwnerManifest;
       const recovery = message || hash === recoveryManifest;
       const archive = hash === archiveManifestSha256 || recovery;
