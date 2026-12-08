@@ -10,6 +10,7 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { ApprovalService } from "@praxis/approvals";
 import { managerOwnerBinding } from "@praxis/mcp";
 import { defaultSettings } from "@praxis/settings";
 import { fenceIdleManagedMcpOperations, OperationalStore } from "@praxis/state";
@@ -122,21 +123,71 @@ async function exerciseWindowsOwner(home, child, state, root, key) {
   await cp(resolve("scripts/hermes-managed-mcp-owner.py"), helper);
   await writeFile(join(home, "hermes-dispatcher-transfer.py"), `from contextlib import contextmanager
 from pathlib import Path
+import os
+class Board:
+    def kanban_db_path(self, slug):
+        return Path(os.environ["FIXTURE_BOARDS"]) / (slug + ".sqlite")
+    def boards_root(self):
+        return Path(os.environ["FIXTURE_BOARDS"])
+    def _host_prefix(self):
+        return "fixture:"
+kanban_db = Board()
+def list_boards(include_archived):
+    return [{"slug": "default"}, {"slug": "history", "archived": True}]
+def file_identity(path):
+    info = path.stat()
+    return [str(path), info.st_dev, info.st_ino]
+def _process_fingerprint(pid):
+    return "fixture|1"
 def observe(request):
     owners = {"state": "ready", "idle": True}
     return {"board": "fixture", "dispatcher": "worker", "verifiedIdle": True, "claims": request["claims"],
             "manager": owners, "worker": owners}
 def prepared_board_family(home):
-    return "fixture", {}, [], [Path(home) / "fixture-board.sqlite"]
+    return "fixture", {}, [], [Path(home) / "default.sqlite"]
 @contextmanager
 def exact_tick_lock(path):
     yield
 `);
+  for (const name of ["default", "history"]) {
+    const database = new DatabaseSync(join(home, `${name}.sqlite`));
+    database.exec(`CREATE TABLE tasks(id, idempotency_key, workspace_kind, workspace_path, assignee, branch_name,
+      status, current_run_id, claim_lock, claim_expires, worker_pid);
+      CREATE TABLE task_runs(id INTEGER,task_id,status,outcome,started_at,ended_at,claim_lock,worker_pid,worker_started_at);
+      CREATE TABLE task_events(task_id,run_id INTEGER,kind,payload);`);
+    database.close();
+  }
+  const operationScope = n => {
+    const digest = String(n).repeat(64), key = `worker_${digest}`;
+    return { key, path: join(home, key), branch: `praxis/worker/${digest}`, assignee: "worker" };
+  };
+  const ended = { ...operationScope(1), kind: "ended-worker", card: "t_abcd0123", run: "9" };
+  const unsubmitted = { ...operationScope(2), kind: "pre-submit", ownerPid: 2147483647 };
+  const adoptionScope = operationScope(3);
+  const adopted = { ...adoptionScope, kind: "ended-worker", card: "t_abcd4321", run: "11",
+    adoption: { operation: adoptionScope.key, digest: "e".repeat(64), approval: "f".repeat(64),
+      intakeKey: "intake_aabbccdd-1234-4321-8888-001122334455" } };
+  const work = new DatabaseSync(join(home, "default.sqlite"));
+  for (const candidate of [ended, adopted]) {
+    work.prepare("INSERT INTO tasks VALUES (?,?,'dir',?, ?,?,'blocked',NULL,NULL,NULL,NULL)")
+      .run(candidate.card, candidate.adoption?.intakeKey ?? candidate.key, candidate.path, candidate.assignee,
+        candidate.adoption ? candidate.branch : null);
+    work.prepare("INSERT INTO task_runs VALUES (?,?,'blocked','blocked',1,2,'fixture:claim',NULL,NULL)")
+      .run(Number(candidate.run), candidate.card);
+    for (const [kind, receipt] of Object.entries({ claimed: { lock: "fixture:claim", run_id: Number(candidate.run) },
+      spawned: { pid: 2147483646, started_at: "fixture|1" }, worker_bound: { pid: 2147483645, started_at: "fixture|2", claim_lock: "fixture:claim" },
+      worker_result: { pid: 2147483645, exit_code: 1, claim_lock: "fixture:claim" } })) {
+      work.prepare("INSERT INTO task_events VALUES (?,?,?,?)").run(candidate.card, Number(candidate.run), kind, JSON.stringify(receipt));
+    }
+  }
+  work.prepare("INSERT INTO task_events VALUES (?,NULL,'admitted_prepared_adoption',?)").run(adopted.card,
+    JSON.stringify({ ...adopted.adoption, card: adopted.card, branch: adopted.branch, preparedKey: adopted.key, released: "todo" }));
   const board = { boardHome: home, claims: { active: 0, queued: 0, uncertain: 0 } };
   const environment = { PRAXIS_MANAGED_HOME: root, PRAXIS_MCP_CONFIG_FILE: join(root, "authority.json"),
-    PRAXIS_HERMES_ORIGIN: managerOrigin(state), PRAXIS_MCP_PORT: String(state.mcpPort) };
+    PRAXIS_HERMES_ORIGIN: managerOrigin(state), PRAXIS_MCP_PORT: String(state.mcpPort),
+    PRAXIS_KANBAN_HERMES_HOME: home, PRAXIS_KANBAN_BOARD: "default" };
   const call = (operation, fields = {}) => JSON.parse(execFileSync(process.env.PRAXIS_TEST_WINDOWS_MANAGED_MCP_PYTHON, ["-I", "-B", helper], {
-    windowsHide: true, encoding: "utf8", timeout: 8000,
+    windowsHide: true, encoding: "utf8", timeout: 8000, env: { ...process.env, FIXTURE_BOARDS: home },
     input: JSON.stringify({ operation, board, environment, key, node: process.execPath, port: state.mcpPort, ...fields }),
   }));
   const owner = call("observe");
@@ -145,6 +196,31 @@ def exact_tick_lock(path):
   assert.equal(call("observe", { environment: { ...environment, PRAXIS_MANAGED_HOME: home } }), null);
   assert.equal(call("retire", { expected: { ...owner, birth: "1" } }), false);
   assert.equal(call("retire", { expected: owner, board: { ...board, claims: { ...board.claims, queued: 1 } } }), false);
+  const maintenance = { expected: owner, operations: [ended, unsubmitted, adopted] };
+  try {
+    work.exec("BEGIN IMMEDIATE");
+    try { assert.equal(call("retire", maintenance), null, "The native writer cannot be displaced."); }
+    finally { work.exec("ROLLBACK"); }
+    assert.equal(call("retire", { ...maintenance, operations: [ended, { ...unsubmitted, ownerPid: process.pid }] }), false);
+    assert.equal(call("retire", { ...maintenance, operations: [{ ...ended, run: "8" }, unsubmitted] }), false);
+    assert.equal(call("retire", { ...maintenance, operations: [{ ...adopted, adoption: { ...adopted.adoption, approval: "d".repeat(64) } }] }), false);
+    work.prepare("UPDATE tasks SET branch_name=? WHERE id=?").run("praxis/worker/wrong", adopted.card);
+    assert.equal(call("retire", maintenance), false, "The adopted checkout must retain its exact native branch.");
+    work.prepare("UPDATE tasks SET branch_name=? WHERE id=?").run(adopted.branch, adopted.card);
+    work.exec("UPDATE task_runs SET claim_lock='fixture:changed'");
+    assert.equal(call("retire", maintenance), false, "A changed claim cannot hand off the listener.");
+    work.exec("UPDATE task_runs SET claim_lock='fixture:claim'");
+    work.prepare("INSERT INTO task_events VALUES (?,9,'worker_registered',?)")
+      .run(ended.card, JSON.stringify({ pid: process.pid, started_at: "fixture|1" }));
+    assert.equal(call("retire", maintenance), false, "A registered Worker process is independently protected.");
+    work.exec("DELETE FROM task_events WHERE kind='worker_registered'");
+    const archive = new DatabaseSync(join(home, "history.sqlite"));
+    try {
+      archive.prepare("INSERT INTO tasks(id,idempotency_key) VALUES('t_conflict',?)").run(unsubmitted.key);
+      assert.equal(call("retire", maintenance), false, "An archived native receipt keeps pre-submit uncertainty held.");
+      archive.exec("DELETE FROM tasks WHERE id='t_conflict'");
+    } finally { archive.close(); }
+  } finally { work.close(); }
   const active = createConnection({ port: state.mcpPort, host: "127.0.0.1" });
   await once(active, "connect");
   try { assert.equal(call("retire", { expected: owner }), false); }
@@ -154,7 +230,7 @@ def exact_tick_lock(path):
     await closed;
   }
   assert.equal(child.exitCode, null, "Foreign, replaced and busy owners must not be retired.");
-  assert.equal(call("retire", { expected: owner }), true);
+  assert.equal(call("retire", maintenance), true);
   if (child.exitCode === null) await once(child, "exit");
   assert.equal(child.exitCode, 0);
 }
@@ -214,7 +290,7 @@ test("Setup verifies the detached MCP build across same and different package pa
   assert.equal(child.exitCode, null, "Readiness checks must preserve the older listener.");
 
   if (process.platform === "win32" && process.env.PRAXIS_TEST_WINDOWS_MANAGED_MCP_PYTHON) {
-    await exerciseWindowsOwner(home, child, state, root, key);
+    await exerciseWindowsOwner(managerHome(root), child, state, root, key);
   } else {
     await stopProcess(child);
   }
@@ -266,6 +342,148 @@ test("the upgrade writer fence preserves durable queued controls", async (t) => 
     assert.equal(fenceIdleManagedMcpOperations(path), undefined);
     assert.deepEqual(writer.management.list(), queued);
   } finally { writer.close(); }
+});
+
+test("the maintenance handoff fences ended Worker history for an exact native owner to prove", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-mcp-worker-fence-")));
+  let other;
+  t.after(async () => {
+    other?.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const path = join(root, "operations.sqlite");
+  const store = new OperationalStore(path);
+  const workspaceId = "workspace_mcp_maintenance";
+  const workspace = { name: "Historical", root: join(root, "historical"), kind: "personal", mode: "existing" };
+  await mkdir(workspace.root);
+  store.workspaces.register(store.workspaces.beginPreparation(workspace), { ...workspace, schemaVersion: 1,
+    id: workspaceId, onboarding: { discovery: "ready", managerInit: "skipped" } });
+  const source = { workspaceId, path: join(workspace.root, "source"), repositoryAnchor: "repo", checkoutAnchor: "checkout",
+    checkoutRootAnchor: "checkout-root", workspaceRoot: workspace.root, worktreeRoot: join(workspace.root, "praxis", "worktrees"),
+    worktreeRootAnchor: "worker-root", revision: "a".repeat(40), base: "refs/heads/trunk" };
+  store.workspaces.registerRepositories(workspaceId, [{ ...source, label: "Fixture", alias: "Fixture", remoteKey: null }]);
+  const [{ id: repositoryId, checkouts: [{ id: checkoutId }] }] = store.workspaces.repositoriesFor(workspaceId);
+  const requestId = "event_mcp_maintenance", sessionId = "session_mcp_maintenance", taskId = "task_mcp_maintenance";
+  const id = "worker_" + createHash("sha256").update(JSON.stringify([requestId, sessionId])).digest("hex");
+  const board = "b".repeat(64), branch = "praxis/worker/" + id.slice(7);
+  const worker = { schemaVersion: 1, id, requestId, sessionId, taskId, source: { ...source, repositoryId, checkoutId },
+    board, path: join(source.worktreeRoot, id), branch, assignee: "praxis-worker", scopeDigest: "c".repeat(64),
+    ownerPid: process.pid, preparation: "ready", dispatch: "queued", retention: "modified",
+    staged: { rootAnchor: "worker-checkout", gitAnchor: "worker-git" },
+    native: { taskId: "t_aabbccdd", status: "blocked", runId: "7", outcome: "failed" } };
+  await mkdir(worker.path, { recursive: true });
+  const marker = join(worker.path, "dirty-local-work.txt");
+  await writeFile(marker, "Keep private local work\n");
+  store.recordTask({ schemaVersion: 1, id: taskId, title: "Historical" });
+  store.recordSession({ schemaVersion: 1, id: sessionId, taskId });
+  store.managerDelegations.insert({ requestId, sessionId, taskId, workspaceId, repositoryId, checkoutId, base: source.base,
+    revision: source.revision, profile: { name: worker.assignee } });
+  assert.ok(store.workerWorktrees.reserve(worker));
+  store.close();
+  other = new DatabaseSync(path, { timeout: 0 });
+  const saved = other.prepare("SELECT payload,revision FROM worker_worktree").get();
+  assert.equal(fenceIdleManagedMcpOperations(path), undefined);
+  assert.equal(await fenceIdleManagedMcpOperations(path, { board, async proveAndRetire(candidates) {
+    assert.deepEqual(candidates, [{ kind: "ended-worker", key: id, path: worker.path, branch, assignee: worker.assignee,
+      card: worker.native.taskId, run: worker.native.runId }]);
+    assert.throws(() => other.exec("BEGIN IMMEDIATE"), { errcode: 5 });
+    return true;
+  } }), true);
+  assert.deepEqual(other.prepare("SELECT payload,revision FROM worker_worktree").get(), saved);
+  assert.equal(await readFile(marker, "utf8"), "Keep private local work\n");
+  assert.equal(await fenceIdleManagedMcpOperations(path, { board, proveAndRetire: () => false }), false);
+  other.exec("BEGIN IMMEDIATE; ROLLBACK");
+  other.prepare(`INSERT INTO worker_application_lease (id,worker_id,owner_pid,source_identity,input_digest,status)
+    VALUES ('lease',?,?,?,?, 'releasing')`).run(id, process.pid, "source", "input");
+  assert.equal(await fenceIdleManagedMcpOperations(path, { board, proveAndRetire: () => assert.fail("Live application lease") }), false);
+
+  other.exec("DELETE FROM worker_application_lease");
+  const interruptedStore = new OperationalStore(path);
+  const secondId = "workspace_mcp_historical_other";
+  const second = { ...workspace, name: "Another workspace", root: join(root, "another") };
+  await mkdir(second.root);
+  interruptedStore.workspaces.register(interruptedStore.workspaces.beginPreparation(second), { ...second, schemaVersion: 1,
+    id: secondId, onboarding: { discovery: "ready", managerInit: "skipped" } });
+  const secondSource = { ...source, workspaceId: secondId, path: join(second.root, "source"), workspaceRoot: second.root,
+    worktreeRoot: join(second.root, "praxis", "worktrees") };
+  interruptedStore.workspaces.registerRepositories(secondId, [{ ...secondSource, label: "Fixture", alias: "Fixture", remoteKey: null }]);
+  const [{ id: otherRepository, checkouts: [{ id: otherCheckout }] }] = interruptedStore.workspaces.repositoriesFor(secondId);
+  const uncertainIds = { requestId: "event_uncertain_mcp", sessionId: "session_uncertain_mcp", taskId: "task_uncertain_mcp" };
+  const actionId = "action_uncertain_mcp", approvalId = "approval_uncertain_mcp";
+  const stageId = stage => "event_" + createHash("sha256").update(JSON.stringify([actionId, stage])).digest("hex");
+  const uncertainKey = "worker_" + createHash("sha256").update(JSON.stringify([uncertainIds.requestId, uncertainIds.sessionId])).digest("hex");
+  const { native: previousRun, ...beforeSubmit } = worker;
+  assert.ok(previousRun);
+  const uncertainWorker = { ...beforeSubmit, ...uncertainIds, id: uncertainKey, path: join(secondSource.worktreeRoot, uncertainKey),
+    source: { ...secondSource, repositoryId: otherRepository, checkoutId: otherCheckout },
+    branch: "praxis/worker/" + uncertainKey.slice(7), ownerPid: 2147483647, preparation: "interrupted", dispatch: "unsubmitted",
+    retention: "unverified" };
+  const request = { schemaVersion: 1, id: uncertainIds.requestId, occurredAt: "2026-01-01T00:00:00Z", kind: "action.requested",
+    subject: { kind: "task", id: uncertainIds.taskId }, details: { type: "action_request", actorId: "principal_mcp_maintenance",
+      action: { schemaVersion: 1, id: actionId, kind: "task.delegate", target: { kind: "task", id: uncertainIds.taskId } } } };
+  const stage = (stage, value) => ({ ...request, id: stageId(stage), kind: `action.${stage}`, subject: { kind: "action", id: actionId },
+    details: { type: "action_lifecycle", requestId: request.id, actionId, transition: { stage, value } } });
+  interruptedStore.recordTask({ schemaVersion: 1, id: uncertainIds.taskId, title: "Interrupted" });
+  interruptedStore.recordSession({ schemaVersion: 1, id: uncertainIds.sessionId, taskId: uncertainIds.taskId });
+  interruptedStore.appendEvent(request);
+  interruptedStore.appendEvent(stage("evaluation", { mode: "approval", scopeDigest: worker.scopeDigest,
+    approval: { schemaVersion: 1, id: approvalId, actionId }, sessionId: uncertainIds.sessionId, expiresAt: "2026-01-02T00:00:00Z" }));
+  interruptedStore.appendEvent(stage("decision", { kind: "approve", scopeDigest: worker.scopeDigest, approvalId }));
+  interruptedStore.appendEvent(stage("settlement", { outcome: "uncertain", reason: "Interrupted before native submission" }));
+  interruptedStore.managerDelegations.insert({ ...uncertainIds, workspaceId: secondId, repositoryId: otherRepository, checkoutId: otherCheckout, base: source.base,
+    revision: source.revision, profile: { name: worker.assignee } });
+  assert.ok(interruptedStore.workerWorktrees.reserve(uncertainWorker));
+  interruptedStore.close();
+  const history = other.prepare("SELECT id,payload FROM operational_records ORDER BY sequence").all();
+  assert.equal(await fenceIdleManagedMcpOperations(path, { board, proveAndRetire(candidates) {
+    assert.deepEqual(candidates[0], { kind: "pre-submit", key: uncertainKey, path: uncertainWorker.path,
+      branch: uncertainWorker.branch, assignee: uncertainWorker.assignee, ownerPid: uncertainWorker.ownerPid });
+    assert.equal(candidates.length, 2);
+    return true;
+  } }), true);
+  assert.deepEqual(other.prepare("SELECT id,payload FROM operational_records ORDER BY sequence").all(), history);
+
+  const reopened = new OperationalStore(path);
+  try {
+    const approvals = new ApprovalService({ store: reopened, loadGrants: async () => [], runtime: {},
+      taskDelegation: { execute() { assert.fail("A decided request was replayed"); } } });
+    await assert.rejects(approvals.decide({ requestId: request.id, approvalId, decision: "approve" }), { code: "already_decided" });
+  } finally { reopened.close(); }
+  const adoptedStore = new OperationalStore(path);
+  void adoptedStore.ticketIntake;
+  adoptedStore.close();
+  const intakeBoard = "d".repeat(64), intakeKey = "intake_aabbccdd-1234-4321-8888-001122334455";
+  const checkoutIdentity = `${"a".repeat(16)}:${"b".repeat(32)}`;
+  const adoption = { operation: id, digest: "e".repeat(64), approval: worker.scopeDigest, intakeKey };
+  other.prepare("UPDATE worker_worktree SET payload=? WHERE id=?").run(JSON.stringify({ ...worker,
+    staged: { ...worker.staged, ownerIdentity: checkoutIdentity },
+    adoption: { ...adoption, card: worker.native.taskId, branch, checkoutIdentity } }), id);
+  other.prepare("UPDATE manager_delegation SET payload=json_set(payload,'$.heldCard',json(?)) WHERE request_id=?")
+    .run(JSON.stringify({ board: intakeBoard, card: worker.native.taskId, intakeKey }), requestId);
+  other.prepare("INSERT INTO ticket_intakes (id,workspace,board,payload,native_id,confirmed) VALUES(?,?,?,?,?,1)")
+    .run(intakeKey, workspaceId, intakeBoard, JSON.stringify({ workspaceId }), worker.native.taskId);
+  assert.equal(await fenceIdleManagedMcpOperations(path, { board, intakeBoard, proveAndRetire(candidates) {
+    assert.deepEqual(candidates.find(candidate => candidate.key === id).adoption, adoption);
+    return true;
+  } }), true);
+  assert.equal(await fenceIdleManagedMcpOperations(path, { board, intakeBoard: "1".repeat(64),
+    proveAndRetire: () => assert.fail("A different intake board cannot authorize the adopted task") }), false);
+  const refuse = () => fenceIdleManagedMcpOperations(path, { board, intakeBoard, proveAndRetire: () => assert.fail("Ineligible durable work") });
+  const alter = other.prepare("UPDATE operational_records SET payload=? WHERE id=?");
+  alter.run(JSON.stringify(stage("decision", { kind: "approve", scopeDigest: "f".repeat(64), approvalId })), stageId("decision"));
+  assert.equal(await refuse(), false);
+  alter.run(history.find(row => row.id === stageId("decision")).payload, stageId("decision"));
+  const orphan = stage("settlement", { outcome: "invalidated", reason: "Different request" });
+  orphan.id = "event_unrelated_mcp_settlement";
+  orphan.details.requestId = "event_unrelated_mcp";
+  other.prepare("INSERT INTO operational_records (id,subject_id,payload) VALUES(?,?,?)").run(orphan.id, actionId, JSON.stringify(orphan));
+  assert.equal(await refuse(), false);
+  other.prepare("DELETE FROM operational_records WHERE id=?").run(orphan.id);
+  other.prepare("UPDATE worker_worktree SET payload=json_set(payload,'$.dispatch','submitting') WHERE id=?").run(uncertainKey);
+  assert.equal(await refuse(), false);
+  other.prepare("UPDATE worker_worktree SET payload=? WHERE id=?").run(JSON.stringify(uncertainWorker), uncertainKey);
+  other.prepare("UPDATE workspace_checkout SET checkout_root_anchor='changed' WHERE id=?").run(checkoutId);
+  assert.equal(await refuse(), false);
 });
 
 test("the native assembler embeds a deterministic managed build that follows the staged code", async (t) => {
