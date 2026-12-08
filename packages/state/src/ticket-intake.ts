@@ -25,7 +25,7 @@ export class TicketIntakeLedger {
   constructor(private db: DatabaseSync, private transaction: <T>(fn: () => T) => T,
     private investigations: ProviderInvestigations, private selected: () => string | undefined) {}
 
-  private observation({ workspaceId, source }: ImportTarget, inside = false, proof?: JiraImportProof) {
+  private observation({ workspaceId, source }: ImportTarget, inside = false, proof?: JiraImportProof, confirmedIssueId?: string) {
     if (this.selected() !== workspaceId) return;
     return this.investigations.withWorkflowSnapshots(workspaceId, [source], ([state]) => {
       if (state?.consent.status !== 'approved' || !state.consent.resources.some(resource => source.provider === 'github'
@@ -36,8 +36,9 @@ export class TicketIntakeLedger {
       if (source.provider === 'jira') {
         const issues = state.profile.jira?.issues ?? [];
         const issue = issues.find(i => i.key === source.issueKey && i.project.id === source.projectId);
-        if (source.connection === "atlassian_mcp" && (!proof || !issue || state.sourceKey !== proof.sourceKey
-          || issue.id !== proof.issueId || !proof.verify())) return;
+        if (source.connection === "atlassian_mcp" && (!issue || (proof
+          ? state.sourceKey !== proof.sourceKey || issue.id !== proof.issueId || !proof.verify()
+          : issue.id !== confirmedIssueId))) return;
         if (issue) {
           const title = issue.fields.find(f => f.id === 'summary' && !f.truncated)?.value;
           const explicit = issue.requirements.filter(c => c.kind === 'explicit').map(c => c.text);
@@ -67,6 +68,14 @@ export class TicketIntakeLedger {
   }
 
   preview(target: ImportTarget, inside = false, proof?: JiraImportProof) { return this.observation(target, inside, proof)?.preview; }
+
+  /** Recheck saved consent and evidence for this confirmed card. Dispatch separately proves the live sign-in. */
+  heldJiraPreview(board: string, nativeId: string, workspaceId: ImportTarget["workspaceId"], inside = false, proof?: JiraImportProof) {
+    const confirmed = this.confirmedAdoption(board, nativeId, workspaceId);
+    if (!confirmed?.jiraIssueId || confirmed.original.source?.provider !== "jira") return;
+    const preview = this.observation({ workspaceId, source: confirmed.original.source }, inside, proof, confirmed.jiraIssueId)?.preview;
+    if (preview && preview.issueId === confirmed.jiraIssueId && preview.revision === confirmed.original.revision) return preview;
+  }
 
   private firstTicketRow(workspaceId: string) {
     return this.db.prepare(`SELECT t.*, f.request FROM first_ticket_intakes f JOIN ticket_intakes t
