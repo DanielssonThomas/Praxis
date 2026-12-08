@@ -13,7 +13,7 @@ import type { HermesAssignment, HermesRuntime } from "@praxis/hermes-runtime";
 import { mcpGrantsSchema, workerReplyAcknowledgementId } from "@praxis/mcp";
 import type { McpGrant } from "@praxis/mcp";
 import { OperationalStoreError } from "@praxis/state";
-import type { OperationalStore, WorkerMessageRequest } from "@praxis/state";
+import type { ManagerResume, OperationalStore, WorkerMessageRequest } from "@praxis/state";
 import { z } from "zod";
 
 type RequestDetails = Extract<Event["details"], { type: "action_request" }>;
@@ -55,7 +55,7 @@ type ManagedActivityScope = {
 
 type ResumeReview = {
   role: string; runId: string; nativeId: string; reason: string; guidance: string; jiraIssueId?: string;
-  blockKind: "needs_input" | "transient";
+  blockKind: "needs_input" | "transient"; acknowledgedRunId?: string;
 };
 
 export type ApprovalActivity = ActionRequest & { targetName?: string; resumeReview?: ResumeReview; heldTicket?: {
@@ -437,13 +437,16 @@ export class ApprovalService {
     }
   }
 
+  #replyAcknowledgement(replyId: EventId, sessionId: SessionId) {
+    const event = this.#store.getEvent(workerReplyAcknowledgementId(replyId));
+    if (event?.kind !== "worker.progress" || event.subject.kind !== "session" ||
+        event.subject.id !== sessionId || event.details?.type !== "worker_report" || event.details.acknowledgesReply !== replyId) return;
+    return event.details;
+  }
+
   #acknowledgedRun(message: WorkerMessageRequest, activity: ApprovalActivity): string | undefined {
     if (!message.questionId || activity.state !== "resolved" || activity.native.status !== "queued") return;
-    const event = this.#store.getEvent(workerReplyAcknowledgementId(message.requestId));
-    if (event?.kind !== "worker.progress" || event.subject.kind !== "session" ||
-        event.subject.id !== activity.native.sessionId || event.details?.type !== "worker_report" ||
-        event.details.acknowledgesReply !== message.requestId) return;
-    const scope = event.details.acknowledgementScope;
+    const scope = this.#replyAcknowledgement(message.requestId, activity.native.sessionId)?.acknowledgementScope;
     if (scope?.workerId === message.workerId && scope.workspaceId === message.workspaceId &&
         scope.boardIdentity === message.boardIdentity && scope.card === message.card &&
         (scope.run > message.run || (scope.run === message.run && scope.claim === message.admission.scope.claim))) {
@@ -451,11 +454,49 @@ export class ApprovalService {
     }
   }
 
+  #acknowledgedResumeRun(request: ActionRequest, activity: ApprovalActivity, resume: ManagerResume): string | undefined {
+    const { card, board, prior, priorClaim, questionId, replyId, answer } = resume.admission.scope;
+    if (!questionId || !replyId || !answer || !priorClaim || activity.state !== "resolved" || activity.native.status !== "queued" ||
+        resume.requestId !== request.requestId || resume.taskId !== request.action.target.id ||
+        activity.native.sessionId !== resume.sessionId || activity.native.taskId !== resume.taskId) return;
+    const evaluation = this.#readStage(request, "evaluation");
+    const decision = this.#readStage(request, "decision");
+    if (evaluation?.mode !== "approval" || decision?.kind !== "approve" || evaluation.approval.id !== decision.approvalId ||
+        evaluation.scopeDigest !== resume.scopeDigest || decision.scopeDigest !== resume.scopeDigest) return;
+
+    const question = this.#store.getEvent(questionId);
+    const opened = question?.details?.type === "worker_report" ? question.details : undefined;
+    const previous = opened?.questionScope;
+    if (question?.kind !== "worker.question" || question.subject.kind !== "session" || question.subject.id !== resume.sessionId ||
+        previous?.workerId !== resume.workerId || previous.workspaceId !== resume.workspaceId || previous.card !== card ||
+        previous.requestId !== resume.originalRequestId || previous.run !== prior || previous.claim !== priorClaim) return;
+    if (resume.localBlockingAnswer) {
+      if (replyId !== request.requestId.replace(/^event_/, "event_message_")) return;
+    } else {
+      const message = this.#store.workerWorktrees.messageRequest(replyId);
+      if (message?.questionId !== questionId || message.workerId !== resume.workerId || message.workspaceId !== resume.workspaceId ||
+          message.boardIdentity !== previous.boardIdentity || message.card !== card || message.run !== prior ||
+          message.admission.scope.board !== board || message.admission.scope.claim !== priorClaim) return;
+    }
+
+    // The report admission has already verified the native continuation receipt and the successor's live claim.
+    const acknowledged = this.#replyAcknowledgement(replyId, resume.sessionId);
+    const successor = acknowledged?.acknowledgementScope;
+    if (acknowledged?.actorId === opened?.actorId && successor?.workerId === previous.workerId &&
+        successor.requestId === previous.requestId && successor.workspaceId === previous.workspaceId &&
+        successor.card === card && successor.boardIdentity === previous.boardIdentity && successor.run > prior) {
+      return String(successor.run);
+    }
+  }
+
   async #present(request: ActionRequest, activity: ApprovalActivity, observeStop = true): Promise<ApprovalActivity> {
     const observed = observeStop ? await this.#observeStop(request, activity) : activity;
     const targetName = await this.#targetName(request, observed.state === "resolved" ? observed.native : undefined);
-    const resume = request.action.kind === "task.resume" ? this.#store.managerResumes.request(request.requestId)?.record : undefined;
+    const resumeRow = request.action.kind === "task.resume" ? this.#store.managerResumes.request(request.requestId) : undefined;
+    const resume = resumeRow?.record;
     const resumeScope = resume?.admission.scope;
+    const acknowledgedResumeRun = resumeRow && (resumeRow.phase === "admitted" || resumeRow.phase === "released")
+      ? this.#acknowledgedResumeRun(request, observed, resumeRow.record) : undefined;
     const archive = request.action.kind === "task.archive" ? this.#store.workerWorktrees.archiveRequest(request.requestId) : undefined;
     const stop = request.action.kind === "task.stop" ? this.#store.workerWorktrees.stopRequest(request.requestId) : undefined;
     const message = request.action.kind === "task.message" ? this.#store.workerWorktrees.messageRequest(request.requestId) : undefined;
@@ -471,7 +512,8 @@ export class ApprovalService {
         guidance: resume.questionText && resumeScope.answer
           ? `Worker question\n${resume.questionText}\n\nProposed answer\n${resumeScope.answer}\n\nRecovery guidance\n${resume.reviewerGuidance ?? resumeScope.guidance}`
           : resumeScope.guidance,
-        ...(resume.jira && { jiraIssueId: resume.jira.issueId }) } }),
+        ...(resume.jira && { jiraIssueId: resume.jira.issueId }),
+        ...(acknowledgedResumeRun && { acknowledgedRunId: acknowledgedResumeRun }) } }),
       ...(managed && held && confirmed && confirmed.intakeKey === held.intakeKey && { heldTicket: {
         nativeId: held.card, title: confirmed.original.title, refName: managed.base,
         revision: managed.revision, allowedPaths: managed.ownedPaths,

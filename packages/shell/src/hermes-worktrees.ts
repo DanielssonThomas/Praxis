@@ -1628,7 +1628,7 @@ export class HermesWorktreeService implements TaskDelegation {
       const originalScope = expectedCard && recovery && recovery.title === expectedCard.title && recovery.body === expectedCard.body &&
         recovery.maxRetries === 1;
       const verified = originalScope && matchesResumeProfile(this.store, managed, this.workers);
-      const unavailable = !owner.available || (blockedQuestion && !owner.answers)
+      const unavailable = !owner.available || (blockedQuestion && (!owner.answers || (blockedQuestion.checkpoint && !owner.checkpointAnswers)))
         ? "Install the reviewed Hermes recovery upgrade in System health."
         : !verified
           ? "The original prepared card or worker profile could not be verified."

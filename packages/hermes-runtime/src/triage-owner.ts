@@ -5,7 +5,8 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { companionCommand, installedRecoveryCommand, installRecoveryCompanion, matchesRecoveryPackage,
-  answerOwnerManifest, answerOwnerRevision, messageOwnerManifest, recoveryManifest, stopOwnerManifest, type HermesRecoveryCommand, type HermesRecoveryPayload } from "./recovery-companion.js";
+  answerOwnerManifest, answerOwnerRevision, checkpointOwnerManifest, checkpointOwnerRevision, messageOwnerManifest,
+  recoveryManifest, stopOwnerManifest, type HermesRecoveryCommand, type HermesRecoveryPayload } from "./recovery-companion.js";
 import { archiveAdmission, archiveReceipt, matchesArchiveReceipt, type HermesArchiveAdmission } from "./settled-archive.js";
 import { matchesStopReceipt, workerStopAdmission, workerStopReceipt, workerStopScope, type HermesStopAdmission } from "./worker-stop.js";
 import { matchesMessageReceipt, workerMessageAdmission, workerMessageReceipt, type HermesMessageAdmission } from "./worker-message.js";
@@ -70,7 +71,7 @@ export interface HermesTriageAdmission {
     guidance: string;
     blockKind?: "needs_input" | "transient";
     maxRetries?: 1 | null;
-    priorClaim?: string; questionId?: string; replyId?: string; answer?: string;
+    priorClaim?: string; questionId?: string; replyId?: string; answer?: string; checkpoint?: string;
   };
 }
 
@@ -108,8 +109,8 @@ export class HermesTriageOwner {
   }
 
   async #recoveryCommand(binding?: string) {
-    const companion = await companionCommand(this.executable, this.env);
-    if (companion && (binding === undefined || companion.binding === binding)) return companion;
+    const companion = await companionCommand(this.executable, this.env, binding);
+    if (companion) return companion;
     const installed = await installedRecoveryCommand(this.executable, this.env);
     if (installed && (binding === undefined || installed.binding === binding)) return installed;
   }
@@ -119,13 +120,14 @@ export class HermesTriageOwner {
     if (result.success && matchesRecoveryPackage(result.data)) return result.data;
   }
 
-  async recoveryCapability() {
+  async recoveryCapability(binding?: string) {
     try {
-      const owner = await this.#recoveryCommand();
+      const owner = await this.#recoveryCommand(binding);
       if (owner) {
         const result = await this.#qualifyRecovery(owner);
         if (result) return { available: true as const, ...result, binding: owner.binding, board: owner.board,
-          answers: result.packageRevision === answerOwnerRevision };
+          answers: [answerOwnerRevision, checkpointOwnerRevision].includes(result.packageRevision),
+          checkpointAnswers: result.packageRevision === checkpointOwnerRevision };
       }
     } catch { /* Missing or unusable Windows recovery package. */ }
     return unavailable;
@@ -134,12 +136,14 @@ export class HermesTriageOwner {
   async installRecovery(payload: HermesRecoveryPayload, authorize: () => Promise<boolean>, answers = false) {
     try {
       if (this.runtimeCurrent && !await this.runtimeCurrent()) return this.recoveryCapability();
+      const checkpoint = createHash("sha256").update(payload.manifest.replace(/\r\n/g, "\n")).digest("hex") === checkpointOwnerManifest;
       const available = await this.recoveryCapability();
-      if (available.available && (!answers || available.answers)) return available;
+      if (available.available && (checkpoint ? available.checkpointAnswers : !answers || available.answers)) return available;
       if (await installRecoveryCompanion(this.executable, this.env, payload, authorize,
         async candidate => {
           const result = await this.#qualifyRecovery(candidate);
-          return Boolean(result && (!answers || result.packageRevision === answerOwnerRevision));
+          return Boolean(result && (checkpoint ? result.packageRevision === checkpointOwnerRevision :
+            !answers || result.packageRevision === answerOwnerRevision));
         })) return this.recoveryCapability();
     } catch { /* The original owner and its local state remain usable. */ }
     return unavailable;
@@ -310,7 +314,7 @@ export class HermesTriageOwner {
       const source = dirname(venv);
       const manifest = (await readFile(join(source, "praxis-hermes-owner.json"), "utf8")).replace(/\r\n/g, "\n");
       const hash = sha256(manifest);
-      const stop = hash === stopOwnerManifest || hash === answerOwnerManifest;
+      const stop = [stopOwnerManifest, answerOwnerManifest, checkpointOwnerManifest].includes(hash);
       const message = stop || hash === messageOwnerManifest;
       const recovery = message || hash === recoveryManifest;
       const archive = hash === archiveManifestSha256 || recovery;

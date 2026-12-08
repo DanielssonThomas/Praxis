@@ -397,6 +397,27 @@ test("Activity shows the original transient attempt and exact guidance through r
   assert.deepEqual(await decisions(page), [{ requestId: card.requestId, approvalId, decision: "approve" }]);
 });
 
+test("Activity shows the successor acknowledgement only on the approved Resume", async (t) => {
+  const page = await openActivity(t, { width: 1120, height: 760 }, "activity-resume-answer-acknowledgement");
+  const target = { kind: "task", id: "task_fixture_held" };
+  const original = { ...pending(), requestId: "event_message_fixture_refused", action: { kind: "task.message", target },
+    phase: { state: "refused", reason: "The original run had already ended." } };
+  const continuation = { ...pending(), requestId: "event_resume_fixture_approved", action: { kind: "task.resume", target },
+    phase: { state: "resolved", native: { status: "queued" } },
+    resumeReview: { role: "fixture-worker", nativeId: "t_12345678", runId: "85", blockKind: "needs_input",
+      reason: "Awaiting the reviewed answer.", guidance: "Continue with the approved answer.", acknowledgedRunId: "86" } };
+  await setFeed(page, original, continuation);
+  await unlock(page);
+  const resumeCard = inbox(page).locator(`[data-request-id="${continuation.requestId}"]`);
+  await resumeCard.getByText("Worker acknowledged", { exact: true }).waitFor({ timeout: 5000 });
+  await resumeCard.getByText("Successor run 86 acknowledged the reviewed answer.", { exact: true }).waitFor();
+  await resumeCard.getByText(/held attempt 85/).waitFor();
+  const originalCard = inbox(page).locator(`[data-request-id="${original.requestId}"]`);
+  await originalCard.getByText("Refused", { exact: true }).waitFor();
+  assert.equal(await originalCard.getByText("Worker acknowledged", { exact: true }).count(), 0);
+  assert.deepEqual(await decisions(page), []);
+});
+
 test("operation history reports a failed read and recovers the original record", async t => {
   const page = await openActivity(t, { width: 1120, height: 760 }, "history-read-recovery");
   await page.evaluate(() => {

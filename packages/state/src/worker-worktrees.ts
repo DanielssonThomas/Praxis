@@ -249,6 +249,12 @@ export class WorkerWorktrees {
     return this.database.prepare('SELECT 1 FROM worker_checkpoint WHERE id=? AND request_id=? AND receipt=?').get(id, request, receipt) !== undefined;
   }
 
+  checkpoint(id: string, request: EventId) {
+    const row = this.database.prepare("SELECT receipt FROM worker_checkpoint WHERE id=? AND request_id=? AND length(receipt)<=8192")
+      .get(id, request);
+    return typeof row?.receipt === "string" ? row.receipt : undefined;
+  }
+
   verificationHistory(workerId: string): ManagedWorkerResult[] {
     return this.database.prepare(`SELECT payload FROM worker_verification_history WHERE worker_id=?
       ORDER BY rowid DESC LIMIT 20`).all(workerId).map(({ payload }) => JSON.parse(String(payload)) as ManagedWorkerResult);

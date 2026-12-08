@@ -6,7 +6,7 @@ type ResumeScope = {
   receiver: string; checkout: string; checkoutIdentity: string; reason: string; guidance: string;
   blockKind?: "needs_input" | "transient";
   maxRetries?: 1 | null;
-  priorClaim?: string; questionId?: EventId; replyId?: EventId; answer?: string;
+  priorClaim?: string; questionId?: EventId; replyId?: EventId; answer?: string; checkpoint?: string;
 };
 
 export type ManagerResume = {
