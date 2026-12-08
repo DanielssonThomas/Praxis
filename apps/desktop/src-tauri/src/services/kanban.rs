@@ -161,6 +161,16 @@ impl<'a> KanbanService<'a> {
                 KanbanExecutionRequest::Archive { .. },
                 HostExecutionReply::Archive { request_id },
             ) => Ok(KanbanExecutionReceipt::Archive { request_id }),
+            (
+                KanbanExecutionRequest::ReleaseMerged { .. },
+                HostExecutionReply::ReleaseMerged {
+                    release_id,
+                    retention,
+                },
+            ) => Ok(KanbanExecutionReceipt::ReleaseMerged {
+                release_id,
+                retention,
+            }),
             (KanbanExecutionRequest::Stop { .. }, HostExecutionReply::Stop { request_id }) => {
                 Ok(KanbanExecutionReceipt::Stop { request_id })
             }
@@ -260,6 +270,10 @@ enum HostExecutionReply {
     ClosePreview,
     Archive {
         request_id: String,
+    },
+    ReleaseMerged {
+        release_id: String,
+        retention: String,
     },
     Stop {
         request_id: String,

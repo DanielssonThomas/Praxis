@@ -128,7 +128,8 @@ export class KanbanDetailsMolecule {
   }
 
   protected async requestReview(task: KanbanTask, runId: string,
-    operation: { kind: "archive" | "stop" } | { kind: "message"; message: string }): Promise<boolean> {
+    operation: { kind: "archive" | "stop" } | { kind: "message"; message: string } |
+      { kind: "release_merged"; mergeCommit: string; destinationRef: string }): Promise<boolean> {
     const execution = task.execution;
     if (!execution) return false;
     const scope = { ...operation, workspaceId: execution.workspaceId, board: execution.board, nativeId: task.nativeId, runId };
@@ -139,6 +140,18 @@ export class KanbanDetailsMolecule {
       return true;
     }
     return false;
+  }
+
+  protected async releaseMergedCheckout(event: SubmitEvent, task: KanbanTask, runId: string): Promise<void> {
+    event.preventDefault();
+    if (this.busy() || !(event.target instanceof HTMLFormElement) || !event.target.reportValidity()) return;
+    const form = event.target;
+    const data = new FormData(form);
+    const mergeCommit = data.get("mergeCommit");
+    const destinationRef = data.get("destinationRef");
+    if (data.has("confirmed") && typeof mergeCommit === "string" && typeof destinationRef === "string" &&
+        await this.requestReview(task, runId, { kind: "release_merged", mergeCommit: mergeCommit.trim(),
+          destinationRef: destinationRef.trim() })) form.reset();
   }
 
   protected async requestMessage(event: SubmitEvent, task: KanbanTask, runId: string, input: HTMLTextAreaElement): Promise<void> {

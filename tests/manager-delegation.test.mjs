@@ -3,7 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { writeFileSync } from "node:fs";
-import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -1997,6 +1997,9 @@ test("the approved held-card dispatch retains its exact adoption when the native
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==", "base64");
     await writeFile(screenshot, png);
     const ownerPid = process.pid;
+    await writeFile(join(recovered.path, "marker.txt"), "Reviewed result\n");
+    await f.git("-C", recovered.path, "commit", "-am", "Implement reviewed result");
+    const workerHead = (await f.git("-C", recovered.path, "rev-parse", "HEAD")).stdout.trim();
     const sourceIdentity = (await workerApplicationSource(recovered, "post_work")).fingerprint;
     const first = f.store.workerWorktrees.findRequest(requestId);
     assert.equal(first.record.result.attempt, 1);
@@ -2071,7 +2074,68 @@ test("the approved held-card dispatch retains its exact adoption when the native
       assert.deepEqual(retained.tasks.map(({ nativeId, status }) => [nativeId, status]), [[card, "archived"]]);
       assert.equal(retained.views.get(card).worker.stage, "archived");
       assert.deepEqual(retained.views.get(card).worker.archiveReceipt, archiveReceipt);
-      assert.equal((await readFile(join(recovered.path, "marker.txt"), "utf8")).trim(), "Before");
+      assert.equal((await readFile(join(recovered.path, "marker.txt"), "utf8")).trim(), "Reviewed result");
+      await f.git("merge", "--no-ff", "-m", "Merge reviewed Worker result", workerHead);
+      const mergeCommit = (await f.git("rev-parse", "HEAD")).stdout.trim();
+      const branch = (await f.git("symbolic-ref", "HEAD")).stdout.trim();
+      const release = { kind: "release_merged", workspaceId, board, nativeId: card, runId,
+        submissionId: randomUUID(), mergeCommit, destinationRef: branch };
+      await assert.rejects(reopened.ticketExecutionAction({ ...release, runId: "23" }), { code: "invalidated" });
+      await assert.rejects(reopened.ticketExecutionAction({ ...release, mergeCommit: workerHead }), { code: "unavailable" });
+      await f.git("branch", "unmerged-destination", mergeCommit + "^1");
+      await assert.rejects(reopened.ticketExecutionAction({ ...release, destinationRef: "refs/heads/unmerged-destination" }),
+        { code: "unavailable" });
+      const dirty = join(recovered.path, "keep-after-merge.txt");
+      await writeFile(dirty, "Unreviewed local file.");
+      await assert.rejects(reopened.ticketExecutionAction(release), { code: "unavailable" });
+      assert.equal(await readFile(dirty, "utf8"), "Unreviewed local file.");
+      await rm(dirty);
+      const reflog = (await f.git("-C", recovered.path, "rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD")).stdout.trim();
+      const originalLog = await readFile(reflog);
+      await f.git("-C", recovered.path, "commit", "--allow-empty", "-m", "Unmerged intermediate Worker commit");
+      const hidden = (await f.git("-C", recovered.path, "rev-parse", "HEAD")).stdout.trim();
+      await f.git("-C", recovered.path, "reset", "--hard", workerHead);
+      await f.git("-C", recovered.path, "reflog", "delete", "HEAD@{1}");
+      assert.doesNotMatch((await f.git("-C", recovered.path, "reflog", "show", "--format=%H", "HEAD")).stdout, new RegExp(hidden));
+      assert.match(await readFile(reflog, "utf8"), new RegExp(`^${hidden} `, "m"));
+      await assert.rejects(reopened.ticketExecutionAction(release), { code: "unavailable" });
+      await writeFile(reflog, originalLog);
+      const repositoryGit = (await f.git("rev-parse", "--absolute-git-dir")).stdout.trim();
+      await writeFile(join(repositoryGit, "info", "exclude"), "dist/\n");
+      const lateDirectory = join(recovered.path, "dist");
+      const lateFile = join(lateDirectory, "late-retained.txt");
+      let nativeReads = 0;
+      const observeArchived = f.board.observePreparedWorktree;
+      f.board.observePreparedWorktree = async (...args) => {
+        if (++nativeReads === 3) {
+          await mkdir(lateDirectory, { recursive: true });
+          await writeFile(lateFile, "Ignored file arrived during the final native release read.");
+          assert.match((await f.git("-C", recovered.path, "status", "--short", "--ignored")).stdout, /^!! dist\//m);
+        }
+        return observeArchived(...args);
+      };
+      try {
+        const heldRelease = await reopened.ticketExecutionAction(release);
+        assert.notEqual(heldRelease.retention, "removed", "Late ignored work prevents the physical removal.");
+        assert.equal(await readFile(lateFile, "utf8"), "Ignored file arrived during the final native release read.");
+      } finally { f.board.observePreparedWorktree = observeArchived; }
+      await rm(lateFile);
+      await rmdir(lateDirectory);
+      const released = await reopened.ticketExecutionAction(release);
+      assert.deepEqual(released, { kind: "release_merged", releaseId: release.submissionId, retention: "removed" });
+      await assert.rejects(lstat(recovered.path), { code: "ENOENT" });
+      assert.equal((await readFile(join(recovered.source.path, "marker.txt"), "utf8")).trim(), "Reviewed result");
+      assert.deepEqual(await reopened.ticketExecutionAction(release), released);
+      const restarted = new HermesWorktreeService(undefined, f.authority, f.database, f.digest, f.board, f.workers);
+      try {
+        assert.deepEqual(await restarted.ticketExecutionAction(release), released);
+        const history = await restarted.retainedTicketExecution(workspaceId, [], await f.approvals.list());
+        assert.deepEqual(history.views.get(card).worker.archiveReceipt, archiveReceipt);
+        assert.deepEqual(history.views.get(card).worker.mergedRelease, { releaseId: release.submissionId,
+          mergeCommit, destinationRef: branch });
+        assert.equal(history.views.get(card).worker.retention, "removed");
+        assert.deepEqual(await readFile(screenshot), Buffer.concat([png, Buffer.from("changed")]));
+      } finally { restarted.close(); }
     } finally { reopened.close(); }
   } finally { resumed.close(); }
 });

@@ -15,6 +15,7 @@ const executionMessages: Record<KanbanExecutionRequest["kind"], string> = {
   open_preview: "Starting the verified worker application.",
   close_preview: "Closing the owned preview application.",
   archive: "Requesting review of the exact settled run.",
+  release_merged: "Checking the reviewed merge and releasing the exact checkout.",
   stop: "Requesting review of the active run.",
   message: "Requesting review of the worker message.",
 };
@@ -170,6 +171,15 @@ export class KanbanService {
       if (result.status === "error") {
         this.showActionFailure(request.nativeId, result.error);
         return;
+      }
+      if (result.data.kind === "release_merged") {
+        const board = await this.bridge.kanbanList();
+        if (!this.access.canRead("kanban")) return;
+        if (board.status === "ok") this.board.set(board.data);
+        this.showTaskFeedback(request.nativeId, result.data.retention === "removed"
+          ? "Released the exact Worker checkout."
+          : "Release recorded. Refresh to see the latest checkout retention.");
+        return result.data;
       }
       if (result.data.kind !== "retry") {
         this.showTaskFeedback(request.nativeId, result.data.kind === "open_preview" ? "Interactive preview opened in your browser."

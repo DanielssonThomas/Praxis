@@ -38,6 +38,13 @@ function installFixture(initial) {
           if (args.request.kind === "preview") return { kind: "preview",
             pngBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==" };
           if (args.request.kind === "archive") return { kind: "archive", requestId: "event_archive_fixture" };
+          if (args.request.kind === "release_merged") {
+            const { submissionId: releaseId, mergeCommit, destinationRef, nativeId } = args.request;
+            tasks = tasks.map((task) => task.nativeId !== nativeId ? task : { ...task, execution: { ...task.execution,
+              worker: { ...task.execution.worker, mergedReleaseRunId: undefined, retention: "removed",
+                mergedRelease: { releaseId, mergeCommit, destinationRef } } } });
+            return { kind: "release_merged", releaseId, retention: "removed" };
+          }
           if (args.request.kind === "stop") return { kind: "stop", requestId: "event_stop_fixture" };
           if (args.request.kind === "message") return { kind: "message", requestId: "event_message_fixture" };
           if (args.request.kind === "open_preview") return { kind: "open_preview", previewId: "01234567-89ab-cdef-0123-456789abcdef" };
@@ -152,6 +159,34 @@ test("the verified original ticket requests a separate archive review", async (t
   const [request] = await page.evaluate(() => window.kanbanFixture.executionRequests);
   assert.deepEqual({ ...request, submissionId: undefined }, { kind: "archive", runId: "22", workspaceId, board, nativeId, submissionId: undefined });
   assert.match(request.submissionId, /^[a-f0-9-]{36}$/);
+});
+
+test("the archived ticket releases only an explicitly confirmed checkout", async (t) => {
+  const workspaceId = "workspace_01234567-89ab-cdef-0123-456789abcdef";
+  const board = "b".repeat(64), nativeId = "t_aabb1234", runId = "22";
+  const mergeCommit = "a".repeat(40), destinationRef = "refs/remotes/origin/main";
+  const ticket = { ...release, nativeId, status: "archived", execution: {
+    workspaceId, board, canPrepare: false, admissionStatus: "Original ticket archived.",
+    worker: { requestId: "event_held_fixture", runId, stage: "archived", mergedReleaseRunId: runId, verification: [] },
+  } };
+  const page = await openKanban(t, wide, "kanban-release-merged", { tasks: [ticket] });
+  await unlock(page);
+  await page.getByRole("button", { name: ticket.task.title, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: ticket.task.title });
+  await dialog.getByText("Release the merged checkout", { exact: true }).click();
+  await dialog.getByLabel("Full merge commit").fill(mergeCommit);
+  await dialog.getByLabel("Full local destination ref").fill(destinationRef);
+  const confirm = dialog.getByRole("button", { name: "Confirm checkout release" });
+  await confirm.click();
+  assert.deepEqual(await page.evaluate(() => window.kanbanFixture.executionRequests), []);
+  await dialog.getByRole("checkbox", { name: /I reviewed this merge/ }).check();
+  await confirm.click();
+  await dialog.getByText("Released the exact Worker checkout.").waitFor();
+  const [{ submissionId, ...request }] = await page.evaluate(() => window.kanbanFixture.executionRequests);
+  assert.match(submissionId, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(request, { kind: "release_merged", workspaceId, board, nativeId, runId, mergeCommit, destinationRef });
+  await dialog.getByText("Open checkout release receipt", { exact: true }).click();
+  await dialog.getByText(mergeCommit, { exact: true }).waitFor();
 });
 
 test("the original active ticket sends only the exact stop review request", async (t) => {

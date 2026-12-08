@@ -25,6 +25,9 @@ const executionSchema = z.discriminatedUnion("kind", [
   z.strictObject({ ...ticketRun, kind: z.literal("open_preview") }),
   z.strictObject({ ...ticketRun, kind: z.literal("close_preview"), previewId: z.string().uuid() }),
   z.strictObject({ ...ticketRun, kind: z.literal("archive"), submissionId: z.string().uuid() }),
+  z.strictObject({ ...ticketRun, kind: z.literal("release_merged"), submissionId: z.string().uuid(),
+    mergeCommit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+    destinationRef: z.string().max(255).regex(/^refs\/(?:heads|remotes)\/[A-Za-z0-9._/-]+$/) }),
   z.strictObject({ ...ticketRun, kind: z.literal("stop"), submissionId: z.string().uuid() }),
   z.strictObject({ ...ticketRun, kind: z.literal("message"), submissionId: z.string().uuid(), message: reviewedWorkerMessageText }),
 ]);
