@@ -1,12 +1,14 @@
 """Recover an idle Windows MCP listener under the managed native board fence."""
 
-from contextlib import ExitStack, contextmanager, redirect_stdout
+from contextlib import ExitStack, closing, contextmanager, redirect_stdout
 from ctypes import WinDLL, byref, create_unicode_buffer, wintypes
 import io
 import json
 import os
 from pathlib import Path
+import re
 import runpy
+import sqlite3
 import sys
 
 import psutil
@@ -146,6 +148,170 @@ def dedicated_board(native, manager_owner, request):
             "worker": worker}
 
 
+def maintenance_boards(native, home):
+    kanban = native["kanban_db"]
+    active = {}
+    entries = []
+    for metadata in native["list_boards"](include_archived=True):
+        slug = metadata["slug"]
+        path = physical(kanban.kanban_db_path(slug))
+        if not path.is_relative_to(home):
+            raise ValueError("The native board is outside its managed home.")
+        entries.append(path)
+        if not metadata.get("archived"):
+            active[slug] = path
+    archive = kanban.boards_root() / "_archived"
+    if os.path.lexists(archive):
+        if not physical(archive, True).is_relative_to(home):
+            raise ValueError("The archived boards are outside the managed home.")
+        for directory in archive.iterdir():
+            if len(entries) >= 64:
+                raise ValueError("The native board family is too large to verify.")
+            entries.append(physical(physical(directory, True) / "kanban.db"))
+    identities = {path: native["file_identity"](path) for path in entries}
+    if len(identities) != len(entries) or len({tuple(value[1:]) for value in identities.values()}) != len(entries):
+        raise ValueError("The native board family contains aliases.")
+    return active, identities
+
+
+def open_maintenance_board(path, locks):
+    for name in ("-wal", "-shm", "-journal"):
+        sidecar = path.with_name(path.name + name)
+        if os.path.lexists(sidecar):
+            physical(sidecar)
+    db = locks.enter_context(closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=0)))
+    db.row_factory = sqlite3.Row
+    # Native tick locks exclude the dispatcher; the writer lock also excludes board commands and retries.
+    db.execute("BEGIN IMMEDIATE")
+    return db
+
+
+def exact_exit(native, receipt):
+    pid, started = receipt["pid"], receipt["started_at"]
+    if type(pid) is not int or pid <= 0 or not re.fullmatch(r"[^|]{0,256}\|[0-9]+(?:\.[0-9]+)?", started):
+        return False
+    if not psutil.pid_exists(pid):
+        return True
+    observed = native["_process_fingerprint"](pid)
+    return bool(observed and observed != started)
+
+
+def ended_worker(native, db, card, candidate):
+    adoption = candidate.get("adoption")
+    idempotency_key = adoption["intakeKey"] if adoption else candidate["key"]
+    # Ordinary Hermes create does not receive a branch. Reviewed adoption binds it in the receipt.
+    branch = candidate["branch"] if adoption else None
+    if (card["id"] != candidate["card"] or card["idempotency_key"] != idempotency_key
+            or card["workspace_kind"] != "dir" or card["workspace_path"] != candidate["path"]
+            or card["assignee"] != candidate["assignee"] or card["branch_name"] != branch
+            or card["status"] not in ("blocked", "triage", "todo")
+            or any(card[field] is not None for field in ("current_run_id", "claim_lock", "claim_expires", "worker_pid"))):
+        return False
+    runs = db.execute("SELECT id,status,outcome,started_at,ended_at,claim_lock,worker_pid,worker_started_at "
+                      "FROM task_runs WHERE task_id=? ORDER BY id DESC LIMIT 65", (card["id"],)).fetchall()
+    if not runs or len(runs) > 64 or str(runs[0]["id"]) != candidate["run"]:
+        return False
+    if (runs[0]["status"], runs[0]["outcome"]) not in (("blocked", "blocked"), ("blocked", "interrupted"), ("crashed", "crashed")):
+        return False
+    host = native["kanban_db"]._host_prefix()
+    for run in runs:
+        lock = run["claim_lock"]
+        if (run["status"] == "running" or type(run["started_at"]) is not int or type(run["ended_at"]) is not int
+                or not 0 < run["started_at"] <= run["ended_at"] or not lock or not lock.startswith(host)):
+            return False
+        receipts = {}
+        for event in db.execute("SELECT kind,CASE WHEN length(payload)<=16384 THEN payload END "
+                                "FROM task_events WHERE task_id=? AND run_id=? "
+                                "AND kind IN ('claimed','spawned','worker_bound','worker_result','worker_registered') LIMIT 6",
+                                (card["id"], run["id"])):
+            if event[0] in receipts:
+                return False
+            receipts[event[0]] = json.loads(event[1])
+        if not {"claimed", "spawned", "worker_bound", "worker_result"}.issubset(receipts):
+            return False
+        claim, launcher = receipts["claimed"], receipts["spawned"]
+        worker, result = receipts["worker_bound"], receipts["worker_result"]
+        owners = [worker, launcher]
+        if "worker_registered" in receipts:
+            owners.append(receipts["worker_registered"])
+        if (claim["run_id"] != run["id"] or claim["lock"] != lock or worker["claim_lock"] != lock or result["claim_lock"] != lock
+                or worker["pid"] != result["pid"] or type(result["exit_code"]) is not int
+                or (run["worker_pid"] is not None and not any(run["worker_pid"] == owner["pid"] and
+                    run["worker_started_at"] == owner["started_at"] for owner in owners))
+                or len({(owner["pid"], owner["started_at"]) for owner in owners}) != len({owner["pid"] for owner in owners})
+                or not all(exact_exit(native, owner) for owner in owners)):
+            return False
+    return True
+
+
+def adoption_matches(rows, selected, operation):
+    adoption = operation.get("adoption")
+    if adoption is None:
+        return not rows
+    if (operation["kind"] != "ended-worker" or len(rows) != 1 or adoption["operation"] != operation["key"]
+            or not all(re.fullmatch(r"[a-f0-9]{64}", adoption[field]) for field in ("digest", "approval"))
+            or not re.fullmatch(r"intake_[a-f0-9-]{36}", adoption["intakeKey"])):
+        return False
+    path, row = rows[0]
+    if path != selected or row["task_id"] != operation["card"] or row["run_id"] is not None:
+        return False
+    receipt = json.loads(row["payload"])
+    return (receipt.pop("released", None) in ("ready", "todo") and receipt == {
+        **adoption, "card": operation["card"], "branch": operation["branch"], "preparedKey": operation["key"],
+    })
+
+
+def corroborate_operations(native, request, operations, native_paths, locks):
+    home = physical(request["board"]["boardHome"], True)
+    environment = request["environment"]
+    if home != physical(environment["PRAXIS_KANBAN_HERMES_HOME"], True):
+        return False
+    active, identities = maintenance_boards(native, home)
+    selected = active.get(environment["PRAXIS_KANBAN_BOARD"])
+    if not selected or set(active.values()) != set(native_paths) or len(identities) > 64:
+        return False
+    databases = {path: open_maintenance_board(path, locks) for path in sorted(identities)}
+    if maintenance_boards(native, home) != (active, identities):
+        return False
+    seen = set()
+    for operation in operations:
+        key, path, branch = (operation[field] for field in ("key", "path", "branch"))
+        if (not re.fullmatch(r"worker_[a-f0-9]{64}", key) or key in seen or branch != "praxis/worker/" + key[7:]
+                or not Path(path).is_absolute() or Path(path).name != key):
+            return False
+        seen.add(key)
+        matches, adoptions = [], []
+        intake_key = operation.get("adoption", {}).get("intakeKey")
+        for database_path, db in databases.items():
+            matches.extend((database_path, card) for card in db.execute(
+                "SELECT id,idempotency_key,workspace_kind,workspace_path,assignee,branch_name,status,current_run_id,"
+                "claim_lock,claim_expires,worker_pid FROM tasks WHERE id=? OR idempotency_key IN (?,?) "
+                "OR workspace_path=? COLLATE NOCASE OR branch_name=? COLLATE NOCASE LIMIT 2",
+                (operation.get("card"), key, intake_key, path, branch)))
+            adoptions.extend((database_path, event) for event in db.execute(
+                "SELECT task_id,run_id,CASE WHEN length(payload)<=16384 THEN payload END AS payload FROM task_events "
+                "WHERE kind='admitted_prepared_adoption' AND (task_id=? OR "
+                "CASE WHEN coalesce(json_valid(payload),0)=0 THEN 1 ELSE json_extract(payload,'$.preparedKey')=? OR "
+                "json_extract(payload,'$.operation')=? OR json_extract(payload,'$.branch')=? OR "
+                "json_extract(payload,'$.intakeKey')=? OR json_extract(payload,'$.checkout')=? COLLATE NOCASE END) LIMIT 2",
+                (operation.get("card"), key, key, branch, intake_key, path)))
+            if len(matches) > 1 or len(adoptions) > 1:
+                return False
+        if not adoption_matches(adoptions, selected, operation):
+            return False
+        if operation["kind"] == "pre-submit":
+            pid = operation["ownerPid"]
+            if matches or type(pid) is not int or pid <= 0 or psutil.pid_exists(pid):
+                return False
+        elif operation["kind"] == "ended-worker":
+            if len(matches) != 1 or matches[0][0] != selected or not ended_worker(native, databases[selected], matches[0][1], operation):
+                return False
+        else:
+            return False
+    if maintenance_boards(native, home) == (active, identities):
+        return active, identities
+
+
 def retire(request):
     native = runpy.run_path(str(Path(__file__).with_name("hermes-dispatcher-transfer.py")))
     board_request = request["board"]
@@ -161,9 +327,15 @@ def retire(request):
     family, _, _, paths = native["prepared_board_family"](physical(board_request["boardHome"], True))
     if family != original["board"] or not paths:
         return False
+    operations = request.get("operations", [])
+    if not isinstance(operations, list) or len(operations) > 64:
+        return False
     with ExitStack() as locks:
         for path in sorted(paths):
             locks.enter_context(native["exact_tick_lock"](path))
+        scope = corroborate_operations(native, request, operations, paths, locks) if operations else None
+        if operations and not scope:
+            return False
         if observe_board() != original:
             return False
         pid = request["expected"]["pid"]
@@ -171,10 +343,12 @@ def retire(request):
             owner, busy = checked_owner(request, pid, handle)
             if owner != request["expected"] or busy:
                 return False
+            if scope and maintenance_boards(native, physical(board_request["boardHome"], True)) != scope:
+                return False
             # Keep the verified kernel handle across termination so PID reuse cannot redirect it.
             if not kernel.TerminateProcess(handle, 0) or kernel.WaitForSingleObject(handle, 3000) != 0:
                 return False
-        return observe_board() == original
+        return observe_board() == original and (not scope or maintenance_boards(native, physical(board_request["boardHome"], True)) == scope)
 
 
 def run(request):

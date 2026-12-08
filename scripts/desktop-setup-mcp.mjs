@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -90,13 +90,13 @@ export async function waitForManagedMcp(observe) {
 export async function recoverIdleManagedMcp({ root, state, python, releaseRoot, board, environment, key, observed, observe, verify }) {
   if (process.platform !== "win32" || !["legacy", "stale"].includes(observed.state)) return false;
   const helper = fileURLToPath(new URL("./hermes-managed-mcp-owner.py", import.meta.url));
-  const invoke = async (operation, expected) => {
+  const invoke = async (operation, expected, operations) => {
     const processCall = run(python, ["-I", "-B", helper], { windowsHide: true, timeout: 14_000, maxBuffer: 8_192,
       env: { ...hermesEnvironment(state.sharedCodexHome ?? board.boardHome), HERMES_KANBAN_HOME: board.boardHome,
         ...(releaseRoot && { HERMES_INSTALL_ROOT: releaseRoot }) },
     });
     processCall.child.stdin.on("error", () => {});
-    processCall.child.stdin.end(JSON.stringify({ operation, expected, node: process.execPath, port: state.mcpPort, board, environment, key }));
+    processCall.child.stdin.end(JSON.stringify({ operation, expected, operations, node: process.execPath, port: state.mcpPort, board, environment, key }));
     return JSON.parse((await processCall).stdout);
   };
   try {
@@ -106,9 +106,12 @@ export async function recoverIdleManagedMcp({ root, state, python, releaseRoot, 
     const current = await observe();
     if (JSON.stringify(current) !== JSON.stringify(observed)) return false;
     await delay(100);
-    const release = fenceIdleManagedMcpOperations(join(root, "operations.sqlite"));
-    if (!release) return false;
-    try { return await verify() && await invoke("retire", owner) === true; }
-    finally { release(); }
+    return await fenceIdleManagedMcpOperations(join(root, "operations.sqlite"), {
+      board: environment.PRAXIS_KANBAN_WORKTREE_IDENTITY,
+      intakeBoard: createHash("sha256").update(JSON.stringify([board.boardHome, environment.PRAXIS_KANBAN_BOARD])).digest("hex"),
+      async proveAndRetire(operations) {
+        return await verify() && await invoke("retire", owner, operations) === true;
+      },
+    });
   } catch { return false; }
 }
