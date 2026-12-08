@@ -49,26 +49,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $baseline = 'Praxis_0.1.1-preview.8.1.qa.46.1_x64-setup.exe'
+          $baseline = 'Praxis_0.1.1-preview.8.1.qa.47.1_x64-setup.exe'
           $saved = Join-Path $env:RUNNER_TEMP $baseline
-          gh run download 48057058964 -n praxis-windows-x64-df9418b58925f7d64c9543223d6fad64b00cbda5 --dir $env:RUNNER_TEMP --repo $env:GITHUB_REPOSITORY
-          if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $saved).Hash -ne '198AC8C56F4856A90B47D4E2454045018F1B8E193B04824D0E3BED86B83C50D8') { throw 'Prior installer differs from verified rollback' }
+          gh run download 48066902438 -n praxis-windows-x64-9a49d01d059e54482e236177c6ebcb26ca2d297d --dir $env:RUNNER_TEMP --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $saved).Hash -ne '0D1087FB2115ACBE46384545C17495037211418F19DD34270F474004FCF588EE') { throw 'Prior installer differs from verified rollback' }
           $root = Join-Path $env:RUNNER_TEMP 'praxis-installed-validation'
           $install = Join-Path $root 'install'
           New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
           $previous = Start-Process -FilePath $saved -ArgumentList "/S /D=$install" -WindowStyle Hidden -Wait -PassThru
           if ($previous.ExitCode -or !(Test-Path -LiteralPath "$install/praxis-desktop.exe" -PathType Leaf)) { throw 'Baseline installation failed' }
           $priorBinary = (Get-FileHash -LiteralPath "$install/praxis-desktop.exe").Hash
-          if ($priorBinary -ne '805BF8A8434D4263B3D5C07C0923EBA04B82392E8395249AB29C8B4A5AC947BE') { throw 'Prior executable differs from verified QA46.1' }
+          if ($priorBinary -ne 'FB2A126523AEB52F68EFF88D80317F75C6EFBC63AACE945F270169A5DE8329BD') { throw 'Prior executable differs from verified QA47.1' }
           "PRAXIS_PRIOR_BINARY=$priorBinary" >> $env:GITHUB_ENV
           $priorHelper = (Get-FileHash -LiteralPath "$install/host/setup/hermes-managed-mcp-owner.py" -Algorithm SHA256).Hash
-          if ($priorHelper -ne '85B1B944484C692AAF03C777F46AC4C547A661320CB788AF778DFB3BCA2ACA05') { throw 'Prior native helper differs from verified QA46.1' }
+          if ($priorHelper -ne '85B1B944484C692AAF03C777F46AC4C547A661320CB788AF778DFB3BCA2ACA05') { throw 'Prior native helper differs from verified QA47.1' }
           $priorBuild = (Get-Content -LiteralPath "$install/host/app/dist/managed-mcp-build" -Raw).Trim()
-          if ($priorBuild -cne '587d6cb76f53fce50537363ffc35eda2ec6feba34643c338f7fe8d2778184705') { throw 'Prior managed MCP marker differs from verified QA46.1' }
+          if ($priorBuild -cne '19dc239e7969f69cd3d56bc1e5b184b4827a5b1117d8e5bf73b6f11a35551907') { throw 'Prior managed MCP marker differs from verified QA47.1' }
           "PRAXIS_PRIOR_MCP_HELPER=$priorHelper" >> $env:GITHUB_ENV
           "PRAXIS_PRIOR_MCP_BUILD=$priorBuild" >> $env:GITHUB_ENV
           $priorCompanion = (Get-FileHash -LiteralPath "$install/host/setup/vendor/hermes-owner-recovery/pin.json" -Algorithm SHA256).Hash
-          if ($priorCompanion -ne '3707AD0E8C13C8365203EB9A06F7FEBFE9693A68EA75069A7D7DCDD1C33515F1') { throw 'Prior companion pin differs from verified QA46.1' }
+          if ($priorCompanion -ne '18AD83F085C747D98B35A4ED274A173B94451AF1C12EB2A9FB6D0D8C8D009B15') { throw 'Prior companion pin differs from verified QA47.1' }
           "PRAXIS_PRIOR_COMPANION=$priorCompanion" >> $env:GITHUB_ENV
       - name: Exercise installed Windows package
         if: runner.os == 'Windows'
@@ -108,8 +108,8 @@ jobs:
           $pinPath = "$install/host/setup/vendor/hermes-owner-recovery/pin.json"
           $pinText = (Get-Content -LiteralPath $pinPath -Raw).Replace("`r`n", "`n")
           $pin = ConvertFrom-Json -InputObject $pinText
-          if ($pin.packageRevision -cne '0.23.5+praxis.owner.9' -or
-              (Get-FileHash -LiteralPath $pinPath -Algorithm SHA256).Hash -eq $env:PRAXIS_PRIOR_COMPANION) { throw 'Current companion pin does not identify a fresh owner.9 upgrade' }
+          if ($pin.packageRevision -cne '0.23.5+praxis.owner.10' -or
+              (Get-FileHash -LiteralPath $pinPath -Algorithm SHA256).Hash -eq $env:PRAXIS_PRIOR_COMPANION) { throw 'Current companion pin does not identify a fresh owner.10 upgrade' }
           $pinHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($pinText))).ToLowerInvariant()
           Write-Output "Installed companion manifest normalized SHA-256: $pinHash"
           Write-Output "Candidate installer SHA-256: $candidateInstaller"
@@ -120,7 +120,7 @@ jobs:
       - name: Verify the previous executable after rollback
         shell: pwsh
         run: |
-          $saved = Join-Path $env:RUNNER_TEMP 'Praxis_0.1.1-preview.8.1.qa.46.1_x64-setup.exe'
+          $saved = Join-Path $env:RUNNER_TEMP 'Praxis_0.1.1-preview.8.1.qa.47.1_x64-setup.exe'
           $install = Join-Path $env:RUNNER_TEMP 'praxis-installed-validation/install'
           $rollback = Start-Process -FilePath $saved -ArgumentList "/S /D=$install" -WindowStyle Hidden -Wait -PassThru
           if ($rollback.ExitCode -or (Get-FileHash -LiteralPath "$install/praxis-desktop.exe").Hash -ne $env:PRAXIS_PRIOR_BINARY) { throw 'Rollback failed to restore the prior executable' }
