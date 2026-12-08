@@ -1,6 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
 import assert from "node:assert/strict";
 import { capturePreparedInput } from "./worker-checkpoint.js";
+export { capturePreparedInput } from "./worker-checkpoint.js";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";

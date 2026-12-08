@@ -37,18 +37,23 @@ export type NativeWorktreeObservation = {
   workerSettled: boolean; release: boolean; summary?: string;
   blockLoop?: true;
   triage?: NativeRecovery;
-  blockedQuestion?: NativeRecovery & { claim: string } & (
-    { questionId: string; checkpoint?: never } | { questionId?: never; checkpoint: string }
-  );
+  triageQuestionUncertain?: true;
+  blockedQuestion?: NativeBlockedQuestion;
   collaboration?: z.infer<typeof collaborationShape>;
 };
 type NativeRecovery = { boardPath: string; title: string; body: string; reason: string;
   blockKind: "needs_input" | "transient"; maxRetries: 1 | null };
+export type NativeBlockedQuestion = NativeRecovery & { claim: string } & (
+  { questionId: string; checkpoint?: never; blockLoop?: never } |
+  { questionId?: never; checkpoint: string; blockLoop?: never } |
+  { questionId: string; checkpoint?: never; blockLoop: true; previousRun?: number; blockRecurrences: number }
+);
 const handoffItems = z.array(z.string().trim().min(1).max(350).refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value))).max(8).optional();
 const collaborationShape = z.strictObject({ facts: handoffItems, decisions: handoffItems, messages: handoffItems, evidence: handoffItems });
 const collaborationMetadata = z.object({ praxisCollaboration: collaborationShape });
 const recoveryReason = z.string().min(1).max(3000).refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value));
 const recoveryBlockKind = z.enum(["needs_input", "transient"]);
+const questionTokens = (reason: string) => reason.match(/(?<![A-Za-z0-9_])event_[a-f0-9]{64}(?![A-Za-z0-9_])/g) ?? [];
 
 function readRecoverySnapshot(database: DatabaseSync, card: string) {
   return z.object({ title: z.string().min(1).max(4000), body: z.string().max(64_000),
@@ -71,7 +76,8 @@ function readTriage(database: DatabaseSync, card: string, run: z.infer<typeof ru
         (event.data.kind !== "transient" || event.data.source_status === "ready") &&
         snapshot.data.block_recurrences === event.data.recurrences && event.data.recurrences >= event.data.limit) {
       return { boardPath, title: snapshot.data.title, body: snapshot.data.body, reason: event.data.reason,
-        blockKind: event.data.kind, maxRetries: snapshot.data.max_retries };
+        blockKind: event.data.kind, maxRetries: snapshot.data.max_retries, sourceStatus: event.data.source_status,
+        blockRecurrences: event.data.recurrences };
     }
   } catch { /* Older native boards may have no recovery evidence. */ }
 }
@@ -88,7 +94,7 @@ function readBlockedQuestion(database: DatabaseSync, card: string, run: z.infer<
     if (rows.length !== 1 || !snapshot.success || !event.success || !run.claim_lock || run.summary !== event.data.reason ||
         snapshot.data.block_kind !== "needs_input" || snapshot.data.block_recurrences !== 1) return;
     const reason = event.data.reason;
-    const questions = reason.match(/(?<![A-Za-z0-9_])event_[a-f0-9]{64}(?![A-Za-z0-9_])/g) ?? [];
+    const questions = questionTokens(reason);
     const recovery = { boardPath, title: snapshot.data.title, body: snapshot.data.body, reason,
       blockKind: event.data.kind, maxRetries: snapshot.data.max_retries,
       claim: createHash("sha256").update(run.claim_lock).digest("hex") };
@@ -209,8 +215,25 @@ function readNativeWorktree(database: DatabaseSync, boardPath: string, scope: Na
   if (task.status === "triage" && observation.workerSettled && latest.status === "blocked" && latest.outcome === "blocked") {
     const triage = readTriage(database, task.id, latest, boardPath);
     if (triage) {
+      const { sourceStatus, blockRecurrences, ...snapshot } = triage;
       observation.blockLoop = true;
-      observation.triage = triage;
+      observation.triage = snapshot;
+      const questions = questionTokens(triage.reason);
+      if (triage.blockKind === "needs_input" && questions.length > 0) {
+        const receipts = database.prepare("SELECT kind FROM task_events WHERE task_id=? AND run_id=? "
+          + "AND kind IN ('blocked','block_loop_detected') LIMIT 2").all(task.id, latest.id);
+        const references = triage.reason.match(/(?<![A-Za-z0-9_])event_/gi);
+        if (questions.length === 1 && references?.length === 1 && latest.claim_lock && sourceStatus === "ready" &&
+            receipts.length === 1 && receipts[0].kind === "block_loop_detected") {
+          const previous = runs[1];
+          const previousRun = previous?.status === "blocked" && previous.outcome === "blocked" && previous.ended_at !== null
+            ? previous.id : undefined;
+          observation.blockedQuestion = { ...snapshot, questionId: questions[0], blockLoop: true, previousRun, blockRecurrences,
+            claim: createHash("sha256").update(latest.claim_lock).digest("hex") };
+        } else {
+          observation.triageQuestionUncertain = true;
+        }
+      }
     }
   }
   if (task.status === "blocked" && observation.workerSettled && latest.status === "blocked" && latest.outcome === "blocked") {
