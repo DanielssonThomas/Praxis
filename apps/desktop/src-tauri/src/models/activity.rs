@@ -201,6 +201,8 @@ pub(crate) struct ActivityHeldTicketReview {
 pub(crate) struct ActivityWorkerMessageReview {
     run_id: String,
     text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    acknowledged_run_id: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Type)]

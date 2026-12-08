@@ -1923,10 +1923,19 @@ test("the approved held-card dispatch retains its exact adoption when the native
         f.setSharedReviewOwner(true);
         await workerCall("report_worker", { ...report, phase: "progress", submissionId: "event_plain_progress" });
         assert.equal((await read())[0].reply, "queued");
+        assert.equal((await f.approvals.inspect(pending.requestId)).heldTicket.messageReview.acknowledgedRunId, undefined);
+        assert.equal((await ack(reviewedNote.requestId)).isError, true, "A general note has no scoped answer acknowledgment.");
         const accepted = (await ack(pending.requestId)).structuredContent;
         assert.equal(accepted.event.details.acknowledgesReply, pending.requestId);
         assert.equal((await ack(pending.requestId, { submissionId: "event_retried_question_ack" })).structuredContent.write, "duplicate");
         assert.equal((await read())[0].reply, "worker_acknowledged");
+        const delivered = await f.approvals.inspect(pending.requestId);
+        assert.equal(delivered.native.status, "queued", "The recorded native state still describes the queue receipt.");
+        assert.equal(delivered.heldTicket.messageReview.acknowledgedRunId, activeRunId);
+        assert.equal((await f.approvals.list()).find(item => item.requestId === pending.requestId)
+          .heldTicket.messageReview.acknowledgedRunId, activeRunId);
+        assert.equal((await f.approvals.inspect(deniedReply.requestId)).heldTicket.messageReview.acknowledgedRunId, undefined);
+        assert.equal((await f.approvals.inspect(reviewedNote.requestId)).heldTicket.messageReview.acknowledgedRunId, undefined);
         assert.equal((await reply()).isError, true);
         const previousRun = activeRunId;
         activeRunId = "24";

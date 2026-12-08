@@ -63,6 +63,10 @@ export function activityOperation(card: ActivityCard): OperationStatus {
     return { label: "Stop requested", severity: "information", detail: "Waiting for Hermes to confirm the exact worker exited." };
   }
   if (card.action.kind === "task.message" && state === "resolved" && card.phase.native.status === "queued") {
+    const acknowledgedRun = card.heldTicket?.messageReview?.acknowledgedRunId;
+    if (acknowledgedRun) {
+      return { label: "Worker acknowledged", severity: "success", detail: `Worker run ${acknowledgedRun} acknowledged the reviewed answer.` };
+    }
     return { label: "Message queued", severity: "information", detail: "Hermes recorded the note. Worker delivery is unverified." };
   }
   return {
