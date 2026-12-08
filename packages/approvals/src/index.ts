@@ -10,10 +10,10 @@ import {
 import type { Action, ActionLifecycle, Approval, Event, EventId, RuntimeSessionSnapshot, SessionId } from "@praxis/contracts";
 import { HermesRuntimeError } from "@praxis/hermes-runtime";
 import type { HermesAssignment, HermesRuntime } from "@praxis/hermes-runtime";
-import { mcpGrantsSchema } from "@praxis/mcp";
+import { mcpGrantsSchema, workerReplyAcknowledgementId } from "@praxis/mcp";
 import type { McpGrant } from "@praxis/mcp";
 import { OperationalStoreError } from "@praxis/state";
-import type { OperationalStore } from "@praxis/state";
+import type { OperationalStore, WorkerMessageRequest } from "@praxis/state";
 import { z } from "zod";
 
 type RequestDetails = Extract<Event["details"], { type: "action_request" }>;
@@ -61,7 +61,7 @@ type ResumeReview = {
 export type ApprovalActivity = ActionRequest & { targetName?: string; resumeReview?: ResumeReview; heldTicket?: {
   nativeId: string; title: string; refName: string; revision: string; allowedPaths: string[];
   archiveRunId?: string; verifiedSource?: string; stopRunId?: string;
-  messageReview?: { runId: string; text: string };
+  messageReview?: { runId: string; text: string; acknowledgedRunId?: string };
   plan?: { lane: string; ceiling: string; resources: string[] };
 } } & Partial<ManagedActivityScope> & (
   | { state: "processing" }
@@ -437,6 +437,20 @@ export class ApprovalService {
     }
   }
 
+  #acknowledgedRun(message: WorkerMessageRequest, activity: ApprovalActivity): string | undefined {
+    if (!message.questionId || activity.state !== "resolved" || activity.native.status !== "queued") return;
+    const event = this.#store.getEvent(workerReplyAcknowledgementId(message.requestId));
+    if (event?.kind !== "worker.progress" || event.subject.kind !== "session" ||
+        event.subject.id !== activity.native.sessionId || event.details?.type !== "worker_report" ||
+        event.details.acknowledgesReply !== message.requestId) return;
+    const scope = event.details.acknowledgementScope;
+    if (scope?.workerId === message.workerId && scope.workspaceId === message.workspaceId &&
+        scope.boardIdentity === message.boardIdentity && scope.card === message.card &&
+        (scope.run > message.run || (scope.run === message.run && scope.claim === message.admission.scope.claim))) {
+      return String(scope.run);
+    }
+  }
+
   async #present(request: ActionRequest, activity: ApprovalActivity, observeStop = true): Promise<ApprovalActivity> {
     const observed = observeStop ? await this.#observeStop(request, activity) : activity;
     const targetName = await this.#targetName(request, observed.state === "resolved" ? observed.native : undefined);
@@ -445,6 +459,7 @@ export class ApprovalService {
     const archive = request.action.kind === "task.archive" ? this.#store.workerWorktrees.archiveRequest(request.requestId) : undefined;
     const stop = request.action.kind === "task.stop" ? this.#store.workerWorktrees.stopRequest(request.requestId) : undefined;
     const message = request.action.kind === "task.message" ? this.#store.workerWorktrees.messageRequest(request.requestId) : undefined;
+    const acknowledgedRunId = message && this.#acknowledgedRun(message, observed);
     const workerId = archive?.workerId ?? stop?.workerId ?? message?.workerId;
     const record = workerId ? this.#store.workerWorktrees.find(workerId)?.record : undefined;
     const managed = isPreparedTaskAction(request) && this.#store.managerDelegations.request(record?.requestId ?? request.requestId);
@@ -468,7 +483,8 @@ export class ApprovalService {
         } }),
         ...(archive && { archiveRunId: String(archive.run), verifiedSource: archive.sourceIdentity }),
         ...(stop && { stopRunId: String(stop.run) }),
-        ...(message && { messageReview: { runId: String(message.run), text: message.admission.scope.text } }),
+        ...(message && { messageReview: { runId: String(message.run), text: message.admission.scope.text,
+          ...(acknowledgedRunId && { acknowledgedRunId }) } }),
       } }),
     };
   }

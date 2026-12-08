@@ -151,7 +151,7 @@ export type ActivityHeldTicketReview_Deserialize = {
 	allowedPaths: string[],
 	archiveRunId?: string | null,
 	stopRunId?: string | null,
-	messageReview?: ActivityWorkerMessageReview | null,
+	messageReview?: ActivityWorkerMessageReview_Deserialize | null,
 	verifiedSource?: string | null,
 	plan?: ActivityDailyPlanReview | null,
 };
@@ -164,7 +164,7 @@ export type ActivityHeldTicketReview_Serialize = {
 	allowedPaths: string[],
 	archiveRunId?: string,
 	stopRunId?: string,
-	messageReview?: ActivityWorkerMessageReview,
+	messageReview?: ActivityWorkerMessageReview_Serialize,
 	verifiedSource?: string,
 	plan?: ActivityDailyPlanReview,
 };
@@ -214,9 +214,18 @@ export type ActivityTicket_Serialize = {
 	estimate?: ActivityEstimate,
 };
 
-export type ActivityWorkerMessageReview = {
+export type ActivityWorkerMessageReview = ActivityWorkerMessageReview_Serialize | ActivityWorkerMessageReview_Deserialize;
+
+export type ActivityWorkerMessageReview_Deserialize = {
 	runId: string,
 	text: string,
+	acknowledgedRunId?: string | null,
+};
+
+export type ActivityWorkerMessageReview_Serialize = {
+	runId: string,
+	text: string,
+	acknowledgedRunId?: string,
 };
 
 export type ApprovalReference = {
