@@ -64,17 +64,23 @@ def main(archive):
                        'HERMES_HOME': str(archive_root / 'profile'), 'HERMES_KANBAN_HOME': str(archive_root / 'profile')}
         subprocess.run([sys.executable, '-I', '-B', str(here/'archive-checks.py')],
                        env=archive_env, cwd=archive_root, check=True)
+        # Isolated Python omits the checkout from sys.path. Load the reviewed
+        # owner from this exact extraction before the checks import Hermes.
+        check_owner = ('import runpy,sys; '
+                       'assert runpy.run_path(sys.argv[1])["verified_owner"](); '
+                       'sys.argv=sys.argv[2:]; runpy.run_path(sys.argv[0],run_name="__main__")')
         message_root = Path(tmp) / 'worker-message'
         (message_root / 'profile').mkdir(parents=True)
         message_env = {**env, 'QUALIFICATION_ROOT': str(message_root),
                        'HERMES_HOME': str(message_root / 'profile'), 'HERMES_KANBAN_HOME': str(message_root / 'profile')}
-        subprocess.run([sys.executable, '-I', '-B', str(here/'message-checks.py')],
+        subprocess.run([sys.executable, '-I', '-B', '-c', check_owner, str(helper), str(here/'message-checks.py')],
                        env=message_env, cwd=message_root, check=True)
         stop_root = Path(tmp) / 'worker-stop'
         (stop_root / 'profile').mkdir(parents=True)
         stop_env = {**env, 'QUALIFICATION_ROOT': str(stop_root),
                     'HERMES_HOME': str(stop_root / 'profile'), 'HERMES_KANBAN_HOME': str(stop_root / 'profile')}
-        subprocess.run([sys.executable, '-I', '-B', str(here/'stop-checks.py')], env=stop_env, cwd=stop_root, check=True)
+        subprocess.run([sys.executable, '-I', '-B', '-c', check_owner, str(helper), str(here/'stop-checks.py')],
+                       env=stop_env, cwd=stop_root, check=True)
 
 
 if __name__ == '__main__':

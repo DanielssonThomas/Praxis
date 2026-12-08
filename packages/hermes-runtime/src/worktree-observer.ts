@@ -37,7 +37,9 @@ export type NativeWorktreeObservation = {
   workerSettled: boolean; release: boolean; summary?: string;
   blockLoop?: true;
   triage?: NativeRecovery;
-  blockedQuestion?: NativeRecovery & { claim: string; questionId: string };
+  blockedQuestion?: NativeRecovery & { claim: string } & (
+    { questionId: string; checkpoint?: never } | { questionId?: never; checkpoint: string }
+  );
   collaboration?: z.infer<typeof collaborationShape>;
 };
 type NativeRecovery = { boardPath: string; title: string; body: string; reason: string;
@@ -74,7 +76,8 @@ function readTriage(database: DatabaseSync, card: string, run: z.infer<typeof ru
   } catch { /* Older native boards may have no recovery evidence. */ }
 }
 
-function readBlockedQuestion(database: DatabaseSync, card: string, run: z.infer<typeof runShape>, boardPath: string) {
+function readBlockedQuestion(database: DatabaseSync, card: string, run: z.infer<typeof runShape>, boardPath: string):
+  NativeWorktreeObservation["blockedQuestion"] {
   try {
     const snapshot = readRecoverySnapshot(database, card);
     const rows = database.prepare(`SELECT CASE WHEN length(payload)<=16384 THEN payload END AS payload
@@ -84,11 +87,18 @@ function readBlockedQuestion(database: DatabaseSync, card: string, run: z.infer<
       .safeParse(parseEvent(typeof rows[0]?.payload === "string" ? rows[0].payload : null));
     if (rows.length !== 1 || !snapshot.success || !event.success || !run.claim_lock || run.summary !== event.data.reason ||
         snapshot.data.block_kind !== "needs_input" || snapshot.data.block_recurrences !== 1) return;
-    const questions = event.data.reason.match(/(?<![A-Za-z0-9_])event_[a-f0-9]{64}(?![A-Za-z0-9_])/g);
-    if (questions?.length !== 1) return;
-    return { boardPath, title: snapshot.data.title, body: snapshot.data.body, reason: event.data.reason,
+    const reason = event.data.reason;
+    const questions = reason.match(/(?<![A-Za-z0-9_])event_[a-f0-9]{64}(?![A-Za-z0-9_])/g) ?? [];
+    const recovery = { boardPath, title: snapshot.data.title, body: snapshot.data.body, reason,
       blockKind: event.data.kind, maxRetries: snapshot.data.max_retries,
-      questionId: questions[0], claim: createHash("sha256").update(run.claim_lock).digest("hex") };
+      claim: createHash("sha256").update(run.claim_lock).digest("hex") };
+    if (questions.length === 1) return { ...recovery, questionId: questions[0] };
+    if (questions.length || /(?<![A-Za-z0-9_])event_/i.test(reason)) return;
+    const checkpoints = [...reason.matchAll(/(?<![A-Za-z0-9_])checkpoint ([a-f0-9]{64})(?![A-Za-z0-9_])/g)];
+    const runs = [...reason.matchAll(/(?<![A-Za-z0-9_])native run ([0-9]+)(?![A-Za-z0-9_])/g)];
+    if (checkpoints.length === 1 && runs.length === 1 && runs[0][1] === String(run.id)) {
+      return { ...recovery, checkpoint: checkpoints[0][1] };
+    }
   } catch { /* Older native boards may have no recovery evidence. */ }
 }
 function mayBeAlive(pid: number, startedAt: string, deadline: number): boolean {
