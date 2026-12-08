@@ -11,7 +11,9 @@ type AdoptionReceipt = Pick<NonNullable<WorkerWorktreeRecord["adoption"]>, "oper
 type HandoffCandidate = WorktreeScope & (
   { kind: "ended-worker"; card: string; run: string; adoption?: AdoptionReceipt } | { kind: "pre-submit"; ownerPid: number }
 );
-type Handoff = { board: string; intakeBoard?: string; proveAndRetire(candidates: HandoffCandidate[]): Promise<boolean> | boolean };
+type Handoff = { board: string; intakeBoard?: string;
+  proveAndRetire(candidates: HandoffCandidate[], independentlyOwnedCards: string[] | undefined): Promise<boolean> | boolean;
+};
 type WorkerRow = { id: string; request_id: string; task_id: string; session_id: string; path: string; payload: string };
 
 const candidateLimit = 64;
@@ -44,6 +46,30 @@ const pendingDecisions = `SELECT decision.id, decision.subject_id, decision.payl
 
 function hasTable(database: DatabaseSync, name: string) {
   return Boolean(database.prepare("SELECT 1 FROM sqlite_schema WHERE name=? AND type='table'").get(name));
+}
+
+function independentlyOwnedCards(database: DatabaseSync): string[] | undefined {
+  // Keep old native bindings protected even if the current Worker row references a different card.
+  const journals = [
+    ["worker_worktree", "json_extract(payload,'$.native.taskId')"],
+    ["worker_worktree", "json_extract(payload,'$.adoption.card')"],
+    ["manager_delegation", "json_extract(payload,'$.heldCard.card')"],
+    ["ticket_intakes", "native_id"],
+    ["manager_worktree_resume", "json_extract(payload,'$.admission.scope.card')"],
+    ["manager_collaboration_attempt", "json_extract(handoff,'$.nativeTaskId')"],
+    ["daily_plan_native_result", "json_extract(receipt,'$.card')"],
+    ["worker_archive_request", "json_extract(payload,'$.card')"],
+    ["worker_stop_request", "json_extract(payload,'$.card')"],
+    ["worker_message_request", "json_extract(payload,'$.card')"],
+    ["completion_attempts", "card"],
+  ];
+  try {
+    const sources = journals.filter(([table]) => hasTable(database, table))
+      .map(([table, card]) => `SELECT ${card} AS card FROM ${table}`);
+    const cards = database.prepare(`SELECT card FROM (${sources.join(" UNION ")}) WHERE card IS NOT NULL LIMIT 20001`).all()
+      .map(row => row.card);
+    if (cards.length <= 20_000 && cards.every((card): card is string => typeof card === "string" && /^t_[a-f0-9]{8,64}$/.test(card))) return cards;
+  } catch { /* Missing ownership evidence leaves a shared checkout fenced. */ }
 }
 
 function readEvent(row: Record<string, unknown> | undefined): Event | undefined {
@@ -198,6 +224,9 @@ function openOperationsFence(path: string, handoff?: Handoff) {
 
 async function completeHandoff(fenced: ReturnType<typeof openOperationsFence>, handoff: Handoff) {
   if (!fenced) return false;
-  try { return await handoff.proveAndRetire(fenced.candidates) === true; }
+  try {
+    const cards = fenced.candidates.length ? independentlyOwnedCards(fenced.database) : undefined;
+    return await handoff.proveAndRetire(fenced.candidates, cards) === true;
+  }
   finally { fenced.database.close(); }
 }

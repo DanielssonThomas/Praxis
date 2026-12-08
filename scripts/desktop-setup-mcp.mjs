@@ -90,13 +90,14 @@ export async function waitForManagedMcp(observe) {
 export async function recoverIdleManagedMcp({ root, state, python, releaseRoot, board, environment, key, observed, observe, verify }) {
   if (process.platform !== "win32" || !["legacy", "stale"].includes(observed.state)) return false;
   const helper = fileURLToPath(new URL("./hermes-managed-mcp-owner.py", import.meta.url));
-  const invoke = async (operation, expected, operations) => {
+  const invoke = async (operation, expected, operations, independentlyOwnedCards) => {
     const processCall = run(python, ["-I", "-B", helper], { windowsHide: true, timeout: 14_000, maxBuffer: 8_192,
       env: { ...hermesEnvironment(state.sharedCodexHome ?? board.boardHome), HERMES_KANBAN_HOME: board.boardHome,
         ...(releaseRoot && { HERMES_INSTALL_ROOT: releaseRoot }) },
     });
     processCall.child.stdin.on("error", () => {});
-    processCall.child.stdin.end(JSON.stringify({ operation, expected, operations, node: process.execPath, port: state.mcpPort, board, environment, key }));
+    processCall.child.stdin.end(JSON.stringify({ operation, expected, operations, independentlyOwnedCards,
+      node: process.execPath, port: state.mcpPort, board, environment, key }));
     return JSON.parse((await processCall).stdout);
   };
   try {
@@ -109,8 +110,8 @@ export async function recoverIdleManagedMcp({ root, state, python, releaseRoot, 
     return await fenceIdleManagedMcpOperations(join(root, "operations.sqlite"), {
       board: environment.PRAXIS_KANBAN_WORKTREE_IDENTITY,
       intakeBoard: createHash("sha256").update(JSON.stringify([board.boardHome, environment.PRAXIS_KANBAN_BOARD])).digest("hex"),
-      async proveAndRetire(operations) {
-        return await verify() && await invoke("retire", owner, operations) === true;
+      async proveAndRetire(operations, independentlyOwnedCards) {
+        return await verify() && await invoke("retire", owner, operations, independentlyOwnedCards) === true;
       },
     });
   } catch { return false; }
