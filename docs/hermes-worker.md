@@ -168,6 +168,8 @@ Use **Refresh task results** in Manager. Praxis checks that the exact native own
 
 Archive the completed task in Hermes after reviewing its result, then refresh Manager. Praxis evaluates checkout cleanup after observing archive and release for the exact run. Modified, unpublished or unverified work stays available.
 
+For a committed result, review the merge in the destination repository and make its exact commit and destination ref available in the registered local repository. Open the archived ticket in Kanban, select **Release the merged checkout**, and confirm the full merge SHA and destination ref for that exact run. Praxis verifies that the two-parent merge includes the verified Worker commit as its second parent, preserves the Worker’s earlier Git revisions, and is still present on the specified destination. A squash, rebase, altered checkout, or unconfirmed merge leaves the checkout retained. The ticket keeps its verification, archive and checkout release receipts.
+
 ### Coordinate a task
 
 **Settings → Workspaces → Coordinated tasks** is off by default. Enable it for the selected workspace and choose one to four concurrent attempts. Praxis holds a slot during preparation, dispatch, and native work. An unresolved dispatch or unverified preparation resources keep the slot reserved. The existing application verification setting separately limits owned application and browser resources.

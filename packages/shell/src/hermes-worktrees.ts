@@ -39,7 +39,7 @@ import { readOwnedPreview } from "./worker-application/preview.js";
 import { readAuthoritativeDailyPlan, requireDailyPlanBinding, requireDailyPlanScope,
   type DailyDispatchDraft } from "./daily-plan-dispatch.js";
 import {
-  collaborationWorkerChanges, inspectWorktreeRetention, prepareWorkerWorktree,
+  collaborationWorkerChanges, inspectWorktreeRetention, prepareWorkerWorktree, qualifyWorkerMerge,
   resolveWorkerBase, UntrackedWorkerFilesError, verifyWorkerPreparation, workerApplicationGitState, workerApplicationSource, workerChangedPaths, workerRootFor,
 } from "./worker-worktree-git.js";
 
@@ -478,6 +478,12 @@ export class HermesWorktreeService implements TaskDelegation {
         interactivePreviewRunId: record && this.previewSource(record) ? record.native?.runId : undefined,
         archiveRunId: record && this.archiveReady(record) && (!archive ||
           archiveState && ["denied", "expired", "invalidated", "refused"].includes(archiveState)) ? record.native?.runId : undefined,
+        mergedReleaseRunId: archiveReceipt && record && !record.mergedRelease && this.previewSource(record)
+          ? record.native?.runId : undefined,
+        mergedRelease: record?.mergedRelease && {
+          releaseId: record.mergedRelease.id, mergeCommit: record.mergedRelease.mergeCommit,
+          destinationRef: record.mergedRelease.destinationRef,
+        },
         ...(stopRunId && { stopRunId }),
         ...(messageRunId && { messageRunId }),
         ...(heldReview && { heldReview }),
@@ -500,7 +506,7 @@ export class HermesWorktreeService implements TaskDelegation {
     const board = this.board.intakeBoard;
     const requireScope = () => { this.store.workspaces.requireSelected(workspaceId); };
     for (const { nativeId, status } of live) {
-      if (status !== "done" && status !== "triage") continue;
+      if (status !== "done" && status !== "triage" && status !== "archived") continue;
       const confirmed = this.store.ticketIntake.confirmedAdoption(board, nativeId, workspaceId);
       const request = this.store.managerDelegations.latestHeld(workspaceId, board, nativeId);
       if (!confirmed || request?.heldCard?.intakeKey !== confirmed.intakeKey) continue;
@@ -508,6 +514,7 @@ export class HermesWorktreeService implements TaskDelegation {
       const record = state?.record;
       if (!state || record?.source.workspaceId !== workspaceId || record.board !== this.board.worktreeBoard ||
           record.adoption?.card !== nativeId || record.adoption.intakeKey !== confirmed.intakeKey) continue;
+      if (status === "archived" && (!record.mergedRelease || record.retention === "removed")) continue;
       try {
         requireScope();
         await this.reconcile(state, requireScope);
@@ -520,7 +527,8 @@ export class HermesWorktreeService implements TaskDelegation {
     const seen = new Set(live.map((task) => task.nativeId));
     for (const archive of this.lifecycle.reviewedArchiveHistory(workspaceId)) {
       if (archive.board !== board || seen.has(archive.card)) continue;
-      const current = this.lifecycle.find(archive.workerId)?.record;
+      const state = this.lifecycle.find(archive.workerId);
+      const current = state?.record;
       const confirmed = this.store.ticketIntake.confirmedAdoption(board, archive.card, workspaceId);
       if (!current || !confirmed || current.adoption?.card !== archive.card || current.adoption.intakeKey !== confirmed.intakeKey ||
           current.source.workspaceId !== workspaceId || current.board !== this.board.worktreeBoard) continue;
@@ -529,6 +537,11 @@ export class HermesWorktreeService implements TaskDelegation {
             !this.board.observeReviewedArchive(archive.admission)) continue;
         const ticket = this.board.readIntake(confirmed.intakeKey);
         if (ticket?.nativeId !== archive.card || ticket.status !== "archived") continue;
+        if (state && current.mergedRelease && current.retention !== "removed") {
+          requireScope();
+          await this.reconcile(state, requireScope);
+          requireScope();
+        }
         const { nativeId, status, assignee, task } = ticket;
         tasks.push({ nativeId, status, assignee, task, links: this.store.eventsFor(task.id)
           .flatMap(({ details }) => details?.type === "issue_link" ? [details.issue] : []) });
@@ -617,6 +630,7 @@ export class HermesWorktreeService implements TaskDelegation {
     if (input.kind === "archive") {
       return this.requestArchive(record, input.submissionId, runId, lookup);
     }
+    if (input.kind === "release_merged") return this.releaseMergedCheckout(input, record, lookup);
     if (input.kind === "stop") {
       return this.stops.request(record, input.submissionId, runId, lookup);
     }
@@ -653,6 +667,48 @@ export class HermesWorktreeService implements TaskDelegation {
   private archiveReady(record: Allocation) {
     return record.native?.status === "done" && this.previewSource(record) !== undefined &&
       !this.lifecycle.applications.preventsCleanup(record.id);
+  }
+
+  private verifiedReleaseArchive(record: Allocation, sourceIdentity: string) {
+    const archive = this.lifecycle.latestArchive(record.id, Number(record.native?.runId));
+    if (archive?.sourceIdentity !== sourceIdentity || archive.card !== record.native?.taskId ||
+        archive.board !== this.board.intakeBoard || archive.workspaceId !== record.source.workspaceId ||
+        this.boardIdentity(archive.admission.scope.board) !== archive.boardIdentity ||
+        !this.board.observeReviewedArchive(archive.admission)) return;
+    return archive;
+  }
+
+  private async releaseMergedCheckout(input: Extract<TicketExecutionRequest, { kind: "release_merged" }>,
+    record: Allocation, lookup: () => Allocation | undefined) {
+    if (record.native?.runId !== input.runId) throw invalidated();
+    const start = this.lifecycle.find(record.id);
+    if (!start || start.record.native?.runId !== input.runId) throw invalidated();
+    const prior = start.record.mergedRelease;
+    const { destinationRef, mergeCommit } = input;
+    if (prior) {
+      if (prior.destinationRef !== destinationRef || prior.mergeCommit !== mergeCommit ||
+          prior.sourceIdentity !== start.record.result?.sourceIdentity) throw invalidated();
+      const updated = start.record.retention === "removed" ? start : await this.reconcile(start);
+      return { kind: "release_merged", releaseId: prior.id, retention: updated.record.retention };
+    }
+    const sourceIdentity = this.previewSource(start.record);
+    if (!sourceIdentity || this.lifecycle.applications.preventsCleanup(record.id)) throw invalidated();
+    const archive = this.verifiedReleaseArchive(start.record, sourceIdentity);
+    if (!archive) throw invalidated();
+    const native = await this.board.observePreparedWorktree(scope(start.record));
+    if (native?.status !== "archived" || native.outcome !== "completed" || !native.workerSettled ||
+        !native.release || native.taskId !== archive.card || native.runId !== input.runId) throw invalidated();
+    const proof = await qualifyWorkerMerge(start.record, sourceIdentity, { mergeCommit, destinationRef }).catch(() => {
+      throw new KanbanError("unavailable", "Confirm a local two-parent merge containing the exact verified Worker history.");
+    });
+    await this.grants();
+    if (lookup()?.id !== record.id || this.verifiedReleaseArchive(start.record, sourceIdentity)?.requestId !== archive.requestId ||
+        this.lifecycle.applications.preventsCleanup(record.id)) throw invalidated();
+    const saved = this.lifecycle.advance(start, { mergedRelease: { ...proof, id: input.submissionId, sourceIdentity,
+      archiveRequestId: archive.requestId, confirmedAt: new Date().toISOString() } });
+    if (!saved) throw invalidated();
+    const updated = await this.reconcile(saved);
+    return { kind: "release_merged", releaseId: input.submissionId, retention: updated.record.retention };
   }
 
   private boardIdentity(path: string) {
@@ -1607,7 +1663,19 @@ export class HermesWorktreeService implements TaskDelegation {
       if (state.record.result?.status !== "complete" || state.record.result.runId !== native.runId) return state;
       retainedSource = state.record.result.sourceIdentity;
     }
-    return this.retention.apply(state, observed, { managed: Boolean(managed), retainedSource, requireScope,
+    const mergedRelease = state.record.mergedRelease;
+    const requireRetentionScope = mergedRelease ? () => {
+      requireScope?.();
+      this.readGrants(readFileSync(this.authorityFile, "utf8"));
+      this.store.workspaces.requireSelected(record.source.workspaceId);
+      if (retainedSource !== mergedRelease.sourceIdentity || observed.status !== "archived" || !observed.workerSettled ||
+          this.verifiedReleaseArchive(state.record, mergedRelease.sourceIdentity)?.requestId !== mergedRelease.archiveRequestId) throw invalidated();
+    } : requireScope;
+    if (mergedRelease) {
+      try { requireRetentionScope?.(); }
+      catch { return state; }
+    }
+    return this.retention.apply(state, observed, { managed: Boolean(managed), retainedSource, requireScope: requireRetentionScope,
       requireNpmAuthority: () => {
         const grants = this.readGrants(readFileSync(this.authorityFile, "utf8"));
         if (managed) return;

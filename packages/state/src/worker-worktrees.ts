@@ -84,11 +84,16 @@ export type WorkerWorktreeRecord = {
   preparedBrief?: string;
   adoption?: WorkerCardAdoption;
   result?: ManagedWorkerResult;
+  mergedRelease?: {
+    id: string; confirmedAt: string; archiveRequestId: EventId; sourceIdentity: string;
+    workerHead: string; mergeCommit: string; destinationRef: string;
+  };
   resumeReview?: { role: string; runId: string; reason: string; unavailable?: string; blockingQuestion?: { id: EventId; text: string } };
   native?: { taskId: string; status: string; runId?: string; outcome?: "completed" | "failed" | "unknown" };
 };
 type Transition = Partial<Pick<WorkerWorktreeRecord,
-  "preparation" | "dispatch" | "retention" | "staged" | "projectReadiness" | "preparedBrief" | "adoption" | "result" | "native" | "ownerPid" | "resumeReview">>;
+  "preparation" | "dispatch" | "retention" | "staged" | "projectReadiness" | "preparedBrief" | "adoption" | "result" | "native" | "ownerPid" |
+  "resumeReview" | "mergedRelease">>;
 
 type WorkloadObservation = { taskId: string; runId?: string; status: string;
   outcome?: "completed" | "failed" | "unknown"; workerSettled: boolean };

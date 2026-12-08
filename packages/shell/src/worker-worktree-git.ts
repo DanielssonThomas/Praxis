@@ -48,6 +48,7 @@ async function git(directory: string, ...args: string[]) {
     env: {
       PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP,
       ...workerGitEnvironment,
+      GIT_GRAFT_FILE: process.platform === "win32" ? "NUL" : "/dev/null",
     },
     windowsHide: true, timeout: 10_000, maxBuffer: 1024 * 1024,
   }).then(({ stdout }) => stdout);
@@ -365,6 +366,44 @@ export async function hasTrackedWorkerPath(record: Record, path: string) {
   await inspect(record);
   return Boolean(await git(record.path, "ls-files", "-z", "--", ":(icase,literal)" + path));
 }
+
+type MergeProof = Pick<NonNullable<Record["mergedRelease"]>, "workerHead" | "mergeCommit" | "destinationRef">;
+
+async function assertReviewedMerge(record: Record, head: string, seen: string[], proof: MergeProof) {
+  const { mergeCommit, destinationRef, workerHead } = proof;
+  if (head !== workerHead || head === record.source.revision || !objectId.test(head) || !objectId.test(mergeCommit) ||
+      seen.some((commit) => !objectId.test(commit)) || !seen.includes(head) ||
+      !/^refs\/(?:heads|remotes)\/[A-Za-z0-9._/-]+$/.test(destinationRef) ||
+      destinationRef.startsWith("refs/heads/praxis/worker/")) throw new Error("The confirmed merge does not match this Worker.");
+  await git(record.source.path, "check-ref-format", destinationRef);
+  const destination = (await git(record.source.path, "rev-parse", "--verify", "--end-of-options", destinationRef + "^{commit}")).trim();
+  if (!objectId.test(destination)) throw new Error("The reviewed destination could not be verified.");
+  const [commit, firstParent, secondParent, ...others] = (await git(record.path, "rev-list", "--parents", "-n", "1", mergeCommit)).trim().split(" ");
+  if (commit !== mergeCommit || !objectId.test(firstParent) || secondParent !== head || others.length) {
+    throw new Error("Use a two-parent merge whose second parent is the exact verified Worker commit.");
+  }
+  await git(record.path, "merge-base", "--is-ancestor", mergeCommit, destination);
+  const prior = [...new Set(seen)];
+  if (prior.length > 256 || await git(record.path, "rev-list", "--max-count=1", ...prior, "--not", mergeCommit)) {
+    throw new Error("An earlier Worker revision was not preserved by the reviewed merge.");
+  }
+}
+
+async function worktreeHeads(record: Record) {
+  const head = (await git(record.path, "rev-parse", "--verify", "HEAD")).trim();
+  const seen = (await git(record.path, "reflog", "show", "--format=%H", "HEAD")).trim().split(/\r?\n/);
+  return { head, seen };
+}
+
+export async function qualifyWorkerMerge(record: Record, sourceIdentity: string, merge: Omit<MergeProof, "workerHead">) {
+  const { head, fingerprint } = await workerApplicationSource(record, "post_work", true);
+  const { head: current, seen } = await worktreeHeads(record);
+  if (fingerprint !== sourceIdentity || current !== head) throw new Error("The verified Worker source changed.");
+  const proof = { ...merge, workerHead: head };
+  await assertReviewedMerge(record, head, seen, proof);
+  return proof;
+}
+
 async function inspectRetention(record: Record, excludeOwnedNpm: boolean): Promise<"modified" | "unpublished" | "clean"> {
   await inspect(record);
   const index = (await git(record.path, "ls-files", "-v", "-z")).split("\0").filter(Boolean);
@@ -375,8 +414,11 @@ async function inspectRetention(record: Record, excludeOwnedNpm: boolean): Promi
   const status = await git(record.path, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none");
   // Git's ignored-directory entries are still emitted when the folder is excluded with a pathspec.
   if (status.split("\0").some((entry) => entry && (!excludeOwnedNpm || !/^[!?] node_modules\//.test(entry)))) return "modified";
-  const head = (await git(record.path, "rev-parse", "--verify", "HEAD")).trim();
-  const seen = (await git(record.path, "reflog", "show", "--format=%H", "HEAD")).trim().split(/\r?\n/);
+  const { head, seen } = await worktreeHeads(record);
+  if (record.mergedRelease) {
+    try { await assertReviewedMerge(record, head, seen, record.mergedRelease); return "clean"; }
+    catch { return "unpublished"; }
+  }
   if (head !== record.source.revision || seen.some((revision) => revision !== record.source.revision)) return "unpublished";
   return "clean";
 }
