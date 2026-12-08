@@ -21,7 +21,8 @@ def validate_triage_admission(request):
     exact = keys | {'blockKind', 'maxRetries'}
     question_keys = {'priorClaim', 'questionId', 'replyId', 'answer'}
     if (not isinstance(operation, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,96}', operation)
-            or not isinstance(scope, dict) or set(scope) not in (keys, keys | {'blockKind'}, exact, exact | question_keys)
+            or not isinstance(scope, dict) or set(scope) not in (
+                keys, keys | {'blockKind'}, exact, exact | question_keys, exact | question_keys | {'checkpoint'})
             or type(scope['prior']) is not int or scope['prior'] < 1
             or any(not isinstance(scope[k], str) for k in keys - {'prior'})):
         return {'denied': 'descriptor'}
@@ -48,6 +49,9 @@ def validate_triage_admission(request):
                 or not re.fullmatch(r'[a-f0-9]{64}', scope['priorClaim'])
                 or not re.fullmatch(r'event_[a-f0-9]{64}', scope['questionId'])
                 or not re.fullmatch(r'event_message_[a-f0-9]{64}', scope['replyId'])):
+            return {'denied': 'question'}
+        if 'checkpoint' in scope and (not isinstance(scope['checkpoint'], str)
+                                      or not re.fullmatch(r'[a-f0-9]{64}', scope['checkpoint'])):
             return {'denied': 'question'}
         answer = scope['answer']
         try:
@@ -194,10 +198,17 @@ def _validate_blocking_question(conn, row, run, scope):
                           (scope['card'], scope['prior'])).fetchall()
     block = json.loads(events[0][0]) if len(events) == 1 else {}
     reason = scope['reason']
-    question = scope['questionId']
+    questions = re.findall(r'(?<![A-Za-z0-9_])event_[a-f0-9]{64}(?![A-Za-z0-9_])', reason)
+    if 'checkpoint' in scope:
+        checkpoints = re.findall(r'(?<![A-Za-z0-9_])checkpoint ([a-f0-9]{64})(?![A-Za-z0-9_])', reason)
+        runs = re.findall(r'(?<![A-Za-z0-9_])native run ([0-9]+)(?![A-Za-z0-9_])', reason)
+        linked = (not re.search(r'(?<![A-Za-z0-9_])event_', reason, re.IGNORECASE | re.ASCII)
+                  and checkpoints == [scope['checkpoint']] and runs == [str(scope['prior'])])
+    else:
+        linked = questions == [scope['questionId']]
     if (row['block_kind'] != 'needs_input' or row['block_recurrences'] != 1 or run['summary'] != reason
             or block != dict(kind='needs_input', reason=reason, recurrences=1, source_status='ready')
-            or re.findall(r'(?<![A-Za-z0-9_])event_[a-f0-9]{64}(?![A-Za-z0-9_])', reason) != [question]):
+            or not linked):
         return {'denied': 'question'}
     if redact_review_value(scope['answer']) != scope['answer']:
         return {'denied': 'answer'}

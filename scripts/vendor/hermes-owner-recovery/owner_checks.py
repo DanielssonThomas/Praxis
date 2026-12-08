@@ -39,6 +39,7 @@ def prepare(c, *, historical='exited', checkout_path=checkout, block_kind='needs
     t = owner.create_task(c, title='Fixture', body='Approved scope', assignee='fixture', workspace_kind='dir', workspace_path=str(checkout_path), project_id='')
     for status in ('blocked', 'triage') if repeats else ('blocked',):
         run = owner.claim_task(c,t,expect_assignee='fixture').current_run_id
+        observed_reason = reason(run) if callable(reason) else reason
         if status == 'triage' and historical != 'none':
             # Register a harmless local probe and retain its birth evidence after exit.
             from hermes_cli.kanban_db_dispatch import adopt_worker_pid
@@ -48,7 +49,7 @@ def prepare(c, *, historical='exited', checkout_path=checkout, block_kind='needs
                 with subprocess.Popen([sys.executable,'-'],stdin=subprocess.PIPE) as probe:
                     assert adopt_worker_pid(c, t, run, probe.pid)
                     probe.communicate(timeout=10)
-        assert owner.block_task(c,t,kind=block_kind,reason=reason,expected_run_id=run)
+        assert owner.block_task(c,t,kind=block_kind,reason=observed_reason,expected_run_id=run)
         if status == 'triage' and historical != 'none':
             settled = c.execute('SELECT worker_pid,worker_started_at FROM tasks WHERE id=?',(t,)).fetchone()
             assert settled[0] is None and settled[1] is not None
@@ -56,7 +57,7 @@ def prepare(c, *, historical='exited', checkout_path=checkout, block_kind='needs
         if status == 'blocked' and repeats: assert owner.unblock_task(c,t)
     with ExitStack() as handles:
         identity = owner.lock_triage_checkout(str(checkout_path), handles)
-    scope = dict(board=str(db.resolve()), card=t, title='Fixture', body='Approved scope', receiver='fixture', checkout=str(checkout_path), checkoutIdentity=identity, prior=run, reason=reason, guidance='Continue the verified fixture.')
+    scope = dict(board=str(db.resolve()), card=t, title='Fixture', body='Approved scope', receiver='fixture', checkout=str(checkout_path), checkoutIdentity=identity, prior=run, reason=observed_reason, guidance='Continue the verified fixture.')
     if block_kind != 'needs_input':
         scope['blockKind'] = block_kind
     return dict(operation='operation-'+t, scope=scope, digest=digest(scope))
@@ -225,6 +226,41 @@ print(json.dumps(dict(receipt=one, prior=[r.id for r in before], continuation=th
                       physicalCheckout=dict(renameBlocked=True, ancestorRenameBlocked=True,
                                             refused=['replacement', 'missing', 'junction'], replayed=True),
                       ownerSha256=hashlib.sha256(Path(owner.__file__).read_bytes()).hexdigest())))
+
+# A checkpoint-only reason can release only its exact reviewed native run and answer.
+with connect() as connection:
+    checkpoint = 'c' * 64
+    captured = prepare(connection, repeats=False,
+                       reason=lambda run: f'Paused after checkpoint {checkpoint} in native run {run}.')
+    scope = captured['scope']
+    card, prior = scope['card'], scope['prior']
+    previous = owner.list_runs(connection, card)
+    scope.update(blockKind='needs_input', maxRetries=None, checkpoint=checkpoint,
+                 priorClaim=hashlib.sha256(previous[0].claim_lock.encode()).hexdigest(),
+                 questionId='event_' + 'c' * 64, replyId='event_message_' + 'd' * 64,
+                 answer='The checkpoint fixture answer.')
+    reviewed = dict(captured, scope=scope, digest=digest(scope))
+    changed = dict(scope, checkpoint='0' * 64)
+    assert owner.resume_admitted_triage(connection, dict(reviewed, scope=changed, digest=digest(changed))) == {'denied': 'question'}
+    assert owner.get_task(connection, card).status == 'blocked'
+    receipt = owner.resume_admitted_triage(connection, reviewed)
+    assert receipt.get('released') == 'todo', receipt
+    assert owner.resume_admitted_triage(connection, reviewed) == receipt
+    assert owner.list_runs(connection, card) == previous
+    assert sum(scope['answer'] in comment.body for comment in owner.list_comments(connection, card)) == 1
+    for reason in (lambda run: f'checkpoint {checkpoint} native run {run + 1}',
+                   lambda run: f'checkpoint {checkpoint} checkpoint {checkpoint} native run {run}',
+                   lambda run: f'checkpoint {checkpoint} native run {run} event_other'):
+        invalid = prepare(connection, repeats=False, reason=reason)
+        fresh = invalid['scope']
+        prior_claim = owner.list_runs(connection, fresh['card'])[0].claim_lock
+        fresh.update(blockKind='needs_input', maxRetries=None, checkpoint=checkpoint,
+                     priorClaim=hashlib.sha256(prior_claim.encode()).hexdigest(),
+                     questionId='event_' + 'e' * 64, replyId='event_message_' + 'f' * 64,
+                     answer=scope['answer'])
+        assert owner.resume_admitted_triage(connection, dict(invalid, digest=digest(fresh))) == {'denied': 'question'}
+        assert owner.get_task(connection, fresh['card']).status == 'blocked'
+print('checkpoint-linked resume: exact native release and replay, prior attempt preserved, conflicting evidence refused')
 
 # The blocked attempt remains immutable. Only the exact reviewed answer may release it.
 with connect() as connection:

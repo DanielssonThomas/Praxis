@@ -62,14 +62,56 @@ const preparedLinks = z.object({
   })).max(100),
 });
 
-type BlockedQuestion = { boardPath: string; claim: string; questionId: string };
+type BlockedQuestion = { boardPath: string; claim: string } & (
+  { questionId: string; checkpoint?: never } | { questionId?: never; checkpoint: string }
+);
+
+const checkpointDigest = z.string().regex(/^[a-f0-9]{64}$/);
+const checkpointReceipt = z.strictObject({
+  kind: z.literal("host_capture"), check: z.literal("workspace"), sessionId: z.string(),
+  approval: z.string(), scopeDigest: checkpointDigest, runId: resumeRunId,
+  base: z.string().regex(/^[a-f0-9]{40}$/), paths: z.array(z.string().min(1)).min(1).max(128), digest: checkpointDigest,
+});
+
+function authenticCheckpoint(store: OperationalStore, worker: Worker, run: number, checkpoint: string) {
+  const raw = store.workerWorktrees.checkpoint(checkpoint, worker.requestId);
+  if (!raw || sha256(raw) !== checkpoint) return false;
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { return false; }
+  const result = checkpointReceipt.safeParse(value);
+  const original = store.managerDelegations.request(worker.requestId);
+  const request = taskActionRequest(store, worker.requestId, "task.delegate");
+  if (!result.success || JSON.stringify(result.data) !== raw || !original ||
+      request?.actorId !== localDelegationActor || request.action.target.id !== worker.taskId) return false;
+  const { data: receipt } = result;
+  if (receipt.sessionId !== worker.sessionId || receipt.scopeDigest !== worker.scopeDigest ||
+      receipt.runId !== String(run) || receipt.base !== worker.source.revision ||
+      !receipt.paths.every(path => original.ownedPaths.some(owned => path === owned || path.startsWith(owned + "/")))) return false;
+  const stages = store.eventsFor(request.action.id).flatMap(({ details }) => details?.type === "action_lifecycle" &&
+    details.requestId === worker.requestId && details.actionId === request.action.id ? [details.transition] : []);
+  const [evaluation, decision, settlement] = stages;
+  return stages.length === 3 && evaluation.stage === "evaluation" && evaluation.value.mode === "approval" &&
+    evaluation.value.approval.actionId === request.action.id && evaluation.value.approval.id === receipt.approval &&
+    evaluation.value.scopeDigest === worker.scopeDigest && decision.stage === "decision" && decision.value.kind === "approve" &&
+    decision.value.approvalId === receipt.approval && decision.value.scopeDigest === worker.scopeDigest &&
+    settlement.stage === "settlement" && settlement.value.outcome === "resolved" &&
+    settlement.value.native.sessionId === worker.sessionId && settlement.value.native.taskId === worker.taskId;
+}
 
 function exactBlockingQuestion(store: OperationalStore, worker: Worker, run: number, block: BlockedQuestion) {
-  const questionId = eventIdSchema.safeParse(block.questionId).data;
   const physical = workerReviewBoardIdentity(block.boardPath);
   const card = worker.native?.taskId;
-  if (!questionId || !physical || !card || store.sessionControl(worker.sessionId) ||
-      !exactWorkerQuestion(store, questionId, worker, { card, run, claim: block.claim }, physical)) return;
+  if (!physical || !card || store.sessionControl(worker.sessionId)) return;
+  const nativeClaim = { card, run, claim: block.claim };
+  let questionId = eventIdSchema.safeParse(block.questionId).data;
+  if (block.checkpoint) {
+    if (block.questionId !== undefined || !authenticCheckpoint(store, worker, run, block.checkpoint)) return;
+    const matches = store.eventsFor(worker.sessionId).filter(({ id, kind }) => kind === "worker.question" &&
+      exactWorkerQuestion(store, id, worker, nativeClaim, physical));
+    if (matches.length !== 1) return;
+    questionId = matches[0].id;
+  }
+  if (!questionId || !exactWorkerQuestion(store, questionId, worker, nativeClaim, physical)) return;
   const question = store.getEvent(questionId);
   if (question?.details?.type === "worker_report") {
     return { questionId, questionText: question.details.message, card, physical };
@@ -179,7 +221,8 @@ export class ManagerResumeService {
     const proposed = question && this.answer(worker, Number(input.runId), question, requestId, input.blockingAnswer);
     const owner = this.board.triageOwner;
     const capability = await owner.recoveryCapability();
-    if (!capability.available || (question && (!proposed || !capability.answers)) || (input.blockingAnswer && !question)) throw invalidated();
+    if (!capability.available || (question && (!proposed || !capability.answers ||
+        (question.checkpoint && !capability.checkpointAnswers))) || (input.blockingAnswer && !question)) throw invalidated();
     const blockKind = recovery.blockKind;
     const recoveryBinding = capability.binding;
     const [boardPath, device, file] = capability.board;
@@ -199,7 +242,7 @@ export class ManagerResumeService {
       board: recovery.boardPath, card: native.taskId, prior: Number(input.runId), title: recovery.title,
       body: recovery.body, receiver: worker.assignee, checkout: worker.path, checkoutIdentity,
       reason: recovery.reason, guidance: nativeGuidance,
-      blockKind, maxRetries, ...answer,
+      blockKind, maxRetries, ...answer, ...(question?.checkpoint && { checkpoint: question.checkpoint }),
     };
     const digest = fingerprint(Object.fromEntries((Object.keys(scope) as (keyof OwnerScope)[]).sort().map(key => [key, scope[key]])));
     const scopeDigest = fingerprint([worker.id, worker.scopeDigest, worker.source, original.ownedPaths, recoverySource,
@@ -249,12 +292,12 @@ export class ManagerResumeService {
   }
 
   private requireAnswer(record: ManagerResume, worker: Worker) {
-    const { prior, questionId, replyId, priorClaim, answer } = record.admission.scope;
+    const { prior, questionId, replyId, priorClaim, answer, checkpoint } = record.admission.scope;
     if (!questionId) return;
     const observed = this.board.observePreparedWorktrees([workerDispatchScope(worker)]).get(worker.id);
     const block = observed?.blockedQuestion;
     const proposal = block && this.answer(worker, prior, block, record.requestId, this.directAnswer(record));
-    if (!proposal || observed?.runId !== String(prior) ||
+    if (!proposal || observed?.runId !== String(prior) || block?.checkpoint !== checkpoint ||
         fingerprint(proposal) !== fingerprint({ questionId, replyId, priorClaim, answer, questionText: record.questionText })) throw invalidated();
   }
   private pending(workerId: string, prior: number) {

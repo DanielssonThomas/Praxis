@@ -627,7 +627,11 @@ function setContinuationRuns(db, fixture, card, oldClaim, currentClaim) {
 test("an exact pending answer needs a fresh review before the settled Worker can continue", (t) => exactAnswerContinuation(t, false));
 test("an exact expired answer needs a fresh review before the settled Worker can continue", (t) => exactAnswerContinuation(t, true));
 
-async function exactAnswerContinuation(t, expires) {
+test("an exact durable checkpoint links the settled Worker question to a fresh review", (t) => exactAnswerContinuation(t, false, true));
+
+test("multiple exact questions leave a checkpoint-linked Worker held", (t) => exactAnswerContinuation(t, false, true, true));
+
+async function exactAnswerContinuation(t, expires, checkpointLinked = false, ambiguous = false) {
   const f = await heldResumeFixture(t);
   f.board.intakeBoard = "fixture-intake-board";
   f.board.observeReviewedMessage = () => undefined;
@@ -641,8 +645,15 @@ async function exactAnswerContinuation(t, expires) {
   const priorNativeClaim = "fixture prior claim";
   const claim = hash(priorNativeClaim);
   const boardIdentity = workerReviewBoardIdentity(f.boardPath);
-  const reason = `Waiting for an answer to ${questionId}.`;
-  const blockedQuestion = { ...f.held.triage, reason, questionId, claim };
+  const original = f.store.getEvent(f.worker.requestId);
+  const approval = f.store.eventsFor(original.details.action.id).find(({ kind }) => kind === "action.evaluation")
+    .details.transition.value.approval.id;
+  const captured = JSON.stringify({ kind: "host_capture", check: "workspace", sessionId: f.worker.sessionId,
+    approval, scopeDigest: f.worker.scopeDigest, runId: "2", base: f.worker.source.revision,
+    paths: [f.payload.ownedPaths[0]], digest: "1".repeat(64) });
+  const checkpoint = hash(captured);
+  const reason = checkpointLinked ? `Paused after checkpoint ${checkpoint} in native run 2.` : `Waiting for an answer to ${questionId}.`;
+  const blockedQuestion = { ...f.held.triage, reason, ...(checkpointLinked ? { checkpoint } : { questionId }), claim };
   f.board.observed = { taskId: card, status: "blocked", runId: "2", outcome: "failed",
     workerSettled: true, release: false, blockedQuestion, summary: reason };
   const read = async () => (await f.request({ kind: "list", workspaceId: f.workspaceId })).body.requests
@@ -651,11 +662,12 @@ async function exactAnswerContinuation(t, expires) {
   assert.equal((await f.request(f.input)).status, 409, "A block alone supplies no answer");
   const owner = f.store.workerWorktrees.reportingOwner(f.worker.requestId);
   assert.ok(owner);
-  f.store.appendEvent({ schemaVersion: 1, id: questionId, occurredAt: new Date().toISOString(),
+  const questionEvent = { schemaVersion: 1, id: questionId, occurredAt: new Date().toISOString(),
     kind: "worker.question", subject: { kind: "session", id: f.worker.sessionId },
     details: { type: "worker_report", actorId: `principal_managed_${owner}`, message: question,
       questionScope: { workspaceId: f.workspaceId, requestId: f.worker.requestId, workerId: f.worker.id,
-        boardIdentity, card, run: 2, claim } } });
+        boardIdentity, card, run: 2, claim } } };
+  f.store.appendEvent(questionEvent);
   const replyScope = { board: f.boardPath, card, run: 2, claim, author: principalId, approval: scopeDigest,
     text: `Reply to worker question ${questionId}. After reading the answer, acknowledge it with report_worker (phase progress, replyId ${replyId}).\n\n${answer}` };
   const target = { kind: "task", id: f.worker.taskId };
@@ -667,10 +679,32 @@ async function exactAnswerContinuation(t, expires) {
     workspaceId: f.workspaceId, board: f.board.intakeBoard, boardIdentity, card, run: 2, scopeDigest,
     manager: { principalId, grantDigest: "e".repeat(64) },
     admission: { operation: "message_" + "b".repeat(64), scope: replyScope, digest: digestReviewedMessage(replyScope) } }), true);
-  assert.match((await read()).resumeReview.unavailable, /reviewed Hermes recovery upgrade/);
+  if (checkpointLinked) {
+    assert.equal((await read()).resumeReview, undefined);
+    assert.equal((await f.request(f.input)).status, 409, "No retained checkpoint");
+    const database = new DatabaseSync(f.database);
+    try {
+      database.prepare("INSERT INTO worker_checkpoint VALUES (?,?,?)").run(checkpoint, f.worker.requestId, captured + " ");
+      assert.equal((await f.request(f.input)).status, 409, "The receipt bytes do not hash to its native reference");
+      database.prepare("UPDATE worker_checkpoint SET receipt=? WHERE id=?").run(captured, checkpoint);
+    } finally { database.close(); }
+  }
+  assert.match((await read()).resumeReview?.unavailable ?? "", /reviewed Hermes recovery upgrade/);
   assert.equal((await f.request(f.input)).status, 409, "Legacy owner cannot authorize the answered block");
   const recovery = f.board.triageOwner.recoveryCapability;
   f.board.triageOwner.recoveryCapability = async () => ({ ...await recovery(), answers: true });
+  if (checkpointLinked) {
+    assert.match((await read()).resumeReview.unavailable, /reviewed Hermes recovery upgrade/);
+    assert.equal((await f.request(f.input)).status, 409, "Owner.8 cannot authorize a checkpoint-linked answer");
+    f.board.triageOwner.recoveryCapability = async () => ({ ...await recovery(), answers: true, checkpointAnswers: true });
+  }
+  if (ambiguous) {
+    f.store.appendEvent({ ...questionEvent, id: "event_" + "e".repeat(64) });
+    assert.equal((await read()).resumeReview, undefined);
+    assert.equal((await f.request(f.input)).status, 409);
+    assert.equal(f.calls.length, 0);
+    return;
+  }
   if (expires) {
     f.store.appendEvent({ schemaVersion: 1, id: `event_${hash(JSON.stringify([actionId, "evaluation"]))}`,
       occurredAt: new Date(Date.now() - 600_000).toISOString(), kind: "action.evaluation",
@@ -725,7 +759,7 @@ async function exactAnswerContinuation(t, expires) {
   assert.deepEqual({ ...f.calls[0].scope, guidance: undefined }, {
     ...heldScope, board: f.boardPath, reason, card, prior: 2,
     receiver: f.worker.assignee, checkout: f.worker.path, checkoutIdentity: "a".repeat(16) + ":" + "b".repeat(32),
-    priorClaim: claim, questionId, replyId, answer, guidance: undefined,
+    priorClaim: claim, questionId, replyId, answer, ...(checkpointLinked && { checkpoint }), guidance: undefined,
   });
   assert.equal(f.store.workerWorktrees.reportingOwner(f.worker.requestId), owner);
   const grant = { principalId: `principal_managed_${owner}`, tokenDigest: hash(f.tokenFor(f.profile.name)),
