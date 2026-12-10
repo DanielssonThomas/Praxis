@@ -17,7 +17,7 @@ const scopeDigest = "a".repeat(64);
 const now = Date.parse("2026-11-26T16:00:00.000Z");
 
 async function module(name) {
-  return await import(`../packages/shell/dist/codex-delegation/${name}.js`).catch((error) => {
+  return await import(`../../packages/shell/dist/codex-delegation/${name}.js`).catch((error) => {
     if (error.code === "ERR_MODULE_NOT_FOUND") assert.fail("The packaged host is missing the Codex delegation boundary");
     throw error;
   });
