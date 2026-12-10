@@ -195,7 +195,7 @@ adapter_evidence = None
 if os.environ.get('QUALIFICATION_CHECK_ADAPTER') == '1':
     hermes = source / '.venv' / 'Scripts' / 'hermes.exe'
     assert hermes.is_file() and Path(sys.executable).resolve().parent == hermes.parent
-    client = Path(__file__).resolve().parents[3] / 'tests' / 'runtime' / 'hermes-owner-client.mjs'
+    client = Path(__file__).resolve().parents[3] / 'tests' / 'runtime' / 'hermes' / 'owner-client.mjs'
 
     def through_adapter(descriptor=None):
         data = '' if descriptor is None else json.dumps(descriptor)

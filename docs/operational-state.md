@@ -29,4 +29,4 @@ Store an optional `workspace-storage-policy.json` beside the operational databas
 }
 ```
 
-The two byte settings are optional report thresholds. The cleanup path applies the minimum settled age to the exact archived run using its verified native completion time. With a positive minimum and no verified time, the checkout stays retained. The default age is zero days. An invalid policy prevents cleanup until it can be read again. Use the existing scoped archive review to release archived work. [Manager access to storage reports](mcp.md#inspect-workspace-storage)
+The two byte settings are optional report thresholds. The cleanup path applies the minimum settled age to the exact archived run using its verified native completion time. With a positive minimum and no verified time, the checkout stays retained. The default age is zero days. An invalid policy prevents cleanup until it can be read again. Use the existing scoped archive review to release archived work. [Manager access to storage reports](mcp/README.md#inspect-workspace-storage)

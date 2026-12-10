@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { createPraxisMcpServer } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
 import { chromium } from "playwright";
-import { startHermesFixture, startShell, stopProcess, until } from "./hermes-fixture.mjs";
+import { startHermesFixture, startShell, stopProcess, until } from "./hermes/fixture.mjs";
 
 const digest = (text) => createHash("sha256").update(text).digest("hex");
 const task = { schemaVersion: 1, id: "task_manual_fixture", title: "Review the local session control fixture." };

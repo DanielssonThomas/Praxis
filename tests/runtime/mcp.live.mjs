@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { OperationalStore } from "@praxis/state";
-import { startHermesFixture, stopProcess, until } from "./hermes-fixture.mjs";
+import { startHermesFixture, stopProcess, until } from "./hermes/fixture.mjs";
 
 const task = { schemaVersion: 1, id: "task_native_mcp", title: "Authenticated Praxis MCP fixture task" };
 const toolName = "mcp__praxis__inspect_task";

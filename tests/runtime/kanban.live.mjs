@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import { OperationalStore } from "@praxis/state";
 import { chromium } from "playwright";
-import { startShell, stopProcess } from "./hermes-fixture.mjs";
+import { startShell, stopProcess } from "./hermes/fixture.mjs";
 
 const execute = promisify(execFile);
 const title = "Native Hermes board fixture";

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { OperationalStore } from "@praxis/state";
-import { startShell, stopProcess } from "./hermes-fixture.mjs";
+import { startShell, stopProcess } from "./hermes/fixture.mjs";
 
 test("the guarded forecast edit retains one Windows Hermes card and its forecast history across host restart", { timeout: 120_000 }, async (t) => {
   const executable = process.env.PRAXIS_HERMES_BIN;

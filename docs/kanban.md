@@ -29,10 +29,10 @@ The live fixture uses Hermes Agent v0.23.3 at `caafe5389ae585ef77387a962aee05b1b
 
 In the packaged desktop, run `/kanban` or `/k`. The native bridge reads the local host's projection and uses the existing scoped provider verification to save a link. Select a verified issue to open it in the Linux desktop's default browser. The opener uses GIO and receives only the information it needs to hand off the HTTPS address.
 
-Build and [package for Linux x64](desktop.md). Supply `PRAXIS_HERMES_BIN` and the absolute development package path in `PRAXIS_DESKTOP_DEB`, then run:
+Build and [package for Linux x64](desktop/README.md). Supply `PRAXIS_HERMES_BIN` and the absolute development package path in `PRAXIS_DESKTOP_DEB`, then run:
 
 ```sh
-GDK_BACKEND=x11 xvfb-run -a dbus-run-session -- node --test tests/runtime/desktop-kanban.live.mjs
+GDK_BACKEND=x11 xvfb-run -a dbus-run-session -- node --test tests/runtime/desktop/kanban.live.mjs
 ```
 
 The native fixture uses an isolated Hermes board, an authenticated loopback GitHub provider, and a local browser handoff recorder. It checks ready → blocked → ready, missing setup and provider states, operator and provider refusal, one durable link after retry, and keyboard operation at a 390 × 700 viewport.

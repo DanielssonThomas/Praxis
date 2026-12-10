@@ -15,7 +15,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { createPraxisMcpServer, ProjectMemory } from "@praxis/mcp";
 import { defaultSettings } from "@praxis/settings";
 import { OperationalStore } from "@praxis/state";
-import { startHermesFixture, until } from "./runtime/hermes-fixture.mjs";
+import { startHermesFixture, until } from "./runtime/hermes/fixture.mjs";
 
 const execute = promisify(execFile);
 const manager = "fixture-manager-token-for-project-memory";

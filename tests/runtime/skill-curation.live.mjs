@@ -11,8 +11,8 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { ManagementService } from "@praxis/management";
 import { OperationalStore } from "@praxis/state";
 import { skillEvaluation } from "../fixtures/skill-evaluation.mjs";
-import { startHermesFixture, stopProcess, until } from "./hermes-fixture.mjs";
-import { startInstalledHermesWorker } from "./hermes-worker-fixture.mjs";
+import { startHermesFixture, stopProcess, until } from "./hermes/fixture.mjs";
+import { startInstalledHermesWorker } from "./hermes/worker-fixture.mjs";
 
 const findingKey = "stale-projection";
 const skillId = "validate-projection";

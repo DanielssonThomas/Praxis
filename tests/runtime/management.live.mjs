@@ -12,7 +12,7 @@ import { HermesRuntime } from "@praxis/hermes-runtime";
 import { ManagementService } from "@praxis/management";
 import { createPraxisMcpServer } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
-import { providerFixture, stopProcess, until } from "./hermes-fixture.mjs";
+import { providerFixture, stopProcess, until } from "./hermes/fixture.mjs";
 
 const execute = promisify(execFile);
 const digest = (value) => createHash("sha256").update(value).digest("hex");

@@ -2,7 +2,7 @@
 
 Build and start Praxis, then open **Reports** from the menu or run `/reports`. Set `PRAXIS_OPERATOR_TOKEN_DIGEST` to the SHA-256 digest of the local operator credential. When `PRAXIS_MCP_CONFIG_FILE` is configured, reports use its operational database. For a reports-only setup, set `PRAXIS_REPORTS_DATABASE` to the local SQLite file. Open the view with the operator credential. Charts and exports run locally and make no model calls.
 
-The [packaged desktop](desktop.md) uses the same setup and projection. Enter the operator credential to unlock Reports. The native app keeps authorization in memory for that view and verifies requests through the local host. **Lock reports** ends the local Reports session. Export saves the selected UTC range and visible metrics into `praxis-report.json` in the system download directory.
+The [packaged desktop](desktop/README.md) uses the same setup and projection. Enter the operator credential to unlock Reports. The native app keeps authorization in memory for that view and verifies requests through the local host. **Lock reports** ends the local Reports session. Export saves the selected UTC range and visible metrics into `praxis-report.json` in the system download directory.
 
 Chart.js shows 7, 30 or 90 days up to the selected retention limit. Days use UTC. Hover over a point to see its date and value. Use **Report preferences** to select visible metrics and enable JSON export or history clearing. Export includes the visible metrics in the selected window. Pausing collection suspends the report projection. The operational audit continues and retained observations are available when reports resume. Clearing report history stores a cutoff and excludes previously dated observations from reports. The operational audit records remain intact.
 
@@ -19,7 +19,7 @@ Native board issue links verify issue identity. Production PR and ticket-lifecyc
 
 ## Verify the packaged views
 
-Build the [Linux x64 development package](desktop.md) and point the native workflow at its absolute path. The fixture uses a disposable operational store, a generated operator credential and an existing portable settings file.
+Build the [Linux x64 development package](desktop/README.md) and point the native workflow at its absolute path. The fixture uses a disposable operational store, a generated operator credential and an existing portable settings file.
 
 ```sh
 PRAXIS_DESKTOP_DEB=/absolute/path/to/Praxis_0.1.0_amd64.deb \

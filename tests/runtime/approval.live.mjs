@@ -9,7 +9,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { createPraxisMcpServer } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
 import { chromium } from "playwright";
-import { startHermesFixture, startShell, stopProcess, until } from "./hermes-fixture.mjs";
+import { startHermesFixture, startShell, stopProcess, until } from "./hermes/fixture.mjs";
 
 const digest = (token) => createHash("sha256").update(token).digest("hex");
 

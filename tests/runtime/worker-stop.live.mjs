@@ -10,7 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { HermesKanban } from "@praxis/kanban";
 import { digestReviewedStop, HermesRuntime, HermesTriageOwner } from "@praxis/hermes-runtime";
-import { providerFixture, stopProcess, until } from "./hermes-fixture.mjs";
+import { providerFixture, stopProcess, until } from "./hermes/fixture.mjs";
 
 const executable = process.env.PRAXIS_TEST_HERMES_STOP;
 test("the reviewed Windows owner reserves and confirms the exact active worker stop", {
