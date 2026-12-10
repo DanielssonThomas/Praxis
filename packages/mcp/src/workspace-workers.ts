@@ -6,7 +6,10 @@ import type { NativeWorktreeObservation } from "@praxis/hermes-runtime";
 import { workerDispatchScope } from "@praxis/state";
 import type { OperationalStore } from "@praxis/state";
 import { z } from "zod";
-import type { Board, Worktree, WorkspaceWorkerAction, WorkspaceWorkerSummary } from "./models/workspace-workers.model.js";
+import type {
+  Board, Worktree, WorkspaceWorkerAction, WorkspaceWorkerBlocker, WorkspaceWorkerInspection,
+  WorkspaceWorkerRuntime, WorkspaceWorkerSummary,
+} from "./models/workspace-workers.model.js";
 
 const nativeCardId = /^t_[a-f0-9]{8,64}$/;
 const pageSize = 20;
@@ -97,7 +100,7 @@ function exactObservation(scope: WorkerScope, live?: NativeWorktreeObservation) 
   return scope.cardId !== undefined && live?.taskId === scope.cardId;
 }
 
-function blocker(status: string | undefined, live?: NativeWorktreeObservation) {
+function blocker(status: string | undefined, live?: NativeWorktreeObservation): WorkspaceWorkerBlocker | undefined {
   if (status !== "triage" && status !== "blocked") return;
   const reason = (live?.triage?.reason ?? live?.summary)?.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 320);
   if (!live?.workerSettled || !reason) return { availability: "unavailable",
@@ -107,7 +110,7 @@ function blocker(status: string | undefined, live?: NativeWorktreeObservation) {
       : "Review the worker outcome and resolve the blocker before authorizing another action." };
 }
 
-function runtime(board: Board, scope: WorkerScope, live?: NativeWorktreeObservation) {
+function runtime(board: Board, scope: WorkerScope, live?: NativeWorktreeObservation): WorkspaceWorkerRuntime {
   const { record, cardId } = scope;
   if (cardId && live?.taskId === cardId) {
     const runId = live.activeRunId ?? (live.workerSettled ? live.runId : undefined);
@@ -147,7 +150,7 @@ export function listWorkspaceWorkers(store: OperationalStore, board: Board, offs
     nextOffset: enrolled.length > offset + pageSize ? offset + pageSize : undefined };
 }
 
-export function inspectWorkspaceWorker(store: OperationalStore, board: Board, sessionId: SessionId) {
+export function inspectWorkspaceWorker(store: OperationalStore, board: Board, sessionId: SessionId): WorkspaceWorkerInspection | undefined {
   const selected = store.workspaces.snapshot().selected;
   const session = store.getSession(sessionId);
   if (!selected || !session) return;
@@ -169,7 +172,8 @@ export function inspectWorkspaceWorker(store: OperationalStore, board: Board, se
       reason: "The approved worker has not been submitted to Hermes." } };
   if (!current.currentOwner && !exactObservation(current, live)) return;
   const observed = runtime(board, current, live);
-  currentAction.verification = observed.runId && record.result?.runId === observed.runId ? record.result.status : undefined;
+  currentAction.verification = observed.provenance === "observed" && observed.runId &&
+    record.result?.runId === observed.runId ? record.result.status : undefined;
   return { ...summary(store, current), workspaceId: selected.id, workload: store.workerWorktrees.workload(record, live),
     assignment: { requestId: record.requestId, approvalId, approvalState, approvalRecordedAt,
       ownerBinding: current.currentOwner ? "current" : "previous_verified",

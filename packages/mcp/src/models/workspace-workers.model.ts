@@ -1,4 +1,5 @@
-import type { SessionId, TaskId } from "@praxis/contracts";
+import type { ApprovalId, EventId, SessionId, TaskId, WorkspaceId } from "@praxis/contracts";
+import type { NativeWorktreeObservation } from "@praxis/hermes-runtime";
 import type { OperationalStore, WorkerWorktreeRecord } from "@praxis/state";
 
 export type Worktree = WorkerWorktreeRecord;
@@ -11,9 +12,49 @@ export type WorkspaceWorkerSummary = Pick<Worktree, "dispatch" | "retention"> & 
   name: ReturnType<OperationalStore["workerName"]>;
   ticket: ReturnType<OperationalStore["linkedTaskIssue"]>;
   cardId: string | undefined;
-  nativeAvailability?: string;
+  nativeAvailability?: "unavailable";
 };
 
 export type WorkspaceWorkerAction = Pick<Worktree, "preparation" | "dispatch"> & {
   verification?: NonNullable<Worktree["result"]>["status"];
+};
+
+export type WorkspaceWorkerBlocker =
+  | { availability: "unavailable"; action: string }
+  | { availability: "observed"; kind: string; reason: string; action: string };
+
+export type WorkspaceWorkerRuntime = {
+  kind: "hermes-kanban";
+  board: string;
+  provenance: "observed";
+  observedAt: string;
+  status: string;
+  runId: string | undefined;
+  history: NonNullable<NativeWorktreeObservation["attempts"]>;
+  blocker: WorkspaceWorkerBlocker | undefined;
+} | {
+  kind: "hermes-kanban";
+  provenance: "cached" | "unavailable";
+  status: string | undefined;
+  blocker?: WorkspaceWorkerBlocker;
+  reason: string;
+};
+
+export type WorkspaceWorkerInspection = WorkspaceWorkerSummary & {
+  workspaceId: WorkspaceId;
+  workload: "active" | "history";
+  assignment: {
+    requestId: EventId;
+    approvalId: ApprovalId;
+    approvalState: string;
+    approvalRecordedAt: string | undefined;
+    ownerBinding: "unbound" | "current" | "previous_verified";
+    profile?: string;
+    model?: string;
+    revision?: string;
+    branch?: string;
+  };
+  currentAction: WorkspaceWorkerAction;
+  scope: { access: "read_only"; ownedPaths?: string[]; workLocation?: string };
+  runtime: WorkspaceWorkerRuntime;
 };
