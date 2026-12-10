@@ -34,6 +34,7 @@ export type WorkspaceWorkerRuntime = {
   blocker: WorkspaceWorkerBlocker | undefined;
 } | {
   kind: "hermes-kanban";
+  board?: string;
   provenance: "cached" | "unavailable";
   status: string | undefined;
   blocker?: WorkspaceWorkerBlocker;
