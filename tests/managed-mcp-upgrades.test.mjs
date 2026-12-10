@@ -96,8 +96,8 @@ async function packagedEntry(t, directory, firstBuild) {
     await writeFile(join(app, "dist", "managed-mcp-build"), `${build}\n`);
   };
   await writeBuild(firstBuild);
-  const { managedMcpPackage } = await import(pathToFileURL(join(setup, "desktop-setup-mcp.mjs")).href);
-  const { inspectManagedMcpStartup } = await import(pathToFileURL(join(setup, "desktop-setup-runtime.mjs")).href);
+  const { managedMcpPackage } = await import(pathToFileURL(join(setup, "desktop", "setup-mcp.mjs")).href);
+  const { inspectManagedMcpStartup } = await import(pathToFileURL(join(setup, "desktop", "setup-runtime.mjs")).href);
   return { entry, writeBuild, readPackage: managedMcpPackage, inspect: inspectManagedMcpStartup };
 }
 
@@ -119,7 +119,7 @@ async function fixtureHermesRuntime(home) {
 }
 
 async function exerciseWindowsOwner(home, child, state, root, key) {
-  const helper = join(home, "hermes-managed-mcp-owner.py");
+  const helper = join(home, "managed-mcp-owner.py");
   await cp(resolve("scripts/hermes/managed-mcp-owner.py"), helper);
   await writeFile(join(home, "dispatcher-transfer.py"), `from contextlib import contextmanager
 from pathlib import Path

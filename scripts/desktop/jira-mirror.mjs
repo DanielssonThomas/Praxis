@@ -974,7 +974,7 @@ export function planJiraTransition(expected, current, native, allowlist, seen = 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [command, root, ...extra] = process.argv.slice(2);
   if (command !== "--preview" || !root || extra.length) {
-    console.error("Usage: node desktop-jira-mirror.mjs --preview <managed-state-directory>");
+    console.error("Usage: node scripts/desktop/jira-mirror.mjs --preview <managed-state-directory>");
     process.exitCode = 2;
   } else {
     const rows = await previewJiraReconciliation(root);

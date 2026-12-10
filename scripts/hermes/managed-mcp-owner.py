@@ -86,7 +86,11 @@ def checked_owner(request, pid, handle):
     if (entry.name != "managed-mcp.js" or entry.parent.name != "dist" or entry.parents[1].name != "app"
             or entry.parents[2].name != "host"):
         raise ValueError("The listener is outside a managed package.")
-    physical(entry.parents[2] / "setup" / "desktop-setup-runtime.mjs")
+    setup = entry.parents[2] / "setup"
+    runtime = setup / "desktop" / "setup-runtime.mjs"
+    # A detached listener can still belong to the previous install during an upgrade.
+    legacy_runtime = setup / "desktop-setup-runtime.mjs"
+    physical(runtime if os.path.lexists(runtime) else legacy_runtime)
     env = process.environ()
     if any(env.get(name) != value for name, value in request["environment"].items()):
         raise ValueError("The MCP listener belongs to different local authority.")
@@ -414,7 +418,7 @@ def retire(request):
     native = runpy.run_path(str(Path(__file__).with_name("dispatcher-transfer.py")))
     board_request = request["board"]
     if "workerHome" in board_request:
-        manager_owner = runpy.run_path(str(Path(__file__).with_name("hermes-manager-owner.py")))
+        manager_owner = runpy.run_path(str(Path(__file__).with_name("manager-owner.py")))
         observe_board = lambda: dedicated_board(native, manager_owner, board_request)
     else:
         observe_board = lambda: native["observe"](board_request)
