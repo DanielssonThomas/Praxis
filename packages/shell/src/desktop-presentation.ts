@@ -6,7 +6,7 @@ import type { ManagedQuestionTools } from "@praxis/mcp";
 import { readSettings } from "@praxis/settings";
 import type { DesktopPresentationRequest } from "@praxis/state";
 import { z } from "zod";
-import type { workspaceRoutesFromEnv } from "./workspaces.js";
+import type { workspaceRoutesFromEnv } from "./workspace/index.js";
 
 const route = "/api/desktop/presentation";
 const desktopId = z.uuid();

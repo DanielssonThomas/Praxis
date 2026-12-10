@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { githubWorkflowObservationSchema, jiraRequirementTextLimit } from "@praxis/contracts";
-import type { GitHubWorkflowObservation, JiraProfile, WorkflowClaim, WorkflowConcern, WorkflowSource } from "@praxis/contracts";
+import type { GitHubWorkflowObservation, JiraProfile, WorkflowClaim, WorkflowConcern } from "@praxis/contracts";
 import type { GitHubIssueExample } from "@praxis/kanban";
+import type { Evidence } from "./models/workflow-evidence.model.js";
+export type { WorkflowEvidence } from "./models/workflow-evidence.model.js";
 
 const claimLimit = 24;
 const bodyLimit = 65_536;
@@ -69,8 +71,6 @@ export function observeGitHubWorkflow({ reference, body }: GitHubIssueExample): 
   addConflicts(claims, concerns);
   return githubWorkflowObservationSchema.parse({ repository: reference.repository, issueNumber: reference.number, claims, concerns });
 }
-
-type Evidence = { source: WorkflowSource; scope: string; claims: WorkflowClaim[]; concerns: WorkflowConcern[]; schemaDigest?: string; issueTypeId?: string };
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 export function githubWorkflowEvidence(observation: GitHubWorkflowObservation): Evidence {
@@ -122,5 +122,3 @@ export function pinWorkflowEvidence(evidence: Evidence, consentId: string, conne
   const evidenceDigest = digest([consentId, connectionKey, evidence]);
   return { ...evidence, consentId, evidenceDigest };
 }
-
-export type WorkflowEvidence = ReturnType<typeof pinWorkflowEvidence>;

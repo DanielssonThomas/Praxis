@@ -1,13 +1,8 @@
 import { emptyJiraProfile, jiraProfileSchema } from "@praxis/contracts";
-import type { JiraIssueSnapshot, JiraLinkSnapshot, JiraMetadata, JiraProfile, JiraTransitionSnapshot } from "@praxis/contracts";
+import type { JiraProfile } from "@praxis/contracts";
+import type { JiraFinding, KnownSchema } from "./models/jira-investigation.model.js";
+export type { JiraFinding } from "./models/jira-investigation.model.js";
 
-export type JiraFinding =
-  | { issue: JiraIssueSnapshot }
-  | { fields: JiraMetadata }
-  | { transitions: JiraTransitionSnapshot }
-  | { links: JiraLinkSnapshot };
-
-type KnownSchema = JiraProfile["knownSchemas"][number];
 const contextKey = ({ projectId, issueTypeId, fieldId, source }: KnownSchema) => `${projectId}:${issueTypeId}:${fieldId}:${source}`;
 
 function replace<T>(items: T[], current: T, identify: (item: T) => string, limit: number): T[] {

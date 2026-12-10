@@ -1,21 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import {
-  contractVersion, githubRepositorySchema, githubWorkflowObservationSchema, investigationConsentSchema, investigationEvidenceSchema, investigationMetadataSchema,
-  investigationOperation, investigationResourceKey, investigationSource, jiraConsentSchema, jiraOperation, jiraProfileSchema, jiraResourceKey,
-} from "@praxis/contracts";
-import type {
-  GitHubWorkflowObservation, InvestigationConsent, InvestigationDecision, InvestigationEvidence, InvestigationMetadata, InvestigationRevoke,
-  InvestigationRun, JiraConsent, JiraDecision, JiraRun, JiraSource, WorkspaceRecord,
-} from "@praxis/contracts";
+import { contractVersion, githubRepositorySchema, githubWorkflowObservationSchema, investigationConsentSchema, investigationEvidenceSchema, investigationMetadataSchema, investigationOperation, investigationResourceKey, investigationSource, jiraConsentSchema, jiraOperation, jiraProfileSchema, jiraResourceKey } from "@praxis/contracts";
+import type { GitHubWorkflowObservation, InvestigationConsent, InvestigationEvidence, InvestigationMetadata, InvestigationRevoke, InvestigationRun, JiraRun, JiraSource, WorkspaceRecord } from "@praxis/contracts";
 import { z } from "zod";
 import { updateJiraProfile } from "./jira-investigation.js";
-import type { JiraFinding } from "./jira-investigation.js";
-
-type Source = typeof investigationSource | JiraSource;
-type Decision = InvestigationDecision | JiraDecision;
-type Run = InvestigationRun | JiraRun;
-type Consent = InvestigationConsent | JiraConsent;
+import type { JiraFinding } from "./models/jira-investigation.model.js";
+import type { Source, Decision, Run, Consent } from "./models/provider-investigation.model.js";
 
 function operationFor(resource: Run["resource"]): Run["operation"] {
   return "projectId" in resource ? jiraOperation(resource) : investigationOperation(resource);

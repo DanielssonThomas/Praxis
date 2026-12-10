@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { workerReviewGrantDigest } from "@praxis/mcp";
-import { managerReviewFence } from "../packages/shell/dist/worker-review-scope.js";
+import { managerReviewFence } from "../packages/shell/dist/worker/review-scope.js";
 
 test("shared worker review requires fresh owner proof and retains exact workspace, action and credential scope", async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-shared-review-scope-")));

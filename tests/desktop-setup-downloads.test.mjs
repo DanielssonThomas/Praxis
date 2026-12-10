@@ -8,7 +8,7 @@ import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import * as downloads from "../scripts/desktop-setup-downloads.mjs";
+import * as downloads from "../scripts/desktop/setup-downloads.mjs";
 
 const partial = Buffer.from("A fragment written by the download owner.");
 const userData = Buffer.from("Keep unrelated operator content in the source stage.");

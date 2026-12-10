@@ -8,7 +8,10 @@ import { mcpAuthoritySchema } from "@praxis/mcp";
 import { reviewedWorkerMessageText } from "@praxis/hermes-runtime";
 import { OperationalStore } from "@praxis/state";
 import { importTargetSchema, operatorForecastEditSchema, workspaceIdSchema, type ImportTarget, type WorkspaceId } from "@praxis/contracts";
-import { githubIssueProviderFromEnv, HermesKanban, KanbanBoard, KanbanError, TicketIntake, type KanbanTask, type VerifyJiraImport } from "./index.js";
+import { githubIssueProviderFromEnv, HermesKanban, KanbanBoard, KanbanError, TicketIntake } from "./index.js";
+import type { VerifyJiraImport } from "./models/kanban.model.js";
+import type { EstimateSection, ExecutionReader, BoardKeys } from "./models/http.model.js";
+export type { EstimateSection } from "./models/http.model.js";
 
 const endpoint = "/api/kanban";
 const forecastEndpoint = `${endpoint}/forecast`;
@@ -39,13 +42,8 @@ function send(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
   response.end(JSON.stringify(value));
 }
-
-export type EstimateSection = { heading: string; rows: { label: string; value: string }[] };
 export type EstimateReader = (store: OperationalStore, identity: { board: string; cardId: string }, bound: boolean,
   comparableCards: () => string[], attribution?: ReturnType<typeof nativeDimensions>) => EstimateSection[];
-type ExecutionReader = (workspaceId: WorkspaceId, tasks: KanbanTask[]) => Promise<{ tasks: KanbanTask[]; views: Map<string, object> }>;
-
-type BoardKeys = Pick<HermesKanban, 'intakeBoard' | 'worktreeBoard' | 'forecastBoard'>;
 
 function nativeDimensions(store: OperationalStore, reader: BoardKeys, cardId: string, selected: WorkspaceId) {
   const intake = store.ticketIntake.confirmedSource(reader.intakeBoard, cardId, selected);

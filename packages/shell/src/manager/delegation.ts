@@ -1,0 +1,604 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { resolve } from "node:path";
+import { ApprovalError } from "@praxis/approvals";
+import type { ApprovalActivity } from "@praxis/approvals";
+import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
+import { actionSchema, contractVersion, eventIdSchema, eventSchema, sessionIdSchema, taskIdSchema, workspaceIdSchema } from "@praxis/contracts";
+import type { EventId, Session, Task, WorkspaceId } from "@praxis/contracts";
+import { mcpAuthoritySchema } from "@praxis/mcp";
+import { ManagerCollaborationError, OperationalStore, OperationalStoreError, WorkspaceRegistryError } from "@praxis/state";
+import type { CollaborationAttempt, CollaborationAttemptScope, CollaborationHandoff, CollaborationPlan, CollaborationRole, ManagedDelegation, ManagedWorkerResult, ManagedWorkflowAdoption, PreparedWorkerProfile } from "@praxis/state";
+import { z } from "zod";
+import { resolveWorkerBase, workerGitEnvironment, workerInstructions } from "../worker/worktree-git.js";
+import type { ManagerWorkflow } from "./workflow.js";
+import { readManagerInitSettings } from "./onboarding.js";
+import { settingsPath } from "@praxis/settings";
+import { workerKnowledgeFacts } from "../project-knowledge.js";
+import { missingPreparedBrowsers } from "../worker-application/index.js";
+import { resumeRequest } from "./resume.js";
+import type { CommitDailyPlanReview, DelegationDependencies } from "./models/delegation.model.js";
+export type {
+  WorkerProfileAuthority,
+  CommitDailyPlanReview,
+  HeldTicketReview,
+} from "./models/delegation.model.js";
+
+export const localDelegationActor = "principal_praxis_local_delegation";
+export async function createDailyPlanDelegation(
+  draft: Pick<z.infer<typeof create>, "workspaceId" | "repositoryId" | "checkoutId" | "base" | "objective" | "acceptance" | "ownedPaths" | "heldTicket">,
+  planned: NonNullable<ManagedDelegation["dailyPlan"]>, revision: string, submissionId: string,
+  store: OperationalStore, database: string, verify: () => void, dependencies: DelegationDependencies,
+  commit?: CommitDailyPlanReview,
+) {
+  const parsed = create.safeParse({ ...draft, kind: "create", submissionId, dependencies: [], uncertainties: [] });
+  if (!parsed.success) throw new ApprovalError("invalidated", "The configured daily plan scope is unavailable.");
+  return createDelegation(parsed.data, store, database, verify, dependencies, undefined, { planned, revision }, commit);
+}
+export const hashDelegation = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+export function existingDailyPlanReview(store: OperationalStore, workspaceId: WorkspaceId, submissionId: string, previewId: string) {
+  const record = store.managerDelegations.request(eventIdSchema.parse(`event_${hashDelegation([workspaceId, submissionId])}`));
+  return record?.workspaceId === workspaceId && record.dailyPlan?.previewId === previewId ? { requestId: record.requestId } : undefined;
+}
+const profileName = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64);
+const reference = z.string().regex(/^(?:refs\/(?:heads|tags|remotes)\/[A-Za-z0-9._/-]+|[a-f0-9]{40}|[a-f0-9]{64})$/).max(256);
+const repositoryId = z.string().regex(/^repository_[a-f0-9-]{36}$/);
+const checkoutId = z.string().regex(/^checkout_[a-f0-9-]{36}$/);
+const line = (limit: number) => z.string().trim().min(1).max(limit).refine((value) => !/\p{Cc}|\p{Cf}/u.test(value));
+const path = z.string().max(250).regex(/^[^\u0000-\u001f:\\/]+(?:\/[^\u0000-\u001f:\\/]+)*$/)
+  .refine((value) => value.split("/").every((part) => part !== "." && part !== ".." && part.toLowerCase() !== ".git"));
+const heldTicketSelection = z.strictObject({
+  board: z.string().regex(/^[A-Za-z0-9_-]{1,96}$/), nativeId: z.string().regex(/^t_[a-f0-9]{8,64}$/),
+});
+export type HeldTicketSelection = z.infer<typeof heldTicketSelection>;
+const create = z.strictObject({
+  kind: z.literal("create"), workspaceId: workspaceIdSchema, submissionId: z.uuid(), repositoryId, checkoutId,
+  base: reference, objective: line(450), acceptance: z.array(line(420)).min(1).max(12),
+  ownedPaths: z.array(path).min(1).max(24), dependencies: z.array(line(270)).max(8), uncertainties: z.array(line(270)).max(8),
+  workflow: z.strictObject({ findingKey: z.string().regex(/^workflow-[a-f0-9]{55}$/), revision: z.int().positive().max(0xffff_ffff),
+    skillDigest: z.string().regex(/^[a-f0-9]{64}$/) }).optional(),
+  heldTicket: heldTicketSelection.optional(),
+}).refine(({ ownedPaths }) => new Set(ownedPaths).size === ownedPaths.length);
+const collaborationId = z.string().regex(/^collaboration_[a-f0-9]{64}$/);
+const collaborationRoleId = z.string().regex(/^(?:coordinator|worker-[1-4])$/);
+const collaborationRole = z.strictObject({
+  name: line(70), objective: line(450), ownedPaths: z.array(path).min(1).max(6),
+});
+const createCollaboration = z.strictObject({
+  kind: z.literal("create_collaboration"), workspaceId: workspaceIdSchema, submissionId: z.uuid(),
+  repositoryId, checkoutId, base: reference, objective: line(450), acceptance: z.array(line(420)).min(1).max(12),
+  coordinator: line(70), workers: z.array(collaborationRole).min(2).max(4),
+});
+const requestAttempt = z.strictObject({
+  kind: z.literal("request_collaboration_attempt"), workspaceId: workspaceIdSchema, submissionId: z.uuid(),
+  planId: collaborationId, roleId: collaborationRoleId,
+});
+const input = z.union([
+  z.strictObject({ kind: z.literal("list"), workspaceId: workspaceIdSchema.optional() }),
+  z.strictObject({ kind: z.literal("read_profile"), workspaceId: workspaceIdSchema }),
+  z.strictObject({ kind: z.literal("select_profile"), workspaceId: workspaceIdSchema, profile: profileName.nullable(),
+    preserveExisting: z.boolean().optional(), expectedIdentity: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
+  z.strictObject({ kind: z.literal("retry_verification"), workspaceId: workspaceIdSchema, requestId: eventIdSchema,
+    runId: z.string().regex(/^[1-9][0-9]{0,15}$/) }),
+  z.strictObject({ kind: z.literal("select_collaboration"), workspaceId: workspaceIdSchema,
+    enabled: z.boolean(), capacity: z.int().min(1).max(4) }),
+  z.strictObject({ kind: z.literal("record_collaboration_entry"), workspaceId: workspaceIdSchema, planId: collaborationId,
+    entryKind: z.enum(["fact", "decision", "message", "evidence"]), text: line(500) }),
+  requestAttempt,
+  resumeRequest,
+  createCollaboration,
+  create,
+]);
+
+class DelegationError extends Error {
+  constructor(readonly status: number, readonly code: string, message: string) { super(message); }
+}
+
+function exactCheckout(store: OperationalStore, scope: { workspaceId: WorkspaceId; repositoryId: string; checkoutId: string }) {
+  const current = store.workspaces.registeredCheckout(scope.workspaceId, scope.repositoryId, scope.checkoutId);
+  if (!current?.repositoryAnchor || !current.checkoutAnchor) {
+    throw new DelegationError(409, "scope_changed", "Choose a physically verified registered checkout.");
+  }
+  return { ...current, repositoryAnchor: current.repositoryAnchor, checkoutAnchor: current.checkoutAnchor };
+}
+
+function displayProfile(profile: PreparedWorkerProfile | undefined) {
+  return profile ? { name: profile.name, provider: profile.provider, model: profile.model } : null;
+}
+
+function listLines(label: string, values: string[]) {
+  return [label, ...values.map((value, number) => `${number + 1}. ${value}`)].join("\n");
+}
+
+async function planCollaboration(request: z.infer<typeof createCollaboration>, store: OperationalStore, verify: () => void) {
+  const { workspaceId, repositoryId: repo, checkoutId: checkout, base, objective, acceptance } = request;
+  store.workspaces.requireSelected(workspaceId);
+  store.managerCollaborations.requireEnabled(workspaceId);
+  const identity = exactCheckout(store, request);
+  const normalize = (value: string) => value.normalize("NFC").toLowerCase();
+  const names = [request.coordinator, ...request.workers.map(({ name }) => name)].map(normalize);
+  const scopes: string[] = [];
+  if (new Set(names).size !== names.length) {
+    throw new ManagerCollaborationError("collaboration_scope", "Use a distinct name for each collaboration role.");
+  }
+  for (const { ownedPaths } of request.workers) {
+    for (const owned of ownedPaths) {
+      const current = normalize(owned);
+      const portable = !/[<>"|?*\p{Cf}]/u.test(current) && current.split("/").every((part) =>
+        !/[. ]$/.test(part) && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/.test(part));
+      if (!portable || scopes.some((other) => other === current || other.startsWith(current + "/") || current.startsWith(other + "/"))) {
+        throw new ManagerCollaborationError("collaboration_scope", "Choose disjoint portable Git paths for the worker roles.");
+      }
+      scopes.push(current);
+    }
+  }
+  const revision = await resolveWorkerBase(identity, base).catch(() => {
+    throw new ManagerCollaborationError("collaboration_scope", "The selected local Git ref could not be resolved.");
+  });
+  const workers = request.workers.map((worker, index) => ({ ...worker, id: "worker-" + (index + 1) }));
+  return store.recordCollaborationPlan({
+    id: "collaboration_" + hashDelegation([workspaceId, request.submissionId]), inputDigest: hashDelegation(request),
+    workspaceId, repositoryId: repo, checkoutId: checkout, checkoutIdentity: hashDelegation(identity), revision, base,
+    objective, acceptance, workers, coordinator: { id: "coordinator", name: request.coordinator, objective,
+      ownedPaths: workers.flatMap(({ ownedPaths }) => ownedPaths) },
+  }, verify);
+}
+
+async function createDelegation(request: z.infer<typeof create>, store: OperationalStore, database: string,
+  verify: () => void, { workers, workflows, reviewHeldTicket }: DelegationDependencies,
+  collaborative?: { plan: CollaborationPlan; role: CollaborationRole; scope: CollaborationAttemptScope; authorize: () => void },
+  daily?: { planned: NonNullable<ManagedDelegation["dailyPlan"]>; revision: string },
+  commit?: CommitDailyPlanReview) {
+  const { workspaceId, repositoryId: repo, checkoutId: checkout, objective, base, submissionId } = request;
+  store.workspaces.requireSelected(workspaceId);
+  const key = hashDelegation([workspaceId, submissionId]);
+  const requestId = eventIdSchema.parse(`event_${key}`);
+  const inputDigest = hashDelegation(collaborative ? [request, collaborative.scope] : daily ? [request, daily] : request);
+  const previous = store.managerDelegations.request(requestId);
+  if (previous) {
+    if (previous.inputDigest !== inputDigest) throw new DelegationError(409, "scope_changed", "This submission already records a different task.");
+    return previous;
+  }
+  const heldReview = request.heldTicket && await reviewHeldTicket?.(workspaceId, request.heldTicket);
+  const heldCard = heldReview?.heldCard;
+  if (request.heldTicket && !heldCard) {
+    throw new DelegationError(409, "scope_changed", "The held ticket is unavailable for prepared review.");
+  }
+  const plannedLane = daily?.planned.version === 2 ? daily.planned.hold.workerId : undefined;
+  const profile = plannedLane ? await workers?.qualify(plannedLane) : store.managerDelegations.profile(workspaceId);
+  const qualified = plannedLane ? profile : profile && await workers?.qualify(profile.name);
+  if (!profile || qualified?.identity !== profile.identity) {
+    throw new DelegationError(409, "profile_required", "Select a currently qualified native worker profile in Settings.");
+  }
+  if (collaborative && !qualified.terminalGit) {
+    throw new DelegationError(409, "collaboration_profile", "The selected profile needs an effective local terminal tool and Git for collaboration.");
+  }
+  const identity = exactCheckout(store, request);
+  const revision = await resolveWorkerBase(identity, base).catch(() => {
+    throw new DelegationError(409, "scope_changed", "The selected local Git ref could not be resolved in the registered checkout.");
+  });
+  if (daily && (revision !== daily.revision || profile.name !== daily.planned.hold.workerId || !heldCard ||
+      (plannedLane && profile.identity !== daily.planned.profileIdentity))) {
+    throw new ApprovalError("invalidated", "The daily plan checkout, selected worker or original held ticket changed.");
+  }
+  if (collaborative && (revision !== collaborative.plan.revision || hashDelegation(identity) !== collaborative.plan.checkoutIdentity)) {
+    throw new ManagerCollaborationError("collaboration_scope", "The collaboration base or registered checkout changed.");
+  }
+  const instructions = await workerInstructions(identity, revision, request.ownedPaths);
+  const currentFacts = () => readManagerInitSettings(settingsPath()).memory.enabled
+    ? workerKnowledgeFacts(store.workspaces, workspaceId, repo, checkout, revision) : [];
+  const facts = currentFacts();
+  const knowledgeDigest = facts.length ? hashDelegation(facts) : undefined;
+  let workflow: ManagedWorkflowAdoption | undefined;
+  if (request.workflow) {
+    const selection = request.workflow;
+    const choices = await workflows?.availableAdoptions(store, database, workspaceId);
+    workflow = choices?.find((candidate) => candidate.findingKey === selection.findingKey && candidate.revision === selection.revision &&
+      candidate.skill.digest === selection.skillDigest);
+    if (!workflow) throw new DelegationError(409, "scope_changed", "Review the current on-device workflow version before adopting it.");
+  }
+  const taskId = taskIdSchema.parse(`task_${key}`);
+  const sessionId = sessionIdSchema.parse(`session_${key}`);
+  const task: Task = { schemaVersion: contractVersion, id: taskId, title: objective };
+  const name = collaborative ? `${collaborative.role.name} · ${objective}` : objective;
+  const session: Session = { schemaVersion: contractVersion, id: sessionId, taskId, name };
+  const brief = [
+    "Objective", objective,
+    ...(heldCard ? ["Original held Hermes card: " + heldCard.card] : []),
+    listLines("Explicit acceptance criteria", request.acceptance),
+    `Repository ${identity.alias} · Approved ref ${base} · Commit ${revision}`,
+    `Prepared session ${name} (${session.id}) · Worker profile ${profile.name} · Model ${profile.model}`,
+    ...(collaborative ? collaborationBrief(collaborative.plan, collaborative.role, collaborative.scope) : []),
+    listLines("Allowed repository-relative paths", request.ownedPaths),
+    listLines("Interfaces and dependencies", request.dependencies.length ? request.dependencies : ["Inspect the declared interfaces and locked dependencies in the approved checkout."]),
+    ...(instructions.sources.length ? ["Scoped repository instructions", ...instructions.sources.map(({ path, text }) => `${path} @ ${revision}\n${text}`)]
+      : ["No bounded scoped repository instructions were available at the approved revision."]),
+    ...(facts.length ? ["Current repository facts", ...facts.map((fact) => `${fact.summary} [${fact.path} @ ${fact.revision}]`)] : []),
+    listLines("Known uncertainties", [...request.uncertainties,
+      ...(instructions.omitted ? ["Additional repository instructions need review from the approved checkout."] : []),
+      ...(workflow ? ["A provider workflow was selected for local review. Use the operator-entered criteria above."] : [])]),
+    "Verification and completion",
+    collaborative && !collaborative.scope.integration
+      ? "Commit only the approved role paths. Include the role findings and evidence as short string arrays in metadata.praxisCollaboration (facts, decisions, messages and evidence) when calling the native Kanban completion tool."
+      : "Run focused checks and report the observed result for every acceptance criterion, changed paths, commands and evidence. Call the native Kanban completion tool when work and evidence are ready for review.",
+  ].join("\n\n");
+  if (await resolveWorkerBase(identity, base) !== revision || !workers?.matches(profile)) {
+    throw new DelegationError(409, "scope_changed", "The worker profile or approved Git revision changed. Review the task again.");
+  }
+  const target = { kind: "task" as const, id: taskId };
+  const event = eventSchema.parse({
+    schemaVersion: contractVersion, id: requestId, occurredAt: new Date().toISOString(), subject: target, kind: "action.requested",
+    details: { type: "action_request", actorId: localDelegationActor,
+      action: actionSchema.parse({ schemaVersion: contractVersion, id: `action_${key}`, kind: "task.delegate", target }) },
+  });
+  const lifecycle = heldCard && store.workerWorktrees;
+  const heldIntakes = heldCard && store.ticketIntake;
+  const planReservations = heldCard && store.dailyPlanReservations;
+  verify();
+  const write = () => store.recordManagerDelegation({
+    workspaceId, taskId, sessionId, requestId, inputDigest, title: objective, repositoryId: repo, checkoutId: checkout, base,
+    revision, checkoutIdentity: hashDelegation(identity), ownedPaths: request.ownedPaths, profile, brief,
+    ...(workflow && { workflow }), ...(knowledgeDigest && { knowledgeDigest }), ...(heldCard && { heldCard }),
+    ...(daily && { dailyPlan: daily.planned }),
+    ...(collaborative && { collaboration: collaborative.scope }),
+  }, task, session, event, () => {
+    verify();
+    collaborative?.authorize();
+    if (heldCard) {
+      const current = heldIntakes?.confirmedAdoption(heldCard.board, heldCard.card, workspaceId);
+      if (current?.intakeKey !== heldCard.intakeKey) {
+        throw new OperationalStoreError("identity_conflict", "The confirmed held ticket or its admission changed.");
+      }
+      const { source, revision } = current.original;
+      if (source?.provider === "jira") {
+        const jira = heldCard.jira;
+        const preview = heldIntakes?.heldJiraPreview(heldCard.board, heldCard.card, workspaceId, true, heldReview?.importProof);
+        if (!jira || !preview || jira.scope.issueId !== current.jiraIssueId || jira.scope.issueId !== preview.issueId ||
+            jira.scope.site !== source.site || jira.held.sourceRevision !== revision || jira.held.sourceRevision !== preview.revision) {
+          throw new OperationalStoreError("identity_conflict", "The verified Jira intake or its admission changed.");
+        }
+      }
+      const prior = store.managerDelegations.latestHeld(workspaceId, heldCard.board, heldCard.card);
+      if (prior) {
+        const worker = lifecycle && lifecycle.findRequest(prior.requestId)?.record;
+        const reservation = prior.dailyPlan && planReservations?.get(prior.requestId);
+        const provenNoStart = reservation?.phase === "reconciled" && reservation.proof.disposition === "no-start";
+        const details = store.getEvent(prior.requestId)?.details;
+        const terminal = details?.type === "action_request" && store.eventsFor(details.action.id).some(({ details: entry }) => {
+          if (entry?.type !== "action_lifecycle" || entry.requestId !== prior.requestId) return false;
+          const { stage, value } = entry.transition;
+          return (stage === "evaluation" && value.mode === "refused")
+            || (stage === "decision" && ["deny", "invalidated", "expired"].includes(value.kind))
+            || (stage === "settlement" && value.outcome === "invalidated");
+        });
+        if ((!terminal && !provenNoStart) || (worker && worker.dispatch !== "unsubmitted")) {
+          throw new OperationalStoreError("identity_conflict", "This ticket already has an approval or a prepared worker.");
+        }
+      }
+    }
+    if (!workers?.matches(profile) || (knowledgeDigest && hashDelegation(currentFacts()) !== knowledgeDigest)
+      || (workflow && !workflows?.confirmAdoption(store, database, workspaceId, workflow, true))) {
+      throw new OperationalStoreError("identity_conflict", "The selected worker profile or workflow changed. Review the current scope.");
+    }
+  });
+  return commit ? commit(write) : write();
+}
+
+function collaborationBrief(plan: CollaborationPlan, role: CollaborationRole, scope: CollaborationAttemptScope): string[] {
+  return [
+    `Collaboration ${plan.id} · ${role.name} · Attempt ${scope.number}`,
+    `Shared objective: ${plan.objective}`,
+    `Integration and verification owner: ${plan.coordinator.name}`,
+    ["Git command environment", ...Object.entries(workerGitEnvironment).map(([name, value]) => name + "=" + value)].join("\n"),
+    "Pass this environment to each Git command in the prepared checkout. Keep the checkout's repository-local Git settings and .gitattributes.",
+    ...(scope.shared.length ? [listLines("Operator collaboration entries", scope.shared.map(({ kind, text }) => `${kind} · ${text}`))] : []),
+    ...(scope.integration ? [
+      "Integrate only the approved native worker commits into this separate coordinator checkout. Apply them in the listed order with Git cherry-pick and stop if there is a conflict.",
+      listLines("Reviewed worker commits", scope.integration.filter(({ handoff }) => handoff.changes.length).map(({ handoff }) =>
+        `${handoff.commit} · native task ${handoff.nativeTaskId} · run ${handoff.runId}`)),
+    ] : ["Work only in the prepared role checkout. Leave other roles' paths to their owners."]),
+  ];
+}
+
+const retryableApproval = new Set(["denied", "expired", "invalidated", "refused"]);
+
+function canRequestRole(store: OperationalStore, history: CollaborationAttempt[], approval: ApprovalActivity | undefined): boolean {
+  const last = history[0];
+  if (!last) return true;
+  if (last.number >= 3) return false;
+  const lifecycle = store.workerWorktrees;
+  if (history.some(({ requestId, phase }) => {
+    if (phase !== "failed" && phase !== "settled") return false;
+    const record = lifecycle.findRequest(requestId)?.record;
+    return record?.native && (record.dispatch !== "settled" || record.retention === "unverified");
+  })) return false;
+  if (last.phase === "failed" || last.phase === "requested" && approval && retryableApproval.has(approval.state)) return true;
+  if (last.roleId !== "coordinator" || last.phase !== "settled") return false;
+  const record = lifecycle.findRequest(last.requestId)?.record;
+  return Boolean(record?.dispatch === "settled" && record.result?.status === "review_required" &&
+    record.result.runId === record.native?.runId && !record.result.application && !lifecycle.applications.preventsCleanup(record.id));
+}
+
+function currentHandoff(store: OperationalStore, requestId: EventId, handoff: CollaborationHandoff): boolean {
+  const record = store.workerWorktrees.findRequest(requestId)?.record;
+  return Boolean(record?.native?.taskId === handoff.nativeTaskId && record.native.runId === handoff.runId &&
+    record.dispatch === "settled" && ["done", "archived"].includes(record.native.status) && record.retention !== "unverified");
+}
+
+function currentIntegrationInputs(store: OperationalStore, plan: Pick<CollaborationPlan, "id" | "workers">) {
+  const inputs = store.managerCollaborations.integrationInputs(plan);
+  return inputs?.every(({ requestId, handoff }) => currentHandoff(store, requestId, handoff)) ? inputs : undefined;
+}
+
+async function createCollaborationAttempt(request: z.infer<typeof requestAttempt>, store: OperationalStore, database: string,
+  verify: () => void, dependencies: DelegationDependencies) {
+  const { workspaceId, planId, roleId, submissionId } = request;
+  store.workspaces.requireSelected(workspaceId);
+  const collaborations = store.managerCollaborations;
+  collaborations.requireEnabled(workspaceId);
+  const plan = collaborations.plan(workspaceId, planId);
+  const role = plan && [plan.coordinator, ...plan.workers].find(({ id }) => id === roleId);
+  if (!plan || !role) throw new ManagerCollaborationError("collaboration_scope", "Choose a role from the selected collaboration.");
+  const existing = store.managerDelegations.request(eventIdSchema.parse("event_" + hashDelegation([workspaceId, submissionId])));
+  if (existing) {
+    if (existing.collaboration?.planId === planId && existing.collaboration.roleId === roleId) return existing;
+    throw new ManagerCollaborationError("collaboration_scope", "This submission already records a different task.");
+  }
+  if (roleId === plan.coordinator.id || collaborations.attempts(planId).some((attempt) => attempt.roleId === roleId)) {
+    await dependencies.refresh?.(workspaceId, planId);
+    verify();
+  }
+  const approvals = await dependencies.activity?.();
+  const basis = () => {
+    collaborations.requireEnabled(workspaceId);
+    const history = collaborations.attempts(planId).filter((attempt) => attempt.roleId === roleId);
+    const last = history[0];
+    const approval = approvals?.find(({ requestId }) => requestId === last?.requestId);
+    if (!canRequestRole(store, history, approval)) {
+      throw new ManagerCollaborationError("collaboration_scope", "The previous role attempt is still current or its attempt limit was reached.");
+    }
+    const integration = roleId === plan.coordinator.id ? currentIntegrationInputs(store, plan) : undefined;
+    if (roleId === plan.coordinator.id && !integration) {
+      throw new ManagerCollaborationError("collaboration_scope", "Wait for exact settled handoffs from every worker before requesting integration.");
+    }
+    return { planId, roleId, number: (last?.number ?? 0) + 1, shared: collaborations.entries(planId).slice(0, 6),
+      ...(integration && { integration }) };
+  };
+  const scope = basis();
+  const authorize = () => {
+    if (hashDelegation(basis()) !== hashDelegation(scope)) throw new ManagerCollaborationError("collaboration_scope", "The collaboration changed. Refresh and review again.");
+  };
+  return createDelegation({
+    kind: "create", workspaceId, submissionId, repositoryId: plan.repositoryId, checkoutId: plan.checkoutId,
+    base: plan.base, objective: role.objective, acceptance: scope.integration ? plan.acceptance : [role.objective],
+    ownedPaths: role.ownedPaths, dependencies: [], uncertainties: [],
+  }, store, database, verify, dependencies, { plan, role, scope, authorize });
+}
+
+const inactiveApprovals = new Set(["denied", "expired", "invalidated", "refused", "uncertain"]);
+
+export function canRetryVerification(result: ManagedWorkerResult | undefined): boolean {
+  if (result?.status === "interrupted") return true;
+  if (result?.status !== "review_required") return false;
+  if (!result.application) return result.sourceIdentity === undefined;
+  if (result.application.status === "unavailable" && result.application.stage === "post_work" &&
+      result.application.cleanup === undefined && result.application.detail === missingPreparedBrowsers &&
+      result.sourceIdentity !== undefined && result.application.sourceIdentity === result.sourceIdentity) return true;
+  return result.application.cleanup === "closed"
+    && (result.application.status === "failed" || result.application.status === "interrupted");
+}
+
+function summarize(delegation: ManagedDelegation, store: OperationalStore, database: string, workflows: ManagerWorkflow | undefined,
+  activity: ApprovalActivity | undefined) {
+  const { requestId, title, taskId, sessionId, base, revision } = delegation;
+  const native = store.workerWorktrees.findRequest(requestId)?.record;
+  const workflow = delegation.workflow;
+  const currentWorkflow = workflow && workflows?.confirmAdoption(store, database, delegation.workspaceId, workflow) === true;
+  const recovered = activity?.state === "uncertain" && native?.native !== undefined && native.retention !== "unverified";
+  const stage = activity && inactiveApprovals.has(activity.state) && !recovered ? activity.state
+    : native?.retention === "unverified" ? "unverified" : native?.native?.status ?? native?.dispatch ?? "pending_approval";
+  const result = native?.result && native.native?.runId === native.result.runId && (stage === "done" || stage === "archived")
+    ? native.result : undefined;
+  const approvalReason = recovered ? "Hermes confirmed this task after the original dispatch response was lost."
+    : activity && "reason" in activity ? activity.reason : undefined;
+  return { requestId, title, taskId, sessionId, base, revision, branch: native?.branch ?? null, nativeId: native?.native?.taskId ?? null,
+    ...(delegation.collaboration && { collaboration: {
+      planId: delegation.collaboration.planId, roleId: delegation.collaboration.roleId, number: delegation.collaboration.number,
+    } }),
+    stage, retention: native?.retention ?? null,
+    ...((stage === "triage" || stage === "blocked") && native?.resumeReview && native.native?.runId === native.resumeReview.runId &&
+      { resumeReview: native.resumeReview }),
+    ...(result && { result: {
+      ...result, retryAvailable: canRetryVerification(result) && native?.retention !== "removed" && native?.retention !== "removing",
+    } }),
+    ...(approvalReason && { approvalReason }),
+    ...(workflow && { workflow: { ...workflow, explicitSelectors: currentWorkflow ? workflow.explicitSelectors : [],
+      context: "on_device", inference: "review_required", current: currentWorkflow === true } }),
+  };
+}
+
+export function managerDelegationRoutesFromEnv(dependencies: DelegationDependencies = {}) {
+  const { workers, workflows, refresh, activity, retryVerification } = dependencies;
+  const { PRAXIS_OPERATOR_TOKEN_DIGEST: digest, PRAXIS_MCP_CONFIG_FILE: authorityFile } = process.env;
+  if (!digest || !authorityFile) return;
+  const guard = localOperatorGuard(digest);
+  const authority = () => {
+    const current = mcpAuthoritySchema.parse(JSON.parse(readFileSync(authorityFile, "utf8")));
+    if (current.grants.some(({ tokenDigest }) => tokenDigest === digest)) {
+      throw new DelegationError(503, "unavailable", "The local delegation authority is unavailable.");
+    }
+    return resolve(current.database);
+  };
+  let active: { database: string; store: OperationalStore } | undefined;
+  function view(store: OperationalStore, database: string, approvals: Map<string, ApprovalActivity>, scope?: WorkspaceId, preferredPlan?: string) {
+    const selected = scope ? store.workspaces.requireSelected(scope) : store.workspaces.snapshot().selected;
+    if (!selected) return { workspaceId: null, checkouts: [], profile: null, requests: [], availability: "workspace_required" };
+    const id = selected.id;
+    const checkouts = store.workspaces.repositoriesFor(id).flatMap(({ id: repositoryId, alias, checkouts }) => checkouts.map(({ id: checkoutId, path }) =>
+      ({ repositoryId, checkoutId, alias, path }))).slice(0, 100);
+    const savedProfile = store.managerDelegations.profile(id);
+    const profile = displayProfile(savedProfile);
+    const requests = store.managerDelegations.forWorkspace(id, true)
+      .map((record) => summarize(record, store, database, workflows, approvals.get(record.requestId)));
+    const availability = !workers ? "runtime_unavailable" : !savedProfile || !workers.matches(savedProfile) ? "profile_required"
+      : !checkouts.length ? "checkout_required" : "ready";
+    const collaboration = store.managerCollaborations.preferences(id);
+    const collaborations = store.managerCollaborations.plans(id, preferredPlan).map(({ inputDigest: _digest, checkoutIdentity: _identity, ...plan }) => {
+      const attempts = store.managerCollaborations.attempts(plan.id);
+      const roleView = (role: CollaborationRole) => {
+        const history = attempts.filter(({ roleId }) => roleId === role.id);
+        const last = history[0];
+        const approval = last && approvals.get(last.requestId);
+        const canRequest = collaboration.enabled && canRequestRole(store, history, approval) &&
+          (role.id !== plan.coordinator.id || Boolean(currentIntegrationInputs(store, plan)));
+        return { ...role, canRequest, attempts: history.map(({ handoff, ...attempt }) => {
+          const delegation = store.managerDelegations.request(attempt.requestId);
+          const current = handoff && currentHandoff(store, attempt.requestId, handoff);
+          return { ...attempt, ...(delegation && { task: summarize(delegation, store, database, workflows, approvals.get(attempt.requestId)) }),
+            ...(handoff && { handoff: { commit: handoff.commit, sourceIdentity: handoff.sourceIdentity, runId: handoff.runId,
+              nativeTaskId: handoff.nativeTaskId, entries: handoff.entries, changedPaths: handoff.changes.map(({ path }) => path),
+              current: Boolean(current) } }) };
+        }) };
+      };
+      return { ...plan, coordinator: roleView(plan.coordinator), workers: plan.workers.map(roleView),
+        entries: store.managerCollaborations.entries(plan.id) };
+    });
+    return { workspaceId: id, checkouts, profile, requests, availability, collaboration, collaborations };
+  }
+  const send = (response: ServerResponse, status: number, data: unknown) => {
+    response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }).end(JSON.stringify(data));
+  };
+  function sendView(response: ServerResponse, data: Omit<ReturnType<typeof view>, "requests" | "collaborations"> & {
+    requests: ReturnType<typeof summarize>[];
+    collaborations?: NonNullable<ReturnType<typeof view>["collaborations"]>;
+    workflows?: Awaited<ReturnType<ManagerWorkflow["availableAdoptions"]>>;
+    created?: ReturnType<typeof summarize>;
+    resumeRequestId?: EventId;
+  }) {
+    if (!data.collaborations?.length) { send(response, 200, data); return; }
+    const limit = 1024 * 1024;
+    const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
+    const base = { ...data, collaborations: [] as NonNullable<typeof data.collaborations> };
+    const compactReceipt = (receipt: ReturnType<typeof summarize>) => {
+      if (!receipt.result) return receipt;
+      const { summary: _summary, changedPaths, ...result } = receipt.result;
+      return { ...receipt, result: { ...result, detail: changedPaths?.length
+        ? result.detail + " Review the retained checkout for the complete changed paths." : result.detail } };
+    };
+    if (bytes(base) > limit) {
+      base.requests = base.requests.map(compactReceipt);
+      if (base.created) base.created = compactReceipt(base.created);
+    }
+    let remaining = limit - bytes(base);
+    const details = [];
+    for (const plan of data.collaborations) {
+      const compactRole = (role: typeof plan.coordinator) => ({ ...role, attempts: role.attempts.map(({ task, handoff, ...attempt }) => {
+        const core = { ...attempt, ...(task && { task: compactReceipt(task) }) };
+        if (!handoff) return core;
+        const recent = handoff.entries.slice(0, 4);
+        const paths = handoff.changedPaths.slice(0, 8);
+        const limited = recent.length < handoff.entries.length || paths.length < handoff.changedPaths.length;
+        const detail = limited ? [attempt.detail,
+          `Showing ${paths.length} of ${handoff.changedPaths.length} paths and ${recent.length} of ${handoff.entries.length} entries. Full handoff remains in local records.`,
+        ].filter(Boolean).join(" ") : attempt.detail;
+        return { ...core, detail, handoff: { ...handoff, entries: recent, changedPaths: paths } };
+      }) });
+      const compact = { ...plan, entries: plan.entries.slice(0, 4),
+        coordinator: compactRole(plan.coordinator), workers: plan.workers.map(compactRole) };
+      const size = bytes(compact) + 1;
+      if (size <= remaining) {
+        details.push({ index: base.collaborations.length, plan, size });
+        base.collaborations.push(compact);
+        remaining -= size;
+      }
+    }
+    for (const { plan, index, size } of details) {
+      const more = bytes(plan) + 1 - size;
+      if (more <= remaining) {
+        base.collaborations[index] = plan;
+        remaining -= more;
+      }
+    }
+    send(response, 200, base);
+  }
+  return {
+    close: () => active?.store.close(),
+    async serve(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
+      if (request.url !== "/api/manager/delegation") return false;
+      const denied = guard(request);
+      if (denied) { send(response, denied.status, { code: "operator_required", error: denied.error }); return true; }
+      try {
+        if (request.method !== "POST") throw new DelegationError(405, "method_denied", "Use the local Manager delegation interface.");
+        const parsed = input.safeParse(await readOperatorJson(request, 65_536));
+        if (!parsed.success) throw new DelegationError(400, "invalid_input", "Choose a workspace, checkout, exact Git ref, and explicit task scope.");
+        const database = authority();
+        if (active && active.database !== database) throw new DelegationError(409, "scope_changed", "The local authority changed. Reopen Praxis.");
+        const { store } = active ??= { database, store: new OperationalStore(database) };
+        const data = parsed.data;
+        const verify = () => { if (authority() !== database) throw new DelegationError(409, "scope_changed", "The local authority changed."); };
+        if (data.kind === "select_profile") {
+          store.workspaces.requireSelected(data.workspaceId);
+          const profile = data.profile ? await workers?.qualify(data.profile) : undefined;
+          if (data.profile && !profile) {
+            throw new DelegationError(409, "profile_required", "Choose a separate file-capable Hermes 0.23.5 profile on the managed dispatcher.");
+          }
+          verify();
+          if ((data.expectedIdentity && profile?.identity !== data.expectedIdentity) || (profile && !workers?.matches(profile))) {
+            throw new DelegationError(409, "scope_changed", "The native worker profile changed. Verify it again.");
+          }
+          store.selectPreparedWorker(data.workspaceId, profile, data.preserveExisting);
+        }
+        if (data.kind === "retry_verification") {
+          if (!retryVerification) throw new DelegationError(503, "unavailable", "The local prepared worker is unavailable.");
+          await retryVerification(data.requestId, data.workspaceId, data.runId);
+        }
+        let resumeRequestId: EventId | undefined;
+        if (data.kind === "request_resume") {
+          if (!dependencies.requestResume) throw new DelegationError(503, "unavailable", "The local recovery owner is unavailable.");
+          resumeRequestId = await dependencies.requestResume(data, verify);
+        }
+        if (data.kind === "select_collaboration") {
+          verify();
+          store.saveCollaborationPreferences(data.workspaceId, data);
+        }
+        const planned = data.kind === "create_collaboration" ? await planCollaboration(data, store, verify) : undefined;
+        if (data.kind === "record_collaboration_entry") {
+          verify();
+          store.recordCollaborationEntry(data.workspaceId, data.planId, {
+            kind: data.entryKind, text: data.text, recordedAt: new Date().toISOString(),
+          });
+        }
+        const created = data.kind === "create" ? await createDelegation(data, store, database, verify, dependencies)
+          : data.kind === "request_collaboration_attempt" ? await createCollaborationAttempt(data, store, database, verify, dependencies) : undefined;
+        verify();
+        const profileOnly = data.kind === "read_profile" || data.kind === "select_profile" || data.kind === "select_collaboration";
+        const workspaceId = data.workspaceId ?? store.workspaces.snapshot().selected?.id;
+        if (data.kind === "list" && workspaceId && refresh) {
+          store.workspaces.requireSelected(workspaceId);
+          await refresh(workspaceId);
+          verify();
+        }
+        const choices = !profileOnly && workspaceId
+          ? await workflows?.availableAdoptions(store, database, workspaceId).catch(() => []) : undefined;
+        const entries = !profileOnly && workspaceId ? await activity?.() : undefined;
+        const approvals = new Map(entries?.map((item) => [item.requestId, item]));
+        verify();
+        const preferredPlan = planned?.id ?? ("planId" in data ? data.planId : undefined);
+        const current = view(store, database, approvals, workspaceId, preferredPlan);
+        sendView(response, { ...current, ...(profileOnly && { checkouts: [], requests: [], collaborations: [] }),
+          ...(choices?.length && { workflows: choices }),
+          ...(resumeRequestId && { resumeRequestId }),
+          ...(created && { created: summarize(created, store, database, workflows, approvals.get(created.requestId)) }) });
+      } catch (error) {
+        if (error instanceof DelegationError) send(response, error.status, { code: error.code, error: error.message });
+        else if (error instanceof ManagerCollaborationError) send(response, 409, { code: error.code, error: error.message });
+        else if (error instanceof ApprovalError) send(response, error.code === "invalidated" ? 409 : 400, { code: error.code, error: error.message });
+        else if (error instanceof WorkspaceRegistryError || (error instanceof OperationalStoreError && error.code === "identity_conflict")) {
+          send(response, 409, { code: "scope_changed", error: error.message });
+        } else send(response, 503, { code: "unavailable", error: "The local Manager delegation is unavailable. Refresh and retry." });
+      }
+      return true;
+    },
+  };
+}

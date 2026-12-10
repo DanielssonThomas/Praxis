@@ -1,24 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { contractVersion, operationIdSchema } from "@praxis/contracts";
+import { contractVersion } from "@praxis/contracts";
 import type { WorkspaceId } from "@praxis/contracts";
 import type { ActivityOperations } from "./activity-operations.js";
-import type { WorkerReviewManager } from "./worker-worktrees.js";
 import type { WorkspaceStorage } from "./workspace-storage.js";
-
-type ReceiptId = ReturnType<typeof operationIdSchema.parse>;
-type Observation = NonNullable<ReturnType<WorkspaceStorage["inspect"]>["current"]>;
-type ReviewState = "pending" | "observing" | "denied" | "observed" | "changed" | "interrupted";
-type Review = {
-  workspaceId: WorkspaceId; receiptId: ReceiptId; manager: WorkerReviewManager;
-  binding: string; basis: string; digest: string; requestedAt: string; state: ReviewState;
-  observer?: { pid: number; lease: string };
-  observation?: Pick<Observation, "scanId" | "status" | "measuredTargets" | "totalTargets">;
-};
-type Key = Pick<Review, "workspaceId" | "receiptId">;
-type Submission = Key & { manager: WorkerReviewManager };
-type Decision = Key & { digest: string; choice: "approve" | "deny" };
-type Fence = (manager: WorkerReviewManager) => boolean;
+import type {
+  ReceiptId,
+  Observation,
+  ReviewState,
+  Review,
+  Key,
+  Submission,
+  Decision,
+  Fence,
+} from "./models/workspace-storage-review.model.js";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 

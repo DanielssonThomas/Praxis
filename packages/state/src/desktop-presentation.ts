@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { eventIdSchema, workspaceIdSchema } from "@praxis/contracts";
 import type { WorkspaceId } from "@praxis/contracts";
 import { z } from "zod";
+import type { Actor, Row, Lease } from "./models/desktop-presentation.model.js";
 
 export const desktopTargetSchema = z.enum([
   "manager", "overview", "today", "kanban", "reports", "setup", "health", "settings", "activity", "activity_review", "worker_question",
@@ -15,17 +16,6 @@ export const desktopPresentationSchema = z.strictObject({
 }).refine(({ target, reviewId, questionId }) => (target === "activity_review") === (reviewId !== undefined)
   && (target === "worker_question") === (questionId !== undefined));
 export type DesktopPresentationRequest = z.infer<typeof desktopPresentationSchema>;
-type Status = "pending" | "displayed" | "dismissed" | "replaced" | "expired" | "unavailable";
-type Actor = { principalId: string; tokenDigest: string };
-type Row = {
-  input: string;
-  principal: string;
-  credential: string;
-  desktop: string;
-  status: Status;
-  expires: number;
-};
-type Lease = { desktop: string; workspace: WorkspaceId; binding: string; expires: number };
 const leaseMs = 6_000;
 const requestMs = 60_000;
 const receiptMs = 15 * 60_000;

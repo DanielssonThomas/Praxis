@@ -6,16 +6,13 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import type { KnowledgeGitProof } from "@praxis/mcp";
 import { readGitLayout, readGitMetadata, rejectRedirects } from "./git-layout.js";
+import type { GitLayout, GitSource, KnowledgeCheckoutIdentity } from "./models/knowledge-git.model.js";
+export type { GitSource, KnowledgeCheckoutIdentity } from "./models/knowledge-git.model.js";
 
 const execute = promisify(execFile);
 const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const allowedPath = /^[a-z0-9._/-]+$/i;
 const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
-type GitLayout = Awaited<ReturnType<typeof readGitLayout>>;
-
-export type GitSource = { path: string; blob: string };
-export type KnowledgeCheckoutIdentity = { path: string; roots: string[]; repositoryAnchor: string | null;
-  checkoutAnchor: string | null; checkoutRootAnchor: string };
 
 async function checkoutLayout(checkout: KnowledgeCheckoutIdentity, signal: AbortSignal) {
   const layout = await readGitLayout(checkout.path, ".git", checkout.roots, signal);

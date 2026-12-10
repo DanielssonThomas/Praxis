@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { SettingsWriterError, withSettingsWriter } from "./writer-lock.js";
+export type { ReportMetric } from "./models/settings.model.js";
 
 const identifier = z.string().max(80).regex(
   /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/,
@@ -24,7 +25,6 @@ export const defaultDisplayTheme: DisplayTheme = "dark";
 export const reportMetrics = [
   "prsOpened", "prsMerged", "ticketsCompleted", "taskMinutes", "tokens", "costUsd", "interventions",
 ] as const;
-export type ReportMetric = typeof reportMetrics[number];
 export const reportDaysSchema = z.literal([7, 30, 90]);
 export type ReportDays = z.infer<typeof reportDaysSchema>;
 export const reportPreferencesSchema = z.strictObject({

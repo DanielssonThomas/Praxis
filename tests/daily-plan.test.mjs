@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planDay } from '../packages/shell/dist/daily-plan.js';
-import { readDailyPlan } from '../packages/shell/dist/daily-plan-view.js';
+import { planDay } from '../packages/shell/dist/daily-plan/index.js';
+import { readDailyPlan } from '../packages/shell/dist/daily-plan/view.js';
 
 test('durable preview uses only selected-workspace observations; missing approvals and deadlines stay missing', () => {
   const reads = [];
@@ -19,7 +19,7 @@ test('durable preview uses only selected-workspace observations; missing approva
 });
 
 test('Daily plan is a workspace destination from Manager and Overview', async () => {
-  const { resolveCommand } = await import('../apps/desktop/src/app/shell/shell-navigation.ts');
+  const { resolveCommand } = await import('../apps/desktop/src/libs/shell/shell-navigation.ts');
   for (const origin of ['manager', 'overview']) {
     const result = resolveCommand('/today', origin);
     assert.equal(result.kind, 'navigate');

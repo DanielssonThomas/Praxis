@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, link, readFile, realpath, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import type { HermesRecoveryPayload, HermesRecoveryCommand } from "./models/recovery-companion.model.js";
+export type { HermesRecoveryPayload, HermesRecoveryCommand } from "./models/recovery-companion.model.js";
 
 const originalManifest = "4e942db09246d829cc910e1ab461d8e00660bd2fbed949f64ecf3cf95382b7e3";
 export const recoveryManifest = "e1335e0dba4318d862f728226ba19a5f11581823b638fc6eb7070318c99081c3";
@@ -24,20 +26,6 @@ const ownerChecksum = "2d2e602130c4ef35ec83aa43d7b38411e45dec3b894ada61467b85aea
 const pristineOwnerSize = 185_838;
 const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 const normalize = (value: string) => value.replace(/\r\n/g, "\n");
-
-export interface HermesRecoveryPayload {
-  manifest: string;
-  helper: string;
-  recoveryExtension: string;
-}
-
-export interface HermesRecoveryCommand {
-  binding: string;
-  board: readonly [path: string, device: string, file: string];
-  python: string;
-  cwd: string;
-  args: string[];
-}
 
 async function physicalIdentity(path: string, directory = false) {
   if (!isAbsolute(path) || path !== resolve(path) || await realpath(path) !== path) {
@@ -115,18 +103,15 @@ import stat
 import sys
 from contextlib import ExitStack, redirect_stdout
 
-
 def exact(data, expected):
     if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError("Unqualified recovery package")
     return data
 
-
 def physical(path):
     if path.resolve(strict=True) != path:
         raise ValueError("Nonphysical recovery package")
     return path
-
 
 def lock_board(identity, handles):
     from hermes_cli import kanban_db as owner
@@ -152,7 +137,6 @@ def lock_board(identity, handles):
     if (not stat.S_ISREG(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
             or str(info.st_dev & 0xFFFFFFFF) != device or str(info.st_ino) != inode):
         raise ValueError("The reviewed board identity changed")
-
 
 def invoke():
     bundle_path, base_path, binding, manifest_hash, legacy_hash, board_json, *args = sys.argv[1:]
@@ -199,7 +183,6 @@ def invoke():
     with ExitStack() as handles:
         lock_board(json.loads(board_json), handles)
         return implementation["invoke"]()
-
 
 with redirect_stdout(sys.stderr):
     try:

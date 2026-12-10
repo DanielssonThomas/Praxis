@@ -7,13 +7,12 @@ import { promisify } from "node:util";
 import {
   contractVersion, usageSchema, workerAssignmentRequestSchema, workerAssignmentSchema,
 } from "@praxis/contracts";
-import type {
-  WorkerAssignment, WorkerAssignmentRequest, WorkerCapabilities, WorkerExecutor, WorkerObservation,
-} from "@praxis/contracts";
+import type { WorkerAssignment, WorkerCapabilities, WorkerExecutor, WorkerObservation } from "@praxis/contracts";
 import { loadAxiom } from "./axiom.js";
 import { stageCuratedSkills } from "./curated-skills.js";
-import type { CodexSkillResource } from "./curated-skills.js";
 import { CodexRun } from "./native.js";
+import type { CodexExecutorOptions, ErrorCode, Entry } from "./models/codex-runtime.model.js";
+export type { CodexExecutorOptions } from "./models/codex-runtime.model.js";
 
 const execute = promisify(execFile);
 export const supportedCodexVersion = "0.172.0-alpha.2";
@@ -23,41 +22,11 @@ const networkEnvironment = [
   "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
   "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
 ];
-
-interface Staging {
-  workspace: string;
-  codexHome: string;
-  userHome: string;
-  task: WorkerAssignmentRequest["task"];
-  session: WorkerAssignmentRequest["session"];
-  signal: AbortSignal;
-}
-
-export interface CodexExecutorOptions {
-  program: string;
-  axiomRoot: string;
-  root: string;
-  model: string;
-  workspaceOnly?: boolean;
-  prepareWorkspace?: (scope: Staging) => Promise<void>;
-  prepareProfile?: (scope: Staging) => Promise<void>;
-  selectedSkills?: (scope: Pick<Staging, "task" | "session" | "signal">) => Promise<readonly CodexSkillResource[]>;
-  authorizeLaunch?: (scope: Staging) => Promise<void>;
-}
-
-type ErrorCode = "invalid_input" | "unsupported" | "assignment_mismatch" | "not_found" | "unavailable";
 export class CodexExecutorError extends Error {
   constructor(readonly code: ErrorCode, message: string, options?: ErrorOptions) {
     super(message, options);
     this.name = "CodexExecutorError";
   }
-}
-
-interface Entry {
-  assignment: WorkerAssignment;
-  run: CodexRun;
-  workspace: string;
-  closed: Promise<void>;
 }
 
 function environment(): Record<string, string> {

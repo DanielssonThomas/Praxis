@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import {
   applyApprovedAgentImport, readAgentImportReceipt, writeAgentImportReceipt,
-} from "../scripts/desktop-setup-agent-import-apply.mjs";
+} from "../scripts/desktop/setup-agent-import-apply.mjs";
 
 const config = "# Keep this comment\r\nmodel:\r\n  default: existing-model\r\nmcp_servers:\r\n  praxis:\r\n    url: 'http://127.0.0.1:3211/mcp'\r\n";
 const workerConfig = config + "platform_toolsets:\r\n  cli: [mcp-praxis]\r\n  api_server: [mcp-praxis]\r\n";

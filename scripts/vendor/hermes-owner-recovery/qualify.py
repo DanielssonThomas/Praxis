@@ -35,7 +35,7 @@ def main(archive):
             run = subprocess.run([sys.executable, '-I', '-B', str(helper), *args], env=env, cwd=tmp,
                                  input=data, text=True, capture_output=True, check=True)
             return json.loads(run.stdout)
-        helper.write_bytes((here.parents[1] / 'hermes-triage-recovery.py').read_bytes())
+        helper.write_bytes((here.parents[1] / 'hermes' / 'triage-recovery.py').read_bytes())
         local_pin = root / 'praxis-hermes-owner.json'
         local_pin.write_bytes((here / 'pin.json').read_bytes())
         assert 'unavailable' in probe(['--capability'])

@@ -9,12 +9,12 @@ When Axiom is enabled, use the extracted Axiom v1 runtime on Linux x64. On Windo
 Set `PRAXIS_AXIOM_ROOT` to the absolute runtime directory, or supply `--axiom-root`. In the packaged app, use the command under **Setup → Hermes profile → Prepare the Manager profile**. From a Praxis development checkout, run `npm ci` and `npm run build` first.
 
 ```sh
-node scripts/install-hermes-manager.mjs
+node scripts/hermes/install-manager.mjs
 ```
 
 The installer searches PATH and common local install locations for the native Hermes launcher. Use `--hermes-bin` to select a specific executable, ending in `hermes.exe` on Windows. By default the installer uses a dedicated `hermes-manager` folder beside the [portable settings file](settings.md). Use `--hermes-home` to select an empty dedicated root or one previously initialized by this installer. The manager name comes from Settings and defaults to `praxis-manager`. Use lowercase letters and digits separated by single hyphens. Pass `--mcp-origin http://127.0.0.1:PORT/mcp` if Praxis MCP listens on a different local port.
 
-The installed profile's `SOUL.md` and native configuration are independently editable. Reinstalls preserve existing edits and the existing Praxis MCP entry. A failed seed leaves the profile unmarked. Restore the seed from [the manager template](../scripts/hermes-manager-soul.md) before retrying or select a fresh profile name. To replace a previously managed Axiom artifact with the pinned one, rerun with `--update`. Axiom enablement follows the selected profile's existing lifecycle configuration on updates. An enabled and installed bundle can be observed separately from loaded policy in a real native turn.
+The installed profile's `SOUL.md` and native configuration are independently editable. Reinstalls preserve existing edits and the existing Praxis MCP entry. A failed seed leaves the profile unmarked. Restore the seed from [the manager template](../scripts/hermes/manager-soul.md) before retrying or select a fresh profile name. To replace a previously managed Axiom artifact with the pinned one, rerun with `--update`. Axiom enablement follows the selected profile's existing lifecycle configuration on updates. An enabled and installed bundle can be observed separately from loaded policy in a real native turn.
 
 With `policy.axiomEnabled` disabled, the installer skips Axiom assembly and lifecycle changes and reports `preserved`. Use Axiom's native lifecycle to disable an already installed copy. The installer supports the default core selection. Configure optional architecture profiles through Axiom.
 
@@ -27,7 +27,7 @@ With `policy.axiomEnabled` disabled, the installer skips Axiom assembly and life
 
 Launch Praxis from the shell/session where you set these variables and the [operator token and authority configuration](approvals.md#configure-operator-access). In PowerShell use `$env:NAME = 'value'`. In a POSIX shell use `export NAME='value'`. The [foreground manager endpoint](manager-foreground.md) authenticates the named connection.
 
-New profiles include instructions for [related task and worker cards](manager-foreground.md#related-tasks-and-workers). To opt in with an existing editable profile, copy the reference paragraph from the [manager template](../scripts/hermes-manager-soul.md) into that profile's `SOUL.md`.
+New profiles include instructions for [related task and worker cards](manager-foreground.md#related-tasks-and-workers). To opt in with an existing editable profile, copy the reference paragraph from the [manager template](../scripts/hermes/manager-soul.md) into that profile's `SOUL.md`.
 
 ## Verify the setup
 

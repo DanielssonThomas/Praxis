@@ -7,27 +7,12 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import {
-  actionSchema,
-  contractVersion,
-  eventIdSchema,
-  eventSchema,
-  operationIdSchema,
-  principalIdSchema,
-  runtimeSessionSnapshotSchema,
-  sessionIdSchema,
-  taskIdSchema,
-  workerReportMessageSchema,
-  workerReportPhaseSchema,
-  workerQuestionScopeSchema,
-  workspaceIdSchema,
-} from "@praxis/contracts";
+import { actionSchema, contractVersion, eventIdSchema, eventSchema, operationIdSchema, principalIdSchema, runtimeSessionSnapshotSchema, sessionIdSchema, taskIdSchema, workerReportMessageSchema, workerReportPhaseSchema, workerQuestionScopeSchema, workspaceIdSchema } from "@praxis/contracts";
 import type { Action, Event, SessionId, TaskId, WorkerQuestionScope, WorkspaceId } from "@praxis/contracts";
 import { hermesAssignmentSchema, inspectNativeWorktree } from "@praxis/hermes-runtime";
-import type { HermesRuntime } from "@praxis/hermes-runtime";
-import { reportDaysSchema, reportMetrics, type ReportDays, type ReportMetric } from "@praxis/settings";
+import { reportDaysSchema, reportMetrics } from "@praxis/settings";
 import { desktopPresentationSchema, desktopTargetSchema, OperationalStoreError, systemHealthCheckIdSchema, workerReportPageSchema } from "@praxis/state";
-import type { DesktopPresentationRequest, OperationalStore, StorageReviewReceipt, WorkerReviewManager } from "@praxis/state";
+import type { DesktopPresentationRequest, OperationalStore } from "@praxis/state";
 import { z } from "zod";
 import { MemoryError, memoryId, recordMemorySchema, retrieveMemorySchema } from "./memory.js";
 import { ProjectMemory } from "./memory.js";
@@ -44,11 +29,18 @@ import {
 import type { CuratedSkills } from "./skills.js";
 import { cardStatus, inspectWorkspaceWorker, listWorkspaceWorkers } from "./workspace-workers.js";
 import { canRequestWorkerReview, preparedWorkerReviewInput, workerControlGrant, workerReplyAcknowledgementId, workerReviewGrantDigest } from "./prepared-worker-review.js";
-import type { ManagedQuestionTools, RequestPreparedWorkerReview } from "./prepared-worker-review.js";
+import type { ManagedQuestionTools } from "./models/prepared-worker-review.model.js";
+import type { Grant, Options, ToolErrorCode, ToolOperation } from "./models/mcp.model.js";
+
 export { canRequestWorkerReview, workerReplyAcknowledgementId, workerReviewGrantDigest } from "./prepared-worker-review.js";
-export type { ManagedQuestionTools, PreparedWorkerReviewInput, RequestPreparedWorkerReview } from "./prepared-worker-review.js";
+export type { PreparedWorkerReviewInput } from "./prepared-worker-review.js";
+export type {
+  ManagedQuestionTools,
+  RequestPreparedWorkerReview,
+} from "./models/prepared-worker-review.model.js";
 export { CuratedSkills, SkillCurationError, skillSelectionSchema } from "./skills.js";
-export type { PublishedSkill, SkillSelection } from "./skills.js";
+export type { SkillSelection } from "./skills.js";
+export type { PublishedSkill } from "./models/skills.model.js";
 export { loadSkillValidator } from "./skills-axiom.js";
 
 const sessionGrant = z.strictObject({
@@ -104,7 +96,6 @@ const grantSchema = z.strictObject({
 });
 export { inspectWorkspaceWorker } from "./workspace-workers.js";
 export type McpGrant = z.infer<typeof grantSchema>;
-type Grant = McpGrant;
 
 export function desktopPresentationQuestion(store: OperationalStore, input: DesktopPresentationRequest) {
   if (input.target !== "worker_question" || !input.questionId) return;
@@ -181,29 +172,6 @@ export const mcpAuthoritySchema = z.strictObject({
   "The configured skill curator needs an MCP grant",
 );
 
-interface Options {
-  managedReporting?: boolean;
-  managedBoard?: { home: string; slug: string };
-  workspaceManager?: string;
-  workspaceBoard?: { home: string; slug: string; identity: string };
-  store: OperationalStore;
-  grants: unknown;
-  loadGrants?: () => unknown;
-  ownerHandoff?: { binding: string; secret: string };
-  managedBuild?: { binding: string; secret: string; build: string; instance: string };
-  runtime?: Pick<HermesRuntime, "inspectAssignment">;
-  memory?: { service?: ProjectMemory; enabled: () => Promise<boolean> };
-  skills?: { service: CuratedSkills; curatorPrincipalId: string };
-  settingsPath?: string;
-  requestPreparedWorkerReview?: RequestPreparedWorkerReview;
-  managedQuestions?: ManagedQuestionTools;
-  requestWorkspaceStorageReview?: (input: { workspaceId: WorkspaceId; receiptId: ReturnType<typeof operationIdSchema.parse>;
-    manager: WorkerReviewManager }, authorize: () => void) => Promise<StorageReviewReceipt | undefined> | StorageReviewReceipt | undefined;
-  readDailyPlan?: (workspaceId: WorkspaceId) => Promise<Record<string, unknown> | undefined>;
-  readInstallationReports?: (days: ReportDays, metrics: ReportMetric[]) => Promise<Record<string, unknown>>;
-}
-type ToolErrorCode = "forbidden" | "not_found" | "unavailable";
-
 class ToolError extends Error {
   constructor(readonly code: ToolErrorCode, message: string) {
     super(message);
@@ -251,8 +219,6 @@ function required<T>(value: T | undefined): T {
 function result(data: Record<string, unknown>, isError = false): CallToolResult {
   return { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data, isError };
 }
-
-type ToolOperation = () => Record<string, unknown> | Promise<Record<string, unknown>>;
 
 async function answerTool(operation: ToolOperation): Promise<CallToolResult> {
   try {

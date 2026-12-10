@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { startShell, stopProcess } from "./runtime/hermes-fixture.mjs";
-import { ManagerBriefing, projectManagerBriefing } from "../packages/shell/dist/manager-briefing.js";
-import { ManagerConversation } from "../packages/shell/dist/manager-conversation.js";
+import { ManagerBriefing, projectManagerBriefing } from "../packages/shell/dist/manager/briefing.js";
+import { ManagerConversation } from "../packages/shell/dist/manager/conversation.js";
 
 const profile = "praxis-manager";
 const workspaceId = "workspace_12345678-2222-4333-8444-555555555555";

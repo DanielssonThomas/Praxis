@@ -1,25 +1,13 @@
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { OperationalStore } from "@praxis/state";
-import type { ProjectPreparationMode } from "@praxis/settings";
 import { gitDirectoryAnchor, rejectRedirects } from "../git-layout.js";
 import { prepareBrowsers } from "./browser.js";
 import { cacheKey, removeManagedRegistration, withDownloadStore } from "./cache.js";
 import { absentNpmInstall, captureNpmInventory } from "./npm-inventory.js";
 import { inspectProject, PreparationUnavailable, projectInputsUnchanged, qualifyProject } from "./project.js";
 import { preparationEnvironment, PreparationInterrupted, runTool, runtimeLibc } from "./tools.js";
+import type { Readiness, Phase, Input, Progress } from "./models/project-preparation.model.js";
 
-type Worker = Parameters<OperationalStore["workerWorktrees"]["reserve"]>[0];
-type Readiness = NonNullable<Worker["projectReadiness"]>;
-type Phase = Readiness["phases"][number];
-type Application = NonNullable<Readiness["application"]>;
-type Input = {
-  checkout: string; workspace: string; revision: string; mode: ProjectPreparationMode;
-  runApplication?: (authorize: () => Promise<void>, budget: (cap: number) => number,
-    progress: (receipt: Application) => void) => Promise<Application>;
-  recordNpmInstall?: (inventory: Awaited<ReturnType<typeof captureNpmInventory>>) => void;
-};
-type Progress = (result: Readiness) => void;
 const elapsed = (start: number) => Math.round(performance.now() - start);
 
 export function stoppedReadiness(readiness: Readiness, status: "failed" | "interrupted", detail: string): Readiness {

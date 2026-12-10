@@ -9,11 +9,11 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { defaultSettings } from "@praxis/settings";
 import { OperationalStore } from "@praxis/state";
-import { ManagerConversation } from "../packages/shell/dist/manager-conversation.js";
+import { ManagerConversation } from "../packages/shell/dist/manager/conversation.js";
 import { test } from "node:test";
-import { managerForegroundFromEnv } from "../packages/shell/dist/manager-foreground.js";
+import { managerForegroundFromEnv } from "../packages/shell/dist/manager/foreground.js";
 import { readGitLayout } from "../packages/shell/dist/git-layout.js";
-import { workspaceRoutesFromEnv } from "../packages/shell/dist/workspaces.js";
+import { workspaceRoutesFromEnv } from "../packages/shell/dist/workspace/index.js";
 
 const generationHeader = "praxis-manager-generation";
 

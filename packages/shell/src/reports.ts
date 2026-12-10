@@ -1,6 +1,6 @@
-import type { Chart } from "chart.js";
 import type { ReportDays, ReportMetric } from "@praxis/settings";
-import type { ReportResult } from "./report-projection.js";
+import type { ReportResult } from "./models/report-projection.model.js";
+import type { ChartConstructor, ReportChart } from "./models/reports.model.js";
 
 const metrics = {
   prsOpened: { label: "PRs opened (recorded)", digits: 0 },
@@ -12,9 +12,6 @@ const metrics = {
   interventions: { label: "Operator interventions", digits: 0 },
 } satisfies Record<ReportMetric, { label: string; digits: number }>;
 const entries = Object.entries(metrics) as [ReportMetric, (typeof metrics)[ReportMetric]][];
-
-type ChartConstructor = typeof Chart;
-type ReportChart = Chart<"line", (number | null)[], string>;
 const chartWindow = window as Window & { Chart?: ChartConstructor };
 const auth = document.querySelector<HTMLFormElement>("#reports-auth")!;
 const status = document.querySelector<HTMLParagraphElement>("#reports-status")!;

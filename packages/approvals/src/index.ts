@@ -7,72 +7,31 @@ import {
   eventSchema,
   runtimeSessionSnapshotSchema,
 } from "@praxis/contracts";
-import type { Action, ActionLifecycle, Approval, Event, EventId, RuntimeSessionSnapshot, SessionId } from "@praxis/contracts";
+import type { Action, ActionLifecycle, Event, EventId, RuntimeSessionSnapshot, SessionId } from "@praxis/contracts";
 import { HermesRuntimeError } from "@praxis/hermes-runtime";
-import type { HermesAssignment, HermesRuntime } from "@praxis/hermes-runtime";
+import type { HermesRuntime } from "@praxis/hermes-runtime";
 import { mcpGrantsSchema, workerReplyAcknowledgementId } from "@praxis/mcp";
 import type { McpGrant } from "@praxis/mcp";
 import { OperationalStoreError } from "@praxis/state";
 import type { ManagerResume, OperationalStore, WorkerMessageRequest } from "@praxis/state";
 import { z } from "zod";
+import type {
+  ActionRequest,
+  DelegationScope,
+  Stage,
+  StageValue,
+  Evaluation,
+  ActiveEvaluation,
+  Decision,
+  ExecutionDecision,
+  Settlement,
+  Binding,
+  TaskDelegation,
+  ApprovalActivity,
+  ApprovalErrorCode,
+} from "./models/approvals.model.js";
+export type { TaskDelegation, ApprovalActivity } from "./models/approvals.model.js";
 
-type RequestDetails = Extract<Event["details"], { type: "action_request" }>;
-type ActionRequest = { requestId: EventId; action: Action; actorId: RequestDetails["actorId"] };
-type DelegationScope = { scopeDigest: string; sessionId?: SessionId };
-type Stages = { [Transition in ActionLifecycle as Transition["stage"]]: Transition["value"] };
-type Stage = keyof Stages;
-type StageValue<S extends Stage> = Stages[S];
-type Evaluation = StageValue<"evaluation">;
-type ActiveEvaluation = Exclude<Evaluation, { mode: "refused" }>;
-type Decision = StageValue<"decision">;
-type ExecutionDecision = Extract<Decision, { kind: "approve" | "routine" }>;
-type Settlement = StageValue<"settlement">;
-type Binding = { assignment: HermesAssignment; scopeDigest: string };
-
-export interface TaskDelegation {
-  authorizesLocal?(request: ActionRequest): boolean;
-  localVisibility?(request: ActionRequest): boolean | undefined;
-  sessionForDisplay?(request: ActionRequest): Promise<SessionId | undefined>;
-  reconcilePreparedAction?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
-  reconcileReviewedArchive?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
-  reconcileReviewedStop?(request: ActionRequest): Promise<RuntimeSessionSnapshot | { refusal: string } | undefined>;
-  reconcileReviewedMessage?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
-  reconcileDailyDispatch?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
-  managedForDisplay?(request: ActionRequest): ManagedActivityScope | undefined;
-  preview(request: ActionRequest): Promise<string | DelegationScope | { refusal: string } | undefined>;
-  execute(request: ActionRequest, scopeDigest: string): Promise<RuntimeSessionSnapshot>;
-}
-
-type ActivityTicket = { nativeId: string; estimate?: { currency: string; low: number; high: number; revision: number } };
-
-type ManagedActivityScope = {
-  scope: {
-    workspace: string; repository: string; checkout: string; base: string; revision: string;
-    profile: string; provider: string; model: string; ownedPaths: string[];
-  };
-  ticket?: ActivityTicket;
-};
-
-type ResumeReview = {
-  role: string; runId: string; nativeId: string; reason: string; guidance: string; jiraIssueId?: string;
-  blockKind: "needs_input" | "transient"; acknowledgedRunId?: string;
-};
-
-export type ApprovalActivity = ActionRequest & { targetName?: string; resumeReview?: ResumeReview; heldTicket?: {
-  nativeId: string; title: string; refName: string; revision: string; allowedPaths: string[];
-  archiveRunId?: string; verifiedSource?: string; stopRunId?: string;
-  messageReview?: { runId: string; text: string; acknowledgedRunId?: string };
-  plan?: { lane: string; ceiling: string; resources: string[] };
-} } & Partial<ManagedActivityScope> & (
-  | { state: "processing" }
-  | { state: "attention"; approval: Approval; expiresAt: string }
-  | { state: "resolved"; native: RuntimeSessionSnapshot }
-  | { state: "denied" }
-  | { state: "expired" | "invalidated" | "refused" | "uncertain" | "escalated"; reason: string }
-);
-
-type ApprovalErrorCode = "invalid_input" | "not_found" | "invalid_approval" | "already_decided" | "expired"
-  | "invalidated" | "control_busy";
 export class ApprovalError extends Error {
   constructor(readonly code: ApprovalErrorCode, message: string) {
     super(message);

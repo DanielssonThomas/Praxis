@@ -4,6 +4,7 @@ import { defaultDisplayTheme, defaultReportPreferences, displayThemeSchema, read
   settingsSchema, updateSettings } from "@praxis/settings";
 import type { Settings } from "@praxis/settings";
 import { z } from "zod";
+import type { SettingOperation } from "./models/settings-tools.model.js";
 
 const cardsField = "display.autoPresent";
 const metricsField = "reports.visibleMetrics";
@@ -20,7 +21,6 @@ export const settingsGrantSchema = z.strictObject({
 });
 type SettingsGrant = z.infer<typeof settingsGrantSchema>;
 type SettingsField = z.infer<typeof settingsField>;
-type SettingOperation = () => Promise<Record<string, unknown>>;
 
 export class SettingsToolError extends Error {
   constructor(readonly code: "forbidden" | "invalid_setting", message: string) {

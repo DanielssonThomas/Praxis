@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { lstatSync, type BigIntStats } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { GitIssue } from "./models/git-layout.model.js";
+export type { GitIssue } from "./models/git-layout.model.js";
 
-export type GitIssue = "outside_scope" | "unavailable" | "invalid_metadata" | "redirected";
 export class GitLayoutError extends Error {
   constructor(readonly reason: GitIssue) { super(reason); }
 }

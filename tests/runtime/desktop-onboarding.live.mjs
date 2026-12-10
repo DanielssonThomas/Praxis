@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { HermesRuntime } from "@praxis/hermes-runtime";
 import { OperationalStore } from "@praxis/state";
 import { parse } from "yaml";
-import { policyInstalled } from "../../scripts/desktop-setup-policy.mjs";
+import { policyInstalled } from "../../scripts/desktop/setup-policy.mjs";
 import { desktopPackageRoot, enter, eventually, startDesktop } from "./desktop-fixture.mjs";
 import { providerFixture, stopProcess } from "./hermes-fixture.mjs";
 
@@ -74,7 +74,7 @@ test("Linux packaged approval provisions the verified Axiom policy for a native 
     PRAXIS_MANAGED_HOME: root, PRAXIS_CONFIG_FILE: join(directory, "settings.json"),
   };
   async function setup(...args) {
-    const script = join(host, "setup/desktop-setup.mjs");
+    const script = join(host, "setup/desktop/setup.mjs");
     const child = spawn(node, [script, ...args], { env: environment, stdio: ["pipe", "pipe", "ignore"] });
     const closed = once(child, "close");
     child.stdin.end(args.includes("--approved") ? JSON.stringify({

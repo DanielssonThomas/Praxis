@@ -7,7 +7,7 @@ The optional worker profile targets Hermes Agent 0.23.3 at `caafe5389ae585ef7738
 Build Praxis with `npm ci` and `npm run build`. Use the extracted [Axiom v1.0.0 runtime](desktop-release.md#install) as the pinned Axiom dependency.
 
 ```sh
-node scripts/install-hermes-worker.mjs \
+node scripts/hermes/install-worker.mjs \
   --hermes-bin /absolute/path/to/hermes \
   --hermes-home /absolute/path/to/dedicated-worker-root \
   --profile praxis-worker-one \

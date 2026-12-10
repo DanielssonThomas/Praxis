@@ -1,102 +1,30 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { EventId, SessionId, TaskId, WorkspaceId, principalIdSchema } from "@praxis/contracts";
-import { initializeWorkerApplications, WorkerApplications, type WorkerApplicationReceipt } from "./worker-applications.js";
+import type { EventId, SessionId, TaskId, WorkspaceId } from "@praxis/contracts";
+import { initializeWorkerApplications, WorkerApplications } from "./worker-applications.js";
 import { initializeWorkerNpmInstalls, WorkerNpmInstalls } from "./worker-npm-installs.js";
-
-type Source = {
-  workspaceId: WorkspaceId; repositoryId: string; checkoutId: string;
-  path: string; repositoryAnchor: string; checkoutAnchor: string; checkoutRootAnchor: string;
-  workspaceRoot: string; worktreeRoot: string; worktreeRootAnchor: string; base: string; revision: string;
-};
-type Preparation = "preparing" | "ready" | "interrupted";
-type Dispatch = "unsubmitted" | "submitting" | "queued" | "uncertain" | "settled";
-type Retention = "active" | "review" | "unpublished" | "modified" | "unverified" | "removing" | "removed";
-
-export type ProjectPreparationPhase = {
-  id: "downloads" | "install" | "lifecycle" | "browser" | "verification";
-  status: "running" | "completed" | "unavailable" | "failed" | "skipped" | "waiting";
-  detail: string;
-  durationMs?: number;
-};
-
-export type ProjectReadiness = {
-  mode: "on_demand" | "compatible_downloads" | "evaluate_migration";
-  status: "deferred" | "preparing" | "prepared" | "unavailable" | "failed" | "interrupted";
-  detail: string;
-  manager?: "npm" | "pnpm";
-  managerVersion?: string;
-  cache?: "cold" | "warm";
-  application?: WorkerApplicationReceipt;
-  phases: ProjectPreparationPhase[];
-};
-
-export type ManagedWorkerResult = {
-  runId: string;
-  attempt?: number;
-  status: "verifying" | "complete" | "review_required" | "interrupted";
-  detail: string;
-  ownerPid: number;
-  summary?: string;
-  changedPaths?: string[];
-  sourceIdentity?: string;
-  application?: WorkerApplicationReceipt;
-};
-
-export type WorkerCardAdoption = {
-  operation: string; digest: string; approval: string; card: string; intakeKey: string; branch: string; checkoutIdentity: string;
-};
-
-export type WorkerArchiveRequest = {
-  requestId: EventId; workspaceId: WorkspaceId; workerId: string; card: string; run: number;
-  board: string; boardIdentity: string; sourceIdentity: string; scopeDigest: string;
-  admission: { operation: string; digest: string; scope: { approval: string; board: string; card: string; run: number } };
-};
-
-export type WorkerReviewManager = { principalId: ReturnType<typeof principalIdSchema.parse>; grantDigest: string };
-
-export type WorkerStopRequest = {
-  requestId: EventId; workspaceId: WorkspaceId; workerId: string; card: string; run: number;
-  board: string; boardIdentity: string; scopeDigest: string;
-  manager?: WorkerReviewManager;
-  admission: { operation: string; digest: string; scope: {
-    approval: string; board: string; card: string; claim: string; epoch: number; generation: number; identity: string; run: number;
-  } };
-  outcome?: "confirmed" | "superseded";
-};
-
-export type WorkerMessageRequest = {
-  requestId: EventId; workspaceId: WorkspaceId; workerId: string; card: string; run: number;
-  board: string; boardIdentity: string; scopeDigest: string;
-  manager?: WorkerReviewManager;
-  questionId?: EventId;
-  admission: { operation: string; digest: string; scope: {
-    approval: string; author: string; board: string; card: string; claim: string; run: number; text: string;
-  } };
-};
-
-export type WorkerWorktreeRecord = {
-  schemaVersion: 1; id: string; requestId: EventId; taskId: TaskId; sessionId: SessionId;
-  source: Source; scopeDigest: string; board: string; assignee: string;
-  path: string; branch: string; ownerPid: number;
-  preparation: Preparation; dispatch: Dispatch; retention: Retention;
-  staged?: { rootAnchor: string; gitAnchor: string; ownerIdentity?: string };
-  projectReadiness?: ProjectReadiness;
-  preparedBrief?: string;
-  adoption?: WorkerCardAdoption;
-  result?: ManagedWorkerResult;
-  mergedRelease?: {
-    id: string; confirmedAt: string; archiveRequestId: EventId; sourceIdentity: string;
-    workerHead: string; mergeCommit: string; destinationRef: string;
-  };
-  resumeReview?: { role: string; runId: string; reason: string; unavailable?: string; blockingQuestion?: { id: EventId; text: string } };
-  native?: { taskId: string; status: string; runId?: string; outcome?: "completed" | "failed" | "unknown" };
-};
-type Transition = Partial<Pick<WorkerWorktreeRecord,
-  "preparation" | "dispatch" | "retention" | "staged" | "projectReadiness" | "preparedBrief" | "adoption" | "result" | "native" | "ownerPid" |
-  "resumeReview" | "mergedRelease">>;
-
-type WorkloadObservation = { taskId: string; runId?: string; status: string;
-  outcome?: "completed" | "failed" | "unknown"; workerSettled: boolean };
+import type {
+  Source,
+  Dispatch,
+  ManagedWorkerResult,
+  WorkerArchiveRequest,
+  WorkerStopRequest,
+  WorkerMessageRequest,
+  WorkerWorktreeRecord,
+  Transition,
+  WorkloadObservation,
+  Stored,
+} from "./models/worker-worktrees.model.js";
+export type {
+  ProjectPreparationPhase,
+  ProjectReadiness,
+  ManagedWorkerResult,
+  WorkerCardAdoption,
+  WorkerArchiveRequest,
+  WorkerReviewManager,
+  WorkerStopRequest,
+  WorkerMessageRequest,
+  WorkerWorktreeRecord,
+} from "./models/worker-worktrees.model.js";
 
 export function workerDispatchScope(record: WorkerWorktreeRecord) {
   return { key: record.id, path: record.path, assignee: record.assignee, taskId: record.native?.taskId,
@@ -159,8 +87,6 @@ export function initializeWorkerWorktrees(database: DatabaseSync): void {
   initializeWorkerApplications(database);
   initializeWorkerNpmInstalls(database);
 }
-
-type Stored = { payload: string; revision: number };
 function decode(row: Stored) {
   return { record: JSON.parse(row.payload) as WorkerWorktreeRecord, revision: row.revision };
 }

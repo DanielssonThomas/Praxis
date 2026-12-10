@@ -1,3 +1,4 @@
+import type { ToolEvent } from "./models/run-actions.model.js";
 const toolActions = [
   ["mcp__praxis__inspect_task", "inspect_task"],
   ["mcp__praxis__inspect_worker", "inspect_worker"],
@@ -15,13 +16,6 @@ const toolActions = [
 
 export type HermesRunAction = (typeof toolActions)[number][1] | "run_tool";
 const actionByTool = new Map<string, HermesRunAction>(toolActions);
-
-interface ToolEvent {
-  event: string;
-  tool?: unknown;
-  tool_call_id?: unknown;
-  seq: number;
-}
 
 export class RunActions {
   readonly #active: Map<string, { tool: string; action: HermesRunAction }>;

@@ -1,18 +1,10 @@
 import {
   forecastDimensionsSchema, forecastIdentitySchema, forecastPricingSchema, forecastRangesSchema, forecastSampleSchema,
 } from "@praxis/contracts";
-import type { ForecastDimensions, ForecastIdentity, ForecastPricing, ForecastRanges, ForecastSample, TicketForecast } from "@praxis/contracts";
+import type { ForecastIdentity, TicketForecast } from "@praxis/contracts";
 import type { TicketForecasts } from "@praxis/state";
-
-export interface ForecastRequest {
-  identity: ForecastIdentity;
-  dimensions: ForecastDimensions;
-  samples: ForecastSample[];
-  basis: string;
-  /** Caller-supplied baseline is required if no complete comparable exists. */
-  baseline?: ForecastRanges;
-  pricing?: ForecastPricing;
-}
+import type { ForecastRequest } from "./models/ticket-forecast.model.js";
+export type { ForecastRequest } from "./models/ticket-forecast.model.js";
 
 /** Stable service API. Inputs are supplied by the caller; no provider rates are inferred. */
 export class TicketForecastService {

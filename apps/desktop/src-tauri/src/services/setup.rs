@@ -260,7 +260,7 @@ impl DesktopSetup {
             .resources
             .join("bin")
             .join(format!("node{}", std::env::consts::EXE_SUFFIX));
-        let script = self.resources.join("setup/desktop-setup.mjs");
+        let script = self.resources.join("setup/desktop/setup.mjs");
         if !executable.is_file() || !script.is_file() {
             return Err(IpcError::new(
                 IpcErrorCode::HostUnavailable,

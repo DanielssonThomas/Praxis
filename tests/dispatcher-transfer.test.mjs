@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { reviewDispatcherTransfer, applyDispatcherTransfer } from "../scripts/desktop-dispatcher-transfer.mjs";
+import { reviewDispatcherTransfer, applyDispatcherTransfer } from "../scripts/desktop/dispatcher-transfer.mjs";
 
 const scope = "selected-workspace";
 const role = (binding, dispatch) => ({ binding, incarnation: `${binding}:original`, state: "ready", idle: true, dispatch });

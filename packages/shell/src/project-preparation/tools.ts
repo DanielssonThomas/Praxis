@@ -5,9 +5,9 @@ import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { isWithin, readGitMetadata, rejectRedirects } from "../git-layout.js";
+import type { Manager, NpmPackageArg } from "./models/tools.model.js";
+export type { Manager, NpmPackageArg } from "./models/tools.model.js";
 
-export type Manager = "npm" | "pnpm";
-export type NpmPackageArg = (spec: string, directory: string) => { type: string; fetchSpec: string | null };
 export const qualified = { npm: "11.19.1", pnpm: "11.25.0" } as const;
 const execute = promisify(execFile);
 

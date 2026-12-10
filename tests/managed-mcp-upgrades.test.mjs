@@ -15,8 +15,8 @@ import { managerOwnerBinding } from "@praxis/mcp";
 import { defaultSettings } from "@praxis/settings";
 import { fenceIdleManagedMcpOperations, OperationalStore } from "@praxis/state";
 import { stampManagedMcpPackage } from "../apps/desktop/scripts/managed-mcp-build.mjs";
-import { managedKanbanEnvironment, managerHome, managerOrigin, newConnection, restoreDesktopConnection, writeAuthority } from "../scripts/desktop-setup-runtime.mjs";
-import { observeManagedMcp, withManagedMcpStartup } from "../scripts/desktop-setup-mcp.mjs";
+import { managedKanbanEnvironment, managerHome, managerOrigin, newConnection, restoreDesktopConnection, writeAuthority } from "../scripts/desktop/setup-runtime.mjs";
+import { observeManagedMcp, withManagedMcpStartup } from "../scripts/desktop/setup-mcp.mjs";
 import { stopProcess, until } from "./runtime/hermes-fixture.mjs";
 
 async function listen(t, handler) {
@@ -120,8 +120,8 @@ async function fixtureHermesRuntime(home) {
 
 async function exerciseWindowsOwner(home, child, state, root, key) {
   const helper = join(home, "hermes-managed-mcp-owner.py");
-  await cp(resolve("scripts/hermes-managed-mcp-owner.py"), helper);
-  await writeFile(join(home, "hermes-dispatcher-transfer.py"), `from contextlib import contextmanager
+  await cp(resolve("scripts/hermes/managed-mcp-owner.py"), helper);
+  await writeFile(join(home, "dispatcher-transfer.py"), `from contextlib import contextmanager
 from pathlib import Path
 import os
 class Board:

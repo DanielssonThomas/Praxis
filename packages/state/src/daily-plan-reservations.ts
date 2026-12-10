@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { eventIdSchema } from '@praxis/contracts';
 import { z } from 'zod';
+import type { Scope, ResourceReason, Holding, WaitReason } from "./models/daily-plan-reservations.model.js";
 
 const name = z.string().min(1).refine(s => s.trim() === s && !s.includes('\0'));
 const scopeSchema = z.strictObject({ paths: z.array(name).min(1), contracts: z.array(name).optional(),
@@ -30,9 +31,7 @@ export function planResourceScope(scope?: PlanResourceScope) {
   return { paths: (paths as string[]).sort(), locks: [...locks as string[], ...(paths as string[]).filter(p => lockName.test(p))].sort(),
     contracts: [...scope.contracts ?? []].sort(), migrations: [...scope.migrations ?? []].sort(), tests: [...scope.exclusiveTests ?? []].sort() };
 }
-type Scope = NonNullable<ReturnType<typeof planResourceScope>>;
 const overlap = (a: string, b: string) => a === '.' || b === '.' || a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
-type ResourceReason = { code: 'contract-verification' | 'exclusive-test' | 'migration' | 'lockfile' | 'path'; resource: string };
 export function planResourceConflict(a: Scope, b: Scope, sameRepo: boolean, active: boolean): ResourceReason | undefined {
   const common = (x: string[], y: string[]) => x.find(v => y.includes(v));
   let resource = common(a.contracts, b.contracts);
@@ -69,7 +68,6 @@ const nativeSchema = z.strictObject({ card: z.string().regex(/^t_[a-f0-9]{8,64}$
 const proofSchema = z.strictObject({ disposition: z.enum(['no-start', 'completed']), evidenceId: eventIdSchema, native: nativeSchema.optional() })
   .refine(proof => !proof.native || proof.disposition === 'completed');
 type Proof = z.infer<typeof proofSchema>;
-type Holding = { request: ReservationRequest; phase: 'reserved' | 'uncertain' };
 type Reconciled = { request: ReservationRequest; phase: 'reconciled'; proof: Proof };
 type Reservation = Holding | Reconciled;
 const rows = `SELECT payload, phase, disposition, evidence_id, receipt FROM daily_plan_reservation
@@ -81,7 +79,6 @@ function decode(row: Row): Reservation {
     disposition: row.disposition, evidenceId: row.evidence_id, ...(row.receipt && { native: JSON.parse(row.receipt) }),
   }) } : { request, phase: row.phase };
 }
-type WaitReason = ResourceReason['code'] | 'capacity' | 'budget' | 'identity-conflict' | 'ticket';
 type Decision = { status: 'reserved' | 'uncertain'; reservation: Holding } | { status: 'reconciled'; reservation: Reconciled }
   | { status: 'waiting'; reason: { code: WaitReason; resource: string; blocker?: string } };
 const waiting = (code: WaitReason, resource: string, blocker?: string): Decision => ({ status: 'waiting', reason: { code, resource, ...(blocker && { blocker }) } });

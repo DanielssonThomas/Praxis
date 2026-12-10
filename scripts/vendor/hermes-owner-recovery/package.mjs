@@ -15,7 +15,7 @@ const reviewSources = new Map([
   [checkoutModule, "checkout-identity.py"], [archiveModule, "settled-archive.py"], [messageModule, "worker-message.py"],
   ["praxis_owner_stop.py", "worker-stop.py"], ["praxis_owner_stop_control.py", "worker-stop-control.py"],
 ]);
-const helperSource = new URL("../../hermes-triage-recovery.py", import.meta.url);
+const helperSource = new URL("../../hermes/triage-recovery.py", import.meta.url);
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 const normalizedSource = async (file) => (await readFile(new URL(file, import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 
@@ -25,7 +25,8 @@ export async function stageConditionalTriageOwner(setup) {
   for (const file of ["package.mjs", "pin.json", "retained-owner-7.json", "owner-extension.py", "worker-stop-reclaim.py", ...reviewSources.values()]) {
     await copyFile(new URL(file, import.meta.url), join(owner, file));
   }
-  await copyFile(helperSource, join(setup, "hermes-triage-recovery.py"));
+  await mkdir(join(setup, "hermes"), { recursive: true });
+  await copyFile(helperSource, join(setup, "hermes", "triage-recovery.py"));
 }
 
 // The caller owns a fresh extraction of the archive verified by the managed installer.

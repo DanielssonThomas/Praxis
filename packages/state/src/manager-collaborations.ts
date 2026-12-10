@@ -1,49 +1,25 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { EventId, WorkspaceId } from "@praxis/contracts";
-
-export type CollaborationPreferences = { enabled: boolean; capacity: number };
-export type CollaborationRole = { id: string; name: string; objective: string; ownedPaths: string[] };
-export type CollaborationPlan = {
-  id: string;
-  workspaceId: WorkspaceId;
-  inputDigest: string;
-  repositoryId: string;
-  checkoutId: string;
-  checkoutIdentity: string;
-  base: string;
-  revision: string;
-  objective: string;
-  acceptance: string[];
-  coordinator: CollaborationRole;
-  workers: CollaborationRole[];
-};
-export type CollaborationEntryKind = "fact" | "decision" | "message" | "evidence";
-export type CollaborationEntry = { kind: CollaborationEntryKind; text: string; recordedAt: string };
-export type CollaborationChange = { path: string; mode: string | null; object: string | null };
-export type CollaborationHandoff = {
-  runId: string;
-  nativeTaskId: string;
-  commit: string;
-  sourceIdentity: string;
-  changes: CollaborationChange[];
-  entries: CollaborationEntry[];
-};
-export type CollaborationAttemptScope = {
-  planId: string;
-  roleId: string;
-  number: number;
-  shared: CollaborationEntry[];
-  integration?: { requestId: EventId; handoff: CollaborationHandoff }[];
-};
-export type CollaborationAttempt = {
-  requestId: EventId;
-  planId: string;
-  roleId: string;
-  number: number;
-  phase: "requested" | "reserved" | "failed" | "settled";
-  handoff?: CollaborationHandoff;
-  detail?: string;
-};
+import type {
+  CollaborationPreferences,
+  CollaborationPlan,
+  CollaborationEntry,
+  CollaborationHandoff,
+  CollaborationAttemptScope,
+  CollaborationAttempt,
+  AttemptRow,
+} from "./models/manager-collaborations.model.js";
+export type {
+  CollaborationPreferences,
+  CollaborationRole,
+  CollaborationPlan,
+  CollaborationEntryKind,
+  CollaborationEntry,
+  CollaborationChange,
+  CollaborationHandoff,
+  CollaborationAttemptScope,
+  CollaborationAttempt,
+} from "./models/manager-collaborations.model.js";
 
 export class ManagerCollaborationError extends Error {
   constructor(readonly code: "collaboration_disabled" | "collaboration_scope" | "collaboration_capacity", message: string) {
@@ -81,8 +57,6 @@ export function initializeManagerCollaborations(database: DatabaseSync): void {
     ) STRICT;
   `);
 }
-
-type AttemptRow = Omit<CollaborationAttempt, "handoff" | "detail"> & { handoff: string | null; detail: string | null };
 const attemptFields = "request_id AS requestId, plan_id AS planId, role_id AS roleId, number, phase, handoff, detail";
 function decodeAttempt({ handoff, detail, ...row }: AttemptRow): CollaborationAttempt {
   return { ...row, ...(handoff && { handoff: JSON.parse(handoff) as CollaborationHandoff }), ...(detail && { detail }) };

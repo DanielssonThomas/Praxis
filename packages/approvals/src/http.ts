@@ -7,7 +7,7 @@ import { mcpAuthoritySchema } from "@praxis/mcp";
 import { OperationalStore, OperationalStoreError } from "@praxis/state";
 import { z } from "zod";
 import { ApprovalError, ApprovalService } from "./index.js";
-import type { TaskDelegation } from "./index.js";
+import type { TaskDelegation } from "./models/approvals.model.js";
 
 const inspectInput = z.strictObject({ requestId: eventIdSchema });
 const route = "/api/activity";

@@ -6,11 +6,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const installer = fileURLToPath(new URL("../scripts/install-hermes-worker.mjs", import.meta.url));
+const installer = fileURLToPath(new URL("../scripts/hermes/install-worker.mjs", import.meta.url));
 const linux = { skip: process.platform !== "linux" || process.arch !== "x64" };
 
 test("managed reporting requires one installed token, one physical owner and the expected worker connector", async (t) => {
-  const { installedWorkerReporting } = await import('../scripts/desktop-setup-profiles.mjs');
+  const { installedWorkerReporting } = await import('../scripts/desktop/setup-profiles.mjs');
   const { home, profileHome } = await fixture(t);
   const sibling = join(home, 'profiles', 'another');
   await Promise.all([profileHome, sibling].map(path => mkdir(path, { recursive: true })));

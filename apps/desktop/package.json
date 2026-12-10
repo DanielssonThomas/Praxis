@@ -10,7 +10,7 @@
     "check:composition": "node scripts/check-composition.mjs",
     "check:rust": "node scripts/check-rust.mjs",
     "package:native": "node scripts/package-native.mjs",
-    "test": "node --test \"src/app/**/*.browser.mjs\""
+    "test": "node --test \"src/app/**/*.browser.mjs\" \"src/libs/**/*.browser.mjs\""
   },
   "dependencies": {
     "@angular/common": "21.2.26",

@@ -1,7 +1,7 @@
 import { computed, effect, inject, Injectable, signal, untracked } from "@angular/core";
 import { HostLaunchService } from "./host-launch.service";
 import { DesktopBridge } from "./desktop-bridge.service";
-import type { ScopeAccess, SelectedWorkspace, WorkspaceScope } from "./workspace-operator.model";
+import type { ScopeAccess, SelectedWorkspace, WorkspaceScope } from "./models/workspace-operator.model";
 
 @Injectable({ providedIn: "root" })
 export class WorkspaceOperatorService {

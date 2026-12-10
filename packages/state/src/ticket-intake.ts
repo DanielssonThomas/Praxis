@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { ticketIntakeRequestSchema, type ImportTarget, type ImportPreview, type TicketIntakeRequest } from "@praxis/contracts";
 import type { ProviderInvestigations } from "./provider-investigation.js";
+import type { Row, FirstTicketRow, JiraImportProof } from "./models/ticket-intake.model.js";
 
 export function initializeIntake(db: DatabaseSync) {
   db.exec(`CREATE TABLE IF NOT EXISTS ticket_intakes (
@@ -17,10 +18,6 @@ export function initializeIntake(db: DatabaseSync) {
     receipt TEXT NOT NULL UNIQUE REFERENCES ticket_intakes(id)
   ) STRICT`);
 }
-
-type Row = { id: string; board: string; source: string | null; native_id: string | null; confirmed: number; payload: string };
-type FirstTicketRow = Row & { request: string };
-type JiraImportProof = { sourceKey: string; issueId: string; verify(): boolean };
 export class TicketIntakeLedger {
   constructor(private db: DatabaseSync, private transaction: <T>(fn: () => T) => T,
     private investigations: ProviderInvestigations, private selected: () => string | undefined) {}

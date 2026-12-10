@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import { eventIdSchema, sessionIdSchema, workspaceIdSchema } from "@praxis/contracts";
-import type { EventId, SessionId, WorkerQuestionScope, WorkspaceId } from "@praxis/contracts";
+import type { EventId, WorkspaceId } from "@praxis/contracts";
 import { reviewedWorkerMessageText } from "@praxis/hermes-runtime";
-import type { WorkerReviewManager } from "@praxis/state";
 import { z } from "zod";
-import type { McpGrant } from "./index.js";
+export type {
+  RequestPreparedWorkerReview,
+  ManagedQuestionTools,
+} from "./models/prepared-worker-review.model.js";
 
 const operation = z.enum(["message", "stop"]);
 const workspaceOperations = z.strictObject({
@@ -27,16 +29,6 @@ export const preparedWorkerReviewInput = z.discriminatedUnion("kind", [
   z.strictObject({ ...target, kind: z.literal("stop") }),
 ]);
 export type PreparedWorkerReviewInput = z.infer<typeof preparedWorkerReviewInput>;
-export type RequestPreparedWorkerReview = (input: PreparedWorkerReviewInput, manager: WorkerReviewManager,
-  authorize: () => void) => Promise<{ requestId: EventId; status: "pending" } | undefined>;
-
-export type ManagedQuestionTools = {
-  bind(grant: McpGrant, sessionId: SessionId): WorkerQuestionScope | undefined;
-  readScope(grant: McpGrant, workspaceId: WorkspaceId, sessionId: SessionId):
-    Promise<{ scope: WorkerQuestionScope; current(): boolean } | undefined>;
-  delivery(questionId: EventId): "unresolved" | "queued" | "worker_acknowledged";
-  mayAcknowledge(grant: McpGrant, sessionId: SessionId, replyId: EventId): boolean;
-};
 
 export function workerReplyAcknowledgementId(replyId: EventId) {
   return eventIdSchema.parse("event_worker_answer_" + createHash("sha256").update(replyId).digest("hex"));

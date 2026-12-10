@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import {
   contractVersion, eventSchema, githubIssueReferenceSchema, githubRepositorySchema, taskSchema, ticketIntakeRequestSchema,
 } from "@praxis/contracts";
-import type { GitHubIssueReference, ImportTarget, Task, TaskId, TicketIntakeReceipt, TicketIntakeRequest } from "@praxis/contracts";
+import type { GitHubIssueReference, ImportTarget, TaskId, TicketIntakeReceipt, TicketIntakeRequest } from "@praxis/contracts";
 import {
   archiveReceipt, digestArchiveAdmission, digestPreparedAdmission, hermesEnvironment, HermesTriageOwner, matchesArchiveReceipt,
   digestReviewedMessage, matchesMessageReceipt, workerMessageReceipt,
@@ -18,6 +18,21 @@ import { OperationalStoreError } from "@praxis/state";
 import type { OperationalStore } from "@praxis/state";
 import { z } from "zod";
 import { inspectNativeWorktree, inspectNativeWorktrees, type NativeWorktreeScope } from "./worktree-observer.js";
+import type {
+  NativeTask,
+  KanbanProjection,
+  ErrorCode,
+  ReviewedWorkerRuntime,
+  VerifyJiraImport,
+  GitHubIssueExample,
+} from "./models/kanban.model.js";
+export type {
+  KanbanTask,
+  KanbanProjection,
+  ReviewedWorkerRuntime,
+  VerifyJiraImport,
+  GitHubIssueExample,
+} from "./models/kanban.model.js";
 
 export type { HermesArchiveAdmission, HermesPreparedAdmission } from "@praxis/hermes-runtime";
 
@@ -31,13 +46,6 @@ const nativeRowSchema = z.object({
   assignee: z.string().nullish(),
 });
 type NativeRow = z.infer<typeof nativeRowSchema>;
-type NativeTask = { nativeId: string; task: Task; status: string; assignee: string | null };
-export type KanbanTask = NativeTask & { links: GitHubIssueReference[] };
-export interface KanbanProjection {
-  tasks: KanbanTask[];
-  provider: { available: true } | { available: false; reason: string };
-}
-type ErrorCode = "invalid_input" | "not_found" | "unavailable" | "unauthorized" | "unsupported";
 
 export class KanbanError extends Error {
   constructor(readonly code: ErrorCode, message: string, options?: ErrorOptions) {
@@ -49,8 +57,6 @@ export class KanbanError extends Error {
 function hash(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
-
-export type ReviewedWorkerRuntime = { executable: string; releaseRoot: string; current(): Promise<boolean> };
 
 export class HermesKanban {
   readonly #executable: string;
@@ -326,9 +332,6 @@ export function ticketIntakeBody({ requirements, source }: TicketIntakeRequest) 
   return source ? `${requirements}\n\nSource: ${JSON.stringify(source)}` : requirements;
 }
 
-export type VerifyJiraImport = (target: ImportTarget, confirm: boolean) =>
-  Promise<Parameters<OperationalStore["ticketIntake"]["reserve"]>[2]>;
-
 function fromAtlassianSignIn(source: ImportTarget["source"] | undefined): source is Extract<ImportTarget["source"], { provider: "jira" }> {
   return source?.provider === "jira" && source.connection === "atlassian_mcp";
 }
@@ -415,15 +418,6 @@ const githubReceipt = z.object({
 const githubOrigin = "https://api.github.com";
 const maxProviderBytes = 2 * 1024 * 1024;
 const sampleLimit = 5;
-
-export type GitHubIssueExample = {
-  issueId?: string;
-  title?: string;
-  reference: GitHubIssueReference;
-  body?: string;
-  labels: string[];
-  state: "open" | "closed" | null;
-};
 
 function issueExample(repository: string, value: unknown): GitHubIssueExample | undefined {
   const receipt = githubReceipt.safeParse(value);

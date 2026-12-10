@@ -6,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { rejectRedirects } from "../git-layout.js";
+import type { Request } from "./models/helper.model.js";
 
 const reply = z.discriminatedUnion("state", [
   z.strictObject({ state: z.literal(["registered", "started", "waiting", "verifying", "verified", "closed"]) }),
@@ -13,11 +14,6 @@ const reply = z.discriminatedUnion("state", [
   z.strictObject({ state: z.literal("failed"), reason: z.string().max(64) }),
 ]);
 type Reply = z.infer<typeof reply>;
-type Request =
-  | { command: "register"; closure: { path: string; nonce: string } }
-  | { command: "start"; execution: { checkout: string; node: string; manager: string; startScript: string; verifyScript: string;
-    port: number } }
-  | { command: "observe" | "verify" | "close" };
 const limit = 8_192;
 const nativePath = promisify(realpath.native);
 

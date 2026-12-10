@@ -6,9 +6,8 @@ import type { NativeWorktreeObservation } from "@praxis/hermes-runtime";
 import { workerDispatchScope } from "@praxis/state";
 import type { OperationalStore } from "@praxis/state";
 import { z } from "zod";
+import type { Board, Worktree, WorkspaceWorkerAction, WorkspaceWorkerSummary } from "./models/workspace-workers.model.js";
 
-type Worktree = ReturnType<OperationalStore["workerWorktrees"]["list"]>[number]["record"];
-type Board = { home: string; slug: string; identity: string };
 const nativeCardId = /^t_[a-f0-9]{8,64}$/;
 const pageSize = 20;
 export const cardStatus = z.enum(["triage", "todo", "ready", "running", "scheduled", "blocked", "review", "done", "archived"]);
@@ -83,7 +82,7 @@ function unsubmitted({ record, approvalState }: WorkerScope) {
     (approvalState === "approved" || approvalState === "uncertain");
 }
 
-function summary(store: OperationalStore, scope: WorkerScope) {
+function summary(store: OperationalStore, scope: WorkerScope): WorkspaceWorkerSummary {
   const { record, task, session, cardId } = scope;
   return { taskId: task.id, sessionId: session.id, name: store.workerName(task, session),
     ticket: store.linkedTaskIssue(task.id), cardId, dispatch: record.dispatch, retention: record.retention,
@@ -162,9 +161,10 @@ export function inspectWorkspaceWorker(store: OperationalStore, board: Board, se
   const current = workerScope(store, selected.id, board, row.record);
   if (!current) return;
   const { record, enrollment, workLocation, approvalId, approvalState, approvalRecordedAt } = current;
+  const currentAction: WorkspaceWorkerAction = { preparation: record.preparation, dispatch: record.dispatch };
   if (unsubmitted(current)) return { ...summary(store, current), workspaceId: selected.id, workload: "active",
     assignment: { requestId: record.requestId, approvalId, approvalState, approvalRecordedAt, ownerBinding: "unbound" },
-    currentAction: { preparation: record.preparation, dispatch: record.dispatch },
+    currentAction,
     scope: { access: "read_only" }, runtime: { kind: "hermes-kanban", provenance: "unavailable", status: "unknown",
       reason: "The approved worker has not been submitted to Hermes." } };
   if (!current.currentOwner && !exactObservation(current, live)) return;
@@ -173,7 +173,7 @@ export function inspectWorkspaceWorker(store: OperationalStore, board: Board, se
     assignment: { requestId: record.requestId, approvalId, approvalState, approvalRecordedAt,
       ownerBinding: current.currentOwner ? "current" : "previous_verified",
       profile: enrollment.profile.name, model: enrollment.profile.model, revision: record.source.revision, branch: record.branch },
-    currentAction: { preparation: record.preparation, dispatch: record.dispatch,
+    currentAction: { ...currentAction,
       verification: observed.runId && record.result?.runId === observed.runId ? record.result.status : undefined },
     scope: { access: "read_only", ownedPaths: enrollment.ownedPaths, workLocation },
     runtime: observed };

@@ -46,7 +46,7 @@ node="$host/bin/node"
   done
   cat "$host/setup/vendor/hermes-agent-importers/PIN"
   (cd "$host/setup" && shasum -a 256 axiom/axiom-bundle.json vendor/hermes-agent-importers/{PIN,importer.py,sync.py})
-  "$node" --input-type=module - "$host/setup/desktop-setup-policy.mjs" <<'JS'
+  "$node" --input-type=module - "$host/setup/desktop/setup-policy.mjs" <<'JS'
 import { pathToFileURL } from "node:url";
 const { bundledPolicy, policyInstalled } = await import(pathToFileURL(process.argv[2]));
 if (!await policyInstalled(bundledPolicy)) throw new Error("Bundled Axiom verification failed");

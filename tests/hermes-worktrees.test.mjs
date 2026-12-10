@@ -12,7 +12,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { OperationalStore } from "@praxis/state";
 import { HermesRuntime } from "@praxis/hermes-runtime";
-import { hermesPackageReleaseRoot, hermesPython, resolveHermesExecutable } from "../scripts/desktop-setup-hermes.mjs";
+import { hermesPackageReleaseRoot, hermesPython, resolveHermesExecutable } from "../scripts/desktop/setup-hermes.mjs";
 import { providerFixture, stopProcess, until } from "./runtime/hermes-fixture.mjs";
 
 const exec = promisify(execFile);

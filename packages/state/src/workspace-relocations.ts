@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { relocationDetailsSchema, relocationPlanSchema } from "@praxis/contracts";
-import type { RelocationDetails, RelocationPlan, RelocationStatus, WorkspaceId } from "@praxis/contracts";
+import type { RelocationDetails, RelocationPlan, WorkspaceId } from "@praxis/contracts";
+import type { PlanRow } from "./models/workspace-relocations.model.js";
 
 export class WorkspaceRelocationConflict extends Error {}
 
@@ -25,19 +26,6 @@ export function initializeWorkspaceRelocations(database: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS workspace_relocation_workspace ON workspace_relocation(workspace_id, sequence DESC);
   `);
 }
-
-type PlanRow = {
-  id: string;
-  digest: string;
-  details: string;
-  status: RelocationStatus;
-  message: string | null;
-  owner_pid: number | null;
-  owner_token: string | null;
-  child_pid: number | null;
-  source_key: string;
-  destination_key: string;
-};
 
 function plan(row: PlanRow): RelocationPlan {
   return relocationPlanSchema.parse({

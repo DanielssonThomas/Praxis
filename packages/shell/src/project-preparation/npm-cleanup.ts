@@ -2,9 +2,7 @@ import { lstat, realpath, rmdir, statfs, unlink } from "node:fs/promises";
 import { dirname, join, parse } from "node:path";
 import { gitDirectoryAnchor, isWithin, rejectRedirects } from "../git-layout.js";
 import { absentNpmInstall, captureNpmInventory, identifyNpmEntry, npmInstallDirectory } from "./npm-inventory.js";
-
-type Inventory = Awaited<ReturnType<typeof captureNpmInventory>>;
-type Entry = Inventory["entries"][number];
+import type { Inventory, Entry } from "./models/npm-cleanup.model.js";
 
 function sameEntry(current: Entry, expected: Entry) {
   return current.kind === expected.kind && current.identity === expected.identity && current.logicalBytes === expected.logicalBytes;

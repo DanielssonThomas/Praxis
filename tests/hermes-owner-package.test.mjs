@@ -36,7 +36,7 @@ test("desktop installer stages the exact reviewed Hermes worker-message inputs",
     assert.equal(await stagedSha256(join(stagedOwner, "worker-stop.py")), pin.sourceSha256["praxis_owner_stop.py"]);
     assert.equal(await stagedSha256(join(stagedOwner, "worker-stop-control.py")), pin.sourceSha256["praxis_owner_stop_control.py"]);
     assert.match(await readFile(join(stagedOwner, "worker-stop-reclaim.py"), "utf8"), /stop_reservation_active/);
-    assert.equal(await stagedSha256(join(directory, "hermes-triage-recovery.py")), pin.helperSha256);
+    assert.equal(await stagedSha256(join(directory, "hermes", "triage-recovery.py")), pin.helperSha256);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

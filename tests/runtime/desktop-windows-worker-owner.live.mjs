@@ -14,7 +14,7 @@ const upstream = process.env.PRAXIS_TEST_WINDOWS_UPSTREAM_HERMES;
 const enabled = process.platform === "win32" && Boolean(reviewed && upstream);
 
 test("Setup distinguishes the verified Windows worker owner from a compatible upstream Hermes", { skip: !enabled }, async () => {
-  const { inspectHermesWorkerRuntime } = await import("../../scripts/desktop-setup-hermes.mjs");
+  const { inspectHermesWorkerRuntime } = await import("../../scripts/desktop/setup-hermes.mjs");
   const setup = dirname(dirname(dirname(dirname(reviewed))));
   assert.deepEqual(await inspectHermesWorkerRuntime(setup, { binary: upstream, ready: true }), { status: "unavailable" });
   assert.deepEqual(await inspectHermesWorkerRuntime(setup, { binary: reviewed, ready: true }), { status: "active" });
@@ -42,7 +42,7 @@ test("approved Windows Setup stages an owner beside a prepared connection and ca
   const config = defaultSettings();
   await writeFile(settings, JSON.stringify({ ...config, policy: { ...config.policy, axiomEnabled: false } }));
   await writeFile(join(source, "config.yaml"), `model:\n  default: ${model}\n  provider: custom\n  base_url: http://127.0.0.1:${provider.address().port}/v1\n`);
-  const entrypoint = fileURLToPath(new URL("../../scripts/desktop-setup.mjs", import.meta.url));
+  const entrypoint = fileURLToPath(new URL("../../scripts/desktop/setup.mjs", import.meta.url));
   const setup = (managed, args, selection) => new Promise((resolve, reject) => {
     const fetchFixture = process.env.PRAXIS_TEST_WINDOWS_HERMES_FETCH_FIXTURE;
     const flags = fetchFixture ? ["--import", fetchFixture] : [];
@@ -99,8 +99,8 @@ test("Setup retains a previously signed owner.7 stage without approving it as th
   const destination = dirname(folder);
   const state = { binary: "fixture-manager.exe", prepared: true, managerProfile: "praxis-manager",
     manager: { port: 24562 }, operatorToken: randomBytes(32).toString("base64url") };
-  const runtime = await import("../../scripts/desktop-setup-hermes.mjs");
-  const receipts = await import("../../scripts/desktop-setup-runtime-destination.mjs");
+  const runtime = await import("../../scripts/desktop/setup-hermes.mjs");
+  const receipts = await import("../../scripts/desktop/setup-runtime-destination.mjs");
   const review = await receipts.reviewWorkerRuntimeDestination(root, state, destination);
   const { archiveSource: _, ...reviewed } = await receipts.approveWorkerRuntimeDestination(root, state, review.approval);
   const receipt = receipts.externalRuntimeStageRecord(root, state, reviewed, folder, binary);

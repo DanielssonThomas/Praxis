@@ -2,9 +2,18 @@ import { createHash, randomUUID } from "node:crypto";
 import { sessionIdSchema } from "@praxis/contracts";
 import type { SessionId } from "@praxis/contracts";
 import { HermesRuntimeError, manualGuidanceSchema } from "@praxis/hermes-runtime";
-import type { HermesAssignment, HermesRuntime } from "@praxis/hermes-runtime";
+import type { HermesAssignment } from "@praxis/hermes-runtime";
 import type { OperationalStore, SessionControlState } from "@praxis/state";
 import { z } from "zod";
+import type {
+  ManualState,
+  NativeProof,
+  ControlRuntime,
+  LoadControlBinding,
+  ControlBinding,
+  SessionControlView,
+} from "./models/session-control.model.js";
+export type { ControlBinding, SessionControlView } from "./models/session-control.model.js";
 
 const session = { sessionId: sessionIdSchema };
 const commands = z.discriminatedUnion("operation", [
@@ -12,22 +21,6 @@ const commands = z.discriminatedUnion("operation", [
   z.strictObject({ ...session, operation: z.literal("guide"), text: manualGuidanceSchema }),
   z.strictObject({ ...session, operation: z.literal("return") }),
 ]);
-type ManualState = Extract<SessionControlState, { mode: "manual" }>;
-type NativeProof = "delivered" | "recorded";
-type ControlRuntime = Pick<HermesRuntime, "guidanceReady" | "guidanceBaseline" | "steerAssignment" | "reconcileGuidance">;
-type LoadControlBinding = (id: SessionId) => Promise<ControlBinding | undefined>;
-
-export interface ControlBinding {
-  assignment: HermesAssignment;
-  enabled: boolean;
-}
-export interface SessionControlView {
-  mode: "read_only" | "manual" | "automated_write";
-  canTakeover: boolean;
-  canGuide: boolean;
-  canReturn: boolean;
-  guidance: "none" | "pending" | "uncertain" | NativeProof;
-}
 
 export class SessionControlError extends Error {
   constructor(readonly status: number, message: string) {
