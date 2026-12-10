@@ -169,12 +169,12 @@ export function inspectWorkspaceWorker(store: OperationalStore, board: Board, se
       reason: "The approved worker has not been submitted to Hermes." } };
   if (!current.currentOwner && !exactObservation(current, live)) return;
   const observed = runtime(board, current, live);
+  currentAction.verification = observed.runId && record.result?.runId === observed.runId ? record.result.status : undefined;
   return { ...summary(store, current), workspaceId: selected.id, workload: store.workerWorktrees.workload(record, live),
     assignment: { requestId: record.requestId, approvalId, approvalState, approvalRecordedAt,
       ownerBinding: current.currentOwner ? "current" : "previous_verified",
       profile: enrollment.profile.name, model: enrollment.profile.model, revision: record.source.revision, branch: record.branch },
-    currentAction: { ...currentAction,
-      verification: observed.runId && record.result?.runId === observed.runId ? record.result.status : undefined },
+    currentAction,
     scope: { access: "read_only", ownedPaths: enrollment.ownedPaths, workLocation },
     runtime: observed };
 }
