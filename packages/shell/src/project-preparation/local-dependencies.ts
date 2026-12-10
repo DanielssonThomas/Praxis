@@ -1,9 +1,9 @@
 import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { isWithin, rejectRedirects } from "../git-layout.js";
-import type { NpmPackageArg } from "./tools.js";
+import type { NpmPackageArg } from "./models/tools.model.js";
+import type { ObjectData } from "./models/local-dependencies.model.js";
 
-type ObjectData = Record<string, unknown>;
 const isRecord = (value: unknown): value is ObjectData => Boolean(value && typeof value === "object" && !Array.isArray(value));
 const mapping = (value: unknown): ObjectData => isRecord(value) ? value : {};
 const dependencyGroups = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];

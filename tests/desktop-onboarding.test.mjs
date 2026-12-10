@@ -10,11 +10,11 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { parse } from "yaml";
 import { defaultSettings } from "@praxis/settings";
-import { hermesPython, resolveHermesExecutable } from "../scripts/desktop-setup-hermes.mjs";
-import { detectHermesCodexSignIn, hostedModelCatalog, selectedSetupProfiles, setupProviderOptions } from "../scripts/desktop-setup-providers.mjs";
-import * as setupProviders from "../scripts/desktop-setup-providers.mjs";
-import { prepareManagerAccess, restoreDesktopConnection } from "../scripts/desktop-setup-runtime.mjs";
-import { approveAgentImport, inspectAgentImport, withApprovedAgentImport } from "../scripts/desktop-setup-import.mjs";
+import { hermesPython, resolveHermesExecutable } from "../scripts/desktop/setup-hermes.mjs";
+import { detectHermesCodexSignIn, hostedModelCatalog, selectedSetupProfiles, setupProviderOptions } from "../scripts/desktop/setup-providers.mjs";
+import * as setupProviders from "../scripts/desktop/setup-providers.mjs";
+import { prepareManagerAccess, restoreDesktopConnection } from "../scripts/desktop/setup-runtime.mjs";
+import { approveAgentImport, inspectAgentImport, withApprovedAgentImport } from "../scripts/desktop/setup-import.mjs";
 
 const execute = promisify(execFile);
 
@@ -159,7 +159,7 @@ test("a missing managed hosted credential keeps the two model selections availab
 test("an explicit connection update writes both existing profiles or restores the previous pair", async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-profile-update-")));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
-  const { recoverOwnedProfileConnections, updateOwnedProfileConnections } = await import("../scripts/desktop-setup-profiles.mjs");
+  const { recoverOwnedProfileConnections, updateOwnedProfileConnections } = await import("../scripts/desktop/setup-profiles.mjs");
   const profiles = await Promise.all(["manager", "worker"].map(async (role) => {
     const directory = join(root, role);
     await mkdir(directory);
@@ -195,7 +195,7 @@ test("an explicit connection update writes both existing profiles or restores th
       return rename(source, destination);
     };
     syncBuiltinESMExports();
-    const { updateOwnedProfileConnections } = await import(${JSON.stringify(new URL("../scripts/desktop-setup-profiles.mjs", import.meta.url).href)});
+    const { updateOwnedProfileConnections } = await import(${JSON.stringify(new URL("../scripts/desktop/setup-profiles.mjs", import.meta.url).href)});
     await updateOwnedProfileConnections(root, ${JSON.stringify(profiles)}, async () => {});
   `;
   await assert.rejects(execute(process.execPath, ["--input-type=module", "--eval", child]), { code: 83 });
@@ -232,7 +232,7 @@ test("an explicit connection update writes both existing profiles or restores th
 test("an edit during final profile verification cannot settle the approved profile pair", async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-profile-settlement-")));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
-  const { updateOwnedProfileConnections, profileConnectionReceipt } = await import("../scripts/desktop-setup-profiles.mjs");
+  const { updateOwnedProfileConnections, profileConnectionReceipt } = await import("../scripts/desktop/setup-profiles.mjs");
   const profiles = await Promise.all(["manager", "worker"].map(async (role) => {
     const directory = join(root, role);
     await mkdir(directory);
@@ -260,7 +260,7 @@ test("approved Setup recovers an empty marker left before an interrupted owner p
   await writeFile(lock, "");
   const abandoned = new Date(Date.now() - 60_000);
   await utimes(lock, abandoned, abandoned);
-  const child = execFile(process.execPath, ["scripts/desktop-setup.mjs", "apply", "--approved"], {
+  const child = execFile(process.execPath, ["scripts/desktop/setup.mjs", "apply", "--approved"], {
     env: {
       SystemRoot: process.env.SystemRoot, PATH: "", HOME: directory, USERPROFILE: directory, LOCALAPPDATA: directory,
       HERMES_HOME: directory, PRAXIS_MANAGED_HOME: managed, PRAXIS_CONFIG_FILE: config,
@@ -333,7 +333,7 @@ test("simultaneous stale recovery cannot remove a newly acquired Setup claim", {
   function apply(childName) {
     return new Promise((resolve, reject) => {
       const child = execFile(process.execPath, [
-        "--import", pathToFileURL(preload).href, "scripts/desktop-setup.mjs", "apply", "--approved",
+        "--import", pathToFileURL(preload).href, "scripts/desktop/setup.mjs", "apply", "--approved",
       ], {
         env: {
           SystemRoot: process.env.SystemRoot, PATH: "", HOME: directory, USERPROFILE: directory, LOCALAPPDATA: directory,
@@ -427,7 +427,7 @@ test("setup finds installed CLIs and real Hermes configuration without exposing 
     OPENAI_API_KEY: "openai-env-fixture", ANTHROPIC_API_KEY: "",
   };
   const inspect = async () => {
-    const { stdout, stderr } = await execute(process.execPath, ["scripts/desktop-setup.mjs", "inspect"], { env });
+    const { stdout, stderr } = await execute(process.execPath, ["scripts/desktop/setup.mjs", "inspect"], { env });
     for (const key of ["hermes-key-fixture", "openai-env-fixture"]) {
       assert.ok(!stdout.includes(key) && !stderr.includes(key));
     }
@@ -476,7 +476,7 @@ test("setup offers the shared Hermes Codex sign-in separately from API keys and 
   const refreshToken = "fixture-codex-refresh";
   const credentials = { access_token: accessToken, refresh_token: refreshToken };
   const inspect = async (hermesHome = home) => {
-    const result = await execute(process.execPath, ["scripts/desktop-setup.mjs", "inspect"],
+    const result = await execute(process.execPath, ["scripts/desktop/setup.mjs", "inspect"],
       { env: { ...env, HERMES_HOME: hermesHome } });
     for (const token of [accessToken, refreshToken]) assert.ok(!result.stdout.includes(token) && !result.stderr.includes(token));
     return JSON.parse(result.stdout);
@@ -596,7 +596,7 @@ test("first-run inspection reports bundled Node and leaves setup untouched until
     HOME: home, USERPROFILE: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home,
     PRAXIS_MANAGED_HOME: managed, PRAXIS_HERMES_BIN: join(home, "missing-hermes"), PATH: "",
   };
-  const setup = (...args) => execute(process.execPath, ["scripts/desktop-setup.mjs", ...args], { env: environment });
+  const setup = (...args) => execute(process.execPath, ["scripts/desktop/setup.mjs", ...args], { env: environment });
   const inventory = JSON.parse((await setup("inspect")).stdout);
   assert.equal(inventory.nodeVersion, process.versions.node);
   assert.equal(inventory.hermesVersion, null);
@@ -626,7 +626,7 @@ test("inspection accepts verified Hermes releases at or above 0.23.5", { skip: p
     ["0.23.4", false], ["0.23.5-rc.1+build.1", false],
   ]) {
     await writeFile(launcher, `#!/bin/sh\nprintf '%s\\n' 'Hermes Agent v${version}'\n`, { mode: 0o700 });
-    const { stdout } = await execute(process.execPath, ["scripts/desktop-setup.mjs", "inspect"], { env });
+    const { stdout } = await execute(process.execPath, ["scripts/desktop/setup.mjs", "inspect"], { env });
     const inventory = JSON.parse(stdout);
     assert.equal(inventory.hermesVersion, version);
     assert.equal(inventory.hermesReady, ready, `Hermes ${version} readiness`);
@@ -652,7 +652,7 @@ test("inspection identifies unstamped portable Hermes releases by their pinned a
     await mkdir(bin, { recursive: true });
     await writeFile(binary, "#!/bin/sh\nprintf '%s\\n' 'Hermes Agent vunknown'\n", { mode: 0o700 });
     await writeFile(join(managed, "hermes-runtime.json"), JSON.stringify({ binary }));
-    const { stdout } = await execute(process.execPath, ["scripts/desktop-setup.mjs", "inspect"], { env });
+    const { stdout } = await execute(process.execPath, ["scripts/desktop/setup.mjs", "inspect"], { env });
     const inventory = JSON.parse(stdout);
     assert.equal(inventory.hermesVersion, version);
     assert.equal(inventory.hermesReady, ready);
@@ -678,7 +678,7 @@ test("inspection reports Hermes install metadata when an isolated version probe 
   };
   for (const [displayVersion, updateRequired] of [["0.23.4+1.g6ebd6d7", true], ["0.23.5", false], ["0.23.10", false]]) {
     await writeFile(join(checkout, "install-stamp.json"), JSON.stringify({ schemaVersion: 2, displayVersion }));
-    const { stdout } = await execute(process.execPath, ["scripts/desktop-setup.mjs", "inspect"], { env });
+    const { stdout } = await execute(process.execPath, ["scripts/desktop/setup.mjs", "inspect"], { env });
     const inventory = JSON.parse(stdout);
     assert.equal(inventory.hermesVersion, displayVersion);
     assert.equal(inventory.hermesReady, false, "install metadata alone does not qualify a launcher for reuse");
@@ -735,7 +735,7 @@ test("desktop Setup previews and durably declines import before provisioning", a
     PRAXIS_MANAGED_HOME: managed, PRAXIS_CONFIG_FILE: config, PRAXIS_HERMES_BIN: join(directory, "missing-hermes"),
   };
   async function setup(action, request) {
-    const child = execFile(process.execPath, ["scripts/desktop-setup.mjs", action, ...(request ? ["--approved"] : [])], { env });
+    const child = execFile(process.execPath, ["scripts/desktop/setup.mjs", action, ...(request ? ["--approved"] : [])], { env });
     async function collect(stream) {
       let text = "";
       for await (const chunk of stream) text += chunk;

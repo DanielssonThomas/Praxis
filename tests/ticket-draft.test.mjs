@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ticketIntent, previewTicket } from '../apps/desktop/src/app/ui/ticket-intake/ticket-draft.model.ts';
+import { ticketIntent, previewTicket } from '../apps/desktop/src/libs/ui/ticket-intake/ticket-draft.ts';
 
 test('Manager ticket intent does not consume questions or delegation', () => {
   assert.equal(ticketIntent('/ticket Fix rendering'), 'Fix rendering');

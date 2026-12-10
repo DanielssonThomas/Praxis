@@ -12,7 +12,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { defaultSettings } from "@praxis/settings";
 import { OperationalStore } from "@praxis/state";
-import { ManagerConversation } from "../packages/shell/dist/manager-conversation.js";
+import { ManagerConversation } from "../packages/shell/dist/manager/conversation.js";
 
 const token = "workspace-registry-fixture-operator";
 const digest = createHash("sha256").update(token).digest("hex");
@@ -117,7 +117,7 @@ test("native desktop status admits an established existing checkout while first-
     process.env.PRAXIS_HERMES_API_KEY = "fixture-hermes";
     registerHooks({
       resolve(specifier, context, next) {
-        if (!specifier.endsWith("/setup/desktop-setup-runtime.mjs")) return next(specifier, context);
+        if (!specifier.endsWith("/setup/desktop/setup-runtime.mjs")) return next(specifier, context);
         const source = "export const restoreDesktopConnection = () => ({ enrollWorkspace: true, ready: async () => true, renderManagerSkill: async () => null });";
         return { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(source) };
       },

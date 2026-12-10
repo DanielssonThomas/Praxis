@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 export * from "./worktree-observer.js";
 export { digestPreparedAdmission, HermesTriageOwner } from "./triage-owner.js";
-export type { HermesPreparedAdmission, HermesTriageAdmission } from "./triage-owner.js";
+export type { HermesPreparedAdmission, HermesTriageAdmission } from "./models/triage-owner.model.js";
 export { archiveReceipt, digestArchiveAdmission, matchesArchiveReceipt } from "./settled-archive.js";
 export type { HermesArchiveAdmission, HermesArchiveReceipt } from "./settled-archive.js";
 export { digestReviewedStop } from "./worker-stop.js";
@@ -24,6 +24,14 @@ import { createParser } from "eventsource-parser";
 import { z } from "zod";
 import { RunActions } from "./run-actions.js";
 import type { HermesRunAction } from "./run-actions.js";
+import type {
+  Capability,
+  HermesCapabilities,
+  HermesOutputCursor,
+  RunInspection,
+  RuntimeErrorCode,
+} from "./models/hermes-runtime.model.js";
+export type { HermesCapabilities, HermesOutputCursor } from "./models/hermes-runtime.model.js";
 
 export function hermesEnvironment(home: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
@@ -98,39 +106,6 @@ const transcriptSchema = z.object({
 });
 const steerOpen = "[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once at this position; not tool output and not a new delivery when replayed from conversation history]\n";
 const steerClose = "\n[/OUT-OF-BAND USER MESSAGE]";
-
-type Capability = { available: true } | { available: false; reason: string };
-export interface HermesCapabilities {
-  submission: Capability;
-  inspection: Capability;
-  stop: Capability;
-  liveOutput: Capability;
-  manualGuidance: Capability;
-  kanban: Capability;
-}
-
-export interface HermesOutputCursor {
-  runId: string;
-  seq: number;
-  output: RuntimeOutput;
-  truncated: boolean;
-  tools?: RunActions;
-}
-
-interface RunInspection {
-  snapshot: RuntimeSessionSnapshot;
-  usage: Usage;
-}
-
-type RuntimeErrorCode =
-  | "invalid_input"
-  | "invalid_response"
-  | "unauthorized"
-  | "unsupported"
-  | "assignment_mismatch"
-  | "not_found"
-  | "native_refused"
-  | "unavailable";
 
 export class HermesRuntimeError extends Error {
   constructor(readonly code: RuntimeErrorCode, message: string, options?: ErrorOptions) {

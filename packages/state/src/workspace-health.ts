@@ -3,6 +3,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import type { WorkspaceId, WorkspaceRecord } from "@praxis/contracts";
 import { z } from "zod";
+import type { Scope, ObservationStatus, Row } from "./models/workspace-health.model.js";
 
 export const systemHealthCheckIdSchema = z.enum([
   "manager", "workers", "provider", "board", "repositories", "worktrees", "approvals", "metering", "sync",
@@ -20,9 +21,6 @@ const snapshotSchema = z.array(healthCheckSchema).length(checkIds.length)
   .refine(checks => checks.every(({ id }, index) => id === checkIds[index]));
 
 export type SystemHealthCheck = z.infer<typeof healthCheckSchema>;
-type Scope = { workspaceId: WorkspaceId; binding: string };
-type ObservationStatus = "never_observed" | "stale" | "unavailable" | "observed";
-type Row = { binding: string; captured_ms: number; checks: string };
 const freshnessSeconds = 300;
 
 function missing(status: Exclude<ObservationStatus, "observed">, ids: CheckId[], capturedAt: number | null = null, ageSeconds: number | null = null) {

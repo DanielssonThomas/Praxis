@@ -3,18 +3,14 @@ import { lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { eventSchema, type Event } from "@praxis/contracts";
-import type { ManagedDelegation } from "./manager-delegations.js";
-import type { WorkerWorktreeRecord } from "./worker-worktrees.js";
-
-type WorktreeScope = { key: string; path: string; branch: string; assignee: string };
-type AdoptionReceipt = Pick<NonNullable<WorkerWorktreeRecord["adoption"]>, "operation" | "digest" | "approval" | "intakeKey">;
-type HandoffCandidate = WorktreeScope & (
-  { kind: "ended-worker"; card: string; run: string; adoption?: AdoptionReceipt } | { kind: "pre-submit"; ownerPid: number }
-);
-type Handoff = { board: string; intakeBoard?: string;
-  proveAndRetire(candidates: HandoffCandidate[], independentlyOwnedCards: string[] | undefined): Promise<boolean> | boolean;
-};
-type WorkerRow = { id: string; request_id: string; task_id: string; session_id: string; path: string; payload: string };
+import type { ManagedDelegation } from "./models/manager-delegations.model.js";
+import type { WorkerWorktreeRecord } from "./models/worker-worktrees.model.js";
+import type {
+  WorktreeScope,
+  HandoffCandidate,
+  Handoff,
+  WorkerRow,
+} from "./models/managed-mcp-upgrade.model.js";
 
 const candidateLimit = 64;
 const digest = /^[a-f0-9]{64}$/;

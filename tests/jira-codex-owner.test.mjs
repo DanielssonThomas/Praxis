@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { win32 } from "node:path";
-import { resolveJiraCodex } from "../scripts/desktop-jira-codex.mjs";
+import { resolveJiraCodex } from "../scripts/desktop/jira-codex.mjs";
 
 const windowsApps = "C:\\Program Files\\WindowsApps";
 const family = "OpenAI.Codex_2p2nqsd0c76g0";

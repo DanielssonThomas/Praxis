@@ -2,12 +2,8 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { WorkspaceId } from "@praxis/contracts";
-import type { OperationalStore } from "@praxis/state";
 import type { KnowledgeSnapshot, ProjectFact } from "./project-knowledge.js";
-
-type Registry = OperationalStore["workspaces"];
-type RegisteredCheckout = NonNullable<ReturnType<Registry["registeredCheckout"]>>;
-type Repositories = ReturnType<Registry["repositoriesFor"]>;
+import type { Registry, RegisteredCheckout, Repositories } from "./models/project-knowledge-source.model.js";
 
 const limit = 2 * 1024 * 1024;
 const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";

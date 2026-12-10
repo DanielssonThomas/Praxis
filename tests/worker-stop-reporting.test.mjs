@@ -9,8 +9,8 @@ import { digestReviewedStop } from "@praxis/hermes-runtime";
 import { createPraxisMcpServer, workerReviewGrantDigest } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
 import { HermesWorktreeService } from "../packages/shell/dist/hermes-worktrees.js";
-import { WorkerStopReview } from "../packages/shell/dist/worker-stop-review.js";
-import { managerReviewFence } from "../packages/shell/dist/worker-review-scope.js";
+import { WorkerStopReview } from "../packages/shell/dist/worker/stop-review.js";
+import { managerReviewFence } from "../packages/shell/dist/worker/review-scope.js";
 
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const actorId = "principal_worktree_fixture";

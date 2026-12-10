@@ -4,8 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, fstatSync, lstatSync, openSync, opendirSync, readSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import type { OperationalStore } from '@praxis/state';
-type WorkerWorktreeRecord = Parameters<OperationalStore['workerWorktrees']['reserve']>[0];
+import type { WorkerWorktreeRecord, Copy } from "./models/worker-checkpoint.model.js";
 
 const hash = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
 function plain(path: string) {
@@ -32,7 +31,6 @@ function bytes(path: string, limit: number) {
 function portable(part: string) {
   return /^[a-z0-9_@.+ -]{1,160}$/i.test(part) && !/[. ]$/.test(part) && !/^(?:\.git|aux|con|prn|nul|com\d|lpt\d)(?:\.|$)/i.test(part);
 }
-type Copy = (path: string, data: Buffer) => void;
 export function checkpointInput(root: string, base: Map<string,string>, owned?: readonly string[], copy?: Copy, provisioned: readonly string[] = []) {
   plain(root);
   const scan = (emit?: Copy) => {

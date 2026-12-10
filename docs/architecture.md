@@ -6,6 +6,12 @@ Praxis ships an Angular application in a Tauri desktop window. The [desktop deve
 
 The existing Node.js 24 host listens on loopback and owns credentials, execution authority and operational storage. Angular renders local state and uses the desktop bridge to request host operations. Hermes runs separately and owns orchestration, dispatch and native session lifecycles. The [Hermes runtime adapter](hermes-runtime.md) maps native run identifiers and capabilities into Praxis session snapshots. Closing Praxis leaves independently running Hermes work active.
 
+## Source layout
+
+Repository-level Desktop setup and integration scripts live in `scripts/desktop`, and Hermes profile installers, assets, and helpers live in `scripts/hermes`. `scripts/worker` contains the worker application and browser helpers. The prepared-checkout runner and its native qualification files keep their documented paths because the host checks for them in existing worktrees. `scripts/vendor` owns the pinned upstream and qualification sources. Native packaging keeps the Desktop and Hermes directories together under `host/setup`, with launchers at the existing installed profile commands.
+
+The Node host in `packages/shell/src` groups Manager, Jira, daily planning, Codex delegation, worker, and workspace code by domain. Browser asset modules keep their stable `/assets` paths. TypeScript packages define named contracts under the owning `models` directory and re-export their public contracts from package entry points. Schema-derived types stay with their schemas.
+
 ## Shared contracts
 
 `@praxis/contracts` is the canonical owner of Praxis task, session, event, action, approval and usage record identities. All records carry an explicit schema version. Record kinds use distinct ID prefixes with opaque, case-sensitive suffixes. References use the same parsers as the records they identify. Adapter IDs stay external and are mapped to stable Praxis IDs by the owning integration. Runtime schemas validate record shape and typed references. Storage and service owners verify that referenced records exist and that actions are authorized.

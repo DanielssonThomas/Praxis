@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { lstat, opendir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { GitLayoutError, isWithin, readGitLayout, rejectRedirects, type GitIssue } from "./git-layout.js";
+import { GitLayoutError, isWithin, readGitLayout, rejectRedirects } from "./git-layout.js";
+import type { DiscoveryCandidate, Issue } from "./models/repository-discovery.model.js";
+export type { DiscoveryCandidate } from "./models/repository-discovery.model.js";
 
 const maxDepth = 16;
 const maxEntries = 20_000;
@@ -9,13 +11,6 @@ const maxCandidates = 160;
 export const maxEvidencePaths = 100;
 const maxPathBytes = 4_096;
 const ignored = new Set(["node_modules", "bower_components", ".venv", "__pycache__", "target", ".next", "dist"]);
-
-export type DiscoveryCandidate = {
-  key: string; group: string; label: string; path: string; linked: boolean; parent: string | null;
-  repositoryAnchor: string | null; checkoutAnchor: string | null; remoteKey: string | null; remoteLabel: string | null;
-  checkoutRootAnchor: string;
-};
-type Issue = { path: string; reason: GitIssue | "limit" | "generated" | "managed" | "unsupported_path" };
 
 export function startRepositoryScan(requested: readonly string[], managed: readonly string[], signal: AbortSignal,
   retained?: { scannedRoots: readonly string[]; candidates: readonly DiscoveryCandidate[] }) {

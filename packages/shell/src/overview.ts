@@ -1,6 +1,7 @@
-import type { OverviewPane, OverviewProjection } from "./overview-server.js";
-import type { SessionControlView } from "./session-control.js";
+import type { OverviewPane, OverviewProjection } from "./models/overview-server.model.js";
+import type { SessionControlView } from "./models/session-control.model.js";
 import { workerStatus } from "./work-card.js";
+import type { PaneId, PaneElements, PaneControls } from "./models/overview.model.js";
 
 const view = document.querySelector<HTMLElement>('[data-view="overview"]')!;
 const auth = document.querySelector<HTMLFormElement>("#overview-auth")!;
@@ -9,31 +10,6 @@ const lock = document.querySelector<HTMLButtonElement>("#overview-lock")!;
 const status = document.querySelector<HTMLParagraphElement>("#overview-status")!;
 const association = document.querySelector<HTMLParagraphElement>("#overview-association")!;
 const grid = document.querySelector<HTMLElement>("#overview-grid")!;
-
-type PaneId = OverviewPane["session"]["id"];
-interface PaneElements {
-  card: HTMLElement;
-  title: HTMLHeadingElement;
-  ticket: HTMLParagraphElement;
-  status: HTMLParagraphElement;
-  focus: HTMLParagraphElement;
-  output: HTMLPreElement;
-  expansion: HTMLDivElement;
-  details: HTMLParagraphElement;
-  controls: PaneControls;
-  button: HTMLButtonElement;
-}
-interface PaneControls {
-  mode: HTMLParagraphElement;
-  feedback: HTMLParagraphElement;
-  take: HTMLButtonElement;
-  return: HTMLButtonElement;
-  form: HTMLFormElement;
-  text: HTMLTextAreaElement;
-  send: HTMLButtonElement;
-  busy: boolean;
-  view?: SessionControlView;
-}
 const panes = new Map<PaneId, PaneElements>();
 let expanded: PaneId | undefined;
 let token: string | undefined;

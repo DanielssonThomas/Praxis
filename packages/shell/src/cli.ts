@@ -10,30 +10,33 @@ import type { ReviewedWorkerRuntime } from "@praxis/kanban";
 import { readTicketEstimate } from "./ticket-forecast-queue.js";
 import { readSettings, settingsPath } from "@praxis/settings";
 import { serveSettings } from "@praxis/settings/http";
-import { CodexDelegationError, codexDelegationFromEnv } from "./codex-delegation.js";
-import { hermesWorktreesFromEnv, type ReadHeldJiraAdmission } from "./hermes-worktrees.js";
-import { managerForegroundFromEnv } from "./manager-foreground.js";
-import { ManagerBriefing } from "./manager-briefing.js";
-import { dispatcherTransferRoutes, type DesktopDispatcherTransfer } from "./manager-dispatcher-transfer.js";
-import type { ManagedManagerActivation } from "./manager-foreground.js";
-import { createDailyPlanDelegation, managerDelegationRoutesFromEnv } from "./manager-delegation.js";
-import type { WorkerProfileAuthority } from "./manager-delegation.js";
-import { readManagerInitSettings } from "./manager-onboarding.js";
-import type { ManagerInitDependencies } from "./manager-onboarding.js";
-import type { RenderManagerSkill } from "./manager-skill-command.js";
+import { CodexDelegationError, codexDelegationFromEnv } from "./codex-delegation/index.js";
+import { hermesWorktreesFromEnv } from "./hermes-worktrees.js";
+import type { ReadHeldJiraAdmission } from "./models/hermes-worktrees.model.js";
+import { managerForegroundFromEnv } from "./manager/foreground.js";
+import { ManagerBriefing } from "./manager/briefing.js";
+import { dispatcherTransferRoutes } from "./manager/dispatcher-transfer.js";
+import type { DesktopDispatcherTransfer } from "./manager/models/dispatcher-transfer.model.js";
+import type { ManagedManagerActivation } from "./manager/models/foreground.model.js";
+import { createDailyPlanDelegation, managerDelegationRoutesFromEnv } from "./manager/delegation.js";
+import type { WorkerProfileAuthority } from "./manager/models/delegation.model.js";
+import { readManagerInitSettings } from "./manager/onboarding.js";
+import type { ManagerInitDependencies } from "./manager/models/onboarding.model.js";
+import type { RenderManagerSkill } from "./manager/models/skill-command.model.js";
 import { overviewRoutesFromEnv } from "./overview-server.js";
 import { reportsRoutesFromEnv } from "./reports-server.js";
-import { workspaceRoutesFromEnv } from "./workspaces.js";
-import { providerInvestigationRoutesFromEnv } from "./provider-investigation.js";
+import { workspaceRoutesFromEnv } from "./workspace/index.js";
+import { providerInvestigationRoutesFromEnv } from "./provider-investigation/index.js";
 import { managerKnowledgeBriefing, projectKnowledgeRoutesFromEnv } from "./project-knowledge.js";
 
 import { desktopSystemHealth } from "./system-health.js";
 import { desktopPresentationRoutes } from "./desktop-presentation.js";
-import { mirrorChanges } from "./jira-investigation.js";
-import { verifyJiraMcpIntake, type LoadJiraMcpImport } from "./jira-mcp-import.js";
+import { mirrorChanges } from "./jira/investigation.js";
+import { verifyJiraMcpIntake } from "./jira/mcp-import.js";
+import type { LoadJiraMcpImport } from "./jira/models/mcp-import.model.js";
 
-import type { ManagerWorkspaceAccess } from "./manager-resources.js";
-import type { ProveSharedManagerReview } from "./worker-review-scope.js";
+import type { ManagerWorkspaceAccess } from "./manager/models/resources.model.js";
+import type { ProveSharedManagerReview } from "./worker/models/review-scope.model.js";
 
 const desktopLaunch = process.env.PRAXIS_DESKTOP_HOST === "1";
 const desktopConnection: {
@@ -49,7 +52,7 @@ const desktopConnection: {
   dispatcherTransfer?: DesktopDispatcherTransfer;
   reviewedWorkerRuntime?(): ReviewedWorkerRuntime | null | undefined;
 } | undefined = desktopLaunch && process.env.PRAXIS_MANAGED_HOME
-  ? await import(new URL("../../setup/desktop-setup-runtime.mjs", import.meta.url).href)
+  ? await import(new URL("../../setup/desktop/setup-runtime.mjs", import.meta.url).href)
     .then(({ restoreDesktopConnection }) => restoreDesktopConnection(process.env.PRAXIS_MANAGED_HOME, mirrorChanges))
     .catch(() => undefined)
   : undefined;
@@ -63,7 +66,7 @@ const managerMemoryChoice = () => readManagerInitSettings(config).memory.enabled
 const codex = await codexDelegationFromEnv();
 const managedHome = process.env.PRAXIS_MANAGED_HOME;
 const loadJiraMcp: LoadJiraMcpImport | undefined = desktopLaunch && managedHome ? async () => {
-  const { readDesktopJiraImport } = await import(new URL("../../setup/desktop-jira-import.mjs", import.meta.url).href);
+  const { readDesktopJiraImport } = await import(new URL("../../setup/desktop/jira-import.mjs", import.meta.url).href);
   return readDesktopJiraImport(managedHome);
 } : undefined;
 const providerInvestigation = providerInvestigationRoutesFromEnv(loadJiraMcp);

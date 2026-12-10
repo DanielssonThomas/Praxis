@@ -74,7 +74,7 @@ with _dispatch_tick_lock(Path(sys.argv[1])) as held:
 def main():
     if os.name != "nt":
         raise RuntimeError("The dispatcher lock is qualified only on Windows.")
-    helper = Path(__file__).resolve().parents[2] / "scripts" / "hermes-dispatcher-transfer.py"
+    helper = Path(__file__).resolve().parents[2] / "scripts" / "hermes" / "dispatcher-transfer.py"
     with tempfile.TemporaryDirectory(prefix="praxis-dispatch-admission-") as directory:
         home = Path(directory).resolve(strict=True)
         os.environ["HERMES_HOME"] = str(home)

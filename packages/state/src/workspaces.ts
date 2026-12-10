@@ -7,7 +7,8 @@ import {
 import { randomUUID } from "node:crypto";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { initializeWorkspaceRepositories, WorkspaceRepositories, WorkspaceRepositoryConflict, type RepositoryChoice } from "./workspace-repositories.js";
+import { initializeWorkspaceRepositories, WorkspaceRepositories, WorkspaceRepositoryConflict } from "./workspace-repositories.js";
+import type { RepositoryChoice } from "./models/workspace-repositories.model.js";
 import { initializeWorkspaceRelocations, WorkspaceRelocations } from "./workspace-relocations.js";
 import { initializeWorkspaceStorage, WorkspaceStorage } from "./workspace-storage.js";
 import { WorkspaceHealth } from "./workspace-health.js";

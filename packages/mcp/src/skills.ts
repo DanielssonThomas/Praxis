@@ -4,6 +4,8 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { eventIdSchema, sessionIdSchema, taskIdSchema } from "@praxis/contracts";
 import { z } from "zod";
+import type { PublishedSkill, Validator, Write } from "./models/skills.model.js";
+export type { PublishedSkill } from "./models/skills.model.js";
 
 export const skillIdSchema = z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
 const findingKeySchema = z.string().max(80)
@@ -76,15 +78,9 @@ export const decideProposalInputSchema = z.strictObject({
 );
 
 export type SkillSelection = z.infer<typeof skillSelectionSchema>;
-export interface PublishedSkill extends SkillSelection {
-  markdown: string;
-  digest: string;
-}
 type Proposal = z.infer<typeof proposedSkillSchema>;
 type Draft = z.infer<typeof draftSchema>;
 type Decision = z.infer<typeof decideProposalSchema>;
-type Validator = (skill: PublishedSkill, evaluation: SkillEvaluation) => void | Promise<void>;
-type Write = "inserted" | "duplicate";
 type SkillDecisionReceipt = { findingKey: string; revision: number; decision: Decision["decision"]; skill?: SkillSelection; write: Write };
 type WorkflowCommit = (write: () => SkillDecisionReceipt) => SkillDecisionReceipt | Promise<SkillDecisionReceipt>;
 

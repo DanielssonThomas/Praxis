@@ -2,11 +2,9 @@ import { createHash } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import { lstat, opendir, readlink, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { OperationalStore } from "@praxis/state";
 import { gitDirectoryAnchor, isWithin, rejectRedirects } from "../git-layout.js";
+import type { Inventory, Entry } from "./models/npm-inventory.model.js";
 
-type Inventory = Parameters<OperationalStore["workerWorktrees"]["npmInstalls"]["record"]>[2];
-type Entry = Inventory["entries"][number];
 const limits = { entries: 49_000, depth: 32, names: 1_536_000, logicalBytes: 2 * 1_024 ** 3 };
 export const npmInstallDirectory = "node_modules";
 

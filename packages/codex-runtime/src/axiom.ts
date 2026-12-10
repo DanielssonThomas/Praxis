@@ -3,48 +3,11 @@ import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import type { Brief, AxiomProfile, AxiomModules } from "./models/axiom.model.js";
+export type { Brief, AxiomProfile } from "./models/axiom.model.js";
 
 const execute = promisify(execFile);
 const axiomRevision = "ef35e6f5fb881db878a9547f124f8c28a08b414e";
-
-interface PolicyIdentity {
-  version: string;
-  digest: string;
-  profiles: readonly { id: string; version: string }[];
-}
-
-export interface Brief {
-  id: string;
-  policy: PolicyIdentity;
-  ownedPaths: string[];
-  limits: { timeoutMs: number; maxAttempts: number; maxConcurrency: number };
-  requiredCapabilities: string[];
-}
-
-interface Bundle {
-  policy: PolicyIdentity;
-  instructions: string;
-  skills: string[];
-}
-
-export interface AxiomProfile {
-  program: string;
-  home: string;
-  userHome: string;
-  workspace: string;
-  environment: Record<string, string>;
-}
-
-interface AxiomModules {
-  contracts: { taskBriefSchema: { parse(value: unknown): Brief } };
-  adapter: {
-    buildCodexBundle(value: unknown): Promise<Bundle>;
-    configureCodexProfile(profile: AxiomProfile, action: "install", bundle: Bundle, signal: AbortSignal): Promise<void>;
-    observeCodexProfile(profile: AxiomProfile, signal: AbortSignal): Promise<{
-      discovered: boolean; selected: boolean; contexts: string[]; skills: string[];
-    }>;
-  };
-}
 
 export async function loadAxiom(root: string) {
   if (!isAbsolute(root)) throw new Error("Supply an absolute Axiom checkout path.");

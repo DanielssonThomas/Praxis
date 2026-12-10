@@ -4,10 +4,13 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { differentWindowsProcessBirth } from "./windows-process-identity.js";
+import type {
+  NativeWorktreeScope,
+  NativeRecovery,
+  NativeBlockedQuestion,
+} from "./models/worktree-observer.model.js";
+export type { NativeWorktreeScope, NativeBlockedQuestion } from "./models/worktree-observer.model.js";
 
-export type NativeWorktreeScope = { key: string; path: string; assignee: string; taskId?: string; adoption?: {
-  operation: string; digest: string; approval: string; card: string; intakeKey: string; branch: string;
-} };
 const nativeId = z.string().regex(/^t_[a-f0-9]{8,64}$/);
 const taskShape = z.object({
   id: nativeId, status: z.string(), assignee: z.string().nullable(), workspace_kind: z.string(),
@@ -41,13 +44,6 @@ export type NativeWorktreeObservation = {
   blockedQuestion?: NativeBlockedQuestion;
   collaboration?: z.infer<typeof collaborationShape>;
 };
-type NativeRecovery = { boardPath: string; title: string; body: string; reason: string;
-  blockKind: "needs_input" | "transient"; maxRetries: 1 | null };
-export type NativeBlockedQuestion = NativeRecovery & { claim: string } & (
-  { questionId: string; checkpoint?: never; blockLoop?: never } |
-  { questionId?: never; checkpoint: string; blockLoop?: never } |
-  { questionId: string; checkpoint?: never; blockLoop: true; previousRun?: number; blockRecurrences: number }
-);
 const handoffItems = z.array(z.string().trim().min(1).max(350).refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value))).max(8).optional();
 const collaborationShape = z.strictObject({ facts: handoffItems, decisions: handoffItems, messages: handoffItems, evidence: handoffItems });
 const collaborationMetadata = z.object({ praxisCollaboration: collaborationShape });

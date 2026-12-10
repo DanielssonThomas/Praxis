@@ -3,7 +3,8 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { runtimeOutputLimit } from "@praxis/contracts";
 import type { RuntimeOutput, RuntimeSessionStatus } from "@praxis/contracts";
 import { z } from "zod";
-import type { AxiomProfile } from "./axiom.js";
+import type { AxiomProfile } from "./models/axiom.model.js";
+import type { StopReason } from "./models/native.model.js";
 
 const stdoutLimit = 8 * 1024 * 1024;
 const nativeEvent = z.object({ type: z.string(), item: z.unknown().optional(), usage: z.unknown().optional() });
@@ -16,7 +17,6 @@ const workspaceOnlyConfig = [
   "-c", "sandbox_workspace_write.network_access=false",
 ];
 type NativeUsage = z.infer<typeof usageSchema>;
-type StopReason = "operator" | "deadline" | "output";
 
 export class CodexRun {
   status: RuntimeSessionStatus = "queued";

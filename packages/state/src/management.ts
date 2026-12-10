@@ -1,10 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import {
   contractVersion, eventIdSchema, eventSchema, runtimeOutputSchema, sessionIdSchema, sessionSchema, taskIdSchema, workerReportMessageSchema,
 } from "@praxis/contracts";
-import type { Event, RuntimeOutput, Session, Task, Usage } from "@praxis/contracts";
+import type { Event, Session } from "@praxis/contracts";
 import { z } from "zod";
+import type {
+  State,
+  ManagementEntry,
+  ManagementClaim,
+  Update,
+  Row,
+  Journal,
+} from "./models/management.model.js";
+export type { ManagementEntry, ManagementClaim } from "./models/management.model.js";
 
 export const managementWorkSchema = z.strictObject({
   id: eventIdSchema,
@@ -14,42 +23,6 @@ export const managementWorkSchema = z.strictObject({
   instruction: workerReportMessageSchema,
 });
 export type ManagementWork = z.infer<typeof managementWorkSchema>;
-type State = "queued" | "active" | "completed" | "escalated" | "held";
-
-export interface ManagementEntry {
-  work: ManagementWork;
-  session: Session;
-  state: State;
-  attempt: number;
-  failures: number;
-  startedAt: number;
-  runId?: string;
-  result?: RuntimeOutput;
-}
-
-export interface ManagementClaim extends ManagementEntry {
-  claim: string;
-}
-
-interface Update {
-  state: State;
-  availableAt: number;
-  failures?: number;
-  runId?: string;
-  result?: RuntimeOutput;
-  events?: readonly Event[];
-  usage?: Usage;
-}
-
-type Row = Record<string, SQLOutputValue>;
-interface Journal {
-  transaction<T>(write: () => T): T;
-  getTask(id: string): Task | undefined;
-  getSession(id: string): Session | undefined;
-  recordSession(session: Session): unknown;
-  recordUsage(usage: Usage): unknown;
-  appendEvent(event: Event): unknown;
-}
 
 export function initializeManagement(database: DatabaseSync): void {
   database.exec(`

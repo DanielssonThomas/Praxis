@@ -1,29 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { gunzipSync, gzipSync } from "node:zlib";
-
-export type WorkerNpmEntry = {
-  path: string;
-  kind: "directory" | "file" | "link";
-  identity: string;
-  logicalBytes?: number;
-  allocatedBytes?: number;
-};
-
-export type WorkerNpmInventory = {
-  version: 1;
-  rootIdentity: string;
-  logicalBytes: number;
-  allocatedBytes?: number;
-  entries: WorkerNpmEntry[];
-};
-
-type NpmCleanupOutcome = {
-  volume: string;
-  removedLogicalBytes: number;
-  removedAllocatedBytes?: number;
-  beforeFreeBytes?: number;
-  afterFreeBytes?: number;
-};
+import type { WorkerNpmInventory, NpmCleanupOutcome } from "./models/worker-npm-installs.model.js";
+export type { WorkerNpmEntry, WorkerNpmInventory } from "./models/worker-npm-installs.model.js";
 
 const removingWorker = `EXISTS (SELECT 1 FROM worker_worktree w WHERE w.id=worker_npm_install.worker_id AND w.revision=?
   AND json_extract(w.payload,'$.retention')='removing' AND json_extract(w.payload,'$.dispatch')='settled'

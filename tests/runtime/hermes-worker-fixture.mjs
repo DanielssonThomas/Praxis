@@ -12,7 +12,7 @@ import { HermesRuntime } from "@praxis/hermes-runtime";
 import { providerFixture, stopProcess, until } from "./hermes-fixture.mjs";
 
 const run = promisify(execFile);
-const installer = fileURLToPath(new URL("../../scripts/install-hermes-worker.mjs", import.meta.url));
+const installer = fileURLToPath(new URL("../../scripts/hermes/install-worker.mjs", import.meta.url));
 
 export async function startInstalledHermesWorker(t, { profile, endpoint, mcpKey, respond, customize }) {
   const binary = process.env.PRAXIS_HERMES_BIN;

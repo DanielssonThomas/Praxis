@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import * as mirror from "../scripts/desktop-jira-mirror.mjs";
+import * as mirror from "../scripts/desktop/jira-mirror.mjs";
 
 const board = "default";
 const cloudId = "fixture-cloud";
@@ -184,7 +184,7 @@ test("the CLI includes conflicting prepared and mirror receipts and retains both
   const partition = createHash("sha256").update(JSON.stringify([cloudId, root, board])).digest("hex");
   db.prepare("INSERT INTO sync VALUES (?, ?)").run(partition + ":linked:" + oldCard, JSON.stringify(issueId));
   db.close();
-  const command = fileURLToPath(new URL("../scripts/desktop-jira-mirror.mjs", import.meta.url));
+  const command = fileURLToPath(new URL("../scripts/desktop/jira-mirror.mjs", import.meta.url));
   const output = execFileSync(process.execPath, [command, "--preview", root], {
     encoding: "utf8", env: { ...process.env, ...adapters.env, PRAXIS_KANBAN_BOARD: board },
   });

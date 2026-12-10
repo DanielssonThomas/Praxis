@@ -2,24 +2,9 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import type { Reservation, Closure, Lease } from "./models/worker-applications.model.js";
+export type { WorkerApplicationReceipt } from "./models/worker-applications.model.js";
 
-export type WorkerApplicationReceipt = {
-  stage: "pre_assignment" | "post_work";
-  status: "waiting_capacity" | "starting" | "verifying" | "passed" | "failed" | "unavailable" | "interrupted";
-  detail: string;
-  sourceIdentity?: string;
-  inputDigest?: string;
-  artifactDirectory?: string;
-  verifiedPreview?: { anchor: string; sha256: string };
-  endpoint?: string;
-  cleanup?: "closed" | "unverified";
-  durationMs?: number;
-};
-
-type Reservation = { id: string; workerId: string; revision: number; sourceIdentity: string; inputDigest: string };
-type Closure = { path: string; nonce: string; anchor: string };
-type Lease = { id: string; ownerPid: number; helperPid: number | null; status: "active" | "releasing" | "closed" | "interrupted";
-  closurePath: string | null; closureNonce: string | null; closureAnchor: string | null };
 const leaseFields = `id, owner_pid AS ownerPid, helper_pid AS helperPid, status,
   closure_path AS closurePath, closure_nonce AS closureNonce, closure_anchor AS closureAnchor`;
 

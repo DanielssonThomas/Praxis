@@ -18,8 +18,8 @@ test("normal Setup retry streams signed historical archives across an empty inte
     binary: "installed-upstream-hermes.exe", managerProfile: "praxis-manager", manager: { port: 24562 }, prepared: true,
     operatorToken: randomBytes(32).toString("base64url"),
   };
-  const { reviewWorkerRuntimeDestination, approveWorkerRuntimeDestination, externalRuntimeStageRecord } = await import("../scripts/desktop-setup-runtime-destination.mjs");
-  const { stageHermesWorkerRuntime } = await import("../scripts/desktop-setup-hermes.mjs");
+  const { reviewWorkerRuntimeDestination, approveWorkerRuntimeDestination, externalRuntimeStageRecord } = await import("../scripts/desktop/setup-runtime-destination.mjs");
+  const { stageHermesWorkerRuntime } = await import("../scripts/desktop/setup-hermes.mjs");
   const { approval } = await reviewWorkerRuntimeDestination(setup, state, volume);
   const destination = await approveWorkerRuntimeDestination(setup, state, approval);
   const prior = join(volume, "hermes-runtime-aaaaaa"), empty = join(volume, "hermes-runtime-bbbbbb");
@@ -55,7 +55,7 @@ test("the approved runtime destination is tied to the exact physical folder and 
     operatorToken: randomBytes(32).toString("base64url"),
   };
   await writeFile(join(volume, "protected.txt"), "preserve the existing file");
-  const { reviewWorkerRuntimeDestination, approveWorkerRuntimeDestination } = await import("../scripts/desktop-setup-runtime-destination.mjs");
+  const { reviewWorkerRuntimeDestination, approveWorkerRuntimeDestination } = await import("../scripts/desktop/setup-runtime-destination.mjs");
   const review = await reviewWorkerRuntimeDestination(setup, state, volume);
   assert.equal(review.directory, volume);
   assert.match(review.availableBytes, /^[0-9]+$/);
@@ -89,8 +89,8 @@ test("the reviewed destination publishes and recovers the same verified cross-vo
   };
   const protectedFile = join(volume, "protected.txt");
   await writeFile(protectedFile, "preserve");
-  const { reviewWorkerRuntimeDestination, readExternalRuntimeStage } = await import("../scripts/desktop-setup-runtime-destination.mjs");
-  const { stageHermesWorkerRuntime, stagedHermesWorkerOwner } = await import("../scripts/desktop-setup-hermes.mjs");
+  const { reviewWorkerRuntimeDestination, readExternalRuntimeStage } = await import("../scripts/desktop/setup-runtime-destination.mjs");
+  const { stageHermesWorkerRuntime, stagedHermesWorkerOwner } = await import("../scripts/desktop/setup-hermes.mjs");
   const { approval } = await reviewWorkerRuntimeDestination(setup, state, volume);
   assert.ok(approval);
   const staged = await stageHermesWorkerRuntime(setup, undefined, { state, approval });
@@ -115,7 +115,7 @@ test("the explicit local archive review fails closed before it can authorize mis
     binary: "installed-upstream-hermes.exe", managerProfile: "praxis-manager", manager: { port: 24562 }, prepared: true,
     operatorToken: randomBytes(32).toString("base64url"),
   };
-  const { reviewWorkerRuntimeDestination, reviewWorkerRuntimeArchiveSource } = await import("../scripts/desktop-setup-runtime-destination.mjs");
+  const { reviewWorkerRuntimeDestination, reviewWorkerRuntimeArchiveSource } = await import("../scripts/desktop/setup-runtime-destination.mjs");
   const { approval } = await reviewWorkerRuntimeDestination(setup, state, volume);
   assert.equal(typeof reviewWorkerRuntimeArchiveSource, "function");
   await assert.rejects(reviewWorkerRuntimeArchiveSource(setup, state, approval, archives), /missing|verified/i);
@@ -139,9 +139,9 @@ test("the approved local archives stage the pinned runtime without release acqui
     operatorToken: randomBytes(32).toString("base64url"),
   };
   const names = ["hermes.tar.gz", "uv.zip", "python.tar.gz"];
-  const { windowsWorkerArchivePins, withVerifiedSetupArchive, downloadHermes } = await import("../scripts/desktop-setup-downloads.mjs");
-  const { reviewWorkerRuntimeDestination, reviewWorkerRuntimeArchiveSource } = await import("../scripts/desktop-setup-runtime-destination.mjs");
-  const { stageHermesWorkerRuntime, stagedHermesWorkerOwner } = await import("../scripts/desktop-setup-hermes.mjs");
+  const { windowsWorkerArchivePins, withVerifiedSetupArchive, downloadHermes } = await import("../scripts/desktop/setup-downloads.mjs");
+  const { reviewWorkerRuntimeDestination, reviewWorkerRuntimeArchiveSource } = await import("../scripts/desktop/setup-runtime-destination.mjs");
+  const { stageHermesWorkerRuntime, stagedHermesWorkerOwner } = await import("../scripts/desktop/setup-hermes.mjs");
   const { approval } = await reviewWorkerRuntimeDestination(setup, state, volume);
   const verified = await reviewWorkerRuntimeArchiveSource(setup, state, approval, archives);
   assert.deepEqual(verified.archiveFiles, names);

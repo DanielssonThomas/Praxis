@@ -152,7 +152,7 @@ test("the installed manager loads its policy and responds while an independent n
   const mcp = `http://127.0.0.1:${await start(installedMcp)}/mcp`;
 
   const runInstall = (...extra) => execute(process.execPath, [
-    "scripts/install-hermes-manager.mjs", "--hermes-bin", binary, "--hermes-home", home,
+    "scripts/hermes/install-manager.mjs", "--hermes-bin", binary, "--hermes-home", home,
     "--axiom-root", axiom, "--mcp-origin", mcp, ...extra,
   ], { env: nativeEnv, timeout: 30_000 });
   const setup = JSON.parse((await runInstall()).stdout);

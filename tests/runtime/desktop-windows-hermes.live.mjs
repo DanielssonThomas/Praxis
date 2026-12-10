@@ -7,9 +7,9 @@ import { isAbsolute, join, relative } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { defaultSettings } from "@praxis/settings";
-import { disableManagedAutoDecomposition } from "../../scripts/desktop-setup-manager-profile.mjs";
+import { disableManagedAutoDecomposition } from "../../scripts/desktop/setup-manager-profile.mjs";
 
-const setupScript = fileURLToPath(new URL("../../scripts/desktop-setup.mjs", import.meta.url));
+const setupScript = fileURLToPath(new URL("../../scripts/desktop/setup.mjs", import.meta.url));
 
 test("Windows Setup verifies Hermes 0.23.5 and reuses it for both profiles", {
   skip: process.platform !== "win32", timeout: 120_000,

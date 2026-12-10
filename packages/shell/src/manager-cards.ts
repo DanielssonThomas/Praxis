@@ -1,4 +1,4 @@
-import type { ManagerResource } from "./manager-resources.js";
+import type { ManagerResource } from "./manager/models/resources.model.js";
 import { taskCard, workerStatus } from "./work-card.js";
 
 function statusCard(title: string, text?: string): HTMLElement {

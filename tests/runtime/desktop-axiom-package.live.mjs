@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { bundleDesktopAxiom } from "../../scripts/desktop-setup-downloads.mjs";
+import { bundleDesktopAxiom } from "../../scripts/desktop/setup-downloads.mjs";
 
 test("packaging preserves the qualified Hermes inventory with automatic CRLF and an aliased staging path", async (t) => {
   const temporary = await mkdtemp(join(tmpdir(), "praxis-axiom-package-"));

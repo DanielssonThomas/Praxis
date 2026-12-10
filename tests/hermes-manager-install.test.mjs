@@ -4,8 +4,8 @@ import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { ensureProfile } from "../scripts/install-hermes-manager.mjs";
-import * as managerProfile from "../scripts/desktop-setup-manager-profile.mjs";
+import { ensureProfile } from "../scripts/hermes/install-manager.mjs";
+import * as managerProfile from "../scripts/desktop/setup-manager-profile.mjs";
 
 test("managed Manager skill setup installs /ticket for held intake", async (t) => {
   const profile = await mkdtemp(join(await realpath(tmpdir()), "praxis-ticket-profile-"));
@@ -37,7 +37,7 @@ test("manager installation rejects a nonlocal MCP endpoint before touching the p
   t.after(() => rm(directory, { recursive: true, force: true }));
   const home = join(directory, "hermes");
   const result = spawnSync(process.execPath, [
-    "scripts/install-hermes-manager.mjs", "--hermes-bin", join(directory, "hermes-bin"),
+    "scripts/hermes/install-manager.mjs", "--hermes-bin", join(directory, "hermes-bin"),
     "--hermes-home", home, "--axiom-root", join(directory, "axiom"),
     "--mcp-origin", "http://example.invalid/mcp",
   ], { encoding: "utf8" });

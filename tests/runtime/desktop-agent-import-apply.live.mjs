@@ -11,8 +11,8 @@ import { promisify } from "node:util";
 import { defaultSettings } from "@praxis/settings";
 import { parse, parseDocument } from "yaml";
 
-const setupScript = fileURLToPath(new URL("../../scripts/desktop-setup.mjs", import.meta.url));
-const importerModule = new URL("../../scripts/desktop-setup-import.mjs", import.meta.url).href;
+const setupScript = fileURLToPath(new URL("../../scripts/desktop/setup.mjs", import.meta.url));
+const importerModule = new URL("../../scripts/desktop/setup-import.mjs", import.meta.url).href;
 const run = promisify(execFile);
 const skillMarkdown = (name, body) => "---\nname: " + name + "\ndescription: An owned test fixture\n---\n\n" + body + "\n";
 

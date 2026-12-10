@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 export { fenceIdleManagedMcpOperations } from "./managed-mcp-upgrade.js";
 import { DailyPlanReservations, initializeDailyPlanReservations } from './daily-plan-reservations.js';
 import { DailyPlanJournal, initializeDailyPlanJournal } from "./daily-plan-journal.js";
-export type { DailyDecisionObservation, DailyPlanRevision } from "./daily-plan-journal.js";
+export type { DailyDecisionObservation, DailyPlanRevision } from "./models/daily-plan-journal.model.js";
 export { planResourceScope, planResourceConflict } from './daily-plan-reservations.js';
 export type { PlanResourceScope, ReservationRequest } from './daily-plan-reservations.js';
 import { ActivityOperations, initializeActivityOperations } from "./activity-operations.js";
@@ -35,31 +35,55 @@ export { TicketForecasts } from "./ticket-forecasts.js";
 import { initializeWorkspaces, WorkspaceRegistry, WorkspaceRegistryError } from "./workspaces.js";
 export { systemHealthCheckIdSchema } from "./workspace-health.js";
 export type { SystemHealthCheck } from "./workspace-health.js";
-import { initializeWorkerWorktrees, WorkerWorktrees, type WorkerCardAdoption } from "./worker-worktrees.js";
-export type { ManagedWorkerResult, WorkerArchiveRequest, WorkerMessageRequest, WorkerReviewManager, WorkerStopRequest } from "./worker-worktrees.js";
+import { initializeWorkerWorktrees, WorkerWorktrees } from "./worker-worktrees.js";
+import type { WorkerCardAdoption } from "./models/worker-worktrees.model.js";
+export type {
+  ManagedWorkerResult,
+  WorkerArchiveRequest,
+  WorkerMessageRequest,
+  WorkerReviewManager,
+  WorkerStopRequest,
+  WorkerWorktreeRecord,
+} from "./models/worker-worktrees.model.js";
 export { workerDispatchScope } from "./worker-worktrees.js";
 import { initializeProviderInvestigations, ProviderInvestigations, InvestigationStoreError } from "./provider-investigation.js";
 import { WorkspaceRelocationConflict } from "./workspace-relocations.js";
 import { initializeManagerDelegations, ManagerDelegations } from "./manager-delegations.js";
-import { initializeManagerResumes, ManagerResumes, type ManagerResume } from "./manager-resumes.js";
-export type { ManagerResume } from "./manager-resumes.js";
+import { initializeManagerResumes, ManagerResumes } from "./manager-resumes.js";
+import type { ManagerResume } from "./models/manager-resumes.model.js";
+export type { ManagerResume } from "./models/manager-resumes.model.js";
 import { initializeManagerCollaborations, ManagerCollaborations, ManagerCollaborationError } from "./manager-collaborations.js";
-import type { CollaborationEntry, CollaborationPlan, CollaborationPreferences } from "./manager-collaborations.js";
+import type {
+  CollaborationEntry,
+  CollaborationPlan,
+  CollaborationPreferences,
+} from "./models/manager-collaborations.model.js";
 export { ManagerCollaborationError } from "./manager-collaborations.js";
 export type {
-  CollaborationAttempt, CollaborationAttemptScope, CollaborationChange, CollaborationEntry, CollaborationHandoff,
-  CollaborationPlan, CollaborationPreferences, CollaborationRole,
-} from "./manager-collaborations.js";
-import type { ManagedDelegation, PreparedWorkerProfile } from "./manager-delegations.js";
+  CollaborationAttempt,
+  CollaborationAttemptScope,
+  CollaborationChange,
+  CollaborationEntry,
+  CollaborationHandoff,
+  CollaborationPlan,
+  CollaborationPreferences,
+  CollaborationRole,
+} from "./models/manager-collaborations.model.js";
+import type { ManagedDelegation, PreparedWorkerProfile } from "./models/manager-delegations.model.js";
+import type { StoredRecord, WriteResult, StoreErrorCode } from "./models/state.model.js";
+
 export { managementWorkSchema } from "./management.js";
-export type { HeldJiraAdmission, ManagedDelegation, ManagedWorkflowAdoption, PreparedWorkerProfile } from "./manager-delegations.js";
-export type { ManagementClaim, ManagementEntry, ManagementWork } from "./management.js";
+export type {
+  HeldJiraAdmission,
+  ManagedDelegation,
+  ManagedWorkflowAdoption,
+  PreparedWorkerProfile,
+} from "./models/manager-delegations.model.js";
+export type { ManagementWork } from "./management.js";
+export type { ManagementClaim, ManagementEntry } from "./models/management.model.js";
 export { WorkspaceRegistryError } from "./workspaces.js";
 export { InvestigationStoreError } from "./provider-investigation.js";
 export { WorkspaceRelocationConflict };
-
-type StoredRecord = Task | Session | Event | Usage;
-type WriteResult = "inserted" | "duplicate";
 export const workerReportPageSchema = z.strictObject({
   before: eventIdSchema.optional(),
   limit: z.int().min(1).max(20).default(10),
@@ -84,14 +108,6 @@ const controlStateSchema = z.discriminatedUnion("mode", [
   }),
 ]);
 export type SessionControlState = z.infer<typeof controlStateSchema>;
-type StoreErrorCode =
-  | "invalid_record"
-  | "identity_conflict"
-  | "policy_limit"
-  | "policy_stale"
-  | "missing_reference"
-  | "unsupported_version"
-  | "storage_failure";
 
 export class OperationalStoreError extends Error {
   constructor(readonly code: StoreErrorCode, message: string, options?: ErrorOptions) {

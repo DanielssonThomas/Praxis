@@ -5,8 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { gitDirectoryAnchor, rejectRedirects } from "../git-layout.js";
 import { PreparationInterrupted } from "./tools.js";
+import type { Entry } from "./models/cache.model.js";
 
-type Entry = { owner: number | null; lease: string | null; complete: string | null };
 const absent = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 const uuid = /^[a-f0-9-]{36}$/;
 

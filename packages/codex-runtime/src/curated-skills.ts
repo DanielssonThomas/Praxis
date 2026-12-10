@@ -1,12 +1,8 @@
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-
-export interface CodexSkillResource {
-  skillId: string;
-  markdown: string;
-  digest: string;
-}
+import type { CodexSkillResource } from "./models/curated-skills.model.js";
+export type { CodexSkillResource } from "./models/curated-skills.model.js";
 
 export async function stageCuratedSkills(home: string, selected: readonly CodexSkillResource[], signal: AbortSignal): Promise<void> {
   if (selected.length > 16 || new Set(selected.map(({ skillId }) => skillId)).size !== selected.length) {

@@ -138,7 +138,7 @@ with connect_closing(db_path=board) as conn:
   const admission = { operation: "approved-fixture-answer", scope, digest: checksum(JSON.stringify(scope, Object.keys(scope).sort())) };
   assert.deepEqual(await priorOwner.releaseAdmitted(admission, prior.binding), { denied: "descriptor" });
   const [manifest, helperSource, recoveryExtension] = await Promise.all([
-    "../../scripts/vendor/hermes-owner-recovery/pin.json", "../../scripts/hermes-triage-recovery.py",
+    "../../scripts/vendor/hermes-owner-recovery/pin.json", "../../scripts/hermes/triage-recovery.py",
     "../../scripts/vendor/hermes-owner-recovery/owner-extension.py",
   ].map(file => readFile(new URL(file, import.meta.url), "utf8")));
   const payload = { manifest, helper: helperSource, recoveryExtension };

@@ -13,11 +13,11 @@ import { OperationalStore, WorkspaceRegistryError } from "@praxis/state";
 import { z } from "zod";
 import { indexKnowledge } from "./knowledge-facts.js";
 import { inspectRegisteredGit } from "./knowledge-git.js";
+import type { Registry } from "./models/project-knowledge.model.js";
 
 const prefix = "/api/project-knowledge";
 const paths = new Set([`${prefix}/read`, `${prefix}/refresh`, `${prefix}/confirm`]);
 const readRequest = z.strictObject({ workspaceId: workspaceIdSchema, repositoryId: knowledgeRepositoryId.nullable() });
-type Registry = OperationalStore["workspaces"];
 
 class KnowledgeError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }

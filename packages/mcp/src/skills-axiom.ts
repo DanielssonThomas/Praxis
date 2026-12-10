@@ -4,25 +4,12 @@ import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { SkillCurationError } from "./skills.js";
-import type { PublishedSkill, SkillEvaluation } from "./skills.js";
+import type { SkillEvaluation } from "./skills.js";
+import type { PublishedSkill } from "./models/skills.model.js";
+import type { PolicyModule } from "./models/skills-axiom.model.js";
 
 const execute = promisify(execFile);
 const revision = "ef35e6f5fb881db878a9547f124f8c28a08b414e";
-
-interface PolicySource {
-  path: string;
-  text: string;
-}
-
-interface PolicyModule {
-  resolvePolicy(catalog: {
-    core: PolicySource & { version: string };
-    profiles: [];
-    checks: Record<string, never>;
-    skills: PolicySource[];
-    evaluations: PolicySource[];
-  }, profiles: []): { policy?: unknown; diagnostics: readonly unknown[] };
-}
 
 export async function loadSkillValidator(root: string) {
   if (!isAbsolute(root)) throw new Error("Set PRAXIS_AXIOM_ROOT to the absolute path of the built pinned Axiom checkout.");

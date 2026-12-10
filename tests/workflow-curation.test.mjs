@@ -11,8 +11,8 @@ import { emptyJiraProfile, investigationContext, investigationSource } from "@pr
 import { GitHubIssueProvider } from "@praxis/kanban";
 import { createPraxisMcpServer, CuratedSkills, SkillCurationError } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
-import { observeIssue } from "../packages/shell/dist/jira-evidence.js";
-import { ManagerWorkflow } from "../packages/shell/dist/manager-workflow.js";
+import { observeIssue } from "../packages/shell/dist/jira/evidence.js";
+import { ManagerWorkflow } from "../packages/shell/dist/manager/workflow.js";
 import { jiraWorkflowEvidence, observeGitHubWorkflow } from "../packages/shell/dist/workflow-evidence.js";
 import { githubWorkflowIssue, jiraWorkflowIssue, jiraWorkflowMetadata, jiraSite, jiraUrl,
   booleanField, numericField, richField, requirement, inferred } from "./fixtures/workflow/examples.mjs";

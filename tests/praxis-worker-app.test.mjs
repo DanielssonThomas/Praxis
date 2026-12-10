@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-const runner = fileURLToPath(new URL("../scripts/praxis-worker-app.mjs", import.meta.url));
+const runner = fileURLToPath(new URL("../scripts/worker/app.mjs", import.meta.url));
 
 // Fail loudly if validation ever reaches either process-launch boundary.
 const guard = `
@@ -43,8 +43,8 @@ test("launch guards detect both boundaries for valid inputs", () => {
 });
 
 test("preparation declares the existing worker starter and verifier", () => {
-  assert.equal(manifest.scripts[manifest.praxisPreparation.application.start], "node scripts/praxis-worker-app.mjs start");
-  assert.equal(manifest.scripts[manifest.praxisPreparation.verify], "node scripts/praxis-worker-app.mjs verify");
+  assert.equal(manifest.scripts[manifest.praxisPreparation.application.start], "node scripts/worker/app.mjs start");
+  assert.equal(manifest.scripts[manifest.praxisPreparation.verify], "node scripts/worker/app.mjs verify");
 });
 
 test("starter rejects a non-loopback bind address before starting Angular", () => {

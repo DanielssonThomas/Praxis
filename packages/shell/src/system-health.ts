@@ -5,21 +5,7 @@ import { HermesKanban } from "@praxis/kanban";
 import { defaultReportPreferences, readSettings } from "@praxis/settings";
 import type { SystemHealthCheck } from "@praxis/state";
 import { readGitLayout } from "./git-layout.js";
-import type { WorkerProfileAuthority } from "./manager-delegation.js";
-import type { workspaceRoutesFromEnv } from "./workspaces.js";
-
-type State = SystemHealthCheck["state"];
-type Observation = Pick<SystemHealthCheck, "state" | "observedAt">;
-type Dependencies = {
-  managerStatus(): Promise<"connected" | "unavailable" | "unconfigured">;
-  workspaces: ReturnType<typeof workspaceRoutesFromEnv>;
-  workers?: WorkerProfileAuthority;
-  worktreesEnabled: boolean;
-  approvalsEnabled: boolean;
-  boardEnabled: boolean;
-  reportsEnabled: boolean;
-  settingsFile: string;
-};
+import type { State, Observation, Dependencies } from "./models/system-health.model.js";
 
 const path = "/api/desktop/system-health";
 const now = () => Math.floor(Date.now() / 1000);

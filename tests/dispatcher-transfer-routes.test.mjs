@@ -9,7 +9,7 @@ const token = "local-dispatcher-operator-testing-only";
 const id = "b".repeat(64), proof = "c".repeat(64);
 
 test("only the local operator can review and approve the selected workspace transfer", async () => {
-  const { dispatcherTransferRoutes } = await import("../packages/shell/dist/manager-dispatcher-transfer.js");
+  const { dispatcherTransferRoutes } = await import("../packages/shell/dist/manager/dispatcher-transfer.js");
   let scopeProved = true;
   const calls = [];
   const handle = dispatcherTransferRoutes(createHash("sha256").update(token).digest("hex"),

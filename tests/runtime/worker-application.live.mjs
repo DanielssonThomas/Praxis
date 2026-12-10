@@ -14,7 +14,7 @@ import { chromium } from "playwright";
 import { gitDirectoryAnchor, readGitLayout } from "../../packages/shell/dist/git-layout.js";
 import { verifyWorkerApplication } from "../../packages/shell/dist/worker-application/index.js";
 import { ApplicationOwner, installedOwner } from "../../packages/shell/dist/worker-application/helper.js";
-import { prepareWorkerWorktree, workerApplicationSource, workerRootFor } from "../../packages/shell/dist/worker-worktree-git.js";
+import { prepareWorkerWorktree, workerApplicationSource, workerRootFor } from "../../packages/shell/dist/worker/worktree-git.js";
 
 const execute = promisify(execFile);
 const playwright = createRequire(import.meta.url).resolve("playwright");

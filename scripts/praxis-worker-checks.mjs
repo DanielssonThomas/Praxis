@@ -1,7 +1,7 @@
 // Fixed Windows prepared-worker check path. No caller-supplied output path or shell commands.
 import assert from 'node:assert/strict';
 import { checkpointInput } from '../packages/mcp/src/worker-checkpoint.ts';
-import { desktopBrowserSelector, runBrowser } from './praxis-worker-browser-checks.mjs';
+import { desktopBrowserSelector, runBrowser } from './worker/browser-checks.mjs';
 import { nativeCargoScratch, runNative } from './praxis-worker-native-checks.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';

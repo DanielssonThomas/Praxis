@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { defaultSettings } from "@praxis/settings";
-import { managerForegroundFromEnv } from "../packages/shell/dist/manager-foreground.js";
+import { managerForegroundFromEnv } from "../packages/shell/dist/manager/foreground.js";
 
 async function loopback(t, handle) {
   const server = createServer(handle);

@@ -11,39 +11,48 @@ import type { KanbanTask, ReviewedWorkerRuntime } from "@praxis/kanban";
 import type { TicketExecutionRequest } from "@praxis/kanban/http";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import type { RequestPreparedWorkerReview } from "@praxis/mcp";
-import { observeWorkerScope } from "./worker-scope.js";
+import { observeWorkerScope } from "./worker/scope.js";
 import { rejectRedirects } from "./git-layout.js";
 import { parseSettings, readSettings, settingsPath, type ProjectPreparationMode, type Settings } from "@praxis/settings";
 import { ManagerCollaborationError, OperationalStore, workerDispatchScope as scope, WorkspaceRegistryError } from "@praxis/state";
-import type {
-  CollaborationAttemptScope, CollaborationEntry, CollaborationHandoff, HeldJiraAdmission, ManagedDelegation, WorkerArchiveRequest,
-} from "@praxis/state";
+import type { CollaborationAttemptScope, CollaborationEntry, CollaborationHandoff, HeldJiraAdmission, ManagedDelegation, WorkerArchiveRequest } from "@praxis/state";
 import { z } from "zod";
 import { confirmedTaskApproval, delegationRequest, taskActionRequest } from "./task-approval.js";
-import type { DelegationRequest } from "./task-approval.js";
-import { canRetryVerification, localDelegationActor } from "./manager-delegation.js";
-import type { HeldTicketReview, HeldTicketSelection, WorkerProfileAuthority } from "./manager-delegation.js";
-import type { HeldJiraImportProof, VerifyHeldJiraImport } from "./jira-mcp-import.js";
-import type { ManagerWorkflow } from "./manager-workflow.js";
+import type { DelegationRequest } from "./models/task-approval.model.js";
+import { canRetryVerification, localDelegationActor } from "./manager/delegation.js";
+import type { HeldTicketSelection } from "./manager/delegation.js";
+import type { HeldTicketReview, WorkerProfileAuthority } from "./manager/models/delegation.model.js";
+import type { HeldJiraImportProof, VerifyHeldJiraImport } from "./jira/models/mcp-import.model.js";
+import type { ManagerWorkflow } from "./manager/workflow.js";
 import { ManagerResumeService, proposedBlockingAnswer, matchesResumeProfile, originalResumeCard, repeatedBlockingQuestion,
-  unansweredBlockingQuestion, type BeginResume } from "./manager-resume.js";
-import { WorkerStopReview } from "./worker-stop-review.js";
-import { WorkerMessageReview } from "./worker-message-review.js";
-import { managerReviewFence } from "./worker-review-scope.js";
-import { WorkerQuestions } from "./worker-questions.js";
-import type { ProveSharedManagerReview } from "./worker-review-scope.js";
+  unansweredBlockingQuestion, type BeginResume } from "./manager/resume.js";
+import { WorkerStopReview } from "./worker/stop-review.js";
+import { WorkerMessageReview } from "./worker/message-review.js";
+import { managerReviewFence } from "./worker/review-scope.js";
+import { WorkerQuestions } from "./worker/questions.js";
+import type { ProveSharedManagerReview } from "./worker/models/review-scope.model.js";
 import { workerKnowledgeFacts } from "./project-knowledge.js";
 import { prepareProject, stoppedReadiness } from "./project-preparation/index.js";
 import { workerBrowserDirectory } from "./project-preparation/browser.js";
 import { SettledWorktreeRetention } from "./worktree-retention.js";
 import { verifyWorkerApplication } from "./worker-application/index.js";
 import { readOwnedPreview } from "./worker-application/preview.js";
-import { readAuthoritativeDailyPlan, requireDailyPlanBinding, requireDailyPlanScope,
-  type DailyDispatchDraft } from "./daily-plan-dispatch.js";
+import { readAuthoritativeDailyPlan, requireDailyPlanBinding, requireDailyPlanScope } from "./daily-plan/dispatch.js";
+import type { DailyDispatchDraft } from "./daily-plan/models/dispatch.model.js";
 import {
   collaborationWorkerChanges, inspectWorktreeRetention, prepareWorkerWorktree, qualifyWorkerMerge,
   resolveWorkerBase, UntrackedWorkerFilesError, verifyWorkerPreparation, workerApplicationGitState, workerApplicationSource, workerChangedPaths, workerRootFor,
-} from "./worker-worktree-git.js";
+} from "./worker/worktree-git.js";
+import type {
+  Request,
+  Allocation,
+  Stored,
+  NativeEvidence,
+  HeldJiraBinding,
+  ReadHeldJiraAdmission,
+  InteractivePreview,
+} from "./models/hermes-worktrees.model.js";
+export type { ReadHeldJiraAdmission } from "./models/hermes-worktrees.model.js";
 
 const checkoutId = z.string().regex(/^checkout_[a-f0-9-]{36}$/);
 const repositoryId = z.string().regex(/^repository_[a-f0-9-]{36}$/);
@@ -56,24 +65,12 @@ const enrollmentSchema = z.strictObject({
 });
 const configSchema = z.strictObject({ schemaVersion: z.literal(1), assignments: z.array(enrollmentSchema).max(64) })
   .refine(({ assignments }) => new Set(assignments.map(({ taskId }) => taskId)).size === assignments.length);
-type Request = Parameters<TaskDelegation["preview"]>[0];
 type Enrollment = z.infer<typeof enrollmentSchema>;
 type Grants = z.infer<typeof mcpAuthoritySchema>["grants"];
-type Allocation = Parameters<OperationalStore["workerWorktrees"]["reserve"]>[0];
-type Stored = NonNullable<ReturnType<OperationalStore["workerWorktrees"]["find"]>>;
-type NativeEvidence = Awaited<ReturnType<HermesKanban["observePreparedWorktree"]>>;
-type HeldJiraBinding = HeldJiraAdmission["held"] & Pick<HeldJiraAdmission, "boardIdentity"> &
-  Pick<HeldJiraAdmission["scope"], "site" | "issueId" | "cardId">;
-type HeldJiraAdmissionResult = { receipt: HeldJiraAdmission } | { refusal: string };
-export type ReadHeldJiraAdmission = (binding: HeldJiraBinding, expected?: HeldJiraAdmission) => Promise<HeldJiraAdmissionResult>;
 
 class HeldJiraRefusal extends ApprovalError {
   constructor(reason: string) { super("invalidated", reason); }
 }
-type InteractivePreview = {
-  id: string; run: string; controller: AbortController;
-  ready: Promise<string | undefined>; done: Promise<boolean>;
-};
 
 const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const invalidated = () => new ApprovalError("invalidated", "The approved Hermes worktree scope changed. A new request is required.");

@@ -12,7 +12,7 @@ import { OperationalStore } from "@praxis/state";
 import { chromium } from "playwright";
 import { eventually } from "./desktop-fixture.mjs";
 import { providerFixture } from "./hermes-fixture.mjs";
-import { policyInstalled } from "../../scripts/desktop-setup-policy.mjs";
+import { policyInstalled } from "../../scripts/desktop/setup-policy.mjs";
 
 const execute = promisify(execFile);
 

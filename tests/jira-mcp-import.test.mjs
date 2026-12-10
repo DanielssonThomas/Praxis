@@ -9,8 +9,8 @@ import { test } from "node:test";
 import { OperationalStore } from "@praxis/state";
 import { TicketIntake } from "@praxis/kanban";
 import { investigationContext } from "@praxis/contracts";
-import { providerInvestigationRoutesFromEnv } from "../packages/shell/dist/provider-investigation.js";
-import { verifyJiraMcpIntake } from "../packages/shell/dist/jira-mcp-import.js";
+import { providerInvestigationRoutesFromEnv } from "../packages/shell/dist/provider-investigation/index.js";
+import { verifyJiraMcpIntake } from "../packages/shell/dist/jira/mcp-import.js";
 
 const site = "fixture.atlassian.net";
 const cloudId = "00000000-0000-4000-8000-000000000109";

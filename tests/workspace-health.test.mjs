@@ -12,7 +12,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { createPraxisMcpServer } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
 import { desktopSystemHealth } from "../packages/shell/dist/system-health.js";
-import { workspaceRoutesFromEnv } from "../packages/shell/dist/workspaces.js";
+import { workspaceRoutesFromEnv } from "../packages/shell/dist/workspace/index.js";
 
 const tool = "inspect_workspace_health";
 const managerToken = "manager-token-for-workspace-health-fixture";

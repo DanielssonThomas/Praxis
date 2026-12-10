@@ -8,50 +8,26 @@ import {
 import type { Event, EventId, SessionId, TaskId, WorkerAssignment, WorkerAssignmentRequest, WorkerObservation } from "@praxis/contracts";
 import { mcpGrantsSchema } from "@praxis/mcp";
 import { OperationalStoreError } from "@praxis/state";
-import type { OperationalStore } from "@praxis/state";
 import { axiomRevision, loadPolicyAxiom } from "./effective-policy-axiom.js";
-import type { PolicyAxiom, VerificationReport, VerificationRun, VerifyOptions } from "./effective-policy-axiom.js";
+import type {
+  PolicyAxiom,
+  VerificationReport,
+  VerificationRun,
+  VerifyOptions,
+} from "./models/effective-policy-axiom.model.js";
+import type {
+  Options,
+  IntegrationResult,
+  Completion,
+  Details,
+  AuthorityDetails,
+  SettlementDetails,
+  IntegrationScope,
+  Write,
+  ErrorCode,
+} from "./models/effective-policy.model.js";
+export type { EffectiveTaskAuthority } from "./models/effective-policy.model.js";
 
-export interface EffectiveTaskAuthority {
-  revision: number;
-  root: string;
-  brief: unknown;
-  requirements: readonly unknown[];
-  protectedPaths: readonly string[];
-  verificationHost: unknown;
-  reviewerId: string;
-}
-
-interface Options {
-  store: OperationalStore;
-  loadGrants(): Promise<unknown>;
-  loadAuthority(taskId: TaskId): Promise<EffectiveTaskAuthority | undefined>;
-}
-
-interface IntegrationResult {
-  admissionId: string;
-  assignment: WorkerAssignment;
-  observation: WorkerObservation;
-  workerRoot: string;
-}
-
-interface Completion extends IntegrationResult {
-  review: { reviewerId: string; sourceDigest: string; receiptDigest: string };
-  verification: VerificationRun;
-}
-
-type Details = Extract<NonNullable<Event["details"]>, { type: `policy_${string}` }>;
-type AuthorityDetails = Extract<Details, { type: "policy_authority" }>;
-type SettlementDetails = Extract<Details, { type: "policy_settlement" }>;
-interface IntegrationScope {
-  admission: Event;
-  request: WorkerAssignmentRequest;
-  plan: VerificationRun["plan"];
-  version: AuthorityDetails;
-  guardedPaths: readonly string[];
-}
-type Write = "inserted" | "duplicate";
-type ErrorCode = "invalid_input" | "forbidden" | "not_found" | "authority_conflict" | "stale" | "unavailable" | "limit";
 const terminal = new Set<string>(["completed", "failed", "stopped", "interrupted"]);
 
 export class EffectivePolicyError extends Error {

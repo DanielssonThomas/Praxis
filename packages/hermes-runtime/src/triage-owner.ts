@@ -4,13 +4,13 @@ import { readFile, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { companionCommand, installedRecoveryCommand, installRecoveryCompanion, matchesRecoveryPackage,
-  answerOwnerManifest, answerOwnerRevision, checkpointOwnerManifest, checkpointOwnerRevision, messageOwnerManifest,
-  recoveryManifest, stopOwnerManifest, triageAnswerOwnerManifest, triageAnswerOwnerRevision,
-  type HermesRecoveryCommand, type HermesRecoveryPayload } from "./recovery-companion.js";
+import { companionCommand, installedRecoveryCommand, installRecoveryCompanion, matchesRecoveryPackage, answerOwnerManifest, answerOwnerRevision, checkpointOwnerManifest, checkpointOwnerRevision, messageOwnerManifest, recoveryManifest, stopOwnerManifest, triageAnswerOwnerManifest, triageAnswerOwnerRevision } from "./recovery-companion.js";
+import type { HermesRecoveryCommand, HermesRecoveryPayload } from "./models/recovery-companion.model.js";
 import { archiveAdmission, archiveReceipt, matchesArchiveReceipt, type HermesArchiveAdmission } from "./settled-archive.js";
 import { matchesStopReceipt, workerStopAdmission, workerStopReceipt, workerStopScope, type HermesStopAdmission } from "./worker-stop.js";
 import { matchesMessageReceipt, workerMessageAdmission, workerMessageReceipt, type HermesMessageAdmission } from "./worker-message.js";
+import type { HermesTriageAdmission, HermesPreparedAdmission } from "./models/triage-owner.model.js";
+export type { HermesTriageAdmission, HermesPreparedAdmission } from "./models/triage-owner.model.js";
 
 const run = promisify(execFile);
 const triageManifestSha256 = "3e650f99be8419c95e5bb63342bf546fef79ae09f1b5c0d04e24f2c707e6816e";
@@ -55,37 +55,6 @@ const preparedResult = z.union([preparedReceipt, ...unavailableResults]);
 const archiveResult = z.union([archiveReceipt, ...unavailableResults]);
 const stopResult = z.union([workerStopReceipt, ...unavailableResults]);
 const messageResult = z.union([workerMessageReceipt, ...unavailableResults]);
-
-export interface HermesTriageAdmission {
-  operation: string;
-  digest: string;
-  scope: {
-    board: string;
-    card: string;
-    prior: number;
-    title: string;
-    body: string;
-    receiver: string;
-    checkout: string;
-    checkoutIdentity: string;
-    reason: string;
-    guidance: string;
-    blockKind?: "needs_input" | "transient";
-    maxRetries?: 1 | null;
-    priorClaim?: string; questionId?: string; replyId?: string; answer?: string; checkpoint?: string;
-    blockLoop?: true; checkpointRun?: number; blockRecurrences?: number;
-  };
-}
-
-export interface HermesPreparedAdmission {
-  operation: string;
-  digest: string;
-  scope: {
-    approval: string; board: string; branch: string; card: string;
-    checkout: string; checkoutIdentity: string; intakeKey: string; intakeDigest: string;
-    preparedKey: string; receiver: string; revision: string; instructions: string;
-  };
-}
 
 export function digestPreparedAdmission(scope: HermesPreparedAdmission["scope"]): string {
   return sha256(JSON.stringify(scope, Object.keys(scope).sort()));

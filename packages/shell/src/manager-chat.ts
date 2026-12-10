@@ -1,15 +1,5 @@
-import type { RuntimeSessionSnapshot, Usage } from "@praxis/contracts";
 import { insertManagerCards } from "./manager-cards.js";
-import type { ManagerResource } from "./manager-resources.js";
-
-type ManagerRecord =
-  | { kind: "snapshot"; snapshot: RuntimeSessionSnapshot; usage: Usage; resources?: ManagerResource[] }
-  | { kind: "error"; message: string };
-
-interface Turn {
-  payload: { turnId: string; prompt: string };
-  response: HTMLParagraphElement;
-}
+import type { ManagerRecord, Turn } from "./models/manager-chat.model.js";
 
 const endpoint = "/api/manager/turn";
 const available = document.body.dataset.manager === "available";

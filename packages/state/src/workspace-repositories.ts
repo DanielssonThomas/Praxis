@@ -1,16 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { WorkspaceId } from "@praxis/contracts";
-
-export type RepositoryChoice = {
-  path: string;
-  label: string;
-  alias: string;
-  repositoryAnchor: string | null;
-  checkoutAnchor: string | null;
-  checkoutRootAnchor: string;
-  remoteKey: string | null;
-};
+import type {
+  RepositoryChoice,
+  RepositoryRow,
+  CheckoutRow,
+  CheckoutIdentity,
+} from "./models/workspace-repositories.model.js";
+export type { RepositoryChoice } from "./models/workspace-repositories.model.js";
 
 export function initializeWorkspaceRepositories(database: DatabaseSync): void {
   database.exec(
@@ -30,10 +27,6 @@ export function initializeWorkspaceRepositories(database: DatabaseSync): void {
 }
 
 const aliasKey = (alias: string) => alias.normalize("NFC").toLowerCase();
-
-type RepositoryRow = { id: string; name: string; alias: string; remote_key: string | null };
-type CheckoutRow = { id: string; path: string; repository_id: string };
-type CheckoutIdentity = CheckoutRow & { checkout_root_anchor: string };
 
 export class WorkspaceRepositoryConflict extends Error {}
 

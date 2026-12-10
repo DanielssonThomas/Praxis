@@ -2,11 +2,9 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import type { WorkspaceId } from "@praxis/contracts";
 import type { KnowledgeGitProof, KnowledgeSnapshot, ProjectFact } from "@praxis/mcp";
-import type { GitSource } from "./knowledge-git.js";
+import type { GitSource } from "./models/knowledge-git.model.js";
+import type { Repository, Evidence, Target } from "./models/knowledge-facts.model.js";
 
-type Repository = { id: string; alias: string };
-type Evidence = ProjectFact["source"];
-type Target = NonNullable<ProjectFact["targetSource"]>;
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const manifestNames: Record<string, string> = {
   "package.json": "JavaScript or TypeScript", "pnpm-workspace.yaml": "JavaScript or TypeScript workspace",

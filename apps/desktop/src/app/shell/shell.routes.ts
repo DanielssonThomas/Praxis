@@ -1,24 +1,24 @@
 import { inject } from "@angular/core";
 import type { CanDeactivateFn, CanMatchFn, Routes } from "@angular/router";
-import { ManagerTemplate } from "../features/manager";
-import { OverviewTemplate } from "../features/overview";
-import { DailyPlanPageTemplate } from "./daily-plan-page/daily-plan-page-template.component";
-import { KanbanTemplate } from "../features/kanban";
-import { ReportsTemplate } from "../features/reports";
-import { SetupActivity, SetupGuideOrganism } from "../features/setup";
-import { SystemHealthTemplate } from "../features/system-health";
-import { SettingsTemplate } from "../features/settings";
-import { managerView, views } from "./shell-navigation";
-import { WorkspaceAccessService } from "./workspace-access.service";
+import { ManagerPage } from "../pages/manager/manager-page.component";
+import { OverviewPage } from "../pages/overview/overview-page.component";
+import { DailyPlanPage } from "../pages/today/daily-plan-page.component";
+import { KanbanPage } from "../pages/kanban/kanban-page.component";
+import { ReportsPage } from "../pages/reports/reports-page.component";
+import { SetupActivity } from "../../libs/setup";
+import { SetupPage } from "../pages/setup/setup-page.component";
+import { SystemHealthPage } from "../pages/system-health/system-health-page.component";
+import { SettingsPage } from "../pages/settings/settings-page.component";
+import { managerView, views, WorkspaceAccessService } from "../../libs/shell";
 
 const pages = {
-  manager: ManagerTemplate,
-  overview: OverviewTemplate,
-  today: DailyPlanPageTemplate,
-  kanban: KanbanTemplate,
-  reports: ReportsTemplate,
-  setup: SetupGuideOrganism,
-  settings: SettingsTemplate,
+  manager: ManagerPage,
+  overview: OverviewPage,
+  today: DailyPlanPage,
+  kanban: KanbanPage,
+  reports: ReportsPage,
+  setup: SetupPage,
+  settings: SettingsPage,
 };
 
 const workspaceAvailable: CanMatchFn = (_route, segments) => {
@@ -26,10 +26,10 @@ const workspaceAvailable: CanMatchFn = (_route, segments) => {
   if (segments[0]?.path === "setup" && access.starting()) return true;
   return access.canOpen();
 };
-const setupIdle: CanDeactivateFn<SetupGuideOrganism> = () => !inject(SetupActivity).busy();
+const setupIdle: CanDeactivateFn<SetupPage> = () => !inject(SetupActivity).busy();
 
 export const routes: Routes = [
-  { path: "health", component: SystemHealthTemplate, title: "System health — Praxis" },
+  { path: "health", component: SystemHealthPage, title: "System health — Praxis" },
   {
     path: "",
     canMatch: [workspaceAvailable],
@@ -41,5 +41,5 @@ export const routes: Routes = [
       { path: "**", redirectTo: managerView.id },
     ],
   },
-  { path: "**", component: SetupGuideOrganism, title: "Setup — Praxis", canDeactivate: [setupIdle] },
+  { path: "**", component: SetupPage, title: "Setup — Praxis", canDeactivate: [setupIdle] },
 ];

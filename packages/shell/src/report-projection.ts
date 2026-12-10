@@ -3,6 +3,8 @@ import type { ReportDays, ReportMetric, ReportPreferences } from "@praxis/settin
 import { defaultReportPreferences, readSettings } from "@praxis/settings";
 import type { OperationalStore } from "@praxis/state";
 import type { ForecastIdentity, ForecastRanges, TaskId, TicketForecast } from "@praxis/contracts";
+import type { ReportBucket, ReportProjection, ReportResult } from "./models/report-projection.model.js";
+export type { ReportBucket, ReportProjection, ReportResult } from "./models/report-projection.model.js";
 
 /** Ticket detail input, separate from daily buckets. Never compare a partial sum to a whole-ticket forecast. */
 export function projectCompletionActuals(store: OperationalStore, identity: ForecastIdentity | TaskId) {
@@ -43,18 +45,6 @@ const kinds = [
   "task.started", "task.completed", "usage.observed", "action.decision",
 ];
 const dayMs = 86_400_000;
-
-export interface ReportBucket {
-  day: string;
-  metrics: Record<ReportMetric, number | null>;
-}
-export interface ReportProjection {
-  days: ReportDays;
-  buckets: ReportBucket[];
-}
-export interface ReportResult extends ReportProjection {
-  preferences: ReportPreferences;
-}
 
 export async function readReport(store: OperationalStore, settingsFile: string, days: ReportDays): Promise<ReportResult> {
   const preferences = (await readSettings(settingsFile)).reports ?? defaultReportPreferences();

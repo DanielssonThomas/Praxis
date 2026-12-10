@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { readDailyPlan } from './daily-plan-view.js';
-import { dailyPlanDispatchInput, type previewDailyDispatch } from "./daily-plan-dispatch.js";
+import { readDailyPlan } from './daily-plan/view.js';
+import { dailyPlanDispatchInput } from "./daily-plan/dispatch.js";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -9,41 +9,30 @@ import { ApprovalError } from "@praxis/approvals";
 import type { ApprovalActivity } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { principalIdSchema, runtimeSessionSnapshotSchema, usageSchema, workerAssignmentSchema } from "@praxis/contracts";
-import type { RuntimeSessionSnapshot, Session, Task, Usage, WorkerAssignment, WorkerObservation } from "@praxis/contracts";
+import type { RuntimeSessionSnapshot, Session, Usage } from "@praxis/contracts";
 import { HermesRuntime, HermesRuntimeError } from "@praxis/hermes-runtime";
-import type { HermesAssignment, HermesOutputCursor } from "@praxis/hermes-runtime";
+import type { HermesAssignment } from "@praxis/hermes-runtime";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import type { McpGrant } from "@praxis/mcp";
 import { OperationalStore, OperationalStoreError } from "@praxis/state";
-import type { ManagerBriefingDependencies } from "./manager-briefing.js";
-import { existingDailyPlanReview, type CommitDailyPlanReview } from "./manager-delegation.js";
-import { resolveManagerResource, unavailableManagerResources } from "./manager-resources.js";
-import type { ManagerReference, ManagerWorkspaceAccess } from "./manager-resources.js";
+import type { ManagerBriefingDependencies } from "./manager/models/briefing.model.js";
+import { existingDailyPlanReview } from "./manager/delegation.js";
+import { resolveManagerResource, unavailableManagerResources } from "./manager/resources.js";
+import type { ManagerReference, ManagerWorkspaceAccess } from "./manager/models/resources.model.js";
 import { SessionControlError, SessionControlService } from "./session-control.js";
-import type { HermesWorktreeService } from "./hermes-worktrees.js";
-import type { ControlBinding, SessionControlView } from "./session-control.js";
+import type { ControlBinding } from "./models/session-control.model.js";
+import type {
+  PaneRuntime,
+  LoadWorktrees,
+  OverviewPane,
+  OverviewProjection,
+  LoadCodex,
+  OverviewOptions,
+  AssignmentObservation,
+  DailyDispatchRoute,
+} from "./models/overview-server.model.js";
+export type { OverviewPane, OverviewProjection } from "./models/overview-server.model.js";
 
-type PaneRuntime = { availability: "available"; snapshot: RuntimeSessionSnapshot; usage: Usage }
-  | { availability: "unavailable"; reason: string };
-type WorktreeRegistration = Awaited<ReturnType<HermesWorktreeService["list"]>>[number];
-type LoadWorktrees = () => Promise<readonly WorktreeRegistration[]>;
-export interface OverviewPane {
-  task: Task;
-  session: Session;
-  sessionName: string;
-  ticket: string;
-  highlighted: boolean;
-  runtime: PaneRuntime;
-  control: SessionControlView & { unavailableReason?: string };
-  worker?: { runtime: "codex"; runId: string };
-  worktree?: WorktreeRegistration["worktree"];
-  usageNotice?: string;
-}
-export interface OverviewProjection {
-  panes: OverviewPane[];
-  association: { available: true } | { available: false; reason: string };
-  page: { number: number; count: number };
-}
 const overviewPath = "/api/overview";
 const paneLimit = 10;
 const maximumPage = 0xffff_ffff;
@@ -60,17 +49,6 @@ function saveSettledUsage(store: OperationalStore, status: RuntimeSessionSnapsho
       : "Could not save runtime usage to Reports.";
   }
 }
-type LoadCodex = () => Promise<readonly { assignment: WorkerAssignment; observation: WorkerObservation }[]>;
-interface OverviewOptions {
-  store: OperationalStore;
-  runtime: Pick<HermesRuntime, "inspectLiveAssignment">;
-  loadGrants: () => Promise<McpGrant[]>;
-  loadActivity?: () => Promise<ApprovalActivity[]>;
-  loadCodex?: LoadCodex;
-  loadWorktrees?: LoadWorktrees;
-  managerPrincipal?: string;
-  controls: SessionControlService;
-}
 
 function assignmentsFor(grants: McpGrant[]): ControlBinding[] {
   const registered = new Map<string, ControlBinding>();
@@ -86,12 +64,6 @@ function assignmentsFor(grants: McpGrant[]): ControlBinding[] {
     }
   }
   return [...registered.values()].filter(({ assignment }) => !conflicting.has(assignment.sessionId));
-}
-
-interface AssignmentObservation {
-  cursor?: HermesOutputCursor;
-  pending?: Promise<PaneRuntime>;
-  completed?: boolean;
 }
 
 function assignmentKey({ taskId, sessionId, runId }: HermesAssignment) {
@@ -275,15 +247,6 @@ function send(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
   response.end(JSON.stringify(value));
 }
-
-type DailyDispatchPreview = NonNullable<ReturnType<typeof previewDailyDispatch>>;
-type DailyDispatchRoute = {
-  preview(authorizeJournal?: () => void): Promise<DailyDispatchPreview | undefined>;
-  reconcile?(): Promise<void>;
-  confirm(draft: DailyDispatchPreview["opportunities"][number]): void;
-  request(draft: DailyDispatchPreview["opportunities"][number], submissionId: string,
-    store: OperationalStore, database: string, verify: () => void, commit?: CommitDailyPlanReview): Promise<{ requestId: string }>;
-};
 
 export async function overviewRoutesFromEnv(loadActivity?: () => Promise<ApprovalActivity[]>, loadCodex?: LoadCodex,
     loadWorktrees?: LoadWorktrees, dailyDispatch?: DailyDispatchRoute, managerApiKey?: () => string) {

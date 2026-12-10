@@ -15,8 +15,8 @@
   },
   "scripts": {
     "start": "node packages/shell/dist/cli.js",
-    "start:worker-app": "node scripts/praxis-worker-app.mjs start",
-    "verify:worker-app": "node scripts/praxis-worker-app.mjs verify",
+    "start:worker-app": "node scripts/worker/app.mjs start",
+    "verify:worker-app": "node scripts/worker/app.mjs verify",
     "management": "node packages/management/dist/cli.js",
     "test:management:live": "node --test tests/runtime/management.live.mjs",
     "mcp": "node packages/mcp/dist/cli.js",

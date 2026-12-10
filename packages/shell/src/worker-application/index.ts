@@ -3,26 +3,16 @@ import { lstat, mkdir, realpath, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import type { OperationalStore } from "@praxis/state";
 import { gitDirectoryAnchor, isWithin, rejectRedirects } from "../git-layout.js";
 import { qualifiedWorkerBrowsers } from "../project-preparation/browser.js";
 import { cacheKey } from "../project-preparation/cache.js";
 import { inspectProject, projectInputsUnchanged, qualifyProject } from "../project-preparation/project.js";
 import { preparationEnvironment } from "../project-preparation/tools.js";
-import { workerApplicationGitState, workerApplicationSource } from "../worker-worktree-git.js";
+import { workerApplicationGitState, workerApplicationSource } from "../worker/worktree-git.js";
 import { WorkerBrowserBinaries } from "./browser-binaries.js";
 import { ApplicationOwner, installedOwner } from "./helper.js";
 import { readOwnedPreview } from "./preview.js";
-
-type Worktrees = OperationalStore["workerWorktrees"];
-type Stored = NonNullable<ReturnType<Worktrees["find"]>>;
-type Receipt = NonNullable<NonNullable<Stored["record"]["projectReadiness"]>["application"]>;
-type Options = {
-  lifecycle: Worktrees; workerId: string; capacity: number;
-  authorize: () => Promise<void>; budget: (maximum: number) => number;
-  progress: (receipt: Receipt) => void;
-} & ({ stage: "pre_assignment"; sourceIdentity?: string; preview?: never } |
-  { stage: "post_work"; sourceIdentity: string; preview?: { signal: AbortSignal; ready: (endpoint: string) => void } });
+import type { Receipt, Options } from "./models/worker-application.model.js";
 
 // This precise legacy receipt is emitted before reserving capacity or starting an owner.
 export const missingPreparedBrowsers = "The current checkout needs its compatible prepared browser binaries.";

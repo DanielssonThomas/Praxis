@@ -11,19 +11,7 @@ import { managedNativeKey } from "./managed-native-key.js";
 import { MemoryError, ProjectMemory } from "./memory.js";
 import { loadSkillValidator } from "./skills-axiom.js";
 import { CuratedSkills } from "./skills.js";
-
-type Startup = {
-  authorityFile: string;
-  config: ReturnType<typeof mcpAuthoritySchema.parse>;
-  memory?: ProjectMemory;
-};
-type Options = Parameters<typeof createPraxisMcpServer>[0];
-type ManagedTools = Pick<Options, "readDailyPlan" | "readInstallationReports" | "requestPreparedWorkerReview" | "requestWorkspaceStorageReview" | "managedQuestions">
-  & { close?: () => void };
-type ConfigureManagedTools = (source: {
-  store: OperationalStore; database: string; authorityFile: string; board: NonNullable<Options["workspaceBoard"]>;
-  managedOwner: boolean;
-}) => Promise<ManagedTools | Options["readDailyPlan"]>;
+import type { Startup, ManagedTools, ConfigureManagedTools } from "./models/launch.model.js";
 
 async function manageMemory(args: string[], memory: ProjectMemory | undefined): Promise<void> {
   const [resource, operation, value] = args;

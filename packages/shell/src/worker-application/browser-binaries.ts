@@ -3,9 +3,7 @@ import { constants, createReadStream, type BigIntStats } from "node:fs";
 import { copyFile, link, lstat, mkdir, opendir, rmdir, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { rejectRedirects } from "../git-layout.js";
-
-type Directory = { source: string; target: string; original: BigIntStats; owned: BigIntStats };
-type Binary = { source: string; target: string; original: BigIntStats; owned: BigIntStats };
+import type { Directory, Binary } from "./models/browser-binaries.model.js";
 
 function sameFile(left: BigIntStats, right: BigIntStats) {
   return left.dev === right.dev && left.ino === right.ino && left.birthtimeNs === right.birthtimeNs;

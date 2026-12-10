@@ -3,7 +3,9 @@ import { z } from "zod";
 import { join } from "node:path";
 import { readGitMetadata } from "../git-layout.js";
 import { qualifiesLocalDependencies } from "./local-dependencies.js";
-import { findManager, installedRuntimeMatches, npmArgumentParser, qualified, runtimeLibc, runtimeMatches, type Manager } from "./tools.js";
+import { findManager, installedRuntimeMatches, npmArgumentParser, qualified, runtimeLibc, runtimeMatches } from "./tools.js";
+import type { Manager } from "./models/tools.model.js";
+import type { Project } from "./models/project.model.js";
 
 const files = ["package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock",
   "bun.lock", "bun.lockb", ".npmrc", "pnpm-workspace.yaml", ".node-version", ".nvmrc", ".tool-versions"] as const;
@@ -72,8 +74,6 @@ export async function inspectProject(checkout: string, workspace: string) {
   if (!manager) throw new PreparationUnavailable("Use an unambiguous npm or pnpm lockfile with its declared package manager.");
   return { checkout, workspace, manager, inputs, parsed };
 }
-
-type Project = Awaited<ReturnType<typeof inspectProject>>;
 
 export async function qualifyProject(project: Project) {
   const { checkout, workspace, manager, inputs, parsed } = project;

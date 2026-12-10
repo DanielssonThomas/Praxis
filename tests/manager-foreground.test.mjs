@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { OperationalStore } from "@praxis/state";
-import { ManagerConversation } from "../packages/shell/dist/manager-conversation.js";
+import { ManagerConversation } from "../packages/shell/dist/manager/conversation.js";
 import { startShell, stopProcess } from "./runtime/hermes-fixture.mjs";
 
 const digest = (value) => createHash("sha256").update(value).digest("hex");

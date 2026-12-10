@@ -6,6 +6,7 @@ import { gitDirectoryAnchor, readGitMetadata, rejectRedirects } from "../git-lay
 import { browserReceipt, qualifiedWorkerBrowsers, workerBrowserDirectory } from "./browser.js";
 import { publishedDownloads } from "./cache.js";
 import { inspectProject } from "./project.js";
+import type { Download } from "./models/browser-cleanup.model.js";
 
 const limit = { entries: 4_096, bytes: 1_024 ** 3, depth: 24 };
 
@@ -29,13 +30,6 @@ async function hashFile(path: string, expected: BigIntStats) {
     return hash.digest("hex");
   } finally { await file.close(); }
 }
-
-type Download = {
-  source: string;
-  sourceInfo: BigIntStats;
-  target: string;
-  targetInfo: BigIntStats;
-};
 
 async function directoryAnchor(path: string) {
   await rejectRedirects(path);

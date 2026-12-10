@@ -9,8 +9,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { createPraxisMcpServer } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
-import { readAuthoritativeDailyPlan } from "../packages/shell/dist/daily-plan-dispatch.js";
-import { previewDay } from "../packages/shell/dist/daily-plan-view.js";
+import { readAuthoritativeDailyPlan } from "../packages/shell/dist/daily-plan/dispatch.js";
+import { previewDay } from "../packages/shell/dist/daily-plan/view.js";
 import { startShell, stopProcess } from "./runtime/hermes-fixture.mjs";
 
 const digest = (token) => createHash("sha256").update(token).digest("hex");
@@ -76,7 +76,7 @@ test("MCP reads the selected workspace's authoritative Daily plan through an exp
   release.resolve();
   assert.equal((await waiting).structuredContent.code, "forbidden", "Revocation wins during an awaited planner read");
 
-  const { readDailyPlanInsight } = await import("../packages/shell/dist/daily-plan-insight.js");
+  const { readDailyPlanInsight } = await import("../packages/shell/dist/daily-plan/insight.js");
   const workspace = join(root, "workspace");
   const alternate = join(root, "alternate");
   for (const [id, folder] of [[otherId, alternate], [workspaceId, workspace]]) {

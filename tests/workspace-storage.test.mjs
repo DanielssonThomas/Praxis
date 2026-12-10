@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createPraxisMcpServer } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
-import { observeWorkspaceStorage, settledRetentionElapsed } from "../packages/shell/dist/workspace-storage.js";
+import { observeWorkspaceStorage, settledRetentionElapsed } from "../packages/shell/dist/workspace/storage.js";
 import { startShell, stopProcess } from "./runtime/hermes-fixture.mjs";
 
 test("a workspace observation stays pending after restart and records one reviewed pass", async (t) => {

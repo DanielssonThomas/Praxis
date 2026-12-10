@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -37,7 +37,7 @@ const run = (script, args, cwd, env = process.env) => execFileSync(process.execP
 const workspace = await mkdtemp(join(tmpdir(), "praxis-desktop-package-"));
 try {
   run(npm, ["run", "build"], repository);
-  const { bundleDesktopAxiom, bundleDesktopImportPython } = await import("../../../scripts/desktop-setup-downloads.mjs");
+  const { bundleDesktopAxiom, bundleDesktopImportPython } = await import("../../../scripts/desktop/setup-downloads.mjs");
   await cp(join(repository, "package.json"), join(workspace, "package.json"));
   await cp(join(repository, "package-lock.json"), join(workspace, "package-lock.json"));
   for (const group of ["apps", "packages"]) {
@@ -78,23 +78,32 @@ try {
 
   const setup = join(host, "setup");
   await mkdir(setup);
-  for (const file of [
-    "install-hermes-manager.mjs", "install-hermes-worker.mjs", "hermes-profile-setup.mjs",
-    "hermes-manager-soul.md", "hermes-worker-soul.md", "desktop-setup.mjs",
-    "desktop-setup-downloads.mjs", "desktop-setup-profiles.mjs", "desktop-setup-providers.mjs", "desktop-setup-runtime.mjs",
-    "desktop-setup-mcp.mjs", "hermes-managed-mcp-owner.py",
-    "desktop-setup-guided-worker.mjs",
-    "desktop-setup-recovery.mjs",
-    "desktop-manager-activation.mjs", "hermes-manager-owner.py",
-    "desktop-setup-manager-profile.mjs",
-    "desktop-dispatcher-transfer.mjs", "desktop-setup-dispatcher-transfer.mjs", "hermes-dispatcher-transfer.py",
-    "desktop-setup-shared-codex.mjs", "desktop-setup-policy.mjs",
-    "desktop-setup-import.mjs", "desktop-setup-agent-import-apply.mjs", "hermes-agent-import.py",
-    "desktop-jira-mirror.mjs", "desktop-jira-codex.mjs", "desktop-jira-import.mjs", "desktop-setup-hermes.mjs", "desktop-setup-runtime-destination.mjs",
-    "desktop-setup-models.mjs", "hermes-codex-models.py", "hermes-manager-context.py",
-    "hermes-manager-skills.py", "praxis-workspace-init.md", "hermes-manager-skill-ticket.md", "hermes-worker-qualification.py",
-  ]) {
-    await cp(join(repository, "scripts", file), join(setup, file));
+  const setupFiles = {
+    hermes: [
+      "agent-import.py", "codex-models.py", "dispatcher-transfer.py", "install-manager.mjs",
+      "install-worker.mjs", "managed-mcp-owner.py", "manager-context.py", "manager-owner.py",
+      "manager-skill-ticket.md", "manager-skills.py", "manager-soul.md", "profile-setup.mjs",
+      "worker-qualification.py", "worker-soul.md", "workspace-init.md",
+    ],
+    desktop: [
+      "dispatcher-transfer.mjs", "jira-codex.mjs", "jira-import.mjs", "jira-mirror.mjs",
+      "manager-activation.mjs", "setup-agent-import-apply.mjs", "setup-dispatcher-transfer.mjs",
+      "setup-downloads.mjs", "setup-guided-worker.mjs", "setup-hermes.mjs", "setup-import.mjs",
+      "setup-manager-profile.mjs", "setup-mcp.mjs", "setup-models.mjs", "setup-policy.mjs",
+      "setup-profiles.mjs", "setup-providers.mjs", "setup-recovery.mjs", "setup-runtime-destination.mjs",
+      "setup-runtime.mjs", "setup-shared-codex.mjs", "setup.mjs",
+    ],
+  };
+  for (const [group, files] of Object.entries(setupFiles)) {
+    await mkdir(join(setup, group));
+    for (const file of files) {
+      await cp(join(repository, "scripts", group, file), join(setup, group, file));
+    }
+  }
+  // Preserve the installed commands referenced by existing setup instructions.
+  for (const role of ["manager", "worker"]) {
+    await writeFile(join(setup, `install-hermes-${role}.mjs`),
+      `import { main } from "./hermes/install-${role}.mjs";\nawait main();\n`);
   }
   const importer = join(setup, "vendor", "hermes-agent-importers");
   await mkdir(importer, { recursive: true });

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { CuratedSkills } from "@praxis/mcp";
-import { InvestigationRequestError } from "./provider-investigation-requests.js";
-import type { WorkflowEvidence } from "./workflow-evidence.js";
+import { InvestigationRequestError } from "./provider-investigation/requests.js";
+import type { WorkflowEvidence } from "./models/workflow-evidence.model.js";
 
 const skillId = "apply-verified-issue-workflow";
 const description = "Use approved issue requirements to plan, delegate, and report verifiable work.";

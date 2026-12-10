@@ -17,7 +17,7 @@ const scopeDigest = "a".repeat(64);
 const now = Date.parse("2026-11-26T16:00:00.000Z");
 
 async function module(name) {
-  return await import(`../packages/shell/dist/codex-delegation${name}.js`).catch((error) => {
+  return await import(`../packages/shell/dist/codex-delegation/${name}.js`).catch((error) => {
     if (error.code === "ERR_MODULE_NOT_FOUND") assert.fail("The packaged host is missing the Codex delegation boundary");
     throw error;
   });
@@ -43,7 +43,7 @@ async function fixture(t) {
 
 test("detached Codex launch requires an exact durable and unexpired operator approval", async (t) => {
   const { store, stage } = await fixture(t);
-  const { approvedCodexRequest } = await module("");
+  const { approvedCodexRequest } = await module("index");
   const expiresAt = new Date(now + 10_000).toISOString();
   assert.throws(() => approvedCodexRequest(store, requestId, scopeDigest, now), { code: "invalidated" });
   stage("evaluation", { mode: "approval", approval, scopeDigest, expiresAt });
@@ -58,7 +58,7 @@ test("detached Codex launch requires an exact durable and unexpired operator app
 
 test("direct Codex approval names the exactly enrolled session and retains the settled identity after re-enrollment", async (t) => {
   const { root, store, cleanup } = await fixture(t);
-  const { CodexDelegationService } = await module("");
+  const { CodexDelegationService } = await module("index");
   const database = join(root, "operational.sqlite");
   const configFile = join(root, "codex.json");
   const mcpFile = join(root, "mcp.json");
@@ -124,7 +124,7 @@ test("direct Codex approval names the exactly enrolled session and retains the s
 
 test("a reopened native worker journal retains one exact bounded result and usage receipt", async (t) => {
   const { root, store } = await fixture(t);
-  const { CodexObservationJournal, visibleCodexObservation } = await module("-journal");
+  const { CodexObservationJournal, visibleCodexObservation } = await module("journal");
   const journal = new CodexObservationJournal(join(root, "observations"));
   const assignment = { schemaVersion: 1, taskId, sessionId, runtime: "codex", runId: "worker_fixture_exact" };
   const snapshot = { schemaVersion: 1, taskId, sessionId, status: "running", output: {
@@ -144,7 +144,7 @@ test("a reopened native worker journal retains one exact bounded result and usag
   await journal.save(settled);
   assert.deepEqual(await reopened.list(), [settled]);
   assert.deepEqual(visibleCodexObservation(settled, now + 10_001), settled.observation);
-  const { observeCodexAttempt } = await module("");
+  const { observeCodexAttempt } = await module("index");
   const launchAt = new Date(now - 1000).toISOString();
   store.appendEvent({ schemaVersion:1, id:'event_exact_launch', kind:'task.delegation_launched', subject:{kind:'task',id:taskId},
     occurredAt:launchAt, details:{type:'policy_launch',admissionId,assignment} });
@@ -157,7 +157,7 @@ test("a reopened native worker journal retains one exact bounded result and usag
 
 test("authority files stay outside the source and worker roots through both direct paths and symlinks", async (t) => {
   const { root } = await fixture(t);
-  const { requireExternalCodexControls } = await module("-config");
+  const { requireExternalCodexControls } = await module("config");
   const source = join(root, "checkout");
   const workers = join(root, "workers");
   await Promise.all([mkdir(source), mkdir(workers)]);

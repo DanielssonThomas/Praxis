@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { direction, destination } from "../scripts/desktop-jira-mirror.mjs";
+import { direction, destination } from "../scripts/desktop/jira-mirror.mjs";
 test("sync preserves concurrent changes and routes new Hermes cards", () => {
   assert.equal(direction("old", "old", "new"), "local");
   assert.equal(direction("old", "new", "old"), "jira");
@@ -18,7 +18,7 @@ test("sync preserves concurrent changes and routes new Hermes cards", () => {
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { syncJira } from "../scripts/desktop-jira-mirror.mjs";
+import { syncJira } from "../scripts/desktop/jira-mirror.mjs";
 
 test("two-way mirror imports once, exports new tasks to their projects, and preserves conflicts", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "praxis-mirror-"));

@@ -1,4 +1,3 @@
-import type { HermesKanban } from "@praxis/kanban";
 import { workerDispatchScope, type OperationalStore } from "@praxis/state";
 import { workerBrowserDirectory } from "./project-preparation/browser.js";
 import { prepareBrowserCleanup } from "./project-preparation/browser-cleanup.js";
@@ -7,14 +6,9 @@ import { inspectProject } from "./project-preparation/project.js";
 import {
   alreadyRemoved, hasTrackedWorkerPath, inspectWorktreeBeforeNpmCleanup, inspectWorktreeRetention,
   removeWorkerWorktree, workerApplicationSource,
-} from "./worker-worktree-git.js";
-import { readWorkspaceStoragePolicy, settledRetentionElapsed } from "./workspace-storage.js";
-
-type Lifecycle = OperationalStore["workerWorktrees"];
-type Stored = NonNullable<ReturnType<Lifecycle["find"]>>;
-type Owner = Pick<HermesKanban, "observePreparedWorktree">;
-type NativeEvidence = NonNullable<Awaited<ReturnType<Owner["observePreparedWorktree"]>>>;
-type Retention = Stored["record"]["retention"];
+} from "./worker/worktree-git.js";
+import { readWorkspaceStoragePolicy, settledRetentionElapsed } from "./workspace/storage.js";
+import type { Stored, Owner, NativeEvidence, Retention } from "./models/worktree-retention.model.js";
 
 export class SettledWorktreeRetention {
   private readonly checkedBrowserCleanup = new Set<string>();

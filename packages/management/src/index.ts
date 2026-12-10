@@ -2,31 +2,19 @@ import { createHash } from "node:crypto";
 import { actionIdSchema, contractVersion, eventSchema, principalIdSchema } from "@praxis/contracts";
 import type { Event, Usage } from "@praxis/contracts";
 import { hermesAssignmentSchema } from "@praxis/hermes-runtime";
-import type { HermesAssignment, HermesRuntime } from "@praxis/hermes-runtime";
+import type { HermesAssignment } from "@praxis/hermes-runtime";
 import type { McpGrant } from "@praxis/mcp";
 import { managementWorkSchema } from "@praxis/state";
-import type { ManagementClaim, OperationalStore } from "@praxis/state";
+import type { ManagementClaim } from "@praxis/state";
+import type { Runtime, Options } from "./models/management.model.js";
 
 export { EffectivePolicyError, EffectivePolicyService } from "./effective-policy.js";
-export type { EffectiveTaskAuthority } from "./effective-policy.js";
+export type { EffectiveTaskAuthority } from "./models/effective-policy.model.js";
 
 const terminal = new Set(["completed", "failed", "stopped", "interrupted"]);
 const leaseMs = 60_000;
 const deduplicationMs = 23 * 60 * 60 * 1_000;
 const failuresLimit = 3;
-type Runtime = Pick<HermesRuntime, "submitTurn" | "inspectAssignment" | "inspectLiveAssignment">;
-
-interface Options {
-  store: OperationalStore;
-  runtime: Runtime;
-  loadGrant: () => Promise<McpGrant>;
-  profile: string;
-  principalId: string;
-  concurrency: number;
-  maxAttempts: number;
-  pollMs?: number;
-  now?: () => number;
-}
 
 function hash(value: string): string {
   return createHash("sha256").update(value).digest("hex");

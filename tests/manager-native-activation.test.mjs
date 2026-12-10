@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { activateManagedManager, managedManagerActivation } from "../scripts/desktop-manager-activation.mjs";
+import { activateManagedManager, managedManagerActivation } from "../scripts/desktop/manager-activation.mjs";
 
 const request = { key: "reset-one", generation: "existing-foreground-generation", scope: "selected-workspace" };
 
