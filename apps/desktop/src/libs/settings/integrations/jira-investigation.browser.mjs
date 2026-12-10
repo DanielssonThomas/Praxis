@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { desktopBrowserSuite } from "../../shell/desktop-browser-fixture.mjs";
 
 const { open, capture } = desktopBrowserSuite();
-const fixture = JSON.parse(await readFile(new URL("../../../../../../tests/fixtures/jira-project-evidence.json", import.meta.url), "utf8"));
+const fixture = JSON.parse(await readFile(new URL("../../../../../../tests/jira/fixtures/project-evidence.json", import.meta.url), "utf8"));
 
 function installJiraFixture({ adf, dual = false }) {
   const context = { id: "on-device-workflow-v1", model: null, provider: "local" };

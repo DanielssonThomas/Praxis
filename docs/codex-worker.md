@@ -4,7 +4,7 @@ The `@praxis/codex-runtime` package runs one ordinary `codex exec --json` proces
 
 ## Local API
 
-Use the built Axiom v1.0.0 runtime at revision `ef35e6f5fb881db878a9547f124f8c28a08b414e`. The executor uses the runtime's Codex adapter and canonical task brief validator. The supported policy is Axiom core v1 with no selected profiles. [Verify and extract the Axiom runtime](desktop-release.md#install)
+Use the built Axiom v1.0.0 runtime at revision `ef35e6f5fb881db878a9547f124f8c28a08b414e`. The executor uses the runtime's Codex adapter and canonical task brief validator. The supported policy is Axiom core v1 with no selected profiles. [Verify and extract the Axiom runtime](desktop/release.md#install)
 
 Construct `new CodexExecutor({ program, axiomRoot, root, model, prepareWorkspace, prepareProfile })` from `@praxis/codex-runtime`. Use absolute local paths for the binary, Axiom checkout and output root. The host's trusted callbacks receive a newly created workspace and fresh Codex and user profile directories. Stage the task files with `prepareWorkspace` and any authorized native configuration with `prepareProfile`. The executor installs and observes Axiom in the fresh Codex profile before submitting the validated brief over stdin.
 
@@ -116,6 +116,6 @@ node --test tests/runtime/codex.account.mjs
 
 ## Curated skills
 
-Use the trusted executor's `selectedSkills({ task, session, signal })` callback to select exact approved versions for a task and session. Management code can pass `CuratedSkills.read({ skillId, version })` results from the local registry. The native executor checks the selected content digests, stages the selected files in the fresh worker home and cleans them up at settlement. Native discovery exposes their metadata. The worker can open the selected instructions on demand. [Curation authority and publication](mcp.md#curated-skills)
+Use the trusted executor's `selectedSkills({ task, session, signal })` callback to select exact approved versions for a task and session. Management code can pass `CuratedSkills.read({ skillId, version })` results from the local registry. The native executor checks the selected content digests, stages the selected files in the fresh worker home and cleans them up at settlement. Native discovery exposes their metadata. The worker can open the selected instructions on demand. [Curation authority and publication](mcp/README.md#curated-skills)
 
 The credential-free native fixture verifies selected and unselected assignments and observes the actual Markdown read through Code Mode.

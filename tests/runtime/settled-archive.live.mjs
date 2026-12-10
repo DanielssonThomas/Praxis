@@ -10,7 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { HermesKanban } from "@praxis/kanban";
 import { HermesRuntime } from "@praxis/hermes-runtime";
-import { providerFixture, stopProcess, until } from "./hermes-fixture.mjs";
+import { providerFixture, stopProcess, until } from "./hermes/fixture.mjs";
 
 test("the pinned Windows owner archives and replays one exact settled native run", { timeout: 150_000 }, async (t) => {
   const executable = process.env.PRAXIS_HERMES_BIN;

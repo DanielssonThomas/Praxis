@@ -2,15 +2,17 @@
 
 ## Runtime and desktop target
 
-Praxis ships an Angular application in a Tauri desktop window. The [desktop development guide](desktop.md) covers native builds on Windows, Linux and macOS, Angular composition and validation. Tauri owns desktop startup, local host supervision, operating system detection and the native IPC boundary. The published v1.0.0 release is verified on Linux x64. [Release evidence](https://github.com/DanielssonThomas/Praxis/issues/24)
+Praxis ships an Angular application in a Tauri desktop window. The [desktop development guide](desktop/README.md) covers native builds on Windows, Linux and macOS, Angular composition and validation. Tauri owns desktop startup, local host supervision, operating system detection and the native IPC boundary. The published v1.0.0 release is verified on Linux x64. [Release evidence](https://github.com/DanielssonThomas/Praxis/issues/24)
 
-The existing Node.js 24 host listens on loopback and owns credentials, execution authority and operational storage. Angular renders local state and uses the desktop bridge to request host operations. Hermes runs separately and owns orchestration, dispatch and native session lifecycles. The [Hermes runtime adapter](hermes-runtime.md) maps native run identifiers and capabilities into Praxis session snapshots. Closing Praxis leaves independently running Hermes work active.
+The existing Node.js 24 host listens on loopback and owns credentials, execution authority and operational storage. Angular renders local state and uses the desktop bridge to request host operations. Hermes runs separately and owns orchestration, dispatch and native session lifecycles. The [Hermes runtime adapter](hermes/runtime.md) maps native run identifiers and capabilities into Praxis session snapshots. Closing Praxis leaves independently running Hermes work active.
 
 ## Source layout
 
 Repository-level Desktop setup and integration scripts live in `scripts/desktop`, and Hermes profile installers, assets, and helpers live in `scripts/hermes`. `scripts/worker` contains the worker application and browser helpers. The prepared-checkout runner and its native qualification files keep their documented paths because the host checks for them in existing worktrees. `scripts/vendor` owns the pinned upstream and qualification sources. Native packaging keeps the Desktop and Hermes directories together under `host/setup`, with launchers at the existing installed profile commands.
 
 The Node host in `packages/shell/src` groups Manager, Jira, daily planning, Codex delegation, worker, and workspace code by domain. Browser asset modules keep their stable `/assets` paths. TypeScript packages define named contracts under the owning `models` directory and re-export their public contracts from package entry points. Schema-derived types stay with their schemas.
+
+Tests with an established domain live in `tests/<domain>`. Opt-in native tests and their platform fixtures live in `tests/runtime/<domain>`, and shared fixtures remain in `tests/fixtures`. Development, release, and integration guides live under their own domains. [Desktop](desktop/README.md) · [Hermes Manager](hermes/manager.md) · [Hermes Worker](hermes/worker.md) · [Hermes runtime](hermes/runtime.md) · [Jira](jira/investigation.md) · [MCP](mcp/README.md)
 
 ## Shared contracts
 
@@ -21,14 +23,14 @@ The contracts cover Praxis operational records. Axiom owns task briefs, effectiv
 | Area | Owner |
 | --- | --- |
 | Record identity, versioning and runtime snapshots | Shared contracts package |
-| Native execution and identifiers | [Hermes runtime](hermes-runtime.md) and [direct Codex worker](codex-worker.md) adapters |
+| Native execution and identifiers | [Hermes runtime](hermes/runtime.md) and [direct Codex worker](codex-worker.md) adapters |
 | Native task projection and provider issue links | [Kanban](kanban.md) |
 | Local persistence, references and event replay | [Local state store](operational-state.md) |
-| Agent coordination and scoped request intake | [Praxis MCP](mcp.md) |
+| Agent coordination and scoped request intake | [Praxis MCP](mcp/README.md) |
 | Approval semantics and execution authorization | [Approval and execution services](approvals.md) |
 | Delegation admission and integrated completion | [Effective task policy](effective-policy.md) |
 | Measured usage and reporting policy | Native adapters and reporting service |
 
-See the [Hermes feasibility review](hermes-feasibility.md) for the native surfaces under consideration and their verification requirements.
+See the [Hermes feasibility review](hermes/feasibility.md) for the native surfaces under consideration and their verification requirements.
 
 See the [revision-bound maintenance review](maintenance-review.md) for the workspace source inventory and stabilization findings.

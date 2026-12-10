@@ -113,10 +113,10 @@ jobs:
         run: |
           Write-Output ("Windows {0} ({1})" -f [System.Environment]::OSVersion.Version, [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)
           node --version
-          node --test tests/jira-reconciliation.test.mjs tests/jira-mirror.test.mjs
+          node --test tests/jira/reconciliation.test.mjs tests/jira/mirror.test.mjs
           exit $LASTEXITCODE
       - run: npm run package:native --workspace @praxis/desktop -- --release
-      - run: node --test tests/desktop-host.test.mjs tests/hermes-manager-install.test.mjs tests/desktop-window-config.test.mjs
+      - run: node --test tests/desktop/host.test.mjs tests/hermes/manager-install.test.mjs tests/desktop/window-config.test.mjs
       - name: Exercise installed Windows package
         if: runner.os == 'Windows'
         shell: pwsh
@@ -131,7 +131,7 @@ jobs:
           $env:PRAXIS_TEST_WINDOWS_INSTALL = (Resolve-Path "$install/praxis-desktop.exe").Path
           Get-FileHash -Algorithm SHA256 $packages[0].FullName
           git rev-parse HEAD
-          & "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive -STA -File tests/runtime/installed-windows-health.ps1
+          & "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive -STA -File tests/runtime/desktop/installed-windows-health.ps1
           exit $LASTEXITCODE
       - name: Retain Windows installer for local qualification
         if: always() && runner.os == 'Windows' && (github.ref == 'refs/heads/main' || github.head_ref == 'codex/pax-82-windows-package')
@@ -170,7 +170,7 @@ jobs:
           diff -qr "$fixture/mount/Praxis.app" "$fixture/Praxis.app" 2>&1 | tee "$evidence/install.txt"
           hdiutil detach "$fixture/mount" >> "$evidence/install.txt"
           trap - EXIT
-          xcrun swiftc tests/runtime/macos-window-smoke.swift -o "$fixture/window-smoke"
+          xcrun swiftc tests/runtime/desktop/macos-window-smoke.swift -o "$fixture/window-smoke"
           "$fixture/window-smoke" "$fixture/Praxis.app" "$fixture/home" "$evidence" 2>&1 | tee "$evidence/gestures.log"
       - name: Upload macOS window evidence
         if: always() && (steps.macos_window.outcome == 'success' || steps.macos_window.outcome == 'failure')

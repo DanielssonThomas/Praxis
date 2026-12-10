@@ -1,6 +1,6 @@
 # Scoped approvals
 
-The Activity panel reviews requests submitted through [Praxis MCP](mcp.md). One card follows each request from processing to its decision or outcome. The configured local host resolves granted `session.inspect` requests in bounded passes within scope. Inspecting a granted `session.stop` request moves the card to **Needs attention** and offers **Approve once** and **Deny**.
+The Activity panel reviews requests submitted through [Praxis MCP](mcp/README.md). One card follows each request from processing to its decision or outcome. The configured local host resolves granted `session.inspect` requests in bounded passes within scope. Inspecting a granted `session.stop` request moves the card to **Needs attention** and offers **Approve once** and **Deny**.
 
 ## Configure operator access
 
