@@ -68,6 +68,12 @@ export function operator(port, token, send = fetch) {
       const detail = typeof data?.error === 'string' ? redact(data.error).slice(0, 360) : 'Request refused';
       throw new Failure(route + ' HTTP ' + response.status + ' ' + detail);
     }
+    if (type.includes('ndjson')) {
+      const failure = data?.find(item => item.kind === 'error');
+      if (failure) throw new Failure(route + ' ' + redact(String(failure.message)).slice(0, 360));
+      if (!data?.length) throw new Failure('Missing Manager response. Inspect Manager before retrying.');
+      return { latest: data.at(-1), updates: data.length };
+    }
     const generation = response.headers.get('praxis-manager-generation');
     return generation ? { ...data, generation } : data;
   };
@@ -266,4 +272,3 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const { StdioServerTransport } = require('@modelcontextprotocol/sdk/server/stdio.js');
   await createServer(require).connect(new StdioServerTransport());
 }
-

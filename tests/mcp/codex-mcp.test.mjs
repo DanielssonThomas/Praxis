@@ -125,3 +125,10 @@ test('follow reports blocked reasons beyond the first page and missing observati
   assert.equal(view.status, 'degraded');
   assert.match(view.warnings.join(' '), /empty page/);
 });
+
+test('Manager terminal failures cannot disappear behind paged progress snapshots', async () => {
+  const request = operator(1234, 'private', async () => new Response(
+    '{"kind":"snapshot","snapshot":{"status":"running"}}\n{"kind":"error","message":"Output interrupted"}\n',
+    { headers: { 'content-type': 'application/x-ndjson' } }));
+  await assert.rejects(request('manager/turn', {}), /Output interrupted/);
+});
