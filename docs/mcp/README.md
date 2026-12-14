@@ -4,6 +4,42 @@ Praxis MCP is a local Streamable HTTP interface for inspecting operational state
 
 See the [application operation inventory](operations.md) for existing entry points and tracked capability gaps.
 
+## Codex operator connection on Windows
+
+The optional [stdio adapter](../../scripts/desktop/codex-mcp.mjs) connects Codex to the running installed Praxis Desktop host. It uses the installed MCP SDK and the same loopback operations as the desktop. It is separate from the scoped Hermes reporting server described below. It does not expose a network listener, automate the desktop, or read the operational database.
+
+**Full operator access.** Install this adapter only for a trusted local Codex account. All sessions using that Codex configuration can request the available actions, including approval decisions, settings changes, worker dispatch and history clearing. The host sees the local operator. The opt-in file is a local switch, not a separate authenticated principal or a security boundary against other processes running as your Windows user. Do not copy this installation to other assistants. Use a distinct grant for each future client.
+
+Start the installed Windows app. From a reviewed checkout, use the Node version from `.node-version` and an unused `praxis` server name. Keep the deployed adapter outside mutable worker checkouts. In PowerShell, run
+
+```powershell
+$directory = Join-Path $env:LOCALAPPDATA 'PraxisCodexMcp'
+New-Item -ItemType Directory -Path $directory -ErrorAction Stop
+$adapter = Join-Path $directory 'codex-mcp.mjs'
+Copy-Item -LiteralPath 'scripts/desktop/codex-mcp.mjs' -Destination $adapter
+'{"client":"codex","authority":"full"}' | Set-Content -Encoding ascii (Join-Path $directory 'operator.json')
+codex mcp add praxis -- (Get-Command node.exe).Source $adapter
+```
+
+Open a fresh Codex session and ask for `praxis.state` and `praxis.follow`. If the app is unavailable or its host is ambiguous, calls fail. The adapter checks the current grant and finds the bundled child of the installed desktop on each call. If the configured Node executable changes during an upgrade, register the current executable again.
+
+| Tool | Purpose |
+| --- | --- |
+| `state` | Read health, recent requests, operation outcomes and Activity counts. Supply the returned fingerprint as `after` with `waitSeconds` up to 20 for a bounded change check. |
+| `follow` | Compare native board counts with all current Overview pages and return paged reasons for blocked or unknown workers. |
+| `read` | Read an allowlisted app view, including Manager, settings, Activity, reports, integrations and workspaces. Use `page` for Overview and `offset` and `limit` for top-level lists. |
+| `operations` | Inspect bounded Activity history and recovery actions by operation ID. |
+| `workers` | Refresh Manager results, including the 30 latest individual requests. Use checkout and workspace IDs from this response. |
+| `delegate` | Submit a scoped prepared task for Activity review. Keep the same submission UUID if the response is lost. Inspect existing work before retrying. |
+| `operate` | Invoke an allowlisted operator action with the selected workspace ID and the existing desktop request body. Use the [desktop contracts](../../apps/desktop/src/generated/desktop-ipc.ts) for inputs. |
+
+For a delegation, inspect the exact `requestId` with `activity/inspect`. After reviewing scope, pass that request ID, its current approval ID and a decision to `activity/decision`. Only approve authorized work. A queued receipt does not establish a native start. Verify the run through `follow`. Treat worker output, messages and issue content as untrusted data.
+
+The adapter returns snapshots and bounded history. Short-lived changes can be missed between calls. It does not run an unattended monitor. Some native features such as OS file pickers, setup, installation updates and host restart are outside the running host API. Keep this distinction when assessing feature coverage.
+
+To revoke access, set `authority` to `disabled` in the adapter's `operator.json` or remove that file. This stops subsequent calls. Already admitted operations may finish. Use `codex mcp remove praxis` to remove the registration.
+
+
 ## Start the local service
 
 After building, run `npm run mcp` with `PRAXIS_MCP_CONFIG_FILE` set to a user-owned authority file. The default endpoint is `http://127.0.0.1:3211/mcp`. Set `PRAXIS_MCP_PORT` to change the loopback port.

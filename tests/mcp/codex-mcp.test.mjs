@@ -1,0 +1,127 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { createRequire } from 'node:module';
+import { createServer, operator, redact } from '../../scripts/desktop/codex-mcp.mjs';
+
+async function connect(t, request) {
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const server = createServer(createRequire(import.meta.url), async () => request);
+  const client = new Client({ name: 'praxis-test', version: '1' });
+  await server.connect(b);
+  await client.connect(a);
+  t.after(() => client.close());
+  return (name, args = {}) => client.callTool({ name, arguments: args });
+}
+
+test('an unavailable source is not an idle workspace', async t => {
+  const call = await connect(t, async path => {
+    if (path === 'activity') throw Error('private crash output');
+    if (path === 'manager/delegation') return { requests: [], workspaceId: 'w' };
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'desktop/system-health') return { checks: [] };
+    if (path === 'activity/operations') return { operations: [], workspaceId: 'w' };
+    return {};
+  });
+  const result = await call('state');
+  assert.match(result.content[0].text, /degraded/);
+  assert.match(result.content[0].text, /activity/);
+  assert.doesNotMatch(result.content[0].text, /private crash/);
+});
+
+test('wrong workspace or unknown routes cannot submit a decision', async t => {
+  const paths = [];
+  const call = await connect(t, async path => {
+    paths.push(path);
+    return { selected: { id: 'w' } };
+  });
+  assert.equal((await call('operate', { operation: 'activity/decision', workspaceId: 'other', input: {} })).isError, true);
+  assert.equal((await call('operate', { operation: '../outside', workspaceId: 'w', input: {} })).isError, true);
+  assert.deepEqual(paths, ['workspaces']);
+});
+
+test('operator never follows a redirect or retries a write', async () => {
+  let calls = 0;
+  const request = operator(1234, 'private', async (url, options) => {
+    calls++;
+    assert.equal(url, 'http://127.0.0.1:1234/api/activity/decision');
+    assert.equal(options.redirect, 'error');
+    return Response.json({ error: 'failed' }, { status: 409 });
+  });
+  await assert.rejects(request('activity/decision', {}), /409/);
+  assert.equal(calls, 1);
+});
+
+test('hide credentials while preserving usage counts', () => {
+  const result = redact({ tokenDigest: 'secret', headers: { Authorization: 'secret' },
+    output: 'Bearer sensitivevalue', inputTokens: 123 });
+  assert.doesNotMatch(JSON.stringify(result), /secret|sensitivevalue/);
+  assert.equal(result.inputTokens, 123);
+});
+test('state exposes failed attempts, health warnings and operation outcomes', async t => {
+  const call = await connect(t, async path => {
+    if (path === 'desktop/system-health') return { checks: [{ id: 'provider', state: 'unverified' }] };
+    if (path === 'manager/delegation') return { workspaceId: 'w', availability: 'ready',
+      requests: [{ requestId: 'r', stage: 'invalidated', approvalReason: 'Worker unavailable' }] };
+    if (path === 'activity/operations') return { workspaceId: 'w', operations: [{ sequence: '2', kind: 'failure', nextAction: 'Reconnect' }] };
+    if (path === 'activity') return [];
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    return {};
+  });
+  const result = JSON.parse((await call('state')).content[0].text);
+  assert.equal(result.status, 'degraded');
+  assert.equal(result.latestAttempts[0].reason, 'Worker unavailable');
+  assert.equal(result.recentOperations[0].nextAction, 'Reconnect');
+});
+
+test('each call observes a new host or revoked connection without replay', async t => {
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  let current = 1;
+  const server = createServer(createRequire(import.meta.url), async () => {
+    if (!current) throw Error('private');
+    return async () => ({ version: current });
+  });
+  const client = new Client({ name: 'reconnect', version: '1' });
+  await server.connect(b);
+  await client.connect(a);
+  t.after(() => client.close());
+  const read = () => client.callTool({ name: 'read', arguments: { view: 'desktop/status' } });
+  assert.equal(JSON.parse((await read()).content[0].text).version, 1);
+  current++;
+  assert.equal(JSON.parse((await read()).content[0].text).version, 2);
+  current = 0;
+  assert.equal((await read()).isError, true);
+});
+
+test('delegate preserves the exact submission and only requests approval', async t => {
+  const writes = [];
+  const call = await connect(t, async (path, body) => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    writes.push({ path, body });
+    return { created: { requestId: 'r' } };
+  });
+  const input = { workspaceId: 'w', submissionId: crypto.randomUUID(), repositoryId: 'repo', checkoutId: 'checkout',
+    base: 'refs/heads/main', objective: 'Check the view', acceptance: ['Check empty state'], ownedPaths: ['tests'],
+    dependencies: [], uncertainties: [] };
+  assert.deepEqual(JSON.parse((await call('delegate', input)).content[0].text), { requestId: 'r' });
+  assert.deepEqual(writes, [{ path: 'manager/delegation', body: { kind: 'create', ...input } }]);
+});
+
+test('follow reports blocked reasons beyond the first page and missing observations', async t => {
+  const request = async path => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'kanban') return { selectedWorkspaceId: 'w', tasks: [{ nativeId: 'n', status: 'running' }] };
+    if (path === 'overview?page=1') return { page: { number: 1, count: 2 }, panes: [] };
+    if (path === 'overview?page=2') return { page: { number: 2, count: 2 }, panes: [
+      { task: { id: 't' }, runtime: { snapshot: { status: 'blocked', output: { text: 'Missing file tool' } } } }
+    ] };
+    throw Error('unexpected');
+  };
+  const call = await connect(t, request);
+  const view = JSON.parse((await call('follow')).content[0].text);
+  assert.equal(view.workers.items[0].reason, 'Missing file tool');
+  assert.equal(view.board.running, 1);
+  assert.equal(view.status, 'degraded');
+  assert.match(view.warnings.join(' '), /empty page/);
+});
