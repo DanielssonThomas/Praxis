@@ -80,6 +80,12 @@ function workerScope(store: OperationalStore, workspaceId: WorkspaceId, board: B
 
 type WorkerScope = NonNullable<ReturnType<typeof workerScope>>;
 
+export function confirmedStartupTimeout(readiness: Worktree["projectReadiness"]): boolean {
+  const app = readiness?.application;
+  return readiness?.status === "failed" && app?.stage === "pre_assignment" && app.status === "failed" &&
+    app.cleanup === "closed" && app.detail === "The exact worker application did not become ready in time.";
+}
+
 // Project retained evidence without replaying arbitrary diagnostics or changing the approval ledger.
 export function preparationFailureReason(record: Worktree): string | undefined {
   const readiness = record.projectReadiness;
@@ -91,8 +97,7 @@ export function preparationFailureReason(record: Worktree): string | undefined {
   const prefix = "The approved worker has not been submitted to Hermes.";
   if (app?.cleanup === "unverified")
     return prefix + " Application cleanup is unverified. Check the retained checkout before starting another worker.";
-  if (app?.cleanup === "closed" && app.status === "failed" &&
-      app.detail === "The exact worker application did not become ready in time.")
+  if (confirmedStartupTimeout(readiness))
     return prefix + " Application startup timed out. Check startup and request a fresh checkout.";
   return prefix + (readiness.status === "failed" ? " Project preparation failed." : " Project preparation was interrupted.") +
     " Review preparation in Overview before requesting a fresh checkout.";

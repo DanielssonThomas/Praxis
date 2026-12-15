@@ -20,8 +20,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { delegationRequest } from '../../packages/shell/dist/task-approval.js';
 import { gitDirectoryAnchor, readGitLayout } from "../../packages/shell/dist/git-layout.js";
-import { HermesWorktreeService } from "../../packages/shell/dist/hermes-worktrees.js";
-import * as worktreeModule from "../../packages/shell/dist/hermes-worktrees.js";
+import { HermesWorktreeService, preparationFailure } from "../../packages/shell/dist/hermes-worktrees.js";
 import { resolveManagerResource } from "../../packages/shell/dist/manager/resources.js";
 import { OverviewService, overviewRoutesFromEnv } from "../../packages/shell/dist/overview-server.js";
 import { workerApplicationSource } from "../../packages/shell/dist/worker/worktree-git.js";
@@ -1231,7 +1230,7 @@ test("pre-submit readiness timeout is a safe refusal only after confirmed cleanu
   const application = { stage: "pre_assignment", status: "failed", cleanup: "closed",
     detail: "The exact worker application did not become ready in time." };
   const readiness = { status: "failed", application };
-  const error = worktreeModule.preparationFailure(readiness);
+  const error = preparationFailure(readiness);
   assert.equal(error.code, "invalidated");
   assert.match(error.message, /application.*not become ready in time/i);
   assert.match(error.message, /newly authorized worker session/i);
@@ -1243,7 +1242,7 @@ test("pre-submit readiness timeout is a safe refusal only after confirmed cleanu
     { ...readiness, application: { ...application, detail: "secret external output" } },
     { ...readiness, application: undefined },
   ]) {
-    const refusal = worktreeModule.preparationFailure(other);
+    const refusal = preparationFailure(other);
     assert.notEqual(refusal.code, "invalidated");
     assert.doesNotMatch(refusal.message, /secret external output/);
   }
