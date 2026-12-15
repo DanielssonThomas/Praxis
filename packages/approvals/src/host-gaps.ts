@@ -57,9 +57,19 @@ export class HostGaps {
 
   read(workspace: string): { lost: number; gaps: HostGap[] } {
     if (typeof workspace !== "string" || !workspaceId.test(workspace)) throw new TypeError("Invalid workspace");
-    const count = this.db.prepare("SELECT lost FROM host_gap_counts WHERE workspace = ?").get(workspace);
-    const rows = this.db.prepare("SELECT payload FROM host_gaps WHERE workspace = ? ORDER BY sequence DESC").all(workspace);
-    return { lost: count ? Number(count.lost) : 0, gaps: rows.map(row => JSON.parse(String(row.payload)) as HostGap) };
+    // Keep the count and retained rows in one read snapshot across host processes.
+    const rows = this.db.prepare(`SELECT c.lost, g.payload, g.sequence FROM (SELECT ? AS workspace) scope
+      LEFT JOIN host_gap_counts c USING(workspace) LEFT JOIN host_gaps g USING(workspace)
+      ORDER BY g.sequence DESC LIMIT 101`).all(workspace);
+    const lost = Number(rows[0].lost ?? 0);
+    const gaps = rows.filter(row => row.sequence !== null).map(row => {
+      const gap: HostGap = JSON.parse(String(row.payload));
+      validate(gap);
+      if (gap.workspace !== workspace) throw new Error("Host gap scope mismatch");
+      return gap;
+    });
+    if (!Number.isSafeInteger(lost) || gaps.length !== Math.min(lost, 100)) throw new Error("Incomplete host gap history");
+    return { lost, gaps };
   }
 
   close(): void { this.db.close(); }

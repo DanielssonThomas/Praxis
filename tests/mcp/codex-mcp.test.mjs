@@ -15,6 +15,32 @@ async function connect(t, request) {
   return (name, args = {}) => client.callTool({ name, arguments: args });
 }
 
+test('events never certifies zero loss while the independent journal is unavailable', async t => {
+  const call = await connect(t, async () => ({ workspaceId: 'w', epoch: 'one', lost: 0,
+    gap: false, more: false, operations: [], durability: 'unavailable' }));
+  const result = await call('events', { workspaceId: 'w', source: 'host' });
+  const view = JSON.parse(result.content[0].text);
+  assert.equal(view.status, 'degraded');
+  assert.match(view.warnings.join(' '), /storage unavailable/i);
+});
+
+test('events preserves durable gap evidence without rewinding the host cursor', async t => {
+  const gap = { epoch: 'old', operationId: 'op', service: 'settings', method: 'GET',
+    at: '2026-12-15T12:00:00Z', phase: 'end', outcome: 'failure', httpStatus: 500 };
+  const call = await connect(t, async (_, body) => ({
+    workspaceId: 'w', epoch: body.after ? 'next' : 'old', lost: 1, durability: 'available',
+    gaps: [{ ...gap, detail: 'private' }], more: false, operations: [{ sequence: body.after + 1 }],
+  }));
+  const read = async cursor => JSON.parse((await call('events', { workspaceId: 'w', source: 'host', cursor })).content[0].text);
+  const first = await read();
+  const next = await read(first.cursor);
+  assert.equal(next.status, 'degraded');
+  assert.equal(next.events[0].sequence, 2);
+  assert.equal(next.snapshot.durability, 'available');
+  assert.deepEqual(next.snapshot.gaps, [gap]);
+  assert.doesNotMatch(JSON.stringify(next), /private/);
+});
+
 test('events identifies host restarts, retained evidence and lost observations', async t => {
   let epoch = 'a';
   const call = await connect(t, async (path, body) => {

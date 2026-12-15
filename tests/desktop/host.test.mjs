@@ -12,8 +12,8 @@ import { test } from "node:test";
 import { defaultSettings } from "@praxis/settings";
 import { OperationalStore } from "@praxis/state";
 
-async function startOwnedHost(t, environment = {}, initialProfile) {
-  const home = await mkdtemp(join(tmpdir(), "praxis-desktop-host-"));
+async function startOwnedHost(t, environment = {}, initialProfile, reuse) {
+  const home = reuse ?? await mkdtemp(join(tmpdir(), "praxis-desktop-host-"));
   const settings = join(home, "settings.json");
   const authority = join(home, "authority.json");
   if (initialProfile) {
@@ -36,7 +36,7 @@ async function startOwnedHost(t, environment = {}, initialProfile) {
   t.after(async () => {
     host.kill();
     await exit;
-    await rm(home, { recursive: true, force: true });
+    if (!reuse) await rm(home, { recursive: true, force: true });
   });
 
   const ready = await Promise.race([
@@ -48,6 +48,68 @@ async function startOwnedHost(t, environment = {}, initialProfile) {
   const probe = () => fetch(new URL("/api/desktop/status", origin), { signal: AbortSignal.timeout(2_000) });
   return { host, exit, probe, settings, origin, home, authority };
 }
+
+test("PAX-136 failed journal writes remain visible after a real host restart", async t => {
+  const token = 'isolated-pax136-test-operator-only';
+  const env = {
+    PRAXIS_OPERATOR_TOKEN_DIGEST: createHash('sha256').update(token).digest('hex'),
+    PRAXIS_HERMES_ORIGIN: 'http://127.0.0.1:8889/p/praxis-manager', PRAXIS_HERMES_API_KEY: 'test-only',
+  };
+  let instance = await startOwnedHost(t, env, 'praxis-manager');
+  const { home, settings } = instance;
+  const workspaceId = 'workspace_gap';
+  const database = join(home, 'state.sqlite');
+  const store = new OperationalStore(database);
+  const request = { name: 'Gap test', root: home, kind: 'work', mode: 'existing' };
+  try {
+    store.workspaces.register(store.workspaces.beginPreparation(request), { ...request, schemaVersion: 1,
+      id: workspaceId, onboarding: { discovery: 'ready', managerInit: 'ready' } });
+    store.activityOperations.hostEvents(workspaceId, 0, 10);
+  } finally { store.close(); }
+  const headers = () => ({ authorization: 'Bearer ' + token, origin: new URL(instance.origin).origin,
+    'content-type': 'application/json' });
+  const replay = async after => {
+    const res = await fetch(new URL('/api/activity/operations', instance.origin), { method: 'POST', headers: headers(),
+      body: JSON.stringify({ workspaceId, source: 'host', after, limit: 50 }) });
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  const get = () => fetch(new URL('/api/settings', instance.origin), { headers: headers() });
+  assert.ok((await get()).ok);
+  const first = await replay(0);
+  const after = first.operations.at(-1).sequence;
+  const db = new DatabaseSync(database, { timeout: 1000 });
+  try {
+    db.exec(`CREATE TRIGGER reject_fixture BEFORE INSERT ON host_events WHEN NEW.service='settings'
+      BEGIN SELECT RAISE(ABORT,'PRIVATE-DIAGNOSTIC'); END;`);
+    await writeFile(settings, 'INVALID-FIXTURE');
+    const failed = await get();
+    assert.ok(!failed.ok);
+    instance.host.stdin.end(); await instance.exit;
+    db.exec('DROP TRIGGER reject_fixture');
+    await writeFile(settings, JSON.stringify(defaultSettings()));
+    instance = await startOwnedHost(t, env, undefined, home);
+    assert.ok((await get()).ok);
+    const next = await replay(after);
+    assert.notEqual(next.epoch, first.epoch);
+    assert.equal(next.lost, 2);
+    assert.equal(next.durability, 'available');
+    assert.deepEqual(next.gaps.map(g => [g.service, g.phase, g.outcome]), [
+      ['settings', 'end', 'failure'], ['settings', 'begin', 'start'],
+    ]);
+    assert.equal(next.gaps[0].httpStatus, failed.status);
+    assert.ok(next.gaps.every(g => g.epoch === first.epoch));
+    assert.doesNotMatch(JSON.stringify(next), /PRIVATE-DIAGNOSTIC|INVALID-FIXTURE|test-only/);
+    assert.ok(next.operations.every(e => e.sequence > after));
+    const expected = db.prepare("SELECT sequence FROM host_events WHERE service='settings' AND sequence>? ORDER BY sequence").all(after);
+    assert.deepEqual(next.operations.filter(e => e.service === 'settings').map(e => e.sequence), expected.map(e => e.sequence));
+    assert.equal(expected.length, 2);
+  } finally {
+    db.close();
+    if (!instance.host.stdin.writableEnded) instance.host.stdin.end();
+    await instance.exit;
+  }
+});
 
 test("PAX-20 real host reads retain redacted failure and recovery in reopened Activity", async t => {
   let skills = null;

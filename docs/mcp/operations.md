@@ -1,5 +1,13 @@
 # Praxis application operations
 
+## Diagnosing a host recording failure
+
+When `events` reads `source: "host"`, check `snapshot.durability` and `snapshot.lost` even if the page is empty. Failed writes are counted independently of the current process. The host stores a separate SQLite file beside the operational database with the suffix `.host-gaps.sqlite`. Preserve both databases together when moving or backing up the host.
+
+The latest 100 scoped markers appear newest first in `snapshot.gaps`. Each describes the service, method, phase, timestamp, host epoch and operation ID. A failed terminal write also carries the observed outcome and HTTP status when available. Match markers to retained events by epoch and operation ID. Count a failed begin and a failed end separately. Do not add the same snapshot to a running total on every page. Unattributed scope failures contribute only a count in `snapshot.unscoped`. Older markers can roll off while the count remains.
+
+A recording loss degrades the response without resetting the event cursor. A cursor gap is a separate signal. If the independent store also fails, the host reports unavailable durability and retries up to 100 buffered markers on subsequent observations, reads or shutdown. Losses that could not reach either store may not survive process termination. No recovery can recreate evidence missing before this version.
+
 ## Codex event replay
 
 On a host and stdio adapter with PAX-133, read `state` for the selected workspace and `workers` for an exact request. Call `events` with that `workspaceId` and one of these selections.

@@ -302,7 +302,9 @@ async function replay(request, args, key) {
   let status = requestId ? view.status ?? 'unknown' : 'observed';
   if (host && !view.epoch) throw new Failure('Host journal unavailable.');
   if (priorEpoch && priorEpoch !== view.epoch) warnings.push('Host restarted. Unsettled requests from the previous host have unknown outcomes.');
-  if (view.lost) warnings.push('Host observations were lost. Refresh state.');
+  if (host && view.lost) warnings.push('Host observations were lost. Inspect snapshot.gaps and reconcile state.');
+  if (host && view.durability === 'unavailable') warnings.push('Gap storage unavailable. Loss counts may be incomplete.');
+  if (host && view.unscoped) warnings.push('Workspace lookup failed. Some observations cannot be attributed.');
   if (stage === 'running' && !endedAt) {
     const age = Date.now() - Date.parse(heartbeatAt);
     if (!Number.isFinite(age) || age < 0) {
@@ -313,7 +315,7 @@ async function replay(request, args, key) {
       if (status === 'observed') status = 'stale';
     }
   }
-  if (view.truncated) warnings.push('Older worker transitions were truncated. Refresh state.');
+  if (view.truncated) warnings.push(host ? 'Host gap details are incomplete.' : 'Older worker transitions were truncated. Refresh state.');
   if (gap) warnings.push('Cursor gap. Replaying from the first retained event. Reconcile this snapshot.');
   if (['blocked', 'uncertain', 'failed', 'denied', 'invalidated'].includes(stage) || [preparation, application, verification].some(
     state => ['failed', 'interrupted', 'review_required', 'unavailable'].includes(state)))
@@ -330,7 +332,9 @@ async function replay(request, args, key) {
     status, warnings, gap, events, more: view.more, cursor: position + '.' + sign(position),
     snapshot: requestId ? { stage, startedAt, heartbeatAt, endedAt, preparation, application, verification, attempt, changedPaths,
       transitions: view.transitions, truncated: view.truncated }
-      : host ? { epoch: view.epoch, lost: view.lost, refreshed } : refreshed,
+      : host ? { epoch: view.epoch, lost: view.lost, durability: view.durability, unscoped: view.unscoped,
+        truncated: view.truncated, gaps: view.gaps?.map(({ operationId, epoch, at, service, method, phase, outcome, httpStatus }) =>
+          ({ operationId, epoch, at, service, method, phase, outcome, httpStatus })), refreshed } : refreshed,
     coverage: requestId ? 'Recorded tool results for one native run. Unknown outcomes are not success. No arguments or transcript.'
       : host ? 'Selected workspace operator HTTP and background observations. HTTP success does not prove a business outcome.'
       : 'Persisted Activity observations only. Uninstrumented service calls are not recorded.' };

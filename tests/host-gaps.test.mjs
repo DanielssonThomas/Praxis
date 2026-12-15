@@ -41,6 +41,21 @@ test('rejects sensitive fields and malformed values without persisting them', t 
   store.close();
 });
 
+test('rejects misfiled markers, invalid stored fields and missing retained evidence', t => {
+  const path = fixture(t), gaps = new HostGaps(path), a = sample();
+  gaps.record(a);
+  const db = new DatabaseSync(path + '.host-gaps.sqlite');
+  try {
+    const change = db.prepare('UPDATE host_gaps SET payload=?');
+    for (const bad of [{ ...a, workspace: 'workspace_other' }, { ...a, service: 'private' }]) {
+      change.run(JSON.stringify(bad));
+      assert.throws(() => gaps.read(a.workspace));
+    }
+    db.exec('DELETE FROM host_gaps');
+    assert.throws(() => gaps.read(a.workspace));
+  } finally { db.close(); gaps.close(); }
+});
+
 test('keeps latest 100 per workspace and lifetime counts in insertion order', t => {
   const path = fixture(t), store = new HostGaps(path), all = [];
   for (let i = 0; i < 105; i++) { const gap = sample(); all.push(gap); store.record(gap); }
