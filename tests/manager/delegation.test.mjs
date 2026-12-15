@@ -1276,6 +1276,8 @@ test("Manager readiness follows the selected reporter reservation without releas
   assert.equal(list.body.availability, "profile_required");
   assert.equal((await select(f.second.name)).body.availability, "ready");
   assert.equal(f.store.workerWorktrees.reporting(hash(f.tokenFor(f.profile.name))).requestId, created.requestId);
+  f.workers.reporting = () => ({ token: f.tokenFor(f.second.name), endpoint: "https://example.invalid/mcp" });
+  assert.equal((await select(f.second.name)).body.availability, "profile_required");
   f.workers.reporting = () => undefined;
   assert.equal((await select(f.second.name)).body.availability, "profile_required");
 });

@@ -12,14 +12,13 @@ import { ManagerCollaborationError, OperationalStore, OperationalStoreError, Wor
 import type { CollaborationAttempt, CollaborationAttemptScope, CollaborationHandoff, CollaborationPlan, CollaborationRole, ManagedDelegation, ManagedWorkerResult, ManagedWorkflowAdoption, PreparedWorkerProfile } from "@praxis/state";
 import { z } from "zod";
 import { resolveWorkerBase, workerGitEnvironment, workerInstructions } from "../worker/worktree-git.js";
-import { preflightWorkerScope } from "../worker/scope.js";
+import { preflightWorkerScope, reporterAvailable } from "../worker/scope.js";
 import type { ManagerWorkflow } from "./workflow.js";
 import { readManagerInitSettings } from "./onboarding.js";
 import { settingsPath } from "@praxis/settings";
 import { workerKnowledgeFacts } from "../project-knowledge.js";
 import { missingPreparedBrowsers } from "../worker-application/index.js";
 import { resumeRequest } from "./resume.js";
-import { reporterAvailable } from "../worker/scope.js";
 import type { CommitDailyPlanReview, DelegationDependencies } from "./models/delegation.model.js";
 export type {
   WorkerProfileAuthority,

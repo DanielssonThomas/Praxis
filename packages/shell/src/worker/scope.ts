@@ -6,15 +6,20 @@ import type { WorkerProfileAuthority } from "../manager/models/delegation.model.
 
 const unavailable = () => new ApprovalError("invalidated", "Configure a unique reporting credential and the local Praxis MCP connector for the selected worker. Restart the managed MCP service if it cannot observe the grant, then request approval again.");
 
+function installedReporter(profile: ManagedDelegation["profile"], workers: WorkerProfileAuthority | undefined) {
+  const credential = workers?.reporting?.(profile);
+  if (!credential || !/^[A-Za-z0-9._~-]{32,256}$/.test(credential.token)) throw unavailable();
+  const endpoint = new URL(credential.endpoint);
+  if (endpoint.origin !== `http://127.0.0.1:${endpoint.port}` || endpoint.href !== `${endpoint.origin}/mcp`) throw unavailable();
+  return { credential, endpoint, digest: createHash("sha256").update(credential.token).digest("hex") };
+}
+
 export function preflightWorkerScope(profile: ManagedDelegation["profile"], taskId: ManagedDelegation["taskId"],
   sessionId: ManagedDelegation["sessionId"], workers: WorkerProfileAuthority | undefined,
   lifecycle: OperationalStore["workerWorktrees"], readGrants: () => McpGrant[], operatorDigest: string | undefined) {
   try {
-    const credential = workers?.reporting?.(profile);
-    if (!credential || !operatorDigest || !/^[A-Za-z0-9._~-]{32,256}$/.test(credential.token)) throw unavailable();
-    const endpoint = new URL(credential.endpoint);
-    if (endpoint.origin !== `http://127.0.0.1:${endpoint.port}` || endpoint.href !== `${endpoint.origin}/mcp`) throw unavailable();
-    const digest = createHash("sha256").update(credential.token).digest("hex");
+    if (!operatorDigest) throw unavailable();
+    const { digest } = installedReporter(profile, workers);
     if (lifecycle.reporting(digest)) throw new ApprovalError("invalidated",
       "This reporting credential is reserved. Choose another qualified worker or retry after its current worker settles.");
     if (digest === operatorDigest || conflictsWithReporting(readGrants(), digest, profile.identity, taskId, sessionId)) throw unavailable();
@@ -25,11 +30,7 @@ export async function observeWorkerScope(delegation: ManagedDelegation, workers:
   lifecycle: OperationalStore["workerWorktrees"], readGrants: () => McpGrant[], operatorDigest: string, recover: boolean) {
   const { profile, requestId, taskId, sessionId } = delegation;
   try {
-    const credential = workers?.reporting?.(profile);
-    if (!credential) throw unavailable();
-    const endpoint = new URL(credential.endpoint);
-    if (endpoint.origin !== `http://127.0.0.1:${endpoint.port}` || endpoint.href !== `${endpoint.origin}/mcp`) throw unavailable();
-    const digest = createHash("sha256").update(credential.token).digest("hex");
+    const { credential, endpoint, digest } = installedReporter(profile, workers);
     const available = () => digest !== operatorDigest && !conflictsWithReporting(readGrants(), digest, profile.identity, taskId, sessionId);
     if (!available()) throw unavailable();
     if (!recover && !lifecycle.reserveReporting(requestId, profile.identity, digest)) throw new ApprovalError("invalidated",
@@ -51,8 +52,6 @@ export async function observeWorkerScope(delegation: ManagedDelegation, workers:
 export function reporterAvailable(profile: ManagedDelegation["profile"], workers: WorkerProfileAuthority,
   lifecycle: OperationalStore["workerWorktrees"]): boolean {
   try {
-    const credential = workers.reporting?.(profile);
-    if (!credential) return false;
-    return !lifecycle.reporting(createHash("sha256").update(credential.token).digest("hex"));
+    return !lifecycle.reporting(installedReporter(profile, workers).digest);
   } catch { return false; }
 }
