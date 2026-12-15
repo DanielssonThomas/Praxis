@@ -12,12 +12,13 @@ import { ManagerCollaborationError, OperationalStore, OperationalStoreError, Wor
 import type { CollaborationAttempt, CollaborationAttemptScope, CollaborationHandoff, CollaborationPlan, CollaborationRole, ManagedDelegation, ManagedWorkerResult, ManagedWorkflowAdoption, PreparedWorkerProfile } from "@praxis/state";
 import { z } from "zod";
 import { resolveWorkerBase, workerGitEnvironment, workerInstructions } from "../worker/worktree-git.js";
-import { preflightWorkerScope, reporterAvailable } from "../worker/scope.js";
+import { preflightWorkerScope, reporterAvailable, reportingReservation } from "../worker/scope.js";
 import type { ManagerWorkflow } from "./workflow.js";
 import { readManagerInitSettings } from "./onboarding.js";
 import { settingsPath } from "@praxis/settings";
 import { workerKnowledgeFacts } from "../project-knowledge.js";
 import { missingPreparedBrowsers } from "../worker-application/index.js";
+import { reviewReporting } from "../worker/reporting-review.js";
 import { resumeRequest } from "./resume.js";
 import type { CommitDailyPlanReview, DelegationDependencies } from "./models/delegation.model.js";
 export type {
@@ -80,6 +81,10 @@ const input = z.union([
   z.strictObject({ kind: z.literal("list"), workspaceId: workspaceIdSchema.optional() }),
   z.strictObject({ kind: z.literal("telemetry"), workspaceId: workspaceIdSchema, requestId: eventIdSchema,
     runId: z.string().regex(/^[1-9]\d{0,15}$/).optional(), after: z.int().nonnegative(), limit: z.int().min(1).max(50) }),
+  z.strictObject({ kind: z.literal("review_reporting"), workspaceId: workspaceIdSchema, requestId: eventIdSchema }),
+  z.strictObject({ kind: z.literal("settle_reporting"), workspaceId: workspaceIdSchema, requestId: eventIdSchema,
+    runId: z.string().regex(/^[1-9]\d{0,15}$/), reviewDigest: z.string().regex(/^[a-f0-9]{64}$/),
+    decision: z.literal("release_reporting_only") }),
   z.strictObject({ kind: z.literal("read_profile"), workspaceId: workspaceIdSchema }),
   z.strictObject({ kind: z.literal("select_profile"), workspaceId: workspaceIdSchema, profile: profileName.nullable(),
     preserveExisting: z.boolean().optional(), expectedIdentity: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
@@ -408,6 +413,7 @@ function summarize(delegation: ManagedDelegation, store: OperationalStore, datab
   activity: ApprovalActivity | undefined) {
   const { requestId, title, taskId, sessionId, base, revision } = delegation;
   const native = store.workerWorktrees.findRequest(requestId)?.record;
+  const released = native?.native?.runId && store.workerWorktrees.reviewedReporting(requestId)?.runId === native.native.runId;
   const workflow = delegation.workflow;
   const currentWorkflow = workflow && workflows?.confirmAdoption(store, database, delegation.workspaceId, workflow) === true;
   const recovered = activity?.state === "uncertain" && native?.native !== undefined && native.retention !== "unverified";
@@ -423,7 +429,8 @@ function summarize(delegation: ManagedDelegation, store: OperationalStore, datab
       planId: delegation.collaboration.planId, roleId: delegation.collaboration.roleId, number: delegation.collaboration.number,
     } }),
     stage, retention: native?.retention ?? null,
-    ...((stage === "triage" || stage === "blocked") && native?.resumeReview && native.native?.runId === native.resumeReview.runId &&
+    ...(released && { reportingReleased: true }),
+    ...(!released && (stage === "triage" || stage === "blocked") && native?.resumeReview && native.native?.runId === native.resumeReview.runId &&
       { resumeReview: native.resumeReview }),
     ...(result && { result: {
       ...result, retryAvailable: canRetryVerification(result) && native?.retention !== "removed" && native?.retention !== "removing",
@@ -481,7 +488,14 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
       return { ...plan, coordinator: roleView(plan.coordinator), workers: plan.workers.map(roleView),
         entries: store.managerCollaborations.entries(plan.id) };
     });
-    return { workspaceId: id, checkouts, profile, requests, availability, collaboration, collaborations };
+    const reserved = savedProfile && workers && availability === "profile_required"
+      ? reportingReservation(savedProfile, workers, store.workerWorktrees) : undefined;
+    const owner = reserved && store.managerDelegations.request(reserved.requestId);
+    const reporting = owner?.workspaceId === id && owner.profile.identity === savedProfile?.identity
+      ? { requestId: owner.requestId, reason: "reporting_reserved", nextAction:
+        "Choose another qualified profile. For a stopped standalone blocked worker, use review_reporting before settle_reporting." }
+      : undefined;
+    return { workspaceId: id, checkouts, profile, requests, availability, collaboration, collaborations, reporting };
   }
   const send = (response: ServerResponse, status: number, data: unknown) => {
     response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }).end(JSON.stringify(data));
@@ -554,6 +568,18 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
         const { store } = active ??= { database, store: new OperationalStore(database) };
         const data = parsed.data;
         const verify = () => { if (authority() !== database) throw new DelegationError(409, "scope_changed", "The local authority changed."); };
+        if (data.kind === "review_reporting" || data.kind === "settle_reporting") {
+          const managed = store.managerDelegations.request(data.requestId);
+          const board = dependencies.reportingBoard;
+          if (!board || !managed || managed.workspaceId !== data.workspaceId)
+            throw new DelegationError(409, "scope_changed", "Check the selected workspace and blocked worker.");
+          const result = reviewReporting(store, board, workers, managed, verify,
+            data.kind === "settle_reporting" ? data : undefined);
+          if (!result) throw new DelegationError(409, "scope_changed",
+            "A matching standalone blocked worker with confirmed exit and a current reporting reservation is required. Refresh workers.");
+          send(response, 200, result);
+          return true;
+        }
         if (data.kind === "telemetry") {
           const { requestId, workspaceId, after, limit, runId } = data;
           const managed = store.managerDelegations.request(requestId);

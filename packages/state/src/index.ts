@@ -445,6 +445,19 @@ export class OperationalStore {
     });
   }
 
+  // Serialize the profile, application and pending resume checks with release.
+  // Never wait on another writer while the native board is reserved.
+  commitReportingReview<T>(workspaceId: ManagedDelegation["workspaceId"], review: () => T): T {
+    const workspaces = this.workspaces;
+    void this.managerDelegations;
+    void this.managerResumes;
+    void this.workerWorktrees;
+    return this.withoutBusyWait(() => this.#transaction(() => {
+      workspaces.requireSelected(workspaceId);
+      return review();
+    }));
+  }
+
   admitManagerResume(record: ManagerResume, authorize: () => void): boolean {
     const resumes = this.managerResumes;
     const workspaces = this.workspaces;
