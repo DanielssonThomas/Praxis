@@ -193,6 +193,7 @@ export class HermesWorktreeService implements TaskDelegation {
     const active = [...this.previews.values()];
     for (const { controller } of active) controller.abort();
     const pending: Promise<unknown>[] = active.map(({ done }) => done);
+    if (this.scanning) pending.push(this.scanning);
     const retention = this.retention.close();
     if (retention) pending.push(retention);
     if (pending.length) void Promise.allSettled(pending).then(() => this.store.close());
@@ -205,7 +206,7 @@ export class HermesWorktreeService implements TaskDelegation {
       if (!record.native || record.board !== this.board.worktreeBoard) continue;
       const observed = this.board.observePreparedWorktrees([scope(record)]).get(record.id);
       if (!observed?.board || observed.taskId !== record.native.taskId) continue;
-      for (const interval of observed.attempts ?? []) {
+      for (const { heartbeatAt: _heartbeat, ...interval } of observed.attempts ?? []) {
         this.store.completionActuals.observe({ schemaVersion: 1, runtime: "hermes", taskId: record.taskId, sessionId: record.sessionId,
           ticket: { board: observed.board, cardId: observed.taskId }, attemptId: interval.runId, ...interval });
       }

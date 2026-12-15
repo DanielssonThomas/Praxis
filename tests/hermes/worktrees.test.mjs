@@ -222,7 +222,7 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
     };
     syncBuiltinESMExports();
   `);
-  async function open() {
+  async function open(checkShutdown = false) {
     const packaged = bundledHost ?? (npmRetention ? process.env.PRAXIS_HERMES_NPM_RETENTION_BUNDLE : undefined) ??
       (runtime && process.env.PRAXIS_TEST_WINDOWS_HOST);
     const shell = packaged ? join(packaged, "app", "dist", "cli.js") : "packages/shell/dist/cli.js";
@@ -238,9 +238,11 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
         PRAXIS_KANBAN_HERMES_RELEASE_ROOT: runtime?.releaseRoot,
         PRAXIS_HERMES_WORKTREES_FILE: enrollment, PRAXIS_DESKTOP_HOST: "1", PRAXIS_PORT: "0",
       },
-      stdio: ["pipe", "pipe", "inherit"],
+      stdio: ["pipe", "pipe", checkShutdown ? "pipe" : "inherit"],
       windowsHide: true,
     });
+    let failedScan = false;
+    child.stderr?.on("data", data => { if (data.toString().includes("background job unavailable: worktrees")) failedScan = true; });
     const exited = once(child, "exit");
     const output = await Promise.race([once(child.stdout, "data").then(([buffer]) => buffer.toString()), exited.then(() => "")]);
     assert.match(output, /^Praxis at http:\/\/127\.0\.0\.1:\d+\//);
@@ -250,6 +252,7 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
       async close() {
         if (!child.stdin.writableEnded) child.stdin.end();
         assert.deepEqual(await exited, [0, null]);
+        assert.equal(failedScan, false, "closing host must let the initial worktree scan finish");
       },
       async request(path, body) {
         // Match the native route budgets while each test retains its own overall deadline.
@@ -347,16 +350,17 @@ test("headless host settles attempts without Overview and replays after restart"
   try {
     const ticket = { board: 'default', cardId: 't_abcd1234' };
     board.exec(`ALTER TABLE task_runs ADD COLUMN started_at INTEGER;
+      ALTER TABLE task_runs ADD COLUMN last_heartbeat_at INTEGER;
       INSERT INTO task_events VALUES ('created','t_abcd1234',NULL,'{"provider_override":"fixture-a"}'),
         ('claimed','t_abcd1234',38,NULL);
-      INSERT INTO task_runs VALUES (38,'t_abcd1234','running',NULL,NULL,NULL,'first',100)`);
+      INSERT INTO task_runs VALUES (38,'t_abcd1234','running',NULL,NULL,NULL,'first',100,105)`);
     const history = () => store.completionActuals.history(ticket);
     await until(() => history().length === 1, 'background native start');
     assert.equal(history()[0].endedAt, undefined);
     board.exec(`UPDATE task_runs SET status='blocked', outcome='blocked',ended_at=110 WHERE id=38;
       INSERT INTO task_events VALUES ('model_override_set','t_abcd1234',NULL,'{"provider":"fixture-b"}'),
         ('claimed','t_abcd1234',41,NULL);
-      INSERT INTO task_runs VALUES (41,'t_abcd1234','done','completed',170,NULL,'retry',140)`);
+      INSERT INTO task_runs VALUES (41,'t_abcd1234','done','completed',170,NULL,'retry',140,155)`);
     await until(() => history().length === 2, 'background terminal pairs');
     const { projectCompletionActuals } = await import('../../packages/shell/dist/report-projection.js');
     const report = () => projectCompletionActuals(store, ticket);
@@ -365,8 +369,9 @@ test("headless host settles attempts without Overview and replays after restart"
     assert.equal(before.actual.activeMinutes.observed, 40/60);
     assert.equal(before.actual.elapsedMinutes.observed, 70/60);
     assert.deepEqual(before.actual.inputTokens, { observed:null, covered:0, attempts:2 });
-    await host.close(); await open();
+    await host.close(); const reopened = await open(true);
     assert.deepEqual(report(), before);
+    await reopened.close();
   } finally { board.close(); store.close(); }
 });
 
