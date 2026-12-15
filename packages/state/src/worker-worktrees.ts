@@ -104,7 +104,8 @@ export function initializeWorkerWorktrees(database: DatabaseSync): void {
   CREATE INDEX IF NOT EXISTS worker_transition_request ON worker_transitions(workspace,request,sequence);`);
   for (const action of ["INSERT", "UPDATE"] as const) {
     database.exec(`CREATE TRIGGER IF NOT EXISTS worker_transition_${action} AFTER ${action} ON worker_worktree
-      ${action === "UPDATE" ? "WHEN " + projection("NEW") + " IS NOT " + projection("OLD") : ""}
+      WHEN json_type(NEW.payload,'$.source.workspaceId') = 'text'
+      ${action === "UPDATE" ? "AND " + projection("NEW") + " IS NOT " + projection("OLD") : ""}
       BEGIN
         INSERT INTO worker_transitions(request,workspace,at,observation)
           VALUES(NEW.request_id,json_extract(NEW.payload,'$.source.workspaceId'),strftime('%Y-%m-%dT%H:%M:%fZ','now'),${projection("NEW")});
