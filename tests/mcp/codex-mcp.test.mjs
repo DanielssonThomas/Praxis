@@ -1,0 +1,233 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { createRequire } from 'node:module';
+import { createServer, operator, redact } from '../../scripts/desktop/codex-mcp.mjs';
+
+async function connect(t, request) {
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const server = createServer(createRequire(import.meta.url), async () => request);
+  const client = new Client({ name: 'praxis-test', version: '1' });
+  await server.connect(b);
+  await client.connect(a);
+  t.after(() => client.close());
+  return (name, args = {}) => client.callTool({ name, arguments: args });
+}
+
+test('an unavailable source is not an idle workspace', async t => {
+  const call = await connect(t, async path => {
+    if (path === 'activity') throw Error('private crash output');
+    if (path === 'manager/delegation') return { requests: [], workspaceId: 'w' };
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'desktop/system-health') return { checks: [] };
+    if (path === 'activity/operations') return { operations: [], workspaceId: 'w' };
+    return {};
+  });
+  const result = await call('state');
+  assert.match(result.content[0].text, /degraded/);
+  assert.match(result.content[0].text, /activity/);
+  assert.doesNotMatch(result.content[0].text, /private crash/);
+});
+
+test('wrong workspace or unknown routes cannot submit a decision', async t => {
+  const paths = [];
+  const call = await connect(t, async path => {
+    paths.push(path);
+    return { selected: { id: 'w' } };
+  });
+  assert.equal((await call('operate', { operation: 'activity/decision', workspaceId: 'other', input: {} })).isError, true);
+  assert.equal((await call('operate', { operation: '../outside', workspaceId: 'w', input: {} })).isError, true);
+  assert.deepEqual(paths, ['workspaces']);
+});
+
+test('operator never follows a redirect or retries a write', async () => {
+  let calls = 0;
+  const request = operator(1234, 'private', async (url, options) => {
+    calls++;
+    assert.equal(url, 'http://127.0.0.1:1234/api/activity/decision');
+    assert.equal(options.redirect, 'error');
+    return Response.json({ error: 'failed' }, { status: 409 });
+  });
+  await assert.rejects(request('activity/decision', {}), /409/);
+  assert.equal(calls, 1);
+});
+
+test('hide credentials while preserving usage counts', () => {
+  const result = redact({ tokenDigest: 'secret', headers: { Authorization: 'secret' },
+    output: 'Bearer sensitivevalue', inputTokens: 123 });
+  assert.doesNotMatch(JSON.stringify(result), /secret|sensitivevalue/);
+  assert.equal(result.inputTokens, 123);
+});
+test('state exposes failed attempts, health warnings and operation outcomes', async t => {
+  const call = await connect(t, async path => {
+    if (path === 'desktop/system-health') return { checks: [{ id: 'provider', state: 'unverified' }] };
+    if (path === 'manager/delegation') return { workspaceId: 'w', availability: 'ready',
+      requests: [{ requestId: 'r', stage: 'invalidated', approvalReason: 'Worker unavailable' }] };
+    if (path === 'activity/operations') return { workspaceId: 'w', operations: [{ sequence: '2', kind: 'failure', nextAction: 'Reconnect' }] };
+    if (path === 'activity') return [];
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    return {};
+  });
+  const result = JSON.parse((await call('state')).content[0].text);
+  assert.equal(result.status, 'degraded');
+  assert.equal(result.latestAttempts[0].reason, 'Worker unavailable');
+  assert.equal(result.recentOperations[0].nextAction, 'Reconnect');
+});
+
+test('each call observes a new host or revoked connection without replay', async t => {
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  let current = 1;
+  const server = createServer(createRequire(import.meta.url), async () => {
+    if (!current) throw Error('private');
+    return async () => ({ version: current });
+  });
+  const client = new Client({ name: 'reconnect', version: '1' });
+  await server.connect(b);
+  await client.connect(a);
+  t.after(() => client.close());
+  const read = () => client.callTool({ name: 'read', arguments: { view: 'desktop/status' } });
+  assert.equal(JSON.parse((await read()).content[0].text).version, 1);
+  current++;
+  assert.equal(JSON.parse((await read()).content[0].text).version, 2);
+  current = 0;
+  assert.equal((await read()).isError, true);
+});
+
+test('delegate preserves the exact submission and only requests approval', async t => {
+  const writes = [];
+  const call = await connect(t, async (path, body) => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    writes.push({ path, body });
+    return { created: { requestId: 'r' } };
+  });
+  const input = { workspaceId: 'w', submissionId: crypto.randomUUID(), repositoryId: 'repo', checkoutId: 'checkout',
+    base: 'refs/heads/main', objective: 'Check the view', acceptance: ['Check empty state'], ownedPaths: ['tests'],
+    dependencies: [], uncertainties: [] };
+  assert.deepEqual(JSON.parse((await call('delegate', input)).content[0].text), { requestId: 'r' });
+  assert.deepEqual(writes, [{ path: 'manager/delegation', body: { kind: 'create', ...input } }]);
+});
+
+test('follow reports blocked reasons beyond the first page and missing observations', async t => {
+  const request = async path => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'kanban') return { selectedWorkspaceId: 'w', tasks: [{ nativeId: 'n', status: 'running' }] };
+    if (path === 'overview?page=1') return { page: { number: 1, count: 2 }, panes: [] };
+    if (path === 'overview?page=2') return { page: { number: 2, count: 2 }, panes: [
+      { task: { id: 't' }, runtime: { snapshot: { status: 'blocked', output: { text: 'Missing file tool' } } } }
+    ] };
+    throw Error('unexpected');
+  };
+  const call = await connect(t, request);
+  const view = JSON.parse((await call('follow')).content[0].text);
+  assert.equal(view.workers.items[0].reason, 'Missing file tool');
+  assert.equal(view.board.running, 1);
+  assert.equal(view.status, 'degraded');
+  assert.match(view.warnings.join(' '), /empty page/);
+});
+
+test('Manager terminal failures cannot disappear behind paged progress snapshots', async () => {
+  const request = operator(1234, 'private', async () => new Response(
+    '{"kind":"snapshot","snapshot":{"status":"running"}}\n{"kind":"error","message":"Output interrupted"}\n',
+    { headers: { 'content-type': 'application/x-ndjson' } }));
+  await assert.rejects(request('manager/turn', {}), /Output interrupted/);
+});
+
+test('desktop discovery distinguishes missing app, host, listener and timeout without exposing diagnostics', async () => {
+  const { connectDesktop } = await import('../../scripts/desktop/codex-mcp.mjs');
+  for (const [failure, expected] of [
+    [{ code: 21 }, /Praxis Desktop is not running/],
+    [{ code: 22 }, /multiple installed Praxis Desktop processes/],
+    [{ code: 23 }, /unique bundled host/],
+    [{ code: 24 }, /unique loopback listener/],
+    [{ killed: true }, /discovery timed out/],
+    [{ code: 1 }, /discovery failed/],
+  ]) {
+    await assert.rejects(connectDesktop(async () => {
+      throw Object.assign(new Error('private crash output'), failure);
+    }), error => expected.test(error.message) && !error.message.includes('private crash'));
+  }
+});
+
+test('follow retains preparation failure and verification after the pane disappears', async t => {
+  let visible = true;
+  const call = await connect(t, async path => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'kanban') return { selectedWorkspaceId: 'w', tasks: [] };
+    if (path === 'manager/delegation') return { workspaceId: 'w', requests: [
+      { requestId: 'r', taskId: 't', sessionId: 's', stage: visible ? 'uncertain' : 'done',
+        ...(!visible && { result: { status: 'complete', attempt: 2, summary: 'Verified.' } }) }
+    ] };
+    if (path === 'overview?page=1') return { page: { number: 1, count: 1 }, panes: visible ? [{
+      task: { id: 't' }, session: { id: 's' }, worktree: { projectReadiness: {
+        status: 'failed', application: { status: 'failed', detail: 'Application startup timed out.' } } },
+      runtime: { snapshot: { status: 'unknown', output: { reason: 'Unsubmitted' } } }
+    }] : [] };
+    throw Error('unexpected');
+  });
+  const read = async () => JSON.parse((await call('follow', { taskId: 't' })).content[0].text);
+  const failed = (await read()).workers.items[0];
+  assert.equal(failed.reason, 'Application startup timed out.');
+  assert.equal(failed.stage, 'uncertain');
+  visible = false;
+  const done = (await read()).workers.items[0];
+  assert.equal(done.source, 'manager');
+  assert.equal(done.verification, 'complete');
+  assert.equal(done.attempt, 2);
+  assert.equal(done.summary, 'Verified.');
+});
+
+test('follow refuses a Manager snapshot from another workspace', async t => {
+  const call = await connect(t, async path => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'manager/delegation') return { workspaceId: 'other', requests: [] };
+    if (path === 'kanban') return { selectedWorkspaceId: 'w', tasks: [] };
+    return { page: { number: 1, count: 1 }, panes: [] };
+  });
+  assert.equal((await call('follow', { taskId: 't' })).isError, true);
+});
+
+test('follow marks absent live output and never joins a different session', async t => {
+  const call = await connect(t, async path => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'kanban') return { selectedWorkspaceId: 'w', tasks: [{ status: 'running' }] };
+    if (path === 'manager/delegation') return { workspaceId: 'w', requests: [
+      { taskId: 't', sessionId: 'old', requestId: 'r', stage: 'done', result: { summary: 'old' } }
+    ] };
+    return { page: { number: 1, count: 1 }, panes: [{
+      task: { id: 't' }, session: { id: 'new' }, runtime: { snapshot: { status: 'running' } }
+    }] };
+  });
+  const result = JSON.parse((await call('follow', { taskId: 't' })).content[0].text);
+  assert.equal(result.status, 'degraded');
+  assert.match(result.warnings.join(' '), /no live output/);
+  assert.equal(result.workers.items[0].summary, undefined);
+  assert.equal(result.workers.items[1].summary, 'old');
+});
+
+test('Windows discovery ignores the bundled application verifier but rejects another desktop', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const { discoveryScript } = await import('../../scripts/desktop/codex-mcp.mjs');
+  const { execFileSync } = await import('node:child_process');
+  const { createServer } = await import('node:net');
+  const { once } = await import('node:events');
+  const listener = createServer().listen(0, '127.0.0.1');
+  t.after(() => listener.close());
+  await once(listener, 'listening');
+  const run = flag => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+    function Get-CimInstance($ClassName, $Filter) {
+      if ($Filter -like 'Name=*') {
+        $path = Join-Path $root 'Praxis\\praxis-desktop.exe'
+        [pscustomobject]@{ ProcessId=123; ExecutablePath=$path; CommandLine='"desktop"' }
+        [pscustomobject]@{ ProcessId=124; ExecutablePath=$path; CommandLine='"desktop" ${flag}' }
+      } elseif ($Filter -eq 'ParentProcessId=123') {
+        $name = 'node-' + ('a' * 64) + '.exe'
+        [pscustomobject]@{ ProcessId=${process.pid}; ExecutablePath=(Join-Path $root ('app.praxis.desktop\\runtime\\' + $name)); Name=$name }
+      }
+    }
+    ${discoveryScript}
+  `], { encoding: 'utf8', windowsHide: true });
+  assert.equal(Number(run('--praxis-worker-application')), listener.address().port);
+  assert.throws(() => run('--another-mode'), { status: 22 });
+});
