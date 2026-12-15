@@ -12,6 +12,7 @@ import { ManagerCollaborationError, OperationalStore, OperationalStoreError, Wor
 import type { CollaborationAttempt, CollaborationAttemptScope, CollaborationHandoff, CollaborationPlan, CollaborationRole, ManagedDelegation, ManagedWorkerResult, ManagedWorkflowAdoption, PreparedWorkerProfile } from "@praxis/state";
 import { z } from "zod";
 import { resolveWorkerBase, workerGitEnvironment, workerInstructions } from "../worker/worktree-git.js";
+import { preflightWorkerScope, reporterAvailable } from "../worker/scope.js";
 import type { ManagerWorkflow } from "./workflow.js";
 import { readManagerInitSettings } from "./onboarding.js";
 import { settingsPath } from "@praxis/settings";
@@ -54,6 +55,7 @@ const heldTicketSelection = z.strictObject({
 export type HeldTicketSelection = z.infer<typeof heldTicketSelection>;
 const create = z.strictObject({
   kind: z.literal("create"), workspaceId: workspaceIdSchema, submissionId: z.uuid(), repositoryId, checkoutId,
+  requiresTerminalGit: z.boolean().optional(),
   base: reference, objective: line(450), acceptance: z.array(line(420)).min(1).max(12),
   ownedPaths: z.array(path).min(1).max(24), dependencies: z.array(line(270)).max(8), uncertainties: z.array(line(270)).max(8),
   workflow: z.strictObject({ findingKey: z.string().regex(/^workflow-[a-f0-9]{55}$/), revision: z.int().positive().max(0xffff_ffff),
@@ -171,9 +173,20 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
   if (!profile || qualified?.identity !== profile.identity) {
     throw new DelegationError(409, "profile_required", "Select a currently qualified native worker profile in Settings.");
   }
-  if (collaborative && !qualified.terminalGit) {
-    throw new DelegationError(409, "collaboration_profile", "The selected profile needs an effective local terminal tool and Git for collaboration.");
+  if ((collaborative || request.requiresTerminalGit) && !qualified.terminalGit) {
+    throw new DelegationError(409, collaborative ? "collaboration_profile" : "profile_required",
+      "Select a worker with an effective local terminal tool and Git for this task.");
   }
+  const taskId = taskIdSchema.parse(`task_${key}`);
+  const sessionId = sessionIdSchema.parse(`session_${key}`);
+  const preflight = () => preflightWorkerScope(profile, taskId, sessionId, workers, store.workerWorktrees, () => {
+    const file = process.env.PRAXIS_MCP_CONFIG_FILE;
+    if (!file) throw new Error("Missing local authority");
+    const authority = mcpAuthoritySchema.parse(JSON.parse(readFileSync(file, "utf8")));
+    if (resolve(authority.database) !== resolve(database)) throw new Error("Local authority changed");
+    return authority.grants;
+  }, process.env.PRAXIS_OPERATOR_TOKEN_DIGEST);
+  preflight();
   const identity = exactCheckout(store, request);
   const revision = await resolveWorkerBase(identity, base).catch(() => {
     throw new DelegationError(409, "scope_changed", "The selected local Git ref could not be resolved in the registered checkout.");
@@ -198,8 +211,6 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
       candidate.skill.digest === selection.skillDigest);
     if (!workflow) throw new DelegationError(409, "scope_changed", "Review the current on-device workflow version before adopting it.");
   }
-  const taskId = taskIdSchema.parse(`task_${key}`);
-  const sessionId = sessionIdSchema.parse(`session_${key}`);
   const task: Task = { schemaVersion: contractVersion, id: taskId, title: objective };
   const name = collaborative ? `${collaborative.role.name} · ${objective}` : objective;
   const session: Session = { schemaVersion: contractVersion, id: sessionId, taskId, name };
@@ -239,11 +250,13 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
   const write = () => store.recordManagerDelegation({
     workspaceId, taskId, sessionId, requestId, inputDigest, title: objective, repositoryId: repo, checkoutId: checkout, base,
     revision, checkoutIdentity: hashDelegation(identity), ownedPaths: request.ownedPaths, profile, brief,
+    ...(request.requiresTerminalGit && { requiresTerminalGit: true }),
     ...(workflow && { workflow }), ...(knowledgeDigest && { knowledgeDigest }), ...(heldCard && { heldCard }),
     ...(daily && { dailyPlan: daily.planned }),
     ...(collaborative && { collaboration: collaborative.scope }),
   }, task, session, event, () => {
     verify();
+    preflight();
     collaborative?.authorize();
     if (heldCard) {
       const current = heldIntakes?.confirmedAdoption(heldCard.board, heldCard.card, workspaceId);
@@ -441,7 +454,8 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
     const profile = displayProfile(savedProfile);
     const requests = store.managerDelegations.forWorkspace(id, true)
       .map((record) => summarize(record, store, database, workflows, approvals.get(record.requestId)));
-    const availability = !workers ? "runtime_unavailable" : !savedProfile || !workers.matches(savedProfile) ? "profile_required"
+    const availability = !workers ? "runtime_unavailable"
+      : !savedProfile || !workers.matches(savedProfile) || !reporterAvailable(savedProfile, workers, store.workerWorktrees) ? "profile_required"
       : !checkouts.length ? "checkout_required" : "ready";
     const collaboration = store.managerCollaborations.preferences(id);
     const collaborations = store.managerCollaborations.plans(id, preferredPlan).map(({ inputDigest: _digest, checkoutIdentity: _identity, ...plan }) => {

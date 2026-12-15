@@ -903,7 +903,7 @@ export class HermesWorktreeService implements TaskDelegation {
     const qualified = admission.managed && await this.workers?.qualify(enrollment.assignee);
     if (!supported || (admission.managed && (admission.managed.revision !== revision ||
         qualified?.identity !== admission.managed.profile.identity ||
-        admission.managed.collaboration && !qualified.terminalGit))) throw invalidated();
+        (admission.managed.collaboration || admission.managed.requiresTerminalGit) && !qualified.terminalGit))) throw invalidated();
     if (admission.managed?.collaboration?.integration) await this.verifyCollaborationInputs(admission.managed);
     const source = {
       workspaceId, repositoryId, checkoutId, ...identity, base, revision,
