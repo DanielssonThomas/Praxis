@@ -83,6 +83,17 @@ function readPage(query: string): number | undefined {
   return isPageNumber(page) ? page : undefined;
 }
 
+async function readOptionalSource<T>(load?: () => Promise<readonly T[]>): Promise<{
+  availability: "available" | "unavailable" | "unconfigured"; entries: readonly T[];
+}> {
+  if (!load) return { availability: "unconfigured", entries: [] };
+  try {
+    return { availability: "available", entries: await load() };
+  } catch {
+    return { availability: "unavailable", entries: [] };
+  }
+}
+
 export class OverviewService {
   readonly #observations = new Map<string, AssignmentObservation>();
   readonly #pending = new Map<number, Promise<OverviewProjection>>();
@@ -119,8 +130,8 @@ export class OverviewService {
         ? [{ kind: "hermes" as const, binding, assignment, session, task, key: assignmentKey(assignment) }] : [];
     });
     const seen = new Set(hermes.map(({ session }) => session.id));
-    const registrations = loadCodex === undefined ? [] : await loadCodex().catch(() => []);
-    const codex = registrations.flatMap((entry) => {
+    const codexSource = await readOptionalSource(loadCodex);
+    const codex = codexSource.entries.flatMap((entry) => {
       const assignment = workerAssignmentSchema.safeParse(entry.assignment);
       const snapshot = runtimeSessionSnapshotSchema.safeParse(entry.observation.snapshot);
       const usage = usageSchema.safeParse(entry.observation.usage);
@@ -135,7 +146,8 @@ export class OverviewService {
       if (snapshot.data.status === "completed" && !usageNotice) return [];
       return [{ kind: "codex" as const, task, session, runId, snapshot: snapshot.data, usage: usage.data, usageNotice }];
     });
-    const worktrees = (await loadWorktrees?.().catch(() => []) ?? []).flatMap((entry) => {
+    const worktreeSource = await readOptionalSource(loadWorktrees);
+    const worktrees = worktreeSource.entries.flatMap((entry) => {
       const task = store.getTask(entry.taskId);
       const session = store.getSession(entry.sessionId);
       if (!task || session?.taskId !== task.id || seen.has(session.id)) return [];
@@ -219,7 +231,8 @@ export class OverviewService {
     return { panes: panes.filter((_, index) => {
       const source = registered[index];
       return source.kind !== "worktree" || !source.managedWorkspace || source.managedWorkspace === selected;
-    }), association, page };
+    }), association, page, sources: { codex: codexSource.availability, worktrees: worktreeSource.availability,
+      observedAt: new Date().toISOString() } };
   }
 
   #observe(assignment: HermesAssignment, observation: AssignmentObservation): Promise<PaneRuntime> {

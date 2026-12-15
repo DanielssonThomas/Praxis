@@ -2168,12 +2168,14 @@ export type OverviewProjection_Deserialize = {
 	panes: OverviewPane_Deserialize[],
 	association: OverviewAssociation_Deserialize,
 	page: OverviewPage,
+	sources?: OverviewSources | null,
 };
 
 export type OverviewProjection_Serialize = {
 	panes: OverviewPane_Serialize[],
 	association: OverviewAssociation_Serialize,
 	page: OverviewPage,
+	sources?: OverviewSources,
 };
 
 export type OverviewRuntime = OverviewRuntime_Serialize | OverviewRuntime_Deserialize;
@@ -2181,6 +2183,14 @@ export type OverviewRuntime = OverviewRuntime_Serialize | OverviewRuntime_Deseri
 export type OverviewRuntime_Deserialize = { availability: "available"; snapshot: SessionSnapshot; usage: UsageMeasurement_Deserialize } | { availability: "unavailable"; reason: string };
 
 export type OverviewRuntime_Serialize = { availability: "available"; snapshot: SessionSnapshot; usage: UsageMeasurement_Serialize } | { availability: "unavailable"; reason: string };
+
+export type OverviewSourceState = "available" | "unavailable" | "unconfigured";
+
+export type OverviewSources = {
+	codex: OverviewSourceState,
+	worktrees: OverviewSourceState,
+	observedAt: string,
+};
 
 export type OverviewWorker = { runtime: "codex"; runId: string };
 
