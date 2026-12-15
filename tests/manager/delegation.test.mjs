@@ -20,7 +20,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { delegationRequest } from '../../packages/shell/dist/task-approval.js';
 import { gitDirectoryAnchor, readGitLayout } from "../../packages/shell/dist/git-layout.js";
-import { HermesWorktreeService } from "../../packages/shell/dist/hermes-worktrees.js";
+import { HermesWorktreeService, preparationFailure } from "../../packages/shell/dist/hermes-worktrees.js";
 import { resolveManagerResource } from "../../packages/shell/dist/manager/resources.js";
 import { OverviewService, overviewRoutesFromEnv } from "../../packages/shell/dist/overview-server.js";
 import { workerApplicationSource } from "../../packages/shell/dist/worker/worktree-git.js";
@@ -214,6 +214,21 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
     excludeTerminal() { terminalGit = false; },
     changeProfile() { identity = "b".repeat(64); } };
 }
+
+test("preparation diagnostics require proof of no submission and protect uncertain cleanup", async () => {
+  const { preparationFailureReason } = await import("@praxis/mcp");
+  const application = { stage: "pre_assignment", status: "failed", cleanup: "unverified",
+    detail: "The exact worker application did not become ready in time." };
+  const row = { dispatch: "unsubmitted", preparation: "interrupted", projectReadiness: { status: "failed", application } };
+  assert.match(preparationFailureReason(row), /cleanup is unverified/);
+  for (const change of [{ dispatch: "submitting" }, { dispatch: "uncertain" }, { native: {} }, { adoption: {} },
+    { result: {} }, { preparation: "preparing" }]) {
+    assert.equal(preparationFailureReason({ ...row, ...change }), undefined);
+  }
+  application.cleanup = "closed";
+  application.detail = "private exception";
+  assert.doesNotMatch(preparationFailureReason(row), /private|timed out/);
+});
 
 test("the Manager discovers exact approved workers without inheriting their reporting grants", { timeout: 30_000 }, async (t) => {
   const f = await fixture(t, { workspaceDiscovery: true });
@@ -430,6 +445,11 @@ test("the Manager discovers exact approved workers without inheriting their repo
           fault.close();
           f.board.worktreeBoard = replacementKanban.PRAXIS_KANBAN_WORKTREE_IDENTITY;
         }
+        const prior = f.store.workerWorktrees.findRequest(unsubmitted[0].requestId);
+        const readiness = { mode: record.projectReadiness.mode, status: "failed", phases: [],
+          detail: "private project details", application: { stage: "pre_assignment", status: "failed",
+            cleanup: "closed", detail: "The exact worker application did not become ready in time." } };
+        assert.ok(f.store.workerWorktrees.advance(prior, { preparation: "interrupted", projectReadiness: readiness }));
         const overviewPanes = (await overview.list()).panes;
         const active = (await call(replacement, "list_workspace_workers", { view: "active" })).structuredContent;
         const tuples = (items) => items.map(({ taskId, sessionId }) => `${taskId}/${sessionId}`).sort();
@@ -446,6 +466,15 @@ test("the Manager discovers exact approved workers without inheriting their repo
           assert.match(pane.runtime.snapshot.output.reason, /has not been submitted/);
           const { worker } = (await call(replacement, "inspect_workspace_worker", { sessionId })).structuredContent;
           assert.equal(worker.dispatch, "unsubmitted");
+          if (sessionId === unsubmitted[0].sessionId) {
+            assert.match(pane.runtime.snapshot.output.reason, /timed out/);
+            assert.equal(worker.runtime.reason, pane.runtime.snapshot.output.reason);
+            const list = await f.request({ kind: "list", workspaceId: f.workspaceId });
+            const attempt = list.body.requests.find(item => item.sessionId === sessionId);
+            assert.equal(attempt.stage, "uncertain");
+            assert.equal(attempt.approvalReason, worker.runtime.reason);
+            assert.doesNotMatch(attempt.approvalReason, /private/);
+          } else assert.doesNotMatch(worker.runtime.reason, /timed out/);
           assert.deepEqual(await readCard(sessionId, replacementKanban), {
             kind: "session", session: f.store.getSession(sessionId), status: "unknown",
           });
@@ -1232,6 +1261,28 @@ test('competing approvals reserve one bearer; restarted managed service observes
       assert.equal((await call('report_worker', { ...report, sessionId: other.sessionId })).code, 'forbidden');
     } finally { await client.close(); await outsider.close(); }
   } finally { const closed = once(child, 'close'); child.kill(); await closed; }
+});
+
+test("pre-submit readiness timeout is a safe refusal only after confirmed cleanup", () => {
+  const application = { stage: "pre_assignment", status: "failed", cleanup: "closed",
+    detail: "The exact worker application did not become ready in time." };
+  const readiness = { status: "failed", application };
+  const error = preparationFailure(readiness);
+  assert.equal(error.code, "invalidated");
+  assert.match(error.message, /application.*not become ready in time/i);
+  assert.match(error.message, /newly authorized worker session/i);
+  for (const other of [
+    { ...readiness, status: "interrupted" },
+    { ...readiness, application: { ...application, cleanup: "unverified" } },
+    { ...readiness, application: { ...application, status: "interrupted" } },
+    { ...readiness, application: { ...application, stage: "post_work" } },
+    { ...readiness, application: { ...application, detail: "secret external output" } },
+    { ...readiness, application: undefined },
+  ]) {
+    const refusal = preparationFailure(other);
+    assert.notEqual(refusal.code, "invalidated");
+    assert.doesNotMatch(refusal.message, /secret external output/);
+  }
 });
 
 test("the worker hands off before Praxis starts owned application verification", { timeout: 30_000 }, async (t) => {

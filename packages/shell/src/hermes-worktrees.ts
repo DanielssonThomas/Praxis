@@ -9,7 +9,7 @@ import type { RuntimeSessionSnapshot, SessionId, TaskId } from "@praxis/contract
 import { HermesKanban, KanbanError, ticketIntakeBody } from "@praxis/kanban";
 import type { KanbanTask, ReviewedWorkerRuntime } from "@praxis/kanban";
 import type { TicketExecutionRequest } from "@praxis/kanban/http";
-import { mcpAuthoritySchema } from "@praxis/mcp";
+import { confirmedStartupTimeout, mcpAuthoritySchema, preparationFailureReason } from "@praxis/mcp";
 import type { RequestPreparedWorkerReview } from "@praxis/mcp";
 import { observeWorkerScope } from "./worker/scope.js";
 import { rejectRedirects } from "./git-layout.js";
@@ -74,6 +74,12 @@ class HeldJiraRefusal extends ApprovalError {
 
 const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const invalidated = () => new ApprovalError("invalidated", "The approved Hermes worktree scope changed. A new request is required.");
+export function preparationFailure(readiness: NonNullable<Allocation["projectReadiness"]>): Error {
+  if (confirmedStartupTimeout(readiness)) {
+    return new ApprovalError("invalidated", "The worker application did not become ready in time. Start a newly authorized worker session for a fresh checkout.");
+  }
+  return new Error("The declared project preparation failed.");
+}
 function refuseChangedPlan(error: unknown): never {
   throw error instanceof HeldJiraRefusal ? error : invalidated();
 }
@@ -132,7 +138,7 @@ function overviewSnapshot(record: Allocation, live: NativeEvidence): RuntimeSess
   const view = snapshot(record, live);
   if (record.dispatch === "unsubmitted" && !record.native && !record.adoption) {
     return { ...view, status: "unknown", output: { availability: "unavailable",
-      reason: "The approved worker has not been submitted to Hermes." } };
+      reason: preparationFailureReason(record) ?? "The approved worker has not been submitted to Hermes." } };
   }
   if (!live || live.taskId !== record.native?.taskId) {
     if (!record.native || record.retention === "removed") return view;
@@ -1073,7 +1079,7 @@ export class HermesWorktreeService implements TaskDelegation {
         state = updated;
       });
       if (readiness.status === "failed" || readiness.status === "interrupted") {
-        throw new Error("The declared project preparation failed.");
+        throw preparationFailure(readiness);
       }
       const prepared = this.lifecycle.advance(state, { preparation: "ready" });
       if (!prepared) throw uncertain();

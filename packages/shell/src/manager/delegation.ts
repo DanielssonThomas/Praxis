@@ -7,7 +7,7 @@ import type { ApprovalActivity } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { actionSchema, contractVersion, eventIdSchema, eventSchema, sessionIdSchema, taskIdSchema, workspaceIdSchema } from "@praxis/contracts";
 import type { EventId, Session, Task, WorkspaceId } from "@praxis/contracts";
-import { mcpAuthoritySchema } from "@praxis/mcp";
+import { mcpAuthoritySchema, preparationFailureReason } from "@praxis/mcp";
 import { ManagerCollaborationError, OperationalStore, OperationalStoreError, WorkspaceRegistryError } from "@praxis/state";
 import type { CollaborationAttempt, CollaborationAttemptScope, CollaborationHandoff, CollaborationPlan, CollaborationRole, ManagedDelegation, ManagedWorkerResult, ManagedWorkflowAdoption, PreparedWorkerProfile } from "@praxis/state";
 import { z } from "zod";
@@ -413,8 +413,9 @@ function summarize(delegation: ManagedDelegation, store: OperationalStore, datab
     : native?.retention === "unverified" ? "unverified" : native?.native?.status ?? native?.dispatch ?? "pending_approval";
   const result = native?.result && native.native?.runId === native.result.runId && (stage === "done" || stage === "archived")
     ? native.result : undefined;
-  const approvalReason = recovered ? "Hermes confirmed this task after the original dispatch response was lost."
-    : activity && "reason" in activity ? activity.reason : undefined;
+  const preparationReason = native && activity?.state === "uncertain" ? preparationFailureReason(native) : undefined;
+  const approvalReason = preparationReason ?? (recovered ? "Hermes confirmed this task after the original dispatch response was lost."
+    : activity && "reason" in activity ? activity.reason : undefined);
   return { requestId, title, taskId, sessionId, base, revision, branch: native?.branch ?? null, nativeId: native?.native?.taskId ?? null,
     ...(delegation.collaboration && { collaboration: {
       planId: delegation.collaboration.planId, roleId: delegation.collaboration.roleId, number: delegation.collaboration.number,
