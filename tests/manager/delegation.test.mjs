@@ -21,6 +21,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { delegationRequest } from '../../packages/shell/dist/task-approval.js';
 import { gitDirectoryAnchor, readGitLayout } from "../../packages/shell/dist/git-layout.js";
 import { HermesWorktreeService } from "../../packages/shell/dist/hermes-worktrees.js";
+import * as worktreeModule from "../../packages/shell/dist/hermes-worktrees.js";
 import { resolveManagerResource } from "../../packages/shell/dist/manager/resources.js";
 import { OverviewService, overviewRoutesFromEnv } from "../../packages/shell/dist/overview-server.js";
 import { workerApplicationSource } from "../../packages/shell/dist/worker/worktree-git.js";
@@ -1224,6 +1225,28 @@ test('competing approvals reserve one bearer; restarted managed service observes
       assert.equal((await call('report_worker', { ...report, sessionId: other.sessionId })).code, 'forbidden');
     } finally { await client.close(); await outsider.close(); }
   } finally { const closed = once(child, 'close'); child.kill(); await closed; }
+});
+
+test("pre-submit readiness timeout is a safe refusal only after confirmed cleanup", () => {
+  const application = { stage: "pre_assignment", status: "failed", cleanup: "closed",
+    detail: "The exact worker application did not become ready in time." };
+  const readiness = { status: "failed", application };
+  const error = worktreeModule.preparationFailure(readiness);
+  assert.equal(error.code, "invalidated");
+  assert.match(error.message, /application.*not become ready in time/i);
+  assert.match(error.message, /newly authorized worker session/i);
+  for (const other of [
+    { ...readiness, status: "interrupted" },
+    { ...readiness, application: { ...application, cleanup: "unverified" } },
+    { ...readiness, application: { ...application, status: "interrupted" } },
+    { ...readiness, application: { ...application, stage: "post_work" } },
+    { ...readiness, application: { ...application, detail: "secret external output" } },
+    { ...readiness, application: undefined },
+  ]) {
+    const refusal = worktreeModule.preparationFailure(other);
+    assert.notEqual(refusal.code, "invalidated");
+    assert.doesNotMatch(refusal.message, /secret external output/);
+  }
 });
 
 test("the worker hands off before Praxis starts owned application verification", { timeout: 30_000 }, async (t) => {

@@ -74,6 +74,14 @@ class HeldJiraRefusal extends ApprovalError {
 
 const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const invalidated = () => new ApprovalError("invalidated", "The approved Hermes worktree scope changed. A new request is required.");
+export function preparationFailure(readiness: NonNullable<Allocation["projectReadiness"]>): Error {
+  const application = readiness.application;
+  if (readiness.status === "failed" && application?.stage === "pre_assignment" && application.status === "failed" &&
+      application.cleanup === "closed" && application.detail === "The exact worker application did not become ready in time.") {
+    return new ApprovalError("invalidated", "The worker application did not become ready in time. Start a newly authorized worker session for a fresh checkout.");
+  }
+  return new Error("The declared project preparation failed.");
+}
 function refuseChangedPlan(error: unknown): never {
   throw error instanceof HeldJiraRefusal ? error : invalidated();
 }
@@ -1073,7 +1081,7 @@ export class HermesWorktreeService implements TaskDelegation {
         state = updated;
       });
       if (readiness.status === "failed" || readiness.status === "interrupted") {
-        throw new Error("The declared project preparation failed.");
+        throw preparationFailure(readiness);
       }
       const prepared = this.lifecycle.advance(state, { preparation: "ready" });
       if (!prepared) throw uncertain();
