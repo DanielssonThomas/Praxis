@@ -103,7 +103,7 @@ export async function approvalRoutesFromEnv(taskDelegation?: TaskDelegation, man
   const initial = await load();
   const runtime = new HermesRuntime({ origin, apiKey: managerApiKey ?? apiKey });
   const store = new OperationalStore(initial.database);
-  const journal = hostEvents(store);
+  const journal = hostEvents(store, initial.database);
   const loadGrants = async () => {
     const config = await load();
     if (config.database !== initial.database || config.grants.some(({ tokenDigest }) => tokenDigest === digest)) {
@@ -152,7 +152,7 @@ export async function approvalRoutesFromEnv(taskDelegation?: TaskDelegation, man
           }
           const { after, limit, operationId } = input.data;
           if (input.data.source === "host") {
-            send(response, 200, { workspaceId, ...journal.health(), ...store.activityOperations.hostEvents(workspaceId, after, limit) });
+            send(response, 200, { workspaceId, ...journal.health(workspaceId), ...store.activityOperations.hostEvents(workspaceId, after, limit) });
             return true;
           }
           const scope = { workspaceId, ...(operationId && { operationId }) };
@@ -195,6 +195,7 @@ export async function approvalRoutesFromEnv(taskDelegation?: TaskDelegation, man
     async close() {
       clearInterval(routineTimer);
       await advance;
+      journal.close();
       store.close();
     },
     list: () => service.list(),
