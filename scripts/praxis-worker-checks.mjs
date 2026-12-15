@@ -165,7 +165,12 @@ async function run() {
     assert.equal(readFileSync(join(build,'.node-version'),'utf8').trim(),process.versions.node,'Use the pinned Node release');
     assert.equal(JSON.parse(readFileSync(join(build,'package.json'),'utf8')).name,'praxis');
     const npm = resolve(dirname(process.execPath),'node_modules/npm/bin/npm-cli.js');
-    const childEnv = {...env, CI:'true', HOME:tmp, USERPROFILE:tmp, LOCALAPPDATA:tmp, APPDATA:tmp, TEMP:tmp,TMP:tmp,TMPDIR:tmp,
+    // The bundled Node has npm's CLI but no sibling npm.cmd. Supply a fixed launcher
+    // for package scripts that invoke npm recursively, without consulting the host PATH.
+    const npmBin = join(tmp,'npm-bin'); mkdirSync(npmBin);
+    writeFileSync(join(npmBin,'npm.cmd'), '@"%PRAXIS_CHECK_NODE%" "%PRAXIS_CHECK_NPM%" %*\r\n', {flag:'wx'});
+    const childEnv = {...env, PATH:npmBin+';'+env.PATH, PRAXIS_CHECK_NODE:process.execPath, PRAXIS_CHECK_NPM:npm,
+      CI:'true', HOME:tmp, USERPROFILE:tmp, LOCALAPPDATA:tmp, APPDATA:tmp, TEMP:tmp,TMP:tmp,TMPDIR:tmp,
       npm_config_cache:npmCache,npm_config_userconfig:join(tmp,'user.npmrc'),npm_config_globalconfig:join(tmp,'global.npmrc')};
     if (native) runNative({build, run, childEnv, receipt, directory, guard});
     else if (browser) {
