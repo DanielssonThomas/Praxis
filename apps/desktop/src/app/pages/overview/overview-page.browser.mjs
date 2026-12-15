@@ -90,6 +90,35 @@ async function openOverview(t, viewport, observation, count, pages) {
   return page;
 }
 
+test("Overview source failure preserves visible workers and recovers on refresh", async t => {
+  const view = projection(1);
+  view.sources = { codex: "unavailable", worktrees: "available", observedAt: "2026-12-15T10:00:00Z" };
+  const page = await openOverview(t, { width: 1280, height: 800 }, "overview-source", 1, { 1: view });
+  await page.getByText(/Codex workers unavailable/).waitFor();
+  assert.equal(await workers(page).count(), 1);
+  assert.equal(await page.getByText("Page 1 of 1").count(), 0);
+  await page.getByRole("button", { name: "Refresh" }).waitFor();
+  await page.getByText(/2026-12-15T10:00:00Z/).waitFor();
+  await page.evaluate(() => {
+    const view = window.overviewFixture.pages[1];
+    window.overviewFixture.pages[1] = {
+      ...view, panes: [], sources: { ...view.sources, worktrees: "unavailable" },
+    };
+  });
+  await page.getByText(/Codex workers and prepared worktrees unavailable/).waitFor();
+  assert.equal(await page.getByText(/No native session/).count(), 0);
+  await page.evaluate(() => {
+    const view = window.overviewFixture.pages[1];
+    window.overviewFixture.pages[1] = {
+      ...view, sources: { ...view.sources, codex: "available", worktrees: "unconfigured" },
+    };
+  });
+  await page.getByText(/No native session/).waitFor();
+  await page.getByText(/Prepared worktrees are not configured/).waitFor();
+  assert.equal(await page.getByText(/Codex workers unavailable/).count(), 0);
+  await page.getByText("Page 1 of 1").waitFor();
+});
+
 function workers(page) {
   return page.getByRole("region", { name: "Session panes" }).getByRole("article");
 }

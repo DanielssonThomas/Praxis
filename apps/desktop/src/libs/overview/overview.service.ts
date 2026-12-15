@@ -1,4 +1,4 @@
-import { Injectable, inject, signal } from "@angular/core";
+import { Injectable, computed, inject, signal } from "@angular/core";
 import { DesktopBridge } from "../../app/native/desktop-bridge.service";
 import type { OverviewProjection, SessionControlRequest, WorkflowError } from "../../app/native/desktop-bridge.service";
 import { WorkspaceOperatorService } from "../../app/native/workspace-operator.service";
@@ -12,6 +12,13 @@ export class OverviewService {
   private reading = false;
   private readonly operations = signal(0);
   readonly projection = signal<OverviewProjection | null>(null);
+  readonly unavailable = computed(() => {
+    const sources = this.projection()?.sources;
+    return [
+      sources?.codex === "unavailable" && "Codex workers",
+      sources?.worktrees === "unavailable" && "prepared worktrees",
+    ].filter(Boolean).join(" and ");
+  });
   readonly expanded = signal<string | null>(null);
   readonly unlocked = signal(false);
   readonly unlocking = signal(false);
@@ -147,7 +154,11 @@ export class OverviewService {
     this.access.recordOverviewAuthorization(true);
     this.projection.set(projection);
     if (!projection.panes.some((pane) => pane.session.id === this.expanded())) this.expanded.set(null);
-    this.status.set(projection.panes.length ? "" : "No native session assignments are registered.");
+    this.status.set(this.unavailable() || projection.panes.length ? "" : [
+      "No native session assignments are registered.",
+      projection.sources?.codex === "unconfigured" && "Codex workers are not configured.",
+      projection.sources?.worktrees === "unconfigured" && "Prepared worktrees are not configured.",
+    ].filter(Boolean).join(" "));
   }
 
   private failure(error: WorkflowError | undefined): void {

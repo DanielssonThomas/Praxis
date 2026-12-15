@@ -185,6 +185,7 @@ async function follow(request, args) {
   const board = await request('kanban').catch(e => { warnings.push(reason(e)); });
   if (board && board.selectedWorkspaceId !== workspaceId) throw new Failure('Workspace changed during board read.');
   const workers = [];
+  const sourceHealth = [];
   let pages = 1;
   for (let n = 1; n <= pages; n++) {
     if (n > 100) { warnings.push('Overview page limit reached.'); break; }
@@ -195,7 +196,17 @@ async function follow(request, args) {
       break;
     }
     pages = view.page.count;
-    if (!view.panes.length) warnings.push('Overview returned an empty page. Worker availability is unconfirmed.');
+    if (view.sources) {
+      const { codex, worktrees, observedAt } = view.sources;
+      const valid = state => ['available', 'unavailable', 'unconfigured'].includes(state);
+      if (!valid(codex) || !valid(worktrees) || !Number.isFinite(Date.parse(observedAt))) {
+        warnings.push('Invalid Overview source status. Refresh before deciding.');
+      } else {
+        sourceHealth.push({ page: n, codex, worktrees, observedAt: new Date(observedAt).toISOString() });
+        if (codex === 'unavailable') warnings.push('Codex workers unavailable. Refresh Overview to retry.');
+        if (worktrees === 'unavailable') warnings.push('Prepared worktrees unavailable. Refresh Overview to retry.');
+      }
+    } else if (!view.panes.length) warnings.push('Overview returned an empty page. Worker availability is unconfirmed.');
     if (view.association?.available === false) warnings.push('Activity association unavailable.');
     for (const pane of view.panes) {
       const current = pane.runtime?.snapshot;
@@ -235,7 +246,7 @@ async function follow(request, args) {
     if (!selected.length) warnings.push('Task absent from Overview and recent Manager attempts. Check Activity.');
   }
   return { workspaceId, observedAt: new Date().toISOString(), status: warnings.length ? 'degraded' : 'observed',
-    warnings, board: totals, workers: page(selected, args.offset, args.limit),
+    warnings: [...new Set(warnings)], sourceHealth, board: totals, workers: page(selected, args.offset, args.limit),
     coverage: 'Board totals and current workspace panes can differ. This is a point-in-time read, not an event archive.' };
 }
 

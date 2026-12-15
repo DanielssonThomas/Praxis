@@ -108,6 +108,33 @@ test('delegate preserves the exact submission and only requests approval', async
   assert.deepEqual(writes, [{ path: 'manager/delegation', body: { kind: 'create', ...input } }]);
 });
 
+test('follow exposes Overview source failures with surviving panes and clears on healthy empty refresh', async t => {
+  const sources = { codex: 'available', worktrees: 'unavailable', observedAt: '2026-12-15T10:00:00.000Z' };
+  const view = { page: { number: 1, count: 1 }, sources, panes: [
+    { task: { id: 't' }, runtime: { snapshot: { status: 'blocked' } } }
+  ] };
+  const call = await connect(t, async path => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'manager/delegation') return { workspaceId: 'w', requests: [] };
+    if (path === 'kanban') return { selectedWorkspaceId: 'w', tasks: [] };
+    if (path === 'overview?page=1') return view;
+    throw Error('unexpected');
+  });
+  const read = async () => JSON.parse((await call('follow')).content[0].text);
+  const partial = await read();
+  assert.equal(partial.status, 'degraded');
+  assert.match(partial.warnings.join(' '), /worktrees unavailable.*Refresh/);
+  assert.equal(partial.workers.items[0].taskId, 't');
+  assert.deepEqual(partial.sourceHealth, [{ page: 1, ...sources }]);
+  sources.worktrees = 'unconfigured';
+  view.panes = [];
+  assert.equal((await read()).status, 'observed');
+  sources.worktrees = 'private diagnostic';
+  const invalid = await read();
+  assert.equal(invalid.status, 'degraded');
+  assert.doesNotMatch(JSON.stringify(invalid), /private diagnostic/);
+});
+
 test('follow reports blocked reasons beyond the first page and missing observations', async t => {
   const request = async path => {
     if (path === 'workspaces') return { selected: { id: 'w' } };

@@ -121,6 +121,24 @@ pub(crate) struct OverviewProjection {
     panes: Vec<OverviewPane>,
     association: OverviewAssociation,
     page: OverviewPage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sources: Option<OverviewSources>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OverviewSources {
+    codex: OverviewSourceState,
+    worktrees: OverviewSourceState,
+    observed_at: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum OverviewSourceState {
+    Available,
+    Unavailable,
+    Unconfigured,
 }
 
 #[derive(Deserialize, Serialize, Type)]
@@ -355,6 +373,31 @@ pub(crate) struct OverviewAssociation {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn overview_retains_explicit_source_health_and_accepts_older_hosts() {
+        let mut payload = serde_json::json!({
+            "panes": [], "page": {"number": 1, "count": 1}, "association": {"available": true}
+        });
+        let prior: OverviewProjection = serde_json::from_value(payload.clone()).unwrap();
+        assert!(
+            serde_json::to_value(prior)
+                .unwrap()
+                .get("sources")
+                .is_none()
+        );
+        payload["sources"] = serde_json::json!({
+            "codex": "unavailable", "worktrees": "unconfigured",
+            "observedAt": "2026-12-15T10:00:00Z"
+        });
+        let view: OverviewProjection = serde_json::from_value(payload.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(view).unwrap()["sources"],
+            payload["sources"]
+        );
+        payload["sources"]["codex"] = serde_json::json!("private diagnostic");
+        assert!(serde_json::from_value::<OverviewProjection>(payload).is_err());
+    }
 
     #[test]
     fn prepared_worktree_preserves_the_base_revision_and_retention() {

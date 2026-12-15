@@ -206,7 +206,17 @@ function render(projection: OverviewProjection): void {
   association.hidden = projection.association.available;
   association.textContent = projection.association.available ? "" : projection.association.reason;
   grid.hidden = projection.panes.length === 0;
-  feedback(projection.panes.length === 0 ? "No native session assignments are registered." : "");
+  const unavailable = [
+    projection.sources?.codex === "unavailable" && "Codex workers",
+    projection.sources?.worktrees === "unavailable" && "prepared worktrees",
+  ].filter(Boolean).join(" and ");
+  feedback(unavailable
+    ? `Overview degraded. ${unavailable} unavailable. Last checked ${projection.sources?.observedAt}. Retrying automatically.`
+    : projection.panes.length ? "" : [
+      "No native session assignments are registered.",
+      projection.sources?.codex === "unconfigured" && "Codex workers are not configured.",
+      projection.sources?.worktrees === "unconfigured" && "Prepared worktrees are not configured.",
+    ].filter(Boolean).join(" "));
 }
 
 auth.addEventListener("submit", async (event) => {
