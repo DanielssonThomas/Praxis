@@ -132,3 +132,19 @@ test('Manager terminal failures cannot disappear behind paged progress snapshots
     { headers: { 'content-type': 'application/x-ndjson' } }));
   await assert.rejects(request('manager/turn', {}), /Output interrupted/);
 });
+
+test('desktop discovery distinguishes missing app, host, listener and timeout without exposing diagnostics', async () => {
+  const { connectDesktop } = await import('../../scripts/desktop/codex-mcp.mjs');
+  for (const [failure, expected] of [
+    [{ code: 21 }, /Praxis Desktop is not running/],
+    [{ code: 22 }, /multiple installed Praxis Desktop processes/],
+    [{ code: 23 }, /unique bundled host/],
+    [{ code: 24 }, /unique loopback listener/],
+    [{ killed: true }, /discovery timed out/],
+    [{ code: 1 }, /discovery failed/],
+  ]) {
+    await assert.rejects(connectDesktop(async () => {
+      throw Object.assign(new Error('private crash output'), failure);
+    }), error => expected.test(error.message) && !error.message.includes('private crash'));
+  }
+});

@@ -83,30 +83,44 @@ export function operator(port, token, send = fetch) {
 const discover = String.raw`
 $ErrorActionPreference='Stop'
 $root = [Environment]::GetFolderPath('LocalApplicationData')
-$app = @(Get-Process praxis-desktop | Where-Object { $_.Path -eq (Join-Path $root 'Praxis\praxis-desktop.exe') })
-if ($app.Count -ne 1) {throw 'Expected one installed app'}
+$app = @(Get-Process -Name 'praxis-desktop*' | Where-Object { $_.Path -eq (Join-Path $root 'Praxis\praxis-desktop.exe') })
+if (!$app.Count) {exit 21}
+if ($app.Count -ne 1) {exit 22}
 $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app[0].Id)" | Where-Object {
   $_.ExecutablePath -and [IO.Path]::GetDirectoryName($_.ExecutablePath) -eq (Join-Path $root 'app.praxis.desktop\runtime') -and $_.Name -match '^node-[0-9a-f]{64}\.exe$'
 })
-if ($children.Count -ne 1) {throw 'Expected one bundled host'}
+if ($children.Count -ne 1) {exit 23}
 $ports = @(& "$env:SystemRoot\System32\netstat.exe" -ano -p tcp | ForEach-Object {
   if ($_ -match '^\s*TCP\s+127\.0\.0\.1:(\d+)\s+0\.0\.0\.0:0\s+\S+\s+(\d+)\s*$' -and [int]$Matches[2] -eq $children[0].ProcessId) { $Matches[1] }
 })
-if ($ports.Count -ne 1) {throw 'Expected one host endpoint'}
+if ($ports.Count -ne 1) {exit 24}
 $ports[0]
 `;
 
-async function connect() {
-  const root = process.env.LOCALAPPDATA;
-  const { stdout } = await promisify(execFile)(
+const runDiscovery = () => promisify(execFile)(
     join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
     ['-NoProfile', '-NonInteractive', '-Command', discover], { windowsHide: true, timeout: 10000 });
+
+export async function connectDesktop(run = runDiscovery) {
+  const root = process.env.LOCALAPPDATA;
+  const { stdout } = await run().catch(error => {
+    if (error.killed) throw new Failure('Praxis host discovery timed out.');
+    const messages = new Map([
+      [21, 'Praxis Desktop is not running. Start the installed app.'],
+      [22, 'Found multiple installed Praxis Desktop processes. Keep one instance open.'],
+      [23, 'Praxis Desktop has no unique bundled host. Check host startup.'],
+      [24, 'The Praxis host has no unique loopback listener. Check host readiness.'],
+    ]);
+    throw new Failure(messages.get(error.code) ?? 'Praxis host discovery failed. Check local PowerShell and process access.');
+  });
   const port = Number(stdout.trim());
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Failure('No unique Praxis endpoint.');
-  const grant = JSON.parse(await readFile(new URL('./operator.json', import.meta.url), 'utf8'));
-  if (grant.authority !== 'full' || grant.client !== 'codex') throw new Failure('Operator access revoked.');
-  const state = JSON.parse(await readFile(join(root, 'app.praxis.desktop/setup/connection.json'), 'utf8'));
-  if (!/^[\w-]{43}$/.test(state.operatorToken ?? '')) throw new Failure('Praxis operator unavailable.');
+  const grant = await readFile(new URL('./operator.json', import.meta.url), 'utf8').then(JSON.parse)
+    .catch(() => { throw new Failure('Codex operator grant is missing, unreadable or malformed.'); });
+  if (grant?.authority !== 'full' || grant.client !== 'codex') throw new Failure('Operator access revoked.');
+  const state = await readFile(join(root, 'app.praxis.desktop/setup/connection.json'), 'utf8').then(JSON.parse)
+    .catch(() => { throw new Failure('Praxis Desktop connection settings are missing, unreadable or malformed.'); });
+  if (!/^[\w-]{43}$/.test(state?.operatorToken ?? '')) throw new Failure('Praxis operator unavailable.');
   return operator(port, state.operatorToken);
 }
 
@@ -193,7 +207,7 @@ async function follow(request, args) {
     coverage: 'Board totals and current workspace panes can differ. This is a point-in-time read, not an event archive.' };
 }
 
-export function createServer(require, open = connect) {
+export function createServer(require, open = connectDesktop) {
   const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
   const { z } = require('zod');
   const server = new McpServer({ name: 'praxis', version: '0.1.0' });
