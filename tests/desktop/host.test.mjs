@@ -110,11 +110,35 @@ test("PAX-20 real host reads retain redacted failure and recovery in reopened Ac
     else assert.deepEqual([data.projectPreparation,data.workerApplicationCapacity],['on_demand',3]);
     assert.equal(await (await observe({...retry,phase:'success'})).json(),workspaceId);
     const current = await (await operations(start.operationId)).json();
+    const replay = (after, scope = workspaceId) => fetch(new URL('/api/activity/operations', origin), {
+      method:'POST', headers, body: JSON.stringify({workspaceId:scope, operationId:start.operationId, after, limit:2}),
+    });
+    const first = await (await replay(0)).json();
+    assert.deepEqual(first.operations.map(entry => entry.kind), ['start', 'failure']);
+    assert.equal(first.more, true);
+    const second = await (await replay(Number(first.operations.at(-1).sequence))).json();
+    assert.deepEqual(second.operations.map(entry => entry.kind), ['recovery', 'success']);
+    assert.equal(second.more, false);
+    assert.equal((await replay(0, 'workspace_other')).status, 409);
+    assert.equal((await (await replay(9999999)).json()).gap, true);
     assert.deepEqual(current.operations.map(({ attempt, kind }) => [attempt, kind]),
       [[2, 'success'], [2, 'recovery'], [1, 'failure'], [1, 'start']]);
   }
+  const trace = async (after = 0, authorization = headers.authorization) => fetch(new URL('/api/activity/operations', origin), {
+    method:'POST', headers:{...headers, authorization}, body:JSON.stringify({ workspaceId, source:'host', after, limit:50 }),
+  });
+  assert.equal((await trace(0, 'Bearer absent')).status, 401);
+  const timeline = await (await trace()).json();
+  const failure = timeline.operations.find(e => e.service === 'settings' && e.outcome === 'failure');
+  assert.ok(failure.httpStatus >= 400);
+  assert.ok(timeline.operations.some(e => e.operationId === failure.operationId && e.outcome === 'start'));
+  assert.ok(timeline.operations.some(e => e.service === 'settings' && e.outcome === 'success'));
+  assert.doesNotMatch(JSON.stringify(timeline), /INVALID-SETTINGS|fixture-key|Bearer/);
+  const last = timeline.operations.at(-1).sequence;
+  assert.ok((await (await trace(last)).json()).operations.every(event => event.sequence > last));
   host.stdin.end(); await exit;
   store = new OperationalStore(db);
+  assert.ok(store.activityOperations.hostEvents(workspaceId, 0, 50).operations.some(event => event.sequence === last));
   try {
     for (const feature of ['manager_skills','preparation_preference']) {
       const records = store.activityOperations.replay({workspaceId,operationId:input(feature).operationId});

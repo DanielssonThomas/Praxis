@@ -15,6 +15,70 @@ async function connect(t, request) {
   return (name, args = {}) => client.callTool({ name, arguments: args });
 }
 
+test('events identifies host restarts, retained evidence and lost observations', async t => {
+  let epoch = 'a';
+  const call = await connect(t, async (path, body) => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    assert.equal(body.source, 'host');
+    return { workspaceId: 'w', epoch, lost: epoch === 'a' ? 0 : 1, more: false,
+      operations: [{ sequence: body.after + 1, outcome: 'failure', service: 'settings' }] };
+  });
+  const args = { workspaceId: 'w', source: 'host' };
+  const first = JSON.parse((await call('events', args)).content[0].text);
+  assert.equal(first.status, 'observed');
+  epoch = 'b';
+  const next = JSON.parse((await call('events', { ...args, cursor: first.cursor })).content[0].text);
+  assert.equal(next.events[0].sequence, 2);
+  assert.equal(next.status, 'degraded');
+  assert.match(next.warnings.join(' '), /restart/i);
+  assert.equal(next.snapshot.lost, 1);
+});
+
+test('events resumes exact attempts, reports stale heartbeats and isolates cursors', async t => {
+  let runId = '7', workspace = 'w', revoked = false;
+  const request = async (path, body) => {
+    if (revoked) throw Error('private');
+    if (path === 'workspaces') return { selected: { id: workspace } };
+    if (path === 'activity/operations') return { workspaceId: 'w', operations: body.after ? [] :
+      [{ sequence: '5', kind: 'failure', attempt: 1, details: { reason: 'cancelled' } }], more: false };
+    if (path === 'manager/delegation' && body.kind === 'telemetry') return {
+      workspaceId: 'w', requestId: 'r', runId, status: 'observed', stage: 'running',
+      heartbeatAt: '2020-01-01T00:00:00Z', more: false,
+      transitions: [{ sequence: 4, verification: 'review_required', attempt: 1 }],
+      events: body.after ? [] : [{ sequence: 10, tool: 'terminal', at: '2020-01-01T00:00:00Z', outcome: 'unknown', content: 'private' }],
+    };
+    throw Error('private');
+  };
+  const call = await connect(t, request);
+  const args = { workspaceId: 'w', requestId: 'r' };
+  const read = async (params, client = call) => {
+    const result = await client('events', params);
+    assert.ok(!result.isError, result.content[0].text);
+    assert.doesNotMatch(result.content[0].text, /private/);
+    return JSON.parse(result.content[0].text);
+  };
+  const first = await read(args);
+  assert.equal(first.status, 'stale');
+  assert.equal(first.snapshot.transitions[0].verification, 'review_required');
+  assert.equal(first.events[0].tool, 'terminal');
+  const next = { ...args, cursor: first.cursor };
+  assert.deepEqual((await read(next)).events, []);
+  const other = await connect(t, request);
+  assert.equal((await read(next, other)).gap, true);
+  runId = '8';
+  const replacement = await read(next);
+  assert.equal(replacement.gap, true);
+  assert.equal(replacement.events.length, 1);
+  const history = await read({ workspaceId: 'w' });
+  assert.equal(history.events[0].details.reason, 'cancelled');
+  assert.deepEqual((await read({ workspaceId: 'w', cursor: history.cursor })).events, []);
+  revoked = true;
+  assert.equal((await call('events', next)).isError, true);
+  revoked = false;
+  workspace = 'other';
+  assert.equal((await call('events', next)).isError, true);
+});
+
 test('an unavailable source is not an idle workspace', async t => {
   const call = await connect(t, async path => {
     if (path === 'activity') throw Error('private crash output');

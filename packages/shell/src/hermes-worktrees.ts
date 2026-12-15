@@ -1322,6 +1322,15 @@ export class HermesWorktreeService implements TaskDelegation {
       evidenceId: eventIdSchema.parse(`event_${fingerprint([managed.requestId, proof, native])}`) });
   }
 
+  telemetry(managed: ManagedDelegation, after: number, limit: number, runId?: string) {
+    this.store.workspaces.requireSelected(managed.workspaceId);
+    const record = this.lifecycle.findRequest(managed.requestId)?.record;
+    if (!record?.native || record.board !== this.board.worktreeBoard || record.taskId !== managed.taskId ||
+        record.sessionId !== managed.sessionId || record.assignee !== managed.profile.name ||
+        !this.workers?.matches(managed.profile)) return;
+    return this.board.workerTelemetry?.(scope(record), after, limit, runId);
+  }
+
   list() {
     return this.scanning ??= this.observe().finally(() => { this.scanning = undefined; });
   }

@@ -238,6 +238,18 @@ test("the Manager discovers exact approved workers without inheriting their repo
   const { record } = f.store.workerWorktrees.findRequest(created.requestId);
   assert.match(record.board, /^[0-9a-f]{64}$/);
   assert.notEqual(record.board, f.managedBoard.slug);
+  const trace = { kind: "telemetry", requestId: created.requestId, workspaceId: f.workspaceId, after: 0, limit: 10 };
+  const telemetry = await f.request(trace);
+  assert.equal(telemetry.status, 200);
+  assert.equal(telemetry.body.requestId, created.requestId);
+  assert.equal(telemetry.body.status, "unavailable");
+  assert.ok(telemetry.body.transitions.length >= 2);
+  assert.equal(telemetry.body.transitions.at(-1).dispatch, record.dispatch);
+  assert.ok(telemetry.body.transitions.every((row, i, all) =>
+    Number.isFinite(Date.parse(row.at)) && (!i || all[i - 1].sequence < row.sequence)));
+  assert.equal(JSON.stringify(telemetry.body.transitions).includes(record.path), false);
+  assert.equal((await f.request({ ...trace, workspaceId: "workspace_other" })).status, 409);
+  assert.equal((await f.request({ ...trace, cwd: record.path })).status, 400);
   const connect = async (token, url = f.mcpUrl) => {
     const client = new Client({ name: "workspace-worker-discovery", version: "1" });
     t.after(() => client.close());

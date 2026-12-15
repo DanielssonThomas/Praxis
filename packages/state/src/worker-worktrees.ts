@@ -84,6 +84,36 @@ export function initializeWorkerWorktrees(database: DatabaseSync): void {
     WHERE json_extract(payload,'$.result.status') IN ('complete','review_required','interrupted')
     ON CONFLICT DO NOTHING;
   `);
+  // Capture changes in the same transaction, including writes from other host processes.
+  // Never persist the task brief, process data or native diagnostic text in this feed.
+  const projection = (row: "NEW" | "OLD") => `json_object(
+    'preparation',json_extract(${row}.payload,'$.preparation'),
+    'readiness',json_extract(${row}.payload,'$.projectReadiness.status'),
+    'application',json_extract(${row}.payload,'$.projectReadiness.application.status'),
+    'dispatch',json_extract(${row}.payload,'$.dispatch'),
+    'runId',json_extract(${row}.payload,'$.native.runId'),
+    'stage',json_extract(${row}.payload,'$.native.status'),
+    'verification',json_extract(${row}.payload,'$.result.status'),
+    'verificationRun',json_extract(${row}.payload,'$.result.runId'),
+    'attempt',json_extract(${row}.payload,'$.result.attempt'),
+    'postWork',json_extract(${row}.payload,'$.result.application.status'))`;
+  database.exec(`CREATE TABLE IF NOT EXISTS worker_transitions(
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT, request TEXT NOT NULL, workspace TEXT NOT NULL,
+    at TEXT NOT NULL, observation TEXT NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS worker_transition_request ON worker_transitions(workspace,request,sequence);`);
+  for (const action of ["INSERT", "UPDATE"] as const) {
+    database.exec(`CREATE TRIGGER IF NOT EXISTS worker_transition_${action} AFTER ${action} ON worker_worktree
+      ${action === "UPDATE" ? "WHEN " + projection("NEW") + " IS NOT " + projection("OLD") : ""}
+      BEGIN
+        INSERT INTO worker_transitions(request,workspace,at,observation)
+          VALUES(NEW.request_id,json_extract(NEW.payload,'$.source.workspaceId'),strftime('%Y-%m-%dT%H:%M:%fZ','now'),${projection("NEW")});
+        DELETE FROM worker_transitions WHERE workspace=json_extract(NEW.payload,'$.source.workspaceId')
+          AND request=NEW.request_id AND sequence <= (SELECT sequence FROM worker_transitions
+          WHERE workspace=json_extract(NEW.payload,'$.source.workspaceId') AND request=NEW.request_id
+          ORDER BY sequence DESC LIMIT 1 OFFSET 101);
+      END;`);
+  }
   initializeWorkerApplications(database);
   initializeWorkerNpmInstalls(database);
 }
@@ -179,6 +209,13 @@ export class WorkerWorktrees {
     const row = this.database.prepare("SELECT receipt FROM worker_checkpoint WHERE id=? AND request_id=? AND length(receipt)<=8192")
       .get(id, request);
     return typeof row?.receipt === "string" ? row.receipt : undefined;
+  }
+
+  transitions(workspace: string, request: string) {
+    const rows = this.database.prepare(`SELECT sequence,at,observation FROM worker_transitions
+      WHERE workspace=? AND request=? ORDER BY sequence DESC LIMIT 101`).all(workspace, request);
+    return { truncated: rows.length > 100, transitions: rows.slice(0, 100).reverse().map(row =>
+      ({ sequence: Number(row.sequence), at: String(row.at), ...JSON.parse(String(row.observation)) })) };
   }
 
   verificationHistory(workerId: string): ManagedWorkerResult[] {

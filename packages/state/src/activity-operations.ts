@@ -14,7 +14,13 @@ export function initializeActivityOperations(db: DatabaseSync): void {
     session_id TEXT GENERATED ALWAYS AS (json_extract(payload, '$.sessionId')) REFERENCES operational_records(id)
   ) STRICT;
   CREATE INDEX IF NOT EXISTS activity_by_workspace ON activity_history(workspace_id, sequence);
-  CREATE INDEX IF NOT EXISTS activity_by_operation ON activity_history(operation_id, sequence);`);
+  CREATE INDEX IF NOT EXISTS activity_by_operation ON activity_history(operation_id, sequence);
+  CREATE TABLE IF NOT EXISTS host_events (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT NOT NULL, operation TEXT NOT NULL,
+    epoch TEXT NOT NULL, at TEXT NOT NULL, service TEXT NOT NULL, method TEXT NOT NULL,
+    outcome TEXT NOT NULL, http_status INTEGER
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS host_by_workspace ON host_events(workspace, sequence);`);
 }
 
 function permits(previous: ActivityObservation | undefined, next: ActivityObservation): boolean {
@@ -29,6 +35,23 @@ function decode(payload: unknown): ActivityObservation {
 }
 
 export class ActivityOperations {
+  recordHostEvent(workspace: WorkspaceId, operation: string, epoch: string, service: string,
+    method: string, outcome: "start" | "success" | "failure" | "interrupted" | "unknown", httpStatus?: number) {
+    this.transaction(() => {
+      const row = this.db.prepare(`INSERT INTO host_events(workspace,operation,epoch,at,service,method,outcome,http_status)
+        VALUES(?,?,?,?,?,?,?,?)`).run(workspace, operation, epoch, new Date().toISOString(), service, method, outcome, httpStatus ?? null);
+      const sequence = Number(row.lastInsertRowid);
+      if (sequence % 100 === 0) this.db.prepare("DELETE FROM host_events WHERE sequence<=?").run(sequence - 20000);
+    });
+  }
+
+  hostEvents(workspace: WorkspaceId, after: number, limit: number) {
+    const gap = after > 0 && !this.db.prepare("SELECT 1 FROM host_events WHERE workspace=? AND sequence=?").get(workspace, after);
+    const rows = this.db.prepare(`SELECT sequence,operation AS operationId,epoch,at,service,method,outcome,http_status AS httpStatus
+      FROM host_events WHERE workspace=? AND sequence>? ORDER BY sequence LIMIT ?`).all(workspace, gap ? 0 : after, limit + 1);
+    return { gap, operations: rows.slice(0, limit), more: rows.length > limit };
+  }
+
   constructor(private readonly db: DatabaseSync, private readonly transaction: <T>(write: () => T) => T) {}
 
   append(value: unknown): ActivityRecord {

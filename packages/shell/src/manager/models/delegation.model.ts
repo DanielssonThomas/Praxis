@@ -17,6 +17,8 @@ export type CommitDailyPlanReview = <T>(write: () => T) => T;
 export type HeldTicketReview = { heldCard: NonNullable<ManagedDelegation["heldCard"]>; importProof?: HeldJiraImportProof };
 
 export type DelegationDependencies = {
+  telemetry?(managed: ManagedDelegation, after: number, limit: number, runId?: string):
+    ReturnType<import("@praxis/kanban").HermesKanban["workerTelemetry"]>;
   workers?: WorkerProfileAuthority;
   workflows?: ManagerWorkflow;
   refresh?(workspaceId: WorkspaceId, preferredPlan?: string): Promise<void>;
