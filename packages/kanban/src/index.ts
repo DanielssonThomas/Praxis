@@ -17,6 +17,7 @@ import {
 import { OperationalStoreError } from "@praxis/state";
 import type { OperationalStore } from "@praxis/state";
 import { z } from "zod";
+import { readWorkerTelemetry } from "@praxis/hermes-runtime";
 import { inspectNativeWorktree, inspectNativeWorktrees, type NativeWorktreeScope } from "./worktree-observer.js";
 import type {
   NativeTask,
@@ -281,6 +282,19 @@ export class HermesKanban {
     const { approval, card, intakeKey, branch } = scope;
     return this.observePreparedWorktree({ key: scope.preparedKey, path: scope.checkout, assignee: scope.receiver,
       adoption: { operation, digest, approval, card, intakeKey, branch } });
+  }
+
+  workerTelemetry(scope: NativeWorktreeScope, after: number, limit: number, runId?: string) {
+    const native = this.observePreparedWorktrees([scope]).get(scope.key);
+    const run = native?.attempts?.find(item => item.runId === (runId ?? native.runId));
+    if (!scope.taskId || native?.taskId !== scope.taskId || !run ||
+        (!run.endedAt && native.activeRunId !== run.runId)) return;
+    const { startedAt, endedAt, heartbeatAt } = run;
+    return { runId: run.runId, startedAt, endedAt, heartbeatAt,
+      nativeStage: run.runId === native.runId ? native.status : "historical",
+      ...readWorkerTelemetry({ home: this.#runtimeHome ?? this.#home,
+      profile: scope.assignee, cwd: scope.path, startedAt: run.startedAt,
+      ...(run.endedAt && { endedAt: run.endedAt }), after, limit }) };
   }
 
   observePreparedWorktree(scope: NativeWorktreeScope) {

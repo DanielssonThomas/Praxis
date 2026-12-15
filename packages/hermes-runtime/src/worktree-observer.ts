@@ -35,7 +35,7 @@ const worktreeReceiptLimit = 326;
 export type NativeWorktreeObservation = {
   board?: string;
   activeRunId?: string;
-  attempts?: { runId: string; startedAt: string; endedAt?: string; provider?: string; model?: string }[];
+  attempts?: { runId: string; startedAt: string; endedAt?: string; heartbeatAt?: string; provider?: string; model?: string }[];
   taskId: string; status: string; runId?: string; outcome?: "completed" | "failed" | "unknown";
   workerSettled: boolean; release: boolean; summary?: string;
   blockLoop?: true;
@@ -183,13 +183,16 @@ function readNativeWorktree(database: DatabaseSync, boardPath: string, scope: Na
   }
   // Historical receipts are scoped by the verified card, not the latest claim. Never
   // attribute today's task-level provider override to a previous run.
-  const attempts = columns.has("started_at") ? database.prepare(`SELECT id,started_at,ended_at
+  const attempts = columns.has("started_at") ? database.prepare(`SELECT id,started_at,ended_at,
+    ${columns.has("last_heartbeat_at") ? "last_heartbeat_at" : "NULL"} AS heartbeat
     FROM task_runs WHERE task_id=? ORDER BY id`).all(task.id).flatMap(row => {
     const iso = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 253402300799
       ? new Date(value * 1000).toISOString() : undefined;
     const startedAt = iso(row.started_at), endedAt = iso(row.ended_at);
     if (!startedAt || (row.ended_at !== null && (!endedAt || endedAt < startedAt))) return [];
-    return [{ runId: String(row.id), startedAt, ...(endedAt && { endedAt }), ...overrides.get(Number(row.id)) }];
+    const heartbeatAt = iso(row.heartbeat);
+    return [{ runId: String(row.id), startedAt, ...(endedAt && { endedAt }),
+      ...(heartbeatAt && heartbeatAt >= startedAt && { heartbeatAt }), ...overrides.get(Number(row.id)) }];
   }) : undefined;
   const observation: NativeWorktreeObservation = {
     ...(attempts && { attempts }),

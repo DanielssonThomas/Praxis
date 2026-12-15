@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 export * from "./worktree-observer.js";
+export { readWorkerTelemetry } from "./worker-telemetry.js";
 export { digestPreparedAdmission, HermesTriageOwner } from "./triage-owner.js";
 export type { HermesPreparedAdmission, HermesTriageAdmission } from "./models/triage-owner.model.js";
 export { archiveReceipt, digestArchiveAdmission, matchesArchiveReceipt } from "./settled-archive.js";

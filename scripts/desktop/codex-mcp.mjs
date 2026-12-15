@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const reads = [
@@ -105,6 +105,7 @@ const runDiscovery = () => promisify(execFile)(
     join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
     ['-NoProfile', '-NonInteractive', '-Command', discoveryScript], { windowsHide: true, timeout: 10000 });
 
+const replayKeys = new WeakMap();
 export async function connectDesktop(run = runDiscovery) {
   const root = process.env.LOCALAPPDATA;
   const { stdout } = await run().catch(error => {
@@ -125,7 +126,9 @@ export async function connectDesktop(run = runDiscovery) {
   const state = await readFile(join(root, 'app.praxis.desktop/setup/connection.json'), 'utf8').then(JSON.parse)
     .catch(() => { throw new Failure('Praxis Desktop connection settings are missing, unreadable or malformed.'); });
   if (!/^[\w-]{43}$/.test(state?.operatorToken ?? '')) throw new Failure('Praxis operator unavailable.');
-  return operator(port, state.operatorToken);
+  const request = operator(port, state.operatorToken);
+  replayKeys.set(request, createHmac('sha256', state.operatorToken).update('praxis:codex:events:v1').digest());
+  return request;
 }
 
 function page(value, offset, limit) {
@@ -250,6 +253,89 @@ async function follow(request, args) {
     coverage: 'Board totals and current workspace panes can differ. This is a point-in-time read, not an event archive.' };
 }
 
+async function replay(request, args, key) {
+  const { workspaceId, requestId, operationId, runId, cursor, limit } = args;
+  if ((requestId && operationId) || (runId && !requestId)) throw new Failure('Choose one event source.');
+  const host = args.source === 'host';
+  if (host && (requestId || operationId)) throw new Failure('Choose one event source.');
+  const scope = JSON.stringify([workspaceId, requestId, operationId, runId, host]);
+  const sign = value => createHmac('sha256', key).update(scope).update(value).digest('hex');
+  const ensureScope = async () => {
+    if ((await request('workspaces')).selected?.id !== workspaceId) throw new Failure('Workspace changed during replay.');
+  };
+  // Host replay checks the selection in the same synchronous store read.
+  // Separate workspace probes would append more events on every drain.
+  if (!host) await ensureScope();
+  let after = 0, priorRun, priorEpoch, gap = Boolean(cursor);
+  if (cursor) {
+    const [position, mac] = cursor.split('.');
+    if (mac && /^[a-f0-9]{64}$/.test(mac) && cursor === position + '.' + mac &&
+        timingSafeEqual(Buffer.from(mac), Buffer.from(sign(position)))) {
+      [after, priorRun, priorEpoch] = JSON.parse(Buffer.from(position, 'base64url').toString('utf8'));
+      gap = false;
+    }
+  }
+  const read = offset => request(requestId ? 'manager/delegation' : 'activity/operations',
+    { workspaceId, after: offset, limit, ...(requestId ? { kind: 'telemetry', requestId, runId } : host ? { source: 'host' } : { operationId }) });
+  let view = await read(after);
+  if (view.gap || view.status === 'gap' || (priorRun && priorRun !== view.runId)) {
+    gap = true;
+    after = 0;
+    view = await read(0);
+  }
+  if (!host) await ensureScope();
+  if (view.workspaceId !== workspaceId || view.requestId !== requestId || (runId && view.runId && view.runId !== runId))
+    throw new Failure('Event scope changed. Refresh state.');
+  const rows = requestId ? view.events : view.operations;
+  if (!Array.isArray(rows) || typeof view.more !== 'boolean') throw new Failure('Event history unavailable. Check the host version.');
+  let last = after;
+  const events = rows.map(row => {
+    const sequence = Number(row.sequence);
+    if (!Number.isSafeInteger(sequence) || sequence <= last) throw new Failure('Invalid event order. Refresh state.');
+    last = sequence;
+    if (!requestId) return row;
+    const { tool, at, outcome } = row;
+    return { sequence, tool, at, outcome };
+  });
+  const { stage, taskId, heartbeatAt, startedAt, endedAt, verification, attempt, preparation, application, changedPaths } = view;
+  const warnings = [];
+  let status = requestId ? view.status ?? 'unknown' : 'observed';
+  if (host && !view.epoch) throw new Failure('Host journal unavailable.');
+  if (priorEpoch && priorEpoch !== view.epoch) warnings.push('Host restarted. Unsettled requests from the previous host have unknown outcomes.');
+  if (view.lost) warnings.push('Host observations were lost. Refresh state.');
+  if (stage === 'running' && !endedAt) {
+    const age = Date.now() - Date.parse(heartbeatAt);
+    if (!Number.isFinite(age) || age < 0) {
+      warnings.push('Heartbeat unknown.');
+      if (status === 'observed') status = 'unknown';
+    } else if (age > 120000) {
+      warnings.push('Heartbeat older than two minutes.');
+      if (status === 'observed') status = 'stale';
+    }
+  }
+  if (view.truncated) warnings.push('Older worker transitions were truncated. Refresh state.');
+  if (gap) warnings.push('Cursor gap. Replaying from the first retained event. Reconcile this snapshot.');
+  if (['blocked', 'uncertain', 'failed', 'denied', 'invalidated'].includes(stage) || [preparation, application, verification].some(
+    state => ['failed', 'interrupted', 'review_required', 'unavailable'].includes(state)))
+    warnings.push('Worker requires attention. Inspect Activity and workers for the reported reason.');
+  if (status === 'observed' && warnings.length) status = 'degraded';
+  const position = Buffer.from(JSON.stringify([last, view.runId ?? null, view.epoch ?? null])).toString('base64url');
+  let refreshed;
+  if (gap && !requestId) {
+    refreshed = await snapshot(request);
+    if (refreshed.workspaceId !== workspaceId) throw new Failure('Workspace changed during replay.');
+    await ensureScope();
+  }
+  return { workspaceId, requestId, operationId, taskId, runId: view.runId, observedAt: new Date().toISOString(),
+    status, warnings, gap, events, more: view.more, cursor: position + '.' + sign(position),
+    snapshot: requestId ? { stage, startedAt, heartbeatAt, endedAt, preparation, application, verification, attempt, changedPaths,
+      transitions: view.transitions, truncated: view.truncated }
+      : host ? { epoch: view.epoch, lost: view.lost, refreshed } : refreshed,
+    coverage: requestId ? 'Recorded tool results for one native run. Unknown outcomes are not success. No arguments or transcript.'
+      : host ? 'Selected workspace operator HTTP and background observations. HTTP success does not prove a business outcome.'
+      : 'Persisted Activity observations only. Uninstrumented service calls are not recorded.' };
+}
+
 export function createServer(require, open = connectDesktop) {
   const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
   const { z } = require('zod');
@@ -269,6 +355,11 @@ export function createServer(require, open = connectDesktop) {
   }
   const pagination = { offset: z.int().nonnegative().default(0), limit: z.int().min(1).max(50).default(10) };
   const workspaceId = z.string().min(1);
+  const localKey = randomBytes(32);
+  register('events', 'Resume ordered Activity history or one prepared worker request. Drain more before polling. Check gaps, status and snapshot.',
+    { workspaceId, source: z.literal('host').optional(), requestId: z.string().min(1).optional(), runId: z.string().regex(/^[1-9]\d{0,15}$/).optional(),
+      operationId: z.string().min(1).optional(), cursor: z.string().max(512).optional(),
+      limit: z.int().min(1).max(50).default(30) }, true, (request, args) => replay(request, args, replayKeys.get(request) ?? localKey));
   const object = z.record(z.string(), z.json());
   register('state', 'Check Praxis desktop, workspace, health, worker stages and Activity. Supply the previous fingerprint to wait up to 20 seconds for changes. A snapshot cannot prove continuous coverage.',
     { after: z.string().optional(), waitSeconds: z.int().min(0).max(20).default(0) }, true, async (request, args) => {

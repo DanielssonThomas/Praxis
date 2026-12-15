@@ -6,6 +6,7 @@ import { HermesRuntime } from "@praxis/hermes-runtime";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { OperationalStore, OperationalStoreError } from "@praxis/state";
 import { z } from "zod";
+import { hostEvents } from "./host-events.js";
 import { ApprovalError, ApprovalService } from "./index.js";
 import type { TaskDelegation } from "./models/approvals.model.js";
 
@@ -14,7 +15,10 @@ const route = "/api/activity";
 const readRoute = `${route}/observe-read`;
 const operationsRoute = `${route}/operations`;
 const routes = new Set([route, `${route}/inspect`, `${route}/decision`, readRoute, operationsRoute]);
-const operationsInput = z.strictObject({ operationId: operationIdSchema.nullish() });
+const recentOperations = z.strictObject({ operationId: operationIdSchema.nullish() });
+const operationsInput = z.union([recentOperations, recentOperations.extend({
+  workspaceId: workspaceIdSchema, after: z.int().nonnegative(), limit: z.int().min(1).max(50), source: z.literal("host").optional(),
+})]);
 const readInput = z.strictObject({ feature: z.enum(["manager_skills", "preparation_preference"]),
   operationId: operationIdSchema, workspaceId: workspaceIdSchema.nullable(), attempt: z.int().positive(),
   phase: z.enum(["begin", "success", "unavailable"]) });
@@ -99,6 +103,7 @@ export async function approvalRoutesFromEnv(taskDelegation?: TaskDelegation, man
   const initial = await load();
   const runtime = new HermesRuntime({ origin, apiKey: managerApiKey ?? apiKey });
   const store = new OperationalStore(initial.database);
+  const journal = hostEvents(store);
   const loadGrants = async () => {
     const config = await load();
     if (config.database !== initial.database || config.grants.some(({ tokenDigest }) => tokenDigest === digest)) {
@@ -109,7 +114,10 @@ export async function approvalRoutesFromEnv(taskDelegation?: TaskDelegation, man
   const service = new ApprovalService({ store, runtime, loadGrants, taskDelegation });
   let advance: Promise<void> | undefined;
   const routineTimer = setInterval(() => {
-    advance ??= service.advanceRoutine().catch(() => {
+    if (advance) return;
+    const finish = journal.background("routine");
+    advance = service.advanceRoutine().then(() => finish?.("success")).catch(() => {
+      finish?.("failure");
       // The activity endpoint reports an unavailable store or authority configuration.
     }).finally(() => { advance = undefined; });
   }, 1_000);
@@ -137,6 +145,24 @@ export async function approvalRoutesFromEnv(taskDelegation?: TaskDelegation, man
         if (!input.success) throw new ApprovalError("invalid_input", "Supply a valid operation ID.");
         await loadGrants();
         const workspaceId = store.workspaces.snapshot().selected?.id ?? null;
+        if ("after" in input.data) {
+          if (workspaceId !== input.data.workspaceId) {
+            send(response, 409, { error: "Workspace changed during replay." });
+            return true;
+          }
+          const { after, limit, operationId } = input.data;
+          if (input.data.source === "host") {
+            send(response, 200, { workspaceId, ...journal.health(), ...store.activityOperations.hostEvents(workspaceId, after, limit) });
+            return true;
+          }
+          const scope = { workspaceId, ...(operationId && { operationId }) };
+          // Other workspaces can occupy intervening sequence numbers.
+          const gap = after > 0 && store.activityOperations.replay({ ...scope, after: after - 1, limit: 1 })[0]?.sequence !== after;
+          const rows = store.activityOperations.replay({ ...scope, after: gap ? 0 : after, limit: limit + 1 });
+          send(response, 200, { workspaceId, gap, more: rows.length > limit,
+            operations: rows.slice(0, limit).map(row => ({ ...row, sequence: String(row.sequence) })) });
+          return true;
+        }
         const operations = workspaceId
           ? store.activityOperations.recent(workspaceId, input.data.operationId ?? undefined)
             .map(({ sequence, ...record }) => ({ ...record, sequence: String(sequence) }))
@@ -172,6 +198,10 @@ export async function approvalRoutesFromEnv(taskDelegation?: TaskDelegation, man
       store.close();
     },
     list: () => service.list(),
+    observe: (request: IncomingMessage, response: ServerResponse) => {
+      if (!operator(request)) journal.observe(request, response);
+    },
+    background: journal.background,
     serve,
   };
 }

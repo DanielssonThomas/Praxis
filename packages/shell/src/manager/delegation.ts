@@ -78,6 +78,8 @@ const requestAttempt = z.strictObject({
 });
 const input = z.union([
   z.strictObject({ kind: z.literal("list"), workspaceId: workspaceIdSchema.optional() }),
+  z.strictObject({ kind: z.literal("telemetry"), workspaceId: workspaceIdSchema, requestId: eventIdSchema,
+    runId: z.string().regex(/^[1-9]\d{0,15}$/).optional(), after: z.int().nonnegative(), limit: z.int().min(1).max(50) }),
   z.strictObject({ kind: z.literal("read_profile"), workspaceId: workspaceIdSchema }),
   z.strictObject({ kind: z.literal("select_profile"), workspaceId: workspaceIdSchema, profile: profileName.nullable(),
     preserveExisting: z.boolean().optional(), expectedIdentity: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
@@ -552,6 +554,26 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
         const { store } = active ??= { database, store: new OperationalStore(database) };
         const data = parsed.data;
         const verify = () => { if (authority() !== database) throw new DelegationError(409, "scope_changed", "The local authority changed."); };
+        if (data.kind === "telemetry") {
+          const { requestId, workspaceId, after, limit, runId } = data;
+          const managed = store.managerDelegations.request(requestId);
+          if (managed?.workspaceId !== workspaceId || store.workspaces.snapshot().selected?.id !== workspaceId)
+            throw new DelegationError(409, "scope_changed", "Worker not in the selected workspace.");
+          const entry = (await activity?.())?.find(item => item.requestId === requestId);
+          verify();
+          store.workspaces.requireSelected(workspaceId);
+          const current = summarize(managed, store, database, workflows, entry);
+          const trace = dependencies.telemetry?.(managed, after, limit, runId);
+          const result = current.result;
+          const preparation = store.workerWorktrees.findRequest(requestId)?.record.projectReadiness;
+          send(response, 200, { workspaceId, requestId, taskId: managed.taskId,
+            ...store.workerWorktrees.transitions(workspaceId, requestId),
+            stage: trace?.nativeStage ?? current.stage, preparation: preparation?.status, application: preparation?.application?.status,
+            ...(result && result.runId === trace?.runId && { verification: result.status,
+              attempt: result.attempt, changedPaths: result.changedPaths?.slice(0, 100) }),
+            ...(trace ?? { status: "unavailable", events: [], more: false }) });
+          return true;
+        }
         if (data.kind === "select_profile") {
           store.workspaces.requireSelected(data.workspaceId);
           const profile = data.profile ? await workers?.qualify(data.profile) : undefined;

@@ -129,6 +129,7 @@ const workspaces = workspaceRoutesFromEnv(desktopConnection?.activation?.publish
 const dispatcherTransfer = dispatcherTransferRoutes(process.env.PRAXIS_OPERATOR_TOKEN_DIGEST,
   workspaces?.resetScope, desktopConnection?.dispatcherTransfer);
 const managerDelegation = managerDelegationRoutesFromEnv({
+  telemetry: hermesWorktrees && ((...args) => hermesWorktrees.telemetry(...args)),
   workers: desktopConnection?.workers,
   workflows: providerInvestigation?.workflow,
   refresh: hermesWorktrees && ((workspaceId, planId) => hermesWorktrees.refreshManaged(workspaceId, planId)),
@@ -272,6 +273,7 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
 }
 
 const server = createServer((request, response) => {
+  activity?.observe(request, response);
   void serve(request, response).catch(() => {
     if (response.headersSent) response.destroy();
     else response.writeHead(500).end("Praxis is unavailable.");
@@ -279,10 +281,14 @@ const server = createServer((request, response) => {
 });
 // Detached Codex writes at settlement. Replay its journal on startup; Hermes
 // can finish independently at any time, including while this host was down.
+async function observeJob(name: "hermes_usage" | "accounting" | "codex" | "worktrees", job: () => unknown) {
+  const finish = activity?.background(name);
+  try { await job(); finish?.("success"); }
+  catch { finish?.("failure"); console.warn(`Praxis background job unavailable: ${name}.`); }
+}
 function collectHermes() {
-  void overview?.collectUsage().catch(() => console.warn("Hermes usage is unavailable."));
-  try { hermesWorktrees?.collectCompletionActuals(); }
-  catch { console.warn("Completion accounting is unavailable; native receipts retained for replay."); }
+  if (overview) void observeJob("hermes_usage", () => overview.collectUsage());
+  if (hermesWorktrees) void observeJob("accounting", () => hermesWorktrees.collectCompletionActuals());
 }
 const accounting = (hermesWorktrees || overview) && setInterval(collectHermes, 5_000).unref();
 server.once("close", () => {
@@ -301,8 +307,8 @@ server.once("close", () => {
 });
 server.listen(port, "127.0.0.1", () => {
   collectHermes();
-  void codex?.list().catch(() => console.warn("Codex completion journal is unavailable."));
-  void hermesWorktrees?.list().catch(() => {});
+  if (codex) void observeJob("codex", () => codex.list());
+  if (hermesWorktrees) void observeJob("worktrees", () => hermesWorktrees.list());
   const address = server.address();
   if (address !== null && typeof address !== "string") {
     console.log(`Praxis at http://127.0.0.1:${address.port}/`);

@@ -1,5 +1,21 @@
 # Praxis application operations
 
+## Codex event replay
+
+On a host and stdio adapter with PAX-133, read `state` for the selected workspace and `workers` for an exact request. Call `events` with that `workspaceId` and one of these selections.
+
+| Selection | Evidence |
+| --- | --- |
+| No additional fields, or an `operationId` | Persisted Activity observations in ascending sequence, including failures and retry attempts. |
+| `source` set to `host` | Local operator HTTP requests and background jobs, with paired operation IDs, HTTP status, host epoch and recording losses. The latest 20,000 to 20,099 records are retained across workspaces. |
+| `requestId` and optionally a native `runId` | Tool result metadata for one verified Hermes attempt and a snapshot of up to 100 recent transitions for the request. Use the transition sequence and run ID to reconcile retries. |
+
+Pass the returned cursor with the same selection. Drain pages while `more` is true. Deduplicate by workspace, source, run and sequence. A cursor is authenticated for the local Codex operator grant. Sessions sharing that grant share its authority. A missing position, different scope or changed run causes a gap and a replay from retained history. Reconcile the snapshot on any gap. On read failure, keep the last acknowledged cursor and retry the read. Never resubmit the original write just because observation failed.
+
+Native tool results can lag tool start. Only allowlisted names and timestamps are returned. The tool outcome stays unknown because the reader never inspects transcript bodies. A running attempt with a heartbeat older than two minutes is stale. An absent session, ambiguous match, missing heartbeat or unavailable source cannot establish idleness. A host restart leaves incomplete HTTP pairs unresolved. HTTP status alone cannot establish application success. Check Activity and worker verification for business outcomes.
+
+The host journal starts with a selected workspace. It excludes requests without operator authorization, the replay endpoint itself and work outside the instrumented host. Early startup, client-side failures and unreported native actions require separate evidence. An older host rejects replay requests.
+
 The [MCP guide](README.md) documents the available protocol and grants. This inventory maps the desktop entry points to their owners and remaining MCP delivery under [PAX-72](https://thomasdanielsson03.atlassian.net/browse/PAX-72) and [PAX-77](https://thomasdanielsson03.atlassian.net/browse/PAX-77).
 
 Source entry points include the [command and view registry](../../apps/desktop/src/libs/shell/shell-navigation.ts), [native IPC registry](../../apps/desktop/src-tauri/src/commands/mod.rs) and [MCP registration](../../packages/mcp/src/index.ts). Native Hermes owns task cards, worker runs and lifecycle. The relevant Praxis service owns each projection, approval or application operation. A Manager profile chooses how to use the capabilities granted by the operator.
