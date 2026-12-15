@@ -40,7 +40,7 @@ function prepareCheckpointCheckout() {
     '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8' }).trim();
   git(repo, 'init', '-q');
   writeFileSync(join(repo, 'fixture.txt'), 'approved base');
-  git(repo, 'add', '..');
+  git(repo, 'add', '.');
   git(repo, 'commit', '-qm', 'approved base');
   git(repo, 'worktree', 'add', '-qb', branch, path);
   const revision = git(path, 'rev-parse', 'HEAD');
@@ -225,7 +225,7 @@ test('prepared checks build the exact commit outside source and reject invalid a
   const browserTest = 'apps/desktop/src/app/shell/fixture.browser.mjs';
   mkdirSync(join(repo, 'apps/desktop/src/app/shell'), { recursive: true });
   writeFileSync(join(repo, browserTest), 'throw Error("unqualified browser executed");\n');
-  git(repo,'add','..'); git(repo,'commit','-qm','base'); git(repo,'worktree','add','-qb','praxis/worker/'+id,source);
+  git(repo,'add','.'); git(repo,'commit','-qm','base'); git(repo,'worktree','add','-qb','praxis/worker/'+id,source);
   const revision = git(source,'rev-parse','HEAD');
   // Reproduce ordinary in-place build contamination in the disposable base checkout.
   execFileSync(process.execPath,['build.cjs'],{cwd:repo});
@@ -457,7 +457,7 @@ test('opt-in native checks compact only new Cargo scratch after a successful Win
     { cwd, encoding:'utf8' }).trim();
   writeFileSync(join(repo,'scratch-mode.txt'),'pass');
   git(repo,'init','-q');
-  git(repo,'add','..');
+  git(repo,'add','.');
   git(repo,'commit','-qm','native fixture');
   git(repo,'worktree','add','-qb','praxis/worker/'+id,source);
 
