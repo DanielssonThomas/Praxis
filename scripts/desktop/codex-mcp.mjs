@@ -80,13 +80,17 @@ export function operator(port, token, send = fetch) {
 }
 
 // Resolve the live application and its bundled child together. Never accept a client-supplied address.
-const discover = String.raw`
+export const discoveryScript = String.raw`
 $ErrorActionPreference='Stop'
 $root = [Environment]::GetFolderPath('LocalApplicationData')
-$app = @(Get-Process -Name 'praxis-desktop*' | Where-Object { $_.Path -eq (Join-Path $root 'Praxis\praxis-desktop.exe') })
+# The worker application guardian uses the same binary as Desktop during verification.
+$app = @(Get-CimInstance Win32_Process -Filter "Name='praxis-desktop.exe'" | Where-Object {
+  $_.ExecutablePath -eq (Join-Path $root 'Praxis\praxis-desktop.exe') -and
+    $_.CommandLine -notmatch '^\s*(?:"[^"]+"|\S+)\s+"?--praxis-worker-application"?\s*$'
+})
 if (!$app.Count) {exit 21}
 if ($app.Count -ne 1) {exit 22}
-$children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app[0].Id)" | Where-Object {
+$children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app[0].ProcessId)" | Where-Object {
   $_.ExecutablePath -and [IO.Path]::GetDirectoryName($_.ExecutablePath) -eq (Join-Path $root 'app.praxis.desktop\runtime') -and $_.Name -match '^node-[0-9a-f]{64}\.exe$'
 })
 if ($children.Count -ne 1) {exit 23}
@@ -99,7 +103,7 @@ $ports[0]
 
 const runDiscovery = () => promisify(execFile)(
     join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
-    ['-NoProfile', '-NonInteractive', '-Command', discover], { windowsHide: true, timeout: 10000 });
+    ['-NoProfile', '-NonInteractive', '-Command', discoveryScript], { windowsHide: true, timeout: 10000 });
 
 export async function connectDesktop(run = runDiscovery) {
   const root = process.env.LOCALAPPDATA;

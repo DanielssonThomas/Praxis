@@ -204,3 +204,30 @@ test('follow marks absent live output and never joins a different session', asyn
   assert.equal(result.workers.items[0].summary, undefined);
   assert.equal(result.workers.items[1].summary, 'old');
 });
+
+test('Windows discovery ignores the bundled application verifier but rejects another desktop', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const { discoveryScript } = await import('../../scripts/desktop/codex-mcp.mjs');
+  const { execFileSync } = await import('node:child_process');
+  const { createServer } = await import('node:net');
+  const { once } = await import('node:events');
+  const listener = createServer().listen(0, '127.0.0.1');
+  t.after(() => listener.close());
+  await once(listener, 'listening');
+  const run = flag => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+    function Get-CimInstance($ClassName, $Filter) {
+      if ($Filter -like 'Name=*') {
+        $path = Join-Path $root 'Praxis\\praxis-desktop.exe'
+        [pscustomobject]@{ ProcessId=123; ExecutablePath=$path; CommandLine='"desktop"' }
+        [pscustomobject]@{ ProcessId=124; ExecutablePath=$path; CommandLine='"desktop" ${flag}' }
+      } elseif ($Filter -eq 'ParentProcessId=123') {
+        $name = 'node-' + ('a' * 64) + '.exe'
+        [pscustomobject]@{ ProcessId=${process.pid}; ExecutablePath=(Join-Path $root ('app.praxis.desktop\\runtime\\' + $name)); Name=$name }
+      }
+    }
+    ${discoveryScript}
+  `], { encoding: 'utf8', windowsHide: true });
+  assert.equal(Number(run('--praxis-worker-application')), listener.address().port);
+  assert.throws(() => run('--another-mode'), { status: 22 });
+});
