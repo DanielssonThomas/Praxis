@@ -148,3 +148,59 @@ test('desktop discovery distinguishes missing app, host, listener and timeout wi
     }), error => expected.test(error.message) && !error.message.includes('private crash'));
   }
 });
+
+test('follow retains preparation failure and verification after the pane disappears', async t => {
+  let visible = true;
+  const call = await connect(t, async path => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'kanban') return { selectedWorkspaceId: 'w', tasks: [] };
+    if (path === 'manager/delegation') return { workspaceId: 'w', requests: [
+      { requestId: 'r', taskId: 't', sessionId: 's', stage: visible ? 'uncertain' : 'done',
+        ...(!visible && { result: { status: 'complete', attempt: 2, summary: 'Verified.' } }) }
+    ] };
+    if (path === 'overview?page=1') return { page: { number: 1, count: 1 }, panes: visible ? [{
+      task: { id: 't' }, session: { id: 's' }, worktree: { projectReadiness: {
+        status: 'failed', application: { status: 'failed', detail: 'Application startup timed out.' } } },
+      runtime: { snapshot: { status: 'unknown', output: { reason: 'Unsubmitted' } } }
+    }] : [] };
+    throw Error('unexpected');
+  });
+  const read = async () => JSON.parse((await call('follow', { taskId: 't' })).content[0].text);
+  const failed = (await read()).workers.items[0];
+  assert.equal(failed.reason, 'Application startup timed out.');
+  assert.equal(failed.stage, 'uncertain');
+  visible = false;
+  const done = (await read()).workers.items[0];
+  assert.equal(done.source, 'manager');
+  assert.equal(done.verification, 'complete');
+  assert.equal(done.attempt, 2);
+  assert.equal(done.summary, 'Verified.');
+});
+
+test('follow refuses a Manager snapshot from another workspace', async t => {
+  const call = await connect(t, async path => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'manager/delegation') return { workspaceId: 'other', requests: [] };
+    if (path === 'kanban') return { selectedWorkspaceId: 'w', tasks: [] };
+    return { page: { number: 1, count: 1 }, panes: [] };
+  });
+  assert.equal((await call('follow', { taskId: 't' })).isError, true);
+});
+
+test('follow marks absent live output and never joins a different session', async t => {
+  const call = await connect(t, async path => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'kanban') return { selectedWorkspaceId: 'w', tasks: [{ status: 'running' }] };
+    if (path === 'manager/delegation') return { workspaceId: 'w', requests: [
+      { taskId: 't', sessionId: 'old', requestId: 'r', stage: 'done', result: { summary: 'old' } }
+    ] };
+    return { page: { number: 1, count: 1 }, panes: [{
+      task: { id: 't' }, session: { id: 'new' }, runtime: { snapshot: { status: 'running' } }
+    }] };
+  });
+  const result = JSON.parse((await call('follow', { taskId: 't' })).content[0].text);
+  assert.equal(result.status, 'degraded');
+  assert.match(result.warnings.join(' '), /no live output/);
+  assert.equal(result.workers.items[0].summary, undefined);
+  assert.equal(result.workers.items[1].summary, 'old');
+});

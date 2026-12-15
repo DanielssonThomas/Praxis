@@ -168,6 +168,16 @@ async function snapshot(request) {
 async function follow(request, args) {
   const workspaceId = (await request('workspaces')).selected?.id ?? null;
   const warnings = [];
+  const manager = await request('manager/delegation', { kind: 'list' }).catch(e => { warnings.push(reason(e)); });
+  if (manager && manager.workspaceId !== workspaceId) throw new Failure('Workspace changed during Manager read.');
+  const attempts = manager?.requests ?? [];
+  if (!manager?.requests) warnings.push('Manager attempts unavailable. Terminal results may be missing.');
+  const receipt = item => ({
+    requestId: item?.requestId, stage: item?.stage, nativeId: item?.nativeId,
+    verification: item?.result?.status, attempt: item?.result?.attempt,
+    verificationDetail: item?.result?.detail?.slice(0, 360), summary: item?.result?.summary?.slice(0, 900),
+    approvalReason: item?.approvalReason?.slice(0, 360),
+  });
   const board = await request('kanban').catch(e => { warnings.push(reason(e)); });
   if (board && board.selectedWorkspaceId !== workspaceId) throw new Failure('Workspace changed during board read.');
   const workers = [];
@@ -186,9 +196,19 @@ async function follow(request, args) {
     for (const pane of view.panes) {
       const current = pane.runtime?.snapshot;
       const status = current?.status ?? 'unknown';
-      const detail = current?.output?.reason ?? current?.output?.text ?? pane.runtime?.reason;
-      workers.push({ taskId: pane.task.id, sessionId: pane.session?.id, status,
-        verification: pane.worktree?.verification?.status,
+      const managed = attempts.find(a => a.taskId === pane.task.id && a.sessionId && a.sessionId === pane.session?.id);
+      const prep = pane.worktree?.projectReadiness;
+      const app = prep?.application;
+      const failed = ['failed', 'interrupted'].includes(prep?.status);
+      const detail = (failed && (app?.status === 'failed' || app?.status === 'interrupted') ? app.detail : undefined)
+        ?? (failed ? prep.detail : undefined) ?? managed?.approvalReason ?? current?.output?.reason
+        ?? current?.output?.text ?? pane.runtime?.reason;
+      if (status === 'running' && !current?.output?.text)
+        warnings.push('Running worker has no live output in Overview. Intermediate activity is unconfirmed.');
+      workers.push({ ...receipt(managed), source: 'overview', taskId: pane.task.id, sessionId: pane.session?.id, status,
+        preparation: prep?.status, application: app?.status, cleanup: app?.cleanup,
+        progress: status === 'running' ? current?.output?.text?.slice(-900) : undefined,
+        verification: pane.worktree?.verification?.status ?? managed?.result?.status,
         reason: ['blocked', 'unknown', 'failed', 'waiting_for_approval'].includes(status)
           ? detail?.slice(0, 900) || 'No reason reported. Inspect Activity.' : undefined });
     }
@@ -201,7 +221,15 @@ async function follow(request, args) {
   if (totals?.running && !workers.some(w => w.status === 'running'))
     warnings.push('Board reports running work outside the visible Overview. Check scope and refresh.');
   const selected = workers.filter(w => !args.taskId || w.taskId === args.taskId);
-  if (args.taskId && !selected.length) warnings.push('Task absent from current Overview. Check Manager and Activity.');
+  if (args.taskId) {
+    for (const item of attempts.filter(a => a.taskId === args.taskId)) {
+      if (selected.some(row => row.requestId === item.requestId)) continue;
+      warnings.push('Attempt absent from Overview. Showing a Manager receipt without live output.');
+      selected.push({ ...receipt(item), source: 'manager', taskId: item.taskId, sessionId: item.sessionId,
+        status: item.stage, reason: item.approvalReason?.slice(0, 360) ?? item.result?.detail?.slice(0, 360) });
+    }
+    if (!selected.length) warnings.push('Task absent from Overview and recent Manager attempts. Check Activity.');
+  }
   return { workspaceId, observedAt: new Date().toISOString(), status: warnings.length ? 'degraded' : 'observed',
     warnings, board: totals, workers: page(selected, args.offset, args.limit),
     coverage: 'Board totals and current workspace panes can differ. This is a point-in-time read, not an event archive.' };
