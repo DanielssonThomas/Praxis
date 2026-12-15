@@ -408,8 +408,8 @@ test("the Manager discovers exact approved workers without inheriting their repo
 
         // Keep two genuine approved allocations from the previous owner whose preparation was interrupted before dispatch.
         f.board.worktreeBoard = record.board;
-        // The original blocked worker still owns its reporter. Prepare these attempts on an independent profile.
-        assert.equal((await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.second.name })).status, 200);
+        // Both existing reporters are reserved by earlier assignments, including the foreign workspace.
+        f.workers.reporting = () => ({ token: f.tokenFor("independent-preparation"), endpoint: f.mcpUrl });
         const unsubmitted = [];
         const fault = new DatabaseSync(f.database);
         try {
