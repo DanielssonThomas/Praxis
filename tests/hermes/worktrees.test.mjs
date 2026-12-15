@@ -660,7 +660,7 @@ for (const kind of ["released", "dirty", "added-file", "interrupted"]) {
     if (kind === "released" || kind === "interrupted") {
       if (kind === "interrupted") {
         // A read can share the startup pass that observes the dead claim. Later reads drive its replay.
-        const recovery = new DatabaseSync(database, { readOnly: true });
+        const recovery = new DatabaseSync(database, { readOnly: true, timeout: 1_000 });
         const observed = new Set();
         try {
           const retention = recovery.prepare(`SELECT json_extract(payload, '$.retention') AS state

@@ -319,7 +319,8 @@ test("the Manager discovers exact approved workers without inheriting their repo
     await once(witness, "close");
     const addReceipt = native.prepare("INSERT INTO task_events VALUES (?, ?, 41, ?)");
     addReceipt.run(record.native.taskId, "worker_bound", JSON.stringify({
-      pid: witness.pid, started_at: "fixture|1600000000", claim_lock: "fixture-claim" }));
+      pid: witness.pid, started_at: process.platform === "win32" ? "|160000000000" : "fixture|1600000000",
+      claim_lock: "fixture-claim" }));
     addReceipt.run(record.native.taskId, "worker_result", JSON.stringify({
       pid: witness.pid, exit_code: 1, claim_lock: "fixture-claim" }));
     const blocked = (await inspect()).worker.runtime.blocker;
