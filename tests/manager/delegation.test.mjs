@@ -42,7 +42,8 @@ const discoveryToken = "workspace-manager-discovery-fixture";
 
 async function fixture(t, { legacy = false, protectedWorkflow = false, application = false, workspaceChecks = false,
   reporting = true, liveReader = true, jiraAdmission, heldJiraProof, workspaceDiscovery = false, managedQuestions = false } = {}) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-manager-delegation-")));
+  // Leave room for the nested Windows prepared worktree under the isolated runner.
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pm-")));
   const database = join(root, "operations.sqlite");
   const authority = join(root, "authority.json");
   const enrollment = join(root, "workers.json");
@@ -1325,7 +1326,7 @@ test('prepared Praxis guidance returns workspace check command and evidence path
   assert.match(f.board.submissions[0].brief, /For Rust-backed work.*--native.*cause and repair action/);
   const record = f.store.workerWorktrees.findRequest(created.body.created.requestId).record;
   await workerApplicationSource(record, 'post_work');
-  await execute(process.execPath, [join(process.execPath, '../..', 'node_modules/npm/bin/npm-cli.js'), 'run', 'build'], {cwd:record.path});
+  await execute(process.execPath, [join(dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js'), 'run', 'build'], {cwd:record.path});
   await assert.rejects(workerApplicationSource(record, 'post_work'), /stage or commit/i);
   assert.equal(await readFile(join(record.path, 'dist/out.js'), 'utf8'), 'fixture');
 });
