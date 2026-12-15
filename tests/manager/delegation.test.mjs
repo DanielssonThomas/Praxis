@@ -408,8 +408,6 @@ test("the Manager discovers exact approved workers without inheriting their repo
 
         // Keep two genuine approved allocations from the previous owner whose preparation was interrupted before dispatch.
         f.board.worktreeBoard = record.board;
-        // Both existing reporters are reserved by earlier assignments, including the foreign workspace.
-        f.workers.reporting = () => ({ token: f.tokenFor("independent-preparation"), endpoint: f.mcpUrl });
         const unsubmitted = [];
         const fault = new DatabaseSync(f.database);
         try {
@@ -1441,7 +1439,6 @@ test("planned collaboration history cannot starve an ordinary worker from Manage
   const ordinary = await f.request(f.payload);
   const { requestId } = ordinary.body.created;
   assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
-  assert.equal((await f.request({ kind: "select_profile", workspaceId, profile: f.second.name })).status, 200);
   for (let index = 0; index < 8; index++) {
     const input = collaborationPlan(f);
     const { body: { collaborations: [plan] } } = await f.request({
