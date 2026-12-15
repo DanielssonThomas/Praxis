@@ -42,6 +42,22 @@ test('scopes to a unique native session and time window; redacts tool names and 
   assert.deepEqual(readWorkerTelemetry(input), { status: 'unknown', events: [], more: false });
 });
 
+test('whole-second settlement retains fractional completion and its cursor without the next second', t => {
+  const { db, input } = fixture(t);
+  session(db);
+  message(db, 1, 'a', 'kanban_show', seconds + 2);
+  message(db, 2, 'a', 'kanban_complete', seconds + 60.8641217);
+  message(db, 3, 'a', 'terminal', seconds + 61);
+  const page = readWorkerTelemetry(input);
+  assert.deepEqual(page.events.map(e => e.sequence), [1, 2]);
+  assert.deepEqual(page.events.map(e => e.tool), ['kanban_show', 'kanban_complete']);
+  assert.equal(page.more, false);
+  assert.deepEqual(readWorkerTelemetry({ ...input, after: 2 }), { status: 'observed', events: [], more: false });
+  assert.equal(readWorkerTelemetry({ ...input, endedAt: new Date((seconds + 60.5) * 1000).toISOString() }).events.length, 1);
+  session(db, 'retry', 'kanban', 'worktree', seconds + 60.9);
+  assert.equal(readWorkerTelemetry(input).status, 'unknown');
+});
+
 test('paginates by actual message id and reports a missing cursor', t => {
   const { db, input } = fixture(t); session(db);
   message(db, 10, 'a', 'read_file'); message(db, 20, 'a', 'search_files'); message(db, 30, 'a', 'kanban_heartbeat');
