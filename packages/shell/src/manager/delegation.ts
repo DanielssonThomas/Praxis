@@ -12,6 +12,7 @@ import { ManagerCollaborationError, OperationalStore, OperationalStoreError, Wor
 import type { CollaborationAttempt, CollaborationAttemptScope, CollaborationHandoff, CollaborationPlan, CollaborationRole, ManagedDelegation, ManagedWorkerResult, ManagedWorkflowAdoption, PreparedWorkerProfile } from "@praxis/state";
 import { z } from "zod";
 import { resolveWorkerBase, workerGitEnvironment, workerInstructions } from "../worker/worktree-git.js";
+import { preflightWorkerScope } from "../worker/scope.js";
 import type { ManagerWorkflow } from "./workflow.js";
 import { readManagerInitSettings } from "./onboarding.js";
 import { settingsPath } from "@praxis/settings";
@@ -177,6 +178,16 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
     throw new DelegationError(409, collaborative ? "collaboration_profile" : "profile_required",
       "Select a worker with an effective local terminal tool and Git for this task.");
   }
+  const taskId = taskIdSchema.parse(`task_${key}`);
+  const sessionId = sessionIdSchema.parse(`session_${key}`);
+  const preflight = () => preflightWorkerScope(profile, taskId, sessionId, workers, store.workerWorktrees, () => {
+    const file = process.env.PRAXIS_MCP_CONFIG_FILE;
+    if (!file) throw new Error("Missing local authority");
+    const authority = mcpAuthoritySchema.parse(JSON.parse(readFileSync(file, "utf8")));
+    if (resolve(authority.database) !== resolve(database)) throw new Error("Local authority changed");
+    return authority.grants;
+  }, process.env.PRAXIS_OPERATOR_TOKEN_DIGEST);
+  preflight();
   const identity = exactCheckout(store, request);
   const revision = await resolveWorkerBase(identity, base).catch(() => {
     throw new DelegationError(409, "scope_changed", "The selected local Git ref could not be resolved in the registered checkout.");
@@ -201,8 +212,6 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
       candidate.skill.digest === selection.skillDigest);
     if (!workflow) throw new DelegationError(409, "scope_changed", "Review the current on-device workflow version before adopting it.");
   }
-  const taskId = taskIdSchema.parse(`task_${key}`);
-  const sessionId = sessionIdSchema.parse(`session_${key}`);
   const task: Task = { schemaVersion: contractVersion, id: taskId, title: objective };
   const name = collaborative ? `${collaborative.role.name} · ${objective}` : objective;
   const session: Session = { schemaVersion: contractVersion, id: sessionId, taskId, name };
@@ -248,6 +257,7 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
     ...(collaborative && { collaboration: collaborative.scope }),
   }, task, session, event, () => {
     verify();
+    preflight();
     collaborative?.authorize();
     if (heldCard) {
       const current = heldIntakes?.confirmedAdoption(heldCard.board, heldCard.card, workspaceId);

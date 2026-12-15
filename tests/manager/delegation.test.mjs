@@ -71,7 +71,9 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
   let terminalGit = true;
   const profile = { name: "fixture-file-worker", provider: "custom", model: "fixture-model", identity };
   const second = { ...profile, name: 'another-file-worker', identity: 'c'.repeat(64) };
-  const selected = (name) => name === profile.name ? { ...profile, identity, terminalGit } : name === second.name ? { ...second, terminalGit } : undefined;
+  const third = { ...profile, name: 'third-file-worker', identity: 'd'.repeat(64) };
+  const selected = (name) => name === profile.name ? { ...profile, identity, terminalGit } : name === second.name ? { ...second, terminalGit }
+    : name === third.name ? { ...third, terminalGit } : undefined;
   const tokenFor = (name) => hash('synthetic-reporting-fixture:' + name);
   const workers = { qualify: async (name) => selected(name), matches: (profile) => selected(profile.name)?.identity === profile.identity };
   const restore = new Map();
@@ -205,7 +207,7 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
   const payload = { kind: "create", workspaceId, submissionId: randomUUID(), repositoryId, checkoutId,
     base: "refs/heads/trunk", objective: "Change the fixture marker", acceptance: ["Keep the marker one line."],
     ownedPaths: ["marker.txt"], dependencies: ["Local fixture checkout."], uncertainties: [] };
-  return { store, request, approvals, board, workspaceId, addWorkspace, profile, second, tokenFor, mcpUrl, mcp, authority, workers, digest, operator, payload, configure, enrollment, runtime, database, workflows, git, managerToken, managerPrincipal,
+  return { store, request, approvals, board, workspaceId, addWorkspace, profile, second, third, tokenFor, mcpUrl, mcp, authority, workers, digest, operator, payload, configure, enrollment, runtime, database, workflows, git, managerToken, managerPrincipal,
     proveShared, setSharedReviewOwner: value => { sharedReviewOwner = value; },
     discoveryPrincipal, managedBoard, managedKanban, repository, layout,
     currentGrants: () => grants,
@@ -408,6 +410,7 @@ test("the Manager discovers exact approved workers without inheriting their repo
 
         // Keep two genuine approved allocations from the previous owner whose preparation was interrupted before dispatch.
         f.board.worktreeBoard = record.board;
+        assert.equal((await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.third.name })).status, 200);
         const unsubmitted = [];
         const fault = new DatabaseSync(f.database);
         try {
@@ -1116,14 +1119,48 @@ test("guided Worker selection preserves a previously selected profile", async (t
   assert.equal((await select(f.second.name, false)).status, 200, "ordinary Settings retains explicit profile replacement");
 });
 
-test("managed approval rejects a worker without reporting authority before native submission", { timeout: 20_000 }, async (t) => {
-  const f = await fixture(t, { reporting: false });
-  assert.equal((await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name })).status, 200);
-  const created = await f.request(f.payload);
-  assert.equal(created.status, 200);
-  const result = await approveFixtureRequest(f, created.body.created.requestId);
-  assert.notEqual(result.state, "resolved", "a profile without a bound report grant must not dispatch");
-  assert.equal(f.board.submissions.length, 0, "rejected scope must not queue a native card");
+test("reporting preflight rejects new individual and collaborative requests without side effects and preserves replay", { timeout: 30_000 }, async (t) => {
+  const f = await fixture(t);
+  const plan = await selectCollaboration(f);
+  const original = await f.request(f.payload);
+  assert.equal(original.status, 200);
+  const rolePayload = { kind: "request_collaboration_attempt", workspaceId: f.workspaceId, planId: plan.id,
+    roleId: plan.workers[0].id, submissionId: randomUUID() };
+  const role = await f.request(rolePayload);
+  assert.equal(role.status, 200);
+  assert.equal(f.store.workerWorktrees.reporting(hash(f.tokenFor(f.profile.name))), undefined);
+  const valid = f.workers.reporting;
+  for (const reporter of [undefined, () => ({ token: "", endpoint: f.mcpUrl }),
+    () => ({ token: f.tokenFor(f.profile.name), endpoint: "https://example.invalid/mcp" }),
+    () => ({ token: f.operator, endpoint: f.mcpUrl })]) {
+    f.workers.reporting = reporter;
+    for (const input of [{ ...f.payload, submissionId: randomUUID() }, { ...rolePayload, roleId: plan.workers[1].id, submissionId: randomUUID() }]) {
+      const denied = await f.request(input);
+      assert.equal(denied.status, 409);
+      assert.match(denied.body.error, /reporting credential/i);
+    }
+    assert.equal((await f.request(f.payload)).body.created.requestId, original.body.created.requestId);
+    assert.equal((await f.request(rolePayload)).body.created.requestId, role.body.created.requestId);
+  }
+  f.workers.reporting = valid;
+  await f.configure([{ principalId: "principal_conflicting_fixture", tokenDigest: hash(f.tokenFor(f.profile.name)),
+    taskIds: [], actionKinds: [], sessions: [] }]);
+  const conflicting = await f.request({ ...f.payload, submissionId: randomUUID() });
+  assert.equal(conflicting.status, 409);
+  assert.match(conflicting.body.error, /reporting credential/i);
+  await f.configure();
+  assert.equal((await approveFixtureRequest(f, original.body.created.requestId)).state, "resolved");
+  const binding = f.store.workerWorktrees.reporting(hash(f.tokenFor(f.profile.name)));
+  for (const input of [{ ...f.payload, submissionId: randomUUID() }, { ...rolePayload, roleId: plan.workers[1].id, submissionId: randomUUID() }]) {
+    const denied = await f.request(input);
+    assert.equal(denied.status, 409);
+    assert.match(denied.body.error, /reserved/i);
+  }
+  assert.deepEqual(f.store.workerWorktrees.reporting(hash(f.tokenFor(f.profile.name))), binding);
+  assert.equal((await f.request(f.payload)).body.created.requestId, original.body.created.requestId);
+  assert.equal((await f.request(rolePayload)).body.created.requestId, role.body.created.requestId);
+  assert.equal(f.store.eventsOfKind("action.requested").length, 2);
+  assert.equal(f.board.submissions.length, 1);
 });
 
 test('a static MCP server cannot acknowledge pending publication', async (t) => {
@@ -1439,6 +1476,7 @@ test("planned collaboration history cannot starve an ordinary worker from Manage
   const ordinary = await f.request(f.payload);
   const { requestId } = ordinary.body.created;
   assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
+  assert.equal((await f.request({ kind: "select_profile", workspaceId, profile: f.second.name })).status, 200);
   for (let index = 0; index < 8; index++) {
     const input = collaborationPlan(f);
     const { body: { collaborations: [plan] } } = await f.request({
