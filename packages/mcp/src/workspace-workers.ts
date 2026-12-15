@@ -80,6 +80,24 @@ function workerScope(store: OperationalStore, workspaceId: WorkspaceId, board: B
 
 type WorkerScope = NonNullable<ReturnType<typeof workerScope>>;
 
+// Project retained evidence without replaying arbitrary diagnostics or changing the approval ledger.
+export function preparationFailureReason(record: Worktree): string | undefined {
+  const readiness = record.projectReadiness;
+  if (record.dispatch !== "unsubmitted" || record.native || record.adoption || record.result ||
+      record.preparation !== "interrupted" || !readiness ||
+      (readiness.status !== "failed" && readiness.status !== "interrupted")) return;
+  const app = readiness.application;
+  if (app && app.stage !== "pre_assignment") return;
+  const prefix = "The approved worker has not been submitted to Hermes.";
+  if (app?.cleanup === "unverified")
+    return prefix + " Application cleanup is unverified. Check the retained checkout before starting another worker.";
+  if (app?.cleanup === "closed" && app.status === "failed" &&
+      app.detail === "The exact worker application did not become ready in time.")
+    return prefix + " Application startup timed out. Check startup and request a fresh checkout.";
+  return prefix + (readiness.status === "failed" ? " Project preparation failed." : " Project preparation was interrupted.") +
+    " Review preparation in Overview before requesting a fresh checkout.";
+}
+
 function unsubmitted({ record, approvalState }: WorkerScope) {
   return record.dispatch === "unsubmitted" && !record.native && !record.adoption && !record.result &&
     (approvalState === "approved" || approvalState === "uncertain");
@@ -169,7 +187,7 @@ export function inspectWorkspaceWorker(store: OperationalStore, board: Board, se
     assignment: { requestId: record.requestId, approvalId, approvalState, approvalRecordedAt, ownerBinding: "unbound" },
     currentAction,
     scope: { access: "read_only" }, runtime: { kind: "hermes-kanban", provenance: "unavailable", status: "unknown",
-      reason: "The approved worker has not been submitted to Hermes." } };
+      reason: preparationFailureReason(record) ?? "The approved worker has not been submitted to Hermes." } };
   if (!current.currentOwner && !exactObservation(current, live)) return;
   const observed = runtime(board, current, live);
   currentAction.verification = observed.provenance === "observed" && observed.runId &&

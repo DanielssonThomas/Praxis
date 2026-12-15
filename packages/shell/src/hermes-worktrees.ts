@@ -9,7 +9,7 @@ import type { RuntimeSessionSnapshot, SessionId, TaskId } from "@praxis/contract
 import { HermesKanban, KanbanError, ticketIntakeBody } from "@praxis/kanban";
 import type { KanbanTask, ReviewedWorkerRuntime } from "@praxis/kanban";
 import type { TicketExecutionRequest } from "@praxis/kanban/http";
-import { mcpAuthoritySchema } from "@praxis/mcp";
+import { mcpAuthoritySchema, preparationFailureReason } from "@praxis/mcp";
 import type { RequestPreparedWorkerReview } from "@praxis/mcp";
 import { observeWorkerScope } from "./worker/scope.js";
 import { rejectRedirects } from "./git-layout.js";
@@ -132,7 +132,7 @@ function overviewSnapshot(record: Allocation, live: NativeEvidence): RuntimeSess
   const view = snapshot(record, live);
   if (record.dispatch === "unsubmitted" && !record.native && !record.adoption) {
     return { ...view, status: "unknown", output: { availability: "unavailable",
-      reason: "The approved worker has not been submitted to Hermes." } };
+      reason: preparationFailureReason(record) ?? "The approved worker has not been submitted to Hermes." } };
   }
   if (!live || live.taskId !== record.native?.taskId) {
     if (!record.native || record.retention === "removed") return view;

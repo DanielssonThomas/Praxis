@@ -94,7 +94,7 @@ const grantSchema = z.strictObject({
     "Granted memory projects must be unique",
   ).optional(),
 });
-export { inspectWorkspaceWorker } from "./workspace-workers.js";
+export { inspectWorkspaceWorker, preparationFailureReason } from "./workspace-workers.js";
 export type McpGrant = z.infer<typeof grantSchema>;
 
 export function desktopPresentationQuestion(store: OperationalStore, input: DesktopPresentationRequest) {
