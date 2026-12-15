@@ -6,6 +6,8 @@ When `events` reads `source: "host"`, check `snapshot.durability` and `snapshot.
 
 The latest 100 scoped markers appear newest first in `snapshot.gaps`. Each describes the service, method, phase, timestamp, host epoch and operation ID. A failed terminal write also carries the observed outcome and HTTP status when available. Match markers to retained events by epoch and operation ID. Count a failed begin and a failed end separately. Do not add the same snapshot to a running total on every page. Unattributed scope failures contribute only a count in `snapshot.unscoped`. Older markers can roll off while the count remains.
 
+New markers include a fixed SQLite failure category (`busy`, `locked`, `constraint`, `readonly`, `full`, `io` or `unknown`). Older markers have no category. Background observations yield between attempts for up to eight seconds per busy or locked write. The host keeps one job per service in flight and never retries the job itself. During orderly shutdown it stops retrying and records unresolved writes in the independent store. An abrupt exit during a retry can still interrupt an uncommitted observation.
+
 A recording loss degrades the response without resetting the event cursor. A cursor gap is a separate signal. If the independent store also fails, the host reports unavailable durability and retries up to 100 buffered markers on subsequent observations, reads or shutdown. Losses that could not reach either store may not survive process termination. No recovery can recreate evidence missing before this version.
 
 ## Codex event replay

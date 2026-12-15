@@ -333,8 +333,9 @@ async function replay(request, args, key) {
     snapshot: requestId ? { stage, startedAt, heartbeatAt, endedAt, preparation, application, verification, attempt, changedPaths,
       transitions: view.transitions, truncated: view.truncated }
       : host ? { epoch: view.epoch, lost: view.lost, durability: view.durability, unscoped: view.unscoped,
-        truncated: view.truncated, gaps: view.gaps?.map(({ operationId, epoch, at, service, method, phase, outcome, httpStatus }) =>
-          ({ operationId, epoch, at, service, method, phase, outcome, httpStatus })), refreshed } : refreshed,
+        truncated: view.truncated, gaps: view.gaps?.map(({ operationId, epoch, at, service, method, phase, outcome, httpStatus, category }) =>
+          ({ operationId, epoch, at, service, method, phase, outcome, httpStatus,
+            category: ['busy', 'locked', 'constraint', 'readonly', 'full', 'io', 'unknown'].includes(category) ? category : undefined })), refreshed } : refreshed,
     coverage: requestId ? 'Recorded tool results for one native run. Unknown outcomes are not success. No arguments or transcript.'
       : host ? 'Selected workspace operator HTTP and background observations. HTTP success does not prove a business outcome.'
       : 'Persisted Activity observations only. Uninstrumented service calls are not recorded.' };

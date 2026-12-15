@@ -36,10 +36,10 @@ function decode(payload: unknown): ActivityObservation {
 
 export class ActivityOperations {
   recordHostEvent(workspace: WorkspaceId, operation: string, epoch: string, service: string,
-    method: string, outcome: "start" | "success" | "failure" | "interrupted" | "unknown", httpStatus?: number) {
+    method: string, outcome: "start" | "success" | "failure" | "interrupted" | "unknown", httpStatus?: number, at = new Date().toISOString()) {
     this.transaction(() => {
       const row = this.db.prepare(`INSERT INTO host_events(workspace,operation,epoch,at,service,method,outcome,http_status)
-        VALUES(?,?,?,?,?,?,?,?)`).run(workspace, operation, epoch, new Date().toISOString(), service, method, outcome, httpStatus ?? null);
+        VALUES(?,?,?,?,?,?,?,?)`).run(workspace, operation, epoch, at, service, method, outcome, httpStatus ?? null);
       const sequence = Number(row.lastInsertRowid);
       if (sequence % 100 === 0) this.db.prepare("DELETE FROM host_events WHERE sequence<=?").run(sequence - 20000);
     });

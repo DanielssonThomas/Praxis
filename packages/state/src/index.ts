@@ -214,6 +214,15 @@ export class OperationalStore {
     }
     return this.#desktopPresentation;
   }
+  // A background observation must yield to the event loop while another connection
+  // holds the writer lock. Restore the connection policy before yielding.
+  withoutBusyWait<T>(attempt: () => T): T {
+    const previous = Number(this.#database.prepare("PRAGMA busy_timeout").get()!.timeout);
+    this.#database.exec("PRAGMA busy_timeout=0");
+    try { return attempt(); }
+    finally { this.#database.exec("PRAGMA busy_timeout=" + previous); }
+  }
+
   get activityOperations(): ActivityOperations {
     if (!this.#activityOperations) {
       void this.workspaces;

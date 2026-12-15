@@ -282,18 +282,18 @@ const server = createServer((request, response) => {
 // Detached Codex writes at settlement. Replay its journal on startup; Hermes
 // can finish independently at any time, including while this host was down.
 async function observeJob(name: "hermes_usage" | "accounting" | "codex" | "worktrees", job: () => unknown) {
-  const finish = activity?.background(name);
-  try { await job(); finish?.("success"); }
-  catch { finish?.("failure"); console.warn(`Praxis background job unavailable: ${name}.`); }
+  if (activity) return activity.runBackground(name, job);
+  try { await job(); }
+  catch { console.warn(`Praxis background job unavailable: ${name}.`); }
 }
 function collectHermes() {
   if (overview) void observeJob("hermes_usage", () => overview.collectUsage());
   if (hermesWorktrees) void observeJob("accounting", () => hermesWorktrees.collectCompletionActuals());
 }
 const accounting = (hermesWorktrees || overview) && setInterval(collectHermes, 5_000).unref();
-server.once("close", () => {
+server.once("close", async () => {
   clearInterval(accounting);
-  void activity?.close();
+  await activity?.close();
   kanban?.close();
   overview?.close();
   codex?.close();
