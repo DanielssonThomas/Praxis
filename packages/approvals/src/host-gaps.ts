@@ -4,13 +4,15 @@ export type HostGap = {
   workspace: string; operationId: string; epoch: string; at: string; service: string; method: string;
   phase: "begin" | "end" | "scope"; outcome: "start" | "success" | "failure" | "interrupted" | "unknown";
   httpStatus?: number;
+  category?: "busy" | "locked" | "constraint" | "readonly" | "full" | "io" | "unknown";
 };
 
 // Keep this allowlist aligned with host-events.ts; never persist request or error text.
 const services = new Set(["manager", "activity", "kanban", "overview", "workspaces", "desktop", "reports",
   "settings", "provider-investigation", "project-knowledge", "other", "hermes_usage", "accounting", "codex", "worktrees", "routine"]);
 const methods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "other", "BACKGROUND"]);
-const keys = new Set(["workspace", "operationId", "epoch", "at", "service", "method", "phase", "outcome", "httpStatus"]);
+const keys = new Set(["workspace", "operationId", "epoch", "at", "service", "method", "phase", "outcome", "httpStatus", "category"]);
+const categories = new Set(["busy", "locked", "constraint", "readonly", "full", "io", "unknown"]);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const workspaceId = /^(?:|workspace_[A-Za-z0-9][A-Za-z0-9._-]{0,127})$/;
 
@@ -22,7 +24,8 @@ function validate(gap: HostGap): void {
     !Number.isFinite(Date.parse(gap.at)) || new Date(gap.at).toISOString() !== gap.at ||
     !services.has(gap.service) || !methods.has(gap.method) ||
     !["begin", "end", "scope"].includes(gap.phase) || !["start", "success", "failure", "interrupted", "unknown"].includes(gap.outcome) ||
-    (gap.httpStatus !== undefined && (!Number.isInteger(gap.httpStatus) || gap.httpStatus < 100 || gap.httpStatus > 599))) {
+    (gap.httpStatus !== undefined && (!Number.isInteger(gap.httpStatus) || gap.httpStatus < 100 || gap.httpStatus > 599)) ||
+    (gap.category !== undefined && (typeof gap.category !== "string" || !categories.has(gap.category)))) {
     throw new TypeError("Invalid host gap");
   }
 }
@@ -43,7 +46,8 @@ export class HostGaps {
     validate(gap);
     const payload = JSON.stringify({ workspace: gap.workspace, operationId: gap.operationId, epoch: gap.epoch,
       at: gap.at, service: gap.service, method: gap.method, phase: gap.phase, outcome: gap.outcome,
-      ...(gap.httpStatus === undefined ? {} : { httpStatus: gap.httpStatus }) });
+      ...(gap.httpStatus === undefined ? {} : { httpStatus: gap.httpStatus }),
+      ...(gap.category === undefined ? {} : { category: gap.category }) });
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.db.prepare(`INSERT INTO host_gap_counts (workspace, lost) VALUES (?, 1)
