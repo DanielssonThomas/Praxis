@@ -1,0 +1,66 @@
+import { DatabaseSync } from "node:sqlite";
+
+export type HostGap = {
+  workspace: string; operationId: string; epoch: string; at: string; service: string; method: string;
+  phase: "begin" | "end" | "scope"; outcome: "start" | "success" | "failure" | "interrupted" | "unknown";
+  httpStatus?: number;
+};
+
+// Keep this allowlist aligned with host-events.ts; never persist request or error text.
+const services = new Set(["manager", "activity", "kanban", "overview", "workspaces", "desktop", "reports",
+  "settings", "provider-investigation", "project-knowledge", "other", "hermes_usage", "accounting", "codex", "worktrees", "routine"]);
+const methods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "other", "BACKGROUND"]);
+const keys = new Set(["workspace", "operationId", "epoch", "at", "service", "method", "phase", "outcome", "httpStatus"]);
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const workspaceId = /^(?:|workspace_[A-Za-z0-9][A-Za-z0-9._-]{0,127})$/;
+
+function validate(gap: HostGap): void {
+  if (!gap || typeof gap !== "object" || Reflect.ownKeys(gap).some(key => typeof key !== "string" || !keys.has(key)) ||
+    typeof gap.workspace !== "string" || !workspaceId.test(gap.workspace) ||
+    typeof gap.operationId !== "string" || !uuid.test(gap.operationId) || typeof gap.epoch !== "string" || !uuid.test(gap.epoch) ||
+    typeof gap.at !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(gap.at) ||
+    !Number.isFinite(Date.parse(gap.at)) || new Date(gap.at).toISOString() !== gap.at ||
+    !services.has(gap.service) || !methods.has(gap.method) ||
+    !["begin", "end", "scope"].includes(gap.phase) || !["start", "success", "failure", "interrupted", "unknown"].includes(gap.outcome) ||
+    (gap.httpStatus !== undefined && (!Number.isInteger(gap.httpStatus) || gap.httpStatus < 100 || gap.httpStatus > 599))) {
+    throw new TypeError("Invalid host gap");
+  }
+}
+
+export class HostGaps {
+  private readonly db: DatabaseSync;
+
+  constructor(database: string) {
+    this.db = new DatabaseSync(database + ".host-gaps.sqlite", { timeout: 100 });
+    try {
+      this.db.exec(`CREATE TABLE IF NOT EXISTS host_gap_counts (workspace TEXT PRIMARY KEY, lost INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS host_gaps (sequence INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT NOT NULL, payload TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS host_gaps_workspace_sequence ON host_gaps(workspace, sequence DESC);`);
+    } catch (error) { this.db.close(); throw error; }
+  }
+
+  record(gap: HostGap): void {
+    validate(gap);
+    const payload = JSON.stringify({ workspace: gap.workspace, operationId: gap.operationId, epoch: gap.epoch,
+      at: gap.at, service: gap.service, method: gap.method, phase: gap.phase, outcome: gap.outcome,
+      ...(gap.httpStatus === undefined ? {} : { httpStatus: gap.httpStatus }) });
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare(`INSERT INTO host_gap_counts (workspace, lost) VALUES (?, 1)
+        ON CONFLICT(workspace) DO UPDATE SET lost = lost + 1`).run(gap.workspace);
+      this.db.prepare("INSERT INTO host_gaps (workspace, payload) VALUES (?, ?)").run(gap.workspace, payload);
+      this.db.prepare(`DELETE FROM host_gaps WHERE workspace = ? AND sequence NOT IN
+        (SELECT sequence FROM host_gaps WHERE workspace = ? ORDER BY sequence DESC LIMIT 100)`).run(gap.workspace, gap.workspace);
+      this.db.exec("COMMIT");
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+
+  read(workspace: string): { lost: number; gaps: HostGap[] } {
+    if (typeof workspace !== "string" || !workspaceId.test(workspace)) throw new TypeError("Invalid workspace");
+    const count = this.db.prepare("SELECT lost FROM host_gap_counts WHERE workspace = ?").get(workspace);
+    const rows = this.db.prepare("SELECT payload FROM host_gaps WHERE workspace = ? ORDER BY sequence DESC").all(workspace);
+    return { lost: count ? Number(count.lost) : 0, gaps: rows.map(row => JSON.parse(String(row.payload)) as HostGap) };
+  }
+
+  close(): void { this.db.close(); }
+}
