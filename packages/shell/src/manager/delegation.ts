@@ -54,6 +54,7 @@ const heldTicketSelection = z.strictObject({
 export type HeldTicketSelection = z.infer<typeof heldTicketSelection>;
 const create = z.strictObject({
   kind: z.literal("create"), workspaceId: workspaceIdSchema, submissionId: z.uuid(), repositoryId, checkoutId,
+  requiresTerminalGit: z.boolean().optional(),
   base: reference, objective: line(450), acceptance: z.array(line(420)).min(1).max(12),
   ownedPaths: z.array(path).min(1).max(24), dependencies: z.array(line(270)).max(8), uncertainties: z.array(line(270)).max(8),
   workflow: z.strictObject({ findingKey: z.string().regex(/^workflow-[a-f0-9]{55}$/), revision: z.int().positive().max(0xffff_ffff),
@@ -171,8 +172,9 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
   if (!profile || qualified?.identity !== profile.identity) {
     throw new DelegationError(409, "profile_required", "Select a currently qualified native worker profile in Settings.");
   }
-  if (collaborative && !qualified.terminalGit) {
-    throw new DelegationError(409, "collaboration_profile", "The selected profile needs an effective local terminal tool and Git for collaboration.");
+  if ((collaborative || request.requiresTerminalGit) && !qualified.terminalGit) {
+    throw new DelegationError(409, collaborative ? "collaboration_profile" : "profile_required",
+      "Select a worker with an effective local terminal tool and Git for this task.");
   }
   const identity = exactCheckout(store, request);
   const revision = await resolveWorkerBase(identity, base).catch(() => {
@@ -239,6 +241,7 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
   const write = () => store.recordManagerDelegation({
     workspaceId, taskId, sessionId, requestId, inputDigest, title: objective, repositoryId: repo, checkoutId: checkout, base,
     revision, checkoutIdentity: hashDelegation(identity), ownedPaths: request.ownedPaths, profile, brief,
+    ...(request.requiresTerminalGit && { requiresTerminalGit: true }),
     ...(workflow && { workflow }), ...(knowledgeDigest && { knowledgeDigest }), ...(heldCard && { heldCard }),
     ...(daily && { dailyPlan: daily.planned }),
     ...(collaborative && { collaboration: collaborative.scope }),
