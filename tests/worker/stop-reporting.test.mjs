@@ -122,7 +122,7 @@ async function prepare(t, managerOrigin = false) {
     owner = new HermesWorktreeService(undefined, authority, database, operatorDigest, nativeOwner, undefined, undefined, undefined, proveShared);
     return owner;
   };
-  return { store, first, successor, stop, reopen, boardPath, setNative: fields => { native = { ...native, ...fields }; },
+  return { store, database, first, successor, stop, reopen, boardPath, setNative: fields => { native = { ...native, ...fields }; },
     stopReview: new WorkerStopReview(store, nativeOwner, () => {}, managerReviewFence(authority, database, operatorDigest, proveShared)),
     rotate: () => publish("s".repeat(43)) };
 }
@@ -198,6 +198,38 @@ test("a changed worktree revision fences stop reporting release", async (t) => {
   store.workerWorktrees.advance(observed, { native: { taskId: card, runId: String(run + 1), status: "running", outcome: "unknown" } });
   store.workerWorktrees.releaseStoppedReporting(observed, stop);
   assert.equal(store.workerWorktrees.reporting(tokenDigest)?.requestId, first.requestId);
+});
+
+test("reviewed reporting release fences the exact blocked attempt and persists its receipt", async (t) => {
+  const { store, database, first, successor, stop } = await prepare(t);
+  const trees = store.workerWorktrees;
+  trees.settleStop(stop, "superseded");
+  const observed = trees.advance(trees.find(first.id), { native: {
+    taskId: card, runId: String(run), status: "blocked", outcome: "failed",
+  } });
+  const review = "a".repeat(64);
+  assert.equal(trees.releaseReviewedReporting(observed, "wrong", String(run), review), false);
+  assert.equal(trees.releaseReviewedReporting(observed, "fixture", String(run + 1), review), false);
+  assert.equal(trees.releaseReviewedReporting(observed, "fixture", String(run), ""), false);
+  assert.equal(trees.releaseReviewedReporting({ ...observed, record: { ...observed.record,
+    native: { ...observed.record.native, taskId: "t_different" } } }, "fixture", String(run), review), false);
+  assert.equal(trees.releaseReviewedReporting({ ...observed, record: { ...observed.record,
+    source: { ...observed.record.source, workspaceId: "workspace_other" } } }, "fixture", String(run), review), false);
+  assert.equal(trees.releaseReviewedReporting({ ...observed, record: { ...observed.record,
+    requestId: successor.requestId } }, "fixture", String(run), review), false);
+  const current = trees.advance(observed, { retention: "review" });
+  assert.equal(trees.releaseReviewedReporting(observed, "fixture", String(run), review), false);
+  assert.equal(trees.reviewedReporting(first.requestId), undefined);
+  assert.equal(trees.releaseReviewedReporting(current, "fixture", String(run), review), true);
+  const second = new OperationalStore(database);
+  assert.deepEqual(second.workerWorktrees.reviewedReporting(first.requestId), { runId: String(run), reviewDigest: review });
+  assert.equal(second.workerWorktrees.releaseReviewedReporting(current, "fixture", String(run), "b".repeat(64)), false);
+  second.close();
+  assert.equal(trees.stopRequest(stop.requestId).outcome, "superseded");
+  assert.equal(await readFile(first.path, "utf8"), "stopped checkout artifact");
+  assert(trees.reserveReporting(successor.requestId, "fixture", tokenDigest));
+  assert.equal(trees.releaseReviewedReporting(current, "fixture", String(run), review), false);
+  assert.equal(trees.reporting(tokenDigest)?.requestId, successor.requestId);
 });
 
 test("shared Manager replacement releases reporting from a confirmed stop and denies new stops from the predecessor", async (t) => {
