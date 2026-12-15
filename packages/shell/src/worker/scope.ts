@@ -32,3 +32,12 @@ export async function observeWorkerScope(delegation: ManagedDelegation, workers:
     return confirm;
   } catch (error) { throw error instanceof ApprovalError ? error : unavailable(); }
 }
+
+export function reporterAvailable(profile: ManagedDelegation["profile"], workers: WorkerProfileAuthority,
+  lifecycle: OperationalStore["workerWorktrees"]): boolean {
+  try {
+    const credential = workers.reporting?.(profile);
+    if (!credential) return false;
+    return !lifecycle.reporting(createHash("sha256").update(credential.token).digest("hex"));
+  } catch { return false; }
+}

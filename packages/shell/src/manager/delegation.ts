@@ -18,6 +18,7 @@ import { settingsPath } from "@praxis/settings";
 import { workerKnowledgeFacts } from "../project-knowledge.js";
 import { missingPreparedBrowsers } from "../worker-application/index.js";
 import { resumeRequest } from "./resume.js";
+import { reporterAvailable } from "../worker/scope.js";
 import type { CommitDailyPlanReview, DelegationDependencies } from "./models/delegation.model.js";
 export type {
   WorkerProfileAuthority,
@@ -444,7 +445,8 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
     const profile = displayProfile(savedProfile);
     const requests = store.managerDelegations.forWorkspace(id, true)
       .map((record) => summarize(record, store, database, workflows, approvals.get(record.requestId)));
-    const availability = !workers ? "runtime_unavailable" : !savedProfile || !workers.matches(savedProfile) ? "profile_required"
+    const availability = !workers ? "runtime_unavailable"
+      : !savedProfile || !workers.matches(savedProfile) || !reporterAvailable(savedProfile, workers, store.workerWorktrees) ? "profile_required"
       : !checkouts.length ? "checkout_required" : "ready";
     const collaboration = store.managerCollaborations.preferences(id);
     const collaborations = store.managerCollaborations.plans(id, preferredPlan).map(({ inputDigest: _digest, checkoutIdentity: _identity, ...plan }) => {

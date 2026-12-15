@@ -1231,6 +1231,20 @@ test('prepared Praxis guidance returns workspace check command and evidence path
   assert.equal(await readFile(join(record.path, 'dist/out.js'), 'utf8'), 'fixture');
 });
 
+test("Manager readiness follows the selected reporter reservation without releasing it", async t => {
+  const f = await fixture(t);
+  const select = profile => f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile });
+  assert.equal((await select(f.profile.name)).body.availability, "ready");
+  const { body: { created } } = await f.request(f.payload);
+  assert.equal((await approveFixtureRequest(f, created.requestId)).state, "resolved");
+  const list = await f.request({ kind: "list", workspaceId: f.workspaceId });
+  assert.equal(list.body.availability, "profile_required");
+  assert.equal((await select(f.second.name)).body.availability, "ready");
+  assert.equal(f.store.workerWorktrees.reporting(hash(f.tokenFor(f.profile.name))).requestId, created.requestId);
+  f.workers.reporting = () => undefined;
+  assert.equal((await select(f.second.name)).body.availability, "profile_required");
+});
+
 test("explicit Git tasks refuse a file-only profile before approval and recheck before checkout", async t => {
   const f = await fixture(t);
   await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
