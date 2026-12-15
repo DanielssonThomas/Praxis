@@ -43,6 +43,16 @@ Source entry points include the [command and view registry](../../apps/desktop/s
 | Setup, workspaces, storage, providers and updates | The local operator selects the runtime volume, reviews staging and separately approves activation. A scoped Manager can request one bounded storage observation for the selected workspace. Workspace Settings owns the operator decision and Activity records the result. Registration, folder selection, cleanup and update have distinct approvals. Storage receipts record what was removed and the observed volume change. | Verify reviewed storage observations, installed cleanup and repeat growth. [PAX-101](https://thomasdanielsson03.atlassian.net/browse/PAX-101) · [PAX-76](https://thomasdanielsson03.atlassian.net/browse/PAX-76) |
 | Menu, views, Activity and contextual cards | `request_desktop_presentation` requests a granted destination or exact contextual item. `read_desktop_presentation` returns the requester’s receipt. The open Angular desktop owns focus, replacement, dismissal and expiry. | Verify installed focus and preservation of unresolved questions and approvals. [PAX-88](https://thomasdanielsson03.atlassian.net/browse/PAX-88) |
 
+## Settling a blocked standalone worker
+
+If `workers` returns `profile_required`, check `reporting`. A `reporting_reserved` reason identifies the request holding the selected profile in this workspace. Use another qualified profile to keep working. To retire the reservation after independent review, inspect the worker's result, application status, failed checks and retained work first.
+
+1. With the original profile selected, call `operate` on `manager/delegation` with `kind: "review_reporting"`, the selected `workspaceId` and the exact `requestId`. Check the returned profile, card, task, session, failed run and effect.
+2. To approve that exact release, send `kind: "settle_reporting"` with the same workspace and request, the returned `runId` and `reviewDigest`, and `decision: "release_reporting_only"`. The operator must have full local authority. A changed scope requires a new review.
+3. Refresh `workers` and check `reportingReleased` on the attempt. If the response was lost, check this receipt before acting again. The original task stays blocked with the same outcome, artifacts and worktree. Released attempts cannot resume through Praxis. Start a separately approved request for further work.
+
+Settlement requires a single standalone attempt with an exact native binding, terminal worker evidence and no active claim, successor, outstanding resume or application lease. It excludes held tickets, daily plans and collaboration roles. Praxis holds a short native SQLite writer reservation while checking the owner and committing the local receipt. It never writes Hermes task data.
+
 ## Maintenance owners
 
 [PAX-91](https://thomasdanielsson03.atlassian.net/browse/PAX-91) tracks maintenance by operation. [PAX-24](https://thomasdanielsson03.atlassian.net/browse/PAX-24) delivered the shared Activity feed. Read-only storage already works through its own grant. A Manager submission and an operator decision each need the current scope for the operation they perform.

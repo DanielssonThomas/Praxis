@@ -37,6 +37,7 @@ export type BeginResume = z.infer<typeof resumeRequest>;
 export function matchesResumeProfile(store: OperationalStore, original: ManagedDelegation, workers?: WorkerProfileAuthority) {
   const plan = original.dailyPlan?.version === 2 ? original.dailyPlan : undefined;
   const profile = plan ? original.profile : store.managerDelegations.profile(original.workspaceId);
+  if (store.workerWorktrees.reviewedReporting(original.requestId)) return false;
   return Boolean(profile && profile.identity === original.profile.identity && profile.name === original.profile.name &&
     (!plan || (plan.profileIdentity === profile.identity && plan.hold.workerId === profile.name)) &&
     workers?.matches(profile));

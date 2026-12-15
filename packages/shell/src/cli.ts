@@ -129,6 +129,7 @@ const workspaces = workspaceRoutesFromEnv(desktopConnection?.activation?.publish
 const dispatcherTransfer = dispatcherTransferRoutes(process.env.PRAXIS_OPERATOR_TOKEN_DIGEST,
   workspaces?.resetScope, desktopConnection?.dispatcherTransfer);
 const managerDelegation = managerDelegationRoutesFromEnv({
+  reportingBoard: hermesWorktrees?.reportingBoard,
   telemetry: hermesWorktrees && ((...args) => hermesWorktrees.telemetry(...args)),
   workers: desktopConnection?.workers,
   workflows: providerInvestigation?.workflow,

@@ -6,7 +6,7 @@ import type { WorkerProfileAuthority } from "../manager/models/delegation.model.
 
 const unavailable = () => new ApprovalError("invalidated", "Configure a unique reporting credential and the local Praxis MCP connector for the selected worker. Restart the managed MCP service if it cannot observe the grant, then request approval again.");
 
-function installedReporter(profile: ManagedDelegation["profile"], workers: WorkerProfileAuthority | undefined) {
+export function installedReporter(profile: ManagedDelegation["profile"], workers: WorkerProfileAuthority | undefined) {
   const credential = workers?.reporting?.(profile);
   if (!credential || !/^[A-Za-z0-9._~-]{32,256}$/.test(credential.token)) throw unavailable();
   const endpoint = new URL(credential.endpoint);
@@ -54,4 +54,10 @@ export function reporterAvailable(profile: ManagedDelegation["profile"], workers
   try {
     return !lifecycle.reporting(installedReporter(profile, workers).digest);
   } catch { return false; }
+}
+
+export function reportingReservation(profile: ManagedDelegation["profile"], workers: WorkerProfileAuthority,
+  lifecycle: OperationalStore["workerWorktrees"]) {
+  try { return lifecycle.reporting(installedReporter(profile, workers).digest); }
+  catch { return undefined; }
 }

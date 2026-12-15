@@ -241,6 +241,29 @@ export class HermesKanban {
     } catch { /* Missing, inaccessible or changed board cannot confirm an archive receipt. */ }
   }
 
+  // Hold a SQLite writer reservation through the synchronous Praxis commit.
+  // Never update a Hermes row. A concurrent claim or resume must wait or fail.
+  withBlockedRun<T>(worker: NativeWorktreeScope, runId: string, commit: (identity: string) => T): T | undefined {
+    const path = this.#boardDatabase();
+    if (!worker.taskId || !/^[1-9]\d{0,15}$/.test(runId) || realpathSync.native(path) !== path) return;
+    const identity = () => {
+      const file = lstatSync(path, { bigint: true });
+      if (!file.isFile() || !file.ino) throw new Error("Unverified board identity.");
+      return hash([file.dev, file.ino, file.birthtimeNs].map(String));
+    };
+    const before = identity();
+    const db = new DatabaseSync(path, { timeout: 500 });
+    try {
+      db.exec("BEGIN IMMEDIATE");
+      const observed = this.observePreparedWorktrees([worker]).get(worker.key);
+      if (!observed?.workerSettled || observed.activeRunId || observed.taskId !== worker.taskId ||
+          observed.runId !== runId || observed.status !== "blocked" || observed.outcome !== "failed" ||
+          !observed.attempts?.some(run => run.runId === runId && run.endedAt) ||
+          observed.attempts.some(run => !run.endedAt) || identity() !== before) return;
+      return commit(before);
+    } finally { db.close(); }
+  }
+
   reviewedMessageClaim(worker: NativeWorktreeScope, run: number) {
     try {
       const observed = this.observePreparedWorktrees([worker]).get(worker.key);

@@ -46,6 +46,10 @@ export function initializeWorkerWorktrees(database: DatabaseSync): void {
       token_digest TEXT PRIMARY KEY, profile_identity TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE
       REFERENCES worker_worktree(request_id)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS worker_reviewed_reporting (
+      request_id TEXT PRIMARY KEY REFERENCES worker_worktree(request_id),
+      run_id TEXT NOT NULL, review_digest TEXT NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS worker_checkpoint (
       id TEXT PRIMARY KEY, request_id TEXT NOT NULL REFERENCES worker_worktree(request_id), receipt TEXT NOT NULL
     ) STRICT
@@ -173,6 +177,39 @@ export class WorkerWorktrees {
         AND s.request_id=? AND s.run_id=? AND json_extract(s.payload,'$.scopeDigest')=?
         AND json_extract(s.payload,'$.outcome')='confirmed'
     )`).run(record.requestId, record.id, revision, stop.card, String(stop.run), stop.requestId, stop.run, stop.scopeDigest);
+  }
+
+  reviewedReporting(requestId: EventId): { runId: string; reviewDigest: string } | undefined {
+    const row = this.database.prepare(`SELECT run_id AS runId, review_digest AS reviewDigest
+      FROM worker_reviewed_reporting WHERE request_id=?`).get(requestId) as
+      { runId: string; reviewDigest: string } | undefined;
+    return row && { runId: row.runId, reviewDigest: row.reviewDigest };
+  }
+
+  releaseReviewedReporting(current: ReturnType<typeof decode>, profileIdentity: string, runId: string, reviewDigest: string): boolean {
+    const { record, revision } = current;
+    const card = record.native?.taskId;
+    if (!profileIdentity || !runId || !card || record.native?.runId !== runId || !/^[a-f0-9]{64}$/.test(reviewDigest)) return false;
+    this.database.exec("SAVEPOINT reviewed_reporting_release");
+    try {
+      const inserted = this.database.prepare(`INSERT INTO worker_reviewed_reporting(request_id,run_id,review_digest)
+        SELECT w.request_id,?,? FROM worker_worktree w JOIN worker_reporting r ON r.request_id=w.request_id
+        JOIN workspace_selection ws ON ws.singleton=1 AND ws.workspace_id=json_extract(w.payload,'$.source.workspaceId')
+        WHERE w.id=? AND w.request_id=? AND w.revision=? AND r.profile_identity=?
+          AND ws.workspace_id=? AND json_extract(w.payload,'$.dispatch')='queued'
+          AND json_extract(w.payload,'$.native.taskId')=? AND json_extract(w.payload,'$.native.runId')=?
+          AND json_extract(w.payload,'$.native.status')='blocked' AND json_extract(w.payload,'$.native.outcome')='failed'
+        ON CONFLICT DO NOTHING`).run(runId, reviewDigest, record.id, record.requestId, revision, profileIdentity,
+          record.source.workspaceId, card, runId).changes === 1;
+      const deleted = inserted && this.database.prepare(`DELETE FROM worker_reporting WHERE request_id=? AND profile_identity=?`)
+        .run(record.requestId, profileIdentity).changes === 1;
+      if (!deleted) this.database.exec("ROLLBACK TO reviewed_reporting_release");
+      this.database.exec("RELEASE reviewed_reporting_release");
+      return deleted;
+    } catch (error) {
+      this.database.exec("ROLLBACK TO reviewed_reporting_release; RELEASE reviewed_reporting_release");
+      throw error;
+    }
   }
 
   find(id: string) {
