@@ -25,7 +25,7 @@ test('events never certifies zero loss while the independent journal is unavaila
 });
 
 test('events preserves durable gap evidence without rewinding the host cursor', async t => {
-  const gap = { epoch: 'old', operationId: 'op', service: 'settings', method: 'GET',
+  const gap = { epoch: 'old', operationId: 'op', category: 'constraint', service: 'settings', method: 'GET',
     at: '2026-12-15T12:00:00Z', phase: 'end', outcome: 'failure', httpStatus: 500 };
   const call = await connect(t, async (_, body) => ({
     workspaceId: 'w', epoch: body.after ? 'next' : 'old', lost: 1, durability: 'available',

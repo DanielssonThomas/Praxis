@@ -112,14 +112,8 @@ export async function approvalRoutesFromEnv(taskDelegation?: TaskDelegation, man
     return config.grants;
   };
   const service = new ApprovalService({ store, runtime, loadGrants, taskDelegation });
-  let advance: Promise<void> | undefined;
   const routineTimer = setInterval(() => {
-    if (advance) return;
-    const finish = journal.background("routine");
-    advance = service.advanceRoutine().then(() => finish?.("success")).catch(() => {
-      finish?.("failure");
-      // The activity endpoint reports an unavailable store or authority configuration.
-    }).finally(() => { advance = undefined; });
+    void journal.runBackground("routine", () => service.advanceRoutine());
   }, 1_000);
   routineTimer.unref();
 
@@ -194,7 +188,7 @@ export async function approvalRoutesFromEnv(taskDelegation?: TaskDelegation, man
   return {
     async close() {
       clearInterval(routineTimer);
-      await advance;
+      await journal.drain();
       journal.close();
       store.close();
     },
@@ -202,7 +196,7 @@ export async function approvalRoutesFromEnv(taskDelegation?: TaskDelegation, man
     observe: (request: IncomingMessage, response: ServerResponse) => {
       if (!operator(request)) journal.observe(request, response);
     },
-    background: journal.background,
+    runBackground: journal.runBackground,
     serve,
   };
 }

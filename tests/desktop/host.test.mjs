@@ -97,6 +97,7 @@ test("PAX-136 failed journal writes remain visible after a real host restart", a
     assert.deepEqual(next.gaps.map(g => [g.service, g.phase, g.outcome]), [
       ['settings', 'end', 'failure'], ['settings', 'begin', 'start'],
     ]);
+    assert.deepEqual(next.gaps.map(g => g.category), ['constraint', 'constraint']);
     assert.equal(next.gaps[0].httpStatus, failed.status);
     assert.ok(next.gaps.every(g => g.epoch === first.epoch));
     assert.doesNotMatch(JSON.stringify(next), /PRIVATE-DIAGNOSTIC|INVALID-FIXTURE|test-only/);

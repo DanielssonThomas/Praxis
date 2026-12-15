@@ -29,6 +29,36 @@ test('survives main database lock and reopen with strict workspace isolation', t
   reopened.close(); main.exec('ROLLBACK'); main.close();
 });
 
+test('persists only allowlisted categories across reopen and supports old rows', t => {
+  const path = fixture(t), store = new HostGaps(path), old = sample();
+  const categories = ['busy', 'locked', 'constraint', 'readonly', 'full', 'io', 'unknown'];
+  const entries = categories.map(category => ({ ...sample(), category }));
+  store.record(old);
+  for (const gap of entries) store.record(gap);
+  store.close();
+  const reopened = new HostGaps(path);
+  try { assert.deepEqual(reopened.read(old.workspace), { lost: 8, gaps: [...entries].reverse().concat(old) }); }
+  finally { reopened.close(); }
+});
+
+test('rejects category secrets on write and corrupted category values on read', t => {
+  const path = fixture(t), store = new HostGaps(path), good = sample();
+  const secret = 'private database path or error message';
+  for (const category of [secret, '', 'BUSY', null, 1, {}, ['busy']]) {
+    assert.throws(() => store.record({ ...good, category }), { message: 'Invalid host gap' });
+  }
+  assert.deepEqual(store.read(good.workspace), { lost: 0, gaps: [] });
+  store.record(good);
+  const db = new DatabaseSync(path + '.host-gaps.sqlite');
+  try {
+    const change = db.prepare('UPDATE host_gaps SET payload=?');
+    for (const category of [secret, null, 1, {}, ['busy']]) {
+      change.run(JSON.stringify({ ...good, category }));
+      assert.throws(() => store.read(good.workspace), { message: 'Invalid host gap' });
+    }
+  } finally { db.close(); store.close(); }
+});
+
 test('rejects sensitive fields and malformed values without persisting them', t => {
   const store = new HostGaps(fixture(t)), good = sample();
   for (const bad of [ {...good, url: 'secret'}, {...good, service: 'secret'}, {...good, method: 'secret'},
