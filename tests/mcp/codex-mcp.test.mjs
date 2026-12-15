@@ -343,8 +343,8 @@ test('Windows discovery ignores the bundled application verifier but rejects ano
         [pscustomobject]@{ ProcessId=${process.pid}; ExecutablePath=(Join-Path $root ('app.praxis.desktop\\runtime\\' + $name)); Name=$name }
       }
     }
-    ${discoveryScript.replace("[Environment]::GetFolderPath('LocalApplicationData')", '$env:LOCALAPPDATA')}
-  `], { encoding: 'utf8', windowsHide: true, env: { ...process.env, LOCALAPPDATA: process.env.TEMP } });
+    ${discoveryScript}
+  `], { encoding: 'utf8', windowsHide: true });
   assert.equal(Number(run('--praxis-worker-application')), listener.address().port);
   assert.throws(() => run('--another-mode'), { status: 22 });
 });

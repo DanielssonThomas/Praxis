@@ -42,6 +42,7 @@ const discoveryToken = "workspace-manager-discovery-fixture";
 
 async function fixture(t, { legacy = false, protectedWorkflow = false, application = false, workspaceChecks = false,
   reporting = true, liveReader = true, jiraAdmission, heldJiraProof, workspaceDiscovery = false, managedQuestions = false } = {}) {
+  // Leave room for the nested Windows prepared worktree under the isolated runner.
   const root = await realpath(await mkdtemp(join(tmpdir(), "pm-")));
   const database = join(root, "operations.sqlite");
   const authority = join(root, "authority.json");
