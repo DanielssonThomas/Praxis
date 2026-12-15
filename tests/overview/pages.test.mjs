@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -20,7 +20,7 @@ function grant(assignments = []) {
   };
 }
 
-function prepare(t, beforeInspect, loadCodex, controlMode = () => "read_only") {
+function prepare(t, beforeInspect, loadCodex, controlMode = () => "read_only", loadWorktrees) {
   const store = new OperationalStore(":memory:");
   t.after(() => store.close());
   const assignments = Array.from({ length: 11 }, (_, index) => {
@@ -35,7 +35,7 @@ function prepare(t, beforeInspect, loadCodex, controlMode = () => "read_only") {
   const calls = [];
   const overview = new OverviewService({
     store,
-    loadCodex,
+    loadCodex, loadWorktrees,
     loadGrants: async () => [grant(registered)],
     controls: { view: (binding) => ({ mode: controlMode(binding) }) },
     runtime: {
@@ -57,6 +57,73 @@ function prepare(t, beforeInspect, loadCodex, controlMode = () => "read_only") {
 }
 
 const sessionIds = (projection) => projection.panes.map(({ session }) => session.id);
+
+test("Overview source health tracks independent failures, recovery and workspace changes", async (t) => {
+  let codexFails = false, worktreesFail = false;
+  const task = { schemaVersion: 1, id: "task_health_codex", title: "Codex health" };
+  const session = { schemaVersion: 1, id: "session_health_codex", taskId: task.id };
+  const assignment = { schemaVersion: 1, taskId: task.id, sessionId: session.id, runtime: "codex", runId: "worker_health" };
+  const snapshot = { schemaVersion: 1, taskId: task.id, sessionId: session.id, status: "running",
+    output: { availability: "available", text: "codex", truncated: false } };
+  const usage = { schemaVersion: 1, id: "usage_worker_health", sessionId: session.id, metering: "unknown", reason: "fixture" };
+  const workTask = { schemaVersion: 1, id: "task_health_tree", title: "Worktree health" };
+  const workSession = { schemaVersion: 1, id: "session_health_tree", taskId: workTask.id };
+  const worktree = { taskId: workTask.id, sessionId: workSession.id, managedWorkspace: "workspace_health_a", retired: false,
+    snapshot: { ...snapshot, taskId: workTask.id, sessionId: workSession.id }, worktree: {} };
+  const fail = () => { throw new Error("secret-source-error"); };
+  const { overview, assignments, register, store } = prepare(t, undefined,
+    async () => codexFails ? fail() : [{ assignment, observation: { snapshot, usage } }], undefined,
+    async () => worktreesFail ? fail() : [worktree]);
+  register([assignments[0]]);
+  for (const [a, b] of [[task, session], [workTask, workSession]]) { store.recordTask(a); store.recordSession(b); }
+  const root = await mkdtemp(join(tmpdir(), "praxis-health-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const [id, name] of [["workspace_health_a", "a"], ["workspace_health_b", "b"]]) {
+    const folder = join(root, name); await mkdir(folder);
+    const input = { name, root: folder, kind: "personal", mode: "existing" };
+    store.workspaces.register(store.workspaces.beginPreparation(input), { ...input, schemaVersion: 1, id,
+      onboarding: { discovery: "waiting", managerInit: "waiting" } });
+  }
+  store.workspaces.select("workspace_health_a");
+  async function check(codex, worktrees, ids) {
+    const before = Date.now();
+    const result = await overview.list();
+    const after = Date.now();
+    assert.deepEqual(Object.keys(result.sources).sort(), ["codex", "observedAt", "worktrees"]);
+    assert.equal(result.sources.codex, codex);
+    assert.equal(result.sources.worktrees, worktrees);
+    const stamp = Date.parse(result.sources.observedAt);
+    assert.equal(new Date(stamp).toISOString(), result.sources.observedAt);
+    assert.ok(stamp >= before && stamp <= after);
+    assert.deepEqual(sessionIds(result), ids);
+    assert.deepEqual(result.page, { number: 1, count: 1 });
+    assert.ok(!JSON.stringify(result).includes("secret-source-error"));
+    return result;
+  }
+  const hermes = assignments[0].sessionId;
+  await check("available", "available", [hermes, session.id, workSession.id]);
+  codexFails = true;
+  await check("unavailable", "available", [hermes, workSession.id]);
+  codexFails = false; worktreesFail = true;
+  await check("available", "unavailable", [hermes, session.id]);
+  codexFails = true;
+  await check("unavailable", "unavailable", [hermes]);
+  codexFails = false; worktreesFail = false;
+  store.workspaces.select("workspace_health_b");
+  await check("available", "available", [hermes, session.id]);
+  store.workspaces.select("workspace_health_a");
+  await check("available", "available", [hermes, session.id, workSession.id]);
+});
+
+test("Overview marks absent loaders unconfigured and still requires grants", async (t) => {
+  const { overview, store } = prepare(t);
+  const result = await overview.list();
+  assert.equal(result.sources.codex, "unconfigured");
+  assert.equal(result.sources.worktrees, "unconfigured");
+  const denied = new OverviewService({ store, loadGrants: async () => { throw new Error("authority unavailable"); },
+    controls: {}, runtime: {} });
+  await assert.rejects(denied.list(), /authority unavailable/);
+});
 
 test("Overview retires only an observed completed Hermes assignment and repages a replacement run", async (t) => {
   const { overview, assignments, register, calls } = prepare(t, runId => {

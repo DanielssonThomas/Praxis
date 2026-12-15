@@ -34,6 +34,8 @@ export interface OverviewProjection {
   panes: OverviewPane[];
   association: { available: true } | { available: false; reason: string };
   page: { number: number; count: number };
+  sources: { codex: "available" | "unavailable" | "unconfigured";
+    worktrees: "available" | "unavailable" | "unconfigured"; observedAt: string };
 }
 
 export type LoadCodex = () => Promise<readonly { assignment: WorkerAssignment; observation: WorkerObservation }[]>;
