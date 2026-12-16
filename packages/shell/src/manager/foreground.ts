@@ -33,9 +33,12 @@ const replaceRoute = "/api/manager/replace";
 const briefingConfirmRoute = "/api/manager/briefing/confirm";
 const skillCatalogRoute = "/api/manager/catalog/skills";
 const toolCatalogRoute = "/api/manager/catalog/tools";
+const turnIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/);
+const inspectSchema = z.strictObject({ kind: z.literal("inspect_turn"), turnId: turnIdSchema });
 const requestSchema = z.strictObject({
-  turnId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/),
+  turnId: turnIdSchema,
   prompt: z.string().refine((prompt) => prompt.trim().length > 0),
+  returnAfterAcceptance: z.literal(true).optional(),
   intent: z.enum(["initial", "refresh"]).optional(),
   workspaceId: workspaceIdSchema.optional(),
 });
@@ -388,7 +391,39 @@ export function managerForegroundFromEnv(
     let session: Session;
     try {
       session = conversation.current();
-      const input = requestSchema.safeParse(await readOperatorJson(request));
+      const body = await readOperatorJson(request);
+      const inspection = inspectSchema.safeParse(body);
+      if (inspection.success) {
+        const scope = await resetScope(profile);
+        const generation = conversation.resetGeneration(scope.binding, session.id);
+        const { turnId } = inspection.data;
+        const verify = () => {
+          scope.verify();
+          const expected = request.headers[managerGenerationHeader];
+          if (expected !== undefined && expected !== generation) throw new ManagerResetScopeError();
+          const receipt = conversation.inspectTurn(session.id, turnId, generation);
+          if (!receipt) throw new ManagerResetScopeError();
+          return receipt;
+        };
+        const { assignment: recorded, settled } = verify();
+        const snapshot = recorded && await runtime.inspectAssignment(recorded).catch(() => undefined);
+        if (verify().assignment?.runId !== recorded?.runId) throw new ManagerResetScopeError();
+        const status = recorded ? snapshot?.status ?? "unavailable" : settled ? "refused" : "unconfirmed";
+        const terminal = snapshot && confirmedManagerTurn(snapshot.status);
+        if (terminal && recorded) conversation.settleRun(recorded);
+        const output = snapshot?.output;
+        const text = output?.availability === "available" ? splitManagerReferences(output.text).text : undefined;
+        const nextAction = terminal ? "Review the final Manager result before starting another turn."
+          : status === "refused" ? "Check the Manager connection and use a new turn ID."
+          : status === "unconfirmed" ? "Native admission is unconfirmed. Reconcile this turn before sending another prompt."
+          : "Inspect this turn again with its original turn ID. Do not resubmit the prompt.";
+        response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" })
+          .end(JSON.stringify({ turnId, runId: recorded?.runId, status, nextAction,
+            ...(terminal && output?.availability === "available" && text !== undefined && { output: {
+              text: text.slice(0, 16000), truncated: output.truncated || text.length > 16000 } }) }));
+        return true;
+      }
+      const input = requestSchema.safeParse(body);
       if (!input.success) {
         sendError(response, 400, "Supply a stable turn ID and prompt.");
         return true;
@@ -396,7 +431,7 @@ export function managerForegroundFromEnv(
       const { prompt, turnId, intent, workspaceId } = input.data;
       const skill = parseManagerSkill(prompt);
       if (intent || workspaceId || skill?.name.toLowerCase() === "init" || (skill && isWorkspaceInitAlias(skill.name))) {
-        if (!onboarding || !intent || !workspaceId || prompt.trim().toLowerCase() !== "/init") {
+        if (!onboarding || !intent || !workspaceId || input.data.returnAfterAcceptance || prompt.trim().toLowerCase() !== "/init") {
           throw new ManagerInitError(409, "Open a registered workspace in Manager to use /init.");
         }
         const preparation = new AbortController();
@@ -412,7 +447,12 @@ export function managerForegroundFromEnv(
         return true;
       }
       const pendingHandover = conversation.resetHandover(session.id, true);
-      const handoverScope = pendingHandover ? await resetScope(profile) : undefined;
+      const handoverScope = await resetScope(profile).catch(() => undefined);
+      const generation = handoverScope && conversation.resetGeneration(handoverScope.binding, session.id);
+      const expected = request.headers[managerGenerationHeader];
+      if ((expected !== undefined && expected !== generation) || (input.data.returnAfterAcceptance && !generation)) {
+        throw new ManagerResetScopeError();
+      }
       if (pendingHandover && handoverScope?.binding !== pendingHandover.binding) throw new ManagerResetScopeError();
       const briefingContext = await briefing?.capture(profile).catch(() => undefined);
       const verifiedBriefingActivity = () => {
@@ -421,9 +461,11 @@ export function managerForegroundFromEnv(
           return briefingContext?.scope;
         } catch { return; }
       };
-      let turn = conversation.beginTurn(session.id, turnId, prompt, briefingContext?.scope);
+      handoverScope?.verify();
+      let turn = conversation.beginTurn(session.id, turnId, prompt, briefingContext?.scope, generation);
       if (turn.kind === "busy" && await settlePending(runtime, conversation)) {
-        turn = conversation.beginTurn(session.id, turnId, prompt, verifiedBriefingActivity());
+        handoverScope?.verify();
+        turn = conversation.beginTurn(session.id, turnId, prompt, verifiedBriefingActivity(), generation);
       }
       if (turn.kind === "busy") {
         sendError(response, 423, "Wait for the current Manager turn to settle.");
@@ -443,8 +485,8 @@ export function managerForegroundFromEnv(
           if (handover && handoverScope?.binding !== handover.binding) throw new ManagerResetScopeError();
           const input = handover ? nativePrompt + handoverText(handover.handover) : nativePrompt;
           assignment = await runtime.submitTurn(session, input, turnId, () => {
+            handoverScope?.verify();
             if (handover) {
-              handoverScope?.verify();
               if (!conversation.claimHandoverSend(session.id, turnId)) throw new ManagerHandoverUncertainError();
             }
             submissionAttempted = true;
@@ -462,6 +504,16 @@ export function managerForegroundFromEnv(
           throw error;
         }
         conversation.recordRun(turnId, assignment, verifiedBriefingActivity());
+      }
+      if (input.data.returnAfterAcceptance) {
+        handoverScope?.verify();
+        if (!generation || conversation.inspectTurn(session.id, turnId, generation)?.assignment?.runId !== assignment.runId) {
+          throw new ManagerResetScopeError();
+        }
+        response.writeHead(202, { "Content-Type": "application/json", "Cache-Control": "no-store" })
+          .end(JSON.stringify({ turnId, runId: assignment.runId, status: "accepted",
+            nextAction: "Use manager_turn_status with this turn ID to check progress and retrieve the final answer." }));
+        return true;
       }
     } catch (error) {
       if (response.destroyed) return true;

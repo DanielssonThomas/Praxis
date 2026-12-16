@@ -62,7 +62,18 @@ export class ManagerConversation {
     return this.use((db) => managerSession(this.sessionId(db)));
   }
 
-  beginTurn(sessionId: string, turnId: string, prompt: string, briefing?: BriefingActivityScope): ManagerTurn {
+  inspectTurn(sessionId: string, turnId: string, generation: string) {
+    return this.use(db => {
+      if (this.sessionId(db) !== sessionId || this.pendingReplacement(db)) return;
+      const row = db.prepare(`SELECT t.* FROM foreground_turns t
+        JOIN foreground_turn_scopes s ON s.profile=t.profile AND s.turn_id=t.turn_id
+        WHERE t.profile=? AND t.session_id=? AND t.turn_id=? AND s.generation=?`)
+        .get(this.profile, sessionId, turnId, generation) as TurnRow | undefined;
+      if (row) return { assignment: assignmentFor(row), settled: Boolean(row.settled) };
+    });
+  }
+
+  beginTurn(sessionId: string, turnId: string, prompt: string, briefing?: BriefingActivityScope, generation?: string): ManagerTurn {
     const digest = createHash("sha256").update(prompt).digest("hex");
     return this.write((db) => {
       if (this.pendingReplacement(db)) return { kind: "busy" };
@@ -71,6 +82,9 @@ export class ManagerConversation {
         .get(this.profile, turnId) as TurnRow | undefined;
       if (known && (known.session_id !== sessionId || known.prompt_digest !== digest)) return { kind: "stale" };
       if (known) {
+        const scope = db.prepare("SELECT generation FROM foreground_turn_scopes WHERE profile=? AND turn_id=?")
+          .get(this.profile, turnId);
+        if (scope && scope.generation !== generation) return { kind: "stale" };
         const assignment = assignmentFor(known);
         if (assignment) return { kind: "ready", assignment };
         if (known.settled) return { kind: "stale" };
@@ -85,6 +99,8 @@ export class ManagerConversation {
       if (this.unresolved(db)) return { kind: "busy" };
       db.prepare("INSERT INTO foreground_turns (profile, turn_id, session_id, prompt_digest) VALUES (?, ?, ?, ?)")
         .run(this.profile, turnId, sessionId, digest);
+      if (generation) db.prepare("INSERT INTO foreground_turn_scopes (profile, turn_id, generation) VALUES (?, ?, ?)")
+        .run(this.profile, turnId, generation);
       if (briefing) db.prepare("INSERT INTO foreground_briefing_turns VALUES (?, ?, ?, ?)")
         .run(this.profile, turnId, briefing.workspaceId, briefing.anchor);
       const handover = this.readResetHandover(db, sessionId, true);
@@ -422,6 +438,10 @@ export class ManagerConversation {
         ) STRICT;
         CREATE UNIQUE INDEX IF NOT EXISTS unresolved_foreground_turn
           ON foreground_turns(profile) WHERE settled = 0;
+          CREATE TABLE IF NOT EXISTS foreground_turn_scopes (
+            profile TEXT NOT NULL, turn_id TEXT NOT NULL, generation TEXT NOT NULL,
+            PRIMARY KEY (profile, turn_id)
+          ) STRICT;
         CREATE TABLE IF NOT EXISTS foreground_skill_prompts (
           profile TEXT NOT NULL,
           turn_id TEXT NOT NULL,
