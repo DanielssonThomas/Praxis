@@ -6,9 +6,36 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { OperationalStore } from "@praxis/state";
 import { OverviewService } from "../../packages/shell/dist/overview-server.js";
+import { preparedView } from "../../packages/shell/dist/worker/overview.js";
 import { startShell, stopProcess } from "../runtime/hermes/fixture.mjs";
 
 const digest = (value) => createHash("sha256").update(value).digest("hex");
+
+test("prepared workers need exact dispatch or settlement evidence to leave Needs attention", () => {
+  const record = { dispatch: "queued", preparation: "ready", retention: "active", native: { taskId: "card" } };
+  const classify = (live, change = {}, control = {}) => preparedView({ ...record, ...change },
+    live && { taskId: "card", ...live }, { retired: false, stopped: false, stopPending: false, ...control });
+  const running = { status: "running", activeRunId: "11" };
+  assert.equal(classify(running).view, "active");
+  assert.equal(classify({ status: "ready" }).view, "active");
+  const attention = [
+    classify(null), classify({ ...running, taskId: "other" }), classify({ status: "running" }),
+    classify(running, { dispatch: "uncertain" }), classify(running, { retention: "unverified" }),
+    classify(running, { preparation: "interrupted" }), classify(running, {}, { stopPending: true }),
+    classify({ status: "ready", activeRunId: "11" }), classify({ status: "todo" }),
+    classify({ status: "triage" }), classify({ status: "blocked", summary: "PRIVATE" }),
+    classify({ status: "done", outcome: "failed" }), classify({ status: "review" }),
+    classify({ status: "done", outcome: "completed", workerSettled: false }),
+    classify({ status: "done", workerSettled: true }, { result: { status: "review_required" } }),
+  ];
+  for (const { view, reason } of attention) {
+    assert.equal(view, "attention");
+    assert.ok(reason && !reason.includes("PRIVATE"));
+  }
+  assert.equal(classify({ status: "blocked" }, {}, { stopped: true }).view, "history");
+  assert.equal(classify(null, { retention: "removed" }, { retired: true }).view, "history");
+  assert.equal(classify({ status: "done" }, {}, { retired: true }).view, "history");
+});
 
 function grant(assignments = []) {
   return {
@@ -116,7 +143,10 @@ test("view classification keeps unavailable and unresolved control in attention"
 
 test("view counts include worktree projections and honor workspace selection before pagination", async (t) => {
   const rows = [];
-  const { overview, assignments, register, store } = prepare(t, undefined, undefined, undefined, async () => rows);
+  let switchDuringRead = false;
+  const { overview, assignments, register, store } = prepare(t, () => {
+    if (switchDuringRead) store.workspaces.select("workspace_view_b");
+  }, undefined, undefined, async () => rows);
   register([assignments[0]]);
   const root = await mkdtemp(join(tmpdir(), "praxis-view-workspaces-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -141,7 +171,12 @@ test("view counts include worktree projections and honor workspace selection bef
   assert.equal(history.panes[0].reason, "reason 2");
   const attention = await overview.list(1, "attention");
   assert.deepEqual(sessionIds(attention), ["session_view_tree_1"]);
-  store.workspaces.select("workspace_view_b");
+  switchDuringRead = true;
+  const changed = await overview.list(1, "attention");
+  assert.deepEqual(changed.panes, [], "a late response cannot expose a previous workspace attempt");
+  assert.equal(changed.counts.attention, 0);
+  assert.equal(changed.sources.worktrees, "unavailable");
+  switchDuringRead = false;
   assert.deepEqual((await overview.list(1, "active")).counts, { active: 2, attention: 0, history: 0 });
 });
 

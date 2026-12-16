@@ -83,7 +83,20 @@ function readPage(query: string): { page: number; view?: OverviewView } | undefi
   const value = params.get("page");
   if (value !== null && !/^[1-9][0-9]{0,9}$/.test(value)) return;
   const page = value === null ? 1 : Number(value);
-  return isPageNumber(page) ? { page, ...(view && { view }) } : undefined;
+  return isPageNumber(page) ? { page, view: view ?? undefined } : undefined;
+}
+
+function classifyPane(pane: OverviewPane, prepared?: { view: OverviewView; reason: string }): { view: OverviewView; reason: string } {
+  if (pane.control.mode !== "read_only" || pane.control.guidance === "pending" || pane.control.guidance === "uncertain") {
+    return { view: "attention", reason: "Session control requires resolution." };
+  }
+  if (prepared) return prepared;
+  if (pane.runtime.availability === "unavailable") return { view: "attention", reason: pane.runtime.reason };
+  const { status } = pane.runtime.snapshot;
+  if (status === "running") return { view: "active", reason: "The worker is running." };
+  if (pane.usageNotice) return { view: "attention", reason: pane.usageNotice };
+  if (status === "completed" || status === "stopped") return { view: "history", reason: "The attempt has settled." };
+  return { view: "attention", reason: `The worker state is ${status.replaceAll("_", " ")}.` };
 }
 
 async function readOptionalSource<T>(load?: () => Promise<readonly T[]>): Promise<{
@@ -172,8 +185,8 @@ export class OverviewService {
     for (const key of this.#observations.keys()) {
       if (!active.has(key)) this.#observations.delete(key);
     }
-    const selectedWorkspace = view && eligible.some(pane => pane.kind === "worktree" && pane.managedWorkspace)
-      ? store.workspaces.snapshot().selected?.id : undefined;
+    const managed = view && worktrees.some(pane => pane.managedWorkspace);
+    const selectedWorkspace = managed ? store.workspaces.snapshot().selected?.id : undefined;
     const registered = view ? eligible.filter(pane => pane.kind !== "worktree" || !pane.managedWorkspace || pane.managedWorkspace === selectedWorkspace)
       : eligible.slice(offset, offset + paneLimit);
 
@@ -235,24 +248,22 @@ export class OverviewService {
       };
     }));
     if (view) {
+      // Session inspection may finish after a workspace switch. Never count or return the old rows.
+      const workspaceChanged = managed && store.workspaces.snapshot().selected?.id !== selectedWorkspace;
       const counts: Record<OverviewView, number> = { active: 0, attention: 0, history: 0 };
-      const classified = panes.map((pane, index) => {
+      const filtered: OverviewPane[] = [];
+      panes.forEach((pane, index) => {
         const source = registered[index];
-        const status = pane.runtime.availability === "available" ? pane.runtime.snapshot.status : "unknown";
-        const unresolved = pane.control.mode !== "read_only" || pane.control.guidance === "pending" || pane.control.guidance === "uncertain";
-        const classification = unresolved ? { view: "attention" as const, reason: "Session control requires resolution." }
-          : source.kind === "worktree" ? source.overview
-          : status === "running" ? { view: "active" as const, reason: "The worker is running." }
-          : (status === "completed" && !pane.usageNotice) || status === "stopped" ? { view: "history" as const, reason: "The attempt has settled." }
-          : { view: "attention" as const, reason: `The worker state is ${status}.` };
+        if (workspaceChanged && source.kind === "worktree" && source.managedWorkspace) return;
+        const classification = classifyPane(pane, source.kind === "worktree" ? source.overview : undefined);
         counts[classification.view]++;
-        return { ...pane, reason: classification.reason, view: classification.view };
+        if (classification.view === view) filtered.push({ ...pane, reason: classification.reason });
       });
-      const filtered = classified.filter(pane => pane.view === view).map(({ view: _view, ...pane }) => pane);
       const count = Math.max(1, Math.ceil(filtered.length / paneLimit));
       const number = Math.min(requestedPage, count);
       return { panes: filtered.slice((number - 1) * paneLimit, number * paneLimit), association, page: { number, count }, counts,
-        sources: { codex: codexSource.availability, worktrees: worktreeSource.availability, observedAt: new Date().toISOString() } };
+        sources: { codex: codexSource.availability, worktrees: workspaceChanged ? "unavailable" : worktreeSource.availability,
+          observedAt: new Date().toISOString() } };
     }
     const selected = registered.some((pane) => pane.kind === "worktree" && pane.managedWorkspace)
       ? store.workspaces.snapshot().selected?.id : undefined;

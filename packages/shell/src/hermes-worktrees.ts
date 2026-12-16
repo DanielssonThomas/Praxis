@@ -12,6 +12,7 @@ import type { TicketExecutionRequest } from "@praxis/kanban/http";
 import { confirmedStartupTimeout, mcpAuthoritySchema, preparationFailureReason } from "@praxis/mcp";
 import type { RequestPreparedWorkerReview } from "@praxis/mcp";
 import { observeWorkerScope } from "./worker/scope.js";
+import { preparedView } from "./worker/overview.js";
 import { rejectRedirects } from "./git-layout.js";
 import { parseSettings, readSettings, settingsPath, type ProjectPreparationMode, type Settings } from "@praxis/settings";
 import { ManagerCollaborationError, OperationalStore, workerDispatchScope as scope, WorkspaceRegistryError } from "@praxis/state";
@@ -1569,17 +1570,9 @@ export class HermesWorktreeService implements TaskDelegation {
       }
       const retired = this.lifecycle.workload(record, nativeReceipt) === "history";
       const stopped = nativeReceipt?.runId && nativeReceipt.workerSettled && this.stops.confirmedStop(record, nativeReceipt.runId);
-      const verified = retired && currentResult?.status === "complete" && nativeReceipt?.workerSettled &&
-        nativeReceipt.outcome === "completed" && currentResult.runId === nativeReceipt.runId;
       const stopPending = Boolean(record.adoption && nativeReceipt?.activeRunId &&
         !this.stops.runForReview(record, nativeReceipt.activeRunId));
-      const overview = stopped || verified ? { view: "history" as const, reason: stopped ? "The exact worker stop was confirmed." : "The completed attempt was verified." }
-        : stopPending ? { view: "attention" as const, reason: "The worker stop review or request is unresolved." }
-        : record.dispatch === "queued" && record.retention !== "unverified" && nativeReceipt?.status === "running" && nativeReceipt.activeRunId ? { view: "active" as const, reason: "The worker is running." }
-        : record.dispatch === "queued" && record.retention !== "unverified" && nativeReceipt?.status === "ready" ? { view: "active" as const, reason: "The worker is ready for dispatch." }
-        : { view: "attention" as const, reason: nativeReceipt?.status === "todo" ? "The worker is held in todo."
-          : nativeReceipt?.triage?.reason || nativeReceipt?.summary || preparationFailureReason(record)
-            || "The worker needs review or its state cannot be verified." };
+      const overview = preparedView(record, nativeReceipt, { retired, stopped: Boolean(stopped), stopPending });
       rows.push({ taskId: record.taskId, sessionId: record.sessionId, snapshot: overviewSnapshot(record, nativeReceipt), retired,
         overview, managedWorkspace: managed ? prior.source.workspaceId : undefined, worktree: {
         preparation: record.preparation, retention: record.retention, revision: record.source.revision, branch: record.branch,
