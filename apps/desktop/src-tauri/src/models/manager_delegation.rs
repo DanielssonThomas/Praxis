@@ -160,6 +160,8 @@ pub(crate) struct ManagerDelegationReceipt {
     native_id: Option<String>,
     stage: String,
     approval_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attempt_detail: Option<String>,
     retention: Option<String>,
     result: Option<ManagerDelegationResult>,
     workflow: Option<DelegationWorkflowAdoption>,

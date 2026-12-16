@@ -63,7 +63,8 @@
           @if (request.nativeId) { <p>Hermes task <code>{{ request.nativeId }}</code></p> }
           <div role="status"><praxis-operation-status [value]="operationStatus(request)" /></div>
           <button praxisButton type="button" (click)="activity.open('request', request.requestId)">Open request in Activity</button>
-          @if (request.approvalReason) { <p>{{ request.approvalReason }}</p> }
+          @if (request.attemptDetail) { <p>{{ request.attemptDetail }}</p> }
+          @if (request.approvalReason && request.approvalReason !== request.attemptDetail) { <p>{{ request.approvalReason }}</p> }
           @if (request.resumeReview; as review) {
             <praxis-manager-resume [review]="review" [busy]="busy()" (requested)="requestResume(request.requestId, $event)" />
           }

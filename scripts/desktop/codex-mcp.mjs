@@ -156,8 +156,8 @@ async function snapshot(request) {
   const checks = health?.checks?.map(({ id, state }) => ({ id, state }));
   const counts = (items, field) => items ? Object.fromEntries(Object.entries(Object.groupBy(items, i => i[field]))
     .map(([k, v]) => [k, v.length])) : null;
-  const requests = manager?.requests?.map(({ requestId, taskId, stage, retention, approvalReason, result }) =>
-    ({ requestId, taskId, stage, retention, verification: result?.status, reason: approvalReason ?? result?.detail }));
+  const requests = manager?.requests?.map(({ requestId, taskId, stage, retention, attemptDetail, approvalReason, result }) =>
+    ({ requestId, taskId, stage, retention, verification: result?.status, reason: attemptDetail?.slice(0, 900) ?? approvalReason ?? result?.detail }));
   const operations = log?.operations?.map(({ sequence, operationId, kind, stage, attempt, nextAction, impact }) =>
     ({ sequence, operationId, kind, stage, attempt, nextAction, impact }));
   const decisions = activity?.map(({ requestId, state, native }) => ({ requestId, state, status: native?.status }));
@@ -218,7 +218,7 @@ async function follow(request, args) {
       const prep = pane.worktree?.projectReadiness;
       const app = prep?.application;
       const failed = ['failed', 'interrupted'].includes(prep?.status);
-      const detail = (failed && (app?.status === 'failed' || app?.status === 'interrupted') ? app.detail : undefined)
+      const detail = managed?.attemptDetail ?? (failed && (app?.status === 'failed' || app?.status === 'interrupted') ? app.detail : undefined)
         ?? (failed ? prep.detail : undefined) ?? managed?.approvalReason ?? current?.output?.reason
         ?? current?.output?.text ?? pane.runtime?.reason;
       if (status === 'running' && !current?.output?.text)
@@ -244,7 +244,7 @@ async function follow(request, args) {
       if (selected.some(row => row.requestId === item.requestId)) continue;
       warnings.push('Attempt absent from Overview. Showing a Manager receipt without live output.');
       selected.push({ ...receipt(item), source: 'manager', taskId: item.taskId, sessionId: item.sessionId,
-        status: item.stage, reason: item.approvalReason?.slice(0, 360) ?? item.result?.detail?.slice(0, 360) });
+        status: item.stage, reason: item.attemptDetail?.slice(0, 900) ?? item.approvalReason?.slice(0, 360) ?? item.result?.detail?.slice(0, 360) });
     }
     if (!selected.length) warnings.push('Task absent from Overview and recent Manager attempts. Check Activity.');
   }
@@ -331,7 +331,7 @@ async function replay(request, args, key) {
   return { workspaceId, requestId, operationId, taskId, runId: view.runId, observedAt: new Date().toISOString(),
     status, warnings, gap, events, more: view.more, cursor: position + '.' + sign(position),
     snapshot: requestId ? { stage, startedAt, heartbeatAt, endedAt, preparation, application, verification, attempt, changedPaths,
-      transitions: view.transitions, truncated: view.truncated }
+      reason: view.attemptDetail?.slice(0, 900), transitions: view.transitions, truncated: view.truncated }
       : host ? { epoch: view.epoch, lost: view.lost, durability: view.durability, unscoped: view.unscoped,
         truncated: view.truncated, gaps: view.gaps?.map(({ operationId, epoch, at, service, method, phase, outcome, httpStatus, category }) =>
           ({ operationId, epoch, at, service, method, phase, outcome, httpStatus,
