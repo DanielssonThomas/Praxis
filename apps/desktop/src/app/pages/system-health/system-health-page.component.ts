@@ -5,7 +5,7 @@ import { DesktopBridge } from "../../native/desktop-bridge.service";
 import { HostLaunchService } from "../../native/host-launch.service";
 import { ButtonAtom } from "../../../libs/ui/button";
 
-import { features, states, type Health } from "../../../libs/system-health";
+import { features, states, unverified, type Health } from "../../../libs/system-health";
 import type { HermesRecoveryStatus } from "../../../generated/desktop-ipc";
 
 @Component({
@@ -24,7 +24,7 @@ export class SystemHealthPage {
   protected readonly recovery = signal<HermesRecoveryStatus>("unavailable");
   protected readonly recoveryBusy = signal(false);
   protected readonly rows = computed(() => this.snapshot()?.checks.map(check => ({
-    ...check, ...features[check.id], status: states[check.state],
+    ...check, ...features[check.id], ...(check.state === "unverified" && unverified[check.id]), status: states[check.state],
   })) ?? []);
   protected readonly available = this.desktop.available;
   protected readonly canRetry = this.host.canRetry;
@@ -72,7 +72,7 @@ export class SystemHealthPage {
       });
       this.result.set(changes?.join(" ") || (before ? "Checks finished. No availability changed." : "Checks finished."));
     } catch {
-      if (!this.destroyed) this.result.set("The desktop could not read system health. Run checks again.");
+      if (!this.destroyed) this.result.set("The desktop could not read system health. The last results are unchanged and may be out of date. Run checks again to retry the read.");
     } finally {
       if (!this.destroyed) this.checking.set(false);
     }

@@ -139,6 +139,23 @@ function page(value, offset, limit) {
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, Array.isArray(v) ? slice(v) : v]));
 }
 
+function healthCheck({ id, state, checkedAt, observedAt }) {
+  const check = { id, state, ...(Number.isSafeInteger(checkedAt) && { checkedAt }),
+    ...(Number.isSafeInteger(observedAt) && { observedAt }) };
+  if (state === 'unverified') {
+    if (id === 'provider') return { ...check, evidence: 'The host checked Manager configuration only.',
+      nextAction: 'Open Setup and test the provider connection. Worker activity cannot verify sign-in.' };
+    if (id === 'worktrees') return { ...check, evidence: 'The selected workspace and board are readable.',
+      nextAction: 'Use workers to check the preparation result for the exact checkout.' };
+    if (id === 'repositories') return { ...check, evidence: 'More than 24 checkouts exceed the inspection limit.',
+      nextAction: 'Review the registered repository and checkout selected for this assignment.' };
+  }
+  if (state === 'unavailable' && id === 'manager') return { ...check,
+    evidence: 'The host could not confirm Manager connectivity during this check.',
+    nextAction: 'Recheck the Manager connection and inspect existing turns before retrying.' };
+  return check;
+}
+
 async function snapshot(request) {
   const errors = {};
   async function source(path, body) {
@@ -153,7 +170,7 @@ async function snapshot(request) {
   if (manager && manager.workspaceId !== workspaceId || log && log.workspaceId !== workspaceId) {
     throw new Failure('Workspace changed during observation. Refresh state.');
   }
-  const checks = health?.checks?.map(({ id, state }) => ({ id, state }));
+  const checks = health?.checks?.map(healthCheck);
   const counts = (items, field) => items ? Object.fromEntries(Object.entries(Object.groupBy(items, i => i[field]))
     .map(([k, v]) => [k, v.length])) : null;
   const requests = manager?.requests?.map(({ requestId, taskId, stage, retention, approvalReason, result }) =>
@@ -163,7 +180,8 @@ async function snapshot(request) {
   const decisions = activity?.map(({ requestId, state, native }) => ({ requestId, state, status: native?.status }));
   if (!requests || !checks || !decisions || !operations) errors.snapshot = 'Missing app observations. Do not infer idle.';
   if (manager && manager.availability !== 'ready') errors.delegation = manager.availability ?? 'unavailable';
-  const observation = { workspaceId, host, checks, availability: manager?.availability, errors, requests, decisions, operations };
+  const observation = { workspaceId, host, checks: checks?.map(({ checkedAt, ...facts }) => facts),
+    availability: manager?.availability, errors, requests, decisions, operations };
   const fingerprint = createHash('sha256').update(JSON.stringify(observation)).digest('hex');
   return { fingerprint, observedAt: new Date().toISOString(), workspaceId, host, checks, errors,
     status: Object.keys(errors).length || checks?.some(c => c.state !== 'ready') ? 'degraded' : 'observed',
