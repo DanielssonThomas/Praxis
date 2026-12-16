@@ -373,13 +373,19 @@ function fromAtlassianSignIn(source: ImportTarget["source"] | undefined): source
   return source?.provider === "jira" && source.connection === "atlassian_mcp";
 }
 
+const missingJiraRequirements = "Add an Acceptance Criteria heading in the Jira description and put the requirements under it. " +
+  "Read the issue again and refresh the import preview.";
+
 export class TicketIntake {
   constructor(private ledger: OperationalStore["ticketIntake"], private native: Pick<HermesKanban, "intakeBoard" | "createHeld" | "readIntake">,
     private verifyJiraImport?: VerifyJiraImport) {}
 
   async preview(target: ImportTarget) {
     const proof = fromAtlassianSignIn(target.source) ? await this.verifyJiraImport?.(target, false) : undefined;
-    return this.ledger.preview(target, false, proof);
+    const preview = this.ledger.preview(target, false, proof);
+    if (target.source.provider !== "jira" || !preview || preview.explicit.length) return preview;
+    // Keep instructions outside the provider evidence used for the immutable revision.
+    return { ...preview, nextAction: missingJiraRequirements };
   }
 
   firstTicket(workspaceId: string) {
@@ -432,6 +438,15 @@ export class TicketIntake {
     const { workspaceId, source } = parsed.data;
     const proof = fromAtlassianSignIn(source) ? await this.verifyJiraImport?.({ workspaceId, source }, true) : undefined;
     const claim = this.ledger.reserve(board, parsed.data, proof);
+    if (!claim && source?.provider === "jira" && parsed.data.revision) {
+      const current = this.ledger.preview({ workspaceId, source }, false, proof);
+      if (current?.revision === parsed.data.revision && current.title === parsed.data.title &&
+          current.explicit.join("\n") !== parsed.data.requirements) {
+        throw new KanbanError("unauthorized", current.explicit.length
+          ? "Requirements must match the reviewed preview. Read the issue again and submit its exact explicit requirements."
+          : missingJiraRequirements);
+      }
+    }
     if (!claim) throw new KanbanError("unauthorized", "The workspace, source or board is outside this intake scope.");
     const pending = { status: "pending", receiptId: claim.id } as const;
     const { title } = claim.original;
