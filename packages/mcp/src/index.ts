@@ -416,7 +416,15 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     }, ({ sessionId }) => answer(() => {
       const worker = inspectWorkspaceWorker(store, workspaceBoard, sessionId);
       if (!worker) throw new ToolError("forbidden", "The worker is outside the current workspace scope.");
-      return { worker };
+      const canReply = canRequestWorkerReview(grant.workerControl, worker.workspaceId, "message");
+      const canRead = canReply || grant.presentation?.some(scope =>
+        scope.workspaceId === worker.workspaceId && scope.targets.includes("worker_question"));
+      const questions = !canRead ? { access: "not_granted",
+        nextAction: "Ask the operator to review the workspace workerControl message grant or worker_question presentation access." }
+        : !managerQuestions ? { access: "unavailable", nextAction: "Reconnect the active Manager to the worker question owner." }
+        : { access: canReply && requestPreparedWorkerReview ? "request_review" : "read_only",
+          nextAction: "Use list_worker_reports with the workspaceId and sessionId for the active run. Continue with nextBefore." };
+      return { worker, questions };
     }));
   }
   if (managed && managedBoard) mcp.registerTool('capture_checkpoint', {

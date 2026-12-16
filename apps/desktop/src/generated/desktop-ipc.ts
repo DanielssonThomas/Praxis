@@ -110,6 +110,7 @@ export type ActivityCard_Deserialize = {
 	action: ActivityAction,
 	targetName?: string | null,
 	heldTicket?: ActivityHeldTicketReview_Deserialize | null,
+	questionReview?: ActivityQuestionReview_Deserialize | null,
 	scope?: ActivityBoundScope | null,
 	ticket?: ActivityTicket_Deserialize | null,
 	resumeReview?: ActivityResumeReview_Deserialize | null,
@@ -122,6 +123,7 @@ export type ActivityCard_Serialize = {
 	action: ActivityAction,
 	targetName?: string,
 	heldTicket?: ActivityHeldTicketReview_Serialize,
+	questionReview?: ActivityQuestionReview_Serialize,
 	scope?: ActivityBoundScope,
 	ticket?: ActivityTicket_Serialize,
 	resumeReview?: ActivityResumeReview_Serialize,
@@ -170,6 +172,24 @@ export type ActivityHeldTicketReview_Serialize = {
 };
 
 export type ActivityPhase = { state: "processing" } | { state: "attention"; approval: ApprovalReference; expiresAt: string } | { state: "resolved"; native: SessionSnapshot } | { state: "denied" } | { state: "expired"; reason: string } | { state: "invalidated"; reason: string } | { state: "refused"; reason: string } | { state: "uncertain"; reason: string } | { state: "escalated"; reason: string };
+
+export type ActivityQuestionReview = ActivityQuestionReview_Serialize | ActivityQuestionReview_Deserialize;
+
+export type ActivityQuestionReview_Deserialize = {
+	nativeId: string,
+	runId: string,
+	question: string,
+	text: string,
+	acknowledgedRunId?: string | null,
+};
+
+export type ActivityQuestionReview_Serialize = {
+	nativeId: string,
+	runId: string,
+	question: string,
+	text: string,
+	acknowledgedRunId?: string,
+};
 
 export type ActivityResumeBlockKind = "needs_input" | "transient";
 

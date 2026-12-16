@@ -31,12 +31,14 @@ export class WorkerMessageReview {
     if (!card || !Number.isSafeInteger(run) || run <= 0 || !reviewedWorkerMessageText.safeParse(text).success) throw changed();
     const manager = submitter?.manager;
     const actor = manager?.principalId ?? messageActor;
-    if (questionId && !manager) throw changed();
+    // Both the local operator and a currently authorized Manager must use the same exact question proof.
     const key = digest([record.id, run, submissionId, ...(manager ? [manager] : []), ...(questionId ? [questionId] : [])]);
     const requestId = eventIdSchema.parse(`event_message_${key}`);
     if (questionId) {
       text = `Reply to worker question ${questionId}. After reading the answer, acknowledge it with report_worker (phase progress, replyId ${requestId}).\n\n${text}`;
-      if (!reviewedWorkerMessageText.safeParse(text).success || Buffer.byteLength(text) > 1800) throw changed();
+      if (!reviewedWorkerMessageText.safeParse(text).success || Buffer.byteLength(text) > 1800) {
+        throw new ApprovalError("invalid_input", "Shorten the answer to leave room for the worker acknowledgement instruction.");
+      }
     }
     if (!(await this.board.triageOwner.messageCapability()).available) throw changed();
     const base = this.board.reviewedMessageClaim(workerDispatchScope(record), run);
@@ -57,6 +59,9 @@ export class WorkerMessageReview {
       if (previous.workerId !== record.id || previous.scopeDigest !== scopeDigest ||
           (questionId && this.store.workerWorktrees.latestQuestionReply(questionId)?.requestId !== requestId)) throw changed();
       return { kind: "message" as const, requestId };
+    }
+    if (questionId && !this.canReserveReply(questionId)) {
+      throw new ApprovalError("invalidated", "This question already has a reply request. Inspect its Activity review before retrying.");
     }
     const scope = { ...facts, approval: scopeDigest };
     const saved: WorkerMessageRequest = { requestId, workerId: record.id, workspaceId: record.source.workspaceId,

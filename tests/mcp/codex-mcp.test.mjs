@@ -184,6 +184,32 @@ test('each call observes a new host or revoked connection without replay', async
   assert.equal((await read()).isError, true);
 });
 
+test('questions and request_answer bind each read or proposal to a live workspace and run', async t => {
+  const calls = [];
+  const call = await connect(t, async (path, body) => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    assert.equal(path, 'manager/delegation');
+    calls.push(body);
+    return body.kind === 'questions'
+      ? { workspaceId: 'w', requestId: 'r', runId: '119', questions: [], nextBefore: 'event_older' }
+      : { status: 'review_requested', requestId: 'event_reply' };
+  });
+  const scope = { workspaceId: 'w', requestId: 'r', runId: '119' };
+  const first = await call('questions', scope);
+  assert.ok(!first.isError, first.content[0].text);
+  const before = JSON.parse(first.content[0].text).nextBefore;
+  assert.equal(before, 'event_older');
+  await call('questions', { ...scope, before, limit: 3 });
+  const reply = { ...scope, questionId: 'event_question', message: 'Continue within scope.',
+    submissionId: '62ce498b-86a8-459e-a56e-297e85a6a7b3' };
+  assert.ok((await call('request_answer', { ...reply, workspaceId: 'wrong' })).isError);
+  assert.ok((await call('request_answer', { ...reply, decision: 'approve' })).isError);
+  assert.deepEqual(JSON.parse((await call('request_answer', reply)).content[0].text),
+    { status: 'review_requested', requestId: 'event_reply' });
+  assert.deepEqual(calls, [{ kind: 'questions', ...scope, limit: 10 },
+    { kind: 'questions', ...scope, before, limit: 3 }, { kind: 'request_answer', ...reply }]);
+});
+
 test('delegate preserves the exact submission and only requests approval', async t => {
   const writes = [];
   const call = await connect(t, async (path, body) => {
