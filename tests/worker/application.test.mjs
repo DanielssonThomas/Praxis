@@ -78,6 +78,36 @@ test("readiness distinguishes a missing listener from an unready HTTP endpoint a
   assert.equal(probe.mock.callCount(), 1, "probe only the owned listener before the deadline");
 });
 
+test("launch, early build exit and HTTP exit remain distinct without revealing process output", async t => {
+  t.mock.method(globalThis, "fetch", async () => ({ ok: false }));
+  for (const [phase, detail] of [
+    ["launch", "The declared worker application could not start."],
+    ["build", "The application exited before opening a listener. Check its build and start script."],
+    ["http", "The application exited during the HTTP readiness check."],
+  ]) {
+    let first = true;
+    const owner = { async send() {
+      if (phase === "http" && first) {
+        first = false;
+        return { state: "owned", pid: 123 };
+      }
+      return { state: "failed", reason: phase === "launch" ? "application_start_failed" : "application_stopped" };
+    } };
+    await assert.rejects(awaitWorkerReadiness(owner, "http://127.0.0.1:8080", "/", cap => cap, () => {}),
+      { message: detail });
+    const application = { stage: "pre_assignment", status: "failed", cleanup: "closed", detail };
+    const projectReadiness = { status: "failed", application };
+    const record = { dispatch: "unsubmitted", preparation: "interrupted", projectReadiness };
+    assert.ok(preparationFailureReason(record).includes(detail));
+    assert.ok(preparationFailure(projectReadiness).message.includes(detail));
+    application.detail += " private content";
+    assert.doesNotMatch(preparationFailureReason(record), /private content/);
+    application.detail = detail;
+    application.cleanup = "unverified";
+    assert.ok(!preparationFailure(projectReadiness).message.includes(detail));
+  }
+});
+
 test("a failed native owner prevents readiness probes", async t => {
   const probe = t.mock.method(globalThis, "fetch", async () => ({ ok: true }));
   const owner = { async send() { return { state: "failed", reason: "listener_changed" }; } };

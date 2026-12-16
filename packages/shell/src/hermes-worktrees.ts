@@ -9,7 +9,7 @@ import type { RuntimeSessionSnapshot, SessionId, TaskId } from "@praxis/contract
 import { HermesKanban, KanbanError, ticketIntakeBody } from "@praxis/kanban";
 import type { KanbanTask, ReviewedWorkerRuntime } from "@praxis/kanban";
 import type { TicketExecutionRequest } from "@praxis/kanban/http";
-import { startupTimeoutDetail, mcpAuthoritySchema, preparationFailureReason } from "@praxis/mcp";
+import { startupFailureDetail, mcpAuthoritySchema, preparationFailureReason } from "@praxis/mcp";
 import type { RequestPreparedWorkerReview } from "@praxis/mcp";
 import { observeWorkerScope } from "./worker/scope.js";
 import { rejectRedirects } from "./git-layout.js";
@@ -75,8 +75,8 @@ class HeldJiraRefusal extends ApprovalError {
 const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const invalidated = () => new ApprovalError("invalidated", "The approved Hermes worktree scope changed. A new request is required.");
 export function preparationFailure(readiness: NonNullable<Allocation["projectReadiness"]>): Error {
-  const timeout = startupTimeoutDetail(readiness);
-  if (timeout) return new ApprovalError("invalidated", timeout + " Start a newly authorized worker session for a fresh checkout.");
+  const detail = startupFailureDetail(readiness);
+  if (detail) return new ApprovalError("invalidated", detail + " Start a newly authorized worker session for a fresh checkout.");
   return new Error("The declared project preparation failed.");
 }
 function refuseChangedPlan(error: unknown): never {

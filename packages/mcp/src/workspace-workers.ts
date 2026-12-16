@@ -85,18 +85,25 @@ export const startupTimeouts = {
   http: "Timed out waiting for the owned worker application's HTTP readiness check.",
 } as const;
 
-export function startupTimeoutDetail(readiness: Worktree["projectReadiness"]): string | undefined {
+export const startupFailures = {
+  launch: "The declared worker application could not start.",
+  build: "The application exited before opening a listener. Check its build and start script.",
+  http: "The application exited during the HTTP readiness check.",
+} as const;
+
+export function startupFailureDetail(readiness: Worktree["projectReadiness"]): string | undefined {
   const app = readiness?.application;
   if (readiness?.status !== "failed" || app?.stage !== "pre_assignment" || app.status !== "failed" ||
       app.cleanup !== "closed") return;
   if (app.detail === "The exact worker application did not become ready in time.") {
     return "The worker application did not become ready in time.";
   }
-  return Object.values(startupTimeouts).find(detail => detail === app.detail);
+  return [...Object.values(startupTimeouts), ...Object.values(startupFailures)].find(detail => detail === app.detail);
 }
 
 export function confirmedStartupTimeout(readiness: Worktree["projectReadiness"]): boolean {
-  return startupTimeoutDetail(readiness) !== undefined;
+  const detail = startupFailureDetail(readiness);
+  return detail !== undefined && !Object.values(startupFailures).some(message => message === detail);
 }
 
 // Project retained evidence without replaying arbitrary diagnostics or changing the approval ledger.
@@ -110,8 +117,9 @@ export function preparationFailureReason(record: Worktree): string | undefined {
   const prefix = "The approved worker has not been submitted to Hermes.";
   if (app?.cleanup === "unverified")
     return prefix + " Application cleanup is unverified. Check the retained checkout before starting another worker.";
-  const timeout = startupTimeoutDetail(readiness);
-  if (timeout) return prefix + " Application startup timed out. " + timeout + " Check startup and request a fresh checkout.";
+  const failure = startupFailureDetail(readiness);
+  if (failure) return prefix + (confirmedStartupTimeout(readiness) ? " Application startup timed out. " : " ") +
+    failure + " Check startup and request a fresh checkout.";
   return prefix + (readiness.status === "failed" ? " Project preparation failed." : " Project preparation was interrupted.") +
     " Review preparation in Overview before requesting a fresh checkout.";
 }

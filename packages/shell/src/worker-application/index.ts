@@ -3,7 +3,7 @@ import { lstat, mkdir, realpath, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { startupTimeouts } from "@praxis/mcp";
+import { startupFailures, startupTimeouts } from "@praxis/mcp";
 import { gitDirectoryAnchor, isWithin, rejectRedirects } from "../git-layout.js";
 import { qualifiedWorkerBrowsers } from "../project-preparation/browser.js";
 import { cacheKey } from "../project-preparation/cache.js";
@@ -20,7 +20,7 @@ export const missingPreparedBrowsers = "The current checkout needs its compatibl
 
 const messages: Record<string, string> = {
   bind_conflict: "The selected loopback port is already in use. Praxis left the other listener alone.",
-  application_start_failed: "The declared worker application could not start.",
+  application_start_failed: startupFailures.launch,
   application_stopped: "The declared worker application stopped before verification settled.",
   listener_unverified: "Praxis could not verify the application listener’s native owner.",
   listener_changed: "The application listener changed after its native owner was verified.",
@@ -80,6 +80,9 @@ export async function awaitWorkerReadiness(owner: Pick<ApplicationOwner, "send">
   progress("Waiting for the worker application's owned listener.");
   while (performance.now() < deadline) {
     const observed = await owner.send({ command: "observe" });
+    if (observed.state === "failed" && observed.reason === "application_stopped") {
+      throw new ReportedFailure(phase === "listener" ? startupFailures.build : startupFailures.http);
+    }
     if (observed.state === "failed") throw phaseFailure(observed.reason);
     if (observed.state === "owned") {
       if (phase === "listener") {
