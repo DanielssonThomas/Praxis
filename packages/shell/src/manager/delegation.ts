@@ -610,6 +610,10 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
           if ((data.expectedIdentity && profile?.identity !== data.expectedIdentity) || (profile && !workers?.matches(profile))) {
             throw new DelegationError(409, "scope_changed", "The native worker profile changed. Verify it again.");
           }
+          if (dependencies.changingActiveProfile?.(data.workspaceId, profile?.identity)) {
+            throw new DelegationError(409, "profile_in_use",
+              "The current profile is preparing an approved worker. Retry after dispatch or a confirmed failure in Activity.");
+          }
           store.selectPreparedWorker(data.workspaceId, profile, data.preserveExisting);
         }
         if (data.kind === "retry_verification") {

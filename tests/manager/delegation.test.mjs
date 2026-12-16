@@ -124,6 +124,7 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
   const runtime = new HermesWorktreeService(legacy ? enrollment : undefined, authority, database, digest, board,
     legacy ? undefined : workers, workflows, jiraAdmission, proveShared, heldJiraProof);
   const manager = managerDelegationRoutesFromEnv({ workers, workflows, refresh: (workspaceId, planId) => runtime.refreshManaged(workspaceId, planId),
+    changingActiveProfile: (workspaceId, identity) => runtime.changingActiveProfile(workspaceId, identity),
     activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId),
     requestResume: (input, verify) => runtime.requestResume(input, verify),
     reviewHeldTicket: (workspaceId, selection) => runtime.reviewHeldTicket(workspaceId, selection) });
@@ -1147,6 +1148,42 @@ async function approveFixtureRequest(f, requestId) {
   return f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
 }
 
+test("profile switching waits only for the approved checkout being prepared in this workspace", async t => {
+  const f = await fixture(t);
+  const select = profile => f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile });
+  assert.equal((await select(f.profile.name)).status, 200);
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  const waiting = Promise.withResolvers(), proceed = Promise.withResolvers();
+  f.board.supportsPreparedWorktrees = async () => {
+    const record = f.store.workerWorktrees.findRequest(requestId)?.record;
+    if (record?.dispatch === "unsubmitted") {
+      waiting.resolve();
+      await proceed.promise;
+    }
+    return true;
+  };
+  const approval = approveFixtureRequest(f, requestId);
+  let blocked, clear, same;
+  try {
+    await Promise.race([waiting.promise, approval.then(() => { throw Error("No in-flight approval"); })]);
+    assert.equal(f.runtime.changingActiveProfile("workspace_unrelated", f.second.identity), false);
+    same = await select(f.profile.name);
+    blocked = await select(f.second.name);
+    clear = await select(null);
+  } finally { proceed.resolve(); }
+  const result = await approval;
+  assert.equal(same.status, 200);
+  assert.equal(blocked.status, 409);
+  assert.equal(blocked.body.code, "profile_in_use");
+  assert.match(blocked.body.error, /prepar.*retry.*dispatch/i);
+  assert.equal(clear.status, 409);
+  assert.equal(result.state, "resolved");
+  assert.equal(f.board.submissions.length, 1);
+  assert.equal(f.runtime.changingActiveProfile(f.workspaceId, f.second.identity), false);
+  assert.equal((await select(f.second.name)).status, 200);
+  assert.equal(f.store.managerDelegations.profile(f.workspaceId).name, f.second.name);
+});
+
 test("guided Worker selection preserves a previously selected profile", async (t) => {
   const f = await fixture(t);
   const select = (profile, preserveExisting) => f.request({ kind: "select_profile", workspaceId: f.workspaceId,
@@ -1227,6 +1264,7 @@ test('a changed installed credential after live observation invalidates the fina
   assert.match(result.reason, /reporting credential/);
   assert.equal(f.store.workerWorktrees.reporting(hash(f.tokenFor(f.profile.name))), undefined);
   assert.equal(f.board.submissions.length, 0);
+  assert.equal((await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.second.name })).status, 200);
 });
 
 test('competing approvals reserve one bearer; restarted managed service observes the original exact pair and card', { timeout: 30_000 }, async (t) => {
