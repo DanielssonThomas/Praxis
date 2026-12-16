@@ -134,6 +134,8 @@ Name an existing application verification script under `praxisPreparation.verify
 After the exact Hermes run is archived and releases its worker, Praxis can remove the worker-local Playwright downloads once the application lease closes. Praxis matches the copy to the published compatible download entry before removing each file. The shared copy and checkout evidence stay available. A changed, tracked or redirected browser directory is retained. Restart Praxis to retry interrupted cleanup against the remaining files.
 ### Owned application checks
 
+Startup waits up to 60 seconds within the remaining preparation or verification budget. The status shows whether Praxis is waiting for the owned listener or for a successful HTTP response. For a listener timeout, check the build and declared start script. For an HTTP timeout, check the declared readiness path. Praxis still verifies native ownership and cleanup. A timed-out startup never authorizes another dispatch. If the attempt never reached Hermes and cleanup is confirmed, request a fresh checkout. For a settled run, use **Retry verification** when offered.
+
 On Windows x64, a project that uses automatic preparation can declare its application entry point and an HTTP readiness path.
 
 ```json

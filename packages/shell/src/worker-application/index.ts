@@ -3,6 +3,7 @@ import { lstat, mkdir, realpath, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { startupTimeouts } from "@praxis/mcp";
 import { gitDirectoryAnchor, isWithin, rejectRedirects } from "../git-layout.js";
 import { qualifiedWorkerBrowsers } from "../project-preparation/browser.js";
 import { cacheKey } from "../project-preparation/cache.js";
@@ -58,9 +59,10 @@ async function candidatePort() {
   return address.port;
 }
 
-async function httpReady(url: string, path: string) {
+async function httpReady(url: string, path: string, remainingMs: number) {
   try {
-    const response = await fetch(url + path, { redirect: "error", signal: AbortSignal.timeout(750) });
+    const timeout = Math.min(750, Math.ceil(remainingMs));
+    const response = await fetch(url + path, { redirect: "error", signal: AbortSignal.timeout(timeout) });
     await response.body?.cancel();
     return response.ok;
   } catch { return false; }
@@ -68,6 +70,29 @@ async function httpReady(url: string, path: string) {
 
 function phaseFailure(reason: string) {
   return new ReportedFailure(messages[reason] ?? "The managed application owner could not verify the requested operation.");
+}
+
+export async function awaitWorkerReadiness(owner: Pick<ApplicationOwner, "send">, endpoint: string,
+    path: string, budget: Options["budget"], progress: (detail: string) => void) {
+  // Cold Angular builds compete with other prepared checkouts. Never renew the outer deadline.
+  const deadline = performance.now() + budget(60_000);
+  let phase: keyof typeof startupTimeouts = "listener";
+  progress("Waiting for the worker application's owned listener.");
+  while (performance.now() < deadline) {
+    const observed = await owner.send({ command: "observe" });
+    if (observed.state === "failed") throw phaseFailure(observed.reason);
+    if (observed.state === "owned") {
+      if (phase === "listener") {
+        phase = "http";
+        progress("Listener ownership confirmed. Waiting for the HTTP readiness check.");
+      }
+      const remaining = deadline - performance.now();
+      if (remaining > 0 && await httpReady(endpoint, path, remaining) && performance.now() < deadline) return;
+    }
+    const remaining = deadline - performance.now();
+    if (remaining > 0) await delay(Math.min(100, remaining));
+  }
+  throw new ReportedFailure(startupTimeouts[phase]);
 }
 
 /** Requalifies the worker's current source. Post-work callers supply their current approved source fingerprint. */
@@ -207,14 +232,7 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
     if (start.state === "failed") throw phaseFailure(start.reason);
     if (start.state !== "started") throw new Error("The native owner did not acknowledge application startup.");
     const endpoint = `http://127.0.0.1:${port}`;
-    const startupDeadline = performance.now() + budget(28_000);
-    for (;;) {
-      const observed = await owner.send({ command: "observe" });
-      if (observed.state === "failed") throw phaseFailure(observed.reason);
-      if (observed.state === "owned" && await httpReady(endpoint, project.application.readyPath)) break;
-      if (performance.now() >= startupDeadline) throw new ReportedFailure("The exact worker application did not become ready in time.");
-      await delay(100);
-    }
+    await awaitWorkerReadiness(owner, endpoint, project.application.readyPath, budget, detail => update({ detail }));
     await recheck();
     await browserBinaries?.check();
     if (!applications.owns(lease, workerId, pid)) throw new Error("The application verification lease was replaced.");
