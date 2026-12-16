@@ -56,7 +56,8 @@ function installFixture({ initial, readOnly, pages }) {
         case "read_overview": {
           const page = args?.request?.page ?? 1;
           fixture.readPages.push(page);
-          const response = fixture.pages?.[page] ?? fixture.projection;
+          const view = args?.request?.view;
+          const response = fixture.pages?.[view]?.[page] ?? fixture.pages?.[page] ?? fixture.projection;
           if (fixture.holdPage === page) {
             fixture.holdPage = null;
             await new Promise((resolve) => { fixture.releaseRead = resolve; });
@@ -89,6 +90,42 @@ async function openOverview(t, viewport, observation, count, pages) {
   await page.locator("praxis-overview").evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)));
   return page;
 }
+
+test("Overview separates active, attention and history before paging and refreshes counts", async t => {
+  const counts = { active: 0, attention: 11, history: 1 };
+  const empty = { ...projection(0), counts };
+  const blocked = { ...projection(1), counts, page: { number: 2, count: 2 } };
+  blocked.panes[0].runtime.snapshot.status = "failed";
+  blocked.panes[0].task.title = "Review failed build";
+  const finished = { ...projection(1), counts };
+  finished.panes[0].runtime.snapshot.status = "completed";
+  finished.panes[0].task.title = "Verified replacement";
+  const page = await openOverview(t, { width: 900, height: 720 }, "overview-views", 0, {
+    active: { 1: empty },
+    attention: { 1: { ...projection(10), counts, page: { number: 1, count: 2 } }, 2: blocked },
+    history: { 1: finished },
+  });
+  const button = name => page.getByRole("button", { name });
+  await page.getByText(/No active sessions/).waitFor();
+  assert.equal(await button(/Active 0/).getAttribute("aria-pressed"), "true");
+  await button(/Needs attention 11/).click();
+  await page.getByText("Page 1 of 2").waitFor();
+  await button("Next").click();
+  await page.getByText("Review failed build").waitFor();
+  await page.evaluate(() => {
+    const views = window.overviewFixture.pages;
+    views.attention[2] = { ...views.active[1], counts: { active: 0, attention: 0, history: 1 } };
+  });
+  await page.getByText(/No sessions need attention/).waitFor();
+  await button(/Needs attention 0/).waitFor();
+  await page.getByText("Page 1 of 1").waitFor();
+  await button(/History 1/).click();
+  await page.getByText("Verified replacement").waitFor();
+  await button(/Active 0/).click();
+  await page.getByText(/No active sessions/).waitFor();
+  assert.equal(await workers(page).count(), 0);
+  await capture(page, "overview-views-idle");
+});
 
 test("Overview source failure preserves visible workers and recovers on refresh", async t => {
   const view = projection(1);

@@ -3,7 +3,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { Channel, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commands } from "../../generated/desktop-ipc";
-import type { ReadFeature, ReadPhase } from "../../generated/desktop-ipc";
+import type { OverviewView, ReadFeature, ReadPhase } from "../../generated/desktop-ipc";
 import type {
   DesktopUpdateProgress, ManagerFrame, ManagerTurnRequest, SetupCodexRequest, SetupProgress, SetupRequest,
 } from "../../generated/desktop-ipc";
@@ -13,7 +13,7 @@ export type {
   ManagerFrame, ManagerMessage, ManagerResource, ManagerTurnRequest, ManagerWorkspaceInit,
   ManagerWorkflowRequest_Deserialize, ManagerWorkflowView_Serialize, WorkflowConcern, WorkflowProposal, WorkflowReviewState, WorkflowSource,
   OperationFeed, OperationObservation, OperatorDecision, OverviewPane, OverviewProjection, SessionControl, SessionControlRequest,
-  PresentationOffer, PresentationOperation,
+  OverviewView, PresentationOffer, PresentationOperation,
   SetupAgentImportChoice, SetupAgentImportPreview, SetupAgentImportSource, SetupCodexStatus, SetupConnectionTest, SetupEffort,
   SetupEnvironment, SetupInventory, SetupModelChoice, SetupProviderKind,
   SetupProgress, SetupProviderPage, UsageMeasurement, WorkflowError,
@@ -106,7 +106,7 @@ export class DesktopBridge {
   readonly resetManager = commands.resetManager;
   readonly unlockOverview = commands.unlockOverview;
   readonly lockOverview = commands.lockOverview;
-  readonly readOverview = (page?: number) => commands.readOverview(page === undefined ? null : { page });
+  readonly readOverview = (page: number, view: OverviewView) => commands.readOverview({ page, view });
   readonly controlSession = commands.controlSession;
   readonly readDailyPlan = commands.readDailyPlan;
   readonly requestDailyDispatch = commands.requestDailyDispatch;

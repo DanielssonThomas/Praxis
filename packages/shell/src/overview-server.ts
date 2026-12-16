@@ -26,6 +26,7 @@ import type {
   LoadWorktrees,
   OverviewPane,
   OverviewProjection,
+  OverviewView,
   LoadCodex,
   OverviewOptions,
   AssignmentObservation,
@@ -74,13 +75,28 @@ function isPageNumber(page: number): boolean {
   return Number.isInteger(page) && page >= 1 && page <= maximumPage;
 }
 
-function readPage(query: string): number | undefined {
+function readPage(query: string): { page: number; view?: OverviewView } | undefined {
   const params = new URLSearchParams(query);
-  if (params.size === 0) return 1;
+  if ([...params.keys()].some(key => key !== "page" && key !== "view") || params.getAll("page").length > 1 || params.getAll("view").length > 1) return;
+  const view = params.get("view");
+  if (view !== null && view !== "active" && view !== "attention" && view !== "history") return;
   const value = params.get("page");
-  if (params.size !== 1 || value === null || !/^[1-9][0-9]{0,9}$/.test(value)) return undefined;
-  const page = Number(value);
-  return isPageNumber(page) ? page : undefined;
+  if (value !== null && !/^[1-9][0-9]{0,9}$/.test(value)) return;
+  const page = value === null ? 1 : Number(value);
+  return isPageNumber(page) ? { page, view: view ?? undefined } : undefined;
+}
+
+function classifyPane(pane: OverviewPane, prepared?: { view: OverviewView; reason: string }): { view: OverviewView; reason: string } {
+  if (pane.control.mode !== "read_only" || pane.control.guidance === "pending" || pane.control.guidance === "uncertain") {
+    return { view: "attention", reason: "Session control requires resolution." };
+  }
+  if (prepared) return prepared;
+  if (pane.runtime.availability === "unavailable") return { view: "attention", reason: pane.runtime.reason };
+  const { status } = pane.runtime.snapshot;
+  if (status === "running") return { view: "active", reason: "The worker is running." };
+  if (pane.usageNotice) return { view: "attention", reason: pane.usageNotice };
+  if (status === "completed" || status === "stopped") return { view: "history", reason: "The attempt has settled." };
+  return { view: "attention", reason: `The worker state is ${status.replaceAll("_", " ")}.` };
 }
 
 async function readOptionalSource<T>(load?: () => Promise<readonly T[]>): Promise<{
@@ -96,7 +112,7 @@ async function readOptionalSource<T>(load?: () => Promise<readonly T[]>): Promis
 
 export class OverviewService {
   readonly #observations = new Map<string, AssignmentObservation>();
-  readonly #pending = new Map<number, Promise<OverviewProjection>>();
+  readonly #pending = new Map<string, Promise<OverviewProjection>>();
   readonly #options: OverviewOptions;
 
   constructor(options: OverviewOptions) {
@@ -110,16 +126,18 @@ export class OverviewService {
     }
   }
 
-  list(requestedPage = 1): Promise<OverviewProjection> {
+  list(requestedPage = 1, view?: OverviewView): Promise<OverviewProjection> {
     if (!isPageNumber(requestedPage)) return Promise.reject(new RangeError(invalidPage));
-    const pending = this.#pending.get(requestedPage);
+    if (view !== undefined && !["active", "attention", "history"].includes(view)) return Promise.reject(new RangeError("Invalid Overview view."));
+    const key = `${requestedPage}:${view ?? "default"}`;
+    const pending = this.#pending.get(key);
     if (pending !== undefined) return pending;
-    const read = this.#project(requestedPage).finally(() => { this.#pending.delete(requestedPage); });
-    this.#pending.set(requestedPage, read);
+    const read = this.#project(requestedPage, view).finally(() => { this.#pending.delete(key); });
+    this.#pending.set(key, read);
     return read;
   }
 
-  async #project(requestedPage: number): Promise<OverviewProjection> {
+  async #project(requestedPage: number, view?: OverviewView): Promise<OverviewProjection> {
     const { store, loadGrants, loadActivity, loadCodex, loadWorktrees, managerPrincipal, controls } = this.#options;
     const grants = await loadGrants();
     const hermes = assignmentsFor(grants).flatMap((binding) => {
@@ -143,7 +161,7 @@ export class OverviewService {
         || snapshot.data.sessionId !== sessionId || usage.data.sessionId !== sessionId || usage.data.id !== `usage_${runId}`) return [];
       seen.add(sessionId);
       const usageNotice = saveSettledUsage(store, snapshot.data.status, usage.data);
-      if (snapshot.data.status === "completed" && !usageNotice) return [];
+      if (!view && snapshot.data.status === "completed" && !usageNotice) return [];
       return [{ kind: "codex" as const, task, session, runId, snapshot: snapshot.data, usage: usage.data, usageNotice }];
     });
     const worktreeSource = await readOptionalSource(loadWorktrees);
@@ -152,12 +170,12 @@ export class OverviewService {
       const session = store.getSession(entry.sessionId);
       if (!task || session?.taskId !== task.id || seen.has(session.id)) return [];
       seen.add(session.id);
-      if (entry.retired) return [];
+      if (!view && entry.retired) return [];
       return [{ kind: "worktree" as const, task, session, ...entry }];
     });
     const activeHermes = hermes.filter(({ key, binding }) =>
       !this.#observations.get(key)?.completed || controls.view(binding, false).mode !== "read_only");
-    const eligible = [...activeHermes, ...codex, ...worktrees];
+    const eligible = [...(view ? hermes : activeHermes), ...codex, ...worktrees];
     const count = Math.max(1, Math.ceil(eligible.length / paneLimit));
     const number = Math.min(requestedPage, count);
     const offset = (number - 1) * paneLimit;
@@ -167,7 +185,10 @@ export class OverviewService {
     for (const key of this.#observations.keys()) {
       if (!active.has(key)) this.#observations.delete(key);
     }
-    const registered = eligible.slice(offset, offset + paneLimit);
+    const managed = view && worktrees.some(pane => pane.managedWorkspace);
+    const selectedWorkspace = managed ? store.workspaces.snapshot().selected?.id : undefined;
+    const registered = view ? eligible.filter(pane => pane.kind !== "worktree" || !pane.managedWorkspace || pane.managedWorkspace === selectedWorkspace)
+      : eligible.slice(offset, offset + paneLimit);
 
     let association: OverviewProjection["association"] = { available: false, reason: "A manager activity principal is not configured." };
     let highlighted: Session["id"] | undefined;
@@ -217,7 +238,7 @@ export class OverviewService {
       }
       const usageNotice = pane.kind === "codex" ? pane.usageNotice : observed.availability === "available"
         ? saveSettledUsage(store, observed.snapshot.status, observed.usage) : undefined;
-      if (pane.kind === "hermes" && observed.availability === "available" && !usageNotice) {
+      if (!view && pane.kind === "hermes" && observed.availability === "available" && !usageNotice) {
         this.rememberCompletion(pane.assignment, observed.snapshot);
       }
       return {
@@ -226,6 +247,24 @@ export class OverviewService {
         control, worker, ...(pane.kind === "worktree" ? { worktree: pane.worktree } : {}),
       };
     }));
+    if (view) {
+      // Session inspection may finish after a workspace switch. Never count or return the old rows.
+      const workspaceChanged = managed && store.workspaces.snapshot().selected?.id !== selectedWorkspace;
+      const counts: Record<OverviewView, number> = { active: 0, attention: 0, history: 0 };
+      const filtered: OverviewPane[] = [];
+      panes.forEach((pane, index) => {
+        const source = registered[index];
+        if (workspaceChanged && source.kind === "worktree" && source.managedWorkspace) return;
+        const classification = classifyPane(pane, source.kind === "worktree" ? source.overview : undefined);
+        counts[classification.view]++;
+        if (classification.view === view) filtered.push({ ...pane, reason: classification.reason });
+      });
+      const count = Math.max(1, Math.ceil(filtered.length / paneLimit));
+      const number = Math.min(requestedPage, count);
+      return { panes: filtered.slice((number - 1) * paneLimit, number * paneLimit), association, page: { number, count }, counts,
+        sources: { codex: codexSource.availability, worktrees: workspaceChanged ? "unavailable" : worktreeSource.availability,
+          observedAt: new Date().toISOString() } };
+    }
     const selected = registered.some((pane) => pane.kind === "worktree" && pane.managedWorkspace)
       ? store.workspaces.snapshot().selected?.id : undefined;
     return { panes: panes.filter((_, index) => {
@@ -388,9 +427,9 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
         } else if (controlRoute) {
           send(response, 200, await controls.operate(await readOperatorJson(request)));
         } else {
-          const page = readPage(queryStart === -1 ? "" : target.slice(queryStart + 1));
-          if (page === undefined) send(response, 400, { code: "invalid_input", error: invalidPage });
-          else send(response, 200, await view.list(page));
+          const query = readPage(queryStart === -1 ? "" : target.slice(queryStart + 1));
+          if (query === undefined) send(response, 400, { code: "invalid_input", error: invalidPage });
+          else send(response, 200, await view.list(query.page, query.view));
         }
       } catch (error) {
         if (error instanceof SessionControlError || error instanceof ApprovalError) {

@@ -19,6 +19,16 @@
   <praxis-operator-unlock formName="Open Overview" action="Open overview"
     [busy]="overview.unlocking()" (credentialSubmitted)="overview.unlock($event)" />
 }
+@if (projection?.counts; as counts) {
+  <nav class="views" aria-label="Session views">
+    @for (view of overview.views; track view.id) {
+      <button praxisButton type="button" [attr.aria-pressed]="overview.view() === view.id"
+        [attr.aria-disabled]="overview.paging()" (click)="overview.select(view.id)">
+        {{ view.label }} <span>{{ counts[view.id] }}</span>
+      </button>
+    }
+  </nav>
+}
 <p role="status">{{ overview.status() }}</p>
 @if (projection) {
   @if (overview.unavailable()) {

@@ -312,6 +312,10 @@ async function assertRetired(host, database) {
   assert.equal(overview.status, 200);
   assert.equal(overview.body.panes.some(pane => pane.session.id === session.id), false,
     "the released attempt leaves active Overview");
+  const archived = await host.request("/api/overview?view=history");
+  assert.equal(archived.status, 200);
+  assert.ok(archived.body.panes.some(pane => pane.session.id === session.id && pane.worktree?.retention === "removed"),
+    "a released archived attempt remains available in History after checkout cleanup");
   const history = new OperationalStore(database);
   try {
     assert.equal(history.workerWorktrees.list().find(({ record }) => record.sessionId === session.id)?.record.retention, "removed");
