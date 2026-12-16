@@ -292,8 +292,10 @@ test("a standalone approved worker can receive exactly one reviewed answer to it
   assert.equal((await f.approvals.decide(decision)).native.status, "queued");
   await assert.rejects(f.approvals.decide(decision), { code: "already_decided" });
   assert.equal((await read())[0].delivery, "queued");
+  assert.equal((await f.request({ ...input, submissionId: randomUUID() })).status, 409);
   await report({ phase: "progress", message: "Read.", replyId: review.requestId });
   assert.equal((await read())[0].delivery, "worker_acknowledged");
+  assert.equal((await f.request({ ...input, submissionId: randomUUID() })).status, 409);
   assert.equal((await f.approvals.inspect(review.requestId)).questionReview.acknowledgedRunId, target.runId);
   const second = await report({ phase: "question", message: "Add another field?" });
   const latest = (await f.request({ ...target, kind: "questions", limit: 1 })).body;
@@ -309,6 +311,21 @@ test("a standalone approved worker can receive exactly one reviewed answer to it
     approvalId: pendingReview.approval.id, decision: "approve" }), { code: "invalidated" });
   assert.deepEqual(await read(), []);
   assert.equal((await f.request(input)).status, 409);
+  claim = "e".repeat(64);
+  const replace = () => f.request({ ...input, questionId: second.event.id, submissionId: randomUUID() });
+  const fresh = await replace();
+  assert.equal(fresh.status, 200, "a known invalidation before dispatch permits a new review");
+  const freshReview = await f.approvals.inspect(fresh.body.requestId);
+  assert.equal(freshReview.state, "attention");
+  const later = new ApprovalService({ store: f.store, loadGrants: async () => f.currentGrants(),
+    runtime: {}, taskDelegation: f.runtime, now: () => Date.parse(freshReview.expiresAt) + 1 });
+  assert.equal((await later.inspect(freshReview.requestId)).state, "expired");
+  const afterExpiry = await replace();
+  assert.equal(afterExpiry.status, 200, "an expired decision cannot strand a live question");
+  assert.notEqual(afterExpiry.body.requestId, freshReview.requestId);
+  assert.equal((await f.approvals.inspect(afterExpiry.body.requestId)).state, "attention");
+  await assert.rejects(f.approvals.decide({ requestId: freshReview.requestId,
+    approvalId: freshReview.approval.id, decision: "approve" }), { code: "expired" });
   assert.equal(sends, 1);
 });
 

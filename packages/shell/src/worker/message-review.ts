@@ -92,9 +92,14 @@ export class WorkerMessageReview {
     if (!prior) return true;
     const request = taskActionRequest(this.store, prior.requestId, "task.message");
     if (!request) return false;
-    const decisions = this.store.eventsFor(request.action.id).flatMap(({ details }) => details?.type === "action_lifecycle" &&
-      details.requestId === request.requestId && details.transition.stage === "decision" ? [details.transition.value.kind] : []);
-    if (decisions.length === 1 && decisions[0] === "deny") return true;
+    const stages = this.store.eventsFor(request.action.id).flatMap(({ details }) => details?.type === "action_lifecycle" &&
+      details.requestId === request.requestId && details.actionId === request.action.id ? [details.transition] : []);
+    // Only a refusal before approval can free the question. A lost native receipt remains ambiguous.
+    if (stages.some(stage => stage.stage === "settlement")) return false;
+    const decisions = stages.filter(stage => stage.stage === "decision");
+    const decision = decisions[0]?.value;
+    if (decisions.length === 1 && decision?.scopeDigest === prior.scopeDigest &&
+        (decision.kind === "deny" || decision.kind === "expired" || decision.kind === "invalidated")) return true;
     return decisions.length === 0 && prior.manager !== undefined && !this.managerCurrent?.current(prior.manager, prior.workspaceId, "message");
   }
 
