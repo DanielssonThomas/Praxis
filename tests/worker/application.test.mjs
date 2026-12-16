@@ -8,6 +8,113 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { OperationalStore } from "@praxis/state";
 import { WorkerBrowserBinaries } from "../../packages/shell/dist/worker-application/browser-binaries.js";
+import { awaitWorkerReadiness } from "../../packages/shell/dist/worker-application/index.js";
+import { preparationFailure } from "../../packages/shell/dist/hermes-worktrees.js";
+import { preparationFailureReason } from "@praxis/mcp";
+
+test("startup diagnostics retain the timed-out phase only with confirmed cleanup and no dispatch", () => {
+  for (const [detail, phase] of [
+    ["Timed out waiting for the worker application's owned listener.", /listener/i],
+    ["Timed out waiting for the owned worker application's HTTP readiness check.", /HTTP/i],
+  ]) {
+    const application = { stage: "pre_assignment", status: "failed", cleanup: "closed", detail };
+    const projectReadiness = { status: "failed", application };
+    const record = { dispatch: "unsubmitted", preparation: "interrupted", projectReadiness };
+    assert.match(preparationFailure(projectReadiness).message, phase);
+    assert.match(preparationFailureReason(record), phase);
+    assert.equal(preparationFailureReason({ ...record, dispatch: "submitting" }), undefined);
+    application.cleanup = "unverified";
+    assert.match(preparationFailureReason(record), /cleanup is unverified/);
+    assert.doesNotMatch(preparationFailure(projectReadiness).message, phase);
+    application.cleanup = "closed";
+    application.detail = detail + " private-suffix";
+    assert.doesNotMatch(preparationFailureReason(record), /private-suffix|HTTP|listener/i);
+  }
+});
+
+test("slow owned application startup can finish within the remaining preparation budget", async t => {
+  let elapsed = 0;
+  t.mock.method(performance, "now", () => elapsed);
+  const phases = [];
+  const owner = { async send(request) {
+    assert.deepEqual(request, { command: "observe" });
+    if (!elapsed) {
+      elapsed = 32_000;
+      return { state: "waiting" };
+    }
+    return { state: "owned", pid: 123 };
+  } };
+  const probe = t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "http://127.0.0.1:8080/health");
+    assert.equal(options.redirect, "error");
+    return { ok: true };
+  });
+  await awaitWorkerReadiness(owner, "http://127.0.0.1:8080", "/health", cap => cap,
+    detail => phases.push(detail));
+  assert.equal(probe.mock.callCount(), 1);
+  assert.match(phases.join(" "), /waiting for.*listener/i);
+});
+
+test("readiness distinguishes a missing listener from an unready HTTP endpoint and bounds both", async t => {
+  let elapsed = 0;
+  t.mock.method(performance, "now", () => elapsed);
+  const probe = t.mock.method(globalThis, "fetch", async () => ({ ok: false }));
+  for (const [state, expected, remaining] of [
+    ["waiting", /listener/i, 4_000], ["owned", /HTTP/i, 4_000], ["waiting", /listener/i, 100_000],
+  ]) {
+    elapsed = 0;
+    let checks = 0;
+    const owner = { async send() {
+      checks++;
+      elapsed += 3_000;
+      if (checks > 1) elapsed += 65_000;
+      if (checks > 2) throw new Error("Unbounded readiness check");
+      return { state, pid: 123 };
+    } };
+    await assert.rejects(awaitWorkerReadiness(owner, "http://127.0.0.1:8080", "/", cap => Math.min(remaining, cap),
+      () => {}), expected);
+    assert.equal(checks, 2);
+  }
+  assert.equal(probe.mock.callCount(), 1, "probe only the owned listener before the deadline");
+});
+
+test("launch, early build exit and HTTP exit remain distinct without revealing process output", async t => {
+  t.mock.method(globalThis, "fetch", async () => ({ ok: false }));
+  for (const [phase, detail] of [
+    ["launch", "The declared worker application could not start."],
+    ["build", "The application exited before opening a listener. Check its build and start script."],
+    ["http", "The application exited during the HTTP readiness check."],
+  ]) {
+    let first = true;
+    const owner = { async send() {
+      if (phase === "http" && first) {
+        first = false;
+        return { state: "owned", pid: 123 };
+      }
+      return { state: "failed", reason: phase === "launch" ? "application_start_failed" : "application_stopped" };
+    } };
+    await assert.rejects(awaitWorkerReadiness(owner, "http://127.0.0.1:8080", "/", cap => cap, () => {}),
+      { message: detail });
+    const application = { stage: "pre_assignment", status: "failed", cleanup: "closed", detail };
+    const projectReadiness = { status: "failed", application };
+    const record = { dispatch: "unsubmitted", preparation: "interrupted", projectReadiness };
+    assert.ok(preparationFailureReason(record).includes(detail));
+    assert.ok(preparationFailure(projectReadiness).message.includes(detail));
+    application.detail += " private content";
+    assert.doesNotMatch(preparationFailureReason(record), /private content/);
+    application.detail = detail;
+    application.cleanup = "unverified";
+    assert.ok(!preparationFailure(projectReadiness).message.includes(detail));
+  }
+});
+
+test("a failed native owner prevents readiness probes", async t => {
+  const probe = t.mock.method(globalThis, "fetch", async () => ({ ok: true }));
+  const owner = { async send() { return { state: "failed", reason: "listener_changed" }; } };
+  await assert.rejects(awaitWorkerReadiness(owner, "http://127.0.0.1:8080", "/", cap => cap, () => {}),
+    /listener changed/);
+  assert.equal(probe.mock.callCount(), 0);
+});
 
 test("worker app capacity and Git removal use the same durable ownership fence", async (t) => {
   const temporary = await mkdtemp(join(tmpdir(), "praxis-app-lease-"));
