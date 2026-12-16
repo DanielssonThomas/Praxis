@@ -1,6 +1,6 @@
 import { Injectable, computed, inject, signal } from "@angular/core";
 import { DesktopBridge } from "../../app/native/desktop-bridge.service";
-import type { OverviewProjection, SessionControlRequest, WorkflowError } from "../../app/native/desktop-bridge.service";
+import type { OverviewProjection, OverviewView, SessionControlRequest, WorkflowError } from "../../app/native/desktop-bridge.service";
 import { WorkspaceOperatorService } from "../../app/native/workspace-operator.service";
 
 @Injectable({ providedIn: "root" })
@@ -12,6 +12,12 @@ export class OverviewService {
   private reading = false;
   private readonly operations = signal(0);
   readonly projection = signal<OverviewProjection | null>(null);
+  readonly view = signal<OverviewView>("active");
+  readonly views = [
+    { id: "active", label: "Active", empty: "No active sessions." },
+    { id: "attention", label: "Needs attention", empty: "No sessions need attention." },
+    { id: "history", label: "History", empty: "No completed or stopped sessions yet." },
+  ] as const;
   readonly unavailable = computed(() => {
     const sources = this.projection()?.sources;
     return [
@@ -51,7 +57,7 @@ export class OverviewService {
       const result = await this.native.unlockOverview(token);
       if (revision !== this.revision) return;
       if (result.status === "error") this.failure(result.error);
-      else if (this.access.acceptUnlock("overview", token)) this.accept(result.data);
+      else if (this.access.acceptUnlock("overview", token)) this.accept(result.data, "active");
     } catch {
       if (revision === this.revision) this.failure(undefined);
     } finally {
@@ -97,11 +103,20 @@ export class OverviewService {
   async step(delta: -1 | 1): Promise<void> {
     const page = this.projection()?.page;
     if (!page || !this.canStep(delta)) return;
+    await this.navigate(page.number + delta, this.view());
+  }
+
+  async select(view: OverviewView): Promise<void> {
+    if (!this.projection()?.counts || this.view() === view || this.unlocking() || this.paging() || this.operations()) return;
+    await this.navigate(1, view);
+  }
+
+  private async navigate(page: number, view: OverviewView): Promise<void> {
     const revision = ++this.revision;
     this.paging.set(true);
     this.expanded.set(null);
     try {
-      await this.read(page.number + delta, revision);
+      await this.read(page, revision, view);
     } finally {
       if (revision === this.revision) this.paging.set(false);
     }
@@ -137,25 +152,26 @@ export class OverviewService {
     }
   }
 
-  private async read(page: number, revision: number): Promise<void> {
+  private async read(page: number, revision: number, view = this.view()): Promise<void> {
     try {
-      const result = await this.native.readOverview(page);
+      const result = await this.native.readOverview(page, view);
       if (revision !== this.revision || !this.access.canRead("overview")) return;
       if (result.status === "error") this.failure(result.error);
-      else this.accept(result.data);
+      else this.accept(result.data, view);
     } catch {
       if (revision === this.revision) this.failure(undefined);
     }
   }
 
-  private accept(projection: OverviewProjection): void {
+  private accept(projection: OverviewProjection, view: OverviewView): void {
     if (this.projection()?.page.number !== projection.page.number) this.expanded.set(null);
     this.unlocked.set(true);
     this.access.recordOverviewAuthorization(true);
+    this.view.set(view);
     this.projection.set(projection);
     if (!projection.panes.some((pane) => pane.session.id === this.expanded())) this.expanded.set(null);
     this.status.set(this.unavailable() || projection.panes.length ? "" : [
-      "No native session assignments are registered.",
+      projection.counts ? this.views.find(item => item.id === view)?.empty : "No native session assignments are registered.",
       projection.sources?.codex === "unconfigured" && "Codex workers are not configured.",
       projection.sources?.worktrees === "unconfigured" && "Prepared worktrees are not configured.",
     ].filter(Boolean).join(" "));
@@ -173,6 +189,7 @@ export class OverviewService {
   }
 
   private clearProjection(): void {
+    this.view.set("active");
     this.unlocked.set(false);
     this.projection.set(null);
     this.expanded.set(null);

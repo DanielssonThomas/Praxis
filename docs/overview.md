@@ -1,6 +1,16 @@
 # Session overview
 
-Run `/overview` or `/o` from the Manager view to open up to ten registered sessions. Each pane shows the task title, ticket or Praxis task ID, observed status and the latest bounded native output. Expand a pane to see its available usage and session ID. Expanding another pane closes the previous one.
+Run `/overview` or `/o` from Manager. The desktop opens **Active** and shows up to ten sessions per page. Choose a view to start at its first page.
+
+- **Active** shows running and dispatchable work. When it says **No active sessions**, check **Needs attention** for work waiting on you.
+- **Needs attention** explains held, blocked, failed or uncertain attempts. Check the reason, then expand the session before deciding whether to intervene. An outstanding control stays accessible.
+- **History** keeps verified completions and confirmed stops available for review.
+
+Counts reflect the selected workspace before pagination. A source warning means the results are incomplete. Choose **Refresh** to check again. Changing views has no effect on dispatch, retention or cleanup.
+
+Each pane shows the task title, ticket or Praxis task ID, observed status and latest available native output. Expand a pane to see its available usage and session ID. Expanding another pane closes the previous one.
+
+The operator MCP `read` tool accepts `view: "overview"`, `overviewView: "active"`, `"attention"` or `"history"`, and a positive `page`. Omitting `overviewView` preserves the original workload projection used by `follow`.
 
 Overview uses the local [operator and Hermes configuration](approvals.md). Add the native `assignment` handle for each session to its grant in the [MCP authority file](mcp/README.md). The local store supplies the registered task and session identities. Credentials stay on the host.
 

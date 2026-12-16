@@ -40,7 +40,7 @@ export const commands = {
 	resetManager: (options?: InvokeOptions) => typedError<null, WorkflowError>(__TAURI_INVOKE("reset_manager", undefined, options)),
 	unlockOverview: (token: string, options?: InvokeOptions) => typedError<OverviewProjection_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_overview", { token }, options)),
 	lockOverview: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_overview", undefined, options),
-	readOverview: (request: OverviewPageRequest | null, options?: InvokeOptions) => typedError<OverviewProjection_Serialize, WorkflowError>(__TAURI_INVOKE("read_overview", { request }, options)),
+	readOverview: (request: OverviewPageRequest_Deserialize | null, options?: InvokeOptions) => typedError<OverviewProjection_Serialize, WorkflowError>(__TAURI_INVOKE("read_overview", { request }, options)),
 	readDailyPlan: (fromManager: boolean, options?: InvokeOptions) => typedError<DailyPlanView_Serialize, WorkflowError>(__TAURI_INVOKE("read_daily_plan", { fromManager }, options)),
 	requestDailyDispatch: (fromManager: boolean, request: DailyDispatchRequest, options?: InvokeOptions) => typedError<DailyDispatchReceipt, WorkflowError>(__TAURI_INVOKE("request_daily_dispatch", { fromManager, request }, options)),
 	controlSession: (request: SessionControlRequest, options?: InvokeOptions) => typedError<SessionControl_Serialize, WorkflowError>(__TAURI_INVOKE("control_session", { request }, options)),
@@ -2125,18 +2125,33 @@ export type OverviewCollaboration_Serialize = {
 	application: WorkerApplicationReceipt_Serialize | null,
 };
 
+export type OverviewCounts = {
+	active: number,
+	attention: number,
+	history: number,
+};
+
 export type OverviewPage = {
 	number: number,
 	count: number,
 };
 
-export type OverviewPageRequest = {
+export type OverviewPageRequest = OverviewPageRequest_Serialize | OverviewPageRequest_Deserialize;
+
+export type OverviewPageRequest_Deserialize = {
 	page: number,
+	view?: OverviewView | null,
+};
+
+export type OverviewPageRequest_Serialize = {
+	page: number,
+	view?: OverviewView,
 };
 
 export type OverviewPane = OverviewPane_Serialize | OverviewPane_Deserialize;
 
 export type OverviewPane_Deserialize = {
+	reason?: string | null,
 	task: TaskSummary,
 	session: SessionSummary,
 	sessionName?: string | null,
@@ -2150,6 +2165,7 @@ export type OverviewPane_Deserialize = {
 };
 
 export type OverviewPane_Serialize = {
+	reason?: string,
 	task: TaskSummary,
 	session: SessionSummary,
 	sessionName?: string,
@@ -2168,6 +2184,7 @@ export type OverviewProjection_Deserialize = {
 	panes: OverviewPane_Deserialize[],
 	association: OverviewAssociation_Deserialize,
 	page: OverviewPage,
+	counts?: OverviewCounts | null,
 	sources?: OverviewSources | null,
 };
 
@@ -2175,6 +2192,7 @@ export type OverviewProjection_Serialize = {
 	panes: OverviewPane_Serialize[],
 	association: OverviewAssociation_Serialize,
 	page: OverviewPage,
+	counts?: OverviewCounts,
 	sources?: OverviewSources,
 };
 
@@ -2191,6 +2209,8 @@ export type OverviewSources = {
 	worktrees: OverviewSourceState,
 	observedAt: string,
 };
+
+export type OverviewView = "active" | "attention" | "history";
 
 export type OverviewWorker = { runtime: "codex"; runId: string };
 

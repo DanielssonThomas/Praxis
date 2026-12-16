@@ -12,6 +12,7 @@ import type { TicketExecutionRequest } from "@praxis/kanban/http";
 import { confirmedStartupTimeout, mcpAuthoritySchema, preparationFailureReason } from "@praxis/mcp";
 import type { RequestPreparedWorkerReview } from "@praxis/mcp";
 import { observeWorkerScope } from "./worker/scope.js";
+import { preparedView } from "./worker/overview.js";
 import { rejectRedirects } from "./git-layout.js";
 import { parseSettings, readSettings, settingsPath, type ProjectPreparationMode, type Settings } from "@praxis/settings";
 import { ManagerCollaborationError, OperationalStore, workerDispatchScope as scope, WorkspaceRegistryError } from "@praxis/state";
@@ -1568,8 +1569,12 @@ export class HermesWorktreeService implements TaskDelegation {
             this.lifecycle.find(record.id)?.revision !== observed.revision) continue;
       }
       const retired = this.lifecycle.workload(record, nativeReceipt) === "history";
+      const stopped = nativeReceipt?.runId && nativeReceipt.workerSettled && this.stops.confirmedStop(record, nativeReceipt.runId);
+      const stopPending = Boolean(record.adoption && nativeReceipt?.activeRunId &&
+        !this.stops.runForReview(record, nativeReceipt.activeRunId));
+      const overview = preparedView(record, nativeReceipt, { retired, stopped: Boolean(stopped), stopPending });
       rows.push({ taskId: record.taskId, sessionId: record.sessionId, snapshot: overviewSnapshot(record, nativeReceipt), retired,
-        managedWorkspace: managed ? prior.source.workspaceId : undefined, worktree: {
+        overview, managedWorkspace: managed ? prior.source.workspaceId : undefined, worktree: {
         preparation: record.preparation, retention: record.retention, revision: record.source.revision, branch: record.branch,
         projectReadiness: record.projectReadiness,
         ...(currentResult && { verification: { runId: currentResult.runId, status: currentResult.status, detail: currentResult.detail } }),

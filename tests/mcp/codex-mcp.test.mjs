@@ -15,6 +15,21 @@ async function connect(t, request) {
   return (name, args = {}) => client.callTool({ name, arguments: args });
 }
 
+test('Overview can request one view before paging without hiding work from existing clients', async t => {
+  const paths = [];
+  const call = await connect(t, async path => {
+    paths.push(path);
+    return { panes: [], counts: { active: 0, attention: 1, history: 2 } };
+  });
+  const read = await call('read', { view: 'overview', overviewView: 'attention', page: 2 });
+  assert.ok(!read.isError, read.content[0].text);
+  assert.equal(JSON.parse(read.content[0].text).counts.attention, 1);
+  await call('read', { view: 'overview' });
+  assert.equal((await call('read', { view: 'overview', overviewView: 'arbitrary' })).isError, true);
+  assert.equal((await call('read', { view: 'settings', overviewView: 'attention' })).isError, true);
+  assert.deepEqual(paths, ['overview?page=2&view=attention', 'overview?page=1']);
+});
+
 test('events never certifies zero loss while the independent journal is unavailable', async t => {
   const call = await connect(t, async () => ({ workspaceId: 'w', epoch: 'one', lost: 0,
     gap: false, more: false, operations: [], durability: 'unavailable' }));

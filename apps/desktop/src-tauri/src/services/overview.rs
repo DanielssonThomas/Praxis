@@ -1,6 +1,6 @@
 use crate::models::overview::{
     DailyDispatchReceipt, DailyDispatchRequest, DailyPlanView, OverviewPageRequest,
-    OverviewProjection,
+    OverviewProjection, OverviewView,
 };
 use crate::models::workflow_error::{WorkflowError, WorkflowErrorCode};
 use crate::services::host_http::{HostClient, read_json, transport_error};
@@ -112,10 +112,13 @@ async fn request(
     authorization: Option<HeaderValue>,
     page: Option<&OverviewPageRequest>,
 ) -> Result<OverviewProjection, WorkflowError> {
-    let mut request = client.request(host, Method::GET, PATH)?;
-    if let Some(page) = page {
-        request = request.query(&[("page", page.page)]);
-    }
+    let first = OverviewPageRequest {
+        page: 1,
+        view: Some(OverviewView::Active),
+    };
+    let mut request = client
+        .request(host, Method::GET, PATH)?
+        .query(page.unwrap_or(&first));
     if let Some(header) = &authorization {
         request = request.header(AUTHORIZATION, header.clone());
     }

@@ -23,6 +23,7 @@
 
 header { padding: 0.65rem 0.85rem; }
 h2, h3, p, pre, dl, dd { margin: 0; }
+.reason { margin-block-start: 0.4rem; font-size: 0.875rem; }
 
 .ticket, pre, .identity {
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
