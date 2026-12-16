@@ -114,6 +114,23 @@ pub(crate) struct DailyDispatchReceipt {
 #[serde(deny_unknown_fields)]
 pub(crate) struct OverviewPageRequest {
     pub(crate) page: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) view: Option<OverviewView>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum OverviewView {
+    Active,
+    Attention,
+    History,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+pub(crate) struct OverviewCounts {
+    active: u32,
+    attention: u32,
+    history: u32,
 }
 
 #[derive(Deserialize, Serialize, Type)]
@@ -121,6 +138,8 @@ pub(crate) struct OverviewProjection {
     panes: Vec<OverviewPane>,
     association: OverviewAssociation,
     page: OverviewPage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    counts: Option<OverviewCounts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sources: Option<OverviewSources>,
 }
@@ -150,6 +169,8 @@ pub(crate) struct OverviewPage {
 #[derive(Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OverviewPane {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
     task: TaskSummary,
     session: SessionSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -375,6 +396,28 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn overview_view_request_and_counts_survive_ipc() {
+        let payload = json!({
+            "panes": [], "page": {"number": 1, "count": 1}, "association": {"available": true},
+            "counts": {"active": 0, "attention": 14, "history": 2}
+        });
+        let response: OverviewProjection = serde_json::from_value(payload.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(response).unwrap()["counts"],
+            payload["counts"]
+        );
+        for view in ["active", "attention", "history"] {
+            let request = json!({"page": 2, "view": view});
+            let decoded: OverviewPageRequest = serde_json::from_value(request.clone()).unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap(), request);
+        }
+        assert!(
+            serde_json::from_value::<OverviewPageRequest>(json!({"page": 1, "view": "arbitrary"}))
+                .is_err()
+        );
+    }
+
+    #[test]
     fn overview_retains_explicit_source_health_and_accepts_older_hosts() {
         let mut payload = serde_json::json!({
             "panes": [], "page": {"number": 1, "count": 1}, "association": {"available": true}
@@ -413,6 +456,7 @@ mod tests {
     #[test]
     fn the_overview_bridge_preserves_the_codex_identity_and_control_reason() {
         let mut incoming = json!({
+            "reason": "The worker needs review.",
             "task": {"id": "task_fixture", "title": "Fixture task"},
             "session": {"id": "session_fixture", "taskId": "task_fixture"},
             "ticket": "task_fixture",
@@ -427,6 +471,7 @@ mod tests {
         let pane = serde_json::from_value::<OverviewPane>(incoming.clone()).unwrap();
         let outgoing = serde_json::to_value(pane).unwrap();
         assert_eq!(outgoing["worker"], incoming["worker"]);
+        assert_eq!(outgoing["reason"], incoming["reason"]);
         assert_eq!(outgoing["control"], incoming["control"]);
 
         incoming.as_object_mut().unwrap().remove("worker");

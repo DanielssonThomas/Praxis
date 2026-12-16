@@ -6,6 +6,9 @@
       <p class="ticket">{{ pane().ticket }}</p>
     }
     <h2>{{ sessionName() }}</h2>
+    @if (pane().reason; as reason) {
+      <p class="reason">{{ reason }}</p>
+    }
   </header>
   <div class="terminal">
     @if (terminal().truncated) { <p class="output-notice">Earlier output omitted.</p> }
