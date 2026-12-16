@@ -1,5 +1,62 @@
 # Praxis application operations
 
+## Operator and scoped MCP coverage
+
+This inventory uses [Praxis c6d436d5](https://github.com/DanielssonThomas/Praxis/tree/c6d436d5b46f1266bd6405e295621e7248b287f0) as the baseline. See the [native command map](coverage.md) for per-command ownership and required desktop steps. The [coverage test](../../tests/mcp/operation-coverage.test.mjs) compares the registered commands and generated bindings, the adapter's tool discovery response and the scoped tool definitions. Check runtime grants separately on each installation.
+
+### Full local operator
+
+The Windows stdio adapter exposes the following tools under one full local operator grant. Entries prefixed with `read` name the view on the read tool. Entries prefixed with `write` name an operation on the operate tool, including POST requests that only inspect state. Review the current scope for every operation. A refusal requires correcting the stated cause. After a lost reply, check the owning service before sending a new request.
+
+| Area | Tool or route | Owner, review, evidence and recovery |
+| --- | --- | --- |
+| Host and health | `read:desktop/status`, `read:desktop/system-health`, `operator:state` | Desktop host and System Health return a workspace snapshot, recent decisions and per-source states. Recheck unverified or stale sources after reconnect. |
+| Application views | `operator:read`, `operator:operate` | Check the selected workspace before an action. Pass a named view or action from this table. Read all pages. Treat an unreadable response as an unknown outcome. |
+| Activity | `read:activity`, `write:activity/inspect`, `write:activity/decision`, `operator:operations`, `operator:events` | Inspect request, approval, scope and expiration. Decide once. Confirm the result in Activity and the native owner. Resume the cursor, deduplicate by source and sequence and refresh on any gap. |
+| Manager session | `read:manager/turn`, `write:manager/turn`, `write:manager/reset`, `write:manager/replace` | Use the current generation, stable turn ID and appropriate reset or replacement review. Verify the last frame and conversation history. Reconcile lost turns and stale generations before retrying. |
+| Manager tools | `read:manager/catalog/skills`, `read:manager/catalog/tools`, `write:manager/workflow` | Manager owns discovery and workflow selection. Check current evidence and review a proposed version before publication. Refresh the catalog on drift. |
+| Briefing and ownership | `read:manager/briefing`, `write:manager/briefing/confirm`, `read:manager/dispatcher-transfer`, `write:manager/dispatcher-transfer` | Review the dated proposal or exact owner transfer. Match the receipt with the current plan or active dispatcher. Inspect both owners if a transfer is interrupted. |
+| Prepared assignment | `operator:workers`, `operator:delegate`, `write:manager/delegation`, `operator:follow` | Manager owns selection, scope, approvals, retry and verification. Inspect base, checkout, profile, dependencies and allowed files. Confirm the native run and final verification. A pending approval or queued receipt alone is insufficient. Reuse the submission ID for recovery. |
+| Overview and planning | `read:overview`, `read:overview/daily-plan`, `write:overview/daily-plan/dispatch`, `write:overview/control` | Inspect source availability and the exact session, plan or control. Review dispatch in Activity. Check native delivery and reconcile outstanding control before repeating a command. |
+| Workspaces | `read:workspaces`, `write:workspaces/create`, `write:workspaces/select`, `write:workspaces/onboarding` | Registry owns physical roots and selection. Check the target folder and onboarding decision. Reread selected identity before doing further work. |
+| Discovery | `write:workspaces/discovery`, `write:workspaces/discovery/scan`, `write:workspaces/discovery/cancel`, `write:workspaces/discovery/register` | Review scan scope and each registration. Check progress, cancellation and registered checkouts by ID. Refresh on changed paths or interrupted scans. |
+| Storage | `read:workspaces/storage`, `read:workspaces/storage/review`, `write:workspaces/storage`, `write:workspaces/storage/review` | Storage owner records a bounded pass. Approve only the exact proposed review. Check scan progress and persistently recorded bytes. Continue from the existing observation on reconnect. |
+| Relocation | `write:workspaces/relocation`, `write:workspaces/relocation/plan`, `write:workspaces/relocation/decision`, `write:workspaces/relocation/recover` | Review the destination and current plan. Verify the registry and relocation receipt. Use the recovery operation for an interrupted relocation. |
+| Repository facts | `write:project-knowledge/read`, `write:project-knowledge/refresh`, `write:project-knowledge/confirm` | Review exact workspace, physical checkout and revision. Check the confirmed source digest. Inspect again when the repository changes. |
+| GitHub investigation | `read:provider-investigation`, `write:provider-investigation/decision`, `write:provider-investigation/revoke`, `write:provider-investigation/investigate` | Provider owner verifies principal, repository and consent. Inspect the approved example and receipt. After revocation or principal change require current authorization. |
+| Jira investigation | `read:provider-investigation/jira`, `write:provider-investigation/jira/decision`, `write:provider-investigation/jira/revoke`, `write:provider-investigation/jira/investigate`, `write:provider-investigation/jira/mirror` | Jira owner verifies connection, project and consent. Check exact issue, schema changes and mirror state. Recheck unlinked items against Jira before acting. |
+| Kanban intake | `read:kanban`, `write:kanban/import-preview`, `write:kanban/intake`, `write:kanban/intake-recovery`, `write:kanban/link` | Review provider issue and content before approval. Confirm the held native card and link. Use recovery with the original identity after an uncertain submission. |
+| Kanban execution | `write:kanban/forecast`, `write:kanban/execution` | Review forecast, worker assignment and source authority. Check the exact native card and run. Reconcile holds or mismatched links before dispatch. |
+| Preferences | `read:settings`, `write:settings`, `write:settings/theme` | Settings owner validates the complete edit or theme patch. Review affected fields and verify saved values after reload. Avoid replaying an obsolete document. |
+| Reports | `read:reports`, `write:reports/preferences`, `write:reports/clear` | Reports owns retention and visible metrics. Clearing needs explicit confirmation. Check the returned report and range after reconnect. Never repeat an uncertain clear. |
+
+For `manager/delegation`, inspect `list`, `read_profile` and `telemetry` before changing anything. Use `select_profile` and `select_collaboration` for future work. A standalone `create` can require terminal and Git. A team plan uses `create_collaboration`, `request_collaboration_attempt` and `record_collaboration_entry`. A supported hold can use `request_resume` with reviewed guidance. A settled run may offer `retry_verification`. Review the original run before using `review_reporting` and `settle_reporting` to release only its reporting reservation.
+
+Three host paths have separate handling. Activity exposes `host:activity/operations` through the operations and events tools. The desktop reports its own observations to `host:activity/observe-read` and exchanges pending presentation requests at `host:desktop/presentation`. For those two paths see PAX-146. A scoped client can check an offer's receipt without taking over the desktop exchange.
+
+### Scoped service
+
+The HTTP service grants each operation to eligible principals. Discover available tools with that principal's own client. Missing tools require reviewing its grants and supported backend. Never borrow another client's credentials. On a changed grant reconnect and confirm current scope.
+
+| Role or grant | Scoped tool | Owner, review, evidence and recovery |
+| --- | --- | --- |
+| Task grants | `scoped:inspect_task`, `scoped:inspect_worker`, `scoped:request_action` | Inspect in-scope task and live assignment. Submit granted actions for Activity review with stable submission IDs. Recheck Activity on uncertain transport. |
+| Manager | `scoped:list_workspace_workers`, `scoped:inspect_workspace_worker`, `scoped:inspect_workspace_health`, `scoped:inspect_daily_plan` | Match workspace, session and run. Page through active and historical entries. Treat missing evidence or stale checks as unresolved. Refresh after a change of owner. |
+| Manager control | `scoped:list_worker_reports`, `scoped:request_prepared_worker_review` | Read granted reports and current questions. Request a message, reply or stop for an exact live run. Activity decides. Recheck the native result and acknowledgement separately. |
+| Worker | `scoped:report_worker`, `scoped:capture_checkpoint` | Submit a report for the granted session. Capture a permitted clean or workspace observation. Match receipt, run and source digest. Repeat the original submission only when supported. |
+| Presentation | `scoped:request_desktop_presentation`, `scoped:read_desktop_presentation` | The open desktop handles authorized offers. Read displayed, dismissed, expired or unavailable status. A display receipt gives no approval. Use a new offer after disconnect only by intent. |
+| Storage | `scoped:inspect_workspace_storage`, `scoped:request_workspace_storage_review`, `scoped:read_workspace_storage_review` | Authorized readers inspect stored measurements. Manager requests one bounded pass. Check operator decision and persisted observation after reconnect. |
+| Settings and metrics | `scoped:read_setting`, `scoped:update_setting`, `scoped:inspect_installation_reports` | Apply field and metric grants. Read the resulting preference or aggregate. Check retention, missing metrics and current grant before retry. |
+| Project memory | `scoped:retrieve_memory`, `scoped:record_memory` | Check project permission and evidence. Verify the returned note ID, revision and references. Reread before replacing content. |
+| Skill curation | `scoped:propose_skill`, `scoped:inspect_skill_proposals`, `scoped:list_curated_skills`, `scoped:request_skill_review`, `scoped:decide_skill_proposal`, `scoped:load_curated_skill` | Worker proposes evidence. Curator inspects, requests review and decides an exact revision. Load only a granted published version. Refresh stale proposals and verify publication digest. |
+
+### Remaining client work
+
+- [PAX-129](https://thomasdanielsson03.atlassian.net/browse/PAX-129) covers attachment and reconnect. [PAX-131](https://thomasdanielsson03.atlassian.net/browse/PAX-131) and [PAX-134](https://thomasdanielsson03.atlassian.net/browse/PAX-134) cover independent roles, limits and pairing. A shared operator approval cannot establish reviewer independence.
+- [PAX-127](https://thomasdanielsson03.atlassian.net/browse/PAX-127) and [PAX-132](https://thomasdanielsson03.atlassian.net/browse/PAX-132) require real assignments on distinct clients. [PAX-140](https://thomasdanielsson03.atlassian.net/browse/PAX-140) covers question discovery and reviewed answers. [PAX-141](https://thomasdanielsson03.atlassian.net/browse/PAX-141) covers Manager input recovery.
+- [PAX-133](https://thomasdanielsson03.atlassian.net/browse/PAX-133) covers event visibility. Host journals, native tool metadata and terminal text are different evidence. Check for gaps even when the latest call succeeded.
+- [PAX-145](https://thomasdanielsson03.atlassian.net/browse/PAX-145) covers native diagnostics, Setup and host recovery. [PAX-146](https://thomasdanielsson03.atlassian.net/browse/PAX-146) covers desktop locks, pickers, opening linked issues, read observations and presentation. [PAX-147](https://thomasdanielsson03.atlassian.net/browse/PAX-147) covers updates and export. Keep native confirmations with the operator until their reviewed handoff exists.
+
 ## Diagnosing a host recording failure
 
 When `events` reads `source: "host"`, check `snapshot.durability` and `snapshot.lost` even if the page is empty. Failed writes are counted independently of the current process. The host stores a separate SQLite file beside the operational database with the suffix `.host-gaps.sqlite`. Preserve both databases together when moving or backing up the host.
