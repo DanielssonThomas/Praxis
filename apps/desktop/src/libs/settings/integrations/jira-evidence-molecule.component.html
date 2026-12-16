@@ -20,7 +20,7 @@
           <h5>Questions to resolve</h5>
           <ul>
             @for (question of issue.questions; track $index) {
-              <li><span>{{ question.text }}</span> <code>{{ question.fields.join(", ") }}</code></li>
+              <li class="evidence-field"><span>{{ question.text }}</span> <code>{{ question.fields.join(", ") }}</code></li>
             }
           </ul>
         }
@@ -29,7 +29,7 @@
           @if (issue.fieldsOmitted) { <p>Additional fields exceeded the local evidence limit. See the Jira source.</p> }
           <ul>
             @for (field of issue.fields; track field.id) {
-              <li>
+              <li class="evidence-field">
                 <strong>{{ field.name ?? "Unnamed field" }}</strong> <code>{{ field.id }}</code>
                 <p>{{ field.schema?.type ?? "Schema unknown" }} @if (field.schema?.custom) { · {{ field.schema?.custom }} }</p>
                 @if (field.truncated) {
@@ -59,7 +59,7 @@
           @if (!metadata.pageComplete) { <p>Partial page. More fields may be available.</p> }
           <ul>
             @for (field of metadata.fields; track field.id) {
-              <li>{{ field.name ?? "Unnamed field" }} <code>{{ field.id }}</code> · {{ field.schema?.type ?? "Schema unknown" }}
+              <li class="evidence-field"><span>{{ field.name ?? "Unnamed field" }}</span> <code>{{ field.id }}</code> <span>{{ field.schema?.type ?? "Schema unknown" }}</span>
                 @if (field.required === true) { · Required on create }
               </li>
             } @empty { <li>No create-screen fields returned</li> }
@@ -80,7 +80,7 @@
                 @if (transition.fields.length) {
                   <ul>
                     @for (field of transition.fields; track field.id) {
-                      <li>{{ field.name ?? "Unnamed field" }} <code>{{ field.id }}</code> · {{ field.schema?.type ?? "Schema unknown" }}
+                      <li class="evidence-field"><span>{{ field.name ?? "Unnamed field" }}</span> <code>{{ field.id }}</code> <span>{{ field.schema?.type ?? "Schema unknown" }}</span>
                         @if (field.required === true) { · Required on transition }
                       </li>
                     }
