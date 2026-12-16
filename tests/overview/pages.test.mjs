@@ -58,6 +58,93 @@ function prepare(t, beforeInspect, loadCodex, controlMode = () => "read_only", l
 
 const sessionIds = (projection) => projection.panes.map(({ session }) => session.id);
 
+test("Overview view filters before paging and reports all view counts", async (t) => {
+  const { overview, assignments } = prepare(t, runId =>
+    runId === "run_page_1" ? "failed" : "running");
+  const active = await overview.list(2, "active");
+  assert.deepEqual(active.page, { number: 1, count: 1 });
+  assert.deepEqual(sessionIds(active), assignments.slice(1).map(({ sessionId }) => sessionId));
+  assert.deepEqual(active.counts, { active: 10, attention: 1, history: 0 });
+  const attention = await overview.list(1, "attention");
+  assert.deepEqual(sessionIds(attention), [assignments[0].sessionId]);
+  assert.ok(attention.panes[0].reason);
+});
+
+test("view counts and history include source observations without changing the default", async (t) => {
+  const task = { schemaVersion: 1, id: "task_view_codex", title: "Codex" };
+  const session = { schemaVersion: 1, id: "session_view_codex", taskId: task.id };
+  const assignment = { schemaVersion: 1, taskId: task.id, sessionId: session.id, runtime: "codex", runId: "worker_view_codex" };
+  const snapshot = { schemaVersion: 1, taskId: task.id, sessionId: session.id, status: "completed",
+    output: { availability: "available", text: "done", truncated: false } };
+  const usage = { schemaVersion: 1, id: "usage_worker_view_codex", sessionId: session.id, metering: "unknown", reason: "fixture" };
+  const { overview, register, store } = prepare(t, undefined, async () => [{ assignment, observation: { snapshot, usage } }]);
+  register([]); store.recordTask(task); store.recordSession(session);
+  const history = await overview.list(50, "history");
+  assert.deepEqual(history.counts, { active: 0, attention: 0, history: 1 });
+  assert.deepEqual(history.page, { number: 1, count: 1 });
+  assert.deepEqual(sessionIds(history), [session.id]);
+  assert.deepEqual((await overview.list(1, "active")).panes, []);
+  const original = await overview.list();
+  assert.equal(original.counts, undefined);
+  assert.deepEqual(original.panes, []);
+});
+
+test("view pagination spans multiple pages and idle views clamp", async (t) => {
+  const { overview, assignments, register } = prepare(t);
+  const second = await overview.list(2, "active");
+  assert.deepEqual(second.page, { number: 2, count: 2 });
+  assert.deepEqual(sessionIds(second), [assignments[10].sessionId]);
+  assert.deepEqual(second.counts, { active: 11, attention: 0, history: 0 });
+  register([]);
+  const idle = await overview.list(9, "attention");
+  assert.deepEqual(idle.page, { number: 1, count: 1 });
+  assert.deepEqual(idle.counts, { active: 0, attention: 0, history: 0 });
+  assert.deepEqual(idle.panes, []);
+});
+
+test("view classification keeps unavailable and unresolved control in attention", async (t) => {
+  const { overview, assignments, register } = prepare(t, runId => {
+    if (runId === "run_page_1") throw new Error("offline");
+    return "running";
+  }, undefined, binding => binding.assignment.runId === "run_page_2" ? "automated_write" : "read_only");
+  register(assignments.slice(0, 3));
+  const attention = await overview.list(1, "attention");
+  assert.deepEqual(sessionIds(attention), assignments.slice(0, 2).map(({ sessionId }) => sessionId));
+  assert.deepEqual(attention.counts, { active: 1, attention: 2, history: 0 });
+  assert.ok(attention.panes.every(pane => pane.reason));
+});
+
+test("view counts include worktree projections and honor workspace selection before pagination", async (t) => {
+  const rows = [];
+  const { overview, assignments, register, store } = prepare(t, undefined, undefined, undefined, async () => rows);
+  register([assignments[0]]);
+  const root = await mkdtemp(join(tmpdir(), "praxis-view-workspaces-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const [id, name] of [["workspace_view_a", "a"], ["workspace_view_b", "b"]]) {
+    const folder = join(root, name); await mkdir(folder);
+    const input = { name, root: folder, kind: "personal", mode: "existing" };
+    store.workspaces.register(store.workspaces.beginPreparation(input), { ...input, schemaVersion: 1, id,
+      onboarding: { discovery: "waiting", managerInit: "waiting" } });
+  }
+  store.workspaces.select("workspace_view_a");
+  for (const [i, view, workspace] of [[1, "attention", "workspace_view_a"], [2, "history", "workspace_view_a"], [3, "active", "workspace_view_b"]]) {
+    const task = { schemaVersion: 1, id: `task_view_tree_${i}`, title: `Tree ${i}` };
+    const session = { schemaVersion: 1, id: `session_view_tree_${i}`, taskId: task.id };
+    store.recordTask(task); store.recordSession(session);
+    rows.push({ taskId: task.id, sessionId: session.id, retired: view === "history", managedWorkspace: workspace,
+      overview: { view, reason: `reason ${i}` }, worktree: {}, snapshot: { schemaVersion: 1, taskId: task.id,
+        sessionId: session.id, status: "unknown", output: { availability: "unavailable", reason: "fixture" } } });
+  }
+  const history = await overview.list(1, "history");
+  assert.deepEqual(history.counts, { active: 1, attention: 1, history: 1 });
+  assert.deepEqual(sessionIds(history), ["session_view_tree_2"]);
+  assert.equal(history.panes[0].reason, "reason 2");
+  const attention = await overview.list(1, "attention");
+  assert.deepEqual(sessionIds(attention), ["session_view_tree_1"]);
+  store.workspaces.select("workspace_view_b");
+  assert.deepEqual((await overview.list(1, "active")).counts, { active: 2, attention: 0, history: 0 });
+});
+
 test("Overview source health tracks independent failures, recovery and workspace changes", async (t) => {
   let codexFails = false, worktreesFail = false;
   const task = { schemaVersion: 1, id: "task_health_codex", title: "Codex health" };
@@ -323,6 +410,14 @@ test("Overview paging authenticates before exposing page metadata or validation 
   assert.equal(explicit.status, 200);
   assert.deepEqual((await explicit.json()).page, { number: 1, count: 1 });
   assert.deepEqual((await (await get()).json()).page, { number: 1, count: 1 });
+  for (const name of ["active", "attention", "history"]) {
+    const response = await get(`?view=${name}&page=1`);
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).counts, { active: 0, attention: 0, history: 0 });
+  }
+  for (const suffix of ["?view=other", "?view=active&view=history", "?page=1&view="]) {
+    assert.equal((await get(suffix)).status, 400);
+  }
 
   for (const suffix of ["?page=", "?page=0", "?page=-1", "?page=1.5", "?page=1e1", "?page=4294967296", "?page=1&page=2"]) {
     const invalid = await get(suffix);

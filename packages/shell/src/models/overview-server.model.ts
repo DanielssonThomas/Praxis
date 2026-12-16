@@ -17,6 +17,8 @@ export type WorktreeRegistration = Awaited<ReturnType<HermesWorktreeService["lis
 
 export type LoadWorktrees = () => Promise<readonly WorktreeRegistration[]>;
 
+export type OverviewView = "active" | "attention" | "history";
+
 export interface OverviewPane {
   task: Task;
   session: Session;
@@ -28,6 +30,7 @@ export interface OverviewPane {
   worker?: { runtime: "codex"; runId: string };
   worktree?: WorktreeRegistration["worktree"];
   usageNotice?: string;
+  reason?: string;
 }
 
 export interface OverviewProjection {
@@ -36,6 +39,7 @@ export interface OverviewProjection {
   page: { number: number; count: number };
   sources: { codex: "available" | "unavailable" | "unconfigured";
     worktrees: "available" | "unavailable" | "unconfigured"; observedAt: string };
+  counts?: Record<OverviewView, number>;
 }
 
 export type LoadCodex = () => Promise<readonly { assignment: WorkerAssignment; observation: WorkerObservation }[]>;

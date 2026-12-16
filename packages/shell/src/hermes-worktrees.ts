@@ -1568,8 +1568,20 @@ export class HermesWorktreeService implements TaskDelegation {
             this.lifecycle.find(record.id)?.revision !== observed.revision) continue;
       }
       const retired = this.lifecycle.workload(record, nativeReceipt) === "history";
+      const stopped = nativeReceipt?.runId && nativeReceipt.workerSettled && this.stops.confirmedStop(record, nativeReceipt.runId);
+      const verified = retired && currentResult?.status === "complete" && nativeReceipt?.workerSettled &&
+        nativeReceipt.outcome === "completed" && currentResult.runId === nativeReceipt.runId;
+      const stopPending = Boolean(record.adoption && nativeReceipt?.activeRunId &&
+        !this.stops.runForReview(record, nativeReceipt.activeRunId));
+      const overview = stopped || verified ? { view: "history" as const, reason: stopped ? "The exact worker stop was confirmed." : "The completed attempt was verified." }
+        : stopPending ? { view: "attention" as const, reason: "The worker stop review or request is unresolved." }
+        : record.dispatch === "queued" && record.retention !== "unverified" && nativeReceipt?.status === "running" && nativeReceipt.activeRunId ? { view: "active" as const, reason: "The worker is running." }
+        : record.dispatch === "queued" && record.retention !== "unverified" && nativeReceipt?.status === "ready" ? { view: "active" as const, reason: "The worker is ready for dispatch." }
+        : { view: "attention" as const, reason: nativeReceipt?.status === "todo" ? "The worker is held in todo."
+          : nativeReceipt?.triage?.reason || nativeReceipt?.summary || preparationFailureReason(record)
+            || "The worker needs review or its state cannot be verified." };
       rows.push({ taskId: record.taskId, sessionId: record.sessionId, snapshot: overviewSnapshot(record, nativeReceipt), retired,
-        managedWorkspace: managed ? prior.source.workspaceId : undefined, worktree: {
+        overview, managedWorkspace: managed ? prior.source.workspaceId : undefined, worktree: {
         preparation: record.preparation, retention: record.retention, revision: record.source.revision, branch: record.branch,
         projectReadiness: record.projectReadiness,
         ...(currentResult && { verification: { runId: currentResult.runId, status: currentResult.status, detail: currentResult.detail } }),
