@@ -79,6 +79,8 @@ pub(crate) enum ManagerDelegationRequest {
         dependencies: Vec<String>,
         uncertainties: Vec<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        requires_terminal_git: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         workflow: Option<Box<DelegationWorkflowSelection>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         held_ticket: Option<HeldTicketSelection>,
@@ -348,4 +350,29 @@ pub(crate) struct ManagerDelegationResult {
     changed_paths: Option<Vec<String>>,
     source_identity: Option<String>,
     application: Option<WorkerApplicationReceipt>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ManagerDelegationRequest;
+    use serde_json::json;
+
+    #[test]
+    fn terminal_git_is_an_explicit_optional_delegation_requirement() {
+        let mut input = json!({
+            "kind":"create", "workspaceId":"workspace_fixture", "submissionId":"fixture",
+            "repositoryId":"repo", "checkoutId":"checkout", "base":"refs/heads/main",
+            "objective":"Check the marker", "acceptance":["Review marker"], "ownedPaths":["marker.txt"],
+            "dependencies":[], "uncertainties":[]
+        });
+        for flag in [None, Some(true), Some(false)] {
+            if let Some(value) = flag {
+                input["requiresTerminalGit"] = json!(value);
+            }
+            let request: ManagerDelegationRequest = serde_json::from_value(input.clone()).unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap(), input);
+        }
+        input["requiresTerminalGit"] = json!("true");
+        assert!(serde_json::from_value::<ManagerDelegationRequest>(input).is_err());
+    }
 }

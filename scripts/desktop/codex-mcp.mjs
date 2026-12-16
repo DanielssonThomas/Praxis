@@ -403,6 +403,7 @@ export function createServer(require, open = connectDesktop) {
   register('delegate', 'Request one prepared worker in Activity. Use IDs from workers and a stable submission UUID. Reuse that UUID on recovery. This does not decide the approval.',
     { workspaceId, submissionId: z.uuid(), repositoryId: z.string(), checkoutId: z.string(), base: z.string(),
       objective: z.string().min(1).max(450), acceptance: z.array(z.string()).min(1).max(12),
+      requiresTerminalGit: z.boolean().optional().describe('Set true for tests or commits. Praxis requires a qualified local terminal and Git before approval. Omit for file-only work.'),
       ownedPaths: z.array(z.string()).min(1).max(24), dependencies: z.array(z.string()).default([]),
       uncertainties: z.array(z.string()).default([]), heldTicket: z.strictObject({ board: z.string(), nativeId: z.string() }).optional() },
     false, async (request, args) => {

@@ -211,6 +211,12 @@ test('delegate preserves the exact submission and only requests approval', async
     dependencies: [], uncertainties: [] };
   assert.deepEqual(JSON.parse((await call('delegate', input)).content[0].text), { requestId: 'r' });
   assert.deepEqual(writes, [{ path: 'manager/delegation', body: { kind: 'create', ...input } }]);
+  const gitTask = { ...input, submissionId: crypto.randomUUID(), requiresTerminalGit: true };
+  const review = await call('delegate', gitTask);
+  assert.ok(!review.isError, review.content[0].text);
+  assert.deepEqual(writes[1], { path: 'manager/delegation', body: { kind: 'create', ...gitTask } });
+  assert.ok((await call('delegate', { ...gitTask, requiresTerminalGit: 'yes' })).isError);
+  assert.equal(writes.length, 2);
 });
 
 test('follow exposes Overview source failures with surviving panes and clears on healthy empty refresh', async t => {
