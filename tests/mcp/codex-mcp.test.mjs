@@ -199,6 +199,18 @@ test('each call observes a new host or revoked connection without replay', async
   assert.equal((await read()).isError, true);
 });
 
+test('delegate identifies the request rules for paths and Git refs before submission', async t => {
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const server = createServer(createRequire(import.meta.url), async () => assert.fail('help must be local'));
+  const client = new Client({ name: 'praxis-help', version: '1' });
+  await server.connect(b);
+  await client.connect(a);
+  t.after(() => client.close());
+  const tool = (await client.listTools()).tools.find(item => item.name === 'delegate');
+  assert.match(tool.inputSchema.properties.ownedPaths.description, /trailing slash/i);
+  assert.match(tool.inputSchema.properties.base.description, /refs\/heads/);
+});
+
 test('delegate preserves the exact submission and only requests approval', async t => {
   const writes = [];
   const call = await connect(t, async (path, body) => {
