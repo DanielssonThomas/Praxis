@@ -182,24 +182,40 @@ pub(crate) async fn delegation(
                 StatusCode::CONFLICT => WorkflowErrorCode::Conflict,
                 _ => WorkflowErrorCode::Unavailable,
             };
-            let detail = match reason.as_deref() {
-                Some("profile_required") => {
-                    "Choose a separate file-capable Hermes 0.23.5 profile on the managed dispatcher."
-                }
-                Some("scope_changed" | "invalidated") => {
-                    "The selected workspace, worker profile or approved source changed. Refresh and review the scope again."
-                }
-                Some("invalid_input") => {
-                    "Enter an exact Git ref, explicit acceptance criteria and allowed paths."
-                }
-                Some("collaboration_disabled") => {
-                    "Enable coordinated tasks in Workspace Settings before requesting a role."
-                }
-                _ => "Manager delegation is unavailable. Refresh and retry.",
-            };
+            let detail = delegation_guidance(reason.as_deref());
             Err(WorkflowError::new(kind, detail))
         }
     }
+}
+
+fn delegation_guidance(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("profile_in_use") => {
+            "The current profile is preparing an approved worker. Retry after dispatch or a confirmed failure in Activity."
+        }
+        Some("profile_required") => {
+            "Choose a separate file-capable Hermes 0.23.5 profile on the managed dispatcher."
+        }
+        Some("scope_changed" | "invalidated") => {
+            "The selected workspace, worker profile or approved source changed. Refresh and review the scope again."
+        }
+        Some("invalid_input") => {
+            "Enter an exact Git ref, explicit acceptance criteria and allowed paths."
+        }
+        Some("collaboration_disabled") => {
+            "Enable coordinated tasks in Workspace Settings before requesting a role."
+        }
+        _ => "Manager delegation is unavailable. Refresh and retry.",
+    }
+}
+
+#[test]
+fn profile_selection_explains_safe_retry_after_admission() {
+    let guidance = delegation_guidance(Some("profile_in_use"));
+    assert!(guidance.contains("preparing"));
+    assert!(guidance.contains("after dispatch"));
+    assert!(guidance.contains("Activity"));
+    assert!(!delegation_guidance(Some("untrusted")).contains("untrusted"));
 }
 
 pub(crate) async fn reset(

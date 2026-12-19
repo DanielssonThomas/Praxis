@@ -170,6 +170,7 @@ export class HermesWorktreeService implements TaskDelegation {
   private readonly retention: SettledWorktreeRetention;
   private scanning?: ReturnType<HermesWorktreeService["observe"]>;
   private readonly verifying = new Map<string, Promise<void>>();
+  private readonly admitting = new Set<{ workspaceId: string; identity: string }>();
   private readonly previews = new Map<string, InteractivePreview>();
   private closing = false;
 
@@ -583,6 +584,24 @@ export class HermesWorktreeService implements TaskDelegation {
       { stop: stop?.available === true, message: message?.available === true }) };
   }
 
+  async operatorQuestions(input: import("./worker/questions.js").OperatorQuestions, verify: () => void) {
+    verify();
+    if (input.kind === "questions") return this.questions.operatorPage(input);
+    const lookup = () => {
+      verify();
+      const current = this.questions.operatorScope(input)?.record;
+      if (!current || this.store.sessionControl(current.sessionId)) return;
+      if (!current.adoption) return this.store.managerDelegations.request(current.requestId)?.heldCard ? undefined : current;
+      const held = this.store.ticketIntake.confirmedAdoption(this.board.intakeBoard, current.adoption.card, input.workspaceId);
+      if (current.adoption.card === current.native?.taskId && held?.intakeKey === current.adoption.intakeKey) return current;
+    };
+    const record = lookup();
+    if (!record) return;
+    const review = await this.messages.request(record, input.submissionId, input.runId, input.message, lookup, undefined, input.questionId);
+    return { status: "review_requested" as const, requestId: review.requestId,
+      nextAction: "Inspect this request in Activity. Review the exact question, answer and active run before deciding." };
+  }
+
   readonly requestPreparedWorkerReview: RequestPreparedWorkerReview = async (input, manager, authorize) => {
     const lookup = () => {
       if (this.store.workspaces.snapshot().selected?.id !== input.workspaceId) return;
@@ -591,7 +610,13 @@ export class HermesWorktreeService implements TaskDelegation {
       const record = prepared && this.lifecycle.find(prepared.key)?.record;
       const card = record?.native?.taskId;
       if (!record || !card || record.dispatch !== "queued" || record.source.workspaceId !== input.workspaceId ||
-          record.board !== this.board.worktreeBoard || record.adoption?.card !== card || this.store.sessionControl(record.sessionId)) return;
+          record.board !== this.board.worktreeBoard || this.store.sessionControl(record.sessionId)) return;
+      if (!record.adoption && input.kind === "message" && input.questionId) {
+        const active = this.questions.operatorScope({ workspaceId: input.workspaceId,
+          requestId: record.requestId, runId: input.runId });
+        if (active?.record.id === record.id && !this.store.managerDelegations.request(record.requestId)?.heldCard) return record;
+      }
+      if (record.adoption?.card !== card) return;
       const adoption = this.store.ticketIntake.confirmedAdoption(this.board.intakeBoard, card, input.workspaceId);
       if (adoption?.intakeKey === record.adoption.intakeKey) return record;
     };
@@ -980,6 +1005,13 @@ export class HermesWorktreeService implements TaskDelegation {
     return unresolved.length;
   }
 
+  changingActiveProfile(workspaceId: string, identity?: string): boolean {
+    for (const active of this.admitting) {
+      if (active.workspaceId === workspaceId && active.identity !== identity) return true;
+    }
+    return false;
+  }
+
   async execute(request: Request, expected: string): Promise<RuntimeSessionSnapshot> {
     if (request.action.kind === "task.resume") return this.resumes.execute(request, expected);
     if (request.action.kind === "task.stop") return this.stops.execute(request, expected);
@@ -1005,6 +1037,17 @@ export class HermesWorktreeService implements TaskDelegation {
       if (!resolved) throw uncertain();
       return resolved;
     }
+    const managed = this.managed(request);
+    // Only the live admission depends on the default. A restart, rejection or finished
+    // dispatch must never leave a persisted lock on the next parallel assignment.
+    if (!managed || managed.dailyPlan?.version === 2) return this.dispatchApproved(request, expected);
+    const active = { workspaceId: managed.workspaceId, identity: managed.profile.identity };
+    this.admitting.add(active);
+    try { return await this.dispatchApproved(request, expected); }
+    finally { this.admitting.delete(active); }
+  }
+
+  private async dispatchApproved(request: Request, expected: string): Promise<RuntimeSessionSnapshot> {
     const recorded = this.reconcileDailyDispatch(request, expected);
     if (recorded) {
       await this.grants();

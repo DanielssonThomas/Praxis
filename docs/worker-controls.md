@@ -29,6 +29,12 @@ The current managed Manager can also call `request_prepared_worker_review` when 
 
 ## Reply to an active prepared worker question
 
+The local operator can use `questions` with the selected `workspaceId`, delegation `requestId` and active native `runId` from worker events. A page may contain only progress reports and show no questions. Continue using `nextBefore` as `before` until the cursor disappears. A refused or unavailable read leaves the question state unknown.
+
+Use `request_answer` with those same identifiers, the exact `questionId`, a new submission UUID and a short `message`. Keep that UUID for retries. Inspect the returned review in Activity before deciding. Check the original question and the complete proposed reply, including the acknowledgement instruction. Workers on standalone assignments can receive a reviewed answer to an authenticated question on that run. Other messages and stop reviews still require an eligible adopted card.
+
+Recheck Activity after any interrupted response. A pending review has no delivery receipt. Only `worker_acknowledged` confirms the worker read the reply. If the run ended, inspect its final outcome and any available recovery review. Do not send the answer to a different attempt.
+
 A prepared worker can record a question with `report_worker` on its live attempt. Praxis binds the question to the reporting reservation, workspace, native run and current claim. The Manager finds that attempt with `inspect_workspace_worker` and supplies its exact `workspaceId` and `sessionId` to `list_worker_reports`. The workspace-scoped result contains active questions and their reply states. Older unbound reports retain their original task and session permissions.
 
 The local operator provisions `workerControl` on the existing configured Manager entry in the managed profile's `authority.json`. Follow the [authority file instructions](mcp/README.md#prepared-worker-review) and grant only `message` for the intended workspace. Keep the existing principal, credential digest and unrelated grants. Avoid adding static task or session access for the reporting reservation. For read-only presentation, use the separate `worker_question` presentation grant.

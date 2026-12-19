@@ -124,8 +124,10 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
   const runtime = new HermesWorktreeService(legacy ? enrollment : undefined, authority, database, digest, board,
     legacy ? undefined : workers, workflows, jiraAdmission, proveShared, heldJiraProof);
   const manager = managerDelegationRoutesFromEnv({ workers, workflows, refresh: (workspaceId, planId) => runtime.refreshManaged(workspaceId, planId),
+    changingActiveProfile: (workspaceId, identity) => runtime.changingActiveProfile(workspaceId, identity),
     activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId),
     requestResume: (input, verify) => runtime.requestResume(input, verify),
+    questions: (input, verify) => runtime.operatorQuestions(input, verify),
     reviewHeldTicket: (workspaceId, selection) => runtime.reviewHeldTicket(workspaceId, selection) });
   const approvals = new ApprovalService({ store, loadGrants: async () => grants, runtime: {}, taskDelegation: runtime });
   const server = createServer(async (request, response) => {
@@ -239,6 +241,65 @@ test("preparation diagnostics require proof of no submission and protect uncerta
   assert.doesNotMatch(preparationFailureReason(row), /private/);
 });
 
+test("Manager discovery distinguishes an approved request awaiting reservation from an active worker", async t => {
+  const f = await fixture(t, { workspaceDiscovery: true });
+  const manager = new Client({ name: "approval-observer", version: "1" });
+  t.after(() => manager.close());
+  await manager.connect(new StreamableHTTPClientTransport(new URL(f.mcpUrl), {
+    requestInit: { headers: { authorization: `Bearer ${discoveryToken}` } },
+  }));
+  const list = async (args = {}) => (await manager.callTool({ name: "list_workspace_workers", arguments: args })).structuredContent;
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const { body: { created } } = await f.request(f.payload);
+  assert.ok(!JSON.stringify(await list()).includes(created.requestId));
+  const execute = f.runtime.execute.bind(f.runtime);
+  let observed, absent, history;
+  f.runtime.execute = async (...args) => {
+    absent = !f.store.workerWorktrees.findRequest(created.requestId);
+    observed = await list();
+    history = await list({ view: "history" });
+    return execute(...args);
+  };
+  assert.equal((await approveFixtureRequest(f, created.requestId)).state, "resolved");
+  assert.equal(absent, true);
+  assert.deepEqual(observed.workers, []);
+  assert.equal(observed.admissions?.[0]?.requestId, created.requestId);
+  assert.deepEqual(observed.requestOrder, [created.requestId]);
+  assert.equal(observed.admissions[0].stage, "approved");
+  assert.match(observed.admissions[0].reason, /reservation.*unconfirmed/i);
+  assert.doesNotMatch(JSON.stringify(observed.admissions), /marker\.txt|workLocation|profile|brief|sessionId|branch|checkoutId/);
+  assert.equal(observed.questionAccess.availability, "unavailable");
+  assert.match(observed.questionAccess.reason, /access.*unknown/i);
+  assert.deepEqual(history.admissions, []);
+  const after = await list();
+  assert.deepEqual(after.admissions, []);
+  assert.equal(after.workers[0].sessionId, created.sessionId);
+  assert.equal(after.workers[0].requestId, created.requestId);
+  assert.deepEqual(after.requestOrder, [created.requestId]);
+  assert.notEqual(after.workers[0].stage, "approved");
+  const other = await f.addWorkspace("Other");
+  assert.notEqual(other, f.workspaceId);
+  assert.ok(!JSON.stringify(await list()).includes(created.requestId));
+});
+
+test("Manager discovery pages enrollments newest first without the operator's 30-request limit", async t => {
+  const f = await fixture(t);
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const { body: { created } } = await f.request(f.payload);
+  const initial = f.store.managerDelegations.request(created.requestId);
+  const ids = [created.requestId];
+  for (let i = 1; i <= 42; i++) {
+    const key = hash("discovery-page-" + i);
+    const item = { ...initial, requestId: "event_" + key, taskId: "task_" + key, sessionId: "session_" + key };
+    f.store.managerDelegations.insert(item);
+    ids.unshift(item.requestId);
+  }
+  const page = offset => f.store.managerDelegations.discoveryPage(f.workspaceId, offset, 20);
+  assert.deepEqual([0, 20, 40].flatMap(page), ids);
+  assert.deepEqual(f.store.managerDelegations.discoveryPage("workspace_other", 0, 20), []);
+  assert.equal(f.store.managerDelegations.forWorkspace(f.workspaceId).length, 30);
+});
+
 test("attempt diagnostics distinguish active preparation, submission uncertainty and missing native evidence", async () => {
   const { attemptDetail } = await import("@praxis/mcp");
   assert.match(attemptDetail({ dispatch: "unsubmitted", preparation: "preparing" }), /prepar.*wait/i);
@@ -246,6 +307,103 @@ test("attempt diagnostics distinguish active preparation, submission uncertainty
   const native = { taskId: "t_abcdef01", status: "blocked", runId: "91" };
   assert.match(attemptDetail({ native, retention: "unverified" }), /unavailable.*refresh/i);
   assert.match(attemptDetail({ native, retention: "active" }), /91.*unknown/i);
+});
+
+test("a standalone approved worker can receive exactly one reviewed answer to its own live question", async t => {
+  const f = await fixture(t);
+  const { workspaceId, board } = f;
+  board.intakeBoard = "a".repeat(64);
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const { body: { created } } = await f.request(f.payload);
+  const { requestId, sessionId } = created;
+  assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
+  const { record } = f.store.workerWorktrees.findRequest(requestId);
+  assert.equal(record.adoption, undefined);
+  const card = record.native.taskId;
+  const file = join(record.source.workspaceRoot, "direct-question.fixture");
+  await writeFile(file, "Native board fixture.");
+  let claim = "e".repeat(64), receipt, sends = 0;
+  board.observePreparedWorktrees = () => new Map([[record.id, {
+    taskId: card, status: "running", runId: "41", activeRunId: "41", workerSettled: false, release: false,
+  }]]);
+  board.reviewedMessageClaim = (_target, run) => run === 41 ? { board: file, card, run, claim } : undefined;
+  board.observeReviewedMessage = admission => receipt?.operation === admission.operation ? receipt : undefined;
+  board.triageOwner = {
+    messageCapability: async () => ({ available: true }),
+    appendMessage: async (admission, authorize) => {
+      authorize();
+      sends++;
+      return receipt = { operation: admission.operation, digest: admission.digest, approval: admission.scope.approval,
+        card, run: 41, state: "queued", commentId: 1 };
+    },
+  };
+  const server = createPraxisMcpServer({ store: f.store, grants: f.currentGrants(),
+    managedReporting: true, managedQuestions: f.runtime.questions });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const client = new Client({ name: "standalone-question", version: "1" });
+  t.after(async () => { await client.close(); server.close(); });
+  await client.connect(new StreamableHTTPClientTransport(new URL("http://127.0.0.1:" + server.address().port + "/mcp"),
+    { requestInit: { headers: { authorization: "Bearer " + f.tokenFor(f.profile.name) } } }));
+  const report = async args => (await client.callTool({ name: "report_worker", arguments: {
+    sessionId, occurredAt: new Date().toISOString(), submissionId: "event_" + randomUUID(), ...args,
+  } })).structuredContent;
+  const { event } = await report({ phase: "question", message: "Proceed with the fixture?" });
+  const target = { workspaceId, requestId, runId: "41" };
+  const read = async () => (await f.request({ ...target, kind: "questions" })).body.questions;
+  assert.equal((await read())[0].questionId, event.id);
+  const input = { ...target, kind: "request_answer", submissionId: randomUUID(), questionId: event.id, message: "Use the fixture." };
+  const reply = await f.request(input);
+  assert.equal(reply.status, 200);
+  assert.equal((await read())[0].reviewRequestId, reply.body.requestId);
+  assert.equal((await read())[0].delivery, "unresolved");
+  assert.equal((await f.request({ ...input, submissionId: randomUUID() })).status, 409);
+  assert.equal(sends, 0);
+  const review = await f.approvals.inspect(reply.body.requestId);
+  assert.equal(review.heldTicket, undefined);
+  assert.equal(review.questionReview.nativeId, card);
+  assert.equal(review.questionReview.runId, target.runId);
+  assert.ok(review.questionReview.text.includes(event.id));
+  assert.ok(review.questionReview.text.includes(input.message));
+  const decision = { requestId: review.requestId, approvalId: review.approval.id, decision: "approve" };
+  assert.equal((await f.approvals.decide(decision)).native.status, "queued");
+  await assert.rejects(f.approvals.decide(decision), { code: "already_decided" });
+  assert.equal((await read())[0].delivery, "queued");
+  assert.equal((await f.request({ ...input, submissionId: randomUUID() })).status, 409);
+  await report({ phase: "progress", message: "Read.", replyId: review.requestId });
+  assert.equal((await read())[0].delivery, "worker_acknowledged");
+  assert.equal((await f.request({ ...input, submissionId: randomUUID() })).status, 409);
+  assert.equal((await f.approvals.inspect(review.requestId)).questionReview.acknowledgedRunId, target.runId);
+  const second = await report({ phase: "question", message: "Add another field?" });
+  const latest = (await f.request({ ...target, kind: "questions", limit: 1 })).body;
+  assert.equal(latest.questions[0].questionId, second.event.id);
+  const middle = (await f.request({ ...target, kind: "questions", limit: 1, before: latest.nextBefore })).body;
+  assert.deepEqual(middle.questions, []);
+  const older = (await f.request({ ...target, kind: "questions", limit: 1, before: middle.nextBefore })).body;
+  assert.equal(older.questions[0].delivery, "worker_acknowledged");
+  const pending = await f.request({ ...input, questionId: second.event.id, submissionId: randomUUID() });
+  const pendingReview = await f.approvals.inspect(pending.body.requestId);
+  claim = "f".repeat(64);
+  await assert.rejects(f.approvals.decide({ requestId: pendingReview.requestId,
+    approvalId: pendingReview.approval.id, decision: "approve" }), { code: "invalidated" });
+  assert.deepEqual(await read(), []);
+  assert.equal((await f.request(input)).status, 409);
+  claim = "e".repeat(64);
+  const replace = () => f.request({ ...input, questionId: second.event.id, submissionId: randomUUID() });
+  const fresh = await replace();
+  assert.equal(fresh.status, 200, "a known invalidation before dispatch permits a new review");
+  const freshReview = await f.approvals.inspect(fresh.body.requestId);
+  assert.equal(freshReview.state, "attention");
+  const later = new ApprovalService({ store: f.store, loadGrants: async () => f.currentGrants(),
+    runtime: {}, taskDelegation: f.runtime, now: () => Date.parse(freshReview.expiresAt) + 1 });
+  assert.equal((await later.inspect(freshReview.requestId)).state, "expired");
+  const afterExpiry = await replace();
+  assert.equal(afterExpiry.status, 200, "an expired decision cannot strand a live question");
+  assert.notEqual(afterExpiry.body.requestId, freshReview.requestId);
+  assert.equal((await f.approvals.inspect(afterExpiry.body.requestId)).state, "attention");
+  await assert.rejects(f.approvals.decide({ requestId: freshReview.requestId,
+    approvalId: freshReview.approval.id, decision: "approve" }), { code: "expired" });
+  assert.equal(sends, 1);
 });
 
 test("the Manager discovers exact approved workers without inheriting their reporting grants", { timeout: 30_000 }, async (t) => {
@@ -287,6 +445,8 @@ test("the Manager discovers exact approved workers without inheriting their repo
   assert.deepEqual([row.taskId, row.sessionId, row.cardId], [created.taskId, created.sessionId, record.native.taskId]);
   const inspect = async () => (await call(manager, "inspect_workspace_worker", { sessionId: row.sessionId })).structuredContent;
   const detail = await inspect();
+  assert.equal(detail.questions.access, "not_granted");
+  assert.match(detail.questions.nextAction, /workerControl.*message/);
   const unavailableCard = { kind: "unavailable", resource: "session" };
   const readCard = (sessionId, kanban = f.managedKanban, principal = f.discoveryPrincipal) => {
     const grant = f.currentGrants().find(entry => entry.principalId === f.discoveryPrincipal);
@@ -444,6 +604,10 @@ test("the Manager discovers exact approved workers without inheriting their repo
         }));
         assert.deepEqual(await roster("active"), []);
         assert.deepEqual(await roster("history"), [created.sessionId]);
+        const verified = (await call(replacement, "inspect_workspace_worker", { sessionId: created.sessionId })).structuredContent.worker;
+        assert.equal(verified.currentAction.verification, "complete");
+        assert.deepEqual(verified.currentAction.reviewVerdict, { availability: "unavailable" });
+        assert.doesNotMatch(JSON.stringify(verified.currentAction), /Fixture verified/);
         assert.deepEqual(await visible(), []);
         owner.prepare("UPDATE tasks SET status='blocked' WHERE id=?").run(record.native.taskId);
         assert.deepEqual(await roster("active"), [created.sessionId]);
@@ -487,6 +651,10 @@ test("the Manager discovers exact approved workers without inheriting their repo
         const expected = tuples([created, ...unsubmitted]);
         assert.deepEqual(tuples(overviewPanes.map(({ task, session }) => ({ taskId: task.id, sessionId: session.id }))), expected);
         assert.deepEqual(tuples(active.workers), expected);
+        assert.deepEqual(active.workers.map(({ sessionId }) => sessionId),
+          [unsubmitted[1].sessionId, unsubmitted[0].sessionId, created.sessionId]);
+        assert.deepEqual(active.requestOrder, [unsubmitted[1].requestId, unsubmitted[0].requestId, created.requestId]);
+        assert.equal(active.workers[1].stage, "never_submitted");
         assert.deepEqual(await roster("history"), []);
         for (const { sessionId } of unsubmitted) {
           const pane = overviewPanes.find(({ session }) => session.id === sessionId);
@@ -522,6 +690,14 @@ test("the Manager discovers exact approved workers without inheriting their repo
           assert.equal((await call(replacement, "request_action", { ...submission, kind: "session.stop",
             target: { kind: "session", id: sessionId } })).structuredContent.code, "forbidden");
         }
+        const rotatedToken = randomUUID() + randomUUID();
+        await f.configure([{ principalId: f.discoveryPrincipal, tokenDigest: hash(rotatedToken), taskIds: [], sessions: [], actionKinds: [] }]);
+        await assert.rejects(call(replacement, "list_workspace_workers", {}), /401|unauthorized|authentication|valid Praxis MCP credential/i);
+        const rotated = await connect(rotatedToken, replacementUrl);
+        try {
+          const current = (await call(rotated, "list_workspace_workers", {})).structuredContent;
+          assert.deepEqual(current.requestOrder, active.requestOrder);
+        } finally { await rotated.close(); }
       } finally { owner.close(); }
     } finally { await replacement.close(); }
   } finally {
@@ -1247,6 +1423,42 @@ async function approveFixtureRequest(f, requestId) {
   return f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
 }
 
+test("profile switching waits only for the approved checkout being prepared in this workspace", async t => {
+  const f = await fixture(t);
+  const select = profile => f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile });
+  assert.equal((await select(f.profile.name)).status, 200);
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  const waiting = Promise.withResolvers(), proceed = Promise.withResolvers();
+  f.board.supportsPreparedWorktrees = async () => {
+    const record = f.store.workerWorktrees.findRequest(requestId)?.record;
+    if (record?.dispatch === "unsubmitted") {
+      waiting.resolve();
+      await proceed.promise;
+    }
+    return true;
+  };
+  const approval = approveFixtureRequest(f, requestId);
+  let blocked, clear, same;
+  try {
+    await Promise.race([waiting.promise, approval.then(() => { throw Error("No in-flight approval"); })]);
+    assert.equal(f.runtime.changingActiveProfile("workspace_unrelated", f.second.identity), false);
+    same = await select(f.profile.name);
+    blocked = await select(f.second.name);
+    clear = await select(null);
+  } finally { proceed.resolve(); }
+  const result = await approval;
+  assert.equal(same.status, 200);
+  assert.equal(blocked.status, 409);
+  assert.equal(blocked.body.code, "profile_in_use");
+  assert.match(blocked.body.error, /prepar.*retry.*dispatch/i);
+  assert.equal(clear.status, 409);
+  assert.equal(result.state, "resolved");
+  assert.equal(f.board.submissions.length, 1);
+  assert.equal(f.runtime.changingActiveProfile(f.workspaceId, f.second.identity), false);
+  assert.equal((await select(f.second.name)).status, 200);
+  assert.equal(f.store.managerDelegations.profile(f.workspaceId).name, f.second.name);
+});
+
 test("settled blocked attempt evidence is consistent across Manager Activity and Overview", { timeout: 30_000 }, async (t) => {
   const f = await fixture(t);
   await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
@@ -1439,6 +1651,7 @@ test('a changed installed credential after live observation invalidates the fina
   const list = await f.request({ kind: "list", workspaceId: f.workspaceId });
   assert.equal(list.body.requests.find(r => r.requestId === created.requestId).attemptDetail, pane.output.reason);
   assert.doesNotMatch(pane.output.reason, /127\.0\.0\.1|[A-F0-9]{32}|https?:/i);
+  assert.equal((await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.second.name })).status, 200);
 });
 
 test('competing approvals reserve one bearer; restarted managed service observes the original exact pair and card', { timeout: 30_000 }, async (t) => {
@@ -2382,6 +2595,32 @@ test("the approved held-card dispatch retains its exact adoption when the native
         const recorded = (await workerCall("report_worker", report)).structuredContent;
         assert.equal(recorded.event.details.questionScope.run, Number(activeRunId));
         const questionId = recorded.event.id;
+        const questions = (changes = {}) => f.request({ kind: "questions", workspaceId, requestId, runId: activeRunId, ...changes });
+        const firstQuestions = await questions();
+        assert.equal(firstQuestions.status, 200);
+        assert.equal(firstQuestions.body.runId, activeRunId);
+        assert.equal(firstQuestions.body.sessionId, recovered.sessionId);
+        assert.equal(firstQuestions.body.questions.length, 1);
+        assert.deepEqual(firstQuestions.body.questions[0],
+          { questionId, text: report.message, occurredAt: report.occurredAt, delivery: "unresolved" });
+        assert.ok(!JSON.stringify(firstQuestions.body).includes("boardIdentity"));
+        assert.equal((await questions({ runId: "22" })).status, 409);
+        assert.equal((await questions({ workspaceId: "workspace_other" })).status, 409);
+        assert.equal((await questions({ requestId: "event_unknown" })).status, 409);
+        const answer = { kind: "request_answer", workspaceId, requestId, runId: activeRunId,
+          questionId, submissionId: randomUUID(), message: "Proceed in the reviewed scope." };
+        assert.equal((await f.request({ ...answer, runId: "22" })).status, 409);
+        assert.equal((await f.request({ ...answer, questionId: "event_foreign_question" })).status, 409);
+        const requestedAnswer = await f.request(answer);
+        assert.equal(requestedAnswer.status, 200);
+        assert.equal((await f.request(answer)).body.requestId, requestedAnswer.body.requestId);
+        assert.equal((await f.request({ ...answer, message: "different" })).status, 409);
+        const answerReview = await f.approvals.inspect(requestedAnswer.body.requestId);
+        assert.ok(answerReview.heldTicket.messageReview.text.includes(questionId));
+        assert.ok(answerReview.heldTicket.messageReview.text.includes(answer.message));
+        assert.equal((await f.approvals.decide({ requestId: answerReview.requestId, approvalId: answerReview.approval.id,
+          decision: "deny" })).state, "denied");
+        assert.equal(messageRequests, 1, "operator answer requires a separate approval");
         const read = async () => (await managerCall("list_worker_reports", base)).structuredContent?.reports;
         const reply = (extra = {}) => managerCall("request_prepared_worker_review", { ...base, questionId,
           runId: activeRunId, kind: "message", message: "Proceed with the existing scope.", submissionId: "event_reply_" + randomUUID(), ...extra });
@@ -2430,6 +2669,8 @@ test("the approved held-card dispatch retains its exact adoption when the native
         assert.equal(accepted.event.details.acknowledgesReply, pending.requestId);
         assert.equal((await ack(pending.requestId, { submissionId: "event_retried_question_ack" })).structuredContent.write, "duplicate");
         assert.equal((await read())[0].reply, "worker_acknowledged");
+        assert.equal((await questions()).body.questions[0].delivery, "worker_acknowledged");
+        assert.equal((await f.request(answer)).status, 409, "a prior reply cannot replace the acknowledged one");
         const delivered = await f.approvals.inspect(pending.requestId);
         assert.equal(delivered.native.status, "queued", "The recorded native state still describes the queue receipt.");
         assert.equal(delivered.heldTicket.messageReview.acknowledgedRunId, activeRunId);
@@ -2441,6 +2682,8 @@ test("the approved held-card dispatch retains its exact adoption when the native
         const previousRun = activeRunId;
         activeRunId = "24";
         assert.deepEqual(await read(), []);
+        assert.equal((await questions({ runId: previousRun })).status, 409);
+        assert.deepEqual((await questions()).body.questions, []);
         assert.equal((await ack(pending.requestId)).isError, true);
         assert.equal((await reply()).isError, true);
         activeRunId = previousRun;
