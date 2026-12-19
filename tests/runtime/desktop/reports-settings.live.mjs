@@ -56,7 +56,7 @@ async function fixture(t, managerProfile) {
   const open = async () => {
     app = await startDesktop(join(installed, "usr/bin/praxis-desktop"), { environment });
     assert.equal((await app.handles()).length, 1);
-    await app.waitForText("praxis-host-launch [role=status]", "Local Praxis host ready.");
+    await app.waitForManagerEntry();
     return app;
   };
   return { open, close, settings, database, token, downloads };
@@ -128,7 +128,7 @@ test("packaged Settings edits an existing portable file, rejects invalid setting
   await setInput(app, "[name=managerModel]", "desktop-manager-model");
   await (await app.element("[name=autoPresent]")).click();
   await (await app.element(`${portableForm} button[type=submit]`)).click();
-  await app.waitForText("praxis-settings [role=status]", "Settings saved.");
+  await app.waitForText(`${portableForm} [role=status]`, "Settings saved.");
   assert.equal((await readSettings(settings)).manager.model, "desktop-manager-model");
   assert.equal((await readSettings(settings)).worker.model, "legacy-worker");
   assert.equal((await readSettings(settings)).display.autoPresent, false);
@@ -136,10 +136,10 @@ test("packaged Settings edits an existing portable file, rejects invalid setting
 
   await setInput(app, "[name=managerProfile]", "INVALID PROFILE");
   await (await app.element(`${portableForm} button[type=submit]`)).click();
-  await app.waitForText("praxis-settings [role=status]", /settings.*(valid|check)|Check.*settings/i);
+  await app.waitForText(`${portableForm} [role=status]`, /settings.*(valid|check)|Check.*settings/i);
   assert.equal((await readSettings(settings)).manager.profile, "existing-manager");
   assert.doesNotMatch(await readFile(settings, "utf8"), /INVALID PROFILE|operatorToken|apiKey/);
-  await app.execute("document.querySelector('praxis-settings [role=status]').scrollIntoView({block:'nearest'})");
+  await app.execute("document.querySelector(arguments[0]).scrollIntoView({block:'nearest'})", `${portableForm} [role=status]`);
   await capture(app, "settings-validation-narrow.png");
 
   await close();
@@ -261,7 +261,7 @@ test("packaged Reports charts operational values, scopes export, and clears hist
   await eventually(() => app.execute("return !!document.querySelector('[name=managerProfile]')"),
     "Settings did not load after changing report preferences.");
   await (await app.element(`${portableForm} button[type=submit]`)).click();
-  await app.waitForText("praxis-settings [role=status]", "Settings saved.");
+  await app.waitForText(`${portableForm} [role=status]`, "Settings saved.");
   assert.deepEqual((await readSettings(settings)).reports, persisted);
   await close();
   app = await open();

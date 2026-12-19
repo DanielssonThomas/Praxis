@@ -132,7 +132,21 @@ test("the packaged operator denies, fences and approves exact real Hermes worker
     approved: `article[data-request-id="${manual.requestId}"]`,
     denied: `article[data-request-id="${denied.requestId}"]`,
   };
-  const click = async (selector) => (await desktop.element(selector)).click();
+  const click = async (selector) => {
+    const toggle = selector === selectors.toggle;
+    const opening = toggle && await desktop.execute("return document.querySelector('#activity-toggle').getAttribute('aria-expanded') === 'false'");
+    const button = await desktop.element(selector);
+    await desktop.execute("document.querySelector(arguments[0]).scrollIntoView({block:'center', inline:'nearest'})", selector);
+    await button.click();
+    if (toggle) {
+      await eventually(() => desktop.execute(`
+        const panel = document.querySelector("praxis-activity-panel");
+        return panel && panel.classList.contains("open") === arguments[0] &&
+          panel.getAnimations().every(animation => animation.playState === "finished") &&
+          (panel.getBoundingClientRect().width > 0) === arguments[0];
+      `, opening), "Activity did not finish opening or closing.");
+    }
+  };
   const containing = (selector, text) => desktop.execute(
     "return document.querySelector(arguments[0])?.textContent.includes(arguments[1])",
     selector, text,
@@ -159,21 +173,31 @@ test("the packaged operator denies, fences and approves exact real Hermes worker
     assert.equal(decision?.details.transition.value.approvalId, evaluation?.details.transition.value.approval.id);
   };
   const unlock = async (form, token) => {
-    await (await desktop.element(`form[aria-label="${form}"] input[type="password"]`)).type(token);
-    await click(`form[aria-label="${form}"] button[type="submit"]`);
+    const field = await desktop.element(`form[aria-label="${form}"] input[type="password"]`);
+    await field.click();
+    await field.clear();
+    await field.type(token + enter);
   };
   const launch = async () => {
     desktop = await startDesktop(binary, { environment });
     assert.equal((await desktop.handles()).length, 1);
-    await desktop.waitForText("praxis-host-launch [role=status]", "Local Praxis host ready.");
+    await desktop.waitForManagerEntry();
   };
-  const overview = async () => {
+  const openManualSession = async () => {
+    const attention = 'nav[aria-label="Session views"] button:nth-child(2)';
+    await desktop.waitForText(attention, /Needs attention\s*1/);
+    await click(attention);
+    await shows(selectors.manual, "Session control requires resolution.");
+    await click(`${selectors.manual} button[aria-expanded=false]`);
+  };
+  const overview = async (reopen = false) => {
     const command = await desktop.element('[aria-label="Command"]');
     await command.click();
     await command.type("/o" + enter);
     await desktop.waitForText("h1", "Overview");
     await unlock("Open Overview", operator);
-    await click(`${selectors.manual} button[aria-expanded]`);
+    if (reopen) await openManualSession();
+    else await click(`${selectors.manual} button[aria-expanded]`);
   };
 
   await launch();
@@ -215,6 +239,7 @@ test("the packaged operator denies, fences and approves exact real Hermes worker
   assert.equal(store.eventsOfKind("action.decision").length, 1);
   await click(selectors.toggle);
 
+  await openManualSession();
   await (await desktop.element(`${selectors.manual} textarea`)).type(guidance);
   await click(`${selectors.manual} [data-operation="guide"]`);
   await shows(selectors.manual, "Hermes accepted this guidance for delivery.");
@@ -228,7 +253,7 @@ test("the packaged operator denies, fences and approves exact real Hermes worker
   await desktop.close();
   desktop = undefined;
   await launch();
-  await overview();
+  await overview(true);
   await shows(selectors.manual, "Waiting for Hermes to record guidance.");
   assert.equal((await runtime.inspectAssignment(manual.assignment)).status, "running");
   holds[1].resolve();
