@@ -110,18 +110,72 @@ export function confirmedStartupTimeout(readiness: Worktree["projectReadiness"])
 export function preparationFailureReason(record: Worktree): string | undefined {
   const readiness = record.projectReadiness;
   if (record.dispatch !== "unsubmitted" || record.native || record.adoption || record.result ||
-      record.preparation !== "interrupted" || !readiness ||
-      (readiness.status !== "failed" && readiness.status !== "interrupted")) return;
+      record.preparation !== "interrupted") return;
+  const prefix = "The approved worker has not been submitted to Hermes.";
+  if (readiness?.application?.cleanup === "unverified")
+    return prefix + " Application cleanup is unverified. Check the retained checkout before starting another worker.";
+  if (record.admissionFailure === "expired") return prefix +
+    " The approval expired during preparation before dispatch. Check available capacity and request a new approval.";
+  if (record.admissionFailure === "reporting") return prefix +
+    " Reporting authorization failed before dispatch. Verify the worker connector, profile and reporting grant, then request approval again.";
+  if (!readiness || (readiness.status !== "failed" && readiness.status !== "interrupted")) {
+    if (record.admissionFailure === "scope") return prefix +
+      " The approved scope changed before dispatch. Review the profile and checkout, then request a new approval.";
+    return prefix + " Preparation stopped. The cause is unknown. Check the original approval before requesting a fresh checkout.";
+  }
   const app = readiness.application;
   if (app && app.stage !== "pre_assignment") return;
-  const prefix = "The approved worker has not been submitted to Hermes.";
-  if (app?.cleanup === "unverified")
-    return prefix + " Application cleanup is unverified. Check the retained checkout before starting another worker.";
   const failure = startupFailureDetail(readiness);
   if (failure) return prefix + (confirmedStartupTimeout(readiness) ? " Application startup timed out. " : " ") +
     failure + " Check startup and request a fresh checkout.";
+  const phases = readiness.phases?.filter(p => ["downloads", "install", "lifecycle", "browser", "verification"].includes(p.id));
+  const phase = phases?.reverse().find(p => p.status === "failed" || p.status === "running");
+  const progress = phases?.find(p => p.status === "completed");
   return prefix + (readiness.status === "failed" ? " Project preparation failed." : " Project preparation was interrupted.") +
-    " Review preparation in Overview before requesting a fresh checkout.";
+    (phase ? " Check the " + phase.id + " step." : " The step and cause are unknown.") +
+    (progress ? " Last completed step was " + progress.id + "." : " No completed step is confirmed.") +
+    " Verify the project prerequisites before requesting a fresh checkout.";
+}
+
+// Keep native text out of recovery authority. Only the exact settled run may supply a display hint.
+function displayReason(value?: string) {
+  const text = value?.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim();
+  const sensitive = /(?:bearer|password|passwd|authorization|cookie|secret|credential|token|(?:api|private)[_ -]?key|[a-z0-9_=-]{32,})/i;
+  const location = /(?:[a-z][a-z0-9+.-]*:\/\/|[a-z]:[\\/]|\\\\|(?:^|\s)\/[^/\s]+\/|\S+@\S+\.\S+)/i;
+  if (!text || sensitive.test(text) || location.test(text)) return;
+  return text.slice(0, 320);
+}
+
+export function settledBlock(live: NativeWorktreeObservation) {
+  if (!live.workerSettled || !live.runId || !["blocked", "triage"].includes(live.status)) return;
+  const reason = displayReason(live.triage?.reason ?? live.summary);
+  const endedAt = live.attempts?.find(attempt => attempt.runId === live.runId)?.endedAt;
+  return { ...(reason && { reason }), ...(endedAt && { endedAt }) };
+}
+
+export function attemptDetail(record: Worktree): string | undefined {
+  const { dispatch, preparation, native } = record;
+  if (dispatch === "uncertain") return "Worker submission outcome unknown. Refresh the original request before authorizing another attempt.";
+  if (dispatch === "submitting") return "Submission is in progress. Wait for confirmation before retrying.";
+  if (dispatch === "unsubmitted" && !native && !record.adoption && !record.result) {
+    if (preparation === "preparing") return "Preparing the approved checkout. No submission yet. Wait for preparation to finish.";
+    if (preparation === "ready") return "Checkout prepared. Wait for worker admission before retrying.";
+    return preparationFailureReason(record);
+  }
+  if (!native) return;
+  const offline = record.retention === "unverified";
+  const prefix = offline ? "Current worker state unavailable. Refresh to reconnect. Last confirmed state follows. " : "";
+  if (!["blocked", "triage"].includes(native.status)) return offline ? "Current worker state unavailable. Reconnect and refresh this attempt." : undefined;
+  const run = native.runId ? "Worker run " + native.runId : "Worker (run unknown)";
+  const stage = native.status === "triage" ? " needs triage." : " blocked.";
+  const endedAt = native.blocked?.endedAt;
+  const progress = native.blocked ? " Exit confirmed" + (endedAt ? " at " + endedAt : "") + "." : " Exit is unconfirmed.";
+  const reason = displayReason(native.blocked?.reason);
+  const next = !native.blocked ? " Refresh before deciding."
+    : record.resumeReview?.runId && record.resumeReview.runId === native.runId
+      ? " Review the original run in Manager before requesting a resume."
+      : " Check the assigned steps and resolve the blocker before authorizing another attempt.";
+  return prefix + run + stage + progress + (reason ? " Worker report: " + reason : " Cause unknown. No safe report is available.") + next;
 }
 
 function unsubmitted({ record, approvalState }: WorkerScope) {
@@ -146,9 +200,9 @@ function exactObservation(scope: WorkerScope, live?: NativeWorktreeObservation) 
 
 function blocker(status: string | undefined, live?: NativeWorktreeObservation): WorkspaceWorkerBlocker | undefined {
   if (status !== "triage" && status !== "blocked") return;
-  const reason = (live?.triage?.reason ?? live?.summary)?.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 320);
+  const reason = displayReason(live?.triage?.reason ?? live?.summary);
   if (!live?.workerSettled || !reason) return { availability: "unavailable",
-    action: "Review the exact card in Hermes to establish the blocker and its next action." };
+    action: "Cause unknown. Refresh the original run and check its assigned steps before retrying." };
   return { availability: "observed", kind: live.triage?.blockKind ?? "native_blocked", reason,
     action: live.triage ? "Review the recorded requirements and request Activity approval before resuming the exact attempt."
       : "Review the worker outcome and resolve the blocker before authorizing another action." };
@@ -213,7 +267,7 @@ export function inspectWorkspaceWorker(store: OperationalStore, board: Board, se
     assignment: { requestId: record.requestId, approvalId, approvalState, approvalRecordedAt, ownerBinding: "unbound" },
     currentAction,
     scope: { access: "read_only" }, runtime: { kind: "hermes-kanban", provenance: "unavailable", status: "unknown",
-      reason: preparationFailureReason(record) ?? "The approved worker has not been submitted to Hermes." } };
+      reason: attemptDetail(record) ?? "The approved worker has not been submitted to Hermes." } };
   if (!current.currentOwner && !exactObservation(current, live)) return;
   const observed = runtime(board, current, live);
   currentAction.verification = observed.provenance === "observed" && observed.runId &&

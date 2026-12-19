@@ -13,7 +13,7 @@ function installJiraFixture({ adf, dual = false }) {
   const now = "2026-01-01T00:00:00.000Z";
   const modes = { bearer: { issues: [], consent: null }, atlassian_mcp: { issues: [], consent: null } };
   let connection = "bearer";
-  window.jiraFixture = { operations: [], decisions: [] };
+  window.jiraFixture = { operations: [], decisions: [], intakes: 0 };
   const observation = {
     id: "20004", key: "FIX-4", url: "https://fixture.atlassian.net/browse/FIX-4", observedAt: now,
     project: { id: "10120", key: "FIX", name: "Fixture project" }, issueType: { id: "10131", name: "Delivery" },
@@ -39,6 +39,12 @@ function installJiraFixture({ adf, dual = false }) {
   window.__TAURI_INTERNALS__ = {
     async invoke(command, args) {
       switch (command) {
+        case "kanban_import_preview":
+          return { url: observation.url, issueId: observation.id, title: "Test import", revision: "a".repeat(64),
+            explicit: [], inferred: [], missing: ["How should the numeric field be used?"] };
+        case "kanban_intake":
+          window.jiraFixture.intakes++;
+          return { status: "pending", receiptId: "fixture" };
         case "host_status": return { stage: "ready", nodeVersion: "24.22.3", managerConnection: "connected", deviceOperator: true };
         case "read_settings": throw { code: "unavailable", message: "Settings fixture" };
         case "set_jira_mirror_enabled": mirrorEnabled = args.enabled; return view();
@@ -98,6 +104,14 @@ test("Jira Settings shows scoped on-device approval, sourced field evidence and 
   await values.getByText("0", { exact: true }).waitFor();
   await values.getByText("false", { exact: true }).waitFor();
   await capture(page, "settings-jira-investigation");
+  await panel.getByRole("button", { name: "Preview import: FIX-4" }).click();
+  const preview = panel.getByRole("region", { name: "Import preview" });
+  assert.ok(await preview.getByRole("button", { name: "Confirm held ticket" }).isDisabled());
+  assert.match(await preview.innerText(), /Acceptance Criteria heading.*Read issue FIX-4.*Preview import/is);
+  assert.equal(await page.evaluate(() => window.jiraFixture.intakes), 0);
+  await preview.getByRole("button", { name: "Confirm held ticket" }).scrollIntoViewIfNeeded();
+  await capture(page, "settings-jira-import-repair");
+  await preview.getByRole("button", { name: "Decline" }).click();
   await panel.getByRole("button", { name: "Revoke Jira approval" }).click();
   await panel.getByText("Revoked", { exact: true }).waitFor();
   assert.equal(await values.count(), 0);

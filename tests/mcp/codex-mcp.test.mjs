@@ -164,6 +164,46 @@ test('hide credentials while preserving usage counts', () => {
   assert.doesNotMatch(JSON.stringify(result), /secret|sensitivevalue/);
   assert.equal(result.inputTokens, 123);
 });
+test('state distinguishes the scope of health checks, connection loss and recovery', async t => {
+  let state = 'ready', checkedAt = 1700000000, active = false;
+  const call = await connect(t, async path => {
+    if (path === 'desktop/system-health') return { checks: [
+      { id: 'manager', state, checkedAt }, { id: 'workers', state: 'ready', checkedAt },
+      ...['provider', 'worktrees', 'repositories'].map(id => ({ id, state: 'unverified', checkedAt })),
+      { id: 'sync', state: 'stale', checkedAt, observedAt: 1600000000, raw: 'private' },
+    ] };
+    if (path === 'manager/delegation') return { workspaceId: 'w', availability: 'ready',
+      requests: active ? [{ requestId: 'r', stage: 'running' }] : [] };
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'activity/operations') return { workspaceId: 'w', operations: [] };
+    if (path === 'activity') return [];
+    return {};
+  });
+  const read = async () => JSON.parse((await call('state')).content[0].text);
+  const idle = await read();
+  assert.equal(idle.status, 'degraded');
+  assert.equal(idle.checks[2].checkedAt, checkedAt);
+  assert.match(idle.checks[2].evidence, /Manager/);
+  assert.match(idle.checks[3].evidence, /board/i);
+  assert.match(idle.checks[4].evidence, /24/);
+  for (const check of idle.checks.filter(row => row.state === 'unverified')) assert.ok(check.nextAction);
+  assert.equal(idle.checks[5].observedAt, 1600000000);
+  assert.doesNotMatch(JSON.stringify(idle), /private/);
+  checkedAt++;
+  assert.equal((await read()).fingerprint, idle.fingerprint, 'a newer check time alone is not a state change');
+  active = true;
+  state = 'unavailable';
+  const outage = await read();
+  assert.equal(outage.checks[0].state, 'unavailable');
+  assert.match(outage.checks[0].nextAction, /Manager/);
+  assert.equal(outage.checks[2].state, 'unverified');
+  state = 'ready';
+  const restored = await read();
+  assert.equal(restored.checks[0].state, 'ready');
+  assert.equal(restored.recentAttemptCounts.running, 1);
+  assert.equal(restored.checks[2].state, 'unverified');
+});
+
 test('state exposes failed attempts, health warnings and operation outcomes', async t => {
   const call = await connect(t, async path => {
     if (path === 'desktop/system-health') return { checks: [{ id: 'provider', state: 'unverified' }] };
@@ -199,6 +239,37 @@ test('each call observes a new host or revoked connection without replay', async
   assert.equal((await read()).isError, true);
 });
 
+test('a dropped Manager stream explains exact status recovery without leaking the prompt', async () => {
+  let posts = 0;
+  const request = operator(1234, 'private-operator', async () => {
+    posts++;
+    throw new Error('transport failed');
+  });
+  await assert.rejects(request('manager/turn', { prompt: 'private prompt', turnId: 'original' }), error => {
+    assert.match(error.message, /manager_turn_status.*original turn ID/);
+    assert.doesNotMatch(error.message, /private/);
+    return true;
+  });
+  assert.equal(posts, 1);
+});
+
+test('Manager status is scoped to the selected workspace and never repeats the prompt', async t => {
+  const requests = [];
+  const call = await connect(t, async (path, body) => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    requests.push({ path, body });
+    return { turnId: 'original', runId: 'run_one', status: 'running', nextAction: 'Inspect the same turn again.' };
+  });
+  const target = { workspaceId: 'w', turnId: 'original' };
+  assert.ok((await call('manager_turn_status', { ...target, workspaceId: 'other' })).isError);
+  assert.ok((await call('manager_turn_status', { ...target, prompt: 'new input' })).isError);
+  const result = await call('manager_turn_status', target);
+  assert.ok(!result.isError, result.content[0].text);
+  assert.equal(JSON.parse(result.content[0].text).runId, 'run_one');
+  assert.deepEqual(requests, [{ path: 'manager/turn', body: { kind: 'inspect_turn', turnId: 'original' } }]);
+  assert.ok((await call('manager_turn_status', { ...target, turnId: 'changed' })).isError);
+});
+
 test('delegate preserves the exact submission and only requests approval', async t => {
   const writes = [];
   const call = await connect(t, async (path, body) => {
@@ -211,6 +282,12 @@ test('delegate preserves the exact submission and only requests approval', async
     dependencies: [], uncertainties: [] };
   assert.deepEqual(JSON.parse((await call('delegate', input)).content[0].text), { requestId: 'r' });
   assert.deepEqual(writes, [{ path: 'manager/delegation', body: { kind: 'create', ...input } }]);
+  const gitTask = { ...input, submissionId: crypto.randomUUID(), requiresTerminalGit: true };
+  const review = await call('delegate', gitTask);
+  assert.ok(!review.isError, review.content[0].text);
+  assert.deepEqual(writes[1], { path: 'manager/delegation', body: { kind: 'create', ...gitTask } });
+  assert.ok((await call('delegate', { ...gitTask, requiresTerminalGit: 'yes' })).isError);
+  assert.equal(writes.length, 2);
 });
 
 test('follow exposes Overview source failures with surviving panes and clears on healthy empty refresh', async t => {
@@ -238,6 +315,28 @@ test('follow exposes Overview source failures with surviving panes and clears on
   const invalid = await read();
   assert.equal(invalid.status, 'degraded');
   assert.doesNotMatch(JSON.stringify(invalid), /private diagnostic/);
+});
+
+test('the exact blocked attempt carries one diagnostic through state, follow and worker events', async t => {
+  const attemptDetail = 'Worker run 95 blocked. Cause unknown. Review the evidence before requesting another attempt.';
+  const call = await connect(t, async (path, body) => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'kanban') return { selectedWorkspaceId: 'w', tasks: [] };
+    if (path === 'overview?page=1') return { page: { number: 1, count: 1 }, panes: [] };
+    if (path === 'activity/operations') return { workspaceId: 'w', operations: [] };
+    if (path === 'manager/delegation') {
+      const item = { requestId: 'r', taskId: 't', sessionId: 's', stage: 'blocked', attemptDetail };
+      return body.kind === 'telemetry'
+        ? { workspaceId: 'w', ...item, runId: '95', events: [], more: false, status: 'observed' }
+        : { workspaceId: 'w', availability: 'ready', requests: [item] };
+    }
+    if (path === 'activity') return [];
+    return {};
+  });
+  const read = async (tool, args) => JSON.parse((await call(tool, args)).content[0].text);
+  assert.equal((await read('follow', { taskId: 't' })).workers.items[0].reason, attemptDetail);
+  assert.equal((await read('state', {})).latestAttempts[0].reason, attemptDetail);
+  assert.equal((await read('events', { workspaceId: 'w', requestId: 'r' })).snapshot.reason, attemptDetail);
 });
 
 test('follow reports blocked reasons beyond the first page and missing observations', async t => {

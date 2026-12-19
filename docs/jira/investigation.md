@@ -10,6 +10,10 @@ If the desktop already has a managed Jira connection and Atlassian is signed in 
 
 Review the project ID, issue key and **On this device** processing before approving the read. Choose **Read exact issue**, review the evidence and open the held import preview. Before confirming, Praxis checks the selected workspace folder, unchanged issue evidence and immutable issue ID. It reconnects to Atlassian to check the current sign-in before persistence. Revoked or changed approvals, workspaces, sites and accounts require review. The verified source and explicit criteria go to the held card. Unfamiliar fields and ambiguous or rich evidence remain visible with the Jira observation and import preview. The held import uses the existing native readback and replay checks. Mirror settings are independent of this read-only connection.
 
+## When confirmation is disabled
+
+Praxis imports only explicit requirements. A custom field called **Acceptance Criteria** may still need interpretation. If the preview has no explicit requirements, put the verified criteria under an **Acceptance Criteria** heading in the Jira description. Use the heading style in Jira or a Markdown heading when editing through a client. Return to Settings, choose **Read issue** for the same key, then **Preview import**. Check the title, issue ID and every line before choosing **Confirm held ticket**. If the source changed, review a fresh preview. Confirmation saves a held card. Dispatch requires its own review.
+
 ## Approved reads and evidence
 
 - **Exact issue** reads one approved issue with field names and schemas. Praxis checks the returned issue and project. It preserves bounded ADF and other nonempty custom field values, including unrecognized fields, with field IDs and the issue source. An explicit requirements heading can establish intent. An unfamiliar or conflicting field can raise a question for the operator. [Jira issues API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/), [Atlassian Document Format](https://developer.atlassian.com/cloud/jira/platform/apis/document/structure/)

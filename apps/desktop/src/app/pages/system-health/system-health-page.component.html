@@ -53,7 +53,11 @@
           <p>Last sync {{ row.observedAt * 1000 | date:'medium' }}</p>
         }
         <p>{{ row.impact }}</p>
-        <p>{{ row.state === 'ready' ? 'No action needed.' : row.action }}</p>
+        @if (row.state === 'ready' && time() - row.checkedAt > 180) {
+          <p>Run checks to confirm current availability.</p>
+        } @else {
+          <p>{{ row.state === 'ready' ? 'No action needed.' : row.action }}</p>
+        }
       </section>
     }
   </div>

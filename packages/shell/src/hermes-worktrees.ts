@@ -9,16 +9,16 @@ import type { RuntimeSessionSnapshot, SessionId, TaskId } from "@praxis/contract
 import { HermesKanban, KanbanError, ticketIntakeBody } from "@praxis/kanban";
 import type { KanbanTask, ReviewedWorkerRuntime } from "@praxis/kanban";
 import type { TicketExecutionRequest } from "@praxis/kanban/http";
-import { startupFailureDetail, mcpAuthoritySchema, preparationFailureReason } from "@praxis/mcp";
+import { attemptDetail, settledBlock, startupFailureDetail, mcpAuthoritySchema } from "@praxis/mcp";
 import type { RequestPreparedWorkerReview } from "@praxis/mcp";
-import { observeWorkerScope } from "./worker/scope.js";
+import { observeWorkerScope, ReportingAdmissionError } from "./worker/scope.js";
 import { preparedView } from "./worker/overview.js";
 import { rejectRedirects } from "./git-layout.js";
 import { parseSettings, readSettings, settingsPath, type ProjectPreparationMode, type Settings } from "@praxis/settings";
 import { ManagerCollaborationError, OperationalStore, workerDispatchScope as scope, WorkspaceRegistryError } from "@praxis/state";
 import type { CollaborationAttemptScope, CollaborationEntry, CollaborationHandoff, HeldJiraAdmission, ManagedDelegation, WorkerArchiveRequest } from "@praxis/state";
 import { z } from "zod";
-import { confirmedTaskApproval, delegationRequest, taskActionRequest } from "./task-approval.js";
+import { confirmedTaskApproval, delegationRequest, taskActionRequest, taskApprovalStatus } from "./task-approval.js";
 import type { DelegationRequest } from "./models/task-approval.model.js";
 import { canRetryVerification, localDelegationActor } from "./manager/delegation.js";
 import type { HeldTicketSelection } from "./manager/delegation.js";
@@ -74,7 +74,8 @@ class HeldJiraRefusal extends ApprovalError {
 }
 
 const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-const invalidated = () => new ApprovalError("invalidated", "The approved Hermes worktree scope changed. A new request is required.");
+class ScopeChanged extends ApprovalError {}
+const invalidated = () => new ScopeChanged("invalidated", "The approved Hermes worktree scope changed. A new request is required.");
 export function preparationFailure(readiness: NonNullable<Allocation["projectReadiness"]>): Error {
   const detail = startupFailureDetail(readiness);
   if (detail) return new ApprovalError("invalidated", detail + " Start a newly authorized worker session for a fresh checkout.");
@@ -138,19 +139,19 @@ function overviewSnapshot(record: Allocation, live: NativeEvidence): RuntimeSess
   const view = snapshot(record, live);
   if (record.dispatch === "unsubmitted" && !record.native && !record.adoption) {
     return { ...view, status: "unknown", output: { availability: "unavailable",
-      reason: preparationFailureReason(record) ?? "The approved worker has not been submitted to Hermes." } };
+      reason: attemptDetail(record) ?? "The approved worker has not been submitted to Hermes." } };
   }
   if (!live || live.taskId !== record.native?.taskId) {
     if (!record.native || record.retention === "removed") return view;
+    const lastBlock = record.native.blocked && record.retention === "unverified" ? attemptDetail(record) : undefined;
     return { ...view, status: "unknown", output: { availability: "unavailable",
-      reason: "The current native state is unavailable. Reconnect to Hermes and refresh this attempt." } };
+      reason: lastBlock ?? "The current native state is unavailable. Reconnect to Hermes and refresh this attempt." } };
   }
   if (live.status === "blocked" || live.status === "triage") {
-    const reason = live.triage?.reason || live.summary;
-    const maxLength = 3_000;
-    return { ...view, status: "blocked", output: reason
-      ? { availability: "available", text: reason.slice(0, maxLength), truncated: reason.length > maxLength }
-      : { availability: "unavailable", reason: "Review the " + live.status + " card in Hermes to determine the next action." } };
+    const detail = attemptDetail(record) ?? "The worker is blocked. Refresh this attempt before deciding.";
+    return { ...view, status: "blocked", output: record.native.blocked?.reason
+      ? { availability: "available", text: detail, truncated: record.native.blocked.reason.length >= 320 }
+      : { availability: "unavailable", reason: detail } };
   }
   if ((live.status === "done" || live.status === "archived") && !live.workerSettled) {
     return { ...view, status: "unknown", output: { availability: "unavailable",
@@ -291,21 +292,25 @@ export class HermesWorktreeService implements TaskDelegation {
     try {
       const managed = this.managed(request);
       if (!managed || this.store.workspaces.snapshot().selected?.id !== managed.workspaceId) return;
+      const record = this.lifecycle.findRequest(request.requestId)?.record;
+      const detail = record?.board === this.board.worktreeBoard && record.taskId === managed.taskId &&
+        record.sessionId === managed.sessionId ? attemptDetail(record) : undefined;
       const scope = {
         workspace: managed.workspaceId, repository: managed.repositoryId, checkout: managed.checkoutId,
         base: managed.base, revision: managed.revision, profile: managed.profile.name,
         provider: managed.profile.provider, model: managed.profile.model, ownedPaths: managed.ownedPaths,
+        ...(detail && { attemptDetail: detail }),
       };
-      const record = this.lifecycle.findRequest(request.requestId)?.record;
       const held = managed.heldCard;
       const nativeId = record?.board === this.board.worktreeBoard && record.taskId === managed.taskId
         && record.sessionId === managed.sessionId ? record.native?.taskId : undefined;
-      const intake = held?.board === this.board.intakeBoard
+      const intake = held && held.board === this.board.intakeBoard
         ? this.store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId) : undefined;
       const ticket = nativeId ?? (held && intake?.intakeKey === held.intakeKey ? held.card : undefined);
-      if (!ticket || this.store.ticketIntake.forecastScope(this.board.intakeBoard, this.board.worktreeBoard,
+      if (!ticket || !this.board.intakeBoard || this.store.ticketIntake.forecastScope(this.board.intakeBoard, this.board.worktreeBoard,
         ticket, managed.workspaceId) !== "selected") return { scope };
-      const forecast = this.store.ticketForecasts.history({ board: this.board.forecastBoard, cardId: ticket }).at(-1);
+      const forecast = this.board.forecastBoard
+        ? this.store.ticketForecasts.history({ board: this.board.forecastBoard, cardId: ticket }).at(-1) : undefined;
       const cost = forecast?.cost;
       return {
         scope,
@@ -950,7 +955,9 @@ export class HermesWorktreeService implements TaskDelegation {
   }
 
   private approval(request: Request, scopeDigest: string) {
-    if (!confirmedTaskApproval(this.store, request.requestId, scopeDigest)) throw invalidated();
+    const status = taskApprovalStatus(this.store, request.requestId, scopeDigest);
+    if (status === "expired") throw new ApprovalError("expired", "The approval expired during preparation before dispatch. Request a new approval.");
+    if (!status) throw invalidated();
   }
 
   private qualifyCollaborationBoard(workspaceId: Allocation["source"]["workspaceId"], current: CollaborationAttemptScope): number {
@@ -1141,7 +1148,7 @@ export class HermesWorktreeService implements TaskDelegation {
       let reportingFailure: ApprovalError | undefined;
       const authorizeClaim = () => {
         try { confirmReporting?.(); } catch {
-          reportingFailure = new ApprovalError("invalidated", "The reporting credential or grant changed. Verify the worker connector and request approval again.");
+          reportingFailure = new ReportingAdmissionError("invalidated", "The reporting credential or grant changed. Verify the worker connector and request approval again.");
           throw reportingFailure;
         }
         const admission = this.finalAdmission(request, record.taskId);
@@ -1197,7 +1204,10 @@ export class HermesWorktreeService implements TaskDelegation {
           authorizeClaim();
           submitting = this.lifecycle.advance(state, { dispatch: "submitting" });
         }
-      } catch { throw reportingFailure ?? invalidated(); }
+      } catch (error) {
+        if (error instanceof ApprovalError && error.code === "expired") throw error;
+        throw reportingFailure ?? invalidated();
+      }
       if (!submitting) throw invalidated();
       state = submitting;
       let receipt;
@@ -1226,6 +1236,9 @@ export class HermesWorktreeService implements TaskDelegation {
       this.lifecycle.releaseReporting(record.requestId);
       const projectReadiness = state.record.projectReadiness;
       const stopped = this.lifecycle.advance(state, { preparation: "interrupted", retention: "unverified",
+        ...(error instanceof ReportingAdmissionError && { admissionFailure: "reporting" as const }),
+        ...(error instanceof ScopeChanged && { admissionFailure: "scope" as const }),
+        ...(error instanceof ApprovalError && error.code === "expired" && { admissionFailure: "expired" as const }),
         ...(projectReadiness?.status === "preparing"
           ? { projectReadiness: stoppedReadiness(projectReadiness, "interrupted",
             "Project preparation was interrupted. Start a newly authorized worker session for a fresh checkout.") } : {}) });
@@ -1687,7 +1700,8 @@ export class HermesWorktreeService implements TaskDelegation {
     const settled = ["done", "archived"].includes(native.status) || settledFailure || dailyFailure;
     const retention = native.status === "review" ? "review"
       : !settled ? "active" : (record.retention === "active" || record.retention === "unverified") ? "review" : record.retention;
-    if (!save({ native, resumeReview, dispatch: settled ? "settled" : "queued", retention })) return state;
+    const blocked = settledBlock(observed);
+    if (!save({ native: blocked ? { ...native, blocked } : native, resumeReview, dispatch: settled ? "settled" : "queued", retention })) return state;
     onObservation?.(observed);
     if (settled && workerSettled) this.lifecycle.releaseReporting(record.requestId);
     else if (workerSettled && native.status === "blocked" && native.outcome === "failed" && native.runId) {

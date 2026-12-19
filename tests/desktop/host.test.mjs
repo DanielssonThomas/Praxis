@@ -166,6 +166,14 @@ test("PAX-20 real host reads retain redacted failure and recovery in reopened Ac
     assert.equal(await (await observe(retry)).json(),workspaceId);
     if (catalog) skills = [{name:'restored'}];
     else await writeFile(settings,JSON.stringify({...defaultSettings(),projectPreparation:'on_demand',workerApplicationCapacity:3}));
+    if (!catalog) {
+      // Other authenticated requests can move a recovered read beyond the first 50 host events.
+      for (let i = 0; i < 26; i++) {
+        const unrelated = await get('/api/manager/catalog/skills');
+        assert.equal(unrelated.status, 200);
+        await unrelated.arrayBuffer();
+      }
+    }
     const recovered = await get(path);
     assert.equal(recovered.status,200);
     const data = await recovered.json();
@@ -191,18 +199,44 @@ test("PAX-20 real host reads retain redacted failure and recovery in reopened Ac
     method:'POST', headers:{...headers, authorization}, body:JSON.stringify({ workspaceId, source:'host', after, limit:50 }),
   });
   assert.equal((await trace(0, 'Bearer absent')).status, 401);
-  const timeline = await (await trace()).json();
-  const failure = timeline.operations.find(e => e.service === 'settings' && e.outcome === 'failure');
+  const collect = async read => {
+    const events = [];
+    for (let after = 0; ; ) {
+      const { gap, operations, more } = await read(after);
+      assert.equal(gap, false);
+      assert.ok(!more || operations.length > 0, "a nonterminal page must advance");
+      for (const event of operations) {
+        assert.ok(event.sequence > after, "replay repeated or reordered an event");
+        after = event.sequence;
+        events.push(event);
+      }
+      if (!more) return events;
+    }
+  };
+  const timeline = await collect(async after => {
+    const response = await trace(after);
+    assert.equal(response.status, 200);
+    const page = await response.json();
+    assert.equal(page.workspaceId, workspaceId);
+    assert.doesNotMatch(JSON.stringify(page), /INVALID-SETTINGS|fixture-key|Bearer/);
+    if (!after) assert.equal(page.more, true);
+    return page;
+  });
+  const failure = timeline.find(e => e.service === 'settings' && e.outcome === 'failure');
   assert.ok(failure.httpStatus >= 400);
-  assert.ok(timeline.operations.some(e => e.operationId === failure.operationId && e.outcome === 'start'));
-  assert.ok(timeline.operations.some(e => e.service === 'settings' && e.outcome === 'success'));
-  assert.doesNotMatch(JSON.stringify(timeline), /INVALID-SETTINGS|fixture-key|Bearer/);
-  const last = timeline.operations.at(-1).sequence;
+  assert.ok(timeline.some(e => e.operationId === failure.operationId && e.outcome === 'start'));
+  const recovered = timeline.find(e => e.service === 'settings' && e.outcome === 'success' && e.sequence > failure.sequence);
+  assert.ok(recovered && timeline.indexOf(recovered) >= 50, "Settings recovered beyond the first replay page");
+  assert.ok(timeline.some(e => e.operationId === recovered.operationId && e.outcome === 'start'));
+  const last = timeline.at(-1).sequence;
   assert.ok((await (await trace(last)).json()).operations.every(event => event.sequence > last));
   host.stdin.end(); await exit;
   store = new OperationalStore(db);
-  assert.ok(store.activityOperations.hostEvents(workspaceId, 0, 50).operations.some(event => event.sequence === last));
   try {
+    const persisted = await collect(after => store.activityOperations.hostEvents(workspaceId, after, 7));
+    // SQLite returns rows without prototypes. Compare every field against the HTTP representation.
+    assert.deepEqual(persisted.slice(0, timeline.length).map(row => ({ ...row })), timeline);
+    assert.ok(persisted.some(event => event.sequence === last));
     for (const feature of ['manager_skills','preparation_preference']) {
       const records = store.activityOperations.replay({workspaceId,operationId:input(feature).operationId});
       assert.deepEqual(records.map(r => [r.attempt,r.kind,r.details]),[[1,'start',undefined],[1,'failure',{reason:'unavailable'}],[2,'recovery',undefined],[2,'success',undefined]]);
