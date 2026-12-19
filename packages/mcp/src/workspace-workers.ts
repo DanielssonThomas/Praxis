@@ -122,10 +122,15 @@ export const startupFailures = {
   http: "The application exited during the HTTP readiness check.",
 } as const;
 
+export const preparationDeadlineMessage = "The project preparation reached its deadline.";
+
 export function startupFailureDetail(readiness: Worktree["projectReadiness"]): string | undefined {
   const app = readiness?.application;
+  if (!app && readiness?.status === "failed" && readiness.detail === preparationDeadlineMessage)
+    return preparationDeadlineMessage;
   if (readiness?.status !== "failed" || app?.stage !== "pre_assignment" || app.status !== "failed" ||
       app.cleanup !== "closed") return;
+  if (app.detail === preparationDeadlineMessage) return preparationDeadlineMessage;
   if (app.detail === "The exact worker application did not become ready in time.") {
     return "The worker application did not become ready in time.";
   }
@@ -134,7 +139,7 @@ export function startupFailureDetail(readiness: Worktree["projectReadiness"]): s
 
 export function confirmedStartupTimeout(readiness: Worktree["projectReadiness"]): boolean {
   const detail = startupFailureDetail(readiness);
-  return detail !== undefined && !Object.values(startupFailures).some(message => message === detail);
+  return detail !== undefined && detail !== preparationDeadlineMessage && !Object.values(startupFailures).some(message => message === detail);
 }
 
 // Project retained evidence without replaying arbitrary diagnostics or changing the approval ledger.
@@ -157,11 +162,14 @@ export function preparationFailureReason(record: Worktree): string | undefined {
   const app = readiness.application;
   if (app && app.stage !== "pre_assignment") return;
   const failure = startupFailureDetail(readiness);
-  if (failure) return prefix + (confirmedStartupTimeout(readiness) ? " Application startup timed out. " : " ") +
-    failure + " Check startup and request a fresh checkout.";
   const phases = readiness.phases?.filter(p => ["downloads", "install", "lifecycle", "browser", "verification"].includes(p.id));
   const phase = phases?.reverse().find(p => p.status === "failed" || p.status === "running");
   const progress = phases?.find(p => p.status === "completed");
+  if (failure === preparationDeadlineMessage) return prefix + " " + failure +
+    (progress ? " Last completed step was " + progress.id + "." : " No completed step is confirmed.") +
+    " Check available capacity before requesting a fresh checkout.";
+  if (failure) return prefix + (confirmedStartupTimeout(readiness) ? " Application startup timed out. " : " ") +
+    failure + " Check startup and request a fresh checkout.";
   return prefix + (readiness.status === "failed" ? " Project preparation failed." : " Project preparation was interrupted.") +
     (phase ? " Check the " + phase.id + " step." : " The step and cause are unknown.") +
     (progress ? " Last completed step was " + progress.id + "." : " No completed step is confirmed.") +

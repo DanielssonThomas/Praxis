@@ -55,7 +55,9 @@ export type ResumeReview = {
   blockKind: "needs_input" | "transient"; acknowledgedRunId?: string;
 };
 
-export type ApprovalActivity = ActionRequest & { targetName?: string; resumeReview?: ResumeReview; heldTicket?: {
+export type ApprovalActivity = ActionRequest & { targetName?: string; resumeReview?: ResumeReview;
+  questionReview?: { nativeId: string; runId: string; text: string; question: string; acknowledgedRunId?: string };
+  heldTicket?: {
   nativeId: string; title: string; refName: string; revision: string; allowedPaths: string[];
   archiveRunId?: string; verifiedSource?: string; stopRunId?: string;
   messageReview?: { runId: string; text: string; acknowledgedRunId?: string };

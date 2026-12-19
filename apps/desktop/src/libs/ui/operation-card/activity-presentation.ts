@@ -76,7 +76,7 @@ export function activityOperation(card: ActivityCard): OperationStatus {
       detail: `Successor run ${card.resumeReview.acknowledgedRunId} acknowledged the reviewed answer.` };
   }
   if (card.action.kind === "task.message" && state === "resolved" && card.phase.native.status === "queued") {
-    const acknowledgedRun = card.heldTicket?.messageReview?.acknowledgedRunId;
+    const acknowledgedRun = card.questionReview?.acknowledgedRunId ?? card.heldTicket?.messageReview?.acknowledgedRunId;
     if (acknowledgedRun) {
       return { label: "Worker acknowledged", severity: "success", detail: `Worker run ${acknowledgedRun} acknowledged the reviewed answer.` };
     }

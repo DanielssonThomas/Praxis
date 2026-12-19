@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
+import { setImmediate as yieldToHost } from "node:timers/promises";
 import { ApprovalError } from "@praxis/approvals";
 import type { ApprovalActivity, TaskDelegation } from "@praxis/approvals";
 import { contractVersion, eventIdSchema, eventSchema, sessionIdSchema, taskIdSchema, workspaceIdSchema } from "@praxis/contracts";
@@ -36,7 +37,7 @@ import { workerKnowledgeFacts } from "./project-knowledge.js";
 import { prepareProject, stoppedReadiness } from "./project-preparation/index.js";
 import { workerBrowserDirectory } from "./project-preparation/browser.js";
 import { SettledWorktreeRetention } from "./worktree-retention.js";
-import { verifyWorkerApplication } from "./worker-application/index.js";
+import { applicationBudget, verifyWorkerApplication } from "./worker-application/index.js";
 import { readOwnedPreview } from "./worker-application/preview.js";
 import { readAuthoritativeDailyPlan, requireDailyPlanBinding, requireDailyPlanScope } from "./daily-plan/dispatch.js";
 import type { DailyDispatchDraft } from "./daily-plan/models/dispatch.model.js";
@@ -203,14 +204,27 @@ export class HermesWorktreeService implements TaskDelegation {
   }
 
   /** Headless accounting only: no dispatch, verification or checkout cleanup. */
-  collectCompletionActuals() {
-    for (const { record } of this.lifecycle.list()) {
-      if (!record.native || record.board !== this.board.worktreeBoard) continue;
-      const observed = this.board.observePreparedWorktrees([scope(record)]).get(record.id);
-      if (!observed?.board || observed.taskId !== record.native.taskId) continue;
-      for (const { heartbeatAt: _heartbeat, ...interval } of observed.attempts ?? []) {
-        this.store.completionActuals.observe({ schemaVersion: 1, runtime: "hermes", taskId: record.taskId, sessionId: record.sessionId,
-          ticket: { board: observed.board, cardId: observed.taskId }, attemptId: interval.runId, ...interval });
+  async collectCompletionActuals() {
+    const candidates = this.lifecycle.list().filter(({ record }) => record.native && record.board === this.board.worktreeBoard);
+    const batchSize = 8;
+    for (let offset = 0; offset < candidates.length; offset += batchSize) {
+      if (offset > 0) await yieldToHost();
+      if (this.closing) return;
+      const batch = candidates.slice(offset, offset + batchSize);
+      const observations = this.board.observePreparedWorktrees(batch.map(({ record }) => scope(record)));
+      for (const { record } of batch) {
+        let observed = observations.get(record.id);
+        // The native reader can return a partial batch after its own time limit.
+        if (!observed && batch.length > 1) {
+          await yieldToHost();
+          if (this.closing) return;
+          observed = this.board.observePreparedWorktrees([scope(record)]).get(record.id);
+        }
+        if (!observed?.board || observed.taskId !== record.native?.taskId || record.board !== this.board.worktreeBoard) continue;
+        for (const { heartbeatAt: _heartbeat, ...interval } of observed.attempts ?? []) {
+          this.store.completionActuals.observe({ schemaVersion: 1, runtime: "hermes", taskId: record.taskId, sessionId: record.sessionId,
+            ticket: { board: observed.board, cardId: observed.taskId }, attemptId: interval.runId, ...interval });
+        }
       }
     }
   }
@@ -584,6 +598,24 @@ export class HermesWorktreeService implements TaskDelegation {
       { stop: stop?.available === true, message: message?.available === true }) };
   }
 
+  async operatorQuestions(input: import("./worker/questions.js").OperatorQuestions, verify: () => void) {
+    verify();
+    if (input.kind === "questions") return this.questions.operatorPage(input);
+    const lookup = () => {
+      verify();
+      const current = this.questions.operatorScope(input)?.record;
+      if (!current || this.store.sessionControl(current.sessionId)) return;
+      if (!current.adoption) return this.store.managerDelegations.request(current.requestId)?.heldCard ? undefined : current;
+      const held = this.store.ticketIntake.confirmedAdoption(this.board.intakeBoard, current.adoption.card, input.workspaceId);
+      if (current.adoption.card === current.native?.taskId && held?.intakeKey === current.adoption.intakeKey) return current;
+    };
+    const record = lookup();
+    if (!record) return;
+    const review = await this.messages.request(record, input.submissionId, input.runId, input.message, lookup, undefined, input.questionId);
+    return { status: "review_requested" as const, requestId: review.requestId,
+      nextAction: "Inspect this request in Activity. Review the exact question, answer and active run before deciding." };
+  }
+
   readonly requestPreparedWorkerReview: RequestPreparedWorkerReview = async (input, manager, authorize) => {
     const lookup = () => {
       if (this.store.workspaces.snapshot().selected?.id !== input.workspaceId) return;
@@ -592,7 +624,13 @@ export class HermesWorktreeService implements TaskDelegation {
       const record = prepared && this.lifecycle.find(prepared.key)?.record;
       const card = record?.native?.taskId;
       if (!record || !card || record.dispatch !== "queued" || record.source.workspaceId !== input.workspaceId ||
-          record.board !== this.board.worktreeBoard || record.adoption?.card !== card || this.store.sessionControl(record.sessionId)) return;
+          record.board !== this.board.worktreeBoard || this.store.sessionControl(record.sessionId)) return;
+      if (!record.adoption && input.kind === "message" && input.questionId) {
+        const active = this.questions.operatorScope({ workspaceId: input.workspaceId,
+          requestId: record.requestId, runId: input.runId });
+        if (active?.record.id === record.id && !this.store.managerDelegations.request(record.requestId)?.heldCard) return record;
+      }
+      if (record.adoption?.card !== card) return;
       const adoption = this.store.ticketIntake.confirmedAdoption(this.board.intakeBoard, card, input.workspaceId);
       if (adoption?.intakeKey === record.adoption.intakeKey) return record;
     };
@@ -856,7 +894,7 @@ export class HermesWorktreeService implements TaskDelegation {
         const deadline = performance.now() + 85_000;
         const receipt = await verifyWorkerApplication({ lifecycle: this.lifecycle, workerId: record.id,
           capacity, stage: "post_work", sourceIdentity, authorize, progress: () => {},
-          budget: (maximum) => Math.max(1, Math.min(maximum, deadline - performance.now())),
+          budget: applicationBudget(deadline, "preview"),
           preview: { signal: controller.signal, ready: resolveReady },
         });
         return receipt.cleanup === "closed";
@@ -1542,7 +1580,7 @@ export class HermesWorktreeService implements TaskDelegation {
         const application = await verifyWorkerApplication({
           lifecycle: this.lifecycle, workerId: record.id, capacity: (await readSettings(settingsPath()).catch(() => undefined))?.workerApplicationCapacity ?? 2,
           stage: "post_work", sourceIdentity: source.fingerprint, authorize,
-          budget: (limit) => Math.max(1, Math.min(limit, deadline - performance.now())),
+          budget: applicationBudget(deadline, "verification"),
           progress: (receipt) => remember({ application: receipt }),
         });
         await authorize();
