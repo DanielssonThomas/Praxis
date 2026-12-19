@@ -10,10 +10,10 @@ const instructions: Record<DesktopAction, [string, string, string, string?]> = {
   inspect_setup: ["Setup readiness", "Check local tools, worker and Manager. Share only the readiness result.", "Check setup"],
   retry_host: ["Retry local host", "Restart a failed local host. The request is confirmed after a fresh readiness check.", "Retry local host"],
   export_system_health: ["Export redacted diagnostics", "In System health, run checks and choose Export redacted diagnostics. Choose the file yourself. Only the save status is shared.", "Open System health", "health"],
-  hermes_recovery: ["Hermes recovery", "Review the recovery upgrade in System health. If available, install it there.", "Open System health", "health"],
+  hermes_recovery: ["Hermes recovery", "Check the upgrade status only, or open System health to review and install the upgrade there.", "Check recovery", "health"],
   apply_setup: ["Apply setup", "Review your local settings, then confirm the changes in Setup. Share only the result.", "Open Setup", "setup"],
   pick_hermes_worker_destination: ["Choose a worker folder", "Choose the destination in Setup. The folder and its path stay private.", "Open Setup", "setup"],
-  setup_model_catalog: ["Check available models", "Select a provider and load models in Setup. Share whether the list is live or cached.", "Open Setup", "setup"],
+  setup_model_catalog: ["Check available models", "In Setup, select a provider and choose Refresh models. Share whether the list is live or cached.", "Open Setup", "setup"],
   test_setup_connection: ["Test the provider connection", "Choose a provider and test its connection in Setup. Sign-in details stay on this computer.", "Open Setup", "setup"],
   open_setup_provider_page: ["Open provider page", "Choose the provider link in Setup to open it in your browser. The client cannot choose a URL.", "Open Setup", "setup"],
   setup_codex_sign_in: ["Sign in to Codex", "Start or repair sign-in in Setup. Complete authentication yourself. Only the outcome is shared.", "Open Setup", "setup"],
@@ -52,11 +52,15 @@ export class DesktopRequestOrganism {
     void poll();
   }
 
-  protected async reviewRequest() {
+  protected async reviewRequest(upgrade = false) {
     const item = this.item();
     if (!item || this.disabled() || !this.review.arm(item)) return;
     try {
       switch (item.action) {
+        case "hermes_recovery":
+          if (upgrade) await this.navigation.navigate("health");
+          else await this.desktop.reviewHermesRecovery();
+          break;
         case "setup_environment": await this.desktop.setupEnvironment(); break;
         case "host_diagnostics": await this.desktop.hostDiagnostics(); break;
         case "inspect_setup": await this.desktop.inspectSetup(); break;

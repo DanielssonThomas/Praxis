@@ -33,10 +33,10 @@ A completed exchange only confirms the supplied outcome. For example, `needs_set
 | `setup_environment` | Check environment | Operating system |
 | `inspect_setup` | Check setup | Ready or needs setup |
 | `export_system_health` | Run health checks and choose the export file | Saved or cancelled |
-| `hermes_recovery` | Review the available recovery upgrade | Available, unavailable or ready |
+| `hermes_recovery` | Select **Check recovery** for status only, or **Open System health** and choose **Install recovery upgrade** there | Available, unavailable or ready |
 | `pick_hermes_worker_destination` | Choose a destination | Selected or cancelled |
 | `apply_setup` | Confirm local settings in Setup | Applied or needs setup |
-| `setup_model_catalog` | Load the provider's models | Live or cached |
+| `setup_model_catalog` | Choose a provider and select **Refresh models** in Setup | Live or cached |
 | `test_setup_connection` | Test the connection locally | Connected, needs credential, needs sign-in or unavailable |
 | `setup_codex_sign_in` | Complete sign-in in Setup | Signed in, needs sign-in or cancelled |
 | `open_setup_provider_page` | Choose a supported provider link | Opened |

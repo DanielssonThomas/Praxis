@@ -109,11 +109,13 @@ export class DesktopBridge {
   readonly pickHermesWorkerDestination = (archiveFor: string | null) =>
     this.review.run("pick_hermes_worker_destination", () => commands.pickHermesWorkerDestination(archiveFor),
       result => result.status === "error" ? "failed" : result.data ? "selected" : "cancelled");
+  readonly reviewHermesRecovery = () => this.review.run("hermes_recovery", () => commands.hermesRecovery(false),
+    result => result.status === "ok" ? result.data : "failed");
   readonly hermesRecovery = (approved: boolean) => approved ?
     this.review.run("hermes_recovery", () => commands.hermesRecovery(approved),
       result => result.status === "ok" ? result.data : "failed") : commands.hermesRecovery(false);
-  readonly setupModelCatalog = (input: Parameters<typeof commands.setupModelCatalog>[0]) =>
-    this.review.run("setup_model_catalog", () => commands.setupModelCatalog(input),
+  readonly setupModelCatalog = (input: Parameters<typeof commands.setupModelCatalog>[0], explicit = false) =>
+    !explicit ? commands.setupModelCatalog(input) : this.review.run("setup_model_catalog", () => commands.setupModelCatalog(input),
       result => result.status === "error" || !result.data.models.length ? "failed" : result.data.live ? "live" : "cached");
   readonly testSetupConnection = (input: Parameters<typeof commands.testSetupConnection>[0]) =>
     this.review.run("test_setup_connection", () => commands.testSetupConnection(input),

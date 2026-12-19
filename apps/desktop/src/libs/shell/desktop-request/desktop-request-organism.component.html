@@ -11,6 +11,9 @@
     </div>
     <div class="buttons">
       <button type="button" class="primary" [disabled]="disabled() || review.busy()" (click)="reviewRequest()">{{ copy[2] }}</button>
+      @if (request.action === "hermes_recovery") {
+        <button type="button" [disabled]="disabled() || review.busy()" (click)="reviewRequest(true)">Open System health</button>
+      }
       <button type="button" [disabled]="review.busy()" (click)="review.decline(request)">Decline request</button>
     </div>
   </aside>

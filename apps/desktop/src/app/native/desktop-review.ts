@@ -135,6 +135,9 @@ export class DesktopReview {
     else return execute();
     try {
       const result = await execute();
+      // Setup keeps polling the original attempt if a status or cancel request was lost.
+      // A late response from an earlier poll cannot settle a newer sign-in.
+      if (continuation && (result.status !== "ok" || this.signIn?.claim !== claim)) return result;
       const stage = result.status === "ok" ? result.data.stage : "failed";
       if (result.status === "ok" && (stage === "preparing" || stage === "pending") && result.data.attempt !== null) {
         this.signIn = { claim, attempt: result.data.attempt };
@@ -145,6 +148,7 @@ export class DesktopReview {
       }
       return result;
     } catch (error) {
+      if (continuation) throw error;
       this.signIn = undefined;
       await this.finish(claim, "interrupted");
       throw error;

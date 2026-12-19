@@ -32,6 +32,10 @@ function initialize(action) {
         }
         return { ...request };
       }
+      if (command === "hermes_recovery") {
+        ops.push(args.approved ? "installed" : "checked");
+        return window.recoveryStatus;
+      }
       if (command === "setup_environment") {
         ops.push(command);
         return { os: "windows", architecture: "x64", hostDirectory: "private-host-path" };
@@ -59,6 +63,18 @@ test("the desktop waits for local review and returns only the native environment
   assert.equal(events[2].outcome, "windows");
   assert.doesNotMatch(JSON.stringify(events), /private-host/);
 });
+
+for (const status of ["ready", "unavailable", "available"]) {
+  test("desktop request reports recovery " + status + " without installing anything", async t => {
+    const page = await open(t, mobile, "desktop-recovery-" + status, "#/overview", { initialize, initializeArg: "hermes_recovery" });
+    await page.evaluate(value => { window.recoveryStatus = value; }, status);
+    await page.locator("praxis-desktop-request button.primary").click({ timeout: 5000 });
+    await page.waitForFunction(() => window.nativeOperations.some(op => op.kind === "finish"), undefined, { timeout: 3000 });
+    const events = await page.evaluate(() => window.nativeOperations);
+    assert.deepEqual(events.map(x => x.kind ?? x), ["begin", "checked", "finish"]);
+    assert.equal(events.at(-1).outcome, status);
+  });
+}
 
 test("a conflicting native outcome is never shown as a confirmed receipt", async t => {
   const page = await open(t, mobile, "desktop-conflict", "#/overview", { initialize, initializeArg: "setup_environment" });
