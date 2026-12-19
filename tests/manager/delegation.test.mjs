@@ -343,6 +343,73 @@ async function pairedFixture(t) {
   return { ...f, access, admin, pair };
 }
 
+async function heldClientFixture(t, requirements) {
+  const f = await pairedFixture(t);
+  const title = "Independent review of the original held task";
+  const board = f.board.intakeBoard = "fixture-intake-board";
+  const nativeId = "t_aabb1234";
+  const { id } = f.store.ticketIntake.reserve(board,
+    { workspaceId: f.workspaceId, requestId: "intake-paired", title, requirements });
+  assert.ok(f.store.ticketIntake.bind(id, nativeId, true));
+  f.board.readIntake = (_key, expected) => ({ nativeId, status: "blocked", started: false, assignee: null,
+    task: { id: "task_original_held", title }, contentMatches: expected?.title === title && expected.body === requirements });
+  f.board.triageOwner = { preparedCapability: async () => ({ available: true }) };
+  const planner = await f.pair("Planner", ["read", "execute"]);
+  const reviewer = await f.pair("Reviewer", ["read", "approve"]);
+  const response = await planner.send({ ...f.payload, heldTicket: { board, nativeId } });
+  return { ...f, planner, reviewer, response, original: { title, body: requirements } };
+}
+
+test("paired independent review includes the exact original held card outside the instructions", async t => {
+  const f = await heldClientFixture(t, "Original requirements. Check the draft before dispatch.");
+  assert.equal(f.response.status, 200);
+  const inspect = { kind: "inspect", requestId: f.response.requestId };
+  const reviewed = await f.reviewer.send(inspect);
+  assert.deepEqual(reviewed.originalTicket, f.original);
+  assert.equal((await f.planner.send(inspect)).originalTicket, undefined);
+  assert.equal((await f.reviewer.send({ ...inspect, kind: "follow" })).originalTicket, undefined);
+  assert.doesNotMatch(JSON.stringify(await f.reviewer.send({ kind: "discover" })), /Original requirements/);
+  // The host and the fixture use separate connections to this ledger.
+  const ledger = Object.getPrototypeOf(f.store.ticketIntake);
+  const current = ledger.confirmedAdoption;
+  t.mock.method(ledger, "confirmedAdoption", function (...args) {
+    const record = current.apply(this, args);
+    return { ...record, original: { ...record.original, requirements: "Changed after review." } };
+  });
+  const changed = await f.reviewer.send(inspect);
+  assert.equal(changed.status, 409);
+  assert.doesNotMatch(JSON.stringify(changed), /Changed after review/);
+  assert.equal((await f.reviewer.send({ ...inspect, kind: "decide", approvalId: reviewed.approvalId, decision: "approve" })).status, 409);
+  assert.equal(f.board.submissions.length, 0);
+});
+
+test("paired approval adopts only the reviewed ticket and exact instructions once after a lost response", async t => {
+  const f = await heldClientFixture(t, "Original requirements. Check the draft before dispatch.");
+  const requestId = f.response.requestId;
+  const reviewed = await f.reviewer.send({ kind: "inspect", requestId });
+  const input = { kind: "decide", requestId, decision: "approve", approvalId: reviewed.approvalId };
+  f.board.triageOwner.checkoutIdentity = async () => "a".repeat(16) + ":" + "b".repeat(32);
+  f.board.prepareHeldCardAdoption = async (operation, scope) => ({ operation, scope, digest: "d".repeat(64) });
+  const sent = [];
+  f.board.adoptPreparedWorktree = async ({ scope }) => {
+    sent.push({ title: scope.title, body: scope.body, instructions: scope.instructions, card: scope.card });
+    return { uncertain: "The test discarded the native response." };
+  };
+  assert.equal((await f.reviewer.send(input)).state, "uncertain");
+  assert.equal((await f.reviewer.send(input)).status, 409);
+  assert.deepEqual(sent, [{ ...reviewed.originalTicket, instructions: reviewed.workerBrief, card: reviewed.scope.nativeId }]);
+  assert.deepEqual(f.board.submissions, []);
+});
+
+test("paired delegation rejects hidden private held requirements before saving or charging", async t => {
+  const f = await heldClientFixture(t, "Run this.\nAPI_KEY=private-fixture");
+  assert.equal(f.response.status, 400);
+  assert.equal(f.response.stage, "preflight");
+  assert.doesNotMatch(JSON.stringify(f.response), /private-fixture/);
+  assert.equal((await f.planner.send({ kind: "discover" })).remaining, 1);
+  assert.equal(f.board.submissions.length, 0);
+});
+
 test("paired clients let only an independent reviewer inspect the exact bounded worker brief", async t => {
   const f = await pairedFixture(t);
   const planner = await f.pair("Planner", ["read", "execute", "approve"]);

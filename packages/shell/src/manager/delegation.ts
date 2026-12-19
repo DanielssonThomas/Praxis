@@ -19,7 +19,7 @@ import { settingsPath } from "@praxis/settings";
 import { workerKnowledgeFacts } from "../project-knowledge.js";
 import { missingPreparedBrowsers } from "../worker-application/index.js";
 import { reviewReporting } from "../worker/reporting-review.js";
-import { clientAccess, ClientAccessError, requireReviewableBrief, requireVisibleScope } from "./client-access.js";
+import { clientAccess, ClientAccessError, pairedTicket, requireReviewableBrief, requireVisibleScope } from "./client-access.js";
 import { operatorQuestions } from "../worker/questions.js";
 import { resumeRequest } from "./resume.js";
 import type { CommitDailyPlanReview, DelegationDependencies } from "./models/delegation.model.js";
@@ -287,6 +287,7 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
       : "Run focused checks and report the observed result for every acceptance criterion, changed paths, commands and evidence. Call the native Kanban completion tool when work and evidence are ready for review.",
   ].join("\n\n");
   if (client) requireReviewableBrief(brief);
+  const originalDigest = client && heldCard ? pairedTicket(store, workspaceId, heldCard).digest : undefined;
   if (await resolveWorkerBase(identity, base) !== revision || !workers?.matches(profile)) {
     throw new DelegationError(409, "scope_changed", "The worker profile or approved Git revision changed. Review the task again.");
   }
@@ -304,7 +305,7 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
     workspaceId, taskId, sessionId, requestId, inputDigest, title: objective, repositoryId: repo, checkoutId: checkout, base,
     revision, checkoutIdentity: hashDelegation(identity), ownedPaths: request.ownedPaths, profile, brief,
     ...(client && { clientRequest: { id: client.id, version: client.version, acceptance: request.acceptance,
-      dependencies: request.dependencies, uncertainties: request.uncertainties } }),
+      dependencies: request.dependencies, uncertainties: request.uncertainties, ...(originalDigest && { originalDigest }) } }),
     ...(request.requiresTerminalGit && { requiresTerminalGit: true }),
     ...(workflow && { workflow }), ...(knowledgeDigest && { knowledgeDigest }), ...(heldCard && { heldCard }),
     ...(daily && { dailyPlan: daily.planned }),
@@ -318,7 +319,8 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
     collaborative?.authorize();
     if (heldCard) {
       const current = heldIntakes?.confirmedAdoption(heldCard.board, heldCard.card, workspaceId);
-      if (current?.intakeKey !== heldCard.intakeKey) {
+      if (current?.intakeKey !== heldCard.intakeKey ||
+          (client && pairedTicket(store, workspaceId, heldCard).digest !== originalDigest)) {
         throw new OperationalStoreError("identity_conflict", "The confirmed held ticket or its admission changed.");
       }
       const { source, revision } = current.original;

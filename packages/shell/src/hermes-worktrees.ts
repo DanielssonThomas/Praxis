@@ -376,6 +376,8 @@ export class HermesWorktreeService implements TaskDelegation {
     if (held && held.board === this.board.intakeBoard) {
       const current = this.store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId);
       if (current?.intakeKey !== held.intakeKey) return;
+      if (managed.clientRequest && fingerprint({ title: current.original.title, body: ticketIntakeBody(current.original) })
+          !== managed.clientRequest.originalDigest) return;
       if (current.original.source?.provider !== "jira") return held.jira ? undefined : current.original;
       const binding = this.heldJiraBinding(managed.workspaceId, held, current, insideClaim, proof);
       if (held.jira && binding && this.matchesJiraReceipt(binding, held.jira)) return current.original;
