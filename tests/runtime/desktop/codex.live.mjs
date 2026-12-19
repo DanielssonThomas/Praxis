@@ -56,7 +56,7 @@ async function enrollment(directory, item, { initial, delivered, marker }) {
     writeFile(join(root, target), initial), writeFile(join(root, guard), verification), writeFile(join(root, "README.md"), readme),
   ]);
   git(root, "init", "--quiet");
-  git(root, "add", "..");
+  git(root, "add", "--", target, guard, "README.md");
   git(root, "-c", "user.name=Praxis Fixture", "-c", "user.email=praxis-fixture@example.invalid", "commit", "--quiet", "-m", "Enrolled source");
   const brief = {
     id: item.task.id, policy, ownedPaths: [target],
@@ -81,7 +81,7 @@ async function enrollment(directory, item, { initial, delivered, marker }) {
 }
 
 async function bundledReview(host, environment, token, ...args) {
-  const child = spawn(join(host, "bin/node"), [join(host, "app/dist/codex-delegation-runner.js"), ...args], {
+  const child = spawn(join(host, "bin/node"), [join(host, "app/dist/codex-delegation/runner.js"), ...args], {
     cwd: host, env: { PATH: process.env.PATH, HOME: process.env.HOME, ...environment },
     stdio: ["pipe", "pipe", "ignore"], signal: AbortSignal.timeout(20_000),
   });
@@ -310,7 +310,7 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
   const output = pane + ' pre[aria-label="Session output"]';
   const status = (value) => eventually(() => desktop.execute(
     "return !!document.querySelector(arguments[0] + ' [data-status=' + arguments[1] + ']');", pane, value,
-  ), "The native Overview did not observe " + value + "..", account ? 115_000 : 20_000);
+  ), "The native Overview did not observe " + value + ".", account ? 115_000 : 20_000);
   await openOverview(true);
   if (provider) {
     await status("running");
