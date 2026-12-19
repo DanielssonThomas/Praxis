@@ -63,7 +63,9 @@ function filteredText(value: string) {
   return value.replace(/\b(?:Bearer|Basic)\s+\S+|praxis_client_[\w-]{43}|(?:sk-|gh[pousr]_|github_pat_|glpat-)[\w-]{20,}/gi, "[redacted]")
     .replace(/\b[\w.-]*(?:password|passwd|token|api[_-]?key|credential|secret|access[_-]?key|private[_-]?key|authorization)["']?\s*[:=].*/gi, "[redacted]")
     .replace(/-----BEGIN [\w ]*PRIVATE KEY-----.*|ssh-(?:rsa|ed25519)\s+\S+|\b[\w+.-]+:\/\/[^\s/]+@/gi, "[redacted]")
-    .replace(/(?:\b[a-z]:[\\/]|\bfile:\/\/|\\\\|~[\\/]|\/(?:home|Users|mnt|var|tmp|root|etc|private|opt|srv|run)\/)\S+/gi, "[local path]")
+    .replace(/(?:\b[a-z]:[\\/]|\bfile:\/\/|\\\\|~[\\/])\S+/gi, "[local path]")
+    // Any local root can hold private data. Preserve relative paths and URL separators.
+    .replace(/(?<![\p{L}\p{N}._%+@/-])(?:\/(?!\/)|(?<!:)\/\/)\S+/gu, "[local path]")
     .replace(/[\p{Cc}\p{Cf}]/gu, " ");
 }
 

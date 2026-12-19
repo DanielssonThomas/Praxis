@@ -401,6 +401,15 @@ test("paired approval adopts only the reviewed ticket and exact instructions onc
   assert.deepEqual(f.board.submissions, []);
 });
 
+test("paired review refuses local path roots outside the usual home directories", async t => {
+  const f = await heldClientFixture(t, "Read /data/private-fixture/message.txt.");
+  assert.equal(f.response.status, 400);
+  assert.equal(f.response.stage, "preflight");
+  assert.doesNotMatch(JSON.stringify(f.response), /private-fixture/);
+  assert.equal((await f.planner.send({ kind: "discover" })).remaining, 1);
+  assert.equal(f.board.submissions.length, 0);
+});
+
 test("paired delegation rejects hidden private held requirements before saving or charging", async t => {
   const f = await heldClientFixture(t, "Run this.\nAPI_KEY=private-fixture");
   assert.equal(f.response.status, 400);
@@ -436,6 +445,8 @@ test("paired clients let only an independent reviewer inspect the exact bounded 
 test("paired reviewers cannot receive local secrets in varied formats or path conventions", async () => {
   const { requireReviewableBrief, requireVisibleScope } = await import("../../packages/shell/dist/manager/client-access.js");
   for (const example of [
+    "/data/private", "Config: /vol/private", "FILE=/media/system/config", "Read (/custom-root/hidden)",
+    "Root /sensitive", "Inspect //host/private/file", "Read /組織/知識.txt", "Use /Volumes/Data/fixture",
     "file:///data/example", "file://local/share/name", "SERVICE_API_KEY=fixture", "export DB_PASSWORD='fake value'", "token: sample",
     '"accessToken": "example"', "Authorization: Basic Zml4dHVyZQ==", "X-Api-Key: sample",
     "postgres://user:fixture@localhost/db", "https://example.test/?access_token=sample",
