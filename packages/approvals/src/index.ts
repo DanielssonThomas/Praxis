@@ -488,12 +488,18 @@ export class ApprovalService {
     const stop = request.action.kind === "task.stop" ? this.#store.workerWorktrees.stopRequest(request.requestId) : undefined;
     const message = request.action.kind === "task.message" ? this.#store.workerWorktrees.messageRequest(request.requestId) : undefined;
     const acknowledgedRunId = message && this.#acknowledgedRun(message, observed);
+    const question = message?.questionId && this.#store.getEvent(message.questionId);
     const workerId = archive?.workerId ?? stop?.workerId ?? message?.workerId;
     const record = workerId ? this.#store.workerWorktrees.find(workerId)?.record : undefined;
     const managed = isPreparedTaskAction(request) && this.#store.managerDelegations.request(record?.requestId ?? request.requestId);
     const held = managed && managed.heldCard;
     const confirmed = held && this.#store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId);
     return { ...observed, ...this.#taskDelegation?.managedForDisplay?.(request), ...(targetName !== undefined && { targetName }),
+      ...(message && question?.kind === "worker.question" && question.subject.kind === "session" &&
+        question.subject.id === record?.sessionId && question.details?.type === "worker_report" && {
+        questionReview: { nativeId: message.card, runId: String(message.run), question: question.details.message,
+          text: message.admission.scope.text, ...(acknowledgedRunId && { acknowledgedRunId }) },
+      }),
       ...(resumeScope && { resumeReview: { role: resumeScope.receiver, runId: String(resumeScope.prior), nativeId: resumeScope.card,
         reason: resumeScope.reason, blockKind: resumeScope.blockKind ?? "needs_input",
         guidance: resume.questionText && resumeScope.answer

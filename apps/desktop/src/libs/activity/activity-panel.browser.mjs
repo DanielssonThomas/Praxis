@@ -115,6 +115,29 @@ test("Activity identifies delegated Codex work in review and after approval", as
   assert.deepEqual(await decisions(page), [{ requestId, approvalId, decision: "approve" }]);
 });
 
+test("Activity shows the standalone worker, question and reviewed answer through acknowledgement", async t => {
+  const page = await openActivity(t, { width: 390, height: 700 }, "activity-worker-answer");
+  const questionReview = { nativeId: "t_11223344", runId: "119", question: "Keep both test cases?",
+    text: "Reply to worker question event_fixture.\n\nKeep both." };
+  const card = { ...pending(), targetName: "Check the regression",
+    action: { kind: "task.message", target: { kind: "task", id: "task_fixture_worker" } }, questionReview };
+  await setFeed(page, card);
+  await unlock(page);
+  await inbox(page).getByRole("button", { name: "Review", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Review request", exact: true });
+  await dialog.waitFor();
+  for (const text of Object.values(questionReview)) {
+    assert.equal(await dialog.getByText(text, { exact: true }).count(), 1, text);
+  }
+  await capture(page, "activity-standalone-question");
+  await dialog.getByRole("button", { name: "Approve once" }).click();
+  await dialog.getByText("Message queued", { exact: true }).first().waitFor();
+  await setFeed(page, { ...card, phase: { state: "resolved", native: { status: "queued" } },
+    questionReview: { ...questionReview, acknowledgedRunId: questionReview.runId } });
+  await dialog.getByText("Worker run 119 acknowledged the reviewed answer.", { exact: true }).waitFor();
+  assert.deepEqual(await decisions(page), [{ requestId, approvalId, decision: "approve" }]);
+});
+
 test("Activity shows the exact message and distinguishes queueing from delivery", async (t) => {
   const page = await openActivity(t, { width: 1120, height: 760 }, "activity-worker-message");
   const note = { runId: "24", text: "Continue the approved work.\nUse the résumé." };

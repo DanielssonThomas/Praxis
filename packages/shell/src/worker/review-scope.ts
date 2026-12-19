@@ -36,10 +36,19 @@ export function selectedWorkerReview<T extends Scope & { manager?: WorkerReviewM
   const event = taskActionRequest(store, request.requestId, action);
   if (!event || workerReviewDigest(event) !== workerReviewDigest(request)) return;
   const record = store.workerWorktrees.find(saved.workerId)?.record;
-  const adoption = record && store.ticketIntake.confirmedAdoption(saved.board, saved.card, saved.workspaceId);
-  if (record && adoption && record.adoption?.intakeKey === adoption.intakeKey && record.adoption.card === saved.card &&
-      record.taskId === request.action.target.id && record.native?.taskId === saved.card &&
-      record.source.workspaceId === saved.workspaceId && record.board === board.worktreeBoard) return { saved, record };
+  if (!record || record.taskId !== request.action.target.id || record.native?.taskId !== saved.card ||
+      record.source.workspaceId !== saved.workspaceId || record.board !== board.worktreeBoard) return;
+  if (record.adoption) {
+    const adoption = store.ticketIntake.confirmedAdoption(saved.board, saved.card, saved.workspaceId);
+    if (adoption?.intakeKey === record.adoption.intakeKey && record.adoption.card === saved.card) return { saved, record };
+    return;
+  }
+  // A standalone delegation has no intake record. Only a scoped question can initiate a reply.
+  if (action !== "task.message" || !("questionId" in saved) || !saved.questionId) return;
+  const managed = store.managerDelegations.request(record.requestId);
+  if (managed && !managed.heldCard && managed.workspaceId === saved.workspaceId && managed.taskId === record.taskId &&
+      managed.sessionId === record.sessionId && managed.repositoryId === record.source.repositoryId &&
+      managed.checkoutId === record.source.checkoutId) return { saved, record };
 }
 
 function readOwnedReviewFile(path: string) {

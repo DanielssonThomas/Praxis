@@ -1,12 +1,23 @@
-import { eventIdSchema, type EventId, type SessionId, type WorkerQuestionScope, type WorkspaceId } from "@praxis/contracts";
+import { eventIdSchema, workspaceIdSchema, type EventId, type SessionId, type WorkerQuestionScope, type WorkspaceId } from "@praxis/contracts";
+import { reviewedWorkerMessageText } from "@praxis/hermes-runtime";
+import { z } from "zod";
 import type { HermesKanban } from "@praxis/kanban";
 import { workerReplyAcknowledgementId, workerReviewGrantDigest } from "@praxis/mcp";
 import type { ManagedQuestionTools, McpGrant } from "@praxis/mcp";
-import { workerDispatchScope, type OperationalStore, type WorkerMessageRequest } from "@praxis/state";
+import { workerDispatchScope, workerReportPageSchema, type OperationalStore, type WorkerMessageRequest } from "@praxis/state";
 import { workerReviewBoardIdentity, workerReviewDigest } from "./review-scope.js";
 import type { ManagerReviewFence } from "./models/review-scope.model.js";
 import { observeContinuation } from "./continuation.js";
 import type { WorkerRecord, MessageClaim } from "./models/questions.model.js";
+
+const target = { workspaceId: workspaceIdSchema, requestId: eventIdSchema,
+  runId: z.string().regex(/^[1-9][0-9]{0,15}$/).refine(run => Number.isSafeInteger(Number(run))) };
+export const operatorQuestions = z.discriminatedUnion("kind", [
+  workerReportPageSchema.extend({ ...target, kind: z.literal("questions") }),
+  z.strictObject({ ...target, kind: z.literal("request_answer"), submissionId: z.uuid(),
+    questionId: eventIdSchema, message: reviewedWorkerMessageText }),
+]);
+export type OperatorQuestions = z.infer<typeof operatorQuestions>;
 
 function questionScope(record: WorkerRecord, claim: Pick<MessageClaim, "card" | "run" | "claim">, boardIdentity: string): WorkerQuestionScope {
   return { workspaceId: record.source.workspaceId, requestId: record.requestId, workerId: record.id,
@@ -64,6 +75,33 @@ export class WorkerQuestions implements ManagedQuestionTools {
     const scope = currentScope();
     if (!scope) return;
     return { scope, current: () => JSON.stringify(currentScope()) === JSON.stringify(scope) };
+  }
+
+  operatorScope(input: Pick<OperatorQuestions, "workspaceId" | "requestId" | "runId">) {
+    const managed = this.store.managerDelegations.request(input.requestId);
+    if (managed?.workspaceId !== input.workspaceId || this.store.workspaces.snapshot().selected?.id !== input.workspaceId) return;
+    const active = this.live(managed.sessionId);
+    if (!active || active.scope.requestId !== input.requestId || active.scope.workspaceId !== input.workspaceId ||
+        String(active.scope.run) !== input.runId) return;
+    return active;
+  }
+
+  operatorPage(input: Extract<OperatorQuestions, { kind: "questions" }>) {
+    const active = this.operatorScope(input);
+    if (!active) return;
+    const { record, scope } = active;
+    const page = this.store.workerReportsFor(record.sessionId, { limit: input.limit, before: input.before });
+    if (!page) return;
+    const questions = page.events.flatMap(({ id, kind, occurredAt, details }) => {
+      if (kind !== "worker.question" || details?.type !== "worker_report" ||
+          !exactWorkerQuestion(this.store, id, record, scope, scope.boardIdentity)) return [];
+      const review = this.store.workerWorktrees.latestQuestionReply(id);
+      return [{ questionId: id, text: details.message, occurredAt, delivery: this.delivery(id),
+        ...(review && { reviewRequestId: review.requestId }) }];
+    });
+    if (JSON.stringify(this.operatorScope(input)?.scope) !== JSON.stringify(scope)) return;
+    return { workspaceId: scope.workspaceId, requestId: scope.requestId, runId: input.runId, sessionId: record.sessionId,
+      nativeId: scope.card, questions, ...(page.nextBefore && { nextBefore: page.nextBefore }) };
   }
 
   private continuation(answer: WorkerMessageRequest) {

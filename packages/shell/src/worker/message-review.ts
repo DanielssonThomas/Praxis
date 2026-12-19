@@ -31,12 +31,14 @@ export class WorkerMessageReview {
     if (!card || !Number.isSafeInteger(run) || run <= 0 || !reviewedWorkerMessageText.safeParse(text).success) throw changed();
     const manager = submitter?.manager;
     const actor = manager?.principalId ?? messageActor;
-    if (questionId && !manager) throw changed();
+    // Both the local operator and a currently authorized Manager must use the same exact question proof.
     const key = digest([record.id, run, submissionId, ...(manager ? [manager] : []), ...(questionId ? [questionId] : [])]);
     const requestId = eventIdSchema.parse(`event_message_${key}`);
     if (questionId) {
       text = `Reply to worker question ${questionId}. After reading the answer, acknowledge it with report_worker (phase progress, replyId ${requestId}).\n\n${text}`;
-      if (!reviewedWorkerMessageText.safeParse(text).success || Buffer.byteLength(text) > 1800) throw changed();
+      if (!reviewedWorkerMessageText.safeParse(text).success || Buffer.byteLength(text) > 1800) {
+        throw new ApprovalError("invalid_input", "Shorten the answer to leave room for the worker acknowledgement instruction.");
+      }
     }
     if (!(await this.board.triageOwner.messageCapability()).available) throw changed();
     const base = this.board.reviewedMessageClaim(workerDispatchScope(record), run);
@@ -57,6 +59,9 @@ export class WorkerMessageReview {
       if (previous.workerId !== record.id || previous.scopeDigest !== scopeDigest ||
           (questionId && this.store.workerWorktrees.latestQuestionReply(questionId)?.requestId !== requestId)) throw changed();
       return { kind: "message" as const, requestId };
+    }
+    if (questionId && !this.canReserveReply(questionId)) {
+      throw new ApprovalError("invalidated", "This question already has a reply request. Inspect its Activity review before retrying.");
     }
     const scope = { ...facts, approval: scopeDigest };
     const saved: WorkerMessageRequest = { requestId, workerId: record.id, workspaceId: record.source.workspaceId,
@@ -87,9 +92,14 @@ export class WorkerMessageReview {
     if (!prior) return true;
     const request = taskActionRequest(this.store, prior.requestId, "task.message");
     if (!request) return false;
-    const decisions = this.store.eventsFor(request.action.id).flatMap(({ details }) => details?.type === "action_lifecycle" &&
-      details.requestId === request.requestId && details.transition.stage === "decision" ? [details.transition.value.kind] : []);
-    if (decisions.length === 1 && decisions[0] === "deny") return true;
+    const stages = this.store.eventsFor(request.action.id).flatMap(({ details }) => details?.type === "action_lifecycle" &&
+      details.requestId === request.requestId && details.actionId === request.action.id ? [details.transition] : []);
+    // Only a refusal before approval can free the question. A lost native receipt remains ambiguous.
+    if (stages.some(stage => stage.stage === "settlement")) return false;
+    const decisions = stages.filter(stage => stage.stage === "decision");
+    const decision = decisions[0]?.value;
+    if (decisions.length === 1 && decision?.scopeDigest === prior.scopeDigest &&
+        (decision.kind === "deny" || decision.kind === "expired" || decision.kind === "invalidated")) return true;
     return decisions.length === 0 && prior.manager !== undefined && !this.managerCurrent?.current(prior.manager, prior.workspaceId, "message");
   }
 
