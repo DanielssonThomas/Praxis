@@ -6,7 +6,7 @@ import { desktopBrowserSuite } from "../../shell/desktop-browser-fixture.mjs";
 const { open, capture } = desktopBrowserSuite();
 const fixture = JSON.parse(await readFile(new URL("../../../../../../tests/jira/fixtures/project-evidence.json", import.meta.url), "utf8"));
 
-function installJiraFixture({ adf, dual = false }) {
+function installJiraFixture({ adf, dual = false, longField = false }) {
   const context = { id: "on-device-workflow-v1", model: null, provider: "local" };
   const workspace = { id: "workspace_fixture", name: "Controlled Jira workspace" };
   const source = { provider: "jira", site: "fixture.atlassian.net" };
@@ -26,6 +26,8 @@ function installJiraFixture({ adf, dual = false }) {
     requirements: [{ fieldId: "customfield_11008", kind: "explicit", text: "Preserve the existing checkout HEAD." }],
     questions: [{ kind: "ambiguous_field", fields: ["customfield_11009"], text: "How should the numeric field be used?" }],
   };
+  if (longField) observation.fields.push({ id: "customfield_" + "1234567890".repeat(10),
+    name: "LongFieldName".repeat(10), schema: { type: "string" }, value: "preserved", truncated: false });
   let mirrorEnabled = true;
   const view = ({ consent, issues } = modes[connection]) => structuredClone({
     mirrorEnabled, mirrorStatus: mirrorEnabled ? "Kanban mirror running" : "Kanban mirror paused.",
@@ -144,4 +146,45 @@ test("Jira Settings keeps scoped credential and existing Atlassian sign-in appro
   assert.equal(await panel.getByRole("option", { name: "Issue transitions" }).count(), 1);
   await connection.selectOption("atlassian_mcp");
   await panel.getByText("Approved", { exact: true }).waitFor();
+});
+
+test("Jira evidence separates labels and identifiers without clipping at narrow and wide widths", async t => {
+  const page = await open(t, { width: 390, height: 700 }, "settings-jira-evidence-layout", "#/settings", {
+    initialize: installJiraFixture, initializeArg: { adf: fixture.original.fields.customfield_11008, longField: true },
+  });
+  await page.getByRole("button", { name: "Manage Jira investigation" }).click();
+  const panel = page.getByRole("region", { name: "Jira investigation" });
+  await panel.getByRole("textbox", { name: "Jira project ID" }).fill("10120");
+  await panel.getByRole("textbox", { name: "Jira issue key" }).fill("FIX-4");
+  await panel.getByRole("button", { name: "Add Jira resource" }).click();
+  await panel.getByRole("radio", { name: "On this device" }).check();
+  await panel.getByRole("button", { name: "Approve Jira reads" }).click();
+  await panel.getByRole("button", { name: "Read issue FIX-4" }).click();
+  await panel.getByText("How should the numeric field be used?", { exact: true }).waitFor();
+  const fields = panel.getByRole("region", { name: "Issue fields" });
+  const longName = "LongFieldName".repeat(10);
+  for (const width of [390, 1200]) {
+    await page.setViewportSize({ width, height: 700 });
+    for (const text of ["How should the numeric field be used?", "Acceptance criteria", longName]) {
+      const label = panel.getByText(text, { exact: true });
+      const geometry = await label.evaluate(element => {
+        const code = element.parentElement.querySelector("code");
+        const a = element.getBoundingClientRect(), b = code.getBoundingClientRect();
+        return { separated: b.top >= a.bottom + 3 || b.left >= a.right + 4,
+          contained: b.left >= 0 && b.right <= document.documentElement.clientWidth &&
+            a.left >= 0 && a.right <= document.documentElement.clientWidth,
+          codeWraps: code.scrollWidth <= code.clientWidth + 1 };
+      });
+      assert.deepEqual(geometry, { separated: true, contained: true, codeWraps: true }, `${width}px: ${text}`);
+    }
+    await fields.getByText("0", { exact: true }).waitFor();
+    await fields.getByText("false", { exact: true }).waitFor();
+    await fields.getByText("Schema unknown", { exact: true }).waitFor();
+    const summary = fields.getByText("Structured field value", { exact: true });
+    await summary.focus();
+    assert.equal(await summary.evaluate(el => document.activeElement === el), true);
+    await page.keyboard.press("Enter");
+    assert.equal(await fields.locator("details[open] pre").count(), 1);
+    await page.keyboard.press("Enter");
+  }
 });

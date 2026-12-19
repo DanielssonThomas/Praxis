@@ -5,7 +5,9 @@ h3, h4, h5, p, ul, pre { margin: 0; }
 h3, h4, h5 { font-size: 1rem; }
 ul { padding-inline-start: 1.1rem; }
 li { margin-block: .25rem; }
-pre, p, code { overflow-wrap: anywhere; }
+pre, p, code, li { overflow-wrap: anywhere; }
+.evidence-field { min-width: 0; }
+.evidence-field > code { display: block; margin-block: .25rem; }
 pre, .value { white-space: pre-wrap; }
 p:has(time) { color: var(--muted); }
 summary { cursor: pointer; }
