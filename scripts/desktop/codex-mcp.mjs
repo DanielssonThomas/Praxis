@@ -57,6 +57,9 @@ export function operator(port, token, send = fetch) {
       });
       raw = (await response.text()).replaceAll(token, '[redacted]');
     } catch {
+      if (route === 'manager/turn' && body?.turnId && !body.intent) {
+        throw new Failure('Manager response unavailable. Use manager_turn_status with the original turn ID before retrying. Outcome unconfirmed.');
+      }
       throw new Failure(route + ' unavailable. Inspect current state before retrying. Outcome unconfirmed.');
     }
     const type = response.headers.get('content-type') ?? '';
@@ -389,6 +392,14 @@ export function createServer(require, open = connectDesktop) {
   register('operations', 'Read recent Activity operations, optionally filtered by operation ID.',
     { operationId: z.string().optional(), ...pagination }, true, async (request, args) =>
       page(await request('activity/operations', { operationId: args.operationId }), args.offset, args.limit));
+  register('manager_turn_status', 'Inspect one regular Manager turn after disconnect without resubmitting. For slow operations use returnAfterAcceptance true in the original manager/turn input and keep the turnId.',
+    { workspaceId, turnId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/) }, true, async (request, args) => {
+      await check(request, args.workspaceId);
+      const result = await request('manager/turn', { kind: 'inspect_turn', turnId: args.turnId });
+      await check(request, args.workspaceId);
+      if (result?.turnId !== args.turnId || !result.status) throw new Failure('No matching Manager turn receipt. Check the original workspace and turn ID.');
+      return result;
+    });
   register('workers', 'Refresh the 30 latest individual prepared worker results. Returns workspace, profile, checkouts, request IDs, stages and verification. Filter by exact taskId.',
     { ...pagination, taskId: z.string().optional() }, true, async (request, args) => {
       const result = await request('manager/delegation', { kind: 'list' });

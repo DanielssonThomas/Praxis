@@ -199,6 +199,37 @@ test('each call observes a new host or revoked connection without replay', async
   assert.equal((await read()).isError, true);
 });
 
+test('a dropped Manager stream explains exact status recovery without leaking the prompt', async () => {
+  let posts = 0;
+  const request = operator(1234, 'private-operator', async () => {
+    posts++;
+    throw new Error('transport failed');
+  });
+  await assert.rejects(request('manager/turn', { prompt: 'private prompt', turnId: 'original' }), error => {
+    assert.match(error.message, /manager_turn_status.*original turn ID/);
+    assert.doesNotMatch(error.message, /private/);
+    return true;
+  });
+  assert.equal(posts, 1);
+});
+
+test('Manager status is scoped to the selected workspace and never repeats the prompt', async t => {
+  const requests = [];
+  const call = await connect(t, async (path, body) => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    requests.push({ path, body });
+    return { turnId: 'original', runId: 'run_one', status: 'running', nextAction: 'Inspect the same turn again.' };
+  });
+  const target = { workspaceId: 'w', turnId: 'original' };
+  assert.ok((await call('manager_turn_status', { ...target, workspaceId: 'other' })).isError);
+  assert.ok((await call('manager_turn_status', { ...target, prompt: 'new input' })).isError);
+  const result = await call('manager_turn_status', target);
+  assert.ok(!result.isError, result.content[0].text);
+  assert.equal(JSON.parse(result.content[0].text).runId, 'run_one');
+  assert.deepEqual(requests, [{ path: 'manager/turn', body: { kind: 'inspect_turn', turnId: 'original' } }]);
+  assert.ok((await call('manager_turn_status', { ...target, turnId: 'changed' })).isError);
+});
+
 test('delegate preserves the exact submission and only requests approval', async t => {
   const writes = [];
   const call = await connect(t, async (path, body) => {
