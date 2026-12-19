@@ -18,7 +18,7 @@ const reads = [
 const writes = [
   'activity/inspect', 'activity/decision', 'manager/delegation', 'manager/turn', 'manager/reset',
   'manager/replace', 'manager/briefing/confirm', 'manager/workflow', 'manager/dispatcher-transfer',
-  'overview/control', 'overview/daily-plan/dispatch', 'settings', 'settings/theme',
+  'overview/control', 'overview/preference', 'overview/daily-plan/dispatch', 'settings', 'settings/theme',
   'reports/preferences', 'reports/clear', 'project-knowledge/confirm', 'project-knowledge/read',
   'project-knowledge/refresh', 'workspaces/create', 'workspaces/select', 'workspaces/onboarding',
   'workspaces/storage', 'workspaces/storage/review', 'workspaces/discovery', 'workspaces/discovery/scan',

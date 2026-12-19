@@ -28,7 +28,8 @@ export class OverviewPreferences {
       : { revision: 0, dismissed: false };
   }
 
-  change(workspaceId: WorkspaceId, requestId: EventId, revision: number, dismissed: boolean, evidence: string): boolean {
+  change(workspaceId: WorkspaceId, requestId: EventId, revision: number, dismissed: boolean, evidence: string,
+    confirm?: () => boolean): boolean {
     if (!workspaceIdSchema.safeParse(workspaceId).success || !eventIdSchema.safeParse(requestId).success
       || !Number.isSafeInteger(revision) || revision < 0 || revision >= Number.MAX_SAFE_INTEGER
       || typeof dismissed !== "boolean" || typeof evidence !== "string" || !/^[0-9a-f]{64}$/.test(evidence)) return false;
@@ -37,11 +38,12 @@ export class OverviewPreferences {
       if (!this.database.prepare("SELECT 1 FROM manager_delegation WHERE workspace_id = ? AND request_id = ?")
         .get(workspaceId, requestId)) return false;
       const current = this.read(workspaceId, requestId);
-      if (current.revision !== revision || current.dismissed === dismissed) return false;
+      if (current.revision !== revision || (current.dismissed === dismissed && (!dismissed || current.evidence === evidence))
+          || (confirm && !confirm())) return false;
       const result = this.database.prepare(`INSERT INTO overview_preferences (workspace_id, request_id, revision, dismissed, evidence)
         VALUES (?, ?, 1, ?, ?) ON CONFLICT(workspace_id, request_id) DO UPDATE SET
         revision = overview_preferences.revision + 1, dismissed = excluded.dismissed, evidence = excluded.evidence
-        WHERE overview_preferences.revision = ? AND overview_preferences.dismissed <> excluded.dismissed`)
+        WHERE overview_preferences.revision = ?`)
         .run(workspaceId, requestId, Number(dismissed), evidence, revision);
       return result.changes === 1;
     });

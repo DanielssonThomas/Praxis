@@ -14,6 +14,9 @@ export class OverviewWorkerOrganism {
   readonly pane = input.required<OverviewPane>();
   readonly expanded = input.required<boolean>();
   readonly toggled = output<string>();
+  readonly saving = input(false);
+  readonly preferenceChanged = output<NonNullable<OverviewPane["preference"]>>();
+  readonly replacementOpened = output<NonNullable<OverviewPane["replacement"]>>();
 
   private readonly injector = inject(Injector);
 

@@ -124,7 +124,7 @@ const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => cod
         workers: desktopConnection?.workers,
         reviewHeldTicket: (workspaceId, ticket) => hermesWorktrees.reviewHeldTicket(workspaceId, ticket),
       }, commit),
-  }, desktopConnection?.activation?.apiKey);
+  }, desktopConnection?.activation?.apiKey, hermesWorktrees && ((...args) => hermesWorktrees.observeAttempt(...args)));
 const workspaces = workspaceRoutesFromEnv(desktopConnection?.activation?.publishedSharedSuccessor);
 const dispatcherTransfer = dispatcherTransferRoutes(process.env.PRAXIS_OPERATOR_TOKEN_DIGEST,
   workspaces?.resetScope, desktopConnection?.dispatcherTransfer);

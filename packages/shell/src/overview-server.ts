@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readDailyPlan } from './daily-plan/view.js';
+import { attemptPreference, inspectAttempt } from "./worker/overview-attempts.js";
 import { dailyPlanDispatchInput } from "./daily-plan/dispatch.js";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -119,6 +120,25 @@ export class OverviewService {
     this.#options = options;
   }
 
+  async changeAttempt(input: unknown, authorize: () => void = () => {}): Promise<boolean> {
+    const parsed = attemptPreference.safeParse(input);
+    const { store, observeAttempt, loadActivity } = this.#options;
+    if (!parsed.success || !observeAttempt || !loadActivity) return false;
+    const { workspaceId, requestId, revision, dismissed, evidence } = parsed.data;
+    if (store.workspaces.snapshot().selected?.id !== workspaceId || store.managerDelegations.request(requestId)?.workspaceId !== workspaceId)
+      return false;
+    const activity = await loadActivity();
+    const current = await observeAttempt(workspaceId, requestId);
+    if (!current || current.requestId !== requestId) return false;
+    const valid = () => {
+      authorize();
+      const observed = inspectAttempt(store, workspaceId, current, activity)?.preference;
+      return observed?.evidence === evidence && observed.dismissed !== dismissed;
+    };
+    // Prime the lazy stores outside the transaction, then compare again under the write lock.
+    return valid() && store.overviewPreferences.change(workspaceId, requestId, revision, dismissed, evidence, valid);
+  }
+
   rememberCompletion(assignment: HermesAssignment, snapshot: RuntimeSessionSnapshot) {
     // HermesRuntime has already checked the native run ID and its scoped native session.
     if (snapshot.status === "completed" && snapshot.taskId === assignment.taskId && snapshot.sessionId === assignment.sessionId) {
@@ -192,10 +212,13 @@ export class OverviewService {
 
     let association: OverviewProjection["association"] = { available: false, reason: "A manager activity principal is not configured." };
     let highlighted: Session["id"] | undefined;
-    if (loadActivity !== undefined && grants.some(({ principalId }) => principalId === managerPrincipal)) {
+    let reviews: ApprovalActivity[] | undefined;
+    const associated = grants.some(({ principalId }) => principalId === managerPrincipal);
+    if (loadActivity !== undefined && (associated || managed)) {
       try {
         const activity = await loadActivity();
-        association = { available: true };
+        reviews = activity;
+        if (associated) association = { available: true };
         for (const item of activity) {
           if (item.actorId === managerPrincipal && item.action.target.kind === "session"
             && (item.state === "processing" || item.state === "attention")
@@ -252,13 +275,41 @@ export class OverviewService {
       const workspaceChanged = managed && store.workspaces.snapshot().selected?.id !== selectedWorkspace;
       const counts: Record<OverviewView, number> = { active: 0, attention: 0, history: 0 };
       const filtered: OverviewPane[] = [];
+      const checked = registered.map((source, i) => {
+        if (workspaceChanged || !selectedWorkspace || !reviews || source.kind !== "worktree" || !source.attempt ||
+            source.managedWorkspace !== selectedWorkspace || panes[i].highlighted || panes[i].usageNotice ||
+            source.snapshot.status === "running" || source.snapshot.status === "queued") return;
+        const row = inspectAttempt(store, selectedWorkspace, source.attempt, reviews);
+        return row?.sessionId === source.session.id && row.taskId === source.task.id ? row : undefined;
+      });
+      const replacements = new Map<string, NonNullable<typeof checked[number]>>();
+      checked.forEach((row, i) => {
+        const source = registered[i];
+        if (row?.lineage && row.runId && source.kind === "worktree" && source.overview.view === "history" &&
+            row.number > (replacements.get(row.lineage)?.number ?? 0)) replacements.set(row.lineage, row);
+      });
       panes.forEach((pane, index) => {
         const source = registered[index];
         if (workspaceChanged && source.kind === "worktree" && source.managedWorkspace) return;
-        const classification = classifyPane(pane, source.kind === "worktree" ? source.overview : undefined);
+        let classification = classifyPane(pane, source.kind === "worktree" ? source.overview : undefined);
+        const attempt = checked[index];
+        if (classification.view === "attention" && attempt?.preference) {
+          const replacement = attempt.lineage && replacements.get(attempt.lineage);
+          if (replacement && replacement.runId && replacement.number > attempt.number) {
+            pane.replacement = { sessionId: replacement.sessionId, runId: replacement.runId, page: 1 };
+            classification = { view: "history", reason: "Replaced by verified run " + replacement.runId + " for the same role." };
+          } else {
+            pane.preference = attempt.preference;
+            if (attempt.preference.dismissed) classification = { view: "history", reason: "Dismissed from Needs attention. " + classification.reason };
+          }
+        }
         counts[classification.view]++;
         if (classification.view === view) filtered.push({ ...pane, reason: classification.reason });
       });
+      if (view === "history") {
+        const pages = new Map(filtered.map((pane, i) => [pane.session.id, 1 + Math.floor(i / paneLimit)]));
+        for (const pane of filtered) if (pane.replacement) pane.replacement.page = pages.get(pane.replacement.sessionId) ?? 1;
+      }
       const count = Math.max(1, Math.ceil(filtered.length / paneLimit));
       const number = Math.min(requestedPage, count);
       return { panes: filtered.slice((number - 1) * paneLimit, number * paneLimit), association, page: { number, count }, counts,
@@ -301,7 +352,8 @@ function send(response: ServerResponse, status: number, value: unknown): void {
 }
 
 export async function overviewRoutesFromEnv(loadActivity?: () => Promise<ApprovalActivity[]>, loadCodex?: LoadCodex,
-    loadWorktrees?: LoadWorktrees, dailyDispatch?: DailyDispatchRoute, managerApiKey?: () => string) {
+    loadWorktrees?: LoadWorktrees, dailyDispatch?: DailyDispatchRoute, managerApiKey?: () => string,
+    observeAttempt?: OverviewOptions["observeAttempt"]) {
   const file = process.env.PRAXIS_MCP_CONFIG_FILE;
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
   const key = process.env.PRAXIS_HERMES_API_KEY;
@@ -358,7 +410,7 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
       if (binding !== undefined && store.getSession(id)?.taskId === binding.assignment.taskId) return binding;
     },
   });
-  const view = new OverviewService({ store, runtime, loadGrants, loadActivity, loadCodex, loadWorktrees, managerPrincipal, controls });
+  const view = new OverviewService({ store, runtime, loadGrants, loadActivity, loadCodex, loadWorktrees, managerPrincipal, controls, observeAttempt });
 
   // Static Hermes API assignments publish final usage but not canonical native
   // attempt intervals. Do not invent a start or end from the polling clock.
@@ -388,10 +440,11 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
     const queryStart = target.indexOf("?");
     const path = queryStart === -1 ? target : target.slice(0, queryStart);
     const controlRoute = target === "/api/overview/control";
+    const preference = target === "/api/overview/preference";
     const daily = target === '/api/overview/daily-plan';
     const requestDispatch = target === '/api/overview/daily-plan/dispatch';
-    if (!controlRoute && !daily && !requestDispatch && path !== overviewPath) return false;
-    const method = controlRoute || requestDispatch ? "POST" : "GET";
+    if (!controlRoute && !daily && !requestDispatch && !preference && path !== overviewPath) return false;
+    const method = controlRoute || requestDispatch || preference ? "POST" : "GET";
     const denied = guard(request);
     if (denied !== undefined) send(response, denied.status, { error: denied.error });
     else if (request.method !== method) {
@@ -424,6 +477,11 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
               send(response, 200, { requestId: receipt.requestId });
             }
           }
+        } else if (preference) {
+          await loadGrants();
+          const changed = await view.changeAttempt(await readOperatorJson(request), requireCurrentAuthority);
+          if (changed) send(response, 200, { changed });
+          else send(response, 409, { error: "This attempt changed or needs attention. Refresh Overview and review the current status." });
         } else if (controlRoute) {
           send(response, 200, await controls.operate(await readOperatorJson(request)));
         } else {

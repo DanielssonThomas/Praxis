@@ -171,6 +171,10 @@ pub(crate) struct OverviewPage {
 pub(crate) struct OverviewPane {
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preference: Option<OverviewPreference>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replacement: Option<OverviewReplacement>,
     task: TaskSummary,
     session: SessionSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -184,6 +188,29 @@ pub(crate) struct OverviewPane {
     worktree: Option<OverviewWorktree>,
     control: SessionControl,
     usage_notice: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct OverviewPreference {
+    workspace_id: String,
+    request_id: String,
+    revision: u32,
+    evidence: String,
+    dismissed: bool,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OverviewReplacement {
+    session_id: String,
+    run_id: String,
+    page: u32,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+pub(crate) struct OverviewPreferenceReceipt {
+    changed: bool,
 }
 
 #[derive(Deserialize, Serialize, Type)]
