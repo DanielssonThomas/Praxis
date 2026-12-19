@@ -4,7 +4,9 @@ import { conflictsWithReporting, reportingProof, type McpGrant } from "@praxis/m
 import type { ManagedDelegation, OperationalStore } from "@praxis/state";
 import type { WorkerProfileAuthority } from "../manager/models/delegation.model.js";
 
-const unavailable = () => new ApprovalError("invalidated", "Configure a unique reporting credential and the local Praxis MCP connector for the selected worker. Restart the managed MCP service if it cannot observe the grant, then request approval again.");
+export class ReportingAdmissionError extends ApprovalError {}
+
+const unavailable = () => new ReportingAdmissionError("invalidated", "Configure a unique reporting credential and the local Praxis MCP connector for the selected worker. Restart the managed MCP service if it cannot observe the grant, then request approval again.");
 
 export function installedReporter(profile: ManagedDelegation["profile"], workers: WorkerProfileAuthority | undefined) {
   const credential = workers?.reporting?.(profile);
@@ -33,7 +35,7 @@ export async function observeWorkerScope(delegation: ManagedDelegation, workers:
     const { credential, endpoint, digest } = installedReporter(profile, workers);
     const available = () => digest !== operatorDigest && !conflictsWithReporting(readGrants(), digest, profile.identity, taskId, sessionId);
     if (!available()) throw unavailable();
-    if (!recover && !lifecycle.reserveReporting(requestId, profile.identity, digest)) throw new ApprovalError("invalidated",
+    if (!recover && !lifecycle.reserveReporting(requestId, profile.identity, digest)) throw new ReportingAdmissionError("invalidated",
       "This reporting credential is reserved. Choose another qualified worker or retry after its current worker settles.");
     const confirm = () => {
       const current = workers?.reporting?.(profile);

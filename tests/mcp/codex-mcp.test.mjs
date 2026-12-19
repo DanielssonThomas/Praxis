@@ -240,6 +240,28 @@ test('follow exposes Overview source failures with surviving panes and clears on
   assert.doesNotMatch(JSON.stringify(invalid), /private diagnostic/);
 });
 
+test('the exact blocked attempt carries one diagnostic through state, follow and worker events', async t => {
+  const attemptDetail = 'Worker run 95 blocked. Cause unknown. Review the evidence before requesting another attempt.';
+  const call = await connect(t, async (path, body) => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'kanban') return { selectedWorkspaceId: 'w', tasks: [] };
+    if (path === 'overview?page=1') return { page: { number: 1, count: 1 }, panes: [] };
+    if (path === 'activity/operations') return { workspaceId: 'w', operations: [] };
+    if (path === 'manager/delegation') {
+      const item = { requestId: 'r', taskId: 't', sessionId: 's', stage: 'blocked', attemptDetail };
+      return body.kind === 'telemetry'
+        ? { workspaceId: 'w', ...item, runId: '95', events: [], more: false, status: 'observed' }
+        : { workspaceId: 'w', availability: 'ready', requests: [item] };
+    }
+    if (path === 'activity') return [];
+    return {};
+  });
+  const read = async (tool, args) => JSON.parse((await call(tool, args)).content[0].text);
+  assert.equal((await read('follow', { taskId: 't' })).workers.items[0].reason, attemptDetail);
+  assert.equal((await read('state', {})).latestAttempts[0].reason, attemptDetail);
+  assert.equal((await read('events', { workspaceId: 'w', requestId: 'r' })).snapshot.reason, attemptDetail);
+});
+
 test('follow reports blocked reasons beyond the first page and missing observations', async t => {
   const request = async path => {
     if (path === 'workspaces') return { selected: { id: 'w' } };
