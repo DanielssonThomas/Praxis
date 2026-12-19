@@ -232,6 +232,35 @@ test('HTTP retry backlog is bounded and retains redacted loss evidence after res
   assert.doesNotMatch(JSON.stringify(state), /private/);
 });
 
+test('a busy fallback journal cannot stall HTTP overflow or shutdown behind the primary store', async t => {
+  const f = fixture(t);
+  f.journal.health(f.workspace);
+  const writer = new DatabaseSync(f.path + '.host-gaps.sqlite');
+  writer.exec('BEGIN IMMEDIATE');
+  f.store.activityOperations.recordHostEvent = () => { throw Object.assign(new Error('private data'), { errcode: 5 }); };
+  const started = performance.now();
+  const release = setTimeout(() => writer.close(), 35);
+  t.after(() => clearTimeout(release));
+  for (let i = 0; i < 135; i++) {
+    const response = Object.assign(new EventEmitter(), { writableFinished: true, statusCode: 503, getHeader() {} });
+    f.journal.observe({ url: '/api/manager/turn?private', method: 'POST' }, response);
+    response.emit('close');
+  }
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 800, 'overflow stalled HTTP callbacks for ' + Math.round(elapsed) + ' ms');
+  await f.journal.drain();
+  assert.ok(performance.now() - started < 1800, 'background contention consumed the shutdown allowance');
+  f.restart();
+  const state = f.journal.health(f.workspace);
+  assert.equal(state.lost, 270);
+  assert.equal(state.gaps.length, 100);
+  assert.equal(state.truncated, true);
+  assert.equal(state.durability, 'available');
+  assert.equal(state.gaps[0].httpStatus, 503);
+  assert.equal(f.journal.health('workspace_other').lost, 0);
+  assert.doesNotMatch(JSON.stringify(state), /private/);
+});
+
 test('a rejected routine journal write retains the category and failed outcome across restart', async t => {
   const f = fixture(t);
   f.db.exec(`CREATE TRIGGER reject_event BEFORE INSERT ON observations

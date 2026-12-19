@@ -34,7 +34,7 @@ export class HostGaps {
   private readonly db: DatabaseSync;
 
   constructor(database: string) {
-    this.db = new DatabaseSync(database + ".host-gaps.sqlite", { timeout: 100 });
+    this.db = new DatabaseSync(database + ".host-gaps.sqlite", { timeout: 0 });
     try {
       this.db.exec(`CREATE TABLE IF NOT EXISTS host_gap_counts (workspace TEXT PRIMARY KEY, lost INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS host_gaps (sequence INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT NOT NULL, payload TEXT NOT NULL);
@@ -43,18 +43,29 @@ export class HostGaps {
   }
 
   record(gap: HostGap): void {
-    validate(gap);
-    const payload = JSON.stringify({ workspace: gap.workspace, operationId: gap.operationId, epoch: gap.epoch,
-      at: gap.at, service: gap.service, method: gap.method, phase: gap.phase, outcome: gap.outcome,
-      ...(gap.httpStatus === undefined ? {} : { httpStatus: gap.httpStatus }),
-      ...(gap.category === undefined ? {} : { category: gap.category }) });
+    this.recordBatch([gap], 1);
+  }
+
+  recordBatch(gaps: readonly HostGap[], lost: number): void {
+    if (!Number.isSafeInteger(lost) || lost < 1 || gaps.length !== Math.min(lost, 100)) throw new TypeError("Invalid host gaps");
+    const workspace = gaps[0].workspace;
+    for (const gap of gaps) {
+      validate(gap);
+      if (gap.workspace !== workspace) throw new TypeError("Invalid host gap scope");
+    }
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      this.db.prepare(`INSERT INTO host_gap_counts (workspace, lost) VALUES (?, 1)
-        ON CONFLICT(workspace) DO UPDATE SET lost = lost + 1`).run(gap.workspace);
-      this.db.prepare("INSERT INTO host_gaps (workspace, payload) VALUES (?, ?)").run(gap.workspace, payload);
+      this.db.prepare(`INSERT INTO host_gap_counts (workspace, lost) VALUES (?, ?)
+        ON CONFLICT(workspace) DO UPDATE SET lost = lost + excluded.lost`).run(workspace, lost);
+      const append = this.db.prepare("INSERT INTO host_gaps (workspace, payload) VALUES (?, ?)");
+      for (const gap of gaps) {
+        append.run(workspace, JSON.stringify({ workspace, operationId: gap.operationId, epoch: gap.epoch, at: gap.at,
+          service: gap.service, method: gap.method, phase: gap.phase, outcome: gap.outcome,
+          ...(gap.httpStatus === undefined ? {} : { httpStatus: gap.httpStatus }),
+          ...(gap.category === undefined ? {} : { category: gap.category }) }));
+      }
       this.db.prepare(`DELETE FROM host_gaps WHERE workspace = ? AND sequence NOT IN
-        (SELECT sequence FROM host_gaps WHERE workspace = ? ORDER BY sequence DESC LIMIT 100)`).run(gap.workspace, gap.workspace);
+        (SELECT sequence FROM host_gaps WHERE workspace = ? ORDER BY sequence DESC LIMIT 100)`).run(workspace, workspace);
       this.db.exec("COMMIT");
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }

@@ -27,42 +27,43 @@ function category(error: unknown): NonNullable<HostGap["category"]> {
 export function hostEvents(store: OperationalStore, database: string) {
   const epoch = randomUUID();
   let ledger: HostGaps | undefined;
-  const pending: HostGap[] = [];
-  const overflow = new Map<string, number>();
+  const pending = new Map<string, { lost: number; gaps: HostGap[] }>();
   const open = () => ledger ??= new HostGaps(database);
   function close() {
     try { ledger?.close(); } catch { /* Reopen on the next read. */ }
     ledger = undefined;
   }
   function flush() {
-    while (pending.length) {
-      open().record(pending[0]);
-      pending.shift();
+    for (const [workspace, { gaps, lost }] of pending) {
+      open().recordBatch(gaps, lost);
+      pending.delete(workspace);
     }
   }
   function missed(gap: HostGap) {
-    // Both stores may be unwritable. Never let diagnostics fail the original request.
-    if (pending.length >= 100) {
-      const dropped = pending.shift()!;
-      overflow.set(dropped.workspace, (overflow.get(dropped.workspace) ?? 0) + 1);
+    // Match the durable per-workspace window even when both writers are contended.
+    const first = !pending.size;
+    const batch = pending.get(gap.workspace) ?? { gaps: [], lost: 0 };
+    if (batch.gaps.length === 100) batch.gaps.shift();
+    batch.gaps.push(gap);
+    batch.lost++;
+    pending.set(gap.workspace, batch);
+    if (first && !stopping) {
+      try { flush(); } catch { close(); }
     }
-    pending.push(gap);
-    try { flush(); } catch { close(); }
   }
   function health(workspace: string) {
-    const dropped = (overflow.get(workspace) ?? 0) + (overflow.get("") ?? 0);
     try {
       flush();
       const scoped = open().read(workspace);
       const unscoped = open().read("").lost;
-      return { epoch, lost: scoped.lost + unscoped + dropped, gaps: scoped.gaps,
-        unscoped, truncated: scoped.lost > scoped.gaps.length || dropped > 0,
-        durability: dropped ? "unavailable" : "available" };
+      return { epoch, lost: scoped.lost + unscoped, gaps: scoped.gaps,
+        unscoped, truncated: scoped.lost > scoped.gaps.length, durability: "available" };
     } catch {
       close();
-      const gaps = pending.filter(g => g.workspace === workspace).reverse();
-      const unscoped = pending.filter(g => !g.workspace).length;
-      return { epoch, lost: gaps.length + unscoped + dropped, gaps, unscoped, truncated: true,
+      const scoped = pending.get(workspace);
+      const gaps = scoped?.gaps.slice().reverse() ?? [];
+      const unscoped = pending.get("")?.lost ?? 0;
+      return { epoch, lost: (scoped?.lost ?? 0) + unscoped, gaps, unscoped, truncated: true,
         durability: "unavailable" };
     }
   }
@@ -182,6 +183,15 @@ export function hostEvents(store: OperationalStore, database: string) {
     for (const finish of pendingResponses) finish();
     resume();
     await Promise.allSettled(active.values());
+    const until = performance.now() + 250;
+    while (pending.size) {
+      try { flush(); }
+      catch (error) {
+        close();
+        if (!["busy", "locked"].includes(category(error)) || performance.now() >= until) break;
+        await delay(20);
+      }
+    }
   }
 
   function begin(service: string, method: string) {
