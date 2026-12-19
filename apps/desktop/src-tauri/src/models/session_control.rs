@@ -9,9 +9,18 @@ use specta::Type;
     deny_unknown_fields
 )]
 pub(crate) enum SessionControlRequest {
-    Takeover { session_id: String },
-    Guide { session_id: String, text: String },
-    Return { session_id: String },
+    Takeover {
+        session_id: String,
+    },
+    Guide {
+        session_id: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        draft_key: Option<String>,
+    },
+    Return {
+        session_id: String,
+    },
 }
 
 #[derive(Deserialize, Serialize, Type)]
@@ -20,6 +29,8 @@ pub(crate) struct SessionControl {
     mode: SessionControlMode,
     can_takeover: bool,
     can_guide: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    draft_key: Option<String>,
     can_return: bool,
     guidance: GuidanceReceipt,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -55,6 +66,9 @@ mod tests {
             json!({"operation":"guide","sessionId":"session_fixture","text":"Check the fixture."});
         let request = serde_json::from_value::<SessionControlRequest>(input.clone()).unwrap();
         assert_eq!(serde_json::to_value(request).unwrap(), input);
+        let keyed = json!({"operation":"guide","sessionId":"session_fixture","text":"Follow up.","draftKey":"key"});
+        let request = serde_json::from_value::<SessionControlRequest>(keyed.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), keyed);
         assert!(
             serde_json::from_value::<SessionControlRequest>(json!({
                 "operation":"guide", "sessionId":"session_fixture", "text":"Check the fixture.", "approvalId":"foreign"

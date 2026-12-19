@@ -141,7 +141,18 @@ pub(crate) struct OverviewProjection {
     #[serde(skip_serializing_if = "Option::is_none")]
     counts: Option<OverviewCounts>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    manual: Option<Vec<ManualSession>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     sources: Option<OverviewSources>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ManualSession {
+    session_id: String,
+    page: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    draft_key: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Type)]

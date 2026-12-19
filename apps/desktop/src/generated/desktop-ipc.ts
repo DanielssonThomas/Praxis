@@ -43,7 +43,7 @@ export const commands = {
 	readOverview: (request: OverviewPageRequest_Deserialize | null, options?: InvokeOptions) => typedError<OverviewProjection_Serialize, WorkflowError>(__TAURI_INVOKE("read_overview", { request }, options)),
 	readDailyPlan: (fromManager: boolean, options?: InvokeOptions) => typedError<DailyPlanView_Serialize, WorkflowError>(__TAURI_INVOKE("read_daily_plan", { fromManager }, options)),
 	requestDailyDispatch: (fromManager: boolean, request: DailyDispatchRequest, options?: InvokeOptions) => typedError<DailyDispatchReceipt, WorkflowError>(__TAURI_INVOKE("request_daily_dispatch", { fromManager, request }, options)),
-	controlSession: (request: SessionControlRequest, options?: InvokeOptions) => typedError<SessionControl_Serialize, WorkflowError>(__TAURI_INVOKE("control_session", { request }, options)),
+	controlSession: (request: SessionControlRequest_Deserialize, options?: InvokeOptions) => typedError<SessionControl_Serialize, WorkflowError>(__TAURI_INVOKE("control_session", { request }, options)),
 	unlockActivity: (token: string, options?: InvokeOptions) => typedError<ActivityCard_Serialize[], WorkflowError>(__TAURI_INVOKE("unlock_activity", { token }, options)),
 	lockActivity: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_activity", undefined, options),
 	readActivity: (options?: InvokeOptions) => typedError<ActivityCard_Serialize[], WorkflowError>(__TAURI_INVOKE("read_activity", undefined, options)),
@@ -2057,6 +2057,20 @@ export type ManagerWorkspaceInit_Serialize = {
 	turnId: string | null,
 };
 
+export type ManualSession = ManualSession_Serialize | ManualSession_Deserialize;
+
+export type ManualSession_Deserialize = {
+	sessionId: string,
+	page: number,
+	draftKey?: string | null,
+};
+
+export type ManualSession_Serialize = {
+	sessionId: string,
+	page: number,
+	draftKey?: string,
+};
+
 export type MemoryPreferences = {
 	enabled: boolean,
 };
@@ -2223,6 +2237,7 @@ export type OverviewProjection_Deserialize = {
 	association: OverviewAssociation_Deserialize,
 	page: OverviewPage,
 	counts?: OverviewCounts | null,
+	manual?: ManualSession_Deserialize[] | null,
 	sources?: OverviewSources | null,
 };
 
@@ -2231,6 +2246,7 @@ export type OverviewProjection_Serialize = {
 	association: OverviewAssociation_Serialize,
 	page: OverviewPage,
 	counts?: OverviewCounts,
+	manual?: ManualSession_Serialize[],
 	sources?: OverviewSources,
 };
 
@@ -2783,12 +2799,17 @@ export type SessionControl = SessionControl_Serialize | SessionControl_Deseriali
 
 export type SessionControlMode = "read_only" | "manual" | "automated_write";
 
-export type SessionControlRequest = { operation: "takeover"; sessionId: string } | { operation: "guide"; sessionId: string; text: string } | { operation: "return"; sessionId: string };
+export type SessionControlRequest = SessionControlRequest_Serialize | SessionControlRequest_Deserialize;
+
+export type SessionControlRequest_Deserialize = { operation: "takeover"; sessionId: string } | { operation: "guide"; sessionId: string; text: string; draftKey?: string | null } | { operation: "return"; sessionId: string };
+
+export type SessionControlRequest_Serialize = { operation: "takeover"; sessionId: string } | { operation: "guide"; sessionId: string; text: string; draftKey?: string } | { operation: "return"; sessionId: string };
 
 export type SessionControl_Deserialize = {
 	mode: SessionControlMode,
 	canTakeover: boolean,
 	canGuide: boolean,
+	draftKey?: string | null,
 	canReturn: boolean,
 	guidance: GuidanceReceipt,
 	unavailableReason?: string | null,
@@ -2798,6 +2819,7 @@ export type SessionControl_Serialize = {
 	mode: SessionControlMode,
 	canTakeover: boolean,
 	canGuide: boolean,
+	draftKey?: string,
 	canReturn: boolean,
 	guidance: GuidanceReceipt,
 	unavailableReason?: string,

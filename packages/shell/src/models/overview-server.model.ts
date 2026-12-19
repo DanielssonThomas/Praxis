@@ -40,6 +40,7 @@ export interface OverviewProjection {
   sources: { codex: "available" | "unavailable" | "unconfigured";
     worktrees: "available" | "unavailable" | "unconfigured"; observedAt: string };
   counts?: Record<OverviewView, number>;
+  manual?: { sessionId: string; page: number; draftKey?: string }[];
 }
 
 export type LoadCodex = () => Promise<readonly { assignment: WorkerAssignment; observation: WorkerObservation }[]>;

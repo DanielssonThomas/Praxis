@@ -252,16 +252,21 @@ export class OverviewService {
       const workspaceChanged = managed && store.workspaces.snapshot().selected?.id !== selectedWorkspace;
       const counts: Record<OverviewView, number> = { active: 0, attention: 0, history: 0 };
       const filtered: OverviewPane[] = [];
+      const manual: NonNullable<OverviewProjection["manual"]> = [];
       panes.forEach((pane, index) => {
         const source = registered[index];
         if (workspaceChanged && source.kind === "worktree" && source.managedWorkspace) return;
         const classification = classifyPane(pane, source.kind === "worktree" ? source.overview : undefined);
         counts[classification.view]++;
+        if (pane.control.mode === "manual") {
+          manual.push({ sessionId: pane.session.id, page: Math.ceil(counts.attention / paneLimit),
+            ...(pane.control.draftKey && { draftKey: pane.control.draftKey }) });
+        }
         if (classification.view === view) filtered.push({ ...pane, reason: classification.reason });
       });
       const count = Math.max(1, Math.ceil(filtered.length / paneLimit));
       const number = Math.min(requestedPage, count);
-      return { panes: filtered.slice((number - 1) * paneLimit, number * paneLimit), association, page: { number, count }, counts,
+      return { panes: filtered.slice((number - 1) * paneLimit, number * paneLimit), association, page: { number, count }, counts, manual,
         sources: { codex: codexSource.availability, worktrees: workspaceChanged ? "unavailable" : worktreeSource.availability,
           observedAt: new Date().toISOString() } };
     }

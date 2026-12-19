@@ -64,15 +64,20 @@ function installFixture({ initial, readOnly, pages }) {
           }
           return response;
         }
+        case "lock_overview": return;
+        case "unlock_overview": return fixture.pages?.active?.[1] ?? fixture.projection;
         case "control_session": {
           const request = args.request;
           fixture.controls.push(request);
           const pane = fixture.projection.panes.find((item) => item.session.id === request.sessionId);
+          if (fixture.denyControl) throw { code: "denied", message: "Manual guidance is unavailable." };
+          if (request.operation === "return" && pane?.control.canReturn) return (pane.control = { ...readOnly });
           if (request.operation === "guide" && pane?.control.canGuide) return pane.control;
           if (request.operation !== "takeover" || !pane?.control.canTakeover) {
             throw { code: "denied", message: "This fixture does not grant control." };
           }
-          pane.control = { ...readOnly, mode: "manual", canGuide: true, canReturn: true };
+          pane.control = { ...readOnly, mode: "manual", canGuide: true, canReturn: true,
+            ...(fixture.draftKey && { draftKey: fixture.draftKey }) };
           return pane.control;
         }
         default: throw new Error("Unexpected fixture IPC command " + command);
@@ -187,17 +192,81 @@ test("takeover remains discoverable when the worker moves to Needs attention", a
   const page = await openOverview(t, { width: 360, height: 620 }, "overview-takeover-move", 1, {
     active: { 1: active }, attention: { 1: attention },
   });
+  await page.evaluate(() => { window.overviewFixture.draftKey = "a".repeat(64); });
   const pane = workers(page).first();
   await pane.getByRole("button", { name: /^Expand/ }).press("Enter");
-  await pane.getByRole("button", { name: "Take over" }).click();
+  await pane.getByRole("button", { name: "Take over" }).press("Enter");
+  const field = pane.getByRole("textbox", { name: "Manual guidance" });
+  await field.fill("Keep the exact worker draft");
   await page.evaluate(() => {
     const fixture = window.overviewFixture;
     const pane = fixture.projection.panes[0];
     const counts = { active: 0, attention: 1, history: 0 };
-    fixture.pages.active[1] = { ...fixture.pages.active[1], panes: [], counts };
-    fixture.pages.attention[1] = { ...fixture.pages.attention[1], panes: [pane], counts };
+    const manual = [{ sessionId: pane.session.id, page: 2, draftKey: fixture.draftKey }];
+    fixture.pages.active[1] = { ...fixture.pages.active[1], panes: [], counts, manual };
+    fixture.pages.attention[2] = { ...fixture.pages.attention[1], panes: [pane], counts, manual, page: { number: 2, count: 2 } };
   });
   await page.getByText(/Needs attention.*session_fixture_93/).waitFor();
+  const link = page.getByRole("button", { name: /Open manual session/ });
+  assert.equal(await link.evaluate(node => node === document.activeElement), true);
+  await capture(page, "overview-manual-moved");
+  await link.press("Enter");
+  await page.getByText("Page 2 of 2").waitFor();
+  assert.equal(await field.inputValue(), "Keep the exact worker draft");
+  assert.ok(await field.evaluate(node => node === document.activeElement));
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  await capture(page, "overview-manual-resume");
+  await page.evaluate(() => { window.overviewFixture.denyControl = true; });
+  await pane.getByRole("button", { name: "Send guidance" }).click();
+  await pane.getByText("Manual guidance is unavailable.").waitFor();
+  assert.equal(await field.inputValue(), "Keep the exact worker draft");
+  await page.evaluate(() => { window.overviewFixture.denyControl = false; });
+  await pane.getByRole("button", { name: "Send guidance" }).click();
+  await pane.getByText(/Hermes accepted/).waitFor();
+  assert.equal(await field.inputValue(), "");
+  assert.equal(await page.evaluate(() => window.overviewFixture.controls.at(-1).draftKey), "a".repeat(64));
+  await pane.getByRole("button", { name: "Return control" }).press("Enter");
+  await page.getByText(/Control returned.*Active/).waitFor();
+});
+
+test("Overview clears unsent guidance across a workspace switch, lock, and another manual session", async t => {
+  const view = projection(2);
+  view.counts = { active: 0, attention: 2, history: 0 };
+  view.manual = view.panes.map((pane, index) => {
+    const draftKey = (index ? "a" : "b").repeat(64);
+    pane.control = { ...readOnly, canGuide: true, canReturn: true, mode: "manual", draftKey };
+    return { sessionId: pane.session.id, page: 1, draftKey };
+  });
+  const page = await openOverview(t, { width: 900, height: 720 }, "overview-draft-isolation", 2, {
+    active: { 1: { ...view, panes: [] } }, attention: { 1: view },
+  });
+  await page.getByRole("button", { name: /Needs attention 2/ }).click();
+  const pane = workers(page);
+  const expand = async index => {
+    await pane.nth(index).getByRole("button", { name: /^Expand/ }).click();
+    await pane.nth(index).getByRole("button", { name: /^Collapse/ }).waitFor();
+  };
+  await expand(0);
+  const field = page.getByRole("textbox", { name: "Manual guidance" });
+  await field.fill("First session only");
+  await expand(1);
+  assert.equal(await field.inputValue(), "");
+  await expand(0);
+  assert.equal(await field.inputValue(), "First session only");
+  await page.evaluate(() => {
+    const view = window.overviewFixture.pages.attention[1];
+    view.manual[0].draftKey = view.panes[0].control.draftKey = "c".repeat(64);
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.waitForFunction(() => document.querySelector("textarea")?.value === "");
+  await field.fill("Clear on lock");
+  await page.getByRole("button", { name: "Lock overview" }).click();
+  await page.getByText("Overview locked.").waitFor();
+  await page.getByRole("form", { name: "Open Overview" }).getByLabel("Operator token").fill("fixture-operator-credential");
+  await page.getByRole("button", { name: "Open overview" }).click();
+  await page.getByRole("button", { name: /Needs attention 2/ }).click();
+  await expand(0);
+  assert.equal(await field.inputValue(), "");
 });
 
 test("Overview separates completed Hermes workers from verification review and real approval", async (t) => {

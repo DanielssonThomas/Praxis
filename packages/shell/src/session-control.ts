@@ -18,7 +18,7 @@ export type { ControlBinding, SessionControlView } from "./models/session-contro
 const session = { sessionId: sessionIdSchema };
 const commands = z.discriminatedUnion("operation", [
   z.strictObject({ ...session, operation: z.literal("takeover") }),
-  z.strictObject({ ...session, operation: z.literal("guide"), text: manualGuidanceSchema }),
+  z.strictObject({ ...session, operation: z.literal("guide"), text: manualGuidanceSchema, draftKey: z.string().regex(/^[0-9a-f]{64}$/).optional() }),
   z.strictObject({ ...session, operation: z.literal("return") }),
 ]);
 
@@ -51,12 +51,17 @@ export class SessionControlService {
     this.#loadBinding = options.loadBinding;
   }
 
+  #draftKey(state: ManualState): string {
+    return digest(JSON.stringify([state.assignmentDigest, state.revision, this.#store.workspaces.selectionRevision()]));
+  }
+
   view(binding: ControlBinding, running: boolean): SessionControlView {
     const state = this.#store.sessionControl(binding.assignment.sessionId);
     if (state?.mode === "manual") {
       const inScope = state.assignmentDigest === bindingDigest(binding);
       return {
         mode: "manual", canTakeover: false, canGuide: inScope && binding.enabled && running, canReturn: inScope,
+        ...(inScope && binding.enabled && running && { draftKey: this.#draftKey(state) }),
         guidance: state.pending === undefined ? "none" : state.pending.outcome === "accepted" ? "pending" : "uncertain",
       };
     }
@@ -95,6 +100,12 @@ export class SessionControlService {
       throw new SessionControlError(409, "Take over this exact native session before sending guidance or returning control.");
     }
 
+    const checkDraft = () => {
+      if (command.operation === "guide" && command.draftKey && command.draftKey !== this.#draftKey(state)) {
+        throw new SessionControlError(409, "The workspace or manual session changed. Refresh Overview before writing new guidance.");
+      }
+    };
+    checkDraft();
     const proof = await this.#reconcile(assignment, state);
     if (command.operation === "return") {
       await this.#requireBinding(command.sessionId, identity, false);
@@ -104,12 +115,14 @@ export class SessionControlService {
 
     const afterMessageId = await this.#runtime.guidanceBaseline(assignment);
     const pending = { afterMessageId, textDigest: digest(command.text), outcome: "submitting" as const };
+    checkDraft();
     const claim = { ...state, revision: randomUUID(), pending };
     this.#replace(command.sessionId, state.revision, claim);
     let dispatched = false;
     try {
       await this.#runtime.steerAssignment(assignment, command.text, async () => {
         await this.#requireBinding(command.sessionId, identity, true);
+        checkDraft();
         if (this.#store.sessionControl(command.sessionId)?.revision !== claim.revision) this.#conflict();
         dispatched = true;
       });
