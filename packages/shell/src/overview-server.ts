@@ -133,7 +133,7 @@ export class OverviewService {
       authorize();
       const request = store.managerDelegations.request(requestId);
       if (request?.workspaceId !== workspaceId) return false;
-      const activity = preferenceActivity(store, request.taskId, request.sessionId);
+      const activity = preferenceActivity(store, new Set([request.taskId, request.sessionId]));
       if (!activity) return false;
       const observed = inspectAttempt(store, workspaceId, current, activity)?.preference;
       return observed?.evidence === evidence && observed.dismissed !== dismissed;
@@ -278,11 +278,23 @@ export class OverviewService {
       const workspaceChanged = managed && store.workspaces.snapshot().selected?.id !== selectedWorkspace;
       const counts: Record<OverviewView, number> = { active: 0, attention: 0, history: 0 };
       const filtered: OverviewPane[] = [];
+      // A reconciled Activity view may report success before a durable settlement.
+      // Keep outstanding live actions visible, and use the same recorded evidence as the write.
+      let recorded: ApprovalActivity[] | undefined;
+      if (reviews && selectedWorkspace && !workspaceChanged && this.#options.preferenceActivity) {
+        const targets = new Set(registered.flatMap(source =>
+          source.kind === "worktree" && source.managedWorkspace === selectedWorkspace && source.attempt
+            ? [source.task.id, source.session.id] : []));
+        if (targets.size) recorded = this.#options.preferenceActivity(store, targets);
+      }
       const checked = registered.map((source, i) => {
         if (workspaceChanged || !selectedWorkspace || source.kind !== "worktree" || !source.attempt ||
             source.managedWorkspace !== selectedWorkspace ||
             source.snapshot.status === "running" || source.snapshot.status === "queued") return;
-        const row = inspectAttempt(store, selectedWorkspace, source.attempt, reviews);
+        const live = inspectAttempt(store, selectedWorkspace, source.attempt, reviews);
+        const row = live?.preference || live?.runId
+          ? inspectAttempt(store, selectedWorkspace, source.attempt, recorded)
+          : live;
         if (panes[i].usageNotice && !row?.pending) return;
         return row?.sessionId === source.session.id && row.taskId === source.task.id ? row : undefined;
       });

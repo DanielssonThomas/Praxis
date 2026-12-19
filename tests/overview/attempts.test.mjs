@@ -19,7 +19,7 @@ function fixture(t) {
     onboarding: { discovery: "waiting", managerInit: "waiting" } });
   store.workspaces.select(workspaceId);
   const rows = new Map(), activity = [];
-  let activityAvailable = true, activityLoads = 0;
+  let activityAvailable = true, activityLoads = 0, journal;
   function add(id, collaboration, verified = false) {
     const taskId = "task_test_" + id, sessionId = "session_test_" + id, requestId = "event_test_" + id;
     const runId = String(id + 10);
@@ -45,13 +45,44 @@ function fixture(t) {
       if (!activityAvailable) throw new Error("Activity unavailable");
       activityLoads++;
       return structuredClone(activity);
-    }, preferenceActivity: () => activityAvailable ? structuredClone(activity) : undefined, loadWorktrees: async () => [...rows.values()],
+    }, preferenceActivity: () => activityAvailable ? structuredClone(journal ?? activity) : undefined, loadWorktrees: async () => [...rows.values()],
     observeAttempt: async (_workspace, request) => rows.get(request)?.attempt });
   let view = service();
   return { add, activity, rows, get activityLoads() { return activityLoads; }, get view() { return view; }, get store() { return store; },
+    recorded(value) { journal = value; },
     disconnectActivity() { activityAvailable = false; },
     reopen() { store.close(); store = new OperationalStore(file); view = service(); } };
 }
+
+test("preference controls never offer a dismissal that only reconciled Activity permits", async t => {
+  const f = fixture(t);
+  f.add(1);
+  const attention = () => f.view.list(1, "attention");
+  const approved = (await attention()).panes[0].preference;
+  assert.ok(approved);
+  f.recorded([{ ...f.activity[0], state: "uncertain" }]);
+  assert.equal((await attention()).panes[0].preference, undefined);
+  assert.equal(await f.view.changeAttempt({ ...approved, dismissed: true }), false);
+  f.recorded([{ ...f.activity[0], native: { status: "stopping" } }]);
+  assert.equal((await attention()).panes[0].preference, undefined);
+  f.recorded([{ ...f.activity[0], state: "denied" }]);
+  const current = (await attention()).panes[0].preference;
+  assert.ok(current);
+  assert.equal(await f.view.changeAttempt({ ...current, dismissed: true }), true);
+  assert.equal((await f.view.list(1, "history")).panes[0].preference.dismissed, true);
+  f.activity[0].state = "attention";
+  assert.equal((await attention()).panes[0].preference, undefined);
+});
+
+test("recorded open work cannot be hidden by a reconciled replacement", async t => {
+  const f = fixture(t);
+  f.add(1, role(1));
+  f.add(2, role(2), true);
+  f.recorded([f.activity[0], { ...f.activity[1], state: "uncertain" }]);
+  const attention = await f.view.list(1, "attention");
+  assert.equal(attention.counts.attention, 2);
+  assert.equal(attention.counts.history, 0);
+});
 
 test("preference writes skip Activity reconciliation including unrelated approvals", async t => {
   const f = fixture(t);

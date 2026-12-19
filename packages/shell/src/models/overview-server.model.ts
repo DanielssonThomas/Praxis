@@ -52,7 +52,7 @@ export interface OverviewOptions {
   runtime: Pick<HermesRuntime, "inspectLiveAssignment">;
   loadGrants: () => Promise<McpGrant[]>;
   loadActivity?: () => Promise<ApprovalActivity[]>;
-  preferenceActivity?: (store: OperationalStore, taskId: string, sessionId: string) => ApprovalActivity[] | undefined;
+  preferenceActivity?: (store: OperationalStore, targets: ReadonlySet<string>) => ApprovalActivity[] | undefined;
   loadCodex?: LoadCodex;
   loadWorktrees?: LoadWorktrees;
   observeAttempt?: (workspaceId: AttemptPreference["workspaceId"], requestId: AttemptPreference["requestId"]) =>

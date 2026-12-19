@@ -76,8 +76,8 @@ function recordedStage<S extends Stage>(store: OperationalStore, request: Action
 
 // A display preference may run under a store transaction. Read the recorded facts only.
 // Never expire a decision, reconcile native work or contact a provider on this path.
-export function recordedAttemptActivity(store: OperationalStore, taskId: string, sessionId: string): ApprovalActivity[] {
-  const relevant = (action: Action) => action.target.id === taskId || action.target.id === sessionId;
+export function recordedAttemptActivity(store: OperationalStore, targets: ReadonlySet<string>): ApprovalActivity[] {
+  const relevant = (action: Action) => targets.has(action.target.id);
   const activity: ApprovalActivity[] = [];
   for (const event of store.eventsOfKind("action.requested")) {
     if (event.details?.type !== "action_request" || !relevant(event.details.action)) continue;
