@@ -85,7 +85,8 @@ export class DesktopBridge {
   readonly customChromeByDefault = this.available && !/\bMacintosh\b/.test(navigator.userAgent);
   readonly getVersion = getVersion;
   readonly hostStatus = commands.hostStatus;
-  readonly review = new DesktopReview(commands.reviewDesktopRequest);
+  readonly review = new DesktopReview(commands.reviewDesktopRequest,
+    () => commands.setupCodexSignIn({ action: "recover" }, new Channel<SetupProgress>()));
   readonly hostDiagnostics = () => this.review.run("host_diagnostics", () => commands.hostDiagnostics(),
     result => result?.phase === "startup" ? "startup_problem" : result ? "runtime_problem" : "none");
   readonly inspectSystemHealth = commands.inspectSystemHealth;

@@ -101,6 +101,57 @@ test('native review survives disconnect and a restarted store without running a 
   assert.deepEqual((await f.owner({ kind: 'list' })).items, []);
 });
 
+async function localReview(t, action, recover) {
+  const { DesktopReview } = await import('../../apps/desktop/src/app/native/desktop-review.ts');
+  const f = await fixture(t);
+  const target = { ...selected, action };
+  const ops = [];
+  const review = new DesktopReview(async input => {
+    ops.push(input.kind);
+    return { status: 'ok', data: await f.owner(input) };
+  }, recover);
+  await f.send({ ...target, kind: 'request' });
+  await review.refresh();
+  assert.ok(review.arm(review.pending()[0]));
+  const status = () => f.send({ ...target, kind: 'status' });
+  return { f, review, status, ops };
+}
+
+const codexResult = (stage, attempt = 7) => ({ status: 'ok', data: { stage, attempt } });
+for (const [mode, attempt, outcome] of [
+  ['setup', 7, 'signed_in'], ['changed', 8, 'interrupted'], ['idle', null, 'interrupted'], ['visible', 7, 'signed_in'],
+]) {
+  test('desktop review recovers only its own Codex attempt on ' + mode, async t => {
+    const recover = async () => codexResult(mode === 'idle' ? 'idle' : 'complete', attempt);
+    const { review, status, ops } = await localReview(t, 'setup_codex_sign_in', recover);
+    await review.codex({ action: 'start' }, async () => codexResult('pending'));
+    assert.equal((await status()).status, 'running');
+    if (mode === 'visible') await review.refresh();
+    else await review.codex({ action: 'recover' }, recover);
+    assert.equal(review.busy(), false);
+    assert.equal((await status()).outcome, outcome);
+    assert.equal(ops.filter(op => op === 'finish').length, 1);
+    await review.codex({ action: 'recover' }, recover);
+    assert.equal(ops.filter(op => op === 'finish').length, 1);
+  });
+}
+
+test('desktop review stops offering receipt replay after the actual claim expires', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { review, status, ops } = await localReview(t, 'export_system_health');
+  let executions = 0;
+  await review.run('export_system_health', async () => { executions++; now += 31 * 60_000; }, () => 'saved');
+  const expired = await status();
+  assert.equal(expired.status, 'interrupted');
+  assert.equal(expired.outcome, undefined);
+  assert.match(review.message(), /expired/i);
+  assert.doesNotMatch(review.message(), /recorded|refresh to send/i);
+  await review.refresh(true);
+  assert.equal(ops.filter(op => op === 'finish').length, 1);
+  assert.equal(executions, 1);
+});
+
 test('malformed or mismatched stored receipts cannot expose private outcomes or a different request', async t => {
   const f = await fixture(t);
   await f.send({ ...selected, kind: 'request' });

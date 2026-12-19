@@ -4,6 +4,9 @@ import type { Claim, Finish } from "./models/desktop-review.model";
 const same = (a: Receipt, b: Claim | Receipt) => a.submissionId === b.submissionId &&
   a.action === b.action && a.workspaceId === b.workspaceId;
 
+const expiredClaim = "The desktop request expired. Check the original action in the desktop before doing anything again.";
+type ReadSignIn = () => ReturnType<typeof commands.setupCodexSignIn>;
+
 export class DesktopReview {
   readonly pending = signal<Receipt[]>([]);
   readonly selection = signal<Receipt | null>(null);
@@ -13,19 +16,37 @@ export class DesktopReview {
   private readonly unconfirmed = new Map<string, Finish>();
   private signIn?: { claim: Claim; attempt: number };
 
-  constructor(private readonly invoke: typeof commands.reviewDesktopRequest) {}
+  private readonly invoke: typeof commands.reviewDesktopRequest;
+
+  private readonly recoverSignIn?: ReadSignIn;
+
+  constructor(invoke: typeof commands.reviewDesktopRequest, recoverSignIn?: ReadSignIn) {
+    this.invoke = invoke;
+    this.recoverSignIn = recoverSignIn;
+  }
 
   async refresh(recover = false) {
-    if (this.busy()) return;
+    if (this.busy()) {
+      // The Setup component can be destroyed while the native sign-in keeps running.
+      if (this.signIn && this.recoverSignIn) {
+        try { await this.codex({ action: "recover" }, this.recoverSignIn); }
+        catch { this.message.set("Sign-in status unavailable. Return to Setup to check the original attempt."); }
+      }
+      return;
+    }
     const generation = ++this.sequence;
     try {
       if (recover && this.unconfirmed.size) {
+        let expired = false;
         for (const [id, finish] of this.unconfirmed) {
-          try { await this.record(finish); this.unconfirmed.delete(id); }
+          try {
+            if (await this.record(finish) === "expired") expired = true;
+            this.unconfirmed.delete(id);
+          }
           catch { /* Keep the same receipt. Never rerun the native operation. */ }
           if (generation !== this.sequence) return;
         }
-        this.message.set(this.unconfirmed.size ? "Result unconfirmed. Verify the existing action in the desktop." :
+        this.message.set(expired ? expiredClaim : this.unconfirmed.size ? "Result unconfirmed. Verify the existing action in the desktop." :
           "The desktop result was recorded.");
       }
       const result = await this.invoke({ kind: "list" });
@@ -96,15 +117,19 @@ export class DesktopReview {
   private async record(receipt: Finish) {
     const reply = await this.invoke(receipt);
     const status = ["failed", "cancelled", "interrupted"].includes(receipt.outcome) ? receipt.outcome : "completed";
-    if (reply.status !== "ok" || "items" in reply.data || !same(reply.data, receipt) ||
-        reply.data.status !== status || reply.data.outcome !== receipt.outcome) throw new Error();
+    if (reply.status !== "ok" || "items" in reply.data || !same(reply.data, receipt)) throw new Error();
+    if (reply.data.status === "interrupted" && reply.data.outcome == null) return "expired";
+    if (reply.data.status !== status || reply.data.outcome !== receipt.outcome) throw new Error();
+    return "recorded";
   }
 
   private async finish(claim: Claim, outcome: string) {
     const receipt: Finish = { kind: "finish", ...claim, outcome };
     try {
-      await this.record(receipt);
-      this.message.set(outcome === "failed" ? "The action failed. Check its desktop view." :
+      const disposition = await this.record(receipt);
+      this.message.set(disposition === "expired" ? expiredClaim :
+        outcome === "interrupted" ? "Sign-in could not be confirmed. Review the original attempt in Setup." :
+        outcome === "failed" ? "The action failed. Check its desktop view." :
         outcome === "cancelled" ? "Action cancelled." : "The desktop result was recorded.");
     } catch {
       this.unconfirmed.set(claim.submissionId, receipt);
@@ -128,16 +153,23 @@ export class DesktopReview {
     execute: () => ReturnType<typeof commands.setupCodexSignIn>) {
     const item = this.selection();
     const start = request.action === "start" || request.action === "repair";
-    const continuation = request.action === "status" || request.action === "cancel";
+    const continuation = request.action === "status" || request.action === "cancel" || request.action === "recover";
     let claim: Claim;
     if (start && item?.action === "setup_codex_sign_in" && !this.busy()) claim = await this.begin(item);
-    else if (continuation && this.signIn?.attempt === request.attempt) claim = this.signIn.claim;
+    else if (continuation && this.signIn && (request.action === "recover" || this.signIn.attempt === request.attempt))
+      claim = this.signIn.claim;
     else return execute();
     try {
       const result = await execute();
       // Setup keeps polling the original attempt if a status or cancel request was lost.
       // A late response from an earlier poll cannot settle a newer sign-in.
       if (continuation && (result.status !== "ok" || this.signIn?.claim !== claim)) return result;
+      if (continuation && result.status === "ok" &&
+          (result.data.stage === "idle" || result.data.attempt !== this.signIn?.attempt)) {
+        this.signIn = undefined;
+        await this.finish(claim, "interrupted");
+        return result;
+      }
       const stage = result.status === "ok" ? result.data.stage : "failed";
       if (result.status === "ok" && (stage === "preparing" || stage === "pending") && result.data.attempt !== null) {
         this.signIn = { claim, attempt: result.data.attempt };

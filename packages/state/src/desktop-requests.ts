@@ -114,8 +114,11 @@ export class DesktopRequests {
         save(row);
       }
       if (data.kind === "finish") {
-        if (row.claimId !== data.claimId || (row.status !== "running" && row.outcome !== data.outcome))
-          return { kind: "conflict" };
+        if (row.claimId !== data.claimId) return { kind: "conflict" };
+        // Acknowledge the expired claim without altering its unconfirmed terminal state.
+        if (row.status === "interrupted" && row.outcome === undefined)
+          return { kind: "ok", value: publicReceipt(row) };
+        if (row.status !== "running" && row.outcome !== data.outcome) return { kind: "conflict" };
         if (row.status === "running") {
           row.outcome = data.outcome;
           row.status = data.outcome === "failed" || data.outcome === "cancelled" || data.outcome === "interrupted"
