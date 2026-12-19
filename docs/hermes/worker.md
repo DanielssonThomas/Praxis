@@ -1,6 +1,8 @@
 # Install a Praxis Hermes worker
 
-For the default desktop route, use [desktop Setup](../desktop/README.md#local-setup), which reuses a verified Hermes Agent 0.23.5 or newer. This guide's optional standalone worker installer instead requires Hermes Agent 0.23.3 at `caafe5389ae585ef77387a962aee05b1bcf17029` on Linux x64. Check the intended launcher with `/absolute/path/to/hermes --version`; if it is not 0.23.3, select a separate 0.23.3 launcher with `--hermes-bin` and use a dedicated root, without replacing an active profile. Validation below uses isolated fixture profiles.
+The optional standalone Worker installer requires Hermes Agent 0.23.3 at `caafe5389ae585ef77387a962aee05b1bcf17029` on Linux x64. If you are setting up the desktop app, follow [desktop Setup](../desktop/README.md#local-setup), which can reuse a verified installation of Hermes Agent 0.23.5 or newer.
+
+Run `/absolute/path/to/hermes --version` to check the launcher. If the version differs from 0.23.3, point `--hermes-bin` at a separate 0.23.3 launcher and use a dedicated root. Keep active profiles intact. Validation below uses isolated fixture profiles.
 
 The standalone worker uses a dedicated native home and a scoped Praxis MCP principal. Each worker can inspect its assigned work and submit findings and skill proposals. The default profile uses the pinned Axiom core through the same native installer as the [standalone Praxis Hermes manager](manager.md).
 

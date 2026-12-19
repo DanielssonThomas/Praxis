@@ -1,6 +1,8 @@
 # Install the Praxis Hermes manager
 
-For the default desktop route, use [desktop Setup](../desktop/README.md#local-setup), which reuses a verified Hermes Agent 0.23.5 or newer. This guide instead covers the separate standalone Manager installer, which requires Hermes Agent 0.23.3. Check the intended launcher with `/absolute/path/to/hermes --version` (on Windows, use the absolute path to `hermes.exe`); if it is not 0.23.3, select a separate 0.23.3 launcher with `--hermes-bin` and use a dedicated root, without replacing an active profile. The [standalone Worker](worker.md) uses the same pin. Validation below uses isolated fixture profiles.
+The standalone Manager installer requires Hermes Agent 0.23.3. If you are setting up the desktop app, follow [desktop Setup](../desktop/README.md#local-setup), which can reuse a verified installation of Hermes Agent 0.23.5 or newer.
+
+Run `/absolute/path/to/hermes --version` to check the launcher. On Windows, use the full path to `hermes.exe`. If the version differs from 0.23.3, point `--hermes-bin` at a separate 0.23.3 launcher and use a dedicated root. Keep active profiles intact. The [standalone Worker](worker.md) requires the same version. Validation below uses isolated fixture profiles.
 
 Include the `messaging` and `mcp` extras when building Hermes from source. The profile installer uses the same named gateway and scoped Praxis MCP connection on Windows, Linux and macOS. The default manager uses the canonical Axiom core and its six skills from Axiom v1.0.0. [Hermes installation](https://hermes-agent.nousresearch.com/docs/getting-started/installation)
 
