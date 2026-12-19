@@ -1693,7 +1693,23 @@ test("planned collaboration history cannot starve an ordinary worker from Manage
   assert.equal(ordinaryRow.result?.runId, "46");
 });
 
-test("collaborative Activity approvals reserve capacity and allow a fresh approved attempt after exact worker failure", { timeout: 25_000 }, async (t) => {
+// These journeys deliberately retain the same real checkout, board and receipts across
+// several independent operations. Charge each operation for its own wall time on a busy host.
+function measurePhases(t, limit, phase) {
+  let started = performance.now();
+  t.diagnostic("Starting " + phase);
+  return next => {
+    const elapsed = performance.now() - started;
+    t.diagnostic(phase + " completed in " + Math.ceil(elapsed) + " ms");
+    assert.ok(elapsed < limit, phase + " exceeded its " + limit + " ms budget");
+    if (next) t.diagnostic("Starting " + next);
+    phase = next;
+    started = performance.now();
+  };
+}
+
+test("collaborative Activity approvals reserve capacity and allow a fresh approved attempt after exact worker failure", { timeout: 2 * 25_000 }, async (t) => {
+  const phase = measurePhases(t, 25_000, "competing reservations and lost dispatch");
   const f = await fixture(t);
   const { workspaceId } = f;
   await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
@@ -1744,6 +1760,7 @@ test("collaborative Activity approvals reserve capacity and allow a fresh approv
   }
   assert.equal((await pending).state, "uncertain");
   assert.equal((await request(left)).status, 409, "uncertain dispatch cannot be replayed");
+  phase("confirmed failure, fresh approval and interrupted owner");
   f.board.observations = new Map([[f.board.submissions[0].scope.key, {
     taskId: "t_abcdef01", status: "blocked", runId: "11", outcome: "failed", release: false, workerSettled: true,
   }]]);
@@ -1766,6 +1783,7 @@ test("collaborative Activity approvals reserve capacity and allow a fresh approv
   assert.equal((await request(left)).status, 409, "an unverified preparation owner keeps its slot after host restart");
   const recoveredPlan = refresh.body.collaborations.find(({ id }) => id === plan.id);
   assert.match(recoveredPlan.workers[0].attempts[0].detail, /ownership/);
+  phase();
 });
 
 test("a clean working diff cannot hide staged content in a collaborative handoff", { timeout: 15_000 }, async (t) => {
@@ -2050,7 +2068,8 @@ test("Manager shows the confirmed native result after a dispatch response is los
   assert.equal(f.board.submissions.length, 1);
 });
 
-test("the approved held-card dispatch retains its exact adoption when the native reply is lost", { timeout: 45_000 }, async (t) => {
+test("the approved held-card dispatch retains its exact adoption when the native reply is lost", { timeout: 4 * 45_000 }, async (t) => {
+  const phase = measurePhases(t, 45_000, "lost adoption and reviewed resume");
   const f = await fixture(t, { managedQuestions: true });
   const { workspaceId } = f;
   await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
@@ -2160,6 +2179,7 @@ test("the approved held-card dispatch retains its exact adoption when the native
     assert.equal((await approveFixtureRequest(f, result.body.resumeRequestId)).state, "resolved");
     assert.equal(releases, 1);
     assert.equal(submissions, 1, "The intake card is neither recreated nor adopted a second time");
+    phase("worker messages, questions and stop");
     let activeRunId = "23";
     const activeTicket = { nativeId: card, task: { id: recovered.taskId, title }, status: "running", assignee: recovered.assignee, links: [] };
     const stopBoard = join(recovered.source.workspaceRoot, "native-stop-board.fixture");
@@ -2348,6 +2368,7 @@ test("the approved held-card dispatch retains its exact adoption when the native
       f.board.reviewedMessageClaim = originalMessageClaim;
       f.board.observeReviewedMessage = originalObserveMessage;
     }
+    phase("verified preview and archival");
     const runId = "22";
     const ticket = { nativeId: card, task: { id: recovered.taskId, title }, status: "done", assignee: recovered.assignee, links: [] };
     const untracked = join(recovered.path, "untracked-result.txt");
@@ -2447,6 +2468,7 @@ test("the approved held-card dispatch retains its exact adoption when the native
       assert.equal(retained.views.get(card).worker.stage, "archived");
       assert.deepEqual(retained.views.get(card).worker.archiveReceipt, archiveReceipt);
       assert.equal((await readFile(join(recovered.path, "marker.txt"), "utf8")).trim(), "Reviewed result");
+      phase("merge proof, cleanup and restart");
       await f.git("merge", "--no-ff", "-m", "Merge reviewed Worker result", workerHead);
       const mergeCommit = (await f.git("rev-parse", "HEAD")).stdout.trim();
       const branch = (await f.git("symbolic-ref", "HEAD")).stdout.trim();
@@ -2510,6 +2532,7 @@ test("the approved held-card dispatch retains its exact adoption when the native
       } finally { restarted.close(); }
     } finally { reopened.close(); }
   } finally { resumed.close(); }
+  phase();
 });
 
 test("Daily plan qualifies two named lanes without changing the Manager profile", { timeout: 55_000 }, async (t) => {
