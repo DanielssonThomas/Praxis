@@ -343,6 +343,39 @@ async function pairedFixture(t) {
   return { ...f, access, admin, pair };
 }
 
+test("paired clients let only an independent reviewer inspect the exact bounded worker brief", async t => {
+  const f = await pairedFixture(t);
+  const planner = await f.pair("Planner", ["read", "execute", "approve"]);
+  const reviewer = await f.pair("Reviewer", ["read", "approve"]);
+  const { requestId } = await planner.send(f.payload);
+  const inspect = { kind: "inspect", requestId };
+  const expected = f.store.managerDelegations.request(requestId).brief;
+  assert.match(expected, /AGENTS\.md.*\nKeep the fixture marker one line\./);
+  assert.equal((await planner.send(inspect)).workerBrief, undefined);
+  assert.equal((await reviewer.send({ ...inspect, kind: "follow" })).workerBrief, undefined);
+  const card = await reviewer.send(inspect);
+  assert.equal(card.workerBrief, expected);
+  const blind = await f.pair("No read access", ["approve"]);
+  assert.equal((await blind.send(inspect)).status, 403);
+  assert.equal((await blind.send({ kind: "decide", requestId, decision: "approve", approvalId: card.approvalId })).status, 403);
+  assert.equal(f.board.submissions.length, 0);
+  assert.match(card.guidance, /untrusted/i);
+  assert.doesNotMatch(JSON.stringify(await reviewer.send({ kind: "discover" })), /fixture marker one line/);
+});
+
+test("paired clients reject a private repository instruction before saving a delegation", async t => {
+  const f = await pairedFixture(t);
+  const planner = await f.pair("Planner", ["read", "execute"]);
+  await writeFile(join(f.repository, "AGENTS.md"), "Use this private local path D:/Users/private-fixture.\n");
+  await f.git("commit", "-am", "Private instruction");
+  const reply = await planner.send(f.payload);
+  assert.equal(reply.status, 400);
+  assert.equal(reply.stage, "preflight");
+  assert.doesNotMatch(JSON.stringify(reply), /private-fixture/);
+  assert.equal((await planner.send({ kind: "discover" })).remaining, 1);
+  assert.equal(f.board.submissions.length, 0);
+});
+
 test("paired clients on separate SDK connections submit, review, dispatch and reconnect through the local host", async t => {
   const { createRequire } = await import("node:module");
   const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
@@ -376,6 +409,7 @@ test("paired clients on separate SDK connections submit, review, dispatch and re
   const review = await reviewer("inspect", scope);
   assert.equal(review.scope.requiresTerminalGit, true);
   assert.deepEqual(review.scope.acceptance, payload.acceptance);
+  assert.equal(review.workerBrief, f.store.managerDelegations.request(requestId).brief);
   assert.equal((await reviewer("decide", { ...scope, approvalId: review.approvalId, decision: "approve" })).state, "resolved");
   const reconnect = await connect(alice);
   assert.equal((await reconnect("delegate", payload)).requestId, requestId);

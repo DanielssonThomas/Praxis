@@ -19,7 +19,7 @@ import { settingsPath } from "@praxis/settings";
 import { workerKnowledgeFacts } from "../project-knowledge.js";
 import { missingPreparedBrowsers } from "../worker-application/index.js";
 import { reviewReporting } from "../worker/reporting-review.js";
-import { clientAccess, ClientAccessError, requireVisibleScope } from "./client-access.js";
+import { clientAccess, ClientAccessError, requireReviewableBrief, requireVisibleScope } from "./client-access.js";
 import { operatorQuestions } from "../worker/questions.js";
 import { resumeRequest } from "./resume.js";
 import type { CommitDailyPlanReview, DelegationDependencies } from "./models/delegation.model.js";
@@ -280,6 +280,7 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
       ? "Commit only the approved role paths. Include the role findings and evidence as short string arrays in metadata.praxisCollaboration (facts, decisions, messages and evidence) when calling the native Kanban completion tool."
       : "Run focused checks and report the observed result for every acceptance criterion, changed paths, commands and evidence. Call the native Kanban completion tool when work and evidence are ready for review.",
   ].join("\n\n");
+  if (client) requireReviewableBrief(brief);
   if (await resolveWorkerBase(identity, base) !== revision || !workers?.matches(profile)) {
     throw new DelegationError(409, "scope_changed", "The worker profile or approved Git revision changed. Review the task again.");
   }
