@@ -193,6 +193,8 @@ export async function approvalRoutesFromEnv(taskDelegation?: TaskDelegation, man
       store.close();
     },
     list: () => service.list(),
+    inspect: (id: unknown) => service.inspect(id),
+    decide: (input: unknown, authorize: () => void) => service.decide(input, authorize),
     observe: (request: IncomingMessage, response: ServerResponse) => {
       if (!operator(request)) journal.observe(request, response);
     },

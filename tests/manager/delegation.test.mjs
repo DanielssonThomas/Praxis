@@ -124,6 +124,7 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
   const runtime = new HermesWorktreeService(legacy ? enrollment : undefined, authority, database, digest, board,
     legacy ? undefined : workers, workflows, jiraAdmission, proveShared, heldJiraProof);
   const manager = managerDelegationRoutesFromEnv({ workers, workflows, refresh: (workspaceId, planId) => runtime.refreshManaged(workspaceId, planId),
+    inspect: id => approvals.inspect(id), decide: (input, verify) => approvals.decide(input, verify),
     activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId),
     requestResume: (input, verify) => runtime.requestResume(input, verify),
     reviewHeldTicket: (workspaceId, selection) => runtime.reviewHeldTicket(workspaceId, selection) });
@@ -208,7 +209,7 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
   const payload = { kind: "create", workspaceId, submissionId: randomUUID(), repositoryId, checkoutId,
     base: "refs/heads/trunk", objective: "Change the fixture marker", acceptance: ["Keep the marker one line."],
     ownedPaths: ["marker.txt"], dependencies: ["Local fixture checkout."], uncertainties: [] };
-  return { store, request, approvals, board, workspaceId, addWorkspace, profile, second, third, tokenFor, mcpUrl, mcp, authority, workers, digest, operator, payload, configure, enrollment, runtime, database, workflows, git, managerToken, managerPrincipal,
+  return { endpoint, store, request, approvals, board, workspaceId, addWorkspace, profile, second, third, tokenFor, mcpUrl, mcp, authority, workers, digest, operator, payload, configure, enrollment, runtime, database, workflows, git, managerToken, managerPrincipal,
     proveShared, setSharedReviewOwner: value => { sharedReviewOwner = value; },
     discoveryPrincipal, managedBoard, managedKanban, repository, layout,
     currentGrants: () => grants,
@@ -246,6 +247,241 @@ test("attempt diagnostics distinguish active preparation, submission uncertainty
   const native = { taskId: "t_abcdef01", status: "blocked", runId: "91" };
   assert.match(attemptDetail({ native, retention: "unverified" }), /unavailable.*refresh/i);
   assert.match(attemptDetail({ native, retention: "active" }), /91.*unknown/i);
+});
+
+async function pairedFixture(t) {
+  const f = await fixture(t);
+  const { workspaceId, endpoint, operator } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const access = async (token, body, owner = false, origin = endpoint.origin) => {
+    const response = await fetch(new URL(owner ? "/api/mcp/clients" : "/api/mcp/client", endpoint), {
+      method: "POST", headers: { origin, authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await response.text();
+    assert.ok(!data.includes(f.repository) && !data.includes(token) && !data.includes(hash(token)));
+    return { status: response.status, ...(data && JSON.parse(data)) };
+  };
+  const admin = body => access(operator, { workspaceId, ...body }, true);
+  const pair = async (name, requested, maxRequests = 1) => {
+    const token = "praxis_client_" + Buffer.from(hash(name + randomUUID()), "hex").toString("base64url");
+    const connect = () => access(token, { kind: "pair", name, requested });
+    const pending = await connect();
+    assert.equal(pending.status, 200, "a new connection needs its own review");
+    assert.equal(pending.client.status, "pending");
+    const send = body => access(token, { workspaceId, ...body });
+    assert.equal((await send({ kind: "discover" })).status, 403);
+    const input = { kind: "update", clientId: pending.client.id, version: pending.client.version,
+      grant: { permissions: requested, expiresAt: Date.now() + 300_000, maxRequests } };
+    const review = await admin(input);
+    assert.equal(review.status, 200);
+    assert.equal((await admin(input)).status, 409);
+    assert.deepEqual((await connect()).client, review.client);
+    return { send, token, connect, client: review.client, input: { ...input, version: review.client.version } };
+  };
+  return { ...f, access, admin, pair };
+}
+
+test("paired clients on separate SDK connections submit, review, dispatch and reconnect through the local host", async t => {
+  const { createRequire } = await import("node:module");
+  const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+  const { clientServer, clientTransport } = await import("../../scripts/desktop/praxis-client.mjs");
+  const f = await pairedFixture(t);
+  const alice = await f.pair("Planner", ["read", "execute"]);
+  const bob = await f.pair("Reviewer", ["read", "approve"]);
+  async function connect(account) {
+    const profile = { credential: account.token, name: account.client.name, requested: account.client.requested };
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const server = clientServer(createRequire(import.meta.url), profile, clientTransport(profile, async () => Number(f.endpoint.port)));
+    const client = new Client({ name: profile.name, version: "1" });
+    await server.connect(b);
+    await client.connect(a);
+    t.after(() => client.close());
+    const call = async (name, args) => {
+      const result = await client.callTool({ name, arguments: args });
+      assert.equal(Boolean(result.isError), false, result.content[0].text);
+      assert.ok(!result.content[0].text.includes(account.token));
+      return JSON.parse(result.content[0].text);
+    };
+    assert.equal((await call("connect", {})).client.id, account.client.id);
+    return call;
+  }
+  const planner = await connect(alice), reviewer = await connect(bob);
+  const { kind: _kind, ...payload } = f.payload;
+  const { requestId } = await planner("delegate", payload);
+  const { workspaceId } = f;
+  const scope = { workspaceId, requestId };
+  assert.equal((await reviewer("discover", { workspaceId })).requests[0].requestId, requestId);
+  const review = await reviewer("inspect", scope);
+  assert.equal(review.scope.requiresTerminalGit, true);
+  assert.deepEqual(review.scope.acceptance, payload.acceptance);
+  assert.equal((await reviewer("decide", { ...scope, approvalId: review.approvalId, decision: "approve" })).state, "resolved");
+  const reconnect = await connect(alice);
+  assert.equal((await reconnect("delegate", payload)).requestId, requestId);
+  assert.equal((await reconnect("inspect", scope)).state, "resolved");
+  assert.equal(f.board.submissions.length, 1);
+});
+
+test("paired clients require independent approval, reconcile lost responses and fence quota and revoke", async t => {
+  const f = await pairedFixture(t);
+  const alice = await f.pair("Planner", ["read", "execute", "approve", "admin"]);
+  const bob = await f.pair("Reviewer", ["read", "approve"]);
+  const guest = await f.pair("Guest", ["read"]);
+  const discover = { kind: "discover" };
+  assert.equal((await f.access(f.operator, discover)).status, 401);
+  assert.equal((await f.access(alice.token, discover, true)).status, 401);
+  assert.equal((await f.access(alice.token, discover, false, "https://example.invalid")).status, 403);
+  assert.equal((await guest.send({ ...discover, workspaceId: "workspace_other" })).status, 403);
+  const state = await alice.send(discover);
+  assert.equal(state.availability, "ready");
+  assert.equal(state.checkouts[0].checkoutId, f.payload.checkoutId);
+  assert.equal(state.checkouts[0].path, undefined);
+  assert.equal(state.profile.terminalGit, true);
+  assert.equal((await guest.send(f.payload)).status, 403);
+  const made = await alice.send(f.payload);
+  assert.equal(made.status, 200);
+  const requestId = made.requestId;
+  assert.equal((await alice.send(f.payload)).requestId, requestId);
+  assert.equal((await alice.send({ ...f.payload, objective: "Something else" })).status, 409);
+  assert.equal((await alice.send({ ...f.payload, submissionId: randomUUID() })).code, "quota");
+  assert.equal((await guest.send({ kind: "inspect", requestId })).status, 403);
+  const card = await bob.send({ kind: "inspect", requestId });
+  assert.equal(card.state, "attention");
+  assert.equal(card.scope.repository, f.payload.repositoryId);
+  assert.deepEqual(card.scope.ownedPaths, ["marker.txt"]);
+  assert.equal(card.requestedBy, alice.client.id);
+  const approve = { kind: "decide", requestId, approvalId: card.approvalId, decision: "approve" };
+  assert.equal((await alice.send(approve)).code, "independent_review");
+  assert.equal((await bob.send({ ...approve, approvalId: "approval_" + "a".repeat(64) })).status, 409);
+  assert.equal(f.board.submissions.length, 0);
+  await bob.send(approve); // Simulate losing the response and reconnect with the same credential.
+  await bob.connect();
+  const reconciled = await bob.send({ kind: "inspect", requestId });
+  assert.equal(reconciled.state, "resolved");
+  assert.equal((await bob.send(approve)).status, 409);
+  assert.equal(f.board.submissions.length, 1);
+  f.board.observed = { taskId: "t_abcdef01", status: "blocked", outcome: "failed", runId: "81",
+    workerSettled: true, release: false, summary: "Verification requires input." };
+  const tracked = await alice.send({ kind: "follow", requestId });
+  assert.equal(tracked.stage, "blocked");
+  assert.match(tracked.reason, /input/);
+  assert.ok(tracked.nextAction);
+  assert.equal((await f.admin({ ...alice.input, grant: null })).client.status, "revoked");
+  assert.equal((await alice.send({ kind: "follow", requestId })).status, 403);
+  assert.equal((await alice.connect()).status, 403);
+  const { audit } = await f.admin({ kind: "list" });
+  assert.equal(audit.filter(a => a.event === "approved" && a.clientId === bob.client.id && a.requestId === requestId).length, 1);
+  assert.equal(audit.filter(a => a.event === "bind").length, 1);
+  assert.doesNotMatch(JSON.stringify(audit), /Planner|Reviewer|Fixture|marker|bearer|digest|credential|token/i);
+});
+
+test("paired clients reject revoked requests and capability changes during approval without dispatch", async t => {
+  const f = await pairedFixture(t);
+  const alice = await f.pair("Planner", ["read", "execute"]);
+  const bob = await f.pair("Reviewer", ["read", "approve"]);
+  const { requestId } = await alice.send(f.payload);
+  const { approvalId } = await bob.send({ kind: "inspect", requestId });
+  const approve = { kind: "decide", requestId, approvalId, decision: "approve" };
+  const preview = f.runtime.preview.bind(f.runtime);
+  let intercepted = false;
+  f.runtime.preview = async request => {
+    const data = await preview(request);
+    if (!intercepted) {
+      intercepted = true;
+      assert.equal((await f.admin({ ...bob.input, grant: null })).status, 200);
+    }
+    return data;
+  };
+  assert.equal((await bob.send(approve)).status, 403);
+  assert.equal(intercepted, true);
+  assert.equal((await f.approvals.inspect(requestId)).state, "attention");
+  const carol = await f.pair("Second reviewer", ["read", "approve"]);
+  assert.equal((await f.admin({ ...alice.input, grant: null })).status, 200);
+  assert.equal((await carol.send(approve)).status, 403);
+  assert.equal(f.board.submissions.length, 0);
+});
+
+test("paired clients cannot dispatch after a revocation between decision and native work", async t => {
+  const f = await pairedFixture(t);
+  const alice = await f.pair("Planner", ["read", "execute"]);
+  const bob = await f.pair("Reviewer", ["read", "approve"]);
+  const { requestId } = await alice.send(f.payload);
+  const { approvalId } = await bob.send({ kind: "inspect", requestId });
+  const execute = f.runtime.execute.bind(f.runtime);
+  f.runtime.execute = async (...args) => {
+    assert.equal((await f.admin({ ...bob.input, grant: null })).status, 200);
+    return execute(...args);
+  };
+  const receipt = await bob.send({ kind: "decide", requestId, approvalId, decision: "approve" });
+  assert.equal(receipt.status, 403);
+  assert.equal(f.board.submissions.length, 0);
+  const resolved = await f.approvals.inspect(requestId);
+  assert.equal(resolved.state, "invalidated", "known pre-dispatch revocation must not report uncertain native execution");
+  assert.match(resolved.reason, /grant|access/i);
+});
+
+test("paired clients reject old grant versions, expired grants, stale denials and untrusted audit details", async t => {
+  let time = Date.now();
+  t.mock.method(Date, "now", () => time);
+  const f = await pairedFixture(t);
+  const alice = await f.pair("Planner", ["read", "execute"]);
+  const bob = await f.pair("Reviewer", ["read", "approve"]);
+  const { requestId } = await alice.send(f.payload);
+  const { approvalId } = await bob.send({ kind: "inspect", requestId });
+  await bob.send({ kind: "inspect", requestId: "event_private_attacker_label" });
+  assert.doesNotMatch(JSON.stringify((await f.admin({ kind: "list" })).audit), /private_attacker/);
+  const updated = await f.admin({ ...alice.input, grant: { ...alice.input.grant, maxRequests: 2 } });
+  assert.equal(updated.status, 200);
+  assert.equal((await bob.send({ kind: "decide", requestId, approvalId, decision: "approve" })).status, 403);
+  const deny = { kind: "decide", requestId, approvalId, decision: "deny" };
+  assert.equal((await bob.send(deny)).state, "denied");
+  assert.equal((await bob.send(deny)).status, 409);
+  const long = await f.admin({ ...bob.input, grant: { ...bob.input.grant, expiresAt: Date.now() + 900_000 } });
+  assert.equal(long.status, 200);
+  const fresh = await alice.send({ ...f.payload, submissionId: randomUUID() });
+  const latest = await bob.send({ kind: "inspect", requestId: fresh.requestId });
+  time += 330_000;
+  assert.equal((await alice.send({ kind: "discover" })).status, 403);
+  const expired = await bob.send({ ...deny, requestId: fresh.requestId, approvalId: latest.approvalId });
+  assert.equal(expired.status, 409, "an expired approval must not be decided");
+  assert.equal(f.board.submissions.length, 0);
+});
+
+test("paired clients cannot send a task that would hide the reviewed scope", async t => {
+  const f = await pairedFixture(t);
+  const alice = await f.pair("Planner", ["read", "execute"]);
+  for (const change of [
+    { objective: "Inspect Bearer hidden" }, { acceptance: ["Review C:/Users/example/source"] },
+    { ownedPaths: ["src/\u202esecret.ts"] }, { uncertainties: ["password=private_value"] },
+    { dependencies: ["Inspect /home/example/file"] },
+  ]) {
+    const reply = await alice.send({ ...f.payload, ...change });
+    assert.equal(reply.status, 400);
+    assert.equal(reply.stage, "preflight");
+    assert.doesNotMatch(JSON.stringify(reply), /private_value|example|hidden|secret/);
+  }
+  const view = await alice.send({ kind: "discover" });
+  assert.equal(view.remaining, 1);
+  assert.deepEqual(view.requests, []);
+  assert.equal((await alice.send(f.payload)).status, 200);
+});
+
+test("paired clients explain unsupported workers and refuse data loss without an idle response", async t => {
+  const f = await pairedFixture(t);
+  const alice = await f.pair("Planner", ["read", "execute"]);
+  f.excludeTerminal();
+  const denied = await alice.send({ ...f.payload, requiresTerminalGit: true });
+  assert.equal(denied.status, 409);
+  assert.equal(denied.stage, "preflight");
+  assert.match(denied.reason, /terminal/i);
+  assert.ok(denied.nextAction);
+  f.workers.qualify = async () => { throw new Error("private fixture data"); };
+  const unavailable = await alice.send({ kind: "discover" });
+  assert.equal(unavailable.status, 503);
+  assert.equal(unavailable.availability, "unavailable");
+  assert.ok(unavailable.nextAction);
+  assert.doesNotMatch(JSON.stringify(unavailable), /private fixture data/);
+  assert.equal(f.board.submissions.length, 0);
 });
 
 test("the Manager discovers exact approved workers without inheriting their reporting grants", { timeout: 30_000 }, async (t) => {

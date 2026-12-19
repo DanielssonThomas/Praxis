@@ -4,6 +4,8 @@ Praxis MCP is a local Streamable HTTP interface for inspecting operational state
 
 See the [application operation inventory](operations.md) for existing entry points and tracked capability gaps.
 
+For assistants and reviewers use [individually paired clients](paired.md). Each receives an independent, expiring workspace grant.
+
 ## Codex operator connection on Windows
 
 The optional [stdio adapter](../../scripts/desktop/codex-mcp.mjs) connects Codex to the running installed Praxis Desktop host. It uses the installed MCP SDK and the same loopback operations as the desktop. It is separate from the scoped Hermes reporting server described below. It does not expose a network listener, automate the desktop, or read the operational database.
@@ -17,6 +19,7 @@ $directory = Join-Path $env:LOCALAPPDATA 'PraxisCodexMcp'
 New-Item -ItemType Directory -Path $directory -ErrorAction Stop
 $adapter = Join-Path $directory 'codex-mcp.mjs'
 Copy-Item -LiteralPath 'scripts/desktop/codex-mcp.mjs' -Destination $adapter
+Copy-Item -LiteralPath 'scripts/desktop/desktop-discovery.mjs' -Destination $directory
 '{"client":"codex","authority":"full"}' | Set-Content -Encoding ascii (Join-Path $directory 'operator.json')
 codex mcp add praxis -- (Get-Command node.exe).Source $adapter
 ```

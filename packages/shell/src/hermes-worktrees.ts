@@ -954,6 +954,12 @@ export class HermesWorktreeService implements TaskDelegation {
   }
 
   private approval(request: Request, scopeDigest: string) {
+    const managed = this.store.managerDelegations.request(request.requestId);
+    const origin = managed?.clientRequest;
+    if (managed && origin && (!this.store.mcpClients.permitted(managed.workspaceId, origin.id, origin.version, "execute") ||
+        this.store.mcpClients.origin(managed.workspaceId, request.requestId) !== origin.id)) {
+      throw new ApprovalError("invalidated", "The requesting client grant changed. Review access before requesting work again.");
+    }
     const status = taskApprovalStatus(this.store, request.requestId, scopeDigest);
     if (status === "expired") throw new ApprovalError("expired", "The approval expired during preparation before dispatch. Request a new approval.");
     if (!status) throw invalidated();
@@ -980,7 +986,8 @@ export class HermesWorktreeService implements TaskDelegation {
     return unresolved.length;
   }
 
-  async execute(request: Request, expected: string): Promise<RuntimeSessionSnapshot> {
+  async execute(request: Request, expected: string, authorize?: () => void): Promise<RuntimeSessionSnapshot> {
+    authorize?.();
     if (request.action.kind === "task.resume") return this.resumes.execute(request, expected);
     if (request.action.kind === "task.stop") return this.stops.execute(request, expected);
     if (request.action.kind === "task.message") return this.messages.execute(request, expected);
@@ -1032,6 +1039,7 @@ export class HermesWorktreeService implements TaskDelegation {
       if (!this.authorizesLocal(request)) throw invalidated();
       return snapshot(prior, observed);
     }
+    authorize?.();
     this.approval(request, expected);
     try {
       const reserved = collaborative ? this.store.reserveCollaborativeWorktree(record, () => {
@@ -1059,6 +1067,7 @@ export class HermesWorktreeService implements TaskDelegation {
       state = allocated;
       const reauthorize = async () => {
         const admitted = await this.admit(request).catch(() => { throw invalidated(); });
+        authorize?.();
         if (fingerprint(admitted) !== fingerprint(plan.admission)) throw invalidated();
         this.approval(request, expected);
       };
@@ -1128,6 +1137,7 @@ export class HermesWorktreeService implements TaskDelegation {
       let importProof: HeldJiraImportProof | undefined;
       let reportingFailure: ApprovalError | undefined;
       const authorizeClaim = () => {
+        authorize?.();
         try { confirmReporting?.(); } catch {
           reportingFailure = new ReportingAdmissionError("invalidated", "The reporting credential or grant changed. Verify the worker connector and request approval again.");
           throw reportingFailure;

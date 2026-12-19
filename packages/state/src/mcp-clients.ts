@@ -90,6 +90,12 @@ export class McpClients {
     this.selected(workspace);
     return this.db.prepare("SELECT id,name,workspace,code,version,status,permissions,requested,expires_at,max_requests,used FROM mcp_clients WHERE workspace=? ORDER BY rowid").all(workspace).map(rowClient);
   }
+  permitted(workspace: WorkspaceId, id: string, version: number, permission: McpPermission): boolean {
+    this.selected(workspace);
+    const client = this.get(id);
+    return client?.workspaceId === workspace && client.version === version && client.status === "granted" &&
+      client.expiresAt > Date.now() && client.permissions.includes(permission);
+  }
   update(workspace: WorkspaceId, id: string, version: number, grant: McpClientGrant | null): McpClient {
     if (!Number.isSafeInteger(version) || version < 1) throw new Error("Invalid client version");
     const scopes = grant === null ? [] : permissions(grant?.permissions, true);

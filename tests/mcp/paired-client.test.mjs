@@ -1,0 +1,91 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { createServer } from '../../scripts/desktop/codex-mcp.mjs';
+
+const require = createRequire(import.meta.url);
+const paired = () => import('../../scripts/desktop/praxis-client.mjs');
+const workspaceId = 'workspace_client';
+async function connect(t, server) {
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'independent-review-client', version: '1' });
+  await server.connect(b);
+  await client.connect(a);
+  t.after(() => client.close());
+  return client;
+}
+
+test('the owner can review paired permission requests over the installed MCP interface', async t => {
+  const calls = [];
+  const owner = await connect(t, createServer(require, async () => async (operation, input) => {
+    calls.push(operation);
+    if (operation === 'workspaces') return { selected: { id: workspaceId } };
+    assert.deepEqual(input, { kind: 'list', workspaceId });
+    return { clients: [], audit: [] };
+  }));
+  const r = await owner.callTool({ name: 'operate', arguments: { operation: 'mcp/clients', input: { kind: 'list', workspaceId }, workspaceId } });
+  assert.ok(!r.isError, 'owner permission review must reach the host');
+  assert.deepEqual(calls, ['workspaces', 'mcp/clients']);
+});
+
+test('each paired profile has a distinct durable identity without any operator credential', async t => {
+  const { createProfile, loadProfile, clientServer } = await paired();
+  const root = await mkdtemp(join(tmpdir(), 'praxis-identities-'));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const a = await createProfile(root, 'Research assistant', ['read', 'execute']);
+  const b = await createProfile(root, 'Research assistant', ['read', 'execute']);
+  const x = await loadProfile(root, a);
+  const y = await loadProfile(root, b);
+  assert.notEqual(x.credential, y.credential);
+  assert.deepEqual(await loadProfile(root, a), x);
+  await assert.rejects(loadProfile(root, '../operator'));
+  const calls = [];
+  const server = clientServer(require, x, async input => {
+    calls.push(input);
+    return { client: { status: 'pending', code: '15bc99de' } };
+  });
+  const client = await connect(t, server);
+  const names = (await client.listTools()).tools.map(item => item.name);
+  for (const name of ['connect', 'discover', 'delegate', 'inspect', 'decide', 'follow', 'audit']) assert.ok(names.includes(name));
+  assert.ok(!names.includes('operate'));
+  const status = await client.callTool({ name: 'connect', arguments: {} });
+  assert.ok(!status.isError);
+  assert.ok(!JSON.stringify(status).includes(x.credential));
+  assert.deepEqual(calls[0], { kind: 'pair', name: x.name, requested: x.requested });
+  assert.ok((await client.callTool({ name: 'discover', arguments: { workspaceId, address: 'test' } })).isError);
+  assert.equal(calls.length, 1);
+});
+
+test('an independent request rediscovers the host, refuses a redirect and never replays a decision after a lost response', async t => {
+  const { clientServer, clientTransport } = await paired();
+  let requests = 0, port = 8000;
+  const profile = { credential: 'praxis_client_' + 'a'.repeat(43), name: 'Review', requested: ['read', 'approve'] };
+  const send = clientTransport(profile, async () => ++port, async (url, init) => {
+    requests++;
+    assert.equal(url, 'http://127.0.0.1:' + port + '/api/mcp/client');
+    assert.equal(init.redirect, 'error');
+    assert.equal(init.headers.authorization, 'Bearer ' + profile.credential);
+    if (requests === 1) throw new Error('Bearer ' + profile.credential);
+    return Response.json({ state: 'resolved' });
+  });
+  const client = await connect(t, clientServer(require, profile, send));
+  const requestId = 'event_' + 'b'.repeat(64), approvalId = 'approval_' + 'c'.repeat(64);
+  const decision = await client.callTool({ name: 'decide', arguments: { workspaceId, requestId, approvalId, decision: 'approve' } });
+  assert.ok(decision.isError);
+  assert.doesNotMatch(JSON.stringify(decision), /praxis_client_/);
+  assert.match(decision.content[0].text, /inspect/i);
+  assert.equal(requests, 1);
+  const check = await client.callTool({ name: 'inspect', arguments: { workspaceId, requestId } });
+  assert.equal(JSON.parse(check.content[0].text).state, 'resolved');
+  assert.equal(port, 8002);
+  assert.equal(requests, 2);
+  const invalid = await client.callTool({ name: 'delegate', arguments: { workspaceId, submissionId: randomUUID(), command: 'unauthorized' } });
+  assert.ok(invalid.isError);
+  assert.equal(requests, 2);
+});
