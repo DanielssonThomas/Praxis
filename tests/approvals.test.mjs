@@ -229,6 +229,51 @@ test("a restricted card retains its request identity from processing to attentio
   assert.equal(calls.length, 1);
 });
 
+test("a denial at the expiry boundary preserves the expired receipt across restart", async t => {
+  const { service, request, time, open, calls } = fixture(t);
+  const approval = service();
+  const exact = await approval.inspect(request("late_denial").id);
+  time.now = Date.parse(exact.expiresAt);
+  await assert.rejects(approval.decide(decision(exact, "deny")), { code: "expired" });
+  const reopened = service(open());
+  assert.equal((await reopened.inspect(exact.requestId)).state, "expired");
+  await assert.rejects(reopened.decide(decision(exact, "approve")), { code: "expired" });
+  await assert.rejects(reopened.decide(decision(exact, "deny")), { code: "expired" });
+  assert.deepEqual(calls, []);
+});
+
+test("the HTTP Activity owner refuses expired denial without overwriting the review", async t => {
+  const { database, directory, grants, request, service, time } = fixture(t);
+  time.now = Date.now() - 600_000;
+  const review = await service().inspect(request("http_expired").id);
+  const token = "local-http-expiry-operator-" + "x".repeat(20);
+  const file = join(directory, "authority.json");
+  writeFileSync(file, JSON.stringify({ schemaVersion: 1, database, grants }));
+  const environment = { PRAXIS_OPERATOR_TOKEN_DIGEST: createHash("sha256").update(token).digest("hex"),
+    PRAXIS_MCP_CONFIG_FILE: file, PRAXIS_HERMES_ORIGIN: "http://127.0.0.1:9/p/praxis-manager",
+    PRAXIS_HERMES_API_KEY: "synthetic-fixture-key" };
+  const previous = Object.entries(environment).map(([key]) => [key, process.env[key]]);
+  let routes;
+  try { Object.assign(process.env, environment); routes = await approvalRoutesFromEnv(); }
+  finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+  const server = createServer(routes.serve).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + server.address().port;
+  try {
+    const response = await fetch(origin + "/api/activity/decision", { method: "POST",
+      headers: { origin, authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify(decision(review, "deny")) });
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).code, "expired");
+    assert.equal((await routes.list()).find(item => item.requestId === review.requestId).state, "expired");
+  } finally { await routes.close(); await new Promise(resolve => server.close(resolve)); }
+});
+
 test("denial, expired approval and live grant replacement cannot execute native stop", async (t) => {
   const { service, request, calls, grants, time } = fixture(t);
   const approval = service();
@@ -248,6 +293,45 @@ test("denial, expired approval and live grant replacement cannot execute native 
   grants[0].sessions[0].assignment.runId = assignment.runId;
   await assert.rejects(approval.decide(decision(stale)), { code: "invalidated" });
   assert.deepEqual(calls, []);
+});
+
+test("a prepared approval can return a durable receipt while its one native dispatch is running", { timeout: 8000 }, async t => {
+  const pending = Promise.withResolvers();
+  let dispatches = 0, visible = true, digest = "a".repeat(64);
+  const f = fixture(t, { taskDelegation: {
+    localVisibility: () => visible,
+    async preview() { return digest; },
+    async execute() { dispatches++; return pending.promise; },
+  } });
+  f.grants[0].actionKinds.push("task.delegate");
+  const host = f.service();
+  const inspect = id => host.inspect(f.request(id, "task.delegate", { kind: "task", id: task.id }).id);
+  const send = (review, value = "approve") => host.decide({ ...decision(review, value), returnAfterAcceptance: true });
+  const original = await inspect("receipt");
+  const receipt = await send(original);
+  assert.equal(receipt.state, "processing");
+  assert.equal(receipt.requestId, original.requestId);
+  assert.equal(dispatches, 1);
+  assert.equal((await host.inspect(original.requestId)).state, "processing");
+  const reconnect = f.service(f.open());
+  assert.equal((await reconnect.inspect(original.requestId)).state, "uncertain");
+  await assert.rejects(reconnect.decide(decision(original)), { code: "already_decided" });
+  visible = false;
+  await assert.rejects(host.inspect(original.requestId), { code: "not_found" });
+  visible = true;
+  pending.resolve({ schemaVersion: 1, taskId: task.id, sessionId: session.id, status: "queued",
+    output: { availability: "unavailable", reason: "Synthetic dispatch." } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await reconnect.inspect(original.requestId)).state, "resolved");
+  await assert.rejects(send(original), { code: "already_decided" });
+  assert.equal((await send(await inspect("deny_receipt"), "deny")).state, "denied");
+  const stale = await inspect("stale_receipt");
+  digest = "b".repeat(64);
+  await assert.rejects(send(stale), { code: "invalidated" });
+  const expired = await inspect("expired_receipt");
+  f.time.now += 301_000;
+  await assert.rejects(send(expired), { code: "expired" });
+  assert.equal(dispatches, 1);
 });
 
 test("an exact task delegation approval launches once and denies stale or refused requests", async (t) => {

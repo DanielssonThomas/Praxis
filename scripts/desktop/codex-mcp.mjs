@@ -57,6 +57,8 @@ export function operator(port, token, send = fetch) {
       });
       raw = (await response.text()).replaceAll(token, '[redacted]');
     } catch {
+      if (route === 'activity/decision')
+        throw new Failure('Decision outcome unconfirmed. Use activity/inspect with the original requestId. Do not send a second decision.');
       if (route === 'manager/turn' && body?.turnId && !body.intent) {
         throw new Failure('Manager response unavailable. Use manager_turn_status with the original turn ID before retrying. Outcome unconfirmed.');
       }
@@ -242,7 +244,7 @@ async function follow(request, args) {
       const detail = managed?.attemptDetail ?? (failed && (app?.status === 'failed' || app?.status === 'interrupted') ? app.detail : undefined)
         ?? (failed ? prep.detail : undefined) ?? managed?.approvalReason ?? current?.output?.reason
         ?? current?.output?.text ?? pane.runtime?.reason;
-      if (status === 'running' && !current?.output?.text)
+      if ((!args.taskId || pane.task.id === args.taskId) && status === 'running' && !current?.output?.text)
         warnings.push('Running worker has no live output in Overview. Intermediate activity is unconfirmed.');
       workers.push({ ...receipt(managed), source: 'overview', taskId: pane.task.id, sessionId: pane.session?.id, status,
         preparation: prep?.status, application: app?.status, cleanup: app?.cleanup,
@@ -279,6 +281,8 @@ async function replay(request, args, key) {
   if ((requestId && operationId) || (runId && !requestId)) throw new Failure('Choose one event source.');
   const host = args.source === 'host';
   if (host && (requestId || operationId)) throw new Failure('Choose one event source.');
+  if (args.latest && (!host || cursor !== undefined))
+    throw new Failure('Use latest only to start a new host observation. For recovery, send the original cursor alone.');
   const scope = JSON.stringify([workspaceId, requestId, operationId, runId, host]);
   const sign = value => createHmac('sha256', key).update(scope).update(value).digest('hex');
   const ensureScope = async () => {
@@ -297,8 +301,11 @@ async function replay(request, args, key) {
     }
   }
   const read = offset => request(requestId ? 'manager/delegation' : 'activity/operations',
-    { workspaceId, after: offset, limit, ...(requestId ? { kind: 'telemetry', requestId, runId } : host ? { source: 'host' } : { operationId }) });
+    { workspaceId, after: offset, limit, ...(requestId ? { kind: 'telemetry', requestId, runId }
+      : host ? { source: 'host', ...(args.latest && { latest: true }) } : { operationId }) });
   let view = await read(after);
+  if (args.latest && (typeof view.olderAvailable !== 'boolean' || view.gap || view.more !== false))
+    throw new Failure('Latest host page unavailable. Check the host version or replay from the beginning.');
   if (view.gap || view.status === 'gap' || (priorRun && priorRun !== view.runId)) {
     gap = true;
     after = 0;
@@ -321,6 +328,8 @@ async function replay(request, args, key) {
   const { stage, taskId, heartbeatAt, startedAt, endedAt, verification, attempt, preparation, application, changedPaths } = view;
   const warnings = [];
   let status = requestId ? view.status ?? 'unknown' : 'observed';
+  if (requestId && status === 'unavailable') warnings.push('Worker observation unavailable. Do not infer idle.');
+  if (requestId && status === 'unknown') warnings.push('Worker observation unknown. Do not infer idle.');
   if (host && !view.epoch) throw new Failure('Host journal unavailable.');
   if (priorEpoch && priorEpoch !== view.epoch) warnings.push('Host restarted. Unsettled requests from the previous host have unknown outcomes.');
   if (host && view.lost) warnings.push('Host observations were lost. Inspect snapshot.gaps and reconcile state.');
@@ -351,6 +360,7 @@ async function replay(request, args, key) {
   }
   return { workspaceId, requestId, operationId, taskId, runId: view.runId, observedAt: new Date().toISOString(),
     status, warnings, gap, events, more: view.more, cursor: position + '.' + sign(position),
+    ...(args.latest && { olderAvailable: view.olderAvailable }),
     snapshot: requestId ? { stage, startedAt, heartbeatAt, endedAt, preparation, application, verification, attempt, changedPaths,
       reason: view.attemptDetail?.slice(0, 900), transitions: view.transitions, truncated: view.truncated }
       : host ? { epoch: view.epoch, lost: view.lost, durability: view.durability, unscoped: view.unscoped,
@@ -385,6 +395,7 @@ export function createServer(require, open = connectDesktop) {
   register('events', 'Resume ordered Activity history or one prepared worker request. Drain more before polling. Check gaps, status and snapshot.',
     { workspaceId, source: z.literal('host').optional(), requestId: z.string().min(1).optional(), runId: z.string().regex(/^[1-9]\d{0,15}$/).optional(),
       operationId: z.string().min(1).optional(), cursor: z.string().max(512).optional(),
+      latest: z.literal(true).optional().describe('Start with only the newest host page. Check olderAvailable for earlier history. Omit latest when resuming with the returned cursor.'),
       limit: z.int().min(1).max(50).default(30) }, true, (request, args) => replay(request, args, replayKeys.get(request) ?? localKey));
   const object = z.record(z.string(), z.json());
   register('state', 'Check Praxis desktop, workspace, health, worker stages and Activity. Supply the previous fingerprint to wait up to 20 seconds for changes. A snapshot cannot prove continuous coverage.',
@@ -430,10 +441,12 @@ export function createServer(require, open = connectDesktop) {
     if (expected !== current) throw new Failure('Selected workspace changed. Review state before acting.');
   }
   register('delegate', 'Request one prepared worker in Activity. Use IDs from workers and a stable submission UUID. Reuse that UUID on recovery. This does not decide the approval.',
-    { workspaceId, submissionId: z.uuid(), repositoryId: z.string(), checkoutId: z.string(), base: z.string(),
+    { workspaceId, submissionId: z.uuid(), repositoryId: z.string(), checkoutId: z.string(),
+      base: z.string().describe('Full Git ref such as refs/heads/main, or a full commit hash from the selected checkout.'),
       objective: z.string().min(1).max(450), acceptance: z.array(z.string()).min(1).max(12),
       requiresTerminalGit: z.boolean().optional().describe('Set true for tests or commits. Praxis requires a qualified local terminal and Git before approval. Omit for file-only work.'),
-      ownedPaths: z.array(z.string()).min(1).max(24), dependencies: z.array(z.string()).default([]),
+      ownedPaths: z.array(z.string()).min(1).max(24).describe('Distinct repository-relative files or directories. Use forward slashes, no trailing slash, no .git or parent segments.'),
+      dependencies: z.array(z.string()).default([]),
       uncertainties: z.array(z.string()).default([]), heldTicket: z.strictObject({ board: z.string(), nativeId: z.string() }).optional() },
     false, async (request, args) => {
       await check(request, args.workspaceId);
@@ -441,7 +454,7 @@ export function createServer(require, open = connectDesktop) {
       if (!result.created) throw new Failure('Missing receipt. Inspect workers before retrying.');
       return result.created;
     });
-  register('operate', 'Full local operator action using the named Praxis desktop API contract. Inspect a request with activity/inspect {requestId} before activity/decision {requestId,approvalId,decision: approve or deny}. Confirm the exact scope. Never retry a write blindly. Supply null workspaceId only when no workspace is selected.',
+  register('operate', 'Full local operator action using the named Praxis desktop API contract. Inspect a request with activity/inspect {requestId} before activity/decision {requestId,approvalId,decision: approve or deny}. For task.delegate include returnAfterAcceptance:true to follow preparation without waiting for dispatch. Read activity/inspect again with the original requestId until settled. Confirm the exact scope. Never retry a write blindly. Supply null workspaceId only when no workspace is selected.',
     { operation: z.enum(writes), workspaceId: workspaceId.nullable(), input: object, generation: z.string().optional(),
       idempotencyKey: z.string().optional(), ...pagination }, false, async (request, args) => {
       await check(request, args.workspaceId);

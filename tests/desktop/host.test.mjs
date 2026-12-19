@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -48,6 +48,54 @@ async function startOwnedHost(t, environment = {}, initialProfile, reuse) {
   const probe = () => fetch(new URL("/api/desktop/status", origin), { signal: AbortSignal.timeout(2_000) });
   return { host, exit, probe, settings, origin, home, authority };
 }
+
+test("PAX-159 the owned host records an interrupted read before its operator connection closes", { timeout: 20_000 }, async t => {
+  const token = 'isolated-pax159-test-operator-only';
+  const env = {
+    PRAXIS_OPERATOR_TOKEN_DIGEST: createHash('sha256').update(token).digest('hex'),
+    PRAXIS_HERMES_ORIGIN: 'http://127.0.0.1:8889/p/praxis-manager', PRAXIS_HERMES_API_KEY: 'test-only',
+  };
+  let instance = await startOwnedHost(t, env, 'praxis-manager');
+  const { home } = instance;
+  const workspaceId = 'workspace_closing';
+  const store = new OperationalStore(join(home, 'state.sqlite'));
+  const workspace = { name: 'Shutdown test', root: home, kind: 'work', mode: 'existing' };
+  try {
+    store.workspaces.register(store.workspaces.beginPreparation(workspace), { ...workspace, schemaVersion: 1,
+      id: workspaceId, onboarding: { discovery: 'ready', managerInit: 'ready' } });
+  } finally { store.close(); }
+  const headers = () => ({ authorization: 'Bearer ' + token, origin: new URL(instance.origin).origin,
+    'content-type': 'application/json' });
+  const replay = async () => {
+    const res = await fetch(new URL('/api/activity/operations', instance.origin), { method: 'POST', headers: headers(),
+      body: JSON.stringify({ workspaceId, source: 'host', after: 0, limit: 50 }) });
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  // Keep the body open until the desktop releases its private parent pipe.
+  const pending = httpRequest(new URL('/api/activity/inspect', instance.origin), { method: 'POST', headers: headers() });
+  pending.on('error', () => {});
+  t.after(() => pending.destroy());
+  pending.write('{');
+  let start;
+  for (let i = 0; i < 50 && !start; i++) {
+    start = (await replay()).operations.find(row => row.service === 'activity' && row.outcome === 'start');
+    if (!start) await delay(20);
+  }
+  assert.ok(start);
+  instance.host.stdin.end();
+  await instance.exit;
+  instance = await startOwnedHost(t, env, undefined, home);
+  try {
+    const after = await replay();
+    assert.deepEqual(after.operations.filter(row => row.operationId === start.operationId).map(row => row.outcome),
+      ['start', 'interrupted']);
+    assert.equal(after.lost, 0);
+  } finally {
+    instance.host.stdin.end();
+    await instance.exit;
+  }
+});
 
 test("PAX-136 failed journal writes remain visible after a real host restart", async t => {
   const token = 'isolated-pax136-test-operator-only';
@@ -230,6 +278,21 @@ test("PAX-20 real host reads retain redacted failure and recovery in reopened Ac
   assert.ok(timeline.some(e => e.operationId === recovered.operationId && e.outcome === 'start'));
   const last = timeline.at(-1).sequence;
   assert.ok((await (await trace(last)).json()).operations.every(event => event.sequence > last));
+  const latest = (extra = {}) => fetch(new URL('/api/activity/operations', origin), {
+    method: 'POST', headers, body: JSON.stringify({ workspaceId, source: 'host', latest: true, after: 0, limit: 4, ...extra }),
+  });
+  const current = await latest();
+  assert.equal(current.status, 200);
+  const recent = await current.json();
+  assert.equal(recent.olderAvailable, true);
+  assert.equal(recent.more, false);
+  assert.equal(recent.gap, false);
+  assert.equal(recent.operations.length, 4);
+  assert.ok(recent.operations.at(-1).sequence >= last);
+  assert.ok(recent.operations.every((event, i, rows) => !i || event.sequence > rows[i - 1].sequence));
+  assert.equal((await latest({ after: last })).status, 400);
+  assert.equal((await latest({ source: undefined })).status, 400);
+  assert.equal((await latest({ workspaceId: 'workspace_other' })).status, 409);
   host.stdin.end(); await exit;
   store = new OperationalStore(db);
   try {

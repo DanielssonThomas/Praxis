@@ -21,6 +21,7 @@ export type DelegationDependencies = {
   telemetry?(managed: ManagedDelegation, after: number, limit: number, runId?: string):
     ReturnType<import("@praxis/kanban").HermesKanban["workerTelemetry"]>;
   workers?: WorkerProfileAuthority;
+  changingActiveProfile?(workspaceId: WorkspaceId, identity?: string): boolean;
   workflows?: ManagerWorkflow;
   refresh?(workspaceId: WorkspaceId, preferredPlan?: string): Promise<void>;
   activity?(): Promise<ApprovalActivity[]>;

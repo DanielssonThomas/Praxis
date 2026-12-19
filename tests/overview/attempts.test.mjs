@@ -19,7 +19,7 @@ function fixture(t) {
     onboarding: { discovery: "waiting", managerInit: "waiting" } });
   store.workspaces.select(workspaceId);
   const rows = new Map(), activity = [];
-  let activityAvailable = true;
+  let activityAvailable = true, activityLoads = 0;
   function add(id, collaboration, verified = false) {
     const taskId = "task_test_" + id, sessionId = "session_test_" + id, requestId = "event_test_" + id;
     const runId = String(id + 10);
@@ -43,14 +43,37 @@ function fixture(t) {
   const service = () => new OverviewService({ store, runtime: {}, controls: {}, loadGrants: async () => [],
     loadActivity: async () => {
       if (!activityAvailable) throw new Error("Activity unavailable");
-      return activity;
-    }, loadWorktrees: async () => [...rows.values()],
+      activityLoads++;
+      return structuredClone(activity);
+    }, preferenceActivity: () => activityAvailable ? structuredClone(activity) : undefined, loadWorktrees: async () => [...rows.values()],
     observeAttempt: async (_workspace, request) => rows.get(request)?.attempt });
   let view = service();
-  return { add, activity, rows, get view() { return view; }, get store() { return store; },
+  return { add, activity, rows, get activityLoads() { return activityLoads; }, get view() { return view; }, get store() { return store; },
     disconnectActivity() { activityAvailable = false; },
     reopen() { store.close(); store = new OperationalStore(file); view = service(); } };
 }
+
+test("preference writes skip Activity reconciliation including unrelated approvals", async t => {
+  const f = fixture(t);
+  f.add(1);
+  const preference = (await f.view.list(1, "attention")).panes[0].preference;
+  const before = f.activityLoads;
+  assert.equal(await f.view.changeAttempt({ ...preference, dismissed: true }), true);
+  assert.equal(f.activityLoads, before, "the interactive Activity reader can expire and reconcile approvals");
+});
+
+test("preference writes recheck new Activity under the write lock", async t => {
+  const f = fixture(t), row = f.add(1);
+  const preference = (await f.view.list(1, "attention")).panes[0].preference;
+  let checks = 0;
+  const changed = await f.view.changeAttempt({ ...preference, dismissed: true }, () => {
+    if (++checks === 2) f.activity.push({ requestId: "event_late", state: "escalated",
+      action: { target: { kind: "session", id: row.sessionId } } });
+  });
+  assert.equal(checks, 2);
+  assert.equal(changed, false);
+  assert.equal(f.store.overviewPreferences.read(workspaceId, preference.requestId).revision, 0);
+});
 
 test("obsolete attempts persist in History, restore, reject stale writes and repage without touching workers", async t => {
   const f = fixture(t);

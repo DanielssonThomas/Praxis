@@ -14,7 +14,7 @@ The Windows stdio adapter exposes the following tools under one full local opera
 | --- | --- | --- |
 | Host and health | `read:desktop/status`, `read:desktop/system-health`, `operator:state` | Desktop host and System Health return a workspace snapshot, recent decisions and per-source states. Recheck unverified or stale sources after reconnect. |
 | Application views | `operator:read`, `operator:operate` | Check the selected workspace before an action. Pass a named view or action from this table. Read all pages. Treat an unreadable response as an unknown outcome. |
-| Activity | `read:activity`, `write:activity/inspect`, `write:activity/decision`, `operator:operations`, `operator:events` | Inspect request, approval, scope and expiration. Decide once. Confirm the result in Activity and the native owner. Resume the cursor, deduplicate by source and sequence and refresh on any gap. |
+| Activity | `read:activity`, `write:activity/inspect`, `write:activity/decision`, `operator:operations`, `operator:events` | Inspect request, approval, scope and expiration. Decide once. For a prepared delegation, set `returnAfterAcceptance` to true to receive the original request ID during preparation. A processing receipt confirms the decision only. Follow events and inspect that request again after disconnect. Confirm native dispatch separately. Resume the cursor, deduplicate by source and sequence and refresh on any gap. |
 | Manager session | `read:manager/turn`, `write:manager/turn`, `operator:manager_turn_status`, `write:manager/reset`, `write:manager/replace` | Use the current generation and a stable turn ID. For a slow regular prompt add `returnAfterAcceptance: true`, then inspect its exact turn ID. Inspect after disconnect before retrying. Only a terminal status confirms the result. A missing scope or an older unbound turn needs a review of the original conversation. |
 | Manager tools | `read:manager/catalog/skills`, `read:manager/catalog/tools`, `write:manager/workflow` | Manager owns discovery and workflow selection. Check current evidence and review a proposed version before publication. Refresh the catalog on drift. |
 | Briefing and ownership | `read:manager/briefing`, `write:manager/briefing/confirm`, `read:manager/dispatcher-transfer`, `write:manager/dispatcher-transfer` | Review the dated proposal or exact owner transfer. Match the receipt with the current plan or active dispatcher. Inspect both owners if a transfer is interrupted. |
@@ -32,6 +32,8 @@ The Windows stdio adapter exposes the following tools under one full local opera
 | Kanban execution | `write:kanban/forecast`, `write:kanban/execution` | Review forecast, worker assignment and source authority. Check the exact native card and run. Reconcile holds or mismatched links before dispatch. |
 | Preferences | `read:settings`, `write:settings`, `write:settings/theme` | Settings owner validates the complete edit or theme patch. Review affected fields and verify saved values after reload. Avoid replaying an obsolete document. |
 | Reports | `read:reports`, `write:reports/preferences`, `write:reports/clear` | Reports owns retention and visible metrics. Clearing needs explicit confirmation. Check the returned report and range after reconnect. Never repeat an uncertain clear. |
+
+For `delegate`, use the registered checkout's full ref or commit hash for `base`. List files or directories such as `apps/desktop/src` in `ownedPaths` without trailing slashes. After a confirmed input refusal, correct the named field and keep the original submission ID. If the response was lost, inspect existing requests before changing any field.
 
 For `manager/delegation`, inspect `list`, `read_profile` and `telemetry` before changing anything. Use `select_profile` and `select_collaboration` for future work. A standalone `create` can require terminal and Git. A team plan uses `create_collaboration`, `request_collaboration_attempt` and `record_collaboration_entry`. A supported hold can use `request_resume` with reviewed guidance. A settled run may offer `retry_verification`. Review the original run before using `review_reporting` and `settle_reporting` to release only its reporting reservation.
 
@@ -72,6 +74,8 @@ A recording loss degrades the response without resetting the event cursor. A cur
 
 ## Codex event replay
 
+For live supervision from a new connection, set `source` to `host` and `latest` to `true` for the first page. The response is in ascending sequence order. If `olderAvailable` is true, the returned page omits earlier retained events. For a full audit, start without `latest` or a cursor. For subsequent reads, send the returned cursor and omit `latest`. A fresh starting point cannot establish what happened while disconnected.
+
 On a host and stdio adapter with PAX-133, read `state` for the selected workspace and `workers` for an exact request. Call `events` with that `workspaceId` and one of these selections.
 
 | Selection | Evidence |
@@ -102,6 +106,10 @@ Source entry points include the [command and view registry](../../apps/desktop/s
 | System Health, diagnostics and reconnect | System Health displays owner-reported state. Native Setup owns recovery and retry. Log export and credential prompts require operator action. | Verify granted redacted workspace health observations on the installed Manager. Native recovery retains separate operator authority. [PAX-90](https://thomasdanielsson03.atlassian.net/browse/PAX-90) · [PAX-91](https://thomasdanielsson03.atlassian.net/browse/PAX-91) |
 | Setup, workspaces, storage, providers and updates | The local operator selects the runtime volume, reviews staging and separately approves activation. A scoped Manager can request one bounded storage observation for the selected workspace. Workspace Settings owns the operator decision and Activity records the result. Registration, folder selection, cleanup and update have distinct approvals. Storage receipts record what was removed and the observed volume change. | Verify reviewed storage observations, installed cleanup and repeat growth. [PAX-101](https://thomasdanielsson03.atlassian.net/browse/PAX-101) · [PAX-76](https://thomasdanielsson03.atlassian.net/browse/PAX-76) |
 | Menu, views, Activity and contextual cards | `request_desktop_presentation` requests a granted destination or exact contextual item. `read_desktop_presentation` returns the requester’s receipt. The open Angular desktop owns focus, replacement, dismissal and expiry. | Verify installed focus and preservation of unresolved questions and approvals. [PAX-88](https://thomasdanielsson03.atlassian.net/browse/PAX-88) |
+
+## Choosing a second worker
+
+If profile selection returns `profile_in_use`, check the original decision in Activity. Retry selection after dispatch or confirmed failure. You can start the second job as soon as Praxis dispatches the first. Keep each approval and run ID with its own assignment.
 
 ## Settling a blocked standalone worker
 

@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
-import { ApprovalError } from "@praxis/approvals";
+import { ApprovalError, recordedAttemptActivity } from "@praxis/approvals";
 import type { ApprovalActivity } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { principalIdSchema, runtimeSessionSnapshotSchema, usageSchema, workerAssignmentSchema } from "@praxis/contracts";
@@ -122,16 +122,19 @@ export class OverviewService {
 
   async changeAttempt(input: unknown, authorize: () => void = () => {}): Promise<boolean> {
     const parsed = attemptPreference.safeParse(input);
-    const { store, observeAttempt, loadActivity } = this.#options;
-    if (!parsed.success || !observeAttempt || !loadActivity) return false;
+    const { store, observeAttempt, preferenceActivity } = this.#options;
+    if (!parsed.success || !observeAttempt || !preferenceActivity) return false;
     const { workspaceId, requestId, revision, dismissed, evidence } = parsed.data;
     if (store.workspaces.snapshot().selected?.id !== workspaceId || store.managerDelegations.request(requestId)?.workspaceId !== workspaceId)
       return false;
-    const activity = await loadActivity();
     const current = await observeAttempt(workspaceId, requestId);
     if (!current || current.requestId !== requestId) return false;
     const valid = () => {
       authorize();
+      const request = store.managerDelegations.request(requestId);
+      if (request?.workspaceId !== workspaceId) return false;
+      const activity = preferenceActivity(store, request.taskId, request.sessionId);
+      if (!activity) return false;
       const observed = inspectAttempt(store, workspaceId, current, activity)?.preference;
       return observed?.evidence === evidence && observed.dismissed !== dismissed;
     };
@@ -413,7 +416,8 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
       if (binding !== undefined && store.getSession(id)?.taskId === binding.assignment.taskId) return binding;
     },
   });
-  const view = new OverviewService({ store, runtime, loadGrants, loadActivity, loadCodex, loadWorktrees, managerPrincipal, controls, observeAttempt });
+  const view = new OverviewService({ store, runtime, loadGrants, loadActivity, loadCodex, loadWorktrees, managerPrincipal,
+    controls, observeAttempt, preferenceActivity: loadActivity && recordedAttemptActivity });
 
   // Static Hermes API assignments publish final usage but not canonical native
   // attempt intervals. Do not invent a start or end from the polling clock.
