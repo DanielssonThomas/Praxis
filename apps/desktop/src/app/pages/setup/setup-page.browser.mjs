@@ -182,6 +182,10 @@ function installFixture(options = {}) {
         case "open_setup_provider_page":
           openedPages.push(args.page);
           return null;
+        case "review_desktop_request": {
+          if (args.operation.kind === "list") return { items: [] };
+          throw new Error("Unconfigured desktop review");
+        }
         case "host_status":
           if (holdPreviousHealth) {
             holdPreviousHealth = false;

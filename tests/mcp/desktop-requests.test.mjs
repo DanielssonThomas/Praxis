@@ -136,6 +136,67 @@ for (const [mode, attempt, outcome] of [
   });
 }
 
+test('a typed sign-in recovery error gives a safe path back to the original attempt', async t => {
+  let recovery = async () => ({ status: 'error', error: { code: 'unavailable', message: 'private diagnosis' } });
+  const { review, status, ops } = await localReview(t, 'setup_codex_sign_in', () => recovery());
+  await review.codex({ action: 'start' }, async () => codexResult('pending'));
+  await review.refresh();
+  assert.match(review.message(), /unavailable.*Setup.*Refresh/i);
+  assert.doesNotMatch(review.message(), /private|failed/);
+  assert.equal((await status()).status, 'running');
+  assert.equal(review.busy(), true);
+  recovery = async () => codexResult('pending');
+  await review.refresh(true);
+  assert.doesNotMatch(review.message(), /unavailable/i);
+  recovery = async () => codexResult('complete');
+  await review.refresh(true);
+  assert.equal(review.busy(), false);
+  assert.equal((await status()).outcome, 'signed_in');
+  assert.equal(ops.filter(op => op === 'finish').length, 1);
+});
+
+test('a persistent sign-in failure releases the review after its deadline', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { review, status, ops } = await localReview(t, 'setup_codex_sign_in', async () => ({ status: 'error' }));
+  await review.codex({ action: 'start' }, async () => codexResult('pending'));
+  now += 31 * 60_000;
+  await review.refresh();
+  assert.equal(review.busy(), false);
+  assert.match(review.message(), /expired/i);
+  assert.equal((await status()).status, 'interrupted');
+  assert.equal(ops.filter(op => op === 'begin').length, 1);
+});
+
+test('a late sign-in error cannot overwrite a confirmed result', async t => {
+  const deferred = Promise.withResolvers();
+  const { review, status } = await localReview(t, 'setup_codex_sign_in', () => deferred.promise);
+  await review.codex({ action: 'start' }, async () => codexResult('pending'));
+  const check = review.refresh();
+  await review.codex({ action: 'status', attempt: 7 }, async () => codexResult('complete'));
+  deferred.reject(new Error('private'));
+  await check;
+  assert.equal((await status()).outcome, 'signed_in');
+  assert.match(review.message(), /recorded/i);
+});
+
+test('a failed first desktop list is visible and the guidance clears on recovery', async () => {
+  const { DesktopReview } = await import('../../apps/desktop/src/app/native/desktop-review.ts');
+  let reply = { status: 'error', error: { code: 'unavailable', message: 'private details' } };
+  const review = new DesktopReview(async () => reply);
+  await review.refresh();
+  assert.match(review.message(), /unavailable.*try again/i);
+  assert.doesNotMatch(review.message(), /private/);
+  review.dismiss();
+  await review.refresh();
+  assert.equal(review.message(), '');
+  await review.refresh(true);
+  assert.match(review.message(), /unavailable/i);
+  reply = { status: 'ok', data: { items: [] } };
+  await review.refresh(true);
+  assert.equal(review.message(), '');
+});
+
 test('desktop review stops offering receipt replay after the actual claim expires', async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);

@@ -21,7 +21,7 @@
 @if (review.message(); as notice) {
   <div class="notice">
     <span role="status">{{ notice }}</span>
-    <button type="button" (click)="review.refresh(true)">Refresh</button>
-    <button type="button" (click)="review.message.set('')">Dismiss</button>
+    <button type="button" (click)="review.refresh(true)">{{ review.queueOffline() ? "Retry request check" : "Refresh" }}</button>
+    <button type="button" (click)="review.dismiss()">Dismiss</button>
   </div>
 }

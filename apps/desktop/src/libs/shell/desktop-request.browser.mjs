@@ -17,6 +17,11 @@ function initialize(action) {
         association: { available: true, reason: null }, counts: { active: 0, history: 0, attention: 0 } };
       if (command === "review_desktop_request") {
         const input = args.operation;
+        if (input.kind === "list" && action === "queue_unavailable") {
+          if (window.failedList) return { items: [] };
+          window.failedList = true;
+          throw { code: "unavailable", message: "private details" };
+        }
         if (input.kind === "list") return { items: request.status === "pending" ? [request] : [] };
         ops.push(input);
         if (window.refuseClaim && input.kind === "begin") throw { code: "denied", message: "private details" };
@@ -47,6 +52,22 @@ function initialize(action) {
 }
 
 const mobile = { width: 390, height: 844 };
+test("an unavailable desktop queue is visible, distinct from Overview refresh and safe to retry", async t => {
+  const page = await open(t, { width: 360, height: 620 }, "desktop-unavailable", "#/overview",
+    { initialize, initializeArg: "queue_unavailable" });
+  const notice = page.locator("praxis-desktop-request");
+  await notice.getByText(/unavailable/i).waitFor();
+  assert.doesNotMatch(await notice.innerText(), /private/);
+  const retry = notice.getByRole("button", { name: "Retry request check" });
+  await retry.waitFor();
+  assert.equal(await notice.getByRole("button", { name: "Refresh", exact: true }).count(), 0);
+  assert.equal(await page.evaluate(() => document.querySelector("main").scrollWidth <= document.querySelector("main").clientWidth), true);
+  await capture(page, "desktop-review-retry-mobile");
+  await retry.click();
+  await notice.getByText(/unavailable/i).waitFor({ state: "hidden" });
+  assert.deepEqual(await page.evaluate(() => window.nativeOperations), []);
+});
+
 test("the desktop waits for local review and returns only the native environment category", async t => {
   const page = await open(t, mobile, "desktop-review", "#/overview", { initialize, initializeArg: "setup_environment" });
   const button = page.getByRole("button", { name: "Check environment" });

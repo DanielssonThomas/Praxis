@@ -4,6 +4,8 @@ import type { Claim, Finish, ReadSignIn } from "./models/desktop-review.model";
 const same = (a: Receipt, b: Claim | Receipt) => a.submissionId === b.submissionId &&
   a.action === b.action && a.workspaceId === b.workspaceId;
 
+const recoveryUnavailable = "Sign-in status unavailable. Check the original attempt in Setup, then choose Refresh.";
+const queueUnavailable = "Desktop requests unavailable. Try again or open System health if this continues.";
 const expiredClaim = "The desktop request expired. Check the original action in the desktop before doing anything again.";
 
 export class DesktopReview {
@@ -12,7 +14,16 @@ export class DesktopReview {
   readonly busy = signal(false);
   readonly message = signal("");
   private sequence = 0;
+  private dismissedOutage = false;
+
+  queueOffline() { return this.message() === queueUnavailable; }
+
+  dismiss() {
+    this.dismissedOutage = this.queueOffline();
+    this.message.set("");
+  }
   private readonly unconfirmed = new Map<string, Finish>();
+  private signInDeadline = 0;
   private signIn?: { claim: Claim; attempt: number };
 
   private readonly invoke: typeof commands.reviewDesktopRequest;
@@ -27,9 +38,13 @@ export class DesktopReview {
   async refresh(recover = false) {
     if (this.busy()) {
       // The Setup component can be destroyed while the native sign-in keeps running.
-      if (this.signIn && this.recoverSignIn) {
+      const claim = this.signIn?.claim;
+      if (claim && this.signInDeadline <= Date.now()) {
+        this.signIn = undefined;
+        await this.finish(claim, "interrupted");
+      } else if (claim && this.recoverSignIn) {
         try { await this.codex({ action: "recover" }, this.recoverSignIn); }
-        catch { this.message.set("Sign-in status unavailable. Return to Setup to check the original attempt."); }
+        catch { if (this.signIn?.claim === claim) this.message.set(recoveryUnavailable); }
       }
       return;
     }
@@ -51,6 +66,8 @@ export class DesktopReview {
       const result = await this.invoke({ kind: "list" });
       if (generation !== this.sequence) return;
       if (result.status !== "ok" || !("items" in result.data)) throw new Error();
+      this.dismissedOutage = false;
+      if (this.queueOffline()) this.message.set("");
       const items = result.data.items.filter(row => row.status === "pending");
       this.pending.set(items);
       const selected = this.selection();
@@ -62,8 +79,8 @@ export class DesktopReview {
       if (generation !== this.sequence) return;
       if (this.unconfirmed.size) {
         this.message.set("Result unconfirmed. Reconnect and refresh to send only the receipt.");
-      } else if (this.pending().length || this.selection()) {
-        this.message.set("Desktop review is unavailable. Refresh the request before continuing.");
+      } else {
+        if (!this.dismissedOutage || recover) this.message.set(queueUnavailable);
         this.selection.set(null);
         this.pending.set([]);
       }
@@ -104,6 +121,7 @@ export class DesktopReview {
         throw new Error();
       this.pending.update(rows => rows.filter(row => !same(row, item)));
       this.selection.set(null);
+      if (action === "setup_codex_sign_in") this.signInDeadline = result.data.expiresAt ?? 0;
       return claim;
     } catch {
       this.busy.set(false);
@@ -162,7 +180,12 @@ export class DesktopReview {
       const result = await execute();
       // Setup keeps polling the original attempt if a status or cancel request was lost.
       // A late response from an earlier poll cannot settle a newer sign-in.
-      if (continuation && (result.status !== "ok" || this.signIn?.claim !== claim)) return result;
+      if (continuation && this.signIn?.claim !== claim) return result;
+      if (continuation && result.status !== "ok") {
+        this.message.set(recoveryUnavailable);
+        return result;
+      }
+      if (continuation && this.message() === recoveryUnavailable) this.message.set("");
       if (continuation && result.status === "ok" &&
           (result.data.stage === "idle" || result.data.attempt !== this.signIn?.attempt)) {
         this.signIn = undefined;
