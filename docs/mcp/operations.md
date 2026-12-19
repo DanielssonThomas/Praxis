@@ -12,6 +12,7 @@ The Windows stdio adapter exposes the following tools under one full local opera
 
 | Area | Tool or route | Owner, review, evidence and recovery |
 | --- | --- | --- |
+| Setup and recovery | `operator:desktop_request`, `host:desktop/requests`, `host:desktop/requests/native` | Request, check or cancel one action. Only the local desktop can claim and return its result. See [desktop review](desktop-requests.md). |
 | Host and health | `read:desktop/status`, `read:desktop/system-health`, `operator:state` | Desktop host and System Health return a workspace snapshot, recent decisions and per-source states. Recheck unverified or stale sources after reconnect. |
 | Application views | `operator:read`, `operator:operate` | Check the selected workspace before an action. Pass a named view or action from this table. Read all pages. Treat an unreadable response as an unknown outcome. |
 | Activity | `read:activity`, `write:activity/inspect`, `write:activity/decision`, `operator:operations`, `operator:events` | Inspect request, approval, scope and expiration. Decide once. For a prepared delegation, set `returnAfterAcceptance` to true to receive the original request ID during preparation. A processing receipt confirms the decision only. Follow events and inspect that request again after disconnect. Confirm native dispatch separately. Resume the cursor, deduplicate by source and sequence and refresh on any gap. |
