@@ -355,12 +355,34 @@ test("paired clients let only an independent reviewer inspect the exact bounded 
   assert.equal((await reviewer.send({ ...inspect, kind: "follow" })).workerBrief, undefined);
   const card = await reviewer.send(inspect);
   assert.equal(card.workerBrief, expected);
+  assert.match(expected, /Use the prepared checkout/);
+  assert.match(expected, /scripts\/praxis-worker-checks\.mjs/);
+  assert.match(expected, /PLAYWRIGHT_BROWSERS_PATH/);
   const blind = await f.pair("No read access", ["approve"]);
   assert.equal((await blind.send(inspect)).status, 403);
   assert.equal((await blind.send({ kind: "decide", requestId, decision: "approve", approvalId: card.approvalId })).status, 403);
   assert.equal(f.board.submissions.length, 0);
   assert.match(card.guidance, /untrusted/i);
   assert.doesNotMatch(JSON.stringify(await reviewer.send({ kind: "discover" })), /fixture marker one line/);
+});
+
+test("paired reviewers cannot receive local secrets in varied formats or path conventions", async () => {
+  const { requireReviewableBrief, requireVisibleScope } = await import("../../packages/shell/dist/manager/client-access.js");
+  for (const example of [
+    "file:///data/example", "file://local/share/name", "SERVICE_API_KEY=fixture", "export DB_PASSWORD='fake value'", "token: sample",
+    '"accessToken": "example"', "Authorization: Basic Zml4dHVyZQ==", "X-Api-Key: sample",
+    "postgres://user:fixture@localhost/db", "https://example.test/?access_token=sample",
+    "-----BEGIN OPENSSH PRIVATE KEY-----", "Use ~/private/file", "See /root/private.txt",
+    "Read /etc/private.conf", "Read \\\\server\\share\\file", "ssh-ed25519 AAAAfixture",
+    "client_secret =\nfixture", "refresh-token: fixture", "AWS_SECRET_ACCESS_KEY=fixture",
+  ]) {
+    for (const check of [() => requireReviewableBrief("Heading\n" + example), () => requireVisibleScope([example])]) {
+      assert.throws(check, e => e.status === 400 && e.stage === "preflight" && !e.message.includes(example));
+    }
+  }
+  const policy = "Read [Axioms](https://github.com/org/policy/blob/main/core/AXIOMS.md).";
+  assert.equal(requireReviewableBrief(policy), policy);
+  assert.equal(requireReviewableBrief("Read docs/README.md\nDo not expose credentials."), "Read docs/README.md\nDo not expose credentials.");
 });
 
 test("paired clients reject a private repository instruction before saving a delegation", async t => {
@@ -415,6 +437,7 @@ test("paired clients on separate SDK connections submit, review, dispatch and re
   assert.equal((await reconnect("delegate", payload)).requestId, requestId);
   assert.equal((await reconnect("inspect", scope)).state, "resolved");
   assert.equal(f.board.submissions.length, 1);
+  assert.equal(f.board.submissions[0].brief, review.workerBrief);
 });
 
 test("paired clients require independent approval, reconcile lost responses and fence quota and revoke", async t => {

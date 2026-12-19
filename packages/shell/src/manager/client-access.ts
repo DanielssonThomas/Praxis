@@ -59,9 +59,10 @@ type Access = {
 };
 
 function filteredText(value: string) {
-  return value.replace(/Bearer\s+\S+|praxis_client_[\w-]{43}|(?:sk-|gh[pousr]_|github_pat_)[\w-]{20,}/gi, "[redacted]")
-    .replace(/\b(?:password|access_token|api[_-]?key|credential|secret)\s*[:=]\s*\S+/gi, "[redacted]")
-    .replace(/(?:[a-z]:[\\/]|\/(?:home|Users|mnt|var|tmp)\/)\S+/gi, "[local path]")
+  return value.replace(/\b(?:Bearer|Basic)\s+\S+|praxis_client_[\w-]{43}|(?:sk-|gh[pousr]_|github_pat_|glpat-)[\w-]{20,}/gi, "[redacted]")
+    .replace(/\b[\w.-]*(?:password|passwd|token|api[_-]?key|credential|secret|access[_-]?key|private[_-]?key|authorization)["']?\s*[:=].*/gi, "[redacted]")
+    .replace(/-----BEGIN [\w ]*PRIVATE KEY-----.*|ssh-(?:rsa|ed25519)\s+\S+|\b[\w+.-]+:\/\/[^\s/]+@/gi, "[redacted]")
+    .replace(/(?:\b[a-z]:[\\/]|\bfile:\/\/|\\\\|~[\\/]|\/(?:home|Users|mnt|var|tmp|root|etc|private|opt|srv|run)\/)\S+/gi, "[local path]")
     .replace(/[\p{Cc}\p{Cf}]/gu, " ");
 }
 

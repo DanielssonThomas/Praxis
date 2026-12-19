@@ -1195,7 +1195,8 @@ export class HermesWorktreeService implements TaskDelegation {
           return requireDailyPlanBinding(this.store, this.database, this.board, plan.admission.managed);
         }
       };
-      const brief = [
+      // Paired reviewers authorize the complete brief. Keep preparation diagnostics and local paths out of it.
+      const brief = plan.admission.managed?.clientRequest ? plan.enrollment.brief : [
         plan.enrollment.brief, "Approved source revision: " + record.source.revision,
         ...(plan.admission.managed ? [
           "Prepared branch: " + record.branch,

@@ -275,6 +275,12 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
     listLines("Known uncertainties", [...request.uncertainties,
       ...(instructions.omitted ? ["Additional repository instructions need review from the approved checkout."] : []),
       ...(workflow ? ["A provider workflow was selected for local review. Use the operator-entered criteria above."] : [])]),
+    ...(client ? [
+      "Use the prepared checkout. Edit only the approved repository-relative paths at the approved revision.",
+      "For eligible Windows Praxis checkouts with scripts/praxis-worker-checks.mjs, use the repository's isolated check procedure after committing. Use the pinned Node and full local HEAD. Report receipts and any missing prerequisites. Never install or build in the reviewed checkout. For Rust changes include the supported --native checks.",
+      "If a prepared .praxis-playwright directory is available, set PLAYWRIGHT_BROWSERS_PATH to that directory for Playwright checks.",
+      "Complete the native handoff before the separate post-work application check. Do not start a copy of the user's application.",
+    ] : []),
     "Verification and completion",
     collaborative && !collaborative.scope.integration
       ? "Commit only the approved role paths. Include the role findings and evidence as short string arrays in metadata.praxisCollaboration (facts, decisions, messages and evidence) when calling the native Kanban completion tool."
