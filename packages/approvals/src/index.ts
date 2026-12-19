@@ -43,6 +43,7 @@ const decisionInput = z.strictObject({
   requestId: eventIdSchema,
   approvalId: approvalIdSchema,
   decision: z.enum(["approve", "deny"]),
+  returnAfterAcceptance: z.literal(true).optional(),
 });
 const approvalLifetimeMs = 5 * 60 * 1_000;
 
@@ -145,6 +146,9 @@ export class ApprovalService {
     if (!parsed.success) throw new ApprovalError("invalid_input", "Supply an exact request, approval and decision.");
     const request = readRequest(this.#store.getEvent(parsed.data.requestId));
     this.#requireVisible(request);
+    if (parsed.data.returnAfterAcceptance && request.action.kind !== "task.delegate") {
+      throw new ApprovalError("invalid_input", "Only prepared worker decisions support a preparation receipt.");
+    }
     const prior = this.#readStage(request, "decision");
     if (prior?.kind === "expired" || prior?.kind === "invalidated") {
       throw new ApprovalError(prior.kind, prior.reason);
@@ -173,7 +177,16 @@ export class ApprovalService {
         this.#invalidate(request, review, error);
         throw error;
       }
-      await this.#execute(request, review, { ...decision, kind: "approve" }, authorize);
+      if (parsed.data.returnAfterAcceptance) {
+        // The durable claim and second authorization check precede acknowledgement.
+        // Race settlement too, so refusals and errors before admission reach the caller.
+        let accept!: () => void;
+        const accepted = new Promise<void>(resolve => { accept = resolve; });
+        const settled = this.#execute(request, review, { ...decision, kind: "approve" }, authorize, accept);
+        await Promise.race([settled, accepted]);
+      } else {
+        await this.#execute(request, review, { ...decision, kind: "approve" }, authorize);
+      }
     }
     const currentGrants = await this.#grants();
     this.#requireVisible(request);
@@ -319,7 +332,8 @@ export class ApprovalService {
     }
   }
 
-  async #execute(request: ActionRequest, review: ActiveEvaluation, decision: ExecutionDecision, authorize?: () => void): Promise<void> {
+  async #execute(request: ActionRequest, review: ActiveEvaluation, decision: ExecutionDecision,
+    authorize?: () => void, accept?: () => void): Promise<void> {
     const delegate = isPreparedTaskAction(request);
     const routine = request.action.kind === "session.inspect" && review.mode === "routine" && decision.kind === "routine";
     const approved = (request.action.kind === "session.stop" || delegate) && review.mode === "approval" && decision.kind === "approve"
@@ -341,7 +355,9 @@ export class ApprovalService {
             catch { throw new ApprovalError("invalidated", "Client access changed before dispatch. Review the current grants."); }
           });
           confirm?.();
-          const native = runtimeSessionSnapshotSchema.parse(await this.#taskDelegation.execute(request, review.scopeDigest, confirm));
+          const execution = this.#taskDelegation.execute(request, review.scopeDigest, confirm);
+          accept?.();
+          const native = runtimeSessionSnapshotSchema.parse(await execution);
           if (native.taskId !== request.action.target.id || this.#store.getSession(native.sessionId)?.taskId !== native.taskId
             || (review.mode === "approval" && review.sessionId !== undefined && native.sessionId !== review.sessionId)) {
             throw new Error("The native receipt identified another delegated task");

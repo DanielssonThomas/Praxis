@@ -60,6 +60,8 @@ export function operator(port, token, send = fetch) {
       });
       raw = (await response.text()).replaceAll(token, '[redacted]');
     } catch {
+      if (route === 'activity/decision')
+        throw new Failure('Decision outcome unconfirmed. Use activity/inspect with the original requestId. Do not send a second decision.');
       if (route === 'manager/turn' && body?.turnId && !body.intent) {
         throw new Failure('Manager response unavailable. Use manager_turn_status with the original turn ID before retrying. Outcome unconfirmed.');
       }
@@ -412,10 +414,12 @@ export function createServer(require, open = connectDesktop) {
     if (expected !== current) throw new Failure('Selected workspace changed. Review state before acting.');
   }
   register('delegate', 'Request one prepared worker in Activity. Use IDs from workers and a stable submission UUID. Reuse that UUID on recovery. This does not decide the approval.',
-    { workspaceId, submissionId: z.uuid(), repositoryId: z.string(), checkoutId: z.string(), base: z.string(),
+    { workspaceId, submissionId: z.uuid(), repositoryId: z.string(), checkoutId: z.string(),
+      base: z.string().describe('Full Git ref such as refs/heads/main, or a full commit hash from the selected checkout.'),
       objective: z.string().min(1).max(450), acceptance: z.array(z.string()).min(1).max(12),
       requiresTerminalGit: z.boolean().optional().describe('Set true for tests or commits. Praxis requires a qualified local terminal and Git before approval. Omit for file-only work.'),
-      ownedPaths: z.array(z.string()).min(1).max(24), dependencies: z.array(z.string()).default([]),
+      ownedPaths: z.array(z.string()).min(1).max(24).describe('Distinct repository-relative files or directories. Use forward slashes, no trailing slash, no .git or parent segments.'),
+      dependencies: z.array(z.string()).default([]),
       uncertainties: z.array(z.string()).default([]), heldTicket: z.strictObject({ board: z.string(), nativeId: z.string() }).optional() },
     false, async (request, args) => {
       await check(request, args.workspaceId);
@@ -423,7 +427,7 @@ export function createServer(require, open = connectDesktop) {
       if (!result.created) throw new Failure('Missing receipt. Inspect workers before retrying.');
       return result.created;
     });
-  register('operate', 'Full local operator action using the named Praxis desktop API contract. Inspect a request with activity/inspect {requestId} before activity/decision {requestId,approvalId,decision: approve or deny}. Confirm the exact scope. Never retry a write blindly. Supply null workspaceId only when no workspace is selected.',
+  register('operate', 'Full local operator action using the named Praxis desktop API contract. Inspect a request with activity/inspect {requestId} before activity/decision {requestId,approvalId,decision: approve or deny}. For task.delegate include returnAfterAcceptance:true to follow preparation without waiting for dispatch. Read activity/inspect again with the original requestId until settled. Confirm the exact scope. Never retry a write blindly. Supply null workspaceId only when no workspace is selected.',
     { operation: z.enum(writes), workspaceId: workspaceId.nullable(), input: object, generation: z.string().optional(),
       idempotencyKey: z.string().optional(), ...pagination }, false, async (request, args) => {
       await check(request, args.workspaceId);

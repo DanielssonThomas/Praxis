@@ -250,6 +250,45 @@ test("denial, expired approval and live grant replacement cannot execute native 
   assert.deepEqual(calls, []);
 });
 
+test("a prepared approval can return a durable receipt while its one native dispatch is running", { timeout: 8000 }, async t => {
+  const pending = Promise.withResolvers();
+  let dispatches = 0, visible = true, digest = "a".repeat(64);
+  const f = fixture(t, { taskDelegation: {
+    localVisibility: () => visible,
+    async preview() { return digest; },
+    async execute() { dispatches++; return pending.promise; },
+  } });
+  f.grants[0].actionKinds.push("task.delegate");
+  const host = f.service();
+  const inspect = id => host.inspect(f.request(id, "task.delegate", { kind: "task", id: task.id }).id);
+  const send = (review, value = "approve") => host.decide({ ...decision(review, value), returnAfterAcceptance: true });
+  const original = await inspect("receipt");
+  const receipt = await send(original);
+  assert.equal(receipt.state, "processing");
+  assert.equal(receipt.requestId, original.requestId);
+  assert.equal(dispatches, 1);
+  assert.equal((await host.inspect(original.requestId)).state, "processing");
+  const reconnect = f.service(f.open());
+  assert.equal((await reconnect.inspect(original.requestId)).state, "uncertain");
+  await assert.rejects(reconnect.decide(decision(original)), { code: "already_decided" });
+  visible = false;
+  await assert.rejects(host.inspect(original.requestId), { code: "not_found" });
+  visible = true;
+  pending.resolve({ schemaVersion: 1, taskId: task.id, sessionId: session.id, status: "queued",
+    output: { availability: "unavailable", reason: "Synthetic dispatch." } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await reconnect.inspect(original.requestId)).state, "resolved");
+  await assert.rejects(send(original), { code: "already_decided" });
+  assert.equal((await send(await inspect("deny_receipt"), "deny")).state, "denied");
+  const stale = await inspect("stale_receipt");
+  digest = "b".repeat(64);
+  await assert.rejects(send(stale), { code: "invalidated" });
+  const expired = await inspect("expired_receipt");
+  f.time.now += 301_000;
+  await assert.rejects(send(expired), { code: "expired" });
+  assert.equal(dispatches, 1);
+});
+
 test("an exact task delegation approval launches once and denies stale or refused requests", async (t) => {
   let scope = "a".repeat(64);
   const delegated = [];

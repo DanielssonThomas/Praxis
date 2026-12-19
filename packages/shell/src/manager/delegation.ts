@@ -63,7 +63,7 @@ const create = z.strictObject({
   workflow: z.strictObject({ findingKey: z.string().regex(/^workflow-[a-f0-9]{55}$/), revision: z.int().positive().max(0xffff_ffff),
     skillDigest: z.string().regex(/^[a-f0-9]{64}$/) }).optional(),
   heldTicket: heldTicketSelection.optional(),
-}).refine(({ ownedPaths }) => new Set(ownedPaths).size === ownedPaths.length);
+}).refine(({ ownedPaths }) => new Set(ownedPaths).size === ownedPaths.length, { path: ["ownedPaths"] });
 const collaborationId = z.string().regex(/^collaboration_[a-f0-9]{64}$/);
 const collaborationRoleId = z.string().regex(/^(?:coordinator|worker-[1-4])$/);
 const collaborationRole = z.strictObject({
@@ -103,6 +103,38 @@ const input = z.union([
 
 class DelegationError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
+}
+
+function invalidDelegationInput(body: unknown): string {
+  const kind = body && typeof body === "object" && "kind" in body ? body.kind : undefined;
+  const schema = kind === "create" ? create : kind === "create_collaboration" ? createCollaboration : undefined;
+  if (!schema) return "Check the delegation operation, workspace and required fields.";
+  // The union includes other operations. Diagnose only the selected schema and never echo input.
+  const issue = schema.safeParse(body).error?.issues[0];
+  const path = issue?.path ?? [];
+  const worker = path[0] === "workers" && typeof path[1] === "number" ? path[1] + 1 : undefined;
+  const field = worker ? path[2] : path[0];
+  const prefix = worker ? "Worker " + worker + ". " : "";
+  switch (field) {
+    case "ownedPaths":
+      if (issue?.code === "too_big" || issue?.code === "too_small") {
+        if (issue.origin === "array") return prefix + "Supply between 1 and " + (worker ? 6 : 24) + " entries in ownedPaths.";
+      }
+      return prefix + "Enter distinct repository-relative paths in ownedPaths. Use forward slashes with no trailing slash, .git, dot or parent segments. Limit each path to 250 characters.";
+    case "base":
+      return "Set base to a full Git ref such as refs/heads/main or a full commit hash from the registered checkout.";
+    case "objective": return prefix + "Enter a single-line objective of 1 to 450 characters.";
+    case "workspaceId": return "Select a workspace and supply its workspaceId.";
+    case "checkoutId": case "repositoryId": return "Choose a registered repositoryId and checkoutId from this workspace.";
+    case "submissionId": return "Supply a UUID as submissionId and reuse it for the same request.";
+    case "acceptance": return "Enter 1 to 12 acceptance criteria, each on one line of up to 420 characters.";
+    case "workers": return "Supply 2 to 4 workers with a name, objective and separate allowed paths.";
+    case "coordinator": case "name": return prefix + "Enter a single-line name of 1 to 70 characters.";
+    case "dependencies": case "uncertainties":
+      return "Supply dependencies and uncertainties as lists of up to 8 entries, each at most 270 characters.";
+    case "requiresTerminalGit": return "Use true or false for requiresTerminalGit, or omit it for file-only work.";
+    default: return "Check the fields for this delegation. Remove unsupported fields and use the exact operation schema.";
+  }
 }
 
 function exactCheckout(store: OperationalStore, scope: { workspaceId: WorkspaceId; repositoryId: string; checkoutId: string }) {
@@ -619,8 +651,9 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
       if (denied) { send(response, denied.status, { code: "operator_required", error: denied.error }); return true; }
       try {
         if (request.method !== "POST") throw new DelegationError(405, "method_denied", "Use the local Manager delegation interface.");
-        const parsed = input.safeParse(await readOperatorJson(request, 65_536));
-        if (!parsed.success) throw new DelegationError(400, "invalid_input", "Choose a workspace, checkout, exact Git ref, and explicit task scope.");
+        const body = await readOperatorJson(request, 65_536);
+        const parsed = input.safeParse(body);
+        if (!parsed.success) throw new DelegationError(400, "invalid_input", invalidDelegationInput(body));
         const database = authority();
         if (active && active.database !== database) throw new DelegationError(409, "scope_changed", "The local authority changed. Reopen Praxis.");
         const { store } = active ??= { database, store: new OperationalStore(database) };

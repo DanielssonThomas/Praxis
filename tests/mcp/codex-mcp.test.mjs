@@ -146,6 +146,19 @@ test('wrong workspace or unknown routes cannot submit a decision', async t => {
   assert.deepEqual(paths, ['workspaces']);
 });
 
+test('a lost approval response identifies the read-only recovery step without a second write', async () => {
+  let calls = 0;
+  const request = operator(1234, 'private', async () => { calls++; throw Error('private'); });
+  await assert.rejects(request('activity/decision', {
+    requestId: 'event_123', approvalId: 'approval_456', decision: 'approve', returnAfterAcceptance: true,
+  }), error => {
+    assert.match(error.message, /activity\/inspect.*original requestId/i);
+    assert.doesNotMatch(error.message, /private|approval_456/);
+    return true;
+  });
+  assert.equal(calls, 1);
+});
+
 test('operator never follows a redirect or retries a write', async () => {
   let calls = 0;
   const request = operator(1234, 'private', async (url, options) => {
@@ -268,6 +281,18 @@ test('Manager status is scoped to the selected workspace and never repeats the p
   assert.equal(JSON.parse(result.content[0].text).runId, 'run_one');
   assert.deepEqual(requests, [{ path: 'manager/turn', body: { kind: 'inspect_turn', turnId: 'original' } }]);
   assert.ok((await call('manager_turn_status', { ...target, turnId: 'changed' })).isError);
+});
+
+test('delegate identifies the request rules for paths and Git refs before submission', async t => {
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const server = createServer(createRequire(import.meta.url), async () => assert.fail('help must be local'));
+  const client = new Client({ name: 'praxis-help', version: '1' });
+  await server.connect(b);
+  await client.connect(a);
+  t.after(() => client.close());
+  const tool = (await client.listTools()).tools.find(item => item.name === 'delegate');
+  assert.match(tool.inputSchema.properties.ownedPaths.description, /trailing slash/i);
+  assert.match(tool.inputSchema.properties.base.description, /refs\/heads/);
 });
 
 test('delegate preserves the exact submission and only requests approval', async t => {
