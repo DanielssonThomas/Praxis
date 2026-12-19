@@ -4,7 +4,7 @@ import { gitDirectoryAnchor, rejectRedirects } from "../git-layout.js";
 import { prepareBrowsers } from "./browser.js";
 import { cacheKey, removeManagedRegistration, withDownloadStore } from "./cache.js";
 import { absentNpmInstall, captureNpmInventory } from "./npm-inventory.js";
-import { inspectProject, PreparationUnavailable, projectInputsUnchanged, qualifyProject } from "./project.js";
+import { inspectProject, PreparationDeadlineExceeded, PreparationUnavailable, projectInputsUnchanged, qualifyProject } from "./project.js";
 import { preparationEnvironment, PreparationInterrupted, runTool, runtimeLibc } from "./tools.js";
 import type { Readiness, Phase, Input, Progress } from "./models/project-preparation.model.js";
 
@@ -54,7 +54,7 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
   const deadline = performance.now() + 220_000;
   const budget = (cap: number) => {
     const remaining = Math.floor(deadline - performance.now());
-    if (remaining <= 0) throw new Error("The project preparation reached its deadline.");
+    if (remaining <= 0) throw new PreparationDeadlineExceeded();
     return Math.min(remaining, cap);
   };
   let state: Readiness = { mode, status: "preparing", detail: "Checking the approved project.", phases: [] };
@@ -186,11 +186,12 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
     keepScratch = error instanceof PreparationInterrupted;
     const diskFull = !keepScratch && ((error as NodeJS.ErrnoException | undefined)?.code === "ENOSPC" ||
       (await statfs(checkout, { bigint: true }).catch(() => undefined))?.bavail === 0n);
-    const detail = keepScratch ? "Preparation stopped with process ownership unverified. The checkout and temporary files were retained."
+    const detail = error instanceof PreparationDeadlineExceeded ? error.message
+      : keepScratch ? "Preparation stopped with process ownership unverified. The checkout and temporary files were retained."
       : diskFull ? "Worker preparation ran out of disk space. The checkout was retained. Free space on the workspace volume before retrying."
       : "A cache or preparation operation failed. The checkout was retained.";
     update(stoppedReadiness(state, keepScratch ? "interrupted" : "failed",
-      detail + " Start a newly authorized worker session for a fresh checkout."));
+      error instanceof PreparationDeadlineExceeded ? detail : detail + " Start a newly authorized worker session for a fresh checkout."));
     return state;
   } finally {
     if (scratch && !keepScratch) {

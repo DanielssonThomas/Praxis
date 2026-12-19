@@ -218,6 +218,34 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
     changeProfile() { identity = "b".repeat(64); } };
 }
 
+test("background accounting yields between bounded board reads and retries missing entries independently", async t => {
+  const f = await fixture(t);
+  for (let i = 0; i < 21; i++) {
+    const id = "worker_" + i;
+    assert.ok(f.store.workerWorktrees.reserve({ id, requestId: "event_" + i, sessionId: "session_" + i,
+      taskId: "task_" + i, board: i === 20 ? "previous-board" : f.board.worktreeBoard,
+      path: join(f.repository, id), assignee: f.profile.name, native: { taskId: "t_" + i } }));
+  }
+  const batches = [];
+  f.board.observePreparedWorktrees = scopes => {
+    batches.push(scopes.map(scope => scope.key));
+    // A native read can stop before its deadline with just a partial batch.
+    return new Map(scopes.filter(scope => scopes.length === 1 || scope.key !== "worker_6")
+      .map(scope => [scope.key, { board: "fixture", taskId: scope.taskId, attempts: [] }]));
+  };
+  let observedDuringRead;
+  const turn = new Promise(resolve => setImmediate(() => { observedDuringRead = batches.length; resolve(); }));
+  await f.runtime.collectCompletionActuals();
+  await turn;
+  assert.ok(observedDuringRead < batches.length, "do not block pending I/O for the entire history");
+  assert.ok(batches.every(batch => batch.length <= 8));
+  assert.ok(batches.length <= 4);
+  assert.equal(new Set(batches.flat()).size, 20);
+  assert.ok(!batches.flat().includes("worker_20"));
+  assert.ok(batches.some(batch => batch.length === 1 && batch[0] === "worker_6"));
+  assert.equal(f.board.submissions.length, 0);
+});
+
 test("preparation diagnostics require proof of no submission and protect uncertain cleanup", async () => {
   const { preparationFailureReason } = await import("@praxis/mcp");
   const application = { stage: "pre_assignment", status: "failed", cleanup: "unverified",
