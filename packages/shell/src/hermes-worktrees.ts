@@ -37,7 +37,7 @@ import { workerKnowledgeFacts } from "./project-knowledge.js";
 import { prepareProject, stoppedReadiness } from "./project-preparation/index.js";
 import { workerBrowserDirectory } from "./project-preparation/browser.js";
 import { SettledWorktreeRetention } from "./worktree-retention.js";
-import { verifyWorkerApplication } from "./worker-application/index.js";
+import { applicationBudget, verifyWorkerApplication } from "./worker-application/index.js";
 import { readOwnedPreview } from "./worker-application/preview.js";
 import { readAuthoritativeDailyPlan, requireDailyPlanBinding, requireDailyPlanScope } from "./daily-plan/dispatch.js";
 import type { DailyDispatchDraft } from "./daily-plan/models/dispatch.model.js";
@@ -869,7 +869,7 @@ export class HermesWorktreeService implements TaskDelegation {
         const deadline = performance.now() + 85_000;
         const receipt = await verifyWorkerApplication({ lifecycle: this.lifecycle, workerId: record.id,
           capacity, stage: "post_work", sourceIdentity, authorize, progress: () => {},
-          budget: (maximum) => Math.max(1, Math.min(maximum, deadline - performance.now())),
+          budget: applicationBudget(deadline, "preview"),
           preview: { signal: controller.signal, ready: resolveReady },
         });
         return receipt.cleanup === "closed";
@@ -1537,7 +1537,7 @@ export class HermesWorktreeService implements TaskDelegation {
         const application = await verifyWorkerApplication({
           lifecycle: this.lifecycle, workerId: record.id, capacity: (await readSettings(settingsPath()).catch(() => undefined))?.workerApplicationCapacity ?? 2,
           stage: "post_work", sourceIdentity: source.fingerprint, authorize,
-          budget: (limit) => Math.max(1, Math.min(limit, deadline - performance.now())),
+          budget: applicationBudget(deadline, "verification"),
           progress: (receipt) => remember({ application: receipt }),
         });
         await authorize();

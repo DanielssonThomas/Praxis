@@ -57,4 +57,17 @@ test("the public worker lifecycle never sends verify after preparation time runs
   assert.equal(receipt.status, "failed");
   assert.equal(receipt.cleanup, "closed");
   assert.equal(receipt.detail, "The project preparation reached its deadline.");
+
+  commands.length = 0;
+  timeLeft = true;
+  Object.assign(record, { dispatch: "settled", native: { taskId: "t_example", runId: "44", status: "done" } });
+  const controller = new AbortController();
+  const preview = await verifyWorkerApplication({ lifecycle, workerId, capacity: 1, stage: "post_work",
+    authorize: async () => {}, progress: () => {}, budget: cap => {
+      if (!timeLeft) throw new PreparationDeadlineExceeded();
+      return cap;
+    }, preview: { signal: controller.signal, ready: () => { commands.push("published"); controller.abort(); } } });
+  assert.deepEqual(commands, ["register", "start", "observe", "close"], "an expired preview must not publish the endpoint");
+  assert.equal(preview.status, "failed");
+  assert.equal(preview.cleanup, "closed");
 });

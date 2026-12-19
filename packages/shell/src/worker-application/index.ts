@@ -29,6 +29,16 @@ const messages: Record<string, string> = {
 
 class ReportedFailure extends Error {}
 
+export function applicationBudget(deadline: number, phase: "preview" | "verification"): Options["budget"] {
+  return maximum => {
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining <= 0) throw new ReportedFailure(phase === "preview"
+      ? "The interactive preview reached its startup deadline. Reopen the preview after checking worker capacity."
+      : "Post-work verification reached its deadline. Review the retained checkout and retry verification.");
+    return Math.min(maximum, remaining);
+  };
+}
+
 async function ownDirectory(root: string, name: string) {
   const path = join(root, name);
   if (!isWithin(root, path) || path === root) throw new Error("The artifact directory is outside the managed root.");
@@ -279,6 +289,7 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
     await browserBinaries?.check();
     if (!applications.owns(lease, workerId, pid)) throw new Error("The application verification lease was replaced.");
     if (options.preview) {
+      budget(60_000);
       const { signal, ready } = options.preview;
       if (!signal.aborted) ready(endpoint);
       while (!signal.aborted) {
