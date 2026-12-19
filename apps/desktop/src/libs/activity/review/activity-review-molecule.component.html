@@ -66,7 +66,7 @@
       @if (ticket.stopRunId) {
         <div><dt>Active run to stop</dt><dd><code>{{ ticket.stopRunId }}</code></dd></div>
       }
-      @if (ticket.messageReview; as note) {
+      @if (!reviewed().questionReview && ticket.messageReview; as note) {
         <div><dt>Active run to message</dt><dd><code>{{ note.runId }}</code></dd></div>
         <div class="worker-message-review"><dt>Worker message</dt><dd><pre>{{ note.text }}</pre></dd></div>
       }
@@ -74,6 +74,14 @@
         <dt>Allowed paths</dt>
         <dd><ul>@for (path of ticket.allowedPaths; track path) { <li><code>{{ path }}</code></li> }</ul></dd>
       </div>
+    }
+    @if (reviewed().questionReview; as reply) {
+      @if (!reviewed().heldTicket) {
+        <div><dt>Worker card</dt><dd><code>{{ reply.nativeId }}</code></dd></div>
+      }
+      <div><dt>Active run to answer</dt><dd><code>{{ reply.runId }}</code></dd></div>
+      <div class="worker-message-review"><dt>Worker question</dt><dd><pre>{{ reply.question }}</pre></dd></div>
+      <div class="worker-message-review"><dt>Proposed reply</dt><dd><pre>{{ reply.text }}</pre></dd></div>
     }
     @if (reviewed().scope; as scope) {
       <div>

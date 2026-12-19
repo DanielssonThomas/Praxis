@@ -19,6 +19,7 @@ import { settingsPath } from "@praxis/settings";
 import { workerKnowledgeFacts } from "../project-knowledge.js";
 import { missingPreparedBrowsers } from "../worker-application/index.js";
 import { reviewReporting } from "../worker/reporting-review.js";
+import { operatorQuestions } from "../worker/questions.js";
 import { resumeRequest } from "./resume.js";
 import type { CommitDailyPlanReview, DelegationDependencies } from "./models/delegation.model.js";
 export type {
@@ -78,6 +79,7 @@ const requestAttempt = z.strictObject({
   planId: collaborationId, roleId: collaborationRoleId,
 });
 const input = z.union([
+  operatorQuestions,
   z.strictObject({ kind: z.literal("list"), workspaceId: workspaceIdSchema.optional() }),
   z.strictObject({ kind: z.literal("telemetry"), workspaceId: workspaceIdSchema, requestId: eventIdSchema,
     runId: z.string().regex(/^[1-9]\d{0,15}$/).optional(), after: z.int().nonnegative(), limit: z.int().min(1).max(50) }),
@@ -603,6 +605,17 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
         const { store } = active ??= { database, store: new OperationalStore(database) };
         const data = parsed.data;
         const verify = () => { if (authority() !== database) throw new DelegationError(409, "scope_changed", "The local authority changed."); };
+        if (data.kind === "questions" || data.kind === "request_answer") {
+          if (!dependencies.questions) throw new DelegationError(503, "unavailable",
+            "The live worker question reader is unavailable. Reconnect the workspace worker owner.");
+          const result = await dependencies.questions(data, verify);
+          verify();
+          store.workspaces.requireSelected(data.workspaceId);
+          if (!result) throw new DelegationError(409, "scope_changed",
+            "Refresh the exact running worker and its question page. Answers require an eligible live worker.");
+          send(response, 200, result);
+          return true;
+        }
         if (data.kind === "review_reporting" || data.kind === "settle_reporting") {
           const managed = store.managerDelegations.request(data.requestId);
           const board = dependencies.reportingBoard;
