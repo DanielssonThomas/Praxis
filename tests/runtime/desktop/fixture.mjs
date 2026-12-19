@@ -192,6 +192,14 @@ class DesktopWindow {
     };
   }
 
+  async waitForManagerEntry() {
+    // The Manager omits the host banner. Only a connected workspace mounts the page and its command field.
+    await this.waitForText('main[data-view="manager"] h1', "Manager");
+    await eventually(() => this.execute(
+      "return !!document.querySelector('[aria-label=\"Command\"]')?.getClientRects().length",
+    ), "The connected Manager did not expose its command field.");
+  }
+
   async waitForText(selector, expected) {
     const actual = await eventually(async () => {
       try {
