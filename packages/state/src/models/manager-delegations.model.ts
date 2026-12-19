@@ -43,6 +43,8 @@ export type ManagedDelegation = {
   checkoutIdentity: string;
   ownedPaths: string[];
   requiresTerminalGit?: boolean;
+  clientRequest?: { id: string; version: number; acceptance: string[]; dependencies: string[]; uncertainties: string[];
+    originalDigest?: string };
   profile: PreparedWorkerProfile;
   brief: string;
   heldCard?: { board: string; card: string; intakeKey: string; jira?: HeldJiraAdmission };

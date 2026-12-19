@@ -19,6 +19,7 @@ import { settingsPath } from "@praxis/settings";
 import { workerKnowledgeFacts } from "../project-knowledge.js";
 import { missingPreparedBrowsers } from "../worker-application/index.js";
 import { reviewReporting } from "../worker/reporting-review.js";
+import { clientAccess, ClientAccessError, pairedTicket, requireReviewableBrief, requireVisibleScope } from "./client-access.js";
 import { operatorQuestions } from "../worker/questions.js";
 import { resumeRequest } from "./resume.js";
 import type { CommitDailyPlanReview, DelegationDependencies } from "./models/delegation.model.js";
@@ -192,17 +193,21 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
   verify: () => void, { workers, workflows, reviewHeldTicket }: DelegationDependencies,
   collaborative?: { plan: CollaborationPlan; role: CollaborationRole; scope: CollaborationAttemptScope; authorize: () => void },
   daily?: { planned: NonNullable<ManagedDelegation["dailyPlan"]>; revision: string },
-  commit?: CommitDailyPlanReview) {
+  commit?: CommitDailyPlanReview, client?: { id: string; version: number; remaining: number }) {
   const { workspaceId, repositoryId: repo, checkoutId: checkout, objective, base, submissionId } = request;
   store.workspaces.requireSelected(workspaceId);
-  const key = hashDelegation([workspaceId, submissionId]);
+  const key = hashDelegation(client ? [workspaceId, client.id, submissionId] : [workspaceId, submissionId]);
   const requestId = eventIdSchema.parse(`event_${key}`);
   const inputDigest = hashDelegation(collaborative ? [request, collaborative.scope] : daily ? [request, daily] : request);
   const previous = store.managerDelegations.request(requestId);
   if (previous) {
+    if (client && previous.clientRequest?.id !== client.id) throw new DelegationError(409, "scope_changed", "Check the original client.");
     if (previous.inputDigest !== inputDigest) throw new DelegationError(409, "scope_changed", "This submission already records a different task.");
     return previous;
   }
+  const quota = () => new ClientAccessError(409, "quota", "preflight",
+    "The approved request limit was reached.", "Review the original requests or ask the owner to renew this grant.");
+  if (client && !client.remaining) throw quota();
   const heldReview = request.heldTicket && await reviewHeldTicket?.(workspaceId, request.heldTicket);
   const heldCard = heldReview?.heldCard;
   if (request.heldTicket && !heldCard) {
@@ -270,11 +275,19 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
     listLines("Known uncertainties", [...request.uncertainties,
       ...(instructions.omitted ? ["Additional repository instructions need review from the approved checkout."] : []),
       ...(workflow ? ["A provider workflow was selected for local review. Use the operator-entered criteria above."] : [])]),
+    ...(client ? [
+      "Use the prepared checkout. Edit only the approved repository-relative paths at the approved revision.",
+      "For eligible Windows Praxis checkouts with scripts/praxis-worker-checks.mjs, use the repository's isolated check procedure after committing. Use the pinned Node and full local HEAD. Report receipts and any missing prerequisites. Never install or build in the reviewed checkout. For Rust changes include the supported --native checks.",
+      "If a prepared .praxis-playwright directory is available, set PLAYWRIGHT_BROWSERS_PATH to that directory for Playwright checks.",
+      "Complete the native handoff before the separate post-work application check. Do not start a copy of the user's application.",
+    ] : []),
     "Verification and completion",
     collaborative && !collaborative.scope.integration
       ? "Commit only the approved role paths. Include the role findings and evidence as short string arrays in metadata.praxisCollaboration (facts, decisions, messages and evidence) when calling the native Kanban completion tool."
       : "Run focused checks and report the observed result for every acceptance criterion, changed paths, commands and evidence. Call the native Kanban completion tool when work and evidence are ready for review.",
   ].join("\n\n");
+  if (client) requireReviewableBrief(brief);
+  const originalDigest = client && heldCard ? pairedTicket(store, workspaceId, heldCard).digest : undefined;
   if (await resolveWorkerBase(identity, base) !== revision || !workers?.matches(profile)) {
     throw new DelegationError(409, "scope_changed", "The worker profile or approved Git revision changed. Review the task again.");
   }
@@ -291,6 +304,8 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
   const write = () => store.recordManagerDelegation({
     workspaceId, taskId, sessionId, requestId, inputDigest, title: objective, repositoryId: repo, checkoutId: checkout, base,
     revision, checkoutIdentity: hashDelegation(identity), ownedPaths: request.ownedPaths, profile, brief,
+    ...(client && { clientRequest: { id: client.id, version: client.version, acceptance: request.acceptance,
+      dependencies: request.dependencies, uncertainties: request.uncertainties, ...(originalDigest && { originalDigest }) } }),
     ...(request.requiresTerminalGit && { requiresTerminalGit: true }),
     ...(workflow && { workflow }), ...(knowledgeDigest && { knowledgeDigest }), ...(heldCard && { heldCard }),
     ...(daily && { dailyPlan: daily.planned }),
@@ -298,10 +313,14 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
   }, task, session, event, () => {
     verify();
     preflight();
+    if (client) {
+      store.mcpClients.bind(workspaceId, requestId, client.id, client.version);
+    }
     collaborative?.authorize();
     if (heldCard) {
       const current = heldIntakes?.confirmedAdoption(heldCard.board, heldCard.card, workspaceId);
-      if (current?.intakeKey !== heldCard.intakeKey) {
+      if (current?.intakeKey !== heldCard.intakeKey ||
+          (client && pairedTicket(store, workspaceId, heldCard).digest !== originalDigest)) {
         throw new OperationalStoreError("identity_conflict", "The confirmed held ticket or its admission changed.");
       }
       const { source, revision } = current.original;
@@ -336,7 +355,15 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
       throw new OperationalStoreError("identity_conflict", "The selected worker profile or workflow changed. Review the current scope.");
     }
   });
-  return commit ? commit(write) : write();
+  try { return commit ? commit(write) : write(); }
+  catch (error) {
+    if (client && error instanceof OperationalStoreError) {
+      verify();
+      const current = store.mcpClients.list(workspaceId).find(item => item.id === client.id);
+      if (current && current.used >= current.maxRequests) throw quota();
+    }
+    throw error;
+  }
 }
 
 function collaborationBrief(plan: CollaborationPlan, role: CollaborationRole, scope: CollaborationAttemptScope): string[] {
@@ -482,8 +509,12 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
   const { PRAXIS_OPERATOR_TOKEN_DIGEST: digest, PRAXIS_MCP_CONFIG_FILE: authorityFile } = process.env;
   if (!digest || !authorityFile) return;
   const guard = localOperatorGuard(digest);
-  const authority = () => {
+  const authority = (clientKey?: string) => {
     const current = mcpAuthoritySchema.parse(JSON.parse(readFileSync(authorityFile, "utf8")));
+    if (clientKey && (clientKey === digest || current.grants.some(({ tokenDigest }) => tokenDigest === clientKey))) {
+      throw new ClientAccessError(403, "identity_required", "pairing", "Use an independent client credential.",
+        "Connect through the paired client adapter.");
+    }
     if (current.grants.some(({ tokenDigest }) => tokenDigest === digest)) {
       throw new DelegationError(503, "unavailable", "The local delegation authority is unavailable.");
     }
@@ -592,6 +623,42 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
   return {
     close: () => active?.store.close(),
     async serve(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
+      if (request.url === "/api/mcp/client" || request.url === "/api/mcp/clients") {
+        const owner = request.url === "/api/mcp/clients";
+        const refusal = owner && guard(request);
+        if (refusal) { send(response, refusal.status, { error: refusal.error }); return true; }
+        if (request.method !== "POST") { send(response, 405, { error: "Use a client POST request." }); return true; }
+        try {
+          const database = authority();
+          if (active && active.database !== database) throw new Error("Authority changed.");
+          const { store } = active ??= { database, store: new OperationalStore(database) };
+          const result = await clientAccess(request, {
+            store, dependencies, check: key => { if (authority(key) !== database) throw new Error("Authority changed."); },
+            submit: async (value, client, verify) => {
+              const parsed = create.safeParse(value);
+              if (!parsed.success) throw new ClientAccessError(400, "invalid_input", "preflight",
+                "The task scope is invalid.", invalidDelegationInput(value));
+              if (parsed.data.workflow) throw new ClientAccessError(400, "invalid_input", "preflight",
+                "A paired request cannot select a provider workflow.", "Remove workflow and submit the approved task scope.");
+              const { objective, base, ownedPaths, acceptance, dependencies: prerequisites, uncertainties } = parsed.data;
+              requireVisibleScope([objective, base, ...ownedPaths, ...acceptance, ...prerequisites, ...uncertainties]);
+              return createDelegation(parsed.data, store, database, verify, dependencies, undefined, undefined, undefined, client);
+            },
+          }, owner);
+          send(response, 200, result);
+        } catch (error) {
+          const failure = error instanceof ClientAccessError ? error :
+            error instanceof DelegationError ? new ClientAccessError(error.status, error.code, "preflight", error.message,
+              "Review worker capabilities and the exact task scope before requesting work.") :
+            error instanceof ApprovalError && error.code === "invalid_input" ?
+              new ClientAccessError(400, "invalid_input", "validation", "The client request is invalid.", "Send a bounded JSON request.") :
+              new ClientAccessError(503, "unavailable", "connection", "Praxis could not verify the current source.",
+                "Reconnect and inspect the original request before trying again.");
+          send(response, failure.status, { availability: "unavailable", stage: failure.stage, code: failure.code,
+            reason: failure.message, error: failure.message, nextAction: failure.nextAction });
+        }
+        return true;
+      }
       if (request.url !== "/api/manager/delegation") return false;
       const denied = guard(request);
       if (denied) { send(response, denied.status, { code: "operator_required", error: denied.error }); return true; }

@@ -141,7 +141,7 @@ export class ApprovalService {
     return activity;
   }
 
-  async decide(input: unknown): Promise<ApprovalActivity> {
+  async decide(input: unknown, authorize?: () => void): Promise<ApprovalActivity> {
     const parsed = decisionInput.safeParse(input);
     if (!parsed.success) throw new ApprovalError("invalid_input", "Supply an exact request, approval and decision.");
     const request = readRequest(this.#store.getEvent(parsed.data.requestId));
@@ -165,6 +165,7 @@ export class ApprovalService {
     const decision = { scopeDigest: review.scopeDigest, approvalId: review.approval.id };
     const grants = await this.#grants();
     this.#requireVisible(request);
+    authorize?.();
     if (parsed.data.decision === "deny") {
       try { this.#requireUnexpired(review); }
       catch (error) {
@@ -186,10 +187,10 @@ export class ApprovalService {
         // Race settlement too, so refusals and errors before admission reach the caller.
         let accept!: () => void;
         const accepted = new Promise<void>(resolve => { accept = resolve; });
-        const settled = this.#execute(request, review, { ...decision, kind: "approve" }, accept);
+        const settled = this.#execute(request, review, { ...decision, kind: "approve" }, authorize, accept);
         await Promise.race([settled, accepted]);
       } else {
-        await this.#execute(request, review, { ...decision, kind: "approve" });
+        await this.#execute(request, review, { ...decision, kind: "approve" }, authorize);
       }
     }
     const currentGrants = await this.#grants();
@@ -336,7 +337,8 @@ export class ApprovalService {
     }
   }
 
-  async #execute(request: ActionRequest, review: ActiveEvaluation, decision: ExecutionDecision, accept?: () => void): Promise<void> {
+  async #execute(request: ActionRequest, review: ActiveEvaluation, decision: ExecutionDecision,
+    authorize?: () => void, accept?: () => void): Promise<void> {
     const delegate = isPreparedTaskAction(request);
     const routine = request.action.kind === "session.inspect" && review.mode === "routine" && decision.kind === "routine";
     const approved = (request.action.kind === "session.stop" || delegate) && review.mode === "approval" && decision.kind === "approve"
@@ -344,6 +346,7 @@ export class ApprovalService {
     if (!routine && !approved) throw new ApprovalError("invalid_approval", "The decision does not authorize this exact action.");
     const { id: sessionId } = request.action.target;
     const revision = approved && !delegate ? randomUUID() : undefined;
+    authorize?.();
     this.#claim(request, decision, revision);
     this.#inFlight.add(request.action.id);
     let mayHaveDispatched = false;
@@ -352,7 +355,12 @@ export class ApprovalService {
       try {
         if (delegate && this.#taskDelegation !== undefined) {
           await this.#requireDelegation(request, review, await this.#grants());
-          const execution = this.#taskDelegation.execute(request, review.scopeDigest);
+          const confirm = authorize && (() => {
+            try { authorize(); }
+            catch { throw new ApprovalError("invalidated", "Client access changed before dispatch. Review the current grants."); }
+          });
+          confirm?.();
+          const execution = this.#taskDelegation.execute(request, review.scopeDigest, confirm);
           accept?.();
           const native = runtimeSessionSnapshotSchema.parse(await execution);
           if (native.taskId !== request.action.target.id || this.#store.getSession(native.sessionId)?.taskId !== native.taskId

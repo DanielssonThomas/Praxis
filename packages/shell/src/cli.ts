@@ -97,11 +97,12 @@ const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
       return (await enrolledRuntime(request))?.preview(request);
     } catch { return undefined; }
   },
-  async execute(request, scopeDigest) {
+  async execute(request, scopeDigest, authorize) {
     try {
       const runtime = await enrolledRuntime(request);
       if (!runtime) throw new ApprovalError("invalidated", "The configured task runtime changed.");
-      return await runtime.execute(request, scopeDigest);
+      authorize?.();
+      return await runtime.execute(request, scopeDigest, authorize);
     } catch (error) {
       if (error instanceof CodexDelegationError && error.code === "invalidated") {
         throw new ApprovalError("invalidated", error.message);
@@ -129,6 +130,7 @@ const workspaces = workspaceRoutesFromEnv(desktopConnection?.activation?.publish
 const dispatcherTransfer = dispatcherTransferRoutes(process.env.PRAXIS_OPERATOR_TOKEN_DIGEST,
   workspaces?.resetScope, desktopConnection?.dispatcherTransfer);
 const managerDelegation = managerDelegationRoutesFromEnv({
+  inspect: activity?.inspect, decide: activity?.decide,
   reportingBoard: hermesWorktrees?.reportingBoard,
   questions: hermesWorktrees && ((input, verify) => hermesWorktrees.operatorQuestions(input, verify)),
   telemetry: hermesWorktrees && ((...args) => hermesWorktrees.telemetry(...args)),
