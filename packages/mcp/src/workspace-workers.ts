@@ -173,7 +173,7 @@ export function preparationFailureReason(record: Worktree): string | undefined {
 function displayReason(value?: string) {
   const text = value?.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim();
   const sensitive = /(?:bearer|password|passwd|authorization|cookie|secret|credential|token|(?:api|private)[_ -]?key|[a-z0-9_=-]{32,})/i;
-  const location = /(?:[a-z][a-z0-9+.-]*:\/\/|[a-z]:[\\/]|\\\\|(?:^|\s)\/[^/\s]+\/|\S+@\S+\.\S+)/i;
+  const location = /[\\/]|\S+@\S+\.\S+/;
   if (!text || sensitive.test(text) || location.test(text)) return;
   return text.slice(0, 320);
 }
@@ -208,11 +208,11 @@ export function attemptDetail(record: Worktree): string | undefined {
   const report = reason ? " Worker report: " + reason
     : native.blocked?.reasonWithheld ? " Cause unknown. Report withheld for privacy."
     : " Cause unknown. No safe report is available.";
-  const retained = record.staged && native.runId && ["active", "review", "unpublished", "modified"].includes(record.retention);
+  const staged = record.staged && native.runId && ["active", "review", "unpublished", "modified"].includes(record.retention);
   const next = !native.blocked || offline ? " Refresh before deciding."
     : record.resumeReview?.runId && record.resumeReview.runId === native.runId
       ? " Review the original run in Manager before requesting a resume."
-      : !reason && retained ? " Review the retained checkout for changes from this run before authorizing another attempt."
+      : !reason && staged ? " Check whether the checkout still exists and matches this run. Review any retained changes before authorizing another attempt."
       : " Check the assigned steps and resolve the blocker before authorizing another attempt.";
   return prefix + run + stage + progress + report + next;
 }

@@ -1467,6 +1467,15 @@ test("profile switching waits only for the approved checkout being prepared in t
   assert.equal(f.store.managerDelegations.profile(f.workspaceId).name, f.second.name);
 });
 
+test("blocked run guidance withholds short private paths even next to punctuation", async () => {
+  const { settledBlock } = await import("../../packages/mcp/dist/workspace-workers.js");
+  for (const summary of ["Review /vault", "Blocked (/vault)", "Look in ~/private", "source=/folder/file",
+    "Read ../archive", "Location: \\private", "Review src/private", "Monitor https://private.test"]) {
+    assert.deepEqual(settledBlock({ taskId: "t_11223344", runId: "81", status: "blocked", summary,
+      workerSettled: true }), { reasonWithheld: true });
+  }
+});
+
 test("blocked run guidance distinguishes hidden reports without asserting a live exit or a retained checkout", async () => {
   const { settledBlock, attemptDetail } = await import("../../packages/mcp/dist/workspace-workers.js");
   const live = { taskId: "t_11223344", runId: "81", status: "blocked", summary: "authorization: restricted-local-fixture",
@@ -1481,6 +1490,8 @@ test("blocked run guidance distinguishes hidden reports without asserting a live
   const detail = attemptDetail(record);
   assert.match(detail, /run 81 blocked.*exit confirmed.*withheld.*review.*retained.*before/i);
   assert.doesNotMatch(detail, /authorization|restricted-local-fixture|private|success/i);
+  assert.match(detail, /check whether.*matches this run.*review any retained changes/i);
+  assert.doesNotMatch(detail, /the retained checkout/i);
   assert.match(attemptDetail({ ...record, native: { ...native, blocked: {} } }), /no report|no safe report/i);
   assert.doesNotMatch(attemptDetail({ ...record, retention: "removed" }), /retained/i);
   assert.doesNotMatch(attemptDetail({ ...record, retention: "removing" }), /retained/i);
