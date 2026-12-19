@@ -180,6 +180,26 @@ function workers(page) {
   return page.getByRole("region", { name: "Session panes" }).getByRole("article");
 }
 
+test("takeover remains discoverable when the worker moves to Needs attention", async t => {
+  const counts = { active: 1, attention: 0, history: 0 };
+  const active = { ...projection(1), counts };
+  const attention = { ...projection(0), counts };
+  const page = await openOverview(t, { width: 360, height: 620 }, "overview-takeover-move", 1, {
+    active: { 1: active }, attention: { 1: attention },
+  });
+  const pane = workers(page).first();
+  await pane.getByRole("button", { name: /^Expand/ }).press("Enter");
+  await pane.getByRole("button", { name: "Take over" }).click();
+  await page.evaluate(() => {
+    const fixture = window.overviewFixture;
+    const pane = fixture.projection.panes[0];
+    const counts = { active: 0, attention: 1, history: 0 };
+    fixture.pages.active[1] = { ...fixture.pages.active[1], panes: [], counts };
+    fixture.pages.attention[1] = { ...fixture.pages.attention[1], panes: [pane], counts };
+  });
+  await page.getByText(/Needs attention.*session_fixture_93/).waitFor();
+});
+
 test("Overview separates completed Hermes workers from verification review and real approval", async (t) => {
   const view = projection(3);
   const worktree = { preparation: "ready", retention: "review", revision: "a".repeat(40), branch: "praxis/worker/fixture" };
