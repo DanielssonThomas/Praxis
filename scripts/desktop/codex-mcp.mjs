@@ -41,7 +41,7 @@ export function redact(value) {
   }));
 }
 
-export function operator(port, token, send = fetch) {
+export function operator(port, token, send = fetch, revalidate) {
   const origin = 'http://127.0.0.1:' + port;
   return async (path, body, options = {}) => {
     const method = body === undefined ? 'GET' : path === 'settings' ? 'PUT' : path === 'settings/theme' ? 'PATCH' : 'POST';
@@ -50,17 +50,25 @@ export function operator(port, token, send = fetch) {
     if (options.generation) headers['praxis-manager-generation'] = options.generation;
     if (options.idempotencyKey) headers['idempotency-key'] = options.idempotencyKey;
     let response, raw;
-    try {
-      response = await send(origin + '/api/' + route, {
-        method, headers, redirect: 'error', signal: AbortSignal.timeout(method === 'GET' ? 20000 : 240000),
-        body: JSON.stringify(body),
-      });
-      raw = (await response.text()).replaceAll(token, '[redacted]');
-    } catch {
-      if (route === 'manager/turn' && body?.turnId && !body.intent) {
-        throw new Failure('Manager response unavailable. Use manager_turn_status with the original turn ID before retrying. Outcome unconfirmed.');
+    for (let attempt = 0; ; attempt++) {
+      try {
+        response = await send(origin + '/api/' + route, {
+          method, headers, redirect: 'error', signal: AbortSignal.timeout(method === 'GET' ? 20000 : 240000),
+          body: JSON.stringify(body),
+        });
+        raw = (await response.text()).replaceAll(token, '[redacted]');
+        break;
+      } catch {
+        if (method === 'GET') {
+          if (!attempt && response?.ok !== false && revalidate && ['workspaces', 'desktop/status'].includes(route) &&
+              await revalidate().catch(() => false)) continue;
+          throw new Failure(route + ' read failed. Reconnect to Praxis Desktop and check the selected workspace.');
+        }
+        if (route === 'manager/turn' && body?.turnId && !body.intent) {
+          throw new Failure('Manager response unavailable. Use manager_turn_status with the original turn ID before retrying. Outcome unconfirmed.');
+        }
+        throw new Failure(route + ' unavailable. Inspect current state before retrying. Outcome unconfirmed.');
       }
-      throw new Failure(route + ' unavailable. Inspect current state before retrying. Outcome unconfirmed.');
     }
     const type = response.headers.get('content-type') ?? '';
     let data;
@@ -109,8 +117,7 @@ const runDiscovery = () => promisify(execFile)(
     ['-NoProfile', '-NonInteractive', '-Command', discoveryScript], { windowsHide: true, timeout: 10000 });
 
 const replayKeys = new WeakMap();
-export async function connectDesktop(run = runDiscovery) {
-  const root = process.env.LOCALAPPDATA;
+async function desktopPort(run) {
   const { stdout } = await run().catch(error => {
     if (error.killed) throw new Failure('Praxis host discovery timed out.');
     const messages = new Map([
@@ -123,14 +130,26 @@ export async function connectDesktop(run = runDiscovery) {
   });
   const port = Number(stdout.trim());
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Failure('No unique Praxis endpoint.');
+  return port;
+}
+
+async function loadOperator() {
+  const root = process.env.LOCALAPPDATA;
   const grant = await readFile(new URL('./operator.json', import.meta.url), 'utf8').then(JSON.parse)
     .catch(() => { throw new Failure('Codex operator grant is missing, unreadable or malformed.'); });
   if (grant?.authority !== 'full' || grant.client !== 'codex') throw new Failure('Operator access revoked.');
   const state = await readFile(join(root, 'app.praxis.desktop/setup/connection.json'), 'utf8').then(JSON.parse)
     .catch(() => { throw new Failure('Praxis Desktop connection settings are missing, unreadable or malformed.'); });
   if (!/^[\w-]{43}$/.test(state?.operatorToken ?? '')) throw new Failure('Praxis operator unavailable.');
-  const request = operator(port, state.operatorToken);
-  replayKeys.set(request, createHmac('sha256', state.operatorToken).update('praxis:codex:events:v1').digest());
+  return state.operatorToken;
+}
+
+export async function connectDesktop(run = runDiscovery, grantLoader = loadOperator, send = fetch) {
+  const port = await desktopPort(run);
+  const token = await grantLoader();
+  const request = operator(port, token, send,
+    async () => await desktopPort(run) === port && await grantLoader() === token);
+  replayKeys.set(request, createHmac('sha256', token).update('praxis:codex:events:v1').digest());
   return request;
 }
 
