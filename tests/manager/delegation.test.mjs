@@ -420,6 +420,29 @@ test("paired clients cannot dispatch after a revocation between decision and nat
   assert.match(resolved.reason, /grant|access/i);
 });
 
+test("paired clients cannot deny a review expiring during the final asynchronous grant check", async t => {
+  let time = Date.now();
+  t.mock.method(Date, "now", () => time);
+  const f = await pairedFixture(t);
+  const alice = await f.pair("Planner", ["read", "execute"]);
+  const bob = await f.pair("Reviewer", ["read", "approve"]);
+  const { requestId } = await alice.send(f.payload);
+  const { approvalId, expiresAt } = await bob.send({ kind: "inspect", requestId });
+  const boundary = Date.parse(expiresAt);
+  assert.ok(boundary > time);
+  assert.equal((await f.admin({ ...bob.input, grant: { ...bob.input.grant, expiresAt: boundary + 60_000 } })).status, 200);
+  const decide = f.approvals.decide.bind(f.approvals);
+  f.approvals.decide = (input, authorize) => decide(input, () => {
+    time = boundary;
+    authorize();
+  });
+  const reply = await bob.send({ kind: "decide", requestId, approvalId, decision: "deny" });
+  assert.equal(time, boundary);
+  assert.equal(reply.status, 409);
+  assert.equal((await f.approvals.inspect(requestId)).state, "expired");
+  assert.equal(f.board.submissions.length, 0);
+});
+
 test("paired clients reject old grant versions, expired grants, stale denials and untrusted audit details", async t => {
   let time = Date.now();
   t.mock.method(Date, "now", () => time);
