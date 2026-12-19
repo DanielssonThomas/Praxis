@@ -164,6 +164,46 @@ test('hide credentials while preserving usage counts', () => {
   assert.doesNotMatch(JSON.stringify(result), /secret|sensitivevalue/);
   assert.equal(result.inputTokens, 123);
 });
+test('state distinguishes the scope of health checks, connection loss and recovery', async t => {
+  let state = 'ready', checkedAt = 1700000000, active = false;
+  const call = await connect(t, async path => {
+    if (path === 'desktop/system-health') return { checks: [
+      { id: 'manager', state, checkedAt }, { id: 'workers', state: 'ready', checkedAt },
+      ...['provider', 'worktrees', 'repositories'].map(id => ({ id, state: 'unverified', checkedAt })),
+      { id: 'sync', state: 'stale', checkedAt, observedAt: 1600000000, raw: 'private' },
+    ] };
+    if (path === 'manager/delegation') return { workspaceId: 'w', availability: 'ready',
+      requests: active ? [{ requestId: 'r', stage: 'running' }] : [] };
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'activity/operations') return { workspaceId: 'w', operations: [] };
+    if (path === 'activity') return [];
+    return {};
+  });
+  const read = async () => JSON.parse((await call('state')).content[0].text);
+  const idle = await read();
+  assert.equal(idle.status, 'degraded');
+  assert.equal(idle.checks[2].checkedAt, checkedAt);
+  assert.match(idle.checks[2].evidence, /Manager/);
+  assert.match(idle.checks[3].evidence, /board/i);
+  assert.match(idle.checks[4].evidence, /24/);
+  for (const check of idle.checks.filter(row => row.state === 'unverified')) assert.ok(check.nextAction);
+  assert.equal(idle.checks[5].observedAt, 1600000000);
+  assert.doesNotMatch(JSON.stringify(idle), /private/);
+  checkedAt++;
+  assert.equal((await read()).fingerprint, idle.fingerprint, 'a newer check time alone is not a state change');
+  active = true;
+  state = 'unavailable';
+  const outage = await read();
+  assert.equal(outage.checks[0].state, 'unavailable');
+  assert.match(outage.checks[0].nextAction, /Manager/);
+  assert.equal(outage.checks[2].state, 'unverified');
+  state = 'ready';
+  const restored = await read();
+  assert.equal(restored.checks[0].state, 'ready');
+  assert.equal(restored.recentAttemptCounts.running, 1);
+  assert.equal(restored.checks[2].state, 'unverified');
+});
+
 test('state exposes failed attempts, health warnings and operation outcomes', async t => {
   const call = await connect(t, async path => {
     if (path === 'desktop/system-health') return { checks: [{ id: 'provider', state: 'unverified' }] };
