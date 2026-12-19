@@ -107,6 +107,7 @@ export class DesktopBridge {
   readonly unlockOverview = commands.unlockOverview;
   readonly lockOverview = commands.lockOverview;
   readonly readOverview = (page: number, view: OverviewView) => commands.readOverview({ page, view });
+  readonly changeOverviewPreference = commands.changeOverviewPreference;
   readonly controlSession = commands.controlSession;
   readonly readDailyPlan = commands.readDailyPlan;
   readonly requestDailyDispatch = commands.requestDailyDispatch;

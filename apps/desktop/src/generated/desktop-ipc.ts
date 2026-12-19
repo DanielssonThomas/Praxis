@@ -41,6 +41,7 @@ export const commands = {
 	unlockOverview: (token: string, options?: InvokeOptions) => typedError<OverviewProjection_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_overview", { token }, options)),
 	lockOverview: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_overview", undefined, options),
 	readOverview: (request: OverviewPageRequest_Deserialize | null, options?: InvokeOptions) => typedError<OverviewProjection_Serialize, WorkflowError>(__TAURI_INVOKE("read_overview", { request }, options)),
+	changeOverviewPreference: (request: OverviewPreference, options?: InvokeOptions) => typedError<OverviewPreferenceReceipt, WorkflowError>(__TAURI_INVOKE("change_overview_preference", { request }, options)),
 	readDailyPlan: (fromManager: boolean, options?: InvokeOptions) => typedError<DailyPlanView_Serialize, WorkflowError>(__TAURI_INVOKE("read_daily_plan", { fromManager }, options)),
 	requestDailyDispatch: (fromManager: boolean, request: DailyDispatchRequest, options?: InvokeOptions) => typedError<DailyDispatchReceipt, WorkflowError>(__TAURI_INVOKE("request_daily_dispatch", { fromManager, request }, options)),
 	controlSession: (request: SessionControlRequest, options?: InvokeOptions) => typedError<SessionControl_Serialize, WorkflowError>(__TAURI_INVOKE("control_session", { request }, options)),
@@ -2190,6 +2191,8 @@ export type OverviewPane = OverviewPane_Serialize | OverviewPane_Deserialize;
 
 export type OverviewPane_Deserialize = {
 	reason?: string | null,
+	preference?: OverviewPreference | null,
+	replacement?: OverviewReplacement | null,
 	task: TaskSummary,
 	session: SessionSummary,
 	sessionName?: string | null,
@@ -2204,6 +2207,8 @@ export type OverviewPane_Deserialize = {
 
 export type OverviewPane_Serialize = {
 	reason?: string,
+	preference?: OverviewPreference,
+	replacement?: OverviewReplacement,
 	task: TaskSummary,
 	session: SessionSummary,
 	sessionName?: string,
@@ -2214,6 +2219,18 @@ export type OverviewPane_Serialize = {
 	worktree?: OverviewWorktree_Serialize,
 	control: SessionControl_Serialize,
 	usageNotice: string | null,
+};
+
+export type OverviewPreference = {
+	workspaceId: string,
+	requestId: string,
+	revision: number,
+	evidence: string,
+	dismissed: boolean,
+};
+
+export type OverviewPreferenceReceipt = {
+	changed: boolean,
 };
 
 export type OverviewProjection = OverviewProjection_Serialize | OverviewProjection_Deserialize;
@@ -2232,6 +2249,12 @@ export type OverviewProjection_Serialize = {
 	page: OverviewPage,
 	counts?: OverviewCounts,
 	sources?: OverviewSources,
+};
+
+export type OverviewReplacement = {
+	sessionId: string,
+	runId: string,
+	page: number,
 };
 
 export type OverviewRuntime = OverviewRuntime_Serialize | OverviewRuntime_Deserialize;
