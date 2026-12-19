@@ -6,6 +6,8 @@ This inventory uses [Praxis c6d436d5](https://github.com/DanielssonThomas/Praxis
 
 ### Full local operator
 
+For a task that runs tests or commits changes, set `requiresTerminalGit` to `true` in `delegate`. In Manager, select **Require a local terminal and Git**. Omit the option for file-only work. A refusal requires choosing a qualified profile. Changing a requirement changes the reviewed scope and needs a new submission ID after a request has been recorded.
+
 The Windows stdio adapter exposes the following tools under one full local operator grant. Entries prefixed with `read` name the view on the read tool. Entries prefixed with `write` name an operation on the operate tool, including POST requests that only inspect state. Review the current scope for every operation. A refusal requires correcting the stated cause. After a lost reply, check the owning service before sending a new request.
 
 | Area | Tool or route | Owner, review, evidence and recovery |
