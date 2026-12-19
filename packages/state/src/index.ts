@@ -49,6 +49,7 @@ export { workerDispatchScope } from "./worker-worktrees.js";
 import { initializeProviderInvestigations, ProviderInvestigations, InvestigationStoreError } from "./provider-investigation.js";
 import { WorkspaceRelocationConflict } from "./workspace-relocations.js";
 import { initializeManagerDelegations, ManagerDelegations } from "./manager-delegations.js";
+import { initializeOverviewPreferences, OverviewPreferences } from "./overview-preferences.js";
 import { initializeManagerResumes, ManagerResumes } from "./manager-resumes.js";
 import type { ManagerResume } from "./models/manager-resumes.model.js";
 export type { ManagerResume } from "./models/manager-resumes.model.js";
@@ -193,6 +194,17 @@ export class OperationalStore {
   #workerWorktrees?: WorkerWorktrees;
   #providerInvestigations?: ProviderInvestigations;
   #managerDelegations?: ManagerDelegations;
+  #overviewPreferences?: OverviewPreferences;
+  get overviewPreferences(): OverviewPreferences {
+    if (!this.#overviewPreferences) {
+      const workspaces = this.workspaces;
+      void this.managerDelegations;
+      this.#transaction(() => initializeOverviewPreferences(this.#database));
+      this.#overviewPreferences = new OverviewPreferences(this.#database, fn => this.#transaction(fn),
+        id => workspaces.snapshot().selected?.id === id);
+    }
+    return this.#overviewPreferences;
+  }
   #managerResumes?: ManagerResumes;
   #managerCollaborations?: ManagerCollaborations;
   #ticketForecasts?: TicketForecasts;
