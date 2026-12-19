@@ -40,7 +40,7 @@ const execute = promisify(execFile);
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 const discoveryToken = "workspace-manager-discovery-fixture";
 
-async function fixture(t, { legacy = false, protectedWorkflow = false, application = false, workspaceChecks = false,
+async function fixture(t, { service = HermesWorktreeService, legacy = false, protectedWorkflow = false, application = false, workspaceChecks = false,
   reporting = true, liveReader = true, jiraAdmission, heldJiraProof, workspaceDiscovery = false, managedQuestions = false } = {}) {
   // Leave room for the nested Windows prepared worktree under the isolated runner.
   const root = await realpath(await mkdtemp(join(tmpdir(), "pm-")));
@@ -121,7 +121,7 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
   const workflows = protectedWorkflow ? new ManagerWorkflow(authority, digest, {
     loadValidator: async () => () => {}, refreshEvidence: async () => {},
   }) : undefined;
-  const runtime = new HermesWorktreeService(legacy ? enrollment : undefined, authority, database, digest, board,
+  const runtime = new service(legacy ? enrollment : undefined, authority, database, digest, board,
     legacy ? undefined : workers, workflows, jiraAdmission, proveShared, heldJiraProof);
   const manager = managerDelegationRoutesFromEnv({ workers, workflows, refresh: (workspaceId, planId) => runtime.refreshManaged(workspaceId, planId),
     changingActiveProfile: (workspaceId, identity) => runtime.changingActiveProfile(workspaceId, identity),
@@ -3873,6 +3873,116 @@ test("a reviewed provider workflow is adopted for one local task without giving 
   assert.deepEqual(hidden.explicitSelectors, []);
 });
 
+// Intercept only this fixture's application boundary. Keep the actual board reads,
+// checkout, result store, retry policy and authorization callbacks in place.
+async function recheckFixture(t, cleanup = "closed") {
+  const { registerHooks } = await import("node:module");
+  const entry = new URL("../../packages/shell/dist/hermes-worktrees.js?recheck", import.meta.url);
+  const hook = registerHooks({ resolve(name, context, next) {
+    if (context.parentURL === entry.href && name === "./worker-application/index.js")
+      return { shortCircuit: true, url: import.meta.url };
+    return next(name, context);
+  } });
+  let service;
+  try { service = (await import(entry)).HermesWorktreeService; } finally { hook.deregister(); }
+  const f = await fixture(t, { service });
+  const { workspaceId } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
+  const current = () => f.store.workerWorktrees.findRequest(requestId).record;
+  f.board.observed = { taskId: current().native.taskId, status: "done", runId: "11",
+    outcome: "completed", workerSettled: true, release: false };
+  let fail = true;
+  f.board.observePreparedWorktree = async () => {
+    if (!fail || !current().result?.sourceIdentity) return f.board.observed;
+    return f.recheck();
+  };
+  const workerId = current().id;
+  closures.set(workerId, cleanup);
+  t.after(() => closures.delete(workerId));
+  const result = () => until(() => {
+    const row = current().result;
+    return row?.status === "review_required" || row?.status === "complete" ? row : false;
+  }, "Verification never reached a terminal result", 10_000);
+  return Object.assign(f, {
+    async check(recheck) {
+      f.recheck = recheck;
+      await f.request({ kind: "list", workspaceId });
+      return result();
+    },
+    async recover() {
+      fail = false;
+      const response = await f.request({ kind: "retry_verification", workspaceId, requestId, runId: "11" });
+      return response.status === 200 ? result() : response.status;
+    },
+    current,
+  });
+}
+const closures = new Map();
+export async function verifyWorkerApplication({ workerId, authorize, progress, sourceIdentity, stage }) {
+  const receipt = { stage, sourceIdentity, cleanup: closures.get(workerId), durationMs: 25010 };
+  try { await authorize(); }
+  catch (error) {
+    progress({ ...receipt, status: "interrupted", detail: "The owned application could not be verified." });
+    throw error;
+  }
+  return { ...receipt, status: "passed", detail: "Application verified." };
+}
+
+test("post-work recheck identifies an unavailable attempt, cleanup and safe same-run recovery", { timeout: 30_000 }, async t => {
+  const f = await recheckFixture(t);
+  const interrupted = await f.check(() => { throw Error("sensitive-session-canary"); });
+  assert.equal(interrupted.status, "review_required");
+  assert.equal(interrupted.application.cleanup, "closed");
+  assert.equal(interrupted.application.status, "interrupted");
+  assert.equal(interrupted.application.sourceIdentity, interrupted.sourceIdentity);
+  assert.match(interrupted.detail, /native attempt.*unavailable.*cleanup.*closed.*retry verification.*same run/i);
+  assert.doesNotMatch(JSON.stringify(interrupted), /sensitive-session-canary/);
+  const recovered = await f.recover();
+  assert.equal(recovered.status, "complete");
+  assert.equal(recovered.runId, interrupted.runId);
+  assert.equal(recovered.attempt, 2);
+  assert.equal(recovered.sourceIdentity, interrupted.sourceIdentity);
+  assert.equal(f.board.submissions.length, 1);
+});
+
+test("post-work recheck with unconfirmed cleanup keeps the lease and disallows retry", { timeout: 30_000 }, async t => {
+  const f = await recheckFixture(t, "unverified");
+  const interrupted = await f.check(() => undefined);
+  assert.equal(interrupted.status, "review_required");
+  assert.match(interrupted.detail, /native attempt.*unavailable.*cleanup.*unverified.*owner/i);
+  assert.doesNotMatch(interrupted.detail, /retry verification/i);
+  assert.equal(await f.recover(), 409);
+  assert.equal(f.board.submissions.length, 1);
+});
+
+test("post-work recheck refuses a changed native attempt and a changed source on retry", { timeout: 30_000 }, async t => {
+  const f = await recheckFixture(t);
+  const interrupted = await f.check(() => ({ ...f.board.observed, runId: "12" }));
+  assert.equal(interrupted.status, "review_required");
+  assert.match(interrupted.detail, /native attempt.*no longer matches/i);
+  assert.doesNotMatch(interrupted.detail, /unavailable/i);
+  await writeFile(join(f.current().path, "marker.txt"), "A different source\n");
+  const changed = await f.recover();
+  assert.equal(changed.status, "review_required");
+  assert.match(changed.detail, /source.*no longer matches/i);
+  assert.equal(changed.sourceIdentity, interrupted.sourceIdentity);
+  assert.equal(f.board.submissions.length, 1);
+});
+
+test("post-work recheck distinguishes checkout authority loss", { timeout: 30_000 }, async t => {
+  const f = await recheckFixture(t);
+  const interrupted = await f.check(() => {
+    f.board.worktreeBoard = "different-board";
+    return f.board.observed;
+  });
+  assert.equal(interrupted.status, "review_required");
+  assert.match(interrupted.detail, /checkout authority.*could not be confirmed/i);
+  assert.doesNotMatch(interrupted.detail, /different-board|unavailable/i);
+  assert.equal(f.board.submissions.length, 1);
+});
+
 test("native done needs exact owner settlement and preserves dirty approved worker results", { timeout: 20_000 }, async (t) => {
   const f = await fixture(t);
   await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
@@ -3953,7 +4063,7 @@ test("native done needs exact owner settlement and preserves dirty approved work
     const result = f.store.workerWorktrees.findRequest(requestId).record.result;
     return result?.status === "review_required" ? result : false;
   }, "The changed source was not fenced", 5_000);
-  assert.match(changedSource.detail, /source or its ownership could not be verified/i);
+  assert.match(changedSource.detail, /source no longer matches the original verification/i);
   assert.equal(changedSource.application, undefined);
   await writeFile(join(allocation.path, "marker.txt"), "Changed by controlled worker\n");
   assert.ok(f.store.workerWorktrees.advance(f.store.workerWorktrees.findRequest(requestId), { result: { ...settled.result, application: browserFailure } }));
