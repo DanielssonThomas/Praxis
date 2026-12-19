@@ -125,6 +125,7 @@ async function fixture(t, { legacy = false, protectedWorkflow = false, applicati
     legacy ? undefined : workers, workflows, jiraAdmission, proveShared, heldJiraProof);
   const manager = managerDelegationRoutesFromEnv({ workers, workflows, refresh: (workspaceId, planId) => runtime.refreshManaged(workspaceId, planId),
     inspect: id => approvals.inspect(id), decide: (input, verify) => approvals.decide(input, verify),
+    changingActiveProfile: (workspaceId, identity) => runtime.changingActiveProfile(workspaceId, identity),
     activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId),
     requestResume: (input, verify) => runtime.requestResume(input, verify),
     reviewHeldTicket: (workspaceId, selection) => runtime.reviewHeldTicket(workspaceId, selection) });
@@ -238,6 +239,65 @@ test("preparation diagnostics require proof of no submission and protect uncerta
   ];
   assert.match(preparationFailureReason(row), /install.*downloads/i);
   assert.doesNotMatch(preparationFailureReason(row), /private/);
+});
+
+test("Manager discovery distinguishes an approved request awaiting reservation from an active worker", async t => {
+  const f = await fixture(t, { workspaceDiscovery: true });
+  const manager = new Client({ name: "approval-observer", version: "1" });
+  t.after(() => manager.close());
+  await manager.connect(new StreamableHTTPClientTransport(new URL(f.mcpUrl), {
+    requestInit: { headers: { authorization: `Bearer ${discoveryToken}` } },
+  }));
+  const list = async (args = {}) => (await manager.callTool({ name: "list_workspace_workers", arguments: args })).structuredContent;
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const { body: { created } } = await f.request(f.payload);
+  assert.ok(!JSON.stringify(await list()).includes(created.requestId));
+  const execute = f.runtime.execute.bind(f.runtime);
+  let observed, absent, history;
+  f.runtime.execute = async (...args) => {
+    absent = !f.store.workerWorktrees.findRequest(created.requestId);
+    observed = await list();
+    history = await list({ view: "history" });
+    return execute(...args);
+  };
+  assert.equal((await approveFixtureRequest(f, created.requestId)).state, "resolved");
+  assert.equal(absent, true);
+  assert.deepEqual(observed.workers, []);
+  assert.equal(observed.admissions?.[0]?.requestId, created.requestId);
+  assert.deepEqual(observed.requestOrder, [created.requestId]);
+  assert.equal(observed.admissions[0].stage, "approved");
+  assert.match(observed.admissions[0].reason, /reservation.*unconfirmed/i);
+  assert.doesNotMatch(JSON.stringify(observed.admissions), /marker\.txt|workLocation|profile|brief|sessionId|branch|checkoutId/);
+  assert.equal(observed.questionAccess.availability, "unavailable");
+  assert.match(observed.questionAccess.reason, /access.*unknown/i);
+  assert.deepEqual(history.admissions, []);
+  const after = await list();
+  assert.deepEqual(after.admissions, []);
+  assert.equal(after.workers[0].sessionId, created.sessionId);
+  assert.equal(after.workers[0].requestId, created.requestId);
+  assert.deepEqual(after.requestOrder, [created.requestId]);
+  assert.notEqual(after.workers[0].stage, "approved");
+  const other = await f.addWorkspace("Other");
+  assert.notEqual(other, f.workspaceId);
+  assert.ok(!JSON.stringify(await list()).includes(created.requestId));
+});
+
+test("Manager discovery pages enrollments newest first without the operator's 30-request limit", async t => {
+  const f = await fixture(t);
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const { body: { created } } = await f.request(f.payload);
+  const initial = f.store.managerDelegations.request(created.requestId);
+  const ids = [created.requestId];
+  for (let i = 1; i <= 42; i++) {
+    const key = hash("discovery-page-" + i);
+    const item = { ...initial, requestId: "event_" + key, taskId: "task_" + key, sessionId: "session_" + key };
+    f.store.managerDelegations.insert(item);
+    ids.unshift(item.requestId);
+  }
+  const page = offset => f.store.managerDelegations.discoveryPage(f.workspaceId, offset, 20);
+  assert.deepEqual([0, 20, 40].flatMap(page), ids);
+  assert.deepEqual(f.store.managerDelegations.discoveryPage("workspace_other", 0, 20), []);
+  assert.equal(f.store.managerDelegations.forWorkspace(f.workspaceId).length, 30);
 });
 
 test("attempt diagnostics distinguish active preparation, submission uncertainty and missing native evidence", async () => {
@@ -468,6 +528,22 @@ test("paired clients reject old grant versions, expired grants, stale denials an
   const expired = await bob.send({ ...deny, requestId: fresh.requestId, approvalId: latest.approvalId });
   assert.equal(expired.status, 409, "an expired approval must not be decided");
   assert.equal(f.board.submissions.length, 0);
+});
+
+test("paired clients get a bounded preflight correction without using their grant", async t => {
+  const f = await pairedFixture(t);
+  const planner = await f.pair("Planner", ["read", "execute"]);
+  for (const [invalid, hint] of [[{ acceptance: ["private-canary".padEnd(424, "x")] }, /acceptance.*420/i],
+    [{ ownedPaths: ["private-canary/../elsewhere"] }, /ownedPaths.*relative|relative.*ownedPaths/i]]) {
+    const reply = await planner.send({ ...f.payload, ...invalid });
+    assert.equal(reply.status, 400);
+    assert.equal(reply.stage, "preflight");
+    assert.match(reply.nextAction, hint);
+    assert.doesNotMatch(JSON.stringify(reply), /private-canary/);
+  }
+  assert.equal((await planner.send({ kind: "discover" })).remaining, 1);
+  assert.equal(f.store.eventsOfKind("action.requested").length, 0);
+  assert.equal((await planner.send({ ...f.payload, acceptance: ["a".repeat(420)] })).status, 200);
 });
 
 test("paired clients cannot send a task that would hide the reviewed scope", async t => {
@@ -703,6 +779,10 @@ test("the Manager discovers exact approved workers without inheriting their repo
         }));
         assert.deepEqual(await roster("active"), []);
         assert.deepEqual(await roster("history"), [created.sessionId]);
+        const verified = (await call(replacement, "inspect_workspace_worker", { sessionId: created.sessionId })).structuredContent.worker;
+        assert.equal(verified.currentAction.verification, "complete");
+        assert.deepEqual(verified.currentAction.reviewVerdict, { availability: "unavailable" });
+        assert.doesNotMatch(JSON.stringify(verified.currentAction), /Fixture verified/);
         assert.deepEqual(await visible(), []);
         owner.prepare("UPDATE tasks SET status='blocked' WHERE id=?").run(record.native.taskId);
         assert.deepEqual(await roster("active"), [created.sessionId]);
@@ -746,6 +826,10 @@ test("the Manager discovers exact approved workers without inheriting their repo
         const expected = tuples([created, ...unsubmitted]);
         assert.deepEqual(tuples(overviewPanes.map(({ task, session }) => ({ taskId: task.id, sessionId: session.id }))), expected);
         assert.deepEqual(tuples(active.workers), expected);
+        assert.deepEqual(active.workers.map(({ sessionId }) => sessionId),
+          [unsubmitted[1].sessionId, unsubmitted[0].sessionId, created.sessionId]);
+        assert.deepEqual(active.requestOrder, [unsubmitted[1].requestId, unsubmitted[0].requestId, created.requestId]);
+        assert.equal(active.workers[1].stage, "never_submitted");
         assert.deepEqual(await roster("history"), []);
         for (const { sessionId } of unsubmitted) {
           const pane = overviewPanes.find(({ session }) => session.id === sessionId);
@@ -781,6 +865,14 @@ test("the Manager discovers exact approved workers without inheriting their repo
           assert.equal((await call(replacement, "request_action", { ...submission, kind: "session.stop",
             target: { kind: "session", id: sessionId } })).structuredContent.code, "forbidden");
         }
+        const rotatedToken = randomUUID() + randomUUID();
+        await f.configure([{ principalId: f.discoveryPrincipal, tokenDigest: hash(rotatedToken), taskIds: [], sessions: [], actionKinds: [] }]);
+        await assert.rejects(call(replacement, "list_workspace_workers", {}), /401|unauthorized|authentication|valid Praxis MCP credential/i);
+        const rotated = await connect(rotatedToken, replacementUrl);
+        try {
+          const current = (await call(rotated, "list_workspace_workers", {})).structuredContent;
+          assert.deepEqual(current.requestOrder, active.requestOrder);
+        } finally { await rotated.close(); }
       } finally { owner.close(); }
     } finally { await replacement.close(); }
   } finally {
@@ -1481,6 +1573,42 @@ async function approveFixtureRequest(f, requestId) {
   return f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
 }
 
+test("profile switching waits only for the approved checkout being prepared in this workspace", async t => {
+  const f = await fixture(t);
+  const select = profile => f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile });
+  assert.equal((await select(f.profile.name)).status, 200);
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  const waiting = Promise.withResolvers(), proceed = Promise.withResolvers();
+  f.board.supportsPreparedWorktrees = async () => {
+    const record = f.store.workerWorktrees.findRequest(requestId)?.record;
+    if (record?.dispatch === "unsubmitted") {
+      waiting.resolve();
+      await proceed.promise;
+    }
+    return true;
+  };
+  const approval = approveFixtureRequest(f, requestId);
+  let blocked, clear, same;
+  try {
+    await Promise.race([waiting.promise, approval.then(() => { throw Error("No in-flight approval"); })]);
+    assert.equal(f.runtime.changingActiveProfile("workspace_unrelated", f.second.identity), false);
+    same = await select(f.profile.name);
+    blocked = await select(f.second.name);
+    clear = await select(null);
+  } finally { proceed.resolve(); }
+  const result = await approval;
+  assert.equal(same.status, 200);
+  assert.equal(blocked.status, 409);
+  assert.equal(blocked.body.code, "profile_in_use");
+  assert.match(blocked.body.error, /prepar.*retry.*dispatch/i);
+  assert.equal(clear.status, 409);
+  assert.equal(result.state, "resolved");
+  assert.equal(f.board.submissions.length, 1);
+  assert.equal(f.runtime.changingActiveProfile(f.workspaceId, f.second.identity), false);
+  assert.equal((await select(f.second.name)).status, 200);
+  assert.equal(f.store.managerDelegations.profile(f.workspaceId).name, f.second.name);
+});
+
 test("settled blocked attempt evidence is consistent across Manager Activity and Overview", { timeout: 30_000 }, async (t) => {
   const f = await fixture(t);
   await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
@@ -1673,6 +1801,7 @@ test('a changed installed credential after live observation invalidates the fina
   const list = await f.request({ kind: "list", workspaceId: f.workspaceId });
   assert.equal(list.body.requests.find(r => r.requestId === created.requestId).attemptDetail, pane.output.reason);
   assert.doesNotMatch(pane.output.reason, /127\.0\.0\.1|[A-F0-9]{32}|https?:/i);
+  assert.equal((await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.second.name })).status, 200);
 });
 
 test('competing approvals reserve one bearer; restarted managed service observes the original exact pair and card', { timeout: 30_000 }, async (t) => {

@@ -80,11 +80,19 @@ export function clientServer(require, profile, send = clientTransport(profile)) 
   register('connect', 'Pair or reconnect this identity. Compare the code in Praxis Desktop. Wait for a grant before requesting data.',
     {}, false, () => ({ kind: 'pair', name: profile.name, requested: profile.requested }));
   register('discover', 'Check the reviewed workspace, checkout IDs, worker capabilities, remaining requests and pending decisions.', selected, true);
+  const line = limit => z.string().trim().min(1).max(limit).refine(value => !/\p{Cc}|\p{Cf}/u.test(value),
+    'Use a single line without control or formatting characters.');
+  const ownedPath = z.string().min(1).max(250).refine(value =>
+    !/[\u0000-\u001f:\\]/.test(value) && value.split('/').every(part =>
+      part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git'),
+  'Use a repository-relative path with forward slashes and no empty, dot, parent or .git segments.');
   register('delegate', 'Submit one Activity request. Reuse its UUID when reconnecting. A separate reviewer decides the exact request.',
     { ...selected, submissionId: z.uuid(), repositoryId: z.string(), checkoutId: z.string(), base: z.string(),
-      objective: z.string().min(1).max(450), ownedPaths: z.array(z.string().max(250)).min(1).max(24),
-      acceptance: z.array(z.string().max(420)).min(1).max(12), dependencies: z.array(z.string().max(270)).max(8).default([]),
-      uncertainties: z.array(z.string().max(270)).max(8).default([]), requiresTerminalGit: z.boolean().default(true),
+      objective: line(450), ownedPaths: z.array(ownedPath).min(1).max(24)
+        .refine(paths => new Set(paths).size === paths.length, 'Remove duplicate paths.'),
+      acceptance: z.array(line(420)).min(1).max(12).describe('Supply 1 to 12 single-line criteria of 1 to 420 characters each.'),
+      dependencies: z.array(line(270)).max(8).default([]), uncertainties: z.array(line(270)).max(8).default([]),
+      requiresTerminalGit: z.boolean().default(true),
       heldTicket: z.strictObject({ board: z.string(), nativeId: z.string() }).optional() }, false, args => ({ kind: 'create', ...args }));
   register('inspect', 'Review the exact task, requested scope, current approval identity and expiry.', tracked, false);
   register('decide', 'Approve or deny after checking the exact request from a different client. Inspect after any lost response.',

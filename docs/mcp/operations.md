@@ -43,6 +43,10 @@ Three host paths have separate handling. Activity exposes `host:activity/operati
 
 ### Scoped service
 
+For Manager supervision, read both `active` and `history`. Follow `nextOffset` even after an empty page. The newest request comes first in `requestOrder`, which includes both approved requests awaiting checkout confirmation in `admissions` and retained assignments in `workers`. Match the request ID before using the session ID. Refresh from the first page when assignments change and deduplicate by request ID. A title can be shared by several attempts.
+
+An approval alone cannot confirm checkout reservation or dispatch. Inspect the selected worker to see its preparation or failure and the current native run. A verification status describes only a result linked to that run. It cannot establish a review verdict. If `questionAccess` is unavailable, say that pending questions are unknown. When directed to check an active session, use its workspace and session IDs and follow every page of reports.
+
 The HTTP service grants each operation to eligible principals. Discover available tools with that principal's own client. Missing tools require reviewing its grants and supported backend. Never borrow another client's credentials. On a changed grant reconnect and confirm current scope.
 
 | Role or grant | Scoped tool | Owner, review, evidence and recovery |
@@ -76,6 +80,8 @@ A recording loss degrades the response without resetting the event cursor. A cur
 
 ## Codex event replay
 
+For live supervision from a new connection, set `source` to `host` and `latest` to `true` for the first page. The response is in ascending sequence order. If `olderAvailable` is true, the returned page omits earlier retained events. For a full audit, start without `latest` or a cursor. For subsequent reads, send the returned cursor and omit `latest`. A fresh starting point cannot establish what happened while disconnected.
+
 On a host and stdio adapter with PAX-133, read `state` for the selected workspace and `workers` for an exact request. Call `events` with that `workspaceId` and one of these selections.
 
 | Selection | Evidence |
@@ -106,6 +112,10 @@ Source entry points include the [command and view registry](../../apps/desktop/s
 | System Health, diagnostics and reconnect | System Health displays owner-reported state. Native Setup owns recovery and retry. Log export and credential prompts require operator action. | Verify granted redacted workspace health observations on the installed Manager. Native recovery retains separate operator authority. [PAX-90](https://thomasdanielsson03.atlassian.net/browse/PAX-90) · [PAX-91](https://thomasdanielsson03.atlassian.net/browse/PAX-91) |
 | Setup, workspaces, storage, providers and updates | The local operator selects the runtime volume, reviews staging and separately approves activation. A scoped Manager can request one bounded storage observation for the selected workspace. Workspace Settings owns the operator decision and Activity records the result. Registration, folder selection, cleanup and update have distinct approvals. Storage receipts record what was removed and the observed volume change. | Verify reviewed storage observations, installed cleanup and repeat growth. [PAX-101](https://thomasdanielsson03.atlassian.net/browse/PAX-101) · [PAX-76](https://thomasdanielsson03.atlassian.net/browse/PAX-76) |
 | Menu, views, Activity and contextual cards | `request_desktop_presentation` requests a granted destination or exact contextual item. `read_desktop_presentation` returns the requester’s receipt. The open Angular desktop owns focus, replacement, dismissal and expiry. | Verify installed focus and preservation of unresolved questions and approvals. [PAX-88](https://thomasdanielsson03.atlassian.net/browse/PAX-88) |
+
+## Choosing a second worker
+
+If profile selection returns `profile_in_use`, check the original decision in Activity. Retry selection after dispatch or confirmed failure. You can start the second job as soon as Praxis dispatches the first. Keep each approval and run ID with its own assignment.
 
 ## Settling a blocked standalone worker
 

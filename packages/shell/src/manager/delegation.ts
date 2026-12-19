@@ -625,8 +625,10 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
             store, dependencies, check: key => { if (authority(key) !== database) throw new Error("Authority changed."); },
             submit: async (value, client, verify) => {
               const parsed = create.safeParse(value);
-              if (!parsed.success || parsed.data.workflow) throw new ClientAccessError(400, "invalid_input", "preflight",
-                "The task scope is invalid.", "Check the checkout, base, paths and acceptance criteria.");
+              if (!parsed.success) throw new ClientAccessError(400, "invalid_input", "preflight",
+                "The task scope is invalid.", invalidDelegationInput(value));
+              if (parsed.data.workflow) throw new ClientAccessError(400, "invalid_input", "preflight",
+                "A paired request cannot select a provider workflow.", "Remove workflow and submit the approved task scope.");
               const { objective, base, ownedPaths, acceptance, dependencies: prerequisites, uncertainties } = parsed.data;
               requireVisibleScope([objective, base, ...ownedPaths, ...acceptance, ...prerequisites, ...uncertainties]);
               return createDelegation(parsed.data, store, database, verify, dependencies, undefined, undefined, undefined, client);
@@ -703,6 +705,10 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
           verify();
           if ((data.expectedIdentity && profile?.identity !== data.expectedIdentity) || (profile && !workers?.matches(profile))) {
             throw new DelegationError(409, "scope_changed", "The native worker profile changed. Verify it again.");
+          }
+          if (dependencies.changingActiveProfile?.(data.workspaceId, profile?.identity)) {
+            throw new DelegationError(409, "profile_in_use",
+              "The current profile is preparing an approved worker. Retry after dispatch or a confirmed failure in Activity.");
           }
           store.selectPreparedWorker(data.workspaceId, profile, data.preserveExisting);
         }

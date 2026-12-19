@@ -170,6 +170,7 @@ export class HermesWorktreeService implements TaskDelegation {
   private readonly retention: SettledWorktreeRetention;
   private scanning?: ReturnType<HermesWorktreeService["observe"]>;
   private readonly verifying = new Map<string, Promise<void>>();
+  private readonly admitting = new Set<{ workspaceId: string; identity: string }>();
   private readonly previews = new Map<string, InteractivePreview>();
   private closing = false;
 
@@ -986,6 +987,13 @@ export class HermesWorktreeService implements TaskDelegation {
     return unresolved.length;
   }
 
+  changingActiveProfile(workspaceId: string, identity?: string): boolean {
+    for (const active of this.admitting) {
+      if (active.workspaceId === workspaceId && active.identity !== identity) return true;
+    }
+    return false;
+  }
+
   async execute(request: Request, expected: string, authorize?: () => void): Promise<RuntimeSessionSnapshot> {
     authorize?.();
     if (request.action.kind === "task.resume") return this.resumes.execute(request, expected);
@@ -1012,6 +1020,17 @@ export class HermesWorktreeService implements TaskDelegation {
       if (!resolved) throw uncertain();
       return resolved;
     }
+    const managed = this.managed(request);
+    // Only the live admission depends on the default. A restart, rejection or finished
+    // dispatch must never leave a persisted lock on the next parallel assignment.
+    if (!managed || managed.dailyPlan?.version === 2) return this.dispatchApproved(request, expected, authorize);
+    const active = { workspaceId: managed.workspaceId, identity: managed.profile.identity };
+    this.admitting.add(active);
+    try { return await this.dispatchApproved(request, expected, authorize); }
+    finally { this.admitting.delete(active); }
+  }
+
+  private async dispatchApproved(request: Request, expected: string, authorize?: () => void): Promise<RuntimeSessionSnapshot> {
     const recorded = this.reconcileDailyDispatch(request, expected);
     if (recorded) {
       await this.grants();

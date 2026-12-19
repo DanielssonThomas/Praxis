@@ -45,7 +45,13 @@ export class ActivityOperations {
     });
   }
 
-  hostEvents(workspace: WorkspaceId, after: number, limit: number) {
+  hostEvents(workspace: WorkspaceId, after: number, limit: number, latest = false) {
+    if (latest) {
+      if (after !== 0) throw new RangeError("Choose a cursor or the latest page.");
+      const recent = this.db.prepare(`SELECT sequence,operation AS operationId,epoch,at,service,method,outcome,http_status AS httpStatus
+        FROM host_events WHERE workspace=? ORDER BY sequence DESC LIMIT ?`).all(workspace, limit + 1);
+      return { gap: false, operations: recent.slice(0, limit).reverse(), olderAvailable: recent.length > limit, more: false };
+    }
     const gap = after > 0 && !this.db.prepare("SELECT 1 FROM host_events WHERE workspace=? AND sequence=?").get(workspace, after);
     const rows = this.db.prepare(`SELECT sequence,operation AS operationId,epoch,at,service,method,outcome,http_status AS httpStatus
       FROM host_events WHERE workspace=? AND sequence>? ORDER BY sequence LIMIT ?`).all(workspace, gap ? 0 : after, limit + 1);
