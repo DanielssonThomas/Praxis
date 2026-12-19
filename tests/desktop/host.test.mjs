@@ -278,6 +278,21 @@ test("PAX-20 real host reads retain redacted failure and recovery in reopened Ac
   assert.ok(timeline.some(e => e.operationId === recovered.operationId && e.outcome === 'start'));
   const last = timeline.at(-1).sequence;
   assert.ok((await (await trace(last)).json()).operations.every(event => event.sequence > last));
+  const latest = (extra = {}) => fetch(new URL('/api/activity/operations', origin), {
+    method: 'POST', headers, body: JSON.stringify({ workspaceId, source: 'host', latest: true, after: 0, limit: 4, ...extra }),
+  });
+  const current = await latest();
+  assert.equal(current.status, 200);
+  const recent = await current.json();
+  assert.equal(recent.olderAvailable, true);
+  assert.equal(recent.more, false);
+  assert.equal(recent.gap, false);
+  assert.equal(recent.operations.length, 4);
+  assert.ok(recent.operations.at(-1).sequence >= last);
+  assert.ok(recent.operations.every((event, i, rows) => !i || event.sequence > rows[i - 1].sequence));
+  assert.equal((await latest({ after: last })).status, 400);
+  assert.equal((await latest({ source: undefined })).status, 400);
+  assert.equal((await latest({ workspaceId: 'workspace_other' })).status, 409);
   host.stdin.end(); await exit;
   store = new OperationalStore(db);
   try {
