@@ -99,20 +99,38 @@ async function openActivity(t, viewport, observation) {
 
 test("Activity identifies delegated Codex work in review and after approval", async (t) => {
   const page = await openActivity(t, { width: 1120, height: 760 }, "activity-codex-delegation");
-  const card = { ...pending(), targetName: "Restore catalog search", action: {
+  const card = { ...pending(), delegationRuntime: "codex", targetName: "Restore catalog search", action: {
     kind: "task.delegate", target: { kind: "task", id: "task_fixture_codex" },
   } };
   await setFeed(page, card);
   await unlock(page);
   const review = inbox(page).getByRole("button", { name: "Review", exact: true });
   await review.waitFor();
-  assert.equal(await inbox(page).getByText("Delegate task", { exact: true }).count(), 1);
+  assert.equal(await inbox(page).getByText("Delegate task to Codex", { exact: true }).count(), 1);
   await review.click();
   const dialog = page.getByRole("dialog", { name: "Review request", exact: true });
   await dialog.getByText(card.targetName, { exact: true }).waitFor();
+  await dialog.getByText(/Delegate task to Codex/).first().waitFor();
   await dialog.getByRole("button", { name: "Approve once" }).click();
   await dialog.getByText("Codex reported the run as running.", { exact: true }).waitFor();
   assert.deepEqual(await decisions(page), [{ requestId, approvalId, decision: "approve" }]);
+});
+
+test("Activity keeps an unconfirmed worker explicit until a managed target is known", async t => {
+  const page = await openActivity(t, { width: 390, height: 700 }, "activity-runtime");
+  const card = { ...pending(), targetName: "Process updates", action: {
+    kind: "task.delegate", target: { kind: "task", id: "task_unconfirmed" },
+  } };
+  await setFeed(page, card);
+  await unlock(page);
+  await inbox(page).getByText("Delegate task (worker unconfirmed)", { exact: true }).waitFor();
+  await inbox(page).getByRole("button", { name: "Review", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Review request" });
+  await dialog.getByText(/worker unconfirmed/).first().waitFor();
+  assert.equal(await dialog.getByText(/Codex|Hermes/).count(), 0);
+  await dialog.getByText("Confirm which worker will receive this task before approving.", { exact: true }).waitFor();
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  assert.deepEqual(await decisions(page), []);
 });
 
 test("Activity shows the standalone worker, question and reviewed answer through acknowledgement", async t => {
@@ -173,6 +191,7 @@ test("the latest worker blocker accompanies the original admission in Activity",
       provider: "custom", model: "fixture-model", ownedPaths: ["src/index.ts"], attemptDetail } });
   await unlock(page);
   await inbox(page).getByText(/Worker run 95 blocked/).first().waitFor({ timeout: 5000 });
+  assert.equal(await inbox(page).getByText("Delegate task to Hermes", { exact: true }).count(), 1);
   assert.match(await inbox(page).innerText(), /original dispatch.*queued/i);
   assert.deepEqual(await decisions(page), []);
 });

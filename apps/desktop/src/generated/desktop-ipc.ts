@@ -125,6 +125,7 @@ export type ActivityCard_Deserialize = {
 	actorId: string,
 	action: ActivityAction,
 	targetName?: string | null,
+	delegationRuntime?: ActivityDelegationRuntime | null,
 	heldTicket?: ActivityHeldTicketReview_Deserialize | null,
 	questionReview?: ActivityQuestionReview_Deserialize | null,
 	scope?: ActivityBoundScope_Deserialize | null,
@@ -138,6 +139,7 @@ export type ActivityCard_Serialize = {
 	actorId: string,
 	action: ActivityAction,
 	targetName?: string,
+	delegationRuntime?: ActivityDelegationRuntime,
 	heldTicket?: ActivityHeldTicketReview_Serialize,
 	questionReview?: ActivityQuestionReview_Serialize,
 	scope?: ActivityBoundScope_Serialize,
@@ -151,6 +153,8 @@ export type ActivityDailyPlanReview = {
 	ceiling: string,
 	resources: string[],
 };
+
+export type ActivityDelegationRuntime = "codex" | "hermes";
 
 export type ActivityEstimate = {
 	currency: string,

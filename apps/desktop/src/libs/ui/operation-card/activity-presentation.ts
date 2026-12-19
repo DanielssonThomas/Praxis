@@ -24,11 +24,23 @@ const actionNames: Record<string, string> = {
   "task.message": "Message prepared worker",
 };
 
-export function activityActionLabel(kind: string): string {
+function delegationTarget(card: ActivityCard): string | undefined {
+  if (card.scope) return card.delegationRuntime === "codex" ? undefined : "Hermes";
+  if (card.delegationRuntime === "codex") return "Codex";
+  if (card.delegationRuntime === "hermes") return "Hermes";
+  return;
+}
+
+export function activityActionLabel(kind: string, card?: ActivityCard): string {
+  if (kind === "task.delegate" && card) {
+    const target = delegationTarget(card);
+    return target ? "Delegate task to " + target : "Delegate task (worker unconfirmed)";
+  }
   return actionNames[kind] ?? kind;
 }
 
-export function activityDetail({ action, phase, scope }: ActivityCard): string {
+export function activityDetail(card: ActivityCard): string {
+  const { action, phase, scope } = card;
   if (action.kind === "task.delegate" && scope?.attemptDetail) {
     const receipt = phase.state === "resolved" ? " Original dispatch was " + phase.native.status.replaceAll("_", " ") + "." : "";
     return scope.attemptDetail + receipt;
@@ -37,7 +49,7 @@ export function activityDetail({ action, phase, scope }: ActivityCard): string {
     const status = phase.native.status.replaceAll("_", " ");
     if (action.kind === "task.resume") return "Hermes released the original card for its dispatcher.";
     if (action.kind === "task.archive") return "Hermes archived the exact reviewed ticket and run.";
-    if (action.kind === "task.delegate" && !scope) return `Codex reported the run as ${status}.`;
+    if (action.kind === "task.delegate") return `${delegationTarget(card) ?? "The worker"} reported the run as ${status}.`;
     return phase.native.status === "stopping"
       ? "Stop requested. Hermes has yet to report a settled stop."
       : `Hermes reported the run as ${status}.`;
@@ -86,6 +98,7 @@ export function activityOperation(card: ActivityCard): OperationStatus {
     label: activityLabels[state],
     severity: severity[state],
     detail: activityDetail(card),
-    nextAction: next[state],
+    nextAction: state === "attention" && card.action.kind === "task.delegate" && !delegationTarget(card)
+      ? "Confirm which worker will receive this task before approving." : next[state],
   };
 }

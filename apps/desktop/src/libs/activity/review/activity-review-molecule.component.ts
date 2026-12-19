@@ -27,7 +27,7 @@ export class ActivityReviewMolecule {
   private readonly dialog = viewChild.required<ElementRef<HTMLDialogElement>>("dialog");
   private readonly closeButton = viewChild.required("closeButton", { read: ElementRef<HTMLButtonElement> });
 
-  protected readonly title = computed(() => activityActionLabel(this.reviewed().action.kind));
+  protected readonly title = computed(() => activityActionLabel(this.reviewed().action.kind, this.reviewed()));
   protected readonly operation = computed<OperationStatus>(() => {
     const card = this.latest();
     return card ? activityOperation(card) : { label: "Request unavailable", severity: "warning" };
