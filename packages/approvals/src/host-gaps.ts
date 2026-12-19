@@ -49,12 +49,15 @@ export class HostGaps {
   // share one transaction so a restart cannot count the same gaps twice.
   private restore(pending: string): void {
     this.db.prepare("ATTACH DATABASE ? AS pending").run(pending);
-    if (this.db.prepare("SELECT 1 FROM pending.host_gap_counts LIMIT 1").get()) {
+    if (this.db.prepare("SELECT 1 FROM pending.host_gap_counts UNION ALL SELECT 1 FROM pending.host_gaps LIMIT 1").get()) {
       this.db.exec("BEGIN IMMEDIATE");
       try {
-        for (const { workspace } of this.db.prepare("SELECT workspace FROM pending.host_gap_counts").all()) {
+        // Include orphan rows. A missing count must roll back every workspace in this batch.
+        const scopes = this.db.prepare("SELECT workspace FROM pending.host_gap_counts UNION SELECT workspace FROM pending.host_gaps");
+        for (const { workspace } of scopes.all()) {
           if (typeof workspace !== "string") throw new Error("Invalid host gap scope");
           const { gaps, lost } = this.snapshot(workspace, "pending");
+          if (!lost) throw new Error("Incomplete host gap history");
           this.append(gaps.reverse(), lost);
         }
         this.db.exec("DELETE FROM pending.host_gaps; DELETE FROM pending.host_gap_counts; COMMIT");
