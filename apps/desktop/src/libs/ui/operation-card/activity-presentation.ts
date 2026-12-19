@@ -25,7 +25,7 @@ const actionNames: Record<string, string> = {
 };
 
 function delegationTarget(card: ActivityCard): string | undefined {
-  if (card.scope) return card.delegationRuntime === "codex" ? undefined : "Hermes";
+  if (card.scope) return card.delegationRuntime === "hermes" ? "Hermes" : undefined;
   if (card.delegationRuntime === "codex") return "Codex";
   if (card.delegationRuntime === "hermes") return "Hermes";
   return;

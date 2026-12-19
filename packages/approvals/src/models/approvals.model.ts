@@ -30,6 +30,7 @@ export interface TaskDelegation {
   localVisibility?(request: ActionRequest): boolean | undefined;
   sessionForDisplay?(request: ActionRequest): Promise<SessionId | undefined>;
   codexSessionForDisplay?(request: ActionRequest): Promise<SessionId | undefined>;
+  hermesSessionForDisplay?(request: ActionRequest): Promise<SessionId | undefined>;
   reconcilePreparedAction?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
   reconcileReviewedArchive?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
   reconcileReviewedStop?(request: ActionRequest): Promise<RuntimeSessionSnapshot | { refusal: string } | undefined>;

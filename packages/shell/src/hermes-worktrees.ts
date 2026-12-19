@@ -940,6 +940,14 @@ export class HermesWorktreeService implements TaskDelegation {
     return this.admittedScope(request, taskId, enrollment, grants, settings, this.managed(request) !== undefined);
   }
 
+  async hermesSessionForDisplay(request: Request) {
+    // Keep Activity reads local. Do not start a plan, contact Jira, or qualify
+    // workers just to classify the currently enrolled destination.
+    if (request.action.kind !== "task.delegate" || request.action.target.kind !== "task") return;
+    try { return this.finalAdmission(request, request.action.target.id).session.id; }
+    catch { return undefined; }
+  }
+
   private async plan(request: Request) {
     const admission = await this.admit(request);
     const prior = this.lifecycle.findRequest(request.requestId)?.record;

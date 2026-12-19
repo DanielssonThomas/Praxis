@@ -492,8 +492,15 @@ export class ApprovalService {
     if (request.action.kind === "task.delegate" && request.action.target.kind === "task") {
       // An absent managed scope alone cannot identify Codex. Match both the reviewed
       // session and the current authorized enrollment, including after a reconnect.
-      if (display?.scope) delegationRuntime = "hermes";
-      else {
+      if (display?.scope && managed) {
+        const sessionId = managed.sessionId;
+        if (this.#store.getSession(sessionId)?.taskId === request.action.target.id &&
+            (observed.state === "resolved" ? observed.native.sessionId === sessionId :
+              (observed.state === "attention" || observed.state === "processing") &&
+              await this.#taskDelegation?.hermesSessionForDisplay?.(request).catch(() => undefined) === sessionId)) {
+          delegationRuntime = "hermes";
+        }
+      } else if (!display?.scope) {
         const evaluation = this.#readStage(request, "evaluation");
         const sessionId = evaluation?.mode === "approval" ? evaluation.sessionId : undefined;
         if (sessionId && !managed && this.#store.getSession(sessionId)?.taskId === request.action.target.id &&

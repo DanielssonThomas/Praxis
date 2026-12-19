@@ -14,6 +14,8 @@ export function matchesActivityReview(card: ActivityCard | undefined, review: Ac
     && card.action.kind === review.action.kind
     && card.action.target.kind === review.action.target.kind
     && card.action.target.id === review.action.target.id
+    && (review.action.kind !== "task.delegate" || (card.delegationRuntime === review.delegationRuntime
+      && JSON.stringify(card.scope) === JSON.stringify(review.scope)))
     && JSON.stringify(card.heldTicket) === JSON.stringify(review.heldTicket)
     && JSON.stringify(card.questionReview) === JSON.stringify(review.questionReview)
     && (review.action.kind !== "task.resume" || matchesResumeReview(card.resumeReview, review.resumeReview));
