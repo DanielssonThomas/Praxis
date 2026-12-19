@@ -3920,6 +3920,9 @@ async function recheckFixture(t, cleanup = "closed") {
   });
 }
 const closures = new Map();
+// Preserve the production budget and future non-fixture exports for the intercepted module.
+export * from "../../packages/shell/dist/worker-application/index.js";
+
 export async function verifyWorkerApplication({ workerId, authorize, progress, sourceIdentity, stage }) {
   const receipt = { stage, sourceIdentity, cleanup: closures.get(workerId), durationMs: 25010 };
   try { await authorize(); }
