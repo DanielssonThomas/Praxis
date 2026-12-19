@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 export type HostGap = {
@@ -39,7 +40,27 @@ export class HostGaps {
       this.db.exec(`CREATE TABLE IF NOT EXISTS host_gap_counts (workspace TEXT PRIMARY KEY, lost INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS host_gaps (sequence INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT NOT NULL, payload TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS host_gaps_workspace_sequence ON host_gaps(workspace, sequence DESC);`);
+      const pending = database + ".pending.host-gaps.sqlite";
+      if (existsSync(pending)) this.restore(pending);
     } catch (error) { this.db.close(); throw error; }
+  }
+
+  // Both journals use SQLite's default rollback journal. Transfer and clearing
+  // share one transaction so a restart cannot count the same gaps twice.
+  private restore(pending: string): void {
+    this.db.prepare("ATTACH DATABASE ? AS pending").run(pending);
+    if (this.db.prepare("SELECT 1 FROM pending.host_gap_counts LIMIT 1").get()) {
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        for (const { workspace } of this.db.prepare("SELECT workspace FROM pending.host_gap_counts").all()) {
+          if (typeof workspace !== "string") throw new Error("Invalid host gap scope");
+          const { gaps, lost } = this.snapshot(workspace, "pending");
+          this.append(gaps.reverse(), lost);
+        }
+        this.db.exec("DELETE FROM pending.host_gaps; DELETE FROM pending.host_gap_counts; COMMIT");
+      } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    }
+    this.db.exec("DETACH DATABASE pending");
   }
 
   record(gap: HostGap): void {
@@ -55,26 +76,35 @@ export class HostGaps {
     }
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      this.db.prepare(`INSERT INTO host_gap_counts (workspace, lost) VALUES (?, ?)
-        ON CONFLICT(workspace) DO UPDATE SET lost = lost + excluded.lost`).run(workspace, lost);
-      const append = this.db.prepare("INSERT INTO host_gaps (workspace, payload) VALUES (?, ?)");
-      for (const gap of gaps) {
-        append.run(workspace, JSON.stringify({ workspace, operationId: gap.operationId, epoch: gap.epoch, at: gap.at,
-          service: gap.service, method: gap.method, phase: gap.phase, outcome: gap.outcome,
-          ...(gap.httpStatus === undefined ? {} : { httpStatus: gap.httpStatus }),
-          ...(gap.category === undefined ? {} : { category: gap.category }) }));
-      }
-      this.db.prepare(`DELETE FROM host_gaps WHERE workspace = ? AND sequence NOT IN
-        (SELECT sequence FROM host_gaps WHERE workspace = ? ORDER BY sequence DESC LIMIT 100)`).run(workspace, workspace);
+      this.append(gaps, lost);
       this.db.exec("COMMIT");
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
 
+  private append(gaps: readonly HostGap[], lost: number): void {
+    const workspace = gaps[0].workspace;
+    this.db.prepare(`INSERT INTO host_gap_counts (workspace, lost) VALUES (?, ?)
+      ON CONFLICT(workspace) DO UPDATE SET lost = lost + excluded.lost`).run(workspace, lost);
+    const append = this.db.prepare("INSERT INTO host_gaps (workspace, payload) VALUES (?, ?)");
+    for (const gap of gaps) {
+      append.run(workspace, JSON.stringify({ workspace, operationId: gap.operationId, epoch: gap.epoch, at: gap.at,
+        service: gap.service, method: gap.method, phase: gap.phase, outcome: gap.outcome,
+        ...(gap.httpStatus === undefined ? {} : { httpStatus: gap.httpStatus }),
+        ...(gap.category === undefined ? {} : { category: gap.category }) }));
+    }
+    this.db.prepare(`DELETE FROM host_gaps WHERE workspace = ? AND sequence NOT IN
+      (SELECT sequence FROM host_gaps WHERE workspace = ? ORDER BY sequence DESC LIMIT 100)`).run(workspace, workspace);
+  }
+
   read(workspace: string): { lost: number; gaps: HostGap[] } {
+    return this.snapshot(workspace, "main");
+  }
+
+  private snapshot(workspace: string, schema: "main" | "pending"): { lost: number; gaps: HostGap[] } {
     if (typeof workspace !== "string" || !workspaceId.test(workspace)) throw new TypeError("Invalid workspace");
     // Keep the count and retained rows in one read snapshot across host processes.
     const rows = this.db.prepare(`SELECT c.lost, g.payload, g.sequence FROM (SELECT ? AS workspace) scope
-      LEFT JOIN host_gap_counts c USING(workspace) LEFT JOIN host_gaps g USING(workspace)
+      LEFT JOIN ${schema}.host_gap_counts c USING(workspace) LEFT JOIN ${schema}.host_gaps g USING(workspace)
       ORDER BY g.sequence DESC LIMIT 101`).all(workspace);
     const lost = Number(rows[0].lost ?? 0);
     const gaps = rows.filter(row => row.sequence !== null).map(row => {

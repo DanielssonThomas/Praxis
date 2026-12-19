@@ -33,10 +33,30 @@ export function hostEvents(store: OperationalStore, database: string) {
     try { ledger?.close(); } catch { /* Reopen on the next read. */ }
     ledger = undefined;
   }
-  function flush() {
+  let pendingRetry: ReturnType<typeof setTimeout> | undefined;
+  function flush(target?: HostGaps) {
     for (const [workspace, { gaps, lost }] of pending) {
-      open().recordBatch(gaps, lost);
+      (target ?? open()).recordBatch(gaps, lost);
       pending.delete(workspace);
+    }
+  }
+  function retryGaps(pause = 50) {
+    pendingRetry = undefined;
+    if (stopping || !pending.size) return;
+    try { flush(); } catch {
+      close();
+      pendingRetry = setTimeout(() => retryGaps(Math.min(5_000, pause * 2)), pause);
+      pendingRetry.unref();
+    }
+  }
+  function saveRemaining() {
+    try { flush(); } catch {
+      // The independent ledger can still be locked when the desktop must exit.
+      // Keep just the same bounded, validated batch for the next host to import.
+      try {
+        const fallback = new HostGaps(database + ".pending");
+        try { flush(fallback); } finally { fallback.close(); }
+      } catch { console.warn("Host gap evidence could not be persisted before shutdown."); }
     }
   }
   function missed(gap: HostGap) {
@@ -47,9 +67,7 @@ export function hostEvents(store: OperationalStore, database: string) {
     batch.gaps.push(gap);
     batch.lost++;
     pending.set(gap.workspace, batch);
-    if (first && !stopping) {
-      try { flush(); } catch { close(); }
-    }
+    if (first && !pendingRetry) retryGaps();
   }
   function health(workspace: string) {
     try {
@@ -125,7 +143,12 @@ export function hostEvents(store: OperationalStore, database: string) {
     } else {
       event.category = queue[0].event.category;
     }
-    if (queue.length >= 256) return missed(event);
+    if (queue.length >= 256) {
+      // A newer overflow marker must never be recorded ahead of an older queued one.
+      const oldest = queue.shift()!;
+      missed(oldest.event);
+      oldest.done();
+    }
     return new Promise<void>(done => {
       queue.push({ event, until: performance.now() + 8_000, done });
       retry ??= setTimeout(() => resume(40), 20);
@@ -178,6 +201,7 @@ export function hostEvents(store: OperationalStore, database: string) {
   async function drain() {
     // Desktop allows two seconds to close. Stop waiting on locks and save gaps.
     stopping = true;
+    clearTimeout(pendingRetry);
     // The server can close before the final response close callbacks run.
     // Record the last confirmed state while the original store is still open.
     for (const finish of pendingResponses) finish();
@@ -192,6 +216,7 @@ export function hostEvents(store: OperationalStore, database: string) {
         await delay(20);
       }
     }
+    if (pending.size) saveRemaining();
   }
 
   function begin(service: string, method: string) {
@@ -231,12 +256,13 @@ export function hostEvents(store: OperationalStore, database: string) {
   return { observe, runBackground, background, drain, health, close: () => {
       stopping = true;
       clearTimeout(retry);
+      clearTimeout(pendingRetry);
       // A caller closing without an asynchronous drain cannot guarantee another store write.
       for (const { event, done } of queue.splice(0)) {
         missed(event);
         done();
       }
-      try { flush(); } catch { console.warn("Host gap evidence could not be persisted before shutdown."); }
+      saveRemaining();
       close();
     } };
 }

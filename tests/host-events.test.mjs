@@ -232,6 +232,69 @@ test('HTTP retry backlog is bounded and retains redacted loss evidence after res
   assert.doesNotMatch(JSON.stringify(state), /private/);
 });
 
+function holdBothJournals(t) {
+  const f = fixture(t);
+  f.journal.health(f.workspace);
+  const writer = new DatabaseSync(f.path + '.host-gaps.sqlite');
+  writer.exec('BEGIN IMMEDIATE');
+  t.after(() => { if (writer.isOpen) writer.close(); });
+  f.store.activityOperations.recordHostEvent = () => { throw Object.assign(new Error('private data'), { errcode: 5 }); };
+  const submit = (count = 135) => {
+    for (let i = 0; i < count; i++) {
+      const response = Object.assign(new EventEmitter(), { writableFinished: true, statusCode: 400 + i, getHeader() {} });
+      f.journal.observe({ url: '/api/manager/turn?private', method: 'POST' }, response);
+      response.emit('close');
+    }
+  };
+  return { f, writer, submit };
+}
+
+test('overflow preserves the newest redacted observations in exact order after sustained contention', async t => {
+  const { f, writer, submit } = holdBothJournals(t);
+  submit();
+  writer.close();
+  await f.journal.drain();
+  f.restart();
+  const state = f.journal.health(f.workspace);
+  assert.equal(state.lost, 270);
+  assert.deepEqual(state.gaps.filter(g => g.phase === 'end').map(g => g.httpStatus),
+    Array.from({ length: 50 }, (_, i) => 534 - i));
+  for (let i = 0; i < 100; i += 2) assert.equal(state.gaps[i].operationId, state.gaps[i + 1].operationId);
+});
+
+test('queued loss evidence retries after unlock without a health poll or a new operation', async t => {
+  const { f, writer, submit } = holdBothJournals(t);
+  submit();
+  writer.exec('ROLLBACK');
+  const count = writer.prepare('SELECT lost FROM host_gap_counts WHERE workspace=?');
+  const deadline = performance.now() + 1200;
+  while (!count.get(f.workspace)?.lost && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(count.get(f.workspace)?.lost, 14);
+  writer.close();
+});
+
+test('fallback locked through shutdown retains exact scoped counts across two restarts', async t => {
+  const { f, writer, submit } = holdBothJournals(t);
+  submit();
+  f.store.workspaces.snapshot = () => ({ selected: { id: 'workspace_other' } });
+  submit(1);
+  const start = performance.now();
+  await f.journal.drain();
+  f.restart();
+  assert.ok(performance.now() - start < 1800);
+  writer.close();
+  for (let pass = 0; pass < 2; pass++) {
+    if (pass) f.restart();
+    const state = f.journal.health(f.workspace);
+    assert.equal(state.durability, 'available');
+    assert.equal(state.lost, 270);
+    assert.equal(state.gaps[0].httpStatus, 534);
+    assert.equal(state.gaps.length, 100);
+    assert.equal(f.journal.health('workspace_other').lost, 2);
+    assert.doesNotMatch(JSON.stringify(state), /private|workspace_other/);
+  }
+});
+
 test('a busy fallback journal cannot stall HTTP overflow or shutdown behind the primary store', async t => {
   const f = fixture(t);
   f.journal.health(f.workspace);
