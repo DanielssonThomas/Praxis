@@ -52,7 +52,7 @@ export class SessionControlService {
   }
 
   #draftKey(state: ManualState): string {
-    return digest(JSON.stringify([state.assignmentDigest, state.revision, this.#store.workspaces.selectionRevision()]));
+    return digest(JSON.stringify([state.assignmentDigest, state.draftRevision ?? state.revision, this.#store.workspaces.selectionRevision()]));
   }
 
   view(binding: ControlBinding, running: boolean): SessionControlView {
@@ -116,7 +116,7 @@ export class SessionControlService {
     const afterMessageId = await this.#runtime.guidanceBaseline(assignment);
     const pending = { afterMessageId, textDigest: digest(command.text), outcome: "submitting" as const };
     checkDraft();
-    const claim = { ...state, revision: randomUUID(), pending };
+    const claim: ManualState = { mode: "manual", assignmentDigest: identity, revision: randomUUID(), pending };
     this.#replace(command.sessionId, state.revision, claim);
     let dispatched = false;
     try {
@@ -130,7 +130,11 @@ export class SessionControlService {
       const refused = error instanceof HermesRuntimeError && ["native_refused", "unauthorized", "not_found"].includes(error.code);
       const ambiguous = dispatched && !refused;
       this.#store.compareSessionControl(command.sessionId, claim.revision, {
-        ...state, revision: randomUUID(), pending: ambiguous ? { ...pending, outcome: "uncertain" } : undefined,
+        mode: "manual", assignmentDigest: identity, revision: randomUUID(),
+        // Keep the unsent draft through a definite refusal, but always rotate
+        // the write fence and never restore a possibly delivered message.
+        ...(ambiguous ? { pending: { ...pending, outcome: "uncertain" as const } }
+          : { draftRevision: state.draftRevision ?? state.revision }),
       });
       if (ambiguous) throw new SessionControlError(409, "The native guidance outcome is uncertain. Confirm it in Hermes before sending again or returning control.");
       throw error;

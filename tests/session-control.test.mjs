@@ -135,6 +135,36 @@ test("manual input requires explicit takeover and remains fenced until exact nat
   assert.equal(second.sessionControl(session.id), undefined);
 });
 
+test("a definitive rejection preserves just the current unsent draft across a real control refresh", async t => {
+  const { SessionControlService } = await import("../packages/shell/dist/session-control.js");
+  const { store, second } = await fixture(t);
+  const binding = { assignment, enabled: true };
+  let mode = "before";
+  const runtime = {
+    guidanceReady: async () => true, guidanceBaseline: async () => 1,
+    async steerAssignment(_, __, beforeSend) {
+      if (mode === "before") throw new HermesRuntimeError("unavailable", "Unavailable before dispatch.");
+      await beforeSend();
+      if (mode === "refused") throw new HermesRuntimeError("native_refused", "Not accepted.");
+    },
+  };
+  const loadBinding = async () => binding;
+  const control = new SessionControlService({ store, runtime, loadBinding });
+  const reader = new SessionControlService({ store: second, runtime, loadBinding });
+  const { draftKey } = await control.operate(command("takeover"));
+  const request = command("guide", { text: "Unsent fixture guidance", draftKey });
+  for (mode of ["before", "refused"]) {
+    const revision = store.sessionControl(session.id).revision;
+    await assert.rejects(control.operate(request), { name: "HermesRuntimeError" });
+    assert.notEqual(second.sessionControl(session.id).revision, revision);
+    assert.equal(reader.view(binding, true).draftKey, draftKey);
+    assert.doesNotMatch(JSON.stringify(second.sessionControl(session.id)), /Unsent fixture guidance/);
+  }
+  mode = "accepted";
+  await control.operate(request);
+  assert.notEqual(reader.view(binding, true).draftKey, draftKey);
+});
+
 test("an uncertain native steer remains fenced across a service restart and is never sent twice", async (t) => {
   const { SessionControlService } = await import("../packages/shell/dist/session-control.js");
   const { store, second } = await fixture(t);
