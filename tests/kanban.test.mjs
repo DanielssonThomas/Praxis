@@ -34,6 +34,8 @@ test("concurrent native list reads share recovery but completed reads are fresh"
   const [first, second] = await Promise.all([reader.list(), reader.list()]);
   assert.equal(first[0].task.title, "read 2");
   assert.deepEqual(second, first);
+  first[0].task.title = "Local display";
+  assert.equal(second[0].task.title, "read 2", "each caller owns its projection");
   assert.equal((await reader.list())[0].task.title, "read 3");
   assert.equal((await readFile(join(directory, "calls"), "utf8")).trim().split("\n").length, 3);
 });
@@ -58,6 +60,7 @@ test("list failures are isolated, bounded and redacted without replaying writes"
     }
     if (board === 'invalid') return console.log('fixture secret invalid json');
     if (board === 'schema') return console.log('{}');
+    if (board === 'large') return process.stdout.write("x".repeat(4 * 1024 * 1024 + 128));
     if (board === 'budget') {
       return setTimeout(() => { console.error('fixture secret'); process.exit(1); }, count === 1 ? 5000 : 10000);
     }
@@ -87,6 +90,8 @@ test("list failures are isolated, bounded and redacted without replaying writes"
     assert.equal(await count(board), 1);
   }
   await safeFailure(new HermesKanban({ executable: join(directory, "missing.exe"), home: directory }).list(), /not found/i);
+  await safeFailure(reader("large").list(), /size limit/i);
+  assert.equal(await count("large"), 1);
   const stale = reader("stale");
   assert.equal((await stale.list())[0].task.title, "stale");
   await safeFailure(stale.list(), /process failed/i);

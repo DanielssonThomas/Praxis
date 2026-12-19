@@ -86,11 +86,13 @@ export class HermesKanban {
 
   async list(): Promise<NativeTask[]> {
     const key = JSON.stringify([this.#home, this.#board, this.#runtimeHome, this.#executable]);
-    const pending = pendingLists.get(key);
-    if (pending) return pending;
-    const reading = this.#list();
-    pendingLists.set(key, reading);
-    try { return await reading; } finally { pendingLists.delete(key); }
+    let reading = pendingLists.get(key);
+    if (!reading) {
+      reading = this.#list().finally(() => pendingLists.delete(key));
+      pendingLists.set(key, reading);
+    }
+    // Share only the in-flight native observation. Each caller owns its task projection.
+    return structuredClone(await reading);
   }
 
   async #list(): Promise<NativeTask[]> {
@@ -118,6 +120,9 @@ export class HermesKanban {
       } catch (error) {
         if (error instanceof KanbanError) throw error;
         const failure = error as NodeJS.ErrnoException & { killed?: boolean; signal?: string; stderr?: string };
+        if (failure.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+          throw new KanbanError("unavailable", "Hermes Kanban list exceeded the output size limit. Review the board locally before refreshing.");
+        }
         if (failure.code === "ENOENT") throw new KanbanError("unavailable", "Hermes executable was not found. Check the configured installation before refreshing the board.");
         if (failure.killed || performance.now() >= deadline) throw new KanbanError("unavailable", "Hermes Kanban list timed out. Refresh the board when Hermes is responsive.");
         const refusal = typeof failure.stderr === "string" && /\b(?:refus(?:ed|al)|denied|unauthori[sz]ed|forbidden)\b/i.test(failure.stderr);
