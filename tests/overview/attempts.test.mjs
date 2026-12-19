@@ -19,6 +19,7 @@ function fixture(t) {
     onboarding: { discovery: "waiting", managerInit: "waiting" } });
   store.workspaces.select(workspaceId);
   const rows = new Map(), activity = [];
+  let activityAvailable = true;
   function add(id, collaboration, verified = false) {
     const taskId = "task_test_" + id, sessionId = "session_test_" + id, requestId = "event_test_" + id;
     const runId = String(id + 10);
@@ -40,10 +41,14 @@ function fixture(t) {
     return row;
   }
   const service = () => new OverviewService({ store, runtime: {}, controls: {}, loadGrants: async () => [],
-    loadActivity: async () => activity, loadWorktrees: async () => [...rows.values()],
+    loadActivity: async () => {
+      if (!activityAvailable) throw new Error("Activity unavailable");
+      return activity;
+    }, loadWorktrees: async () => [...rows.values()],
     observeAttempt: async (_workspace, request) => rows.get(request)?.attempt });
   let view = service();
   return { add, activity, rows, get view() { return view; }, get store() { return store; },
+    disconnectActivity() { activityAvailable = false; },
     reopen() { store.close(); store = new OperationalStore(file); view = service(); } };
 }
 
@@ -103,6 +108,48 @@ test("matching titles and unverified or unrelated role attempts never prove a re
   assert.equal(history.panes[0].preference, undefined);
   success.attempt.live.workerSettled = false;
   assert.equal((await f.view.list(1, "attention")).counts.attention, 2);
+});
+
+test("lost Activity reads leave native questions visible and prevent preference changes", async t => {
+  const f = fixture(t);
+  f.add(1, role(1));
+  const success = f.add(2, role(2), true);
+  success.attempt.live.blockedQuestion = true;
+  f.disconnectActivity();
+  const attention = await f.view.list(1, "attention");
+  assert.equal(attention.counts.attention, 2);
+  assert.match(attention.panes[1].reason, /question/i);
+  assert.ok(attention.panes.every(item => !item.preference));
+});
+
+for (const flag of ["blockedQuestion", "triageQuestionUncertain"]) {
+  test("a live " + flag + " overrides a completed worker and its replacement link", async t => {
+    const f = fixture(t);
+    f.add(1, role(1));
+    const success = f.add(2, role(2), true);
+    assert.equal((await f.view.list(1, "history")).counts.history, 2);
+    success.attempt.live[flag] = true;
+    const attention = await f.view.list(1, "attention");
+    assert.equal(attention.counts.attention, 2);
+    assert.match(attention.panes[1].reason, /question/i);
+    assert.equal(attention.panes[1].preference, undefined);
+    delete success.attempt.live[flag];
+    assert.equal((await f.view.list(1, "history")).counts.history, 2);
+  });
+}
+
+test("a fresh question stays actionable even while a verified checkout has a cleanup claim", async t => {
+  const f = fixture(t);
+  const success = f.add(1, role(1), true);
+  const entry = f.store.workerWorktrees.findRequest(success.attempt.requestId);
+  assert.ok(f.store.workerWorktrees.advance(entry, { retention: "removing", ownerPid: process.pid }));
+  f.store.appendEvent({ schemaVersion: 1, id: "event_late_question", kind: "worker.question",
+    subject: { kind: "session", id: success.sessionId }, occurredAt: new Date().toISOString(),
+    details: { type: "worker_report", actorId: "principal_example", message: "Which review should I use?" } });
+  const attention = await f.view.list(1, "attention");
+  assert.equal(attention.counts.attention, 1);
+  assert.match(attention.panes[0].reason, /question/i);
+  assert.equal(attention.panes[0].preference, undefined);
 });
 
 for (const kind of ["worker.question", "action.requested"]) {

@@ -25,7 +25,7 @@ type OverviewAttempt = Pick<ManagedDelegation, "taskId" | "sessionId"> & {
 };
 
 export function inspectAttempt(store: OperationalStore, workspaceId: AttemptPreference["workspaceId"],
-  { requestId, live }: AttemptObservation, activity: ApprovalActivity[]): OverviewAttempt | undefined {
+  { requestId, live }: AttemptObservation, activity: ApprovalActivity[] | undefined): OverviewAttempt | undefined {
   const request = store.managerDelegations.request(requestId);
   const lifecycle = store.workerWorktrees;
   const stored = lifecycle.findRequest(requestId);
@@ -36,8 +36,8 @@ export function inspectAttempt(store: OperationalStore, workspaceId: AttemptPref
   if (request.taskId !== taskId || request.sessionId !== sessionId) return;
   const pending = (reason: string) => ({ taskId, sessionId, number: 0, pending: reason });
   if (store.sessionControl(sessionId)) return pending("Session control requires resolution.");
-  if (record.resumeReview || record.retention === "removing" || record.retention === "removed" ||
-      lifecycle.reportingOwner(requestId) || lifecycle.applications.preventsCleanup(record.id)) return;
+  if (live?.blockedQuestion || live?.triageQuestionUncertain) return pending("Review the current worker question in Manager.");
+  if (record.resumeReview) return pending("Review the worker resume request in Activity.");
   // A repeated title, issue key, card, or even an identical commit is not a retry relationship.
   const scope = request.collaboration;
   const lineage = scope && JSON.stringify([workspaceId, scope.planId, scope.roleId, record.source.repositoryId,
@@ -45,14 +45,13 @@ export function inspectAttempt(store: OperationalStore, workspaceId: AttemptPref
   const number = scope?.number ?? 0;
   const interrupted = !native && !live && !result && !record.adoption && dispatch === "unsubmitted" &&
     record.preparation === "interrupted" && record.projectReadiness?.application?.cleanup !== "unverified";
-  const related = activity.filter(item => item.requestId === requestId || item.action.target.id === taskId ||
+  const related = (activity ?? []).filter(item => item.requestId === requestId || item.action.target.id === taskId ||
     item.action.target.id === sessionId);
-  if (!related.some(item => item.requestId === requestId)) return;
   if (related.some(item => ["processing", "attention", "escalated"].includes(item.state) ||
         (item.state === "uncertain" && !(interrupted && item.requestId === requestId)) ||
         (item.state === "resolved" && item.native?.status === "stopping"))) return pending("Review the current Activity request.");
-  const settled = native?.runId && live?.workerSettled && !live.activeRunId && !live.blockedQuestion &&
-    !live.triageQuestionUncertain && live.taskId === native.taskId && live.runId === native.runId &&
+  const settled = native?.runId && live?.workerSettled && !live.activeRunId &&
+    live.taskId === native.taskId && live.runId === native.runId &&
     live.status === native.status && live.outcome === native.outcome && record.retention !== "unverified";
   const verified = settled && native?.outcome === "completed" && (native.status === "done" || native.status === "archived") &&
       dispatch === "settled" && result?.status === "complete" && result.runId === native.runId &&
@@ -61,11 +60,10 @@ export function inspectAttempt(store: OperationalStore, workspaceId: AttemptPref
   const failed = settled && native?.outcome === "failed" && ["blocked", "done", "archived"].includes(native.status) &&
     (dispatch === "settled" || (dispatch === "queued" && native.status === "blocked" &&
       lifecycle.reviewedReporting(requestId)?.runId === native.runId)) && !result;
-  if (!interrupted && !failed && !verified) return;
-  // Both ends of a replacement link must still be free of outstanding work.
+  // Surface actionable events before ruling out a replacement or a display preference.
   const events = store.eventsFor(sessionId);
   const taskEvents = store.eventsFor(taskId);
-  if ([...events, ...taskEvents].some(event => event.kind === "action.requested" &&
+  if (activity && [...events, ...taskEvents].some(event => event.kind === "action.requested" &&
       !related.some(item => item.requestId === event.id))) return pending("Review the new Activity request.");
   for (const event of events) {
     if (event.kind !== "worker.question") continue;
@@ -74,6 +72,9 @@ export function inspectAttempt(store: OperationalStore, workspaceId: AttemptPref
     if (!reply || ack?.details?.type !== "worker_report" || ack.subject.id !== sessionId ||
         ack.details.acknowledgesReply !== reply.requestId) return pending("Review the unanswered worker question in Manager.");
   }
+  if (!interrupted && !failed && !verified) return;
+  if (!related.some(item => item.requestId === requestId) || record.retention === "removing" || record.retention === "removed" ||
+      lifecycle.reportingOwner(requestId) || lifecycle.applications.preventsCleanup(record.id)) return;
   if (verified) return { taskId, sessionId, lineage, number, runId: native.runId };
   const evidence = createHash("sha256").update(JSON.stringify([workspaceId, requestId, revision, native?.runId,
     events.at(-1)?.id, taskEvents.at(-1)?.id, related.map(item => [item.requestId, item.state])])).digest("hex");

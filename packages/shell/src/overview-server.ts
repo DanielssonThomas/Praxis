@@ -276,10 +276,11 @@ export class OverviewService {
       const counts: Record<OverviewView, number> = { active: 0, attention: 0, history: 0 };
       const filtered: OverviewPane[] = [];
       const checked = registered.map((source, i) => {
-        if (workspaceChanged || !selectedWorkspace || !reviews || source.kind !== "worktree" || !source.attempt ||
-            source.managedWorkspace !== selectedWorkspace || panes[i].usageNotice ||
+        if (workspaceChanged || !selectedWorkspace || source.kind !== "worktree" || !source.attempt ||
+            source.managedWorkspace !== selectedWorkspace ||
             source.snapshot.status === "running" || source.snapshot.status === "queued") return;
         const row = inspectAttempt(store, selectedWorkspace, source.attempt, reviews);
+        if (panes[i].usageNotice && !row?.pending) return;
         return row?.sessionId === source.session.id && row.taskId === source.task.id ? row : undefined;
       });
       const replacements = new Map<string, NonNullable<typeof checked[number]>>();
@@ -292,6 +293,7 @@ export class OverviewService {
         const source = registered[index];
         if (workspaceChanged && source.kind === "worktree" && source.managedWorkspace) return;
         let classification = classifyPane(pane, source.kind === "worktree" ? source.overview : undefined);
+        if (pane.usageNotice && classification.view === "history") classification = { view: "attention", reason: pane.usageNotice };
         const attempt = checked[index];
         if (attempt?.pending && classification.view === "history") classification = { view: "attention", reason: attempt.pending };
         if (classification.view === "attention" && attempt?.preference) {
