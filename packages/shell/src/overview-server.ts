@@ -277,7 +277,7 @@ export class OverviewService {
       const filtered: OverviewPane[] = [];
       const checked = registered.map((source, i) => {
         if (workspaceChanged || !selectedWorkspace || !reviews || source.kind !== "worktree" || !source.attempt ||
-            source.managedWorkspace !== selectedWorkspace || panes[i].highlighted || panes[i].usageNotice ||
+            source.managedWorkspace !== selectedWorkspace || panes[i].usageNotice ||
             source.snapshot.status === "running" || source.snapshot.status === "queued") return;
         const row = inspectAttempt(store, selectedWorkspace, source.attempt, reviews);
         return row?.sessionId === source.session.id && row.taskId === source.task.id ? row : undefined;
@@ -293,6 +293,7 @@ export class OverviewService {
         if (workspaceChanged && source.kind === "worktree" && source.managedWorkspace) return;
         let classification = classifyPane(pane, source.kind === "worktree" ? source.overview : undefined);
         const attempt = checked[index];
+        if (attempt?.pending && classification.view === "history") classification = { view: "attention", reason: attempt.pending };
         if (classification.view === "attention" && attempt?.preference) {
           const replacement = attempt.lineage && replacements.get(attempt.lineage);
           if (replacement && replacement.runId && replacement.number > attempt.number) {

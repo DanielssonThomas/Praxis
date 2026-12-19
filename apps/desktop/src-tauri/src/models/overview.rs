@@ -1,4 +1,7 @@
 use crate::models::manager_delegation::{CollaborationAttemptPhase, ManagerDelegationResultStatus};
+pub(crate) use crate::models::overview_preference::{
+    OverviewPreference, OverviewPreferenceReceipt, OverviewReplacement,
+};
 use crate::models::presentation::{SessionSnapshot, SessionSummary, TaskSummary, UsageMeasurement};
 use crate::models::session_control::SessionControl;
 use crate::models::settings::ProjectPreparationMode;
@@ -188,29 +191,6 @@ pub(crate) struct OverviewPane {
     worktree: Option<OverviewWorktree>,
     control: SessionControl,
     usage_notice: Option<String>,
-}
-
-#[derive(Deserialize, Serialize, Type)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct OverviewPreference {
-    workspace_id: String,
-    request_id: String,
-    revision: u32,
-    evidence: String,
-    dismissed: bool,
-}
-
-#[derive(Deserialize, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct OverviewReplacement {
-    session_id: String,
-    run_id: String,
-    page: u32,
-}
-
-#[derive(Deserialize, Serialize, Type)]
-pub(crate) struct OverviewPreferenceReceipt {
-    changed: bool,
 }
 
 #[derive(Deserialize, Serialize, Type)]

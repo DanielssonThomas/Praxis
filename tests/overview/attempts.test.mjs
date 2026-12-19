@@ -105,6 +105,24 @@ test("matching titles and unverified or unrelated role attempts never prove a re
   assert.equal((await f.view.list(1, "attention")).counts.attention, 2);
 });
 
+for (const kind of ["worker.question", "action.requested"]) {
+  test("a verified replacement with new " + kind + " evidence cannot hide either session", async t => {
+    const f = fixture(t);
+    f.add(1, role(1));
+    const success = f.add(2, role(2), true);
+    assert.equal((await f.view.list(1, "attention")).counts.history, 2);
+    const subject = { kind: "session", id: success.sessionId };
+    const actorId = "principal_example";
+    f.store.appendEvent({ schemaVersion: 1, id: "event_new_pending", kind, subject, occurredAt: new Date().toISOString(),
+      details: kind === "worker.question" ? { type: "worker_report", actorId, message: "Which review should I use?" } :
+        { type: "action_request", actorId, action: { schemaVersion: 1, id: "action_pending", target: subject, kind: "session.stop" } } });
+    const page = await f.view.list(1, "attention");
+    assert.equal(page.counts.attention, 2);
+    assert.match(page.panes[1].reason, /question|review/i);
+    assert.equal(page.panes[1].preference, undefined);
+  });
+}
+
 test("new evidence, controls or pending reviews defeat dismissal and invalidate the displayed action", async t => {
   const f = fixture(t), row = f.add(1);
   const attention = () => f.view.list(1, "attention");
