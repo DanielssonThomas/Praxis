@@ -162,6 +162,21 @@ test("Activity shows the exact message and distinguishes queueing from delivery"
   assert.deepEqual(await decisions(page), [{ requestId, approvalId, decision: "approve" }]);
 });
 
+test("the latest worker blocker accompanies the original admission in Activity", async (t) => {
+  const page = await openActivity(t, { width: 390, height: 700 }, "activity-worker-blocker");
+  const attemptDetail = "Worker run 95 blocked. Cause unknown. Review the assigned steps before retrying.";
+  const card = pending();
+  await setFeed(page, { ...card, action: { ...card.action, kind: "task.delegate" },
+    phase: { state: "resolved", native: { status: "queued" } },
+    scope: { workspace: "workspace_fixture", repository: "repository_fixture", checkout: "checkout_fixture",
+      base: "main", revision: "a".repeat(40), profile: "reviewed-worker",
+      provider: "custom", model: "fixture-model", ownedPaths: ["src/index.ts"], attemptDetail } });
+  await unlock(page);
+  await inbox(page).getByText(/Worker run 95 blocked/).first().waitFor({ timeout: 5000 });
+  assert.match(await inbox(page).innerText(), /original dispatch.*queued/i);
+  assert.deepEqual(await decisions(page), []);
+});
+
 test("operation review shows the exact scope and who can decide when price is unknown", async (t) => {
   const page = await openActivity(t, { width: 1120, height: 760 }, "operation-review-unknown-price");
   const card = { ...pending(), targetName: "Restore catalog search", scope: {

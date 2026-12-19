@@ -45,6 +45,7 @@ export type ManagedActivityScope = {
   scope: {
     workspace: string; repository: string; checkout: string; base: string; revision: string;
     profile: string; provider: string; model: string; ownedPaths: string[];
+    attemptDetail?: string;
   };
   ticket?: ActivityTicket;
 };

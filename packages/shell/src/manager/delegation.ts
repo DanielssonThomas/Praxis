@@ -7,7 +7,7 @@ import type { ApprovalActivity } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { actionSchema, contractVersion, eventIdSchema, eventSchema, sessionIdSchema, taskIdSchema, workspaceIdSchema } from "@praxis/contracts";
 import type { EventId, Session, Task, WorkspaceId } from "@praxis/contracts";
-import { mcpAuthoritySchema, preparationFailureReason } from "@praxis/mcp";
+import { attemptDetail, mcpAuthoritySchema, preparationFailureReason } from "@praxis/mcp";
 import { ManagerCollaborationError, OperationalStore, OperationalStoreError, WorkspaceRegistryError } from "@praxis/state";
 import type { CollaborationAttempt, CollaborationAttemptScope, CollaborationHandoff, CollaborationPlan, CollaborationRole, ManagedDelegation, ManagedWorkerResult, ManagedWorkflowAdoption, PreparedWorkerProfile } from "@praxis/state";
 import { z } from "zod";
@@ -424,6 +424,7 @@ function summarize(delegation: ManagedDelegation, store: OperationalStore, datab
   const result = native?.result && native.native?.runId === native.result.runId && (stage === "done" || stage === "archived")
     ? native.result : undefined;
   const preparationReason = native && activity?.state === "uncertain" ? preparationFailureReason(native) : undefined;
+  const detail = native && attemptDetail(native);
   const approvalReason = preparationReason ?? (recovered ? "Hermes confirmed this task after the original dispatch response was lost."
     : activity && "reason" in activity ? activity.reason : undefined);
   return { requestId, title, taskId, sessionId, base, revision, branch: native?.branch ?? null, nativeId: native?.native?.taskId ?? null,
@@ -431,6 +432,7 @@ function summarize(delegation: ManagedDelegation, store: OperationalStore, datab
       planId: delegation.collaboration.planId, roleId: delegation.collaboration.roleId, number: delegation.collaboration.number,
     } }),
     stage, retention: native?.retention ?? null,
+    ...(detail && { attemptDetail: detail }),
     ...(released && { reportingReleased: true }),
     ...(!released && (stage === "triage" || stage === "blocked") && native?.resumeReview && native.native?.runId === native.resumeReview.runId &&
       { resumeReview: native.resumeReview }),
@@ -604,10 +606,13 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
           const current = summarize(managed, store, database, workflows, entry);
           const trace = dependencies.telemetry?.(managed, after, limit, runId);
           const result = current.result;
-          const preparation = store.workerWorktrees.findRequest(requestId)?.record.projectReadiness;
+          const record = store.workerWorktrees.findRequest(requestId)?.record;
+          const preparation = record?.projectReadiness;
+          const exact = record?.native ? record.native.runId === trace?.runId && record.native.runId !== undefined : !runId && !trace?.runId;
           send(response, 200, { workspaceId, requestId, taskId: managed.taskId,
             ...store.workerWorktrees.transitions(workspaceId, requestId),
             stage: trace?.nativeStage ?? current.stage, preparation: preparation?.status, application: preparation?.application?.status,
+            ...(exact && current.attemptDetail && { attemptDetail: current.attemptDetail }),
             ...(result && result.runId === trace?.runId && { verification: result.status,
               attempt: result.attempt, changedPaths: result.changedPaths?.slice(0, 100) }),
             ...(trace ?? { status: "unavailable", events: [], more: false }) });

@@ -8,6 +8,7 @@ const desktop = { width: 1280, height: 800 };
 function installHealthFixture(initial) {
   const ids = ["host", "manager", "workers", "provider", "board", "repositories", "worktrees", "approvals", "metering", "sync"];
   let online = initial !== "offline";
+  window.healthPhase = "idle";
   window.isTauri = true;
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" } },
@@ -21,11 +22,17 @@ function installHealthFixture(initial) {
         case "setup_environment": return { os: "windows", architecture: "x64", hostDirectory: "C:/canary-private-path/host" };
         case "plugin:window|is_decorated": return false;
         case "inspect_system_health":
+          if (initial === "evidence" && window.healthPhase === "running") {
+            await new Promise(resolve => { window.finishHealth = resolve; });
+          }
+          if (initial === "evidence" && window.healthPhase === "failed") throw new Error("connection failed");
           return {
             version: "1.0.0", channel: "release", canary: "canary-session-secret",
             checks: ids.map(id => ({
               id, checkedAt: 1796350000,
-              state: !online || initial === "disconnected" && id === "workers" ? "unavailable" : id === "host" ? "ready" : "unconfigured",
+              state: initial === "evidence" ? (window.healthPhase === "manager-down" && id === "manager" ? "unavailable"
+                : ["provider", "worktrees", "repositories"].includes(id) ? "unverified" : "ready")
+                : !online || initial === "disconnected" && id === "workers" ? "unavailable" : id === "host" ? "ready" : "unconfigured",
               canary: "canary-login-token",
             })),
             lastHostFailure: initial === "offline" ? {
@@ -39,6 +46,50 @@ function installHealthFixture(initial) {
     },
   };
 }
+
+test("unverified provider and worktree evidence remains honest while checks run and recover", async t => {
+  const page = await open(t, desktop, "system-health-evidence", "", {
+    workspaceConnected: false, initialize: installHealthFixture, initializeArg: "evidence",
+  });
+  await page.getByRole("link", { name: "System health", exact: true }).click();
+  const provider = page.locator("[aria-labelledby=health-provider]");
+  const worktrees = page.locator("[aria-labelledby=health-worktrees]");
+  await provider.getByText("Unverified", { exact: true }).waitFor();
+  assert.equal(await page.locator("[aria-labelledby=health-workers] strong").textContent(), "Available");
+  await provider.getByText(/does not verify provider sign-in/i).waitFor();
+  await worktrees.getByText(/does not verify.*worktree/i).waitFor();
+  await page.locator("[aria-labelledby=health-repositories]").getByText(/more than 24 registered checkouts/).waitFor();
+  await capture(page, "system-health-check-evidence");
+  await provider.getByText("Stale observation").waitFor();
+  const staleManager = page.locator("[aria-labelledby=health-manager]");
+  assert.equal(await staleManager.getByText("No action needed.").count(), 0);
+  await staleManager.getByText(/run checks.*current availability/i).waitFor();
+  const checked = await provider.getByText(/^Last checked /).textContent();
+  await page.evaluate(() => { window.healthPhase = "running"; });
+  await page.getByRole("button", { name: "Run checks" }).click();
+  await page.locator('.checks[aria-busy="true"]').waitFor();
+  assert.equal(await provider.getByText(/^Last checked /).textContent(), checked);
+  assert.equal(await provider.locator("strong").textContent(), "Unverified");
+  await page.evaluate(() => { window.healthPhase = "idle"; window.finishHealth(); });
+  await page.getByText("Checks finished. No availability changed.").waitFor();
+  await page.evaluate(() => { window.healthPhase = "manager-down"; });
+  await page.getByRole("button", { name: "Run checks" }).click();
+  await page.getByText(/Manager changed from available to unavailable/).waitFor();
+  assert.equal(await provider.locator("strong").textContent(), "Unverified");
+  await page.evaluate(() => { window.healthPhase = "idle"; });
+  await page.getByRole("button", { name: "Run checks" }).click();
+  await page.getByText(/Manager changed from unavailable to available/).waitFor();
+  await page.evaluate(() => { window.healthPhase = "failed"; });
+  await page.getByRole("button", { name: "Run checks" }).click();
+  await page.getByText(/could not read system health/i).waitFor();
+  await page.getByText(/last results are unchanged and may be out of date/i).waitFor();
+  assert.equal(await provider.getByText(/^Last checked /).textContent(), checked);
+  assert.equal(await provider.locator("strong").textContent(), "Unverified");
+  await page.evaluate(() => { window.healthPhase = "idle"; });
+  await page.getByRole("button", { name: "Run checks" }).click();
+  await page.getByText("Checks finished. No availability changed.").waitFor();
+  assert.equal(await worktrees.locator("strong").textContent(), "Unverified");
+});
 
 for (const state of ["fresh", "disconnected", "offline"]) {
   test(`System health opens independently while ${state}`, async (t) => {

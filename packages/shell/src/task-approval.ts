@@ -15,6 +15,12 @@ export function delegationRequest(store: OperationalStore, requestId: string): D
 
 export function confirmedTaskApproval(store: OperationalStore, requestId: string, scopeDigest: string,
   now = Date.now(), kind: ReviewedTaskAction = "task.delegate", recoveringDailyPlan = false) {
+  const status = taskApprovalStatus(store, requestId, scopeDigest, now, kind, recoveringDailyPlan);
+  return status === "expired" ? undefined : status;
+}
+
+export function taskApprovalStatus(store: OperationalStore, requestId: string, scopeDigest: string,
+  now = Date.now(), kind: ReviewedTaskAction = "task.delegate", recoveringDailyPlan = false) {
   const request = taskActionRequest(store, requestId, kind);
   if (!request) return;
   const stages = store.eventsFor(request.action.id).flatMap(({ details }) => details?.type === "action_lifecycle"
@@ -28,6 +34,8 @@ export function confirmedTaskApproval(store: OperationalStore, requestId: string
       !recoveringDailyPlan || kind !== "task.delegate" || settlements.length !== 1 || value.outcome !== "uncertain")
     || evaluation?.mode !== "approval" || decision?.kind !== "approve"
     || evaluation.approval.actionId !== request.action.id || evaluation.approval.id !== decision.approvalId
-    || evaluation.scopeDigest !== scopeDigest || decision.scopeDigest !== scopeDigest || Date.parse(evaluation.expiresAt) <= now) return;
+    || evaluation.scopeDigest !== scopeDigest || decision.scopeDigest !== scopeDigest) return;
+  const expiresAt = Date.parse(evaluation.expiresAt);
+  if (!Number.isFinite(expiresAt) || expiresAt <= now) return "expired" as const;
   return request;
 }

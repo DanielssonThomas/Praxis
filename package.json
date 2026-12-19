@@ -20,7 +20,7 @@
     "management": "node packages/management/dist/cli.js",
     "test:management:live": "node --test tests/runtime/management.live.mjs",
     "mcp": "node packages/mcp/dist/cli.js",
-    "test": "npm run build && node --test",
+    "test": "npm run build && node --test --test-concurrency=2",
     "start:desktop": "npm run start --workspace @praxis/desktop",
     "build:desktop": "npm run build --workspace @praxis/desktop",
     "test:desktop": "npm run test --workspace @praxis/desktop",

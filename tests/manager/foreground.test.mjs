@@ -40,6 +40,23 @@ test("an unacknowledged skill run retains the same Hermes input after a restart"
   }
 });
 
+test("turn inspection and replay require the original workspace generation", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "praxis-turn-scope-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, "manager.sqlite");
+  const owner = new ManagerConversation(file, "praxis-manager");
+  const { id, taskId } = owner.current();
+  const a = owner.resetGeneration("selected-workspace", id);
+  const b = owner.resetGeneration("other-workspace", id);
+  assert.equal(owner.beginTurn(id, "check", "Read only", undefined, a).kind, "ready");
+  owner.recordRun("check", { schemaVersion: 1, sessionId: id, taskId, runId: "run_check" });
+  const reconnected = new ManagerConversation(file, "praxis-manager");
+  assert.equal(reconnected.inspectTurn(id, "check", b), undefined);
+  assert.equal(reconnected.beginTurn(id, "check", "Read only", undefined, b).kind, "stale");
+  assert.equal(reconnected.beginTurn(id, "check", "Read only").kind, "stale");
+  assert.equal(reconnected.inspectTurn(id, "check", a).assignment.runId, "run_check");
+});
+
 test("the local manager route authenticates the operator and durably resets only a settled foreground conversation", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "praxis-foreground-route-"));
   let shell;
@@ -210,12 +227,30 @@ test("the local manager route authenticates the operator and durably resets only
   assert.equal((await submit({ ...turn, turnId: "unavailable-preflight" })).status, 409);
   nativeAvailable = true;
   const blockedTurn = { ...turn, turnId: "active-message" };
+  const inspectTurn = async (input = blockedTurn, token = operator) =>
+    submit({ kind: "inspect_turn", turnId: input.turnId }, token);
+  assert.equal((await (await inspectTurn({ turnId: "native-refusal" })).json()).status, "refused");
   nativeStatus = "running";
   const active = await submit(blockedTurn);
   assert.equal(active.status, 200);
   assert.equal(submissions[1].sessionId, submissions[0].sessionId, "Failed reset must retain the original native session.");
   assert.equal((await reset()).status, 409);
   await active.body.cancel();
+  assert.equal((await inspectTurn(blockedTurn, "fixture-mcp-only")).status, 401);
+  const current = await inspectTurn();
+  assert.equal(current.status, 200);
+  const live = await current.json();
+  assert.equal(live.turnId, blockedTurn.turnId);
+  assert.equal(live.status, "running");
+  assert.equal(live.runId, submissions[1].runId);
+  assert.match(live.nextAction, /inspect/i);
+  assert.ok(!JSON.stringify(live).includes(blockedTurn.prompt));
+  assert.equal((await inspectTurn({ turnId: "different" })).status, 409);
+  assert.equal((await submit({ ...blockedTurn, prompt: "Different prompt." })).status, 409);
+  const receipt = await submit({ ...blockedTurn, returnAfterAcceptance: true });
+  assert.equal(receipt.status, 202);
+  assert.equal((await receipt.json()).runId, live.runId);
+  assert.equal(submissions.length, 2, "recovery cannot submit a second run");
 
   const restart = async () => {
     await stopProcess(shell.processHandle);
@@ -223,7 +258,12 @@ test("the local manager route authenticates the operator and durably resets only
   };
   await restart();
   assert.equal((await reset()).status, 409, "Restart preserves the unresolved native turn.");
+  assert.equal((await (await inspectTurn()).json()).runId, live.runId);
+  nativeAvailable = false;
+  assert.equal((await (await inspectTurn()).json()).status, "unavailable");
+  nativeAvailable = true;
   nativeStatus = "unknown";
+  assert.equal((await (await inspectTurn()).json()).status, "unknown");
   assert.equal((await reset()).status, 409, "An unknown native state is unresolved.");
   const secondTurn = { ...turn, turnId: "second-message" };
   assert.equal((await submit(secondTurn)).status, 423);
@@ -247,14 +287,23 @@ test("the local manager route authenticates the operator and durably resets only
   await restart();
   assert.equal((await submit(turn)).status, 409, "A pre-reset retry cannot reach the new native session.");
   assert.equal((await submit(blockedTurn)).status, 409);
+  assert.equal((await inspectTurn()).status, 409, "a reset cannot expose the previous generation");
   assert.equal(submissions.length, 2);
   const submitted = await submit(secondTurn);
   assert.equal(submitted.status, 200);
   await submitted.text();
+  const recovered = await (await inspectTurn(secondTurn)).json();
+  assert.equal(recovered.status, "completed");
+  assert.equal(recovered.output.text, "Fixture task inspected.");
+  assert.doesNotMatch(JSON.stringify(recovered), /praxis:task:|task_foreign|session_foreground|private/);
   assert.notEqual(submissions[2].sessionId, submissions[0].sessionId);
-  const continued = await submit({ ...turn, turnId: "continue-message" });
-  assert.equal(continued.status, 200);
-  await continued.text();
+  const continued = await submit({ ...turn, turnId: "continue-message", returnAfterAcceptance: true });
+  assert.equal(continued.status, 202);
+  assert.equal((await continued.json()).status, "accepted");
+  nativeStatus = "failed";
+  assert.equal((await (await inspectTurn({ turnId: "continue-message" })).json()).status, "failed");
+  assert.equal(submissions.length, 4);
+  nativeStatus = "completed";
   assert.equal(submissions[3].sessionId, submissions[2].sessionId);
   assert.equal((await reset()).status, 204);
   const repeated = await submit({ ...turn, turnId: "after-second-reset" });
@@ -266,6 +315,7 @@ test("the local manager route authenticates the operator and durably resets only
   const ambiguous = { ...turn, turnId: "uncertain-receipt" };
   nativeSubmission = "ambiguous";
   assert.equal((await submit(ambiguous)).status, 503);
+  assert.equal((await (await inspectTurn(ambiguous)).json()).status, "unconfirmed");
   assert.equal((await reset()).status, 409);
   nativeSubmission = "refused";
   assert.equal((await submit(ambiguous)).status, 503, "A failed retry cannot clear a previously uncertain receipt.");

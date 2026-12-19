@@ -102,6 +102,7 @@ export class ManagerDelegationOrganism {
     const input = { workspaceId: scope.workspaceId, repositoryId: checkout.repositoryId, checkoutId: checkout.checkoutId,
       objective: text("objective"), base: text("base"), acceptance: lines("acceptance"), ownedPaths: lines("ownedPaths"),
       dependencies: lines("dependencies"), uncertainties: lines("uncertainties"),
+      ...(values.has("requiresTerminalGit") && { requiresTerminalGit: true }),
       ...(heldTicket && { heldTicket }),
       ...(workflow && { workflow: { findingKey: workflow.findingKey, revision: workflow.revision, skillDigest: workflow.skill.digest } }) };
     if (!input.acceptance.length || !input.ownedPaths.length) {

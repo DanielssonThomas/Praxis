@@ -288,10 +288,27 @@ test("prepared Manager intake requires the operator to choose the registered non
   assert.equal(await base.evaluate((field) => field.validity.valueMissing), true);
   assert.deepEqual(await page.evaluate(() => window.managerFixture.delegationRequests().map(({ kind }) => kind)), ["list"]);
   await base.fill("refs/heads/maintenance");
+  const terminal = form.getByRole("checkbox", { name: "Require a local terminal and Git" });
+  assert.equal(await terminal.count(), 1);
+  assert.equal(await terminal.isChecked(), false);
+  await terminal.focus();
+  await page.keyboard.press("Space");
+  assert.equal(await terminal.isChecked(), true);
+  const visible = await form.locator("#terminal-git-help").evaluate(element => new Promise(resolve => {
+    const observer = new IntersectionObserver(([entry]) => {
+      observer.disconnect();
+      resolve(entry.intersectionRatio);
+    });
+    observer.observe(element);
+  }));
+  assert.ok(visible > 0.99, "keyboard focus keeps the terminal requirement guidance in view");
+  await screenshot(page, "manager-terminal-git");
   await submit.click();
   await page.getByText("Task requested.", { exact: false }).waitFor();
   const sent = await page.evaluate(() => window.managerFixture.delegationRequests().at(-1));
   assert.equal(sent.base, "refs/heads/maintenance");
+  assert.equal(sent.requiresTerminalGit, true);
+  assert.equal(await terminal.isChecked(), false, "a completed request clears the explicit requirement");
   assert.equal(sent.checkoutId, checkoutId);
   assert.equal(await base.inputValue(), "", "A confirmed request clears the completed form");
   await submit.click();
@@ -304,6 +321,7 @@ test("prepared Manager intake requires the operator to choose the registered non
   await submit.click();
   const repeated = await page.evaluate(() => window.managerFixture.delegationRequests().at(-1));
   assert.notEqual(repeated.submissionId, sent.submissionId);
+  assert.ok(!Object.hasOwn(repeated, "requiresTerminalGit"), "file-only tasks keep their original payload");
 });
 
 test("Manager submits recovery review for the displayed held attempt", async (t) => {

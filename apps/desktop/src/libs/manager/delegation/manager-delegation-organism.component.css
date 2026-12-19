@@ -6,5 +6,8 @@ fieldset { display: grid; gap: .75rem; margin-block: .75rem; }
 label { display: grid; gap: .35rem; max-width: 42rem; }
 input, select, textarea { min-width: 0; width: 100%; padding: .45rem; font: inherit; }
 textarea { resize: vertical; }
+.require-terminal { display: flex; align-items: center; gap: .6rem; }
+.require-terminal input { width: 1.1rem; height: 1.1rem; flex: none; scroll-margin-block-end: 8rem; }
+#terminal-git-help { margin: 0; max-width: 62ch; }
 article { padding-block: .55rem; border-block-start: 1px solid currentColor; overflow-wrap: anywhere; }
 .summary { white-space: pre-wrap; }

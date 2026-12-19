@@ -230,6 +230,23 @@ test("preparation diagnostics require proof of no submission and protect uncerta
   application.cleanup = "closed";
   application.detail = "private exception";
   assert.doesNotMatch(preparationFailureReason(row), /private|timed out/);
+  assert.doesNotMatch(preparationFailureReason(row), /review preparation in overview/i);
+  assert.match(preparationFailureReason(row), /unknown/i);
+  row.projectReadiness.phases = [
+    { id: "downloads", status: "completed", detail: "private input" },
+    { id: "install", status: "failed", detail: "private exception" },
+  ];
+  assert.match(preparationFailureReason(row), /install.*downloads/i);
+  assert.doesNotMatch(preparationFailureReason(row), /private/);
+});
+
+test("attempt diagnostics distinguish active preparation, submission uncertainty and missing native evidence", async () => {
+  const { attemptDetail } = await import("@praxis/mcp");
+  assert.match(attemptDetail({ dispatch: "unsubmitted", preparation: "preparing" }), /prepar.*wait/i);
+  assert.match(attemptDetail({ dispatch: "uncertain", preparation: "ready" }), /submission.*unknown.*before/i);
+  const native = { taskId: "t_abcdef01", status: "blocked", runId: "91" };
+  assert.match(attemptDetail({ native, retention: "unverified" }), /unavailable.*refresh/i);
+  assert.match(attemptDetail({ native, retention: "active" }), /91.*unknown/i);
 });
 
 test("a standalone approved worker can receive exactly one reviewed answer to its own live question", async t => {
@@ -1247,6 +1264,93 @@ async function approveFixtureRequest(f, requestId) {
   return f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
 }
 
+test("settled blocked attempt evidence is consistent across Manager Activity and Overview", { timeout: 30_000 }, async (t) => {
+  const f = await fixture(t);
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const { body: { created } } = await f.request(f.payload);
+  assert.equal((await approveFixtureRequest(f, created.requestId)).state, "resolved");
+  const worker = f.store.workerWorktrees.findRequest(created.requestId).record;
+  const cause = "Fixture checkout requires reviewed guidance.";
+  f.board.observations = new Map();
+  const capture = async (runId, summary) => {
+    f.board.observations.set(worker.id, { taskId: worker.native.taskId, status: "blocked", runId,
+      outcome: "failed", release: false, workerSettled: true, ...(summary && { summary }) });
+    await f.runtime.list();
+    const response = await f.request({ kind: "list", workspaceId: f.workspaceId });
+    assert.equal(response.status, 200);
+    const item = response.body.requests.find(({ requestId }) => requestId === created.requestId);
+    const review = await f.approvals.inspect(created.requestId);
+    const overview = new OverviewService({ store: f.store, runtime: {}, loadGrants: f.currentGrants,
+      loadWorktrees: () => f.runtime.list(), controls: {} });
+    const pane = (await overview.list()).panes.find(({ session }) => session.id === created.sessionId);
+    assert.ok(item);
+    assert.ok(pane);
+    return { item, review, output: pane.runtime.snapshot.output };
+  };
+  const first = await capture("41", cause + "\n" + "Additional fixture context. ".repeat(90));
+  const second = await capture("42");
+  for (const [label, captured, runId, expected] of [
+    ["observed cause", first, "41", /Fixture checkout requires reviewed guidance\./],
+    ["missing cause", second, "42", /(?:unknown|unavailable|not (?:available|known|provided))/i],
+  ]) {
+    const detail = captured.item.attemptDetail;
+    const output = captured.output.text ?? captured.output.reason;
+    await t.test(`${label}: Manager request has safe actionable exact-run detail`, () => {
+      assert.equal(typeof detail, "string");
+      assert.match(detail, expected);
+      assert.match(detail, new RegExp(`\\b${runId}\\b`));
+      assert.match(detail, /(?:request|review|inspect|open|check)/i);
+      assert.ok(detail.length <= 500);
+      assert.doesNotMatch(detail, /[\r\n]/);
+      if (runId === "42") assert.doesNotMatch(detail, /Fixture checkout requires reviewed guidance|\b41\b/);
+    });
+    await t.test(`${label}: Activity exposes the same attempt detail`, () => {
+      assert.equal(typeof captured.review.scope?.attemptDetail, "string");
+      assert.equal(captured.review.scope.attemptDetail, detail);
+    });
+    await t.test(`${label}: Overview exposes the same attempt detail`, () => {
+      assert.equal(typeof output, "string");
+      assert.match(output, expected);
+      assert.equal(output, detail);
+      if (runId === "42") assert.doesNotMatch(output, /Fixture checkout requires reviewed guidance|\b41\b/);
+    });
+  }
+});
+
+test("a confirmed block survives restart and disconnection without accepting secrets or another run", async t => {
+  const f = await fixture(t);
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  await approveFixtureRequest(f, requestId);
+  const read = async () => (await f.runtime.list())[0].snapshot;
+  const observed = { taskId: "t_abcdef01", runId: "55", status: "blocked", outcome: "failed", workerSettled: true, release: false,
+    attempts: [{ runId: "54", endedAt: "2026-02-11T12:00:00Z" }, { runId: "55", endedAt: "2026-02-12T12:00:00Z" }],
+    summary: "Review the failing fixture." };
+  f.board.observed = observed;
+  const detail = (await read()).output.text;
+  assert.match(detail, /55.*2026-02-12.*failing fixture/);
+  assert.doesNotMatch(detail, /2026-02-11/);
+  const reopened = new OperationalStore(f.database);
+  const runtime = new HermesWorktreeService(undefined, f.authority, f.database, f.digest, f.board, f.workers);
+  try {
+    const activity = new ApprovalService({ store: reopened, loadGrants: async () => f.currentGrants(),
+      runtime: {}, taskDelegation: runtime });
+    assert.equal((await activity.inspect(requestId)).scope.attemptDetail, detail);
+    f.board.observed = undefined;
+    const unavailable = (await runtime.list())[0].snapshot;
+    assert.equal(unavailable.status, "unknown");
+    assert.match(unavailable.output.reason, /unavailable.*last confirmed.*55.*failing fixture/i);
+  } finally { runtime.close(); reopened.close(); }
+  for (const summary of ["Authorization: Bearer private", "C:\\Users\\private\\cache", "https://private.invalid",
+    "API_KEY=private", "secret=private", "password: private", "Use /home/private/checkout"]) {
+    f.board.observed = { ...observed, runId: "56", summary };
+    const next = await read();
+    assert.match(next.output.reason, /56.*unknown/i);
+    const retained = f.store.workerWorktrees.findRequest(requestId).record.native;
+    assert.doesNotMatch(JSON.stringify({ retained, next }), /private|failing fixture|2026-02-12/);
+  }
+});
+
 test("guided Worker selection preserves a previously selected profile", async (t) => {
   const f = await fixture(t);
   const select = (profile, preserveExisting) => f.request({ kind: "select_profile", workspaceId: f.workspaceId,
@@ -1317,6 +1421,24 @@ test('a static MCP server cannot acknowledge pending publication', async (t) => 
   assert.equal(f.board.submissions.length, 0);
 });
 
+test('approval expiry during preparation is visible without dispatch, extending the grant or inspecting private logs', async t => {
+  const f = await fixture(t);
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  const review = await f.approvals.inspect(requestId);
+  f.board.supportsPreparedWorktrees = async () => {
+    if (f.store.workerWorktrees.findRequest(requestId)?.record.preparation === "ready") {
+      t.mock.method(Date, "now", () => Date.parse(review.expiresAt) + 1);
+    }
+    return true;
+  };
+  const result = await f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
+  assert.equal(result.state, "invalidated");
+  assert.match(result.reason, /approval expired.*before dispatch/i);
+  assert.equal(f.board.submissions.length, 0);
+  assert.match((await f.runtime.list())[0].snapshot.output.reason, /approval expired.*new approval/i);
+});
+
 test('a changed installed credential after live observation invalidates the final claim and releases only its reservation', async (t) => {
   const f = await fixture(t);
   await f.request({ kind: 'select_profile', workspaceId: f.workspaceId, profile: f.profile.name });
@@ -1327,6 +1449,13 @@ test('a changed installed credential after live observation invalidates the fina
   assert.match(result.reason, /reporting credential/);
   assert.equal(f.store.workerWorktrees.reporting(hash(f.tokenFor(f.profile.name))), undefined);
   assert.equal(f.board.submissions.length, 0);
+  const pane = (await f.runtime.list())[0].snapshot;
+  assert.match(pane.output.reason, /not been submitted.*reporting.*connector/i);
+  const card = await f.approvals.inspect(created.requestId);
+  assert.equal(card.scope.attemptDetail, pane.output.reason);
+  const list = await f.request({ kind: "list", workspaceId: f.workspaceId });
+  assert.equal(list.body.requests.find(r => r.requestId === created.requestId).attemptDetail, pane.output.reason);
+  assert.doesNotMatch(pane.output.reason, /127\.0\.0\.1|[A-F0-9]{32}|https?:/i);
 });
 
 test('competing approvals reserve one bearer; restarted managed service observes the original exact pair and card', { timeout: 30_000 }, async (t) => {

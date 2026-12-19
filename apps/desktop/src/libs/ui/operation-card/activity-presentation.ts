@@ -29,6 +29,10 @@ export function activityActionLabel(kind: string): string {
 }
 
 export function activityDetail({ action, phase, scope }: ActivityCard): string {
+  if (action.kind === "task.delegate" && scope?.attemptDetail) {
+    const receipt = phase.state === "resolved" ? " Original dispatch was " + phase.native.status.replaceAll("_", " ") + "." : "";
+    return scope.attemptDetail + receipt;
+  }
   if (phase.state === "resolved") {
     const status = phase.native.status.replaceAll("_", " ");
     if (action.kind === "task.resume") return "Hermes released the original card for its dispatcher.";
@@ -59,6 +63,10 @@ const next: Partial<Record<ActivityCard["phase"]["state"], string>> = {
 
 export function activityOperation(card: ActivityCard): OperationStatus {
   const { state } = card.phase;
+  if (card.action.kind === "task.delegate" && card.scope?.attemptDetail) {
+    return { label: state === "resolved" ? "Worker needs attention" : activityLabels[state],
+      severity: state === "processing" ? "information" : "warning", detail: activityDetail(card) };
+  }
   if (card.action.kind === "task.stop" && state === "resolved" && card.phase.native.status === "stopping") {
     return { label: "Stop requested", severity: "information", detail: "Waiting for Hermes to confirm the exact worker exited." };
   }
