@@ -111,6 +111,13 @@ export const startupTimeouts = {
 
 export const startupFailures = {
   launch: "The declared worker application could not start.",
+  bind: "The selected loopback port is already in use. Praxis left the other listener alone.",
+  missing: "The verified application is no longer listening. Check its startup and process lifetime.",
+  outside: "The listener is now outside the worker job. Review the application process tree before retrying.",
+  conflict: "Multiple listeners or an address conflict prevent confirming the local endpoint. Check the bind address.",
+  changed: "The application listener changed after verification. Review the process that restarted it.",
+  ownership: "Praxis could not verify the application listener's native owner. Check local process access.",
+  liveness: "Praxis could not confirm whether the application is running. Check local process access.",
   build: "The application exited before opening a listener. Check its build and start script.",
   http: "The application exited during the HTTP readiness check.",
 } as const;

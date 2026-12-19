@@ -1,3 +1,4 @@
+use super::ownership::{Binding, Listener};
 use super::process::Handle;
 use std::io;
 use std::mem::{size_of, zeroed};
@@ -11,18 +12,6 @@ use windows_sys::Win32::System::JobObjects::IsProcessInJob;
 use windows_sys::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct Listener {
-    pub(super) pid: u32,
-    start: u64,
-}
-
-pub(super) enum Binding {
-    Pending,
-    Owned(Listener),
-    Unowned,
-}
 
 fn connections() -> io::Result<Vec<MIB_TCPROW_OWNER_PID>> {
     let mut size = 0;
@@ -99,10 +88,10 @@ pub(super) fn binding(job: &Handle, port: u16) -> io::Result<Binding> {
         return Ok(Binding::Pending);
     };
     if listener.dwLocalAddr.to_ne_bytes() != [127, 0, 0, 1] || on_port.next().is_some() {
-        return Ok(Binding::Unowned);
+        return Ok(Binding::Conflict);
     }
     Ok(match fingerprint(job, listener.dwOwningPid)? {
         Some(listener) => Binding::Owned(listener),
-        None => Binding::Unowned,
+        None => Binding::OutsideJob,
     })
 }

@@ -108,6 +108,49 @@ test("launch, early build exit and HTTP exit remain distinct without revealing p
   }
 });
 
+test("ownership failures preserve the exact observation without exposing endpoints or retrying", async t => {
+  const probe = t.mock.method(globalThis, "fetch", async () => ({ ok: true }));
+  for (const [reason, match] of [
+    ["listener_missing", /no longer listening.*startup|no longer present.*start/i],
+    ["listener_outside_job", /outside.*job.*review/i],
+    ["listener_conflict", /multiple|address.*conflict/i],
+    ["listener_changed", /listener changed.*process/i],
+    ["listener_unverified", /could not verify.*owner.*check/i],
+    ["application_state_unverified", /could not confirm.*running/i],
+    ["bind_conflict", /already in use/i],
+  ]) {
+    let calls = 0;
+    const owner = { async send() { calls++; return { state: "failed", reason, diagnostic: "private-canary" }; } };
+    let detail;
+    await assert.rejects(awaitWorkerReadiness(owner, "http://127.0.0.1:8080", "/", n => n, () => {}), error => {
+      detail = error.message;
+      assert.match(detail, match);
+      assert.doesNotMatch(detail, /private-canary|127\.0\.0\.1|8080|timed out/i);
+      return true;
+    });
+    assert.equal(calls, 1);
+    const application = { stage: "pre_assignment", status: "failed", cleanup: "closed", detail };
+    const projectReadiness = { status: "failed", application };
+    const record = { dispatch: "unsubmitted", preparation: "interrupted", projectReadiness };
+    assert.ok(preparationFailureReason(record).includes(detail));
+    assert.ok(preparationFailure(projectReadiness).message.includes(detail));
+    application.detail += " private-canary";
+    assert.doesNotMatch(preparationFailureReason(record), /private-canary/);
+    application.detail = detail;
+    application.cleanup = "unverified";
+    assert.ok(!preparationFailure(projectReadiness).message.includes(detail));
+  }
+  assert.equal(probe.mock.callCount(), 0);
+});
+
+test("unknown owner diagnostics use the same safe fallback for inherited names", async () => {
+  for (const reason of ["private-canary", "constructor", "__proto__"]) {
+    const owner = { async send() { return { state: "failed", reason }; } };
+    await assert.rejects(awaitWorkerReadiness(owner, "http://127.0.0.1:8080", "/", n => n, () => {}),
+      { message: "The managed application owner could not verify the requested operation." });
+  }
+});
+
 test("a failed native owner prevents readiness probes", async t => {
   const probe = t.mock.method(globalThis, "fetch", async () => ({ ok: true }));
   const owner = { async send() { return { state: "failed", reason: "listener_changed" }; } };

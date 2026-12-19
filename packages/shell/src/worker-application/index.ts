@@ -19,11 +19,15 @@ import type { Receipt, Options } from "./models/worker-application.model.js";
 export const missingPreparedBrowsers = "The current checkout needs its compatible prepared browser binaries.";
 
 const messages: Record<string, string> = {
-  bind_conflict: "The selected loopback port is already in use. Praxis left the other listener alone.",
+  bind_conflict: startupFailures.bind,
+  listener_missing: startupFailures.missing,
+  listener_outside_job: startupFailures.outside,
+  listener_conflict: startupFailures.conflict,
+  application_state_unverified: startupFailures.liveness,
   application_start_failed: startupFailures.launch,
   application_stopped: "The declared worker application stopped before verification settled.",
-  listener_unverified: "Praxis could not verify the application listener’s native owner.",
-  listener_changed: "The application listener changed after its native owner was verified.",
+  listener_unverified: startupFailures.ownership,
+  listener_changed: startupFailures.changed,
   verification_failed: "The declared verification script failed.",
 };
 
@@ -69,7 +73,8 @@ async function httpReady(url: string, path: string, remainingMs: number) {
 }
 
 function phaseFailure(reason: string) {
-  return new ReportedFailure(messages[reason] ?? "The managed application owner could not verify the requested operation.");
+  return new ReportedFailure(Object.hasOwn(messages, reason)
+    ? messages[reason] : "The managed application owner could not verify the requested operation.");
 }
 
 export async function awaitWorkerReadiness(owner: Pick<ApplicationOwner, "send">, endpoint: string,
