@@ -434,6 +434,40 @@ test("a standalone approved worker can receive exactly one reviewed answer to it
   assert.equal(sends, 1);
 });
 
+test("worker discovery checks a real scoped MCP owner without reading jobs, resetting the Manager, or granting questions", async t => {
+  const f = await fixture(t, { workspaceDiscovery: true });
+  const manager = new Client({ name: "worker-access-check", version: "1" });
+  t.after(() => manager.close());
+  await manager.connect(new StreamableHTTPClientTransport(new URL(f.mcpUrl), {
+    requestInit: { headers: { authorization: `Bearer ${discoveryToken}` } },
+  }));
+  const name = "inspect_workspace_worker_access";
+  assert.ok((await manager.listTools()).tools.some(tool => tool.name === name));
+  const state = (await manager.callTool({ name, arguments: {} })).structuredContent;
+  assert.equal(state.workspaceId, f.workspaceId);
+  assert.equal(state.questions.access, "not_granted");
+  assert.doesNotMatch(JSON.stringify(state), /taskId|sessionId|token|Bearer/);
+  const { readManagedWorkerCatalog } = await import("../../scripts/desktop/setup-mcp.mjs");
+  const owner = { state: "current", evidence: { build: "a".repeat(64), instance: "b".repeat(64), pid: 3 } };
+  const discover = (observe, credential = discoveryToken) => readManagedWorkerCatalog({ endpoint: f.mcpUrl, credential, observe });
+  const tools = await discover(async () => owner);
+  assert.deepEqual(tools.map(item => [item.name, item.available]), [
+    ["Praxis worker discovery", true], ["Praxis worker questions", false],
+  ]);
+  assert.match(tools[0].description, /list_workspace_workers.*inspect_workspace_worker/);
+  assert.match(tools[0].description, /session.*unconfirmed|does not confirm.*session/i);
+  assert.match(tools[1].description, /not granted.*Activity/i);
+  const reporter = await discover(async () => owner, f.tokenFor(f.profile.name));
+  assert.equal(reporter[0].available, false);
+  assert.match(reporter[0].description, /not registered/i);
+  let observations = 0;
+  const replaced = await discover(async () => ++observations === 1 ? owner :
+    { ...owner, evidence: { ...owner.evidence, instance: "c".repeat(64) } });
+  assert.equal(replaced[0].available, false);
+  assert.match(replaced[0].description, /reconnect|refresh/i);
+  assert.equal(f.board.submissions.length, 0);
+});
+
 test("the Manager discovers exact approved workers without inheriting their reporting grants", { timeout: 30_000 }, async (t) => {
   const f = await fixture(t, { workspaceDiscovery: true });
   await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
