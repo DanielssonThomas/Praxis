@@ -143,6 +143,95 @@ test('startup writer releases between routine journal attempts without blocking 
   assert.equal(journal.health(id).lost, 0);
 });
 
+test('HTTP and background observations preserve the original order while a startup writer releases', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'praxis-http-startup-'));
+  const path = join(root, 'state.sqlite');
+  const store = new OperationalStore(path);
+  const writer = new DatabaseSync(path);
+  const journal = hostEvents(store, path);
+  const id = 'workspace_startup';
+  const registration = { name: 'Startup', root, kind: 'work', mode: 'existing' };
+  store.workspaces.register(store.workspaces.beginPreparation(registration), { ...registration, schemaVersion: 1,
+    id, onboarding: { discovery: 'ready', managerInit: 'ready' } });
+  writer.exec('BEGIN IMMEDIATE');
+  const release = setTimeout(() => writer.exec('ROLLBACK'), 35);
+  t.after(() => {
+    clearTimeout(release);
+    journal.close(); writer.close(); store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const began = performance.now();
+  const response = code => Object.assign(new EventEmitter(), { writableFinished: true, statusCode: code, getHeader() {} });
+  const first = response(503);
+  journal.observe({ url: '/api/manager/turn?private', method: 'POST' }, first);
+  const second = response(200);
+  journal.observe({ url: '/api/overview', method: 'GET' }, second);
+  second.emit('close');
+  first.emit('close');
+  const elapsed = performance.now() - began;
+  let runs = 0;
+  const job = journal.runBackground('routine', () => { runs++; });
+  await Promise.all([job, journal.runBackground('routine', () => { runs++; })]);
+  await journal.drain();
+  const rows = store.activityOperations.hostEvents(id, 0, 20).operations;
+  assert.equal(runs, 1);
+  assert.ok(elapsed < 1_000, 'HTTP telemetry blocked startup for ' + Math.round(elapsed) + ' ms');
+  assert.deepEqual(rows.map(row => [row.service, row.outcome, row.httpStatus ?? undefined]), [
+    ['manager', 'start', undefined], ['overview', 'start', undefined], ['overview', 'success', 200],
+    ['manager', 'failure', 503], ['routine', 'start', undefined], ['routine', 'success', undefined],
+  ]);
+  assert.equal(rows[0].operationId, rows[3].operationId);
+  assert.equal(rows[1].operationId, rows[2].operationId);
+  assert.equal(rows[4].operationId, rows[5].operationId);
+  assert.equal(journal.health(id).lost, 0);
+  assert.doesNotMatch(JSON.stringify(rows), /private/);
+});
+
+test('queued HTTP observations keep the selected workspace and never repeat closed work', async t => {
+  const f = fixture(t);
+  const recorded = [];
+  const original = f.store.activityOperations.recordHostEvent;
+  f.store.activityOperations.recordHostEvent = (...args) => { original(...args); recorded.push(args); };
+  f.lock.exec('BEGIN IMMEDIATE');
+  const response = Object.assign(new EventEmitter(), { writableFinished: false });
+  f.journal.observe({ url: '/api/kanban', method: 'GET' }, response);
+  f.store.workspaces.snapshot = () => ({ selected: { id: 'workspace_other' } });
+  response.emit('close');
+  response.emit('close');
+  const beforeRelease = new Date().toISOString();
+  f.lock.exec('ROLLBACK');
+  await f.journal.drain();
+  assert.deepEqual(recorded.map(args => [args[0], args[5]]), [[f.workspace, 'start'], [f.workspace, 'interrupted']]);
+  assert.ok(recorded.every(args => args[7] <= beforeRelease));
+  f.restart();
+  assert.equal(f.journal.health(f.workspace).lost, 0);
+  assert.equal(f.journal.health('workspace_other').lost, 0);
+});
+
+test('HTTP retry backlog is bounded and retains redacted loss evidence after restart', async t => {
+  const f = fixture(t);
+  const write = f.store.activityOperations.recordHostEvent;
+  let attempts = 0;
+  f.store.activityOperations.recordHostEvent = () => {
+    attempts++;
+    throw Object.assign(new Error('private data'), { errcode: 262 });
+  };
+  for (let i = 0; i < 129; i++) {
+    const response = Object.assign(new EventEmitter(), { writableFinished: true, statusCode: 404, getHeader() {} });
+    f.journal.observe({ url: '/api/workspaces/private', method: 'GET' }, response);
+    response.emit('close');
+  }
+  assert.equal(attempts, 1, 'subsequent observations wait behind the contended write');
+  f.store.activityOperations.recordHostEvent = write;
+  await f.journal.drain();
+  assert.equal(f.db.prepare('SELECT count(*) n FROM observations').get().n, 256);
+  f.restart();
+  const state = f.journal.health(f.workspace);
+  assert.equal(state.lost, 2);
+  assert.deepEqual(state.gaps.map(gap => [gap.outcome, gap.category]), [['failure', 'locked'], ['start', 'locked']]);
+  assert.doesNotMatch(JSON.stringify(state), /private/);
+});
+
 test('a rejected routine journal write retains the category and failed outcome across restart', async t => {
   const f = fixture(t);
   f.db.exec(`CREATE TRIGGER reject_event BEFORE INSERT ON observations
