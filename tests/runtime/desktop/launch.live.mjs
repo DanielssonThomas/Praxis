@@ -141,6 +141,10 @@ test("packaged Linux desktop recovers the local host and leaves independent Herm
     const webkitVersion = execute("pkg-config", ["--modversion", "webkit2gtk-4.1"]);
     assert.equal((await desktop.handles()).length, 1);
     assert.deepEqual(await desktop.execute("return [location.protocol, location.host]"), ["tauri:", "localhost"]);
+    await desktop.waitForText('main[data-view="starting"] .page-content > p', /Workspace access is paused/);
+    const openSetup = 'main[data-view="starting"] .page-content > button';
+    await desktop.waitForText(openSetup, "Open Setup");
+    await (await desktop.element(openSetup)).click();
     await desktop.waitForText("h1", "Setup");
     await desktop.waitForText(launchStatus, "The local Praxis host resources are missing.");
     if (evidence) await desktop.screenshot(join(evidence, "desktop-host-missing.png"));

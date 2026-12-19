@@ -23,6 +23,7 @@ export class WorkspaceAccessService {
   private readonly canRetainRoute = computed(() => !["setup", "health"].includes(this.navigation.view().id) &&
     (this.host.canRetry() || (this.host.status() === null && this.host.deviceOperator())) && !this.host.workspaceEnrollmentPending());
   readonly starting = computed(() => this.phase() === "starting");
+  readonly waitingForHostRetry = computed(() => this.starting() && this.host.canRetry() && !this.host.retrying());
   readonly open = computed(() => this.phase() === "workspace" && this.host.managerConnection() === "connected"
     && !this.host.workspaceEnrollmentPending());
   readonly retainingDispatcher = computed(() => this.phase() === "workspace" && this.navigation.view().id === "manager" &&

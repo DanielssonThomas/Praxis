@@ -36,7 +36,11 @@
       @if (access.open() || access.retainingDispatcher() || navigation.view().id === 'health' || (access.starting() && navigation.view().id === 'setup')) {
         <router-outlet />
       } @else if (access.starting()) {
-        <p role="status">Checking workspace access…</p>
+        @if (access.waitingForHostRetry()) {
+          <p role="status">Workspace access is paused. Retry the local host or open Setup to check requirements.</p>
+        } @else {
+          <p role="status">Checking workspace access…</p>
+        }
         <button type="button" (click)="access.showSetup()">Open Setup</button>
       } @else if (access.reconnecting()) {
         <section aria-labelledby="workspace-reconnect-title">
