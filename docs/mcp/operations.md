@@ -117,6 +117,8 @@ If profile selection returns `profile_in_use`, check the original decision in Ac
 
 ## Settling a blocked standalone worker
 
+Match the request and run IDs in `follow` and Activity. If the exit is unconfirmed or the observation is stale, refresh before acting. "Report withheld for privacy" means a report was present but could not be displayed safely. "No safe report is available" means there is no displayable report or withholding evidence for this run. Neither message establishes why the worker stopped. After a confirmed exit, inspect the retained checkout and compare its changes with the approved scope before considering another attempt. A commit alone does not establish a successful result.
+
 If `workers` returns `profile_required`, check `reporting`. A `reporting_reserved` reason identifies the request holding the selected profile in this workspace. Use another qualified profile to keep working. To retire the reservation after independent review, inspect the worker's result, application status, failed checks and retained work first.
 
 1. With the original profile selected, call `operate` on `manager/delegation` with `kind: "review_reporting"`, the selected `workspaceId` and the exact `requestId`. Check the returned profile, card, task, session, failed run and effect.

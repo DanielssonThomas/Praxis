@@ -178,11 +178,13 @@ function displayReason(value?: string) {
   return text.slice(0, 320);
 }
 
-export function settledBlock(live: NativeWorktreeObservation) {
+export function settledBlock(live: NativeWorktreeObservation): NonNullable<Worktree["native"]>["blocked"] {
   if (!live.workerSettled || !live.runId || !["blocked", "triage"].includes(live.status)) return;
-  const reason = displayReason(live.triage?.reason ?? live.summary);
+  const report = live.triage?.reason ?? live.summary;
+  const reason = displayReason(report);
   const endedAt = live.attempts?.find(attempt => attempt.runId === live.runId)?.endedAt;
-  return { ...(reason && { reason }), ...(endedAt && { endedAt }) };
+  return { ...(reason ? { reason } : report?.trim() ? { reasonWithheld: true } : {}),
+    ...(endedAt && { endedAt }) };
 }
 
 export function attemptDetail(record: Worktree): string | undefined {
@@ -203,11 +205,16 @@ export function attemptDetail(record: Worktree): string | undefined {
   const endedAt = native.blocked?.endedAt;
   const progress = native.blocked ? " Exit confirmed" + (endedAt ? " at " + endedAt : "") + "." : " Exit is unconfirmed.";
   const reason = displayReason(native.blocked?.reason);
-  const next = !native.blocked ? " Refresh before deciding."
+  const report = reason ? " Worker report: " + reason
+    : native.blocked?.reasonWithheld ? " Cause unknown. Report withheld for privacy."
+    : " Cause unknown. No safe report is available.";
+  const retained = record.staged && native.runId && ["active", "review", "unpublished", "modified"].includes(record.retention);
+  const next = !native.blocked || offline ? " Refresh before deciding."
     : record.resumeReview?.runId && record.resumeReview.runId === native.runId
       ? " Review the original run in Manager before requesting a resume."
+      : !reason && retained ? " Review the retained checkout for changes from this run before authorizing another attempt."
       : " Check the assigned steps and resolve the blocker before authorizing another attempt.";
-  return prefix + run + stage + progress + (reason ? " Worker report: " + reason : " Cause unknown. No safe report is available.") + next;
+  return prefix + run + stage + progress + report + next;
 }
 
 function unsubmitted({ record, approvalState }: WorkerScope) {
@@ -235,8 +242,13 @@ function exactObservation(scope: WorkerScope, live?: NativeWorktreeObservation) 
 function blocker(status: string | undefined, live?: NativeWorktreeObservation): WorkspaceWorkerBlocker | undefined {
   if (status !== "triage" && status !== "blocked") return;
   const reason = displayReason(live?.triage?.reason ?? live?.summary);
-  if (!live?.workerSettled || !reason) return { availability: "unavailable",
+  if (!live?.workerSettled || !live.runId) return { availability: "unavailable",
     action: "Cause unknown. Refresh the original run and check its assigned steps before retrying." };
+  if (!reason) {
+    const report = settledBlock(live)?.reasonWithheld ? "Report withheld for privacy." : "No safe report is available.";
+    return { availability: "unavailable",
+      action: "Cause unknown. " + report + " Review any retained changes for this run before authorizing another attempt." };
+  }
   return { availability: "observed", kind: live.triage?.blockKind ?? "native_blocked", reason,
     action: live.triage ? "Review the recorded requirements and request Activity approval before resuming the exact attempt."
       : "Review the worker outcome and resolve the blocker before authorizing another action." };

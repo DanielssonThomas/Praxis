@@ -535,6 +535,11 @@ test("the Manager discovers exact approved workers without inheriting their repo
     assert.equal(blocked.reason.length, 320);
     assert.doesNotMatch(blocked.reason, /\n/);
     assert.match(blocked.action, /resolve the blocker/);
+    native.prepare("UPDATE task_runs SET summary=?").run("credential: restricted-local-fixture");
+    const withheld = (await inspect()).worker.runtime.blocker;
+    assert.equal(withheld.availability, "unavailable");
+    assert.match(withheld.action, /withheld.*review.*retained/i);
+    assert.doesNotMatch(JSON.stringify(withheld), /restricted-local-fixture/);
   } finally { native.close(); }
 
   const label = { type: "issue_link", issue: { provider: "github", repository: "fixture/praxis", number: 42 } };
@@ -1462,6 +1467,31 @@ test("profile switching waits only for the approved checkout being prepared in t
   assert.equal(f.store.managerDelegations.profile(f.workspaceId).name, f.second.name);
 });
 
+test("blocked run guidance distinguishes hidden reports without asserting a live exit or a retained checkout", async () => {
+  const { settledBlock, attemptDetail } = await import("../../packages/mcp/dist/workspace-workers.js");
+  const live = { taskId: "t_11223344", runId: "81", status: "blocked", summary: "authorization: restricted-local-fixture",
+    workerSettled: true, release: false, attempts: [{ runId: "81", endedAt: "2026-12-02T09:00:00Z" }] };
+  const block = settledBlock(live);
+  assert.deepEqual(block, { reasonWithheld: true, endedAt: "2026-12-02T09:00:00Z" });
+  assert.equal(settledBlock({ ...live, workerSettled: false }), undefined);
+  assert.equal(settledBlock({ ...live, runId: undefined }), undefined);
+  assert.deepEqual(settledBlock({ ...live, summary: "  " }), { endedAt: block.endedAt });
+  const native = { runId: live.runId, status: live.status, blocked: block };
+  const record = { dispatch: "queued", staged: { rootAnchor: "private" }, retention: "active", native };
+  const detail = attemptDetail(record);
+  assert.match(detail, /run 81 blocked.*exit confirmed.*withheld.*review.*retained.*before/i);
+  assert.doesNotMatch(detail, /authorization|restricted-local-fixture|private|success/i);
+  assert.match(attemptDetail({ ...record, native: { ...native, blocked: {} } }), /no report|no safe report/i);
+  assert.doesNotMatch(attemptDetail({ ...record, retention: "removed" }), /retained/i);
+  assert.doesNotMatch(attemptDetail({ ...record, retention: "removing" }), /retained/i);
+  const stale = attemptDetail({ ...record, retention: "unverified" });
+  assert.match(stale, /unavailable.*refresh.*last confirmed/i);
+  assert.doesNotMatch(stale, /review.*retained/i);
+  const active = attemptDetail({ ...record, native: { runId: "82", status: live.status } });
+  assert.match(active, /run 82.*unconfirmed.*refresh/i);
+  assert.doesNotMatch(active, /withheld|81|retained/i);
+});
+
 test("settled blocked attempt evidence is consistent across Manager Activity and Overview", { timeout: 30_000 }, async (t) => {
   const f = await fixture(t);
   await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
@@ -1487,7 +1517,11 @@ test("settled blocked attempt evidence is consistent across Manager Activity and
   };
   const first = await capture("41", cause + "\n" + "Additional fixture context. ".repeat(90));
   const second = await capture("42");
+  const hidden = await capture("43", "Review the checkout at C:\\Users\\private-fixture\\repo");
+  assert.doesNotMatch(JSON.stringify(hidden), /private-fixture/);
+  assert.equal(f.store.workerWorktrees.findRequest(created.requestId).record.native.blocked.reasonWithheld, true);
   for (const [label, captured, runId, expected] of [
+    ["withheld cause", hidden, "43", /withheld.*review.*retained/i],
     ["observed cause", first, "41", /Fixture checkout requires reviewed guidance\./],
     ["missing cause", second, "42", /(?:unknown|unavailable|not (?:available|known|provided))/i],
   ]) {
