@@ -57,6 +57,8 @@ export function operator(port, token, send = fetch) {
       });
       raw = (await response.text()).replaceAll(token, '[redacted]');
     } catch {
+      if (route === 'activity/decision')
+        throw new Failure('Decision outcome unconfirmed. Use activity/inspect with the original requestId. Do not send a second decision.');
       if (route === 'manager/turn' && body?.turnId && !body.intent) {
         throw new Failure('Manager response unavailable. Use manager_turn_status with the original turn ID before retrying. Outcome unconfirmed.');
       }
@@ -443,7 +445,7 @@ export function createServer(require, open = connectDesktop) {
       if (!result.created) throw new Failure('Missing receipt. Inspect workers before retrying.');
       return result.created;
     });
-  register('operate', 'Full local operator action using the named Praxis desktop API contract. Inspect a request with activity/inspect {requestId} before activity/decision {requestId,approvalId,decision: approve or deny}. Confirm the exact scope. Never retry a write blindly. Supply null workspaceId only when no workspace is selected.',
+  register('operate', 'Full local operator action using the named Praxis desktop API contract. Inspect a request with activity/inspect {requestId} before activity/decision {requestId,approvalId,decision: approve or deny}. For task.delegate include returnAfterAcceptance:true to follow preparation without waiting for dispatch. Read activity/inspect again with the original requestId until settled. Confirm the exact scope. Never retry a write blindly. Supply null workspaceId only when no workspace is selected.',
     { operation: z.enum(writes), workspaceId: workspaceId.nullable(), input: object, generation: z.string().optional(),
       idempotencyKey: z.string().optional(), ...pagination }, false, async (request, args) => {
       await check(request, args.workspaceId);
