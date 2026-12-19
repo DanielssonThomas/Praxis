@@ -86,6 +86,8 @@ The readiness command queries the supervised Node host and returns the running N
 
 ## Local setup
 
+For the default desktop route, use **Setup** below; it can reuse a verified Hermes Agent 0.23.5 or newer. To check a specific launcher without changing a profile, run `/absolute/path/to/hermes --version` (on Windows, use the absolute path to `hermes.exe`). If it is older, let Setup prepare its own runtime rather than replacing an active profile. The separate standalone [Manager](../hermes/manager.md) and [Worker](../hermes/worker.md) installers require Hermes Agent 0.23.3; their validation fixtures use isolated profiles.
+
 Praxis shows only **Setup** while the named Hermes Manager is disconnected. The app keeps the requested URL and withholds workspace navigation, Activity, and the command bar. An already verified connection lets a fresh window open its requested workspace view. From the connected workspace, use **Menu → Setup**, `/setup`, or `/su` to review setup again.
 
 1. Review **Requirements**. Praxis detects the operating system, reports the Node.js version included in its installer, and checks for system Node.js and Hermes Agent. Setup reuses Hermes Agent 0.23.5 or newer after verifying its launcher. The pinned Axiom v1 policy comes with the installer.
@@ -115,7 +117,7 @@ Node readiness reports the supervised local host. Workspace access requires an a
 
 A managed connection also verifies the running MCP package. Reopening the window reuses an authenticated service with the current build. On Windows, Praxis can replace an exact idle listener after an upgrade when it can verify both native roles, the physical board and the local operation queue. If Setup cannot verify the current service, let active work settle and reopen Praxis. Existing grants, the board and its recorded work remain available to their owners.
 
-Run `node --test tests/runtime/desktop/onboarding.live.mjs` with the package, Hermes 0.23.5, and the display setup from native validation. It checks consent, progress, error recovery, and authenticated turns with disposable profiles and loopback providers. Run `node --test tests/runtime/desktop/setup.live.mjs` with the pinned Hermes 0.23.3 named Manager fixture to check host recovery and returning to Setup when the connection drops.
+Run `node --test tests/runtime/desktop/onboarding.live.mjs` with the package, Hermes 0.23.5, and the display setup from native validation. It checks consent, progress, error recovery, and authenticated turns with disposable profiles and loopback providers. Run `node --test tests/runtime/desktop/setup.live.mjs` with the pinned Hermes 0.23.3 isolated named Manager fixture to check host recovery and returning to Setup when the connection drops; this fixture pin is not the desktop Setup minimum.
 
 On Windows, set `PRAXIS_HERMES_BIN` to the installed Hermes Agent 0.23.5 launcher, then run `node --test tests/runtime/desktop/windows-hermes.live.mjs` after building. The test checks that Setup verifies and reuses the installed runtime for both Praxis profiles in disposable homes.
 
