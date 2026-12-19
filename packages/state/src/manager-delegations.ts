@@ -52,6 +52,16 @@ export class ManagerDelegations {
       .all(workspaceId, Number(individualOnly)).map(({ payload }) => JSON.parse(String(payload)) as ManagedDelegation);
   }
 
+  // Page by request creation, including the interval before a worker reserves its checkout.
+  // A row identifies a candidate only. The reader must still verify the approval and scope.
+  discoveryPage(workspaceId: WorkspaceId, offset: number, limit: number): EventId[] {
+    return this.database.prepare(`SELECT request_id FROM manager_delegation
+      WHERE workspace_id = ? AND workspace_id = json_extract(payload,'$.workspaceId')
+        AND request_id = json_extract(payload,'$.requestId') AND task_id = json_extract(payload,'$.taskId')
+      ORDER BY rowid DESC LIMIT ? OFFSET ?`).all(workspaceId, limit, offset)
+      .map(({ request_id }) => String(request_id) as EventId);
+  }
+
   latestHeld(workspaceId: WorkspaceId, board: string, card: string): ManagedDelegation | undefined {
     const row = this.database.prepare(`SELECT payload FROM manager_delegation WHERE workspace_id=?
       AND json_extract(payload,'$.heldCard.board')=? AND json_extract(payload,'$.heldCard.card')=?

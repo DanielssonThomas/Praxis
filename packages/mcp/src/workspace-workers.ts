@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { join, relative, sep } from "node:path";
-import type { SessionId, WorkspaceId } from "@praxis/contracts";
+import type { EventId, SessionId, TaskId, WorkspaceId } from "@praxis/contracts";
 import { inspectNativeWorktrees } from "@praxis/hermes-runtime";
 import type { NativeWorktreeObservation } from "@praxis/hermes-runtime";
 import { workerDispatchScope } from "@praxis/state";
@@ -17,6 +17,43 @@ export const cardStatus = z.enum(["triage", "todo", "ready", "running", "schedul
 
 function fingerprint(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+function recordedApproval(store: OperationalStore, requestId: EventId, taskId: TaskId) {
+  const request = store.getEvent(requestId);
+  const details = request?.details;
+  if (request?.kind !== "action.requested" || details?.type !== "action_request" ||
+      details.actorId !== "principal_praxis_local_delegation" || details.action.kind !== "task.delegate" ||
+      details.action.target.kind !== "task" || details.action.target.id !== taskId) return;
+  const { action, actorId } = details;
+  const stages = store.eventsFor(action.id).flatMap((event) => {
+    const { details } = event;
+    return details?.type === "action_lifecycle" && details.requestId === requestId && details.actionId === action.id
+      ? [{ transition: details.transition, at: event.occurredAt }] : [];
+  });
+  const [evaluation, decision, settlement] = stages.map(({ transition }) => transition);
+  if (stages.length > 3 || evaluation?.stage !== "evaluation" || evaluation.value.mode !== "approval" ||
+      decision?.stage !== "decision" || decision.value.kind !== "approve" ||
+      evaluation.value.approval.actionId !== action.id || decision.value.approvalId !== evaluation.value.approval.id ||
+      !evaluation.value.scopeDigest || decision.value.scopeDigest !== evaluation.value.scopeDigest) return;
+  return { action, actorId, scopeDigest: evaluation.value.scopeDigest, approvalId: evaluation.value.approval.id,
+    approvedAt: stages[1]?.at, recordedAt: stages.at(-1)?.at, settlement };
+}
+
+function awaitingReservation(store: OperationalStore, workspaceId: WorkspaceId, requestId: EventId) {
+  const enrollment = store.managerDelegations.request(requestId);
+  if (!enrollment || enrollment.workspaceId !== workspaceId || enrollment.requestId !== requestId) return;
+  const { taskId, sessionId } = enrollment;
+  const approval = recordedApproval(store, requestId, taskId);
+  if (!approval || approval.settlement || taskId !== requestId.replace(/^event_/, "task_") ||
+      sessionId !== requestId.replace(/^event_/, "session_") || store.getSession(sessionId)?.taskId !== taskId) return;
+  const checkout = store.workspaces.registeredCheckout(workspaceId, enrollment.repositoryId, enrollment.checkoutId);
+  const task = store.getTask(taskId);
+  if (!task || !checkout || fingerprint(checkout) !== enrollment.checkoutIdentity ||
+      store.workerWorktrees.findRequest(requestId)) return;
+  // An approval attests the request, never a worker binding, live session, profile or file access.
+  return { requestId, stage: "approved", approvedAt: approval.approvedAt, name: store.workerName(task),
+    reason: "Approved. Checkout reservation is unconfirmed. Refresh this request before deciding whether to retry." };
 }
 
 function workerScope(store: OperationalStore, workspaceId: WorkspaceId, board: Board, record: Worktree) {
@@ -42,25 +79,12 @@ function workerScope(store: OperationalStore, workspaceId: WorkspaceId, board: B
       record.path !== join(source.worktreeRoot, record.id) || record.branch !== "praxis/worker/" + record.id.slice(7)) return;
   const workLocation = relative(workspace.root, record.path).split(sep).join("/");
 
-  const request = store.getEvent(requestId);
-  const details = request?.details;
-  if (request?.kind !== "action.requested" || details?.type !== "action_request" ||
-      details.actorId !== "principal_praxis_local_delegation" || details.action.kind !== "task.delegate" ||
-      details.action.target.kind !== "task" || details.action.target.id !== taskId) return;
-  const { action, actorId } = details;
-  const stages = store.eventsFor(action.id).flatMap((event) => {
-    const { details } = event;
-    return details?.type === "action_lifecycle" && details.requestId === requestId && details.actionId === action.id
-      ? [{ transition: details.transition, at: event.occurredAt }] : [];
-  });
-  const [evaluation, decision, settlement] = stages.map(({ transition }) => transition);
-  if (stages.length > 3 || evaluation?.stage !== "evaluation" || evaluation.value.mode !== "approval" ||
-      decision?.stage !== "decision" || decision.value.kind !== "approve" ||
-      evaluation.value.approval.actionId !== action.id || decision.value.approvalId !== evaluation.value.approval.id ||
-      evaluation.value.scopeDigest !== record.scopeDigest || decision.value.scopeDigest !== record.scopeDigest ||
-      (settlement && (settlement.stage !== "settlement" || settlement.value.outcome === "invalidated" ||
+  const approval = recordedApproval(store, requestId, taskId);
+  if (!approval || approval.scopeDigest !== record.scopeDigest) return;
+  const { action, actorId, settlement } = approval;
+  if (settlement && (settlement.stage !== "settlement" || settlement.value.outcome === "invalidated" ||
         (settlement.value.outcome === "resolved" && (settlement.value.native.taskId !== taskId ||
-          settlement.value.native.sessionId !== sessionId))))) return;
+          settlement.value.native.sessionId !== sessionId)))) return;
 
   // Older admissions retained the digest and a supported range for capacity. An interrupted preparation may lack the mode.
   const modes = record.projectReadiness ? [record.projectReadiness.mode] : ["on_demand", "compatible_downloads", "evaluate_migration"];
@@ -74,8 +98,8 @@ function workerScope(store: OperationalStore, workspaceId: WorkspaceId, board: B
     ? record.native.taskId : undefined;
   return { record, enrollment, task, session, cardId, workLocation,
     currentOwner: record.board === board.identity,
-    approvalId: evaluation.value.approval.id, approvalState: settlement?.stage === "settlement" ? settlement.value.outcome : "approved",
-    approvalRecordedAt: stages.at(-1)?.at };
+    approvalId: approval.approvalId, approvalState: settlement?.stage === "settlement" ? settlement.value.outcome : "approved",
+    approvalRecordedAt: approval.recordedAt };
 }
 
 type WorkerScope = NonNullable<ReturnType<typeof workerScope>>;
@@ -185,7 +209,9 @@ function unsubmitted({ record, approvalState }: WorkerScope) {
 
 function summary(store: OperationalStore, scope: WorkerScope): WorkspaceWorkerSummary {
   const { record, task, session, cardId } = scope;
-  return { taskId: task.id, sessionId: session.id, name: store.workerName(task, session),
+  const stage = unsubmitted(scope) ? record.preparation === "interrupted" || scope.approvalState === "uncertain"
+    ? "never_submitted" : record.preparation === "ready" ? "prepared" : "preparing" : record.dispatch;
+  return { requestId: record.requestId, stage, taskId: task.id, sessionId: session.id, name: store.workerName(task, session),
     ticket: store.linkedTaskIssue(task.id), cardId, dispatch: record.dispatch, retention: record.retention,
     ...(unsubmitted(scope) && { nativeAvailability: "unavailable" }) };
 }
@@ -225,12 +251,23 @@ function runtime(board: Board, scope: WorkerScope, live?: NativeWorktreeObservat
 export function listWorkspaceWorkers(store: OperationalStore, board: Board, offset = 0, view: "active" | "history" = "active") {
   const selected = store.workspaces.snapshot().selected;
   if (!selected) return { view, workers: [] };
-  const enrolled = store.workerWorktrees.list().flatMap(({ record, revision }) => {
-    const scope = workerScope(store, selected.id, board, record);
-    return scope ? [{ scope, revision }] : [];
-  });
+  const enrolled = store.managerDelegations.discoveryPage(selected.id, offset, pageSize + 1);
+  const admissions: NonNullable<ReturnType<typeof awaitingReservation>>[] = [];
+  const requestOrder: EventId[] = [];
   let unavailable = 0;
-  const page = enrolled.slice(offset, offset + pageSize).flatMap(({ scope, revision }) => {
+  const page = enrolled.slice(0, pageSize).flatMap(requestId => {
+    const row = store.workerWorktrees.findRequest(requestId);
+    if (!row) {
+      const admission = view === "active" && awaitingReservation(store, selected.id, requestId);
+      if (admission) {
+        admissions.push(admission);
+        requestOrder.push(requestId);
+      }
+      return [];
+    }
+    const { record, revision } = row;
+    const scope = record.requestId === requestId && workerScope(store, selected.id, board, record);
+    if (!scope) return [];
     // Give each previous binding its own bounded read so one unavailable native card cannot starve the rest.
     const live = !scope.currentOwner || scope.record.result?.status === "complete" ? observe(board, scope) : undefined;
     const confirmed = unsubmitted(scope) || scope.currentOwner || exactObservation(scope, live);
@@ -239,13 +276,15 @@ export function listWorkspaceWorkers(store: OperationalStore, board: Board, offs
       unavailable++;
       return [];
     }
-    return store.workerWorktrees.workload(scope.record, live) === view ? [scope] : [];
+    if (store.workerWorktrees.workload(scope.record, live) !== view) return [];
+    requestOrder.push(requestId);
+    return [scope];
   });
   if (store.workspaces.snapshot().selected?.id !== selected.id) return { view, workers: [] };
-  return { workspaceId: selected.id, view, workers: page.map((scope) => summary(store, scope)),
+  return { workspaceId: selected.id, view, requestOrder, admissions, workers: page.map((scope) => summary(store, scope)),
     unavailablePreviousBindings: unavailable ? { count: unavailable,
       reason: "The configured Hermes board could not verify those approved attempts by card, checkout, and receiver." } : undefined,
-    nextOffset: enrolled.length > offset + pageSize ? offset + pageSize : undefined };
+    nextOffset: enrolled.length > pageSize ? offset + pageSize : undefined };
 }
 
 export function inspectWorkspaceWorker(store: OperationalStore, board: Board, sessionId: SessionId): WorkspaceWorkerInspection | undefined {
@@ -262,7 +301,8 @@ export function inspectWorkspaceWorker(store: OperationalStore, board: Board, se
   const current = workerScope(store, selected.id, board, row.record);
   if (!current) return;
   const { record, enrollment, workLocation, approvalId, approvalState, approvalRecordedAt } = current;
-  const currentAction: WorkspaceWorkerAction = { preparation: record.preparation, dispatch: record.dispatch };
+  const currentAction: WorkspaceWorkerAction = { preparation: record.preparation, dispatch: record.dispatch,
+    reviewVerdict: { availability: "unavailable" } };
   if (unsubmitted(current)) return { ...summary(store, current), workspaceId: selected.id, workload: "active",
     assignment: { requestId: record.requestId, approvalId, approvalState, approvalRecordedAt, ownerBinding: "unbound" },
     currentAction,

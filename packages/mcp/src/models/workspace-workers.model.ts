@@ -7,6 +7,8 @@ export type Worktree = WorkerWorktreeRecord;
 export type Board = { home: string; slug: string; identity: string };
 
 export type WorkspaceWorkerSummary = Pick<Worktree, "dispatch" | "retention"> & {
+  requestId: EventId;
+  stage: Worktree["dispatch"] | "preparing" | "prepared" | "never_submitted";
   taskId: TaskId;
   sessionId: SessionId;
   name: ReturnType<OperationalStore["workerName"]>;
@@ -17,6 +19,7 @@ export type WorkspaceWorkerSummary = Pick<Worktree, "dispatch" | "retention"> & 
 
 export type WorkspaceWorkerAction = Pick<Worktree, "preparation" | "dispatch"> & {
   verification?: NonNullable<Worktree["result"]>["status"];
+  reviewVerdict: { availability: "unavailable" };
 };
 
 export type WorkspaceWorkerBlocker =
