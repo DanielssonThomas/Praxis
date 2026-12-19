@@ -1,11 +1,10 @@
 import { signal } from "@angular/core";
 import type { DesktopAction, DesktopRequestReceipt_Serialize as Receipt, commands } from "../../generated/desktop-ipc";
-import type { Claim, Finish } from "./models/desktop-review.model";
+import type { Claim, Finish, ReadSignIn } from "./models/desktop-review.model";
 const same = (a: Receipt, b: Claim | Receipt) => a.submissionId === b.submissionId &&
   a.action === b.action && a.workspaceId === b.workspaceId;
 
 const expiredClaim = "The desktop request expired. Check the original action in the desktop before doing anything again.";
-type ReadSignIn = () => ReturnType<typeof commands.setupCodexSignIn>;
 
 export class DesktopReview {
   readonly pending = signal<Receipt[]>([]);
