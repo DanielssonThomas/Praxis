@@ -239,15 +239,6 @@ test("preparation diagnostics require proof of no submission and protect uncerta
   assert.doesNotMatch(preparationFailureReason(row), /private/);
 });
 
-test("attempt diagnostics distinguish active preparation, submission uncertainty and missing native evidence", async () => {
-  const { attemptDetail } = await import("@praxis/mcp");
-  assert.match(attemptDetail({ dispatch: "unsubmitted", preparation: "preparing" }), /prepar.*wait/i);
-  assert.match(attemptDetail({ dispatch: "uncertain", preparation: "ready" }), /submission.*unknown.*before/i);
-  const native = { taskId: "t_abcdef01", status: "blocked", runId: "91" };
-  assert.match(attemptDetail({ native, retention: "unverified" }), /unavailable.*refresh/i);
-  assert.match(attemptDetail({ native, retention: "active" }), /91.*unknown/i);
-});
-
 test("Manager discovery distinguishes an approved request awaiting reservation from an active worker", async t => {
   const f = await fixture(t, { workspaceDiscovery: true });
   const manager = new Client({ name: "approval-observer", version: "1" });
@@ -305,6 +296,15 @@ test("Manager discovery pages enrollments newest first without the operator's 30
   assert.deepEqual([0, 20, 40].flatMap(page), ids);
   assert.deepEqual(f.store.managerDelegations.discoveryPage("workspace_other", 0, 20), []);
   assert.equal(f.store.managerDelegations.forWorkspace(f.workspaceId).length, 30);
+});
+
+test("attempt diagnostics distinguish active preparation, submission uncertainty and missing native evidence", async () => {
+  const { attemptDetail } = await import("@praxis/mcp");
+  assert.match(attemptDetail({ dispatch: "unsubmitted", preparation: "preparing" }), /prepar.*wait/i);
+  assert.match(attemptDetail({ dispatch: "uncertain", preparation: "ready" }), /submission.*unknown.*before/i);
+  const native = { taskId: "t_abcdef01", status: "blocked", runId: "91" };
+  assert.match(attemptDetail({ native, retention: "unverified" }), /unavailable.*refresh/i);
+  assert.match(attemptDetail({ native, retention: "active" }), /91.*unknown/i);
 });
 
 test("the Manager discovers exact approved workers without inheriting their reporting grants", { timeout: 30_000 }, async (t) => {
