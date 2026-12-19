@@ -242,7 +242,7 @@ async function follow(request, args) {
       const detail = managed?.attemptDetail ?? (failed && (app?.status === 'failed' || app?.status === 'interrupted') ? app.detail : undefined)
         ?? (failed ? prep.detail : undefined) ?? managed?.approvalReason ?? current?.output?.reason
         ?? current?.output?.text ?? pane.runtime?.reason;
-      if (status === 'running' && !current?.output?.text)
+      if ((!args.taskId || pane.task.id === args.taskId) && status === 'running' && !current?.output?.text)
         warnings.push('Running worker has no live output in Overview. Intermediate activity is unconfirmed.');
       workers.push({ ...receipt(managed), source: 'overview', taskId: pane.task.id, sessionId: pane.session?.id, status,
         preparation: prep?.status, application: app?.status, cleanup: app?.cleanup,
@@ -321,6 +321,8 @@ async function replay(request, args, key) {
   const { stage, taskId, heartbeatAt, startedAt, endedAt, verification, attempt, preparation, application, changedPaths } = view;
   const warnings = [];
   let status = requestId ? view.status ?? 'unknown' : 'observed';
+  if (requestId && status === 'unavailable') warnings.push('Worker observation unavailable. Do not infer idle.');
+  if (requestId && status === 'unknown') warnings.push('Worker observation unknown. Do not infer idle.');
   if (host && !view.epoch) throw new Failure('Host journal unavailable.');
   if (priorEpoch && priorEpoch !== view.epoch) warnings.push('Host restarted. Unsettled requests from the previous host have unknown outcomes.');
   if (host && view.lost) warnings.push('Host observations were lost. Inspect snapshot.gaps and reconcile state.');

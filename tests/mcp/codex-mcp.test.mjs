@@ -436,6 +436,52 @@ test('follow marks absent live output and never joins a different session', asyn
   assert.equal(result.workers.items[1].summary, 'old');
 });
 
+test('targeted follow isolates another running task while retaining workspace source health and totals', async t => {
+  let unavailable = false;
+  const call = await connect(t, async path => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'kanban') return { selectedWorkspaceId: 'w', tasks: [{ status: 'done' }, { status: 'running' }] };
+    if (path === 'manager/delegation') return { workspaceId: 'w', requests: [
+      { taskId: 'stopped', sessionId: 's1', requestId: 'r1', stage: 'done' },
+      { taskId: 'other', sessionId: 's2', requestId: 'r2', stage: 'running', attemptDetail: 'private other evidence' },
+    ] };
+    return { page: { number: 1, count: 1 }, sources: { codex: unavailable ? 'unavailable' : 'available',
+      worktrees: 'available', observedAt: '2026-12-15T10:00:00Z' }, panes: [
+      { task: { id: 'stopped' }, session: { id: 's1' }, runtime: { snapshot: { status: 'done' } } },
+      { task: { id: 'other' }, session: { id: 's2' }, runtime: { snapshot: { status: 'running' } } },
+    ] };
+  });
+  const read = async taskId => JSON.parse((await call('follow', { taskId })).content[0].text);
+  const stopped = await read('stopped');
+  assert.equal(stopped.status, 'observed');
+  assert.doesNotMatch(JSON.stringify(stopped), /no live output|private other evidence/);
+  assert.deepEqual(stopped.board, { done: 1, running: 1 });
+  assert.deepEqual(stopped.workers.items.map(w => w.taskId), ['stopped']);
+  assert.match((await read('other')).warnings.join(' '), /no live output/);
+  unavailable = true;
+  const degraded = await read('stopped');
+  assert.equal(degraded.status, 'degraded');
+  assert.match(degraded.warnings.join(' '), /Codex workers unavailable/);
+});
+
+test('replay explicitly reports missing and failed observations after the pane disappears', async t => {
+  let status = 'unavailable', stage = 'blocked', preparation;
+  const call = await connect(t, async path => path === 'workspaces' ? { selected: { id: 'w' } } :
+    { workspaceId: 'w', requestId: 'r', status, stage, preparation, events: [], more: false });
+  const read = async () => JSON.parse((await call('events', { workspaceId: 'w', requestId: 'r' })).content[0].text);
+  const missing = await read();
+  assert.equal(missing.status, 'unavailable');
+  assert.match(missing.warnings.join(' '), /unavailable/i);
+  assert.match(missing.warnings.join(' '), /attention/i);
+  status = 'unknown'; stage = 'done';
+  assert.match((await read()).warnings.join(' '), /unknown.*not infer idle/i);
+  status = 'observed'; preparation = 'failed';
+  const failed = await read();
+  assert.equal(failed.status, 'degraded');
+  assert.match(failed.warnings.join(' '), /attention/i);
+  assert.equal(failed.snapshot.preparation, 'failed');
+});
+
 test('Windows discovery ignores the bundled application verifier but rejects another desktop', {
   skip: process.platform !== 'win32',
 }, async t => {
