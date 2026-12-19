@@ -347,6 +347,43 @@ test('delegate identifies the request rules for paths and Git refs before submis
   const tool = (await client.listTools()).tools.find(item => item.name === 'delegate');
   assert.match(tool.inputSchema.properties.ownedPaths.description, /trailing slash/i);
   assert.match(tool.inputSchema.properties.base.description, /refs\/heads/);
+  const fields = tool.inputSchema.properties;
+  for (const [field, length, count] of [['acceptance', 420, 12], ['ownedPaths', 250, 24],
+    ['dependencies', 270, 8], ['uncertainties', 270, 8]]) {
+    assert.equal(fields[field].items.maxLength, length);
+    assert.equal(fields[field].maxItems, count);
+  }
+  assert.match(fields.acceptance.description, /single.line/i);
+  assert.match(fields.acceptance.description, /420/);
+});
+
+test('delegate diagnoses each invalid item without disclosure or a workspace or Activity call', async t => {
+  const paths = [];
+  const call = await connect(t, async path => {
+    paths.push(path);
+    return path === 'workspaces' ? { selected: { id: 'w' } } : { created: { requestId: 'approved-later' } };
+  });
+  const base = { workspaceId: 'w', submissionId: crypto.randomUUID(), repositoryId: 'repo', checkoutId: 'checkout',
+    base: 'refs/heads/main', objective: 'Check the view', ownedPaths: ['tests'], acceptance: ['a'.repeat(420)] };
+  for (const [name, invalid, hint] of [
+    ['acceptance', ['ok', 'private-canary'.padEnd(421, 'x')], /420/],
+    ['acceptance', ['ok', 'private-canary'.padEnd(424, 'x')], /420/],
+    ['acceptance', ['ok', 'private-canary\nsecond'], /single.line/i],
+    ['ownedPaths', ['ok', 'private-canary/../folder'], /relative|segment/i],
+    ['dependencies', ['ok', 'private-canary'.padEnd(271, 'x')], /270/],
+    ['uncertainties', ['ok', 'private-canary'.padEnd(271, 'x')], /270/],
+  ]) {
+    const result = await call('delegate', { ...base, [name]: invalid });
+    assert.equal(result.isError, true);
+    const message = result.content[0].text;
+    assert.ok(message.includes(name));
+    assert.match(message, /\b1\b/); // SDK paths use zero-based indices.
+    assert.match(message, hint);
+    assert.doesNotMatch(message, /private-canary/);
+  }
+  assert.deepEqual(paths, []);
+  assert.ok(!(await call('delegate', base)).isError);
+  assert.deepEqual(paths, ['workspaces', 'manager/delegation']);
 });
 
 test('delegate preserves the exact submission and only requests approval', async t => {

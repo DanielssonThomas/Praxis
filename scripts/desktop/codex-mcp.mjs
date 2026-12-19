@@ -476,14 +476,22 @@ export function createServer(require, open = connectDesktop) {
       if (!result?.requestId) throw new Failure('Missing answer review receipt. Inspect Activity before retrying.');
       return result;
     });
+  const line = limit => z.string().trim().min(1).max(limit).refine(value => !/\p{Cc}|\p{Cf}/u.test(value),
+    'Use a single line without control or formatting characters.');
+  const ownedPath = z.string().min(1).max(250).refine(value =>
+    !/[\u0000-\u001f:\\]/.test(value) && value.split('/').every(part =>
+      part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git'),
+  'Use a repository-relative path with forward slashes and no empty, dot, parent or .git segments.');
+  const notes = z.array(line(270)).max(8).default([]).describe('Up to 8 single-line entries of 1 to 270 characters each.');
   register('delegate', 'Request one prepared worker in Activity. Use IDs from workers and a stable submission UUID. Reuse that UUID on recovery. This does not decide the approval.',
     { workspaceId, submissionId: z.uuid(), repositoryId: z.string(), checkoutId: z.string(),
       base: z.string().describe('Full Git ref such as refs/heads/main, or a full commit hash from the selected checkout.'),
-      objective: z.string().min(1).max(450), acceptance: z.array(z.string()).min(1).max(12),
+      objective: line(450).describe('One line of 1 to 450 characters.'),
+      acceptance: z.array(line(420)).min(1).max(12).describe('Supply 1 to 12 single-line criteria of 1 to 420 characters each.'),
       requiresTerminalGit: z.boolean().optional().describe('Set true for tests or commits. Praxis requires a qualified local terminal and Git before approval. Omit for file-only work.'),
-      ownedPaths: z.array(z.string()).min(1).max(24).describe('Distinct repository-relative files or directories. Use forward slashes, no trailing slash, no .git or parent segments.'),
-      dependencies: z.array(z.string()).default([]),
-      uncertainties: z.array(z.string()).default([]), heldTicket: z.strictObject({ board: z.string(), nativeId: z.string() }).optional() },
+      ownedPaths: z.array(ownedPath).min(1).max(24).refine(paths => new Set(paths).size === paths.length, 'Remove duplicate paths.')
+        .describe('1 to 24 distinct repository-relative files or directories, up to 250 characters each. Use forward slashes, no trailing slash, no .git or parent segments.'),
+      dependencies: notes, uncertainties: notes, heldTicket: z.strictObject({ board: z.string(), nativeId: z.string() }).optional() },
     false, async (request, args) => {
       await check(request, args.workspaceId);
       const result = await request('manager/delegation', { kind: 'create', ...args });
