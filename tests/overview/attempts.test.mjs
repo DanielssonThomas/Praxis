@@ -110,6 +110,25 @@ test("matching titles and unverified or unrelated role attempts never prove a re
   assert.equal((await f.view.list(1, "attention")).counts.attention, 2);
 });
 
+for (const scope of ["task", "session"]) {
+  test("Activity outage keeps new " + scope + " actions visible without reviving the original request", async t => {
+    const f = fixture(t);
+    const success = f.add(1, role(1), true);
+    const subject = { kind: scope, id: scope === "task" ? success.taskId : success.sessionId };
+    const request = (id, target, kind) => f.store.appendEvent({ schemaVersion: 1, id, subject: target,
+      kind: "action.requested", occurredAt: new Date().toISOString(), details: { type: "action_request",
+        actorId: "principal_example", action: { schemaVersion: 1, id: "action_" + id, target, kind } } });
+    request(success.attempt.requestId, { kind: "task", id: success.taskId }, "task.delegate");
+    f.disconnectActivity();
+    assert.equal((await f.view.list(1, "history")).counts.history, 1);
+    request("event_pending", subject, scope === "task" ? "task.delegate" : "session.stop");
+    const attention = await f.view.list(1, "attention");
+    assert.equal(attention.counts.attention, 1);
+    assert.match(attention.panes[0].reason, /Activity/i);
+    assert.equal(attention.panes[0].preference, undefined);
+  });
+}
+
 test("lost Activity reads leave native questions visible and prevent preference changes", async t => {
   const f = fixture(t);
   f.add(1, role(1));

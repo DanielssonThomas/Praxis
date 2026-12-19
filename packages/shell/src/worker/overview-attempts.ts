@@ -63,8 +63,10 @@ export function inspectAttempt(store: OperationalStore, workspaceId: AttemptPref
   // Surface actionable events before ruling out a replacement or a display preference.
   const events = store.eventsFor(sessionId);
   const taskEvents = store.eventsFor(taskId);
-  if (activity && [...events, ...taskEvents].some(event => event.kind === "action.requested" &&
-      !related.some(item => item.requestId === event.id))) return pending("Review the new Activity request.");
+  if ([...events, ...taskEvents].some(event => event.kind === "action.requested" && event.id !== requestId &&
+      !related.some(item => item.requestId === event.id))) {
+    return pending(activity ? "Review the new Activity request." : "Activity is unavailable. Reconnect and check the new request.");
+  }
   for (const event of events) {
     if (event.kind !== "worker.question") continue;
     const reply = lifecycle.latestQuestionReply(event.id);
