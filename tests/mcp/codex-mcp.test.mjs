@@ -146,6 +146,19 @@ test('wrong workspace or unknown routes cannot submit a decision', async t => {
   assert.deepEqual(paths, ['workspaces']);
 });
 
+test('a lost approval response identifies the read-only recovery step without a second write', async () => {
+  let calls = 0;
+  const request = operator(1234, 'private', async () => { calls++; throw Error('private'); });
+  await assert.rejects(request('activity/decision', {
+    requestId: 'event_123', approvalId: 'approval_456', decision: 'approve', returnAfterAcceptance: true,
+  }), error => {
+    assert.match(error.message, /activity\/inspect.*original requestId/i);
+    assert.doesNotMatch(error.message, /private|approval_456/);
+    return true;
+  });
+  assert.equal(calls, 1);
+});
+
 test('operator never follows a redirect or retries a write', async () => {
   let calls = 0;
   const request = operator(1234, 'private', async (url, options) => {
