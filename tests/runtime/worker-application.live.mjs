@@ -250,6 +250,88 @@ test("a full Windows app slot waits and a closed native lease allows the next wo
     }
   });
 
+test("a missing listener and a listener outside the Job are distinct after Windows ownership",
+  { skip, timeout: 25_000 }, async (t) => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-owner-loss-")));
+    t.after(() => rm(root, { force: true, recursive: true, maxRetries: 3 }));
+    const manager = join(root, "fixture.cjs");
+    await writeFile(manager, `
+const { writeFileSync } = require("node:fs");
+const server = require("node:http").createServer((_request, reply) => {
+  reply.setHeader("Connection", "close");
+  reply.end("owned");
+  server.close(() => writeFileSync("released", ""));
+});
+server.listen(Number(process.env.PORT), "127.0.0.1");
+setInterval(() => {}, 1_000);
+`);
+    for (const replace of [false, true]) {
+      const neighbour = createServer((_request, response) => response.end("unrelated"));
+      const bind = async port => {
+        neighbour.listen(port, "127.0.0.1");
+        await once(neighbour, "listening");
+      };
+      await bind(0);
+      const port = neighbour.address().port;
+      await new Promise(resolve => neighbour.close(resolve));
+      const owner = new ApplicationOwner(await installedOwner(), root, {
+        SystemRoot: process.env.SystemRoot, PORT: String(port), HOST: "127.0.0.1",
+      });
+      const path = join(root, "closed-" + replace + ".json");
+      const nonce = "1b138bc8-2bad-4b57-a705-56c56f126d35";
+      const url = "http://127.0.0.1:" + port;
+      try {
+        assert.deepEqual(await owner.send({ command: "register", closure: { path, nonce } }), { state: "registered" });
+        assert.deepEqual(await owner.send({ command: "start", execution: {
+          checkout: root, node: process.execPath, manager, startScript: "start", verifyScript: "verify", port,
+        } }), { state: "started" });
+        await until(async () => (await owner.send({ command: "observe" })).state === "owned", "Missing first listener", 5_000);
+        assert.equal(await (await fetch(url)).text(), "owned");
+        const released = join(root, "released");
+        await until(() => readFile(released).then(() => true, () => false), "Listener never closed", 5_000);
+        await rm(released);
+        if (replace) await bind(port);
+        const reason = replace ? "listener_outside_job" : "listener_missing";
+        assert.deepEqual(await owner.send({ command: "observe" }), { state: "failed", reason });
+      } finally {
+        try {
+          assert.equal(await owner.close(), true);
+          assert.equal(JSON.parse(await readFile(path, "utf8")).nonce, nonce);
+          if (neighbour.listening) assert.equal(await (await fetch(url)).text(), "unrelated");
+        } finally {
+          if (neighbour.listening) await new Promise(resolve => neighbour.close(resolve));
+        }
+      }
+    }
+  });
+
+test("an existing IPv6 listener prevents an ambiguous Windows worker launch",
+  { skip, timeout: 15_000 }, async (t) => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-owner-v6-")));
+    t.after(() => rm(root, { force: true, recursive: true }));
+    const manager = join(root, "fixture.cjs");
+    await writeFile(manager, "process.exit(0);\n");
+    const neighbour = createServer((_request, response) => response.end("unrelated"));
+    neighbour.listen({ port: 0, host: "::1", ipv6Only: true });
+    await once(neighbour, "listening");
+    t.after(() => new Promise(resolve => neighbour.close(resolve)));
+    const port = neighbour.address().port;
+    const owner = new ApplicationOwner(await installedOwner(), root, {
+      SystemRoot: process.env.SystemRoot, PORT: String(port), HOST: "127.0.0.1",
+    });
+    const path = join(root, "closed.json");
+    const nonce = "1b138bc8-2bad-4b57-a705-56c56f126d35";
+    try {
+      assert.deepEqual(await owner.send({ command: "register", closure: { path, nonce } }), { state: "registered" });
+      const reply = await owner.send({ command: "start", execution: {
+        checkout: root, node: process.execPath, manager, startScript: "start", verifyScript: "verify", port,
+      } });
+      assert.deepEqual(reply, { state: "failed", reason: "bind_conflict" });
+    } finally { assert.equal(await owner.close(), true); }
+    assert.equal(JSON.parse(await readFile(path, "utf8")).nonce, nonce);
+    assert.equal(await (await fetch("http://[::1]:" + port)).text(), "unrelated");
+  });
+
 test("an owned startup failure and a foreign port leave the unrelated listener alone",
   { skip, timeout: 45_000 }, async (t) => {
     const fixtureApp = await fixture(t);
@@ -257,7 +339,7 @@ test("an owned startup failure and a foreign port leave the unrelated listener a
     const failed = await fixtureApp.invoke(worker, 1, []);
     assert.equal(failed.status, "failed", JSON.stringify(failed));
     assert.equal(failed.cleanup, "closed");
-    assert.match(failed.detail, /stopped/);
+    assert.equal(failed.detail, "The application exited before opening a listener. Check its build and start script.");
     const helper = new ApplicationOwner(await installedOwner(), worker.path, {
       SystemRoot: process.env.SystemRoot, PORT: String(fixtureApp.neighbourPort), HOST: "127.0.0.1",
     });
@@ -429,7 +511,7 @@ test("the native launcher normalizes benign Windows path spelling before admissi
       const worker = await example.setupWorker("2", "startup-fails");
       const result = await example.invoke(worker, 1, []);
       assert.equal(result.cleanup, "closed");
-      assert.match(result.detail, /stopped/);
+      assert.equal(result.detail, "The application exited before opening a listener. Check its build and start script.");
     } finally {
       process.env.PRAXIS_WORKER_APPLICATION_HELPER = original;
     }

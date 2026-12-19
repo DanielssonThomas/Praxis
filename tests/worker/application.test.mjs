@@ -97,7 +97,7 @@ test("verification preserves native failures and rejects a late launch acknowled
   t.mock.method(performance, "now", () => now);
   await assert.rejects(application.awaitWorkerVerification({ async send() {
     return { state: "failed", reason: "listener_changed" };
-  } }, () => 100, () => {}), { message: "The application listener changed after its native owner was verified." });
+  } }, () => 100, () => {}), { message: "The application listener changed after its native owner was verified. Check which process restarted it." });
   await assert.rejects(application.awaitWorkerVerification({ async send() {
     now = 100;
     return { state: "verifying" };

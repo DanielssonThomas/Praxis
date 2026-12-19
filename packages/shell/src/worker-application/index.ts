@@ -292,18 +292,33 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
     await awaitWorkerReadiness(owner, endpoint, project.application.readyPath, budget, detail => update({ detail }));
     await recheck();
     await browserBinaries?.check();
-    if (!applications.owns(lease, workerId, pid)) throw new Error("The application verification lease was replaced.");
+    const currentOwner = owner;
+    const requireLease = () => {
+      if (!applications.owns(lease, workerId, pid)) throw new ReportedFailure("The application verification lease was replaced.");
+    };
+    const confirmOwner = async (expected: "owned" | "verified") => {
+      requireLease();
+      const observed = await currentOwner.send({ command: "observe" });
+      if (observed.state === "failed") throw phaseFailure(observed.reason);
+      if (observed.state !== expected) throw new ReportedFailure(expected === "owned"
+        ? "The interactive preview lost its application owner."
+        : "The completed result no longer matches the exact owned application.");
+      requireLease();
+    };
+    requireLease();
     if (options.preview) {
       budget(60_000);
       const { signal, ready } = options.preview;
-      if (!signal.aborted) ready(endpoint);
+      if (!signal.aborted) {
+        await confirmOwner("owned");
+        budget(60_000);
+        if (!signal.aborted) ready(endpoint);
+      }
       while (!signal.aborted) {
         await delay(2_000, undefined, { signal }).catch(() => undefined);
         if (signal.aborted) break;
         await recheck();
-        if (!applications.owns(lease, workerId, pid) || (await owner.send({ command: "observe" })).state !== "owned") {
-          throw new ReportedFailure("The interactive preview lost its application owner.");
-        }
+        await confirmOwner("owned");
       }
     } else {
       const checkDeadline = await awaitWorkerVerification(owner, budget, () =>
@@ -311,9 +326,7 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
       await recheck();
       await browserBinaries?.check();
       checkDeadline();
-      if (!applications.owns(lease, workerId, pid) || (await owner.send({ command: "observe" })).state !== "verified") {
-        throw new ReportedFailure("The completed result no longer matches the exact owned application.");
-      }
+      await confirmOwner("verified");
       checkDeadline();
     }
     state = { ...state, status: "passed", detail: options.preview ? "The interactive preview closed." : stage === "pre_assignment"

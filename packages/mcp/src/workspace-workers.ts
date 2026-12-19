@@ -115,7 +115,7 @@ export const startupFailures = {
   missing: "The verified application is no longer listening. Check its startup and process lifetime.",
   outside: "The listener is now outside the worker job. Review the application process tree before retrying.",
   conflict: "Multiple listeners or an address conflict prevent confirming the local endpoint. Check the bind address.",
-  changed: "The application listener changed after verification. Review the process that restarted it.",
+  changed: "The application listener changed after its native owner was verified. Check which process restarted it.",
   ownership: "Praxis could not verify the application listener's native owner. Check local process access.",
   liveness: "Praxis could not confirm whether the application is running. Check local process access.",
   build: "The application exited before opening a listener. Check its build and start script.",

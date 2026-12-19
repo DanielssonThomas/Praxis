@@ -13,6 +13,18 @@ pub(super) enum Binding {
     OutsideJob,
 }
 
+// Each owner table is a DWORD count followed by fixed-size DWORD-aligned
+// records. Never interpret a partial or inconsistent snapshot as a free port.
+pub(super) fn rows(data: &[u32], width: usize) -> io::Result<std::slice::ChunksExact<'_, u32>> {
+    let bad = || io::Error::other("the listener table is incomplete");
+    let (count, records) = data.split_first().ok_or_else(bad)?;
+    if width == 0 {
+        return Err(bad());
+    }
+    let size = (*count as usize).checked_mul(width).ok_or_else(bad)?;
+    Ok(records.get(..size).ok_or_else(bad)?.chunks_exact(width))
+}
+
 pub(super) fn vacant(binding: io::Result<Binding>) -> Result<(), &'static str> {
     match binding.map_err(|_| "listener_unverified")? {
         Binding::Pending => Ok(()),
@@ -56,6 +68,22 @@ mod tests {
     use super::*;
 
     const OWNER: Listener = Listener { pid: 7, start: 17 };
+
+    #[test]
+    fn both_table_widths_require_all_reported_rows() {
+        for width in [6, 14] {
+            let mut table = vec![0; 1 + width * 2];
+            assert_eq!(rows(&table, width).unwrap().len(), 0);
+            table[0] = 2;
+            assert_eq!(rows(&table, width).unwrap().len(), 2);
+            table.pop();
+            assert!(rows(&table, width).is_err());
+            table[0] = u32::MAX;
+            assert!(rows(&table, width).is_err());
+        }
+        assert!(rows(&[], 6).is_err());
+        assert!(rows(&[1], 0).is_err());
+    }
 
     #[test]
     fn only_a_confirmed_free_port_can_start() {
