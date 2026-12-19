@@ -1119,6 +1119,64 @@ function collaborationPlan(f) {
   };
 }
 
+test("invalid delegation scope explains the field without persisting or consuming the submission", { timeout: 30_000 }, async (t) => {
+  const f = await fixture(t);
+  await mkdir(join(f.repository, "valid-directory"));
+  assert.equal((await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name })).status, 200);
+  assert.equal((await f.request({ kind: "select_collaboration", workspaceId: f.workspaceId, enabled: true, capacity: 2 })).status, 200);
+  const plan = collaborationPlan(f);
+  const cases = [
+    ["create ownedPaths", { ...f.payload, ownedPaths: ["valid-directory/"] }, [/ownedPaths/i, /trailing|ending/i, /slash|\//i]],
+    ["create base", { ...f.payload, submissionId: randomUUID(), base: "trunk" }, [/base/i, /refs\/heads/i]],
+    ["create objective", { ...f.payload, submissionId: randomUUID(), objective: "private-fixture-" + "x".repeat(451) }, [/objective/i, /450/i]],
+    ["create workspace", { ...f.payload, submissionId: randomUUID(), workspaceId: undefined }, [/workspace/i]],
+    ["no paths", { ...f.payload, submissionId: randomUUID(), ownedPaths: [] }, [/ownedPaths/i, /24/]],
+    ["repeated path", { ...f.payload, submissionId: randomUUID(), ownedPaths: ["same", "same"] }, [/distinct/i, /ownedPaths/i]],
+    ["reserved path", { ...f.payload, submissionId: randomUUID(), ownedPaths: ["private-fixture/.git/config"] }, [/ownedPaths/i, /\.git/]],
+    ["unknown field", { ...f.payload, submissionId: randomUUID(), "private-fixture": "unknown" }, [/unsupported/i]],
+    ["collaboration ownedPaths", { ...plan, workers: [{ ...plan.workers[0], ownedPaths: ["valid-directory/"] }, plan.workers[1]] }, [/ownedPaths/i, /trailing|ending/i, /slash|\//i]],
+    ["collaboration base", { ...plan, submissionId: randomUUID(), base: "trunk" }, [/base/i, /refs\/heads/i]],
+    ["collaboration second worker", { ...plan, workers: [plan.workers[0], { ...plan.workers[1], ownedPaths: [] }] },
+      [/worker 2/i, /ownedPaths/i, /6/]],
+    ["collaboration objective", { ...plan, submissionId: randomUUID(), objective: "private-fixture-" + "x".repeat(451) }, [/objective/i, /450/i]],
+    ["collaboration workspace", { ...plan, submissionId: randomUUID(), workspaceId: undefined }, [/workspace/i]],
+  ];
+  const db = new DatabaseSync(f.database);
+  const counts = () => Object.fromEntries(["operational_records", "manager_delegation", "manager_collaboration", "worker_worktree"]
+    .map(table => [table, db.prepare(`SELECT count(*) AS count FROM ${table}`).get().count]));
+  try {
+    const before = counts();
+    const worktrees = (await f.git("worktree", "list", "--porcelain")).stdout;
+    const responses = [];
+    for (const [name, input, patterns] of cases) {
+      const response = await f.request(input);
+      responses.push({ name, patterns, response });
+      assert.equal(response.status, 400, name);
+      assert.deepEqual(counts(), before, `${name} must not persist a task, approval, plan, or checkout`);
+      assert.deepEqual(await f.approvals.list(), []);
+      assert.equal(f.board.submissions.length, 0);
+      assert.equal((await f.git("worktree", "list", "--porcelain")).stdout, worktrees);
+    }
+    const corrected = { ...cases[0][1], ownedPaths: ["valid-directory"] };
+    const first = await f.request(corrected);
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    const replay = await f.request(corrected);
+    assert.equal(replay.status, 200);
+    assert.deepEqual(replay.body.created, first.body.created);
+    assert.equal((await f.approvals.list()).length, 1);
+    assert.equal((await f.approvals.inspect(first.body.created.requestId)).state, "attention");
+    assert.equal(f.store.eventsOfKind("action.requested").length, 1);
+    assert.equal(f.board.submissions.length, 0);
+
+    for (const { name, patterns, response } of responses) {
+      await t.test(name, () => {
+        assert.doesNotMatch(response.body.error, /private-fixture/i);
+        for (const pattern of patterns) assert.match(response.body.error, pattern);
+      });
+    }
+  } finally { db.close(); }
+});
+
 test("Manager collaboration defaults off and admits only explicitly scoped plans", { timeout: 15_000 }, async (t) => {
   const f = await fixture(t);
   assert.equal((await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name })).status, 200);
