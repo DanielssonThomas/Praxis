@@ -162,6 +162,11 @@ export class ApprovalService {
     const grants = await this.#grants();
     this.#requireVisible(request);
     if (parsed.data.decision === "deny") {
+      try { this.#requireUnexpired(review); }
+      catch (error) {
+        this.#invalidate(request, review, error);
+        throw error;
+      }
       this.#claim(request, { ...decision, kind: "deny" });
     } else {
       try {

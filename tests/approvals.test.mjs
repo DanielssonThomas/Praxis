@@ -229,6 +229,51 @@ test("a restricted card retains its request identity from processing to attentio
   assert.equal(calls.length, 1);
 });
 
+test("a denial at the expiry boundary preserves the expired receipt across restart", async t => {
+  const { service, request, time, open, calls } = fixture(t);
+  const approval = service();
+  const exact = await approval.inspect(request("late_denial").id);
+  time.now = Date.parse(exact.expiresAt);
+  await assert.rejects(approval.decide(decision(exact, "deny")), { code: "expired" });
+  const reopened = service(open());
+  assert.equal((await reopened.inspect(exact.requestId)).state, "expired");
+  await assert.rejects(reopened.decide(decision(exact, "approve")), { code: "expired" });
+  await assert.rejects(reopened.decide(decision(exact, "deny")), { code: "expired" });
+  assert.deepEqual(calls, []);
+});
+
+test("the HTTP Activity owner refuses expired denial without overwriting the review", async t => {
+  const { database, directory, grants, request, service, time } = fixture(t);
+  time.now = Date.now() - 600_000;
+  const review = await service().inspect(request("http_expired").id);
+  const token = "local-http-expiry-operator-" + "x".repeat(20);
+  const file = join(directory, "authority.json");
+  writeFileSync(file, JSON.stringify({ schemaVersion: 1, database, grants }));
+  const environment = { PRAXIS_OPERATOR_TOKEN_DIGEST: createHash("sha256").update(token).digest("hex"),
+    PRAXIS_MCP_CONFIG_FILE: file, PRAXIS_HERMES_ORIGIN: "http://127.0.0.1:9/p/praxis-manager",
+    PRAXIS_HERMES_API_KEY: "synthetic-fixture-key" };
+  const previous = Object.entries(environment).map(([key]) => [key, process.env[key]]);
+  let routes;
+  try { Object.assign(process.env, environment); routes = await approvalRoutesFromEnv(); }
+  finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+  const server = createServer(routes.serve).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + server.address().port;
+  try {
+    const response = await fetch(origin + "/api/activity/decision", { method: "POST",
+      headers: { origin, authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify(decision(review, "deny")) });
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).code, "expired");
+    assert.equal((await routes.list()).find(item => item.requestId === review.requestId).state, "expired");
+  } finally { await routes.close(); await new Promise(resolve => server.close(resolve)); }
+});
+
 test("denial, expired approval and live grant replacement cannot execute native stop", async (t) => {
   const { service, request, calls, grants, time } = fixture(t);
   const approval = service();
