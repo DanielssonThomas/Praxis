@@ -49,6 +49,8 @@ async function cleanupFixture(t, permanent) {
   const assignment = await executor.createAssignment({ task, session,
     brief: { id: task.id, ownedPaths: ["fixture"], policy: { profiles: [] }, requiredCapabilities: [],
       limits: { timeoutMs: 12000, maxAttempts: 1, maxConcurrency: 1 } } });
+  const first = executor.inspectAssignment(assignment);
+  assert.equal(first.snapshot.status, "stopping", "a fast exit cannot settle before cleanup is known");
   const result = await executor.waitAssignment(assignment);
   assert.deepEqual(executor.inspectAssignment(assignment), result);
   const workspace = executor.workspaceFor(assignment);
