@@ -59,6 +59,9 @@ export function operator(port, token, send = fetch) {
     } catch {
       if (route === 'activity/decision')
         throw new Failure('Decision outcome unconfirmed. Use activity/inspect with the original requestId. Do not send a second decision.');
+      if (route === 'manager/turn' && body?.turnId && !body.intent) {
+        throw new Failure('Manager response unavailable. Use manager_turn_status with the original turn ID before retrying. Outcome unconfirmed.');
+      }
       throw new Failure(route + ' unavailable. Inspect current state before retrying. Outcome unconfirmed.');
     }
     const type = response.headers.get('content-type') ?? '';
@@ -141,6 +144,23 @@ function page(value, offset, limit) {
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, Array.isArray(v) ? slice(v) : v]));
 }
 
+function healthCheck({ id, state, checkedAt, observedAt }) {
+  const check = { id, state, ...(Number.isSafeInteger(checkedAt) && { checkedAt }),
+    ...(Number.isSafeInteger(observedAt) && { observedAt }) };
+  if (state === 'unverified') {
+    if (id === 'provider') return { ...check, evidence: 'The host checked Manager configuration only.',
+      nextAction: 'Open Setup and test the provider connection. Worker activity cannot verify sign-in.' };
+    if (id === 'worktrees') return { ...check, evidence: 'The selected workspace and board are readable.',
+      nextAction: 'Use workers to check the preparation result for the exact checkout.' };
+    if (id === 'repositories') return { ...check, evidence: 'More than 24 checkouts exceed the inspection limit.',
+      nextAction: 'Review the registered repository and checkout selected for this assignment.' };
+  }
+  if (state === 'unavailable' && id === 'manager') return { ...check,
+    evidence: 'The host could not confirm Manager connectivity during this check.',
+    nextAction: 'Recheck the Manager connection and inspect existing turns before retrying.' };
+  return check;
+}
+
 async function snapshot(request) {
   const errors = {};
   async function source(path, body) {
@@ -155,17 +175,18 @@ async function snapshot(request) {
   if (manager && manager.workspaceId !== workspaceId || log && log.workspaceId !== workspaceId) {
     throw new Failure('Workspace changed during observation. Refresh state.');
   }
-  const checks = health?.checks?.map(({ id, state }) => ({ id, state }));
+  const checks = health?.checks?.map(healthCheck);
   const counts = (items, field) => items ? Object.fromEntries(Object.entries(Object.groupBy(items, i => i[field]))
     .map(([k, v]) => [k, v.length])) : null;
-  const requests = manager?.requests?.map(({ requestId, taskId, stage, retention, approvalReason, result }) =>
-    ({ requestId, taskId, stage, retention, verification: result?.status, reason: approvalReason ?? result?.detail }));
+  const requests = manager?.requests?.map(({ requestId, taskId, stage, retention, attemptDetail, approvalReason, result }) =>
+    ({ requestId, taskId, stage, retention, verification: result?.status, reason: attemptDetail?.slice(0, 900) ?? approvalReason ?? result?.detail }));
   const operations = log?.operations?.map(({ sequence, operationId, kind, stage, attempt, nextAction, impact }) =>
     ({ sequence, operationId, kind, stage, attempt, nextAction, impact }));
   const decisions = activity?.map(({ requestId, state, native }) => ({ requestId, state, status: native?.status }));
   if (!requests || !checks || !decisions || !operations) errors.snapshot = 'Missing app observations. Do not infer idle.';
   if (manager && manager.availability !== 'ready') errors.delegation = manager.availability ?? 'unavailable';
-  const observation = { workspaceId, host, checks, availability: manager?.availability, errors, requests, decisions, operations };
+  const observation = { workspaceId, host, checks: checks?.map(({ checkedAt, ...facts }) => facts),
+    availability: manager?.availability, errors, requests, decisions, operations };
   const fingerprint = createHash('sha256').update(JSON.stringify(observation)).digest('hex');
   return { fingerprint, observedAt: new Date().toISOString(), workspaceId, host, checks, errors,
     status: Object.keys(errors).length || checks?.some(c => c.state !== 'ready') ? 'degraded' : 'observed',
@@ -220,7 +241,7 @@ async function follow(request, args) {
       const prep = pane.worktree?.projectReadiness;
       const app = prep?.application;
       const failed = ['failed', 'interrupted'].includes(prep?.status);
-      const detail = (failed && (app?.status === 'failed' || app?.status === 'interrupted') ? app.detail : undefined)
+      const detail = managed?.attemptDetail ?? (failed && (app?.status === 'failed' || app?.status === 'interrupted') ? app.detail : undefined)
         ?? (failed ? prep.detail : undefined) ?? managed?.approvalReason ?? current?.output?.reason
         ?? current?.output?.text ?? pane.runtime?.reason;
       if (status === 'running' && !current?.output?.text)
@@ -246,7 +267,7 @@ async function follow(request, args) {
       if (selected.some(row => row.requestId === item.requestId)) continue;
       warnings.push('Attempt absent from Overview. Showing a Manager receipt without live output.');
       selected.push({ ...receipt(item), source: 'manager', taskId: item.taskId, sessionId: item.sessionId,
-        status: item.stage, reason: item.approvalReason?.slice(0, 360) ?? item.result?.detail?.slice(0, 360) });
+        status: item.stage, reason: item.attemptDetail?.slice(0, 900) ?? item.approvalReason?.slice(0, 360) ?? item.result?.detail?.slice(0, 360) });
     }
     if (!selected.length) warnings.push('Task absent from Overview and recent Manager attempts. Check Activity.');
   }
@@ -333,7 +354,7 @@ async function replay(request, args, key) {
   return { workspaceId, requestId, operationId, taskId, runId: view.runId, observedAt: new Date().toISOString(),
     status, warnings, gap, events, more: view.more, cursor: position + '.' + sign(position),
     snapshot: requestId ? { stage, startedAt, heartbeatAt, endedAt, preparation, application, verification, attempt, changedPaths,
-      transitions: view.transitions, truncated: view.truncated }
+      reason: view.attemptDetail?.slice(0, 900), transitions: view.transitions, truncated: view.truncated }
       : host ? { epoch: view.epoch, lost: view.lost, durability: view.durability, unscoped: view.unscoped,
         truncated: view.truncated, gaps: view.gaps?.map(({ operationId, epoch, at, service, method, phase, outcome, httpStatus, category }) =>
           ({ operationId, epoch, at, service, method, phase, outcome, httpStatus,
@@ -391,6 +412,14 @@ export function createServer(require, open = connectDesktop) {
   register('operations', 'Read recent Activity operations, optionally filtered by operation ID.',
     { operationId: z.string().optional(), ...pagination }, true, async (request, args) =>
       page(await request('activity/operations', { operationId: args.operationId }), args.offset, args.limit));
+  register('manager_turn_status', 'Inspect one regular Manager turn after disconnect without resubmitting. For slow operations use returnAfterAcceptance true in the original manager/turn input and keep the turnId.',
+    { workspaceId, turnId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/) }, true, async (request, args) => {
+      await check(request, args.workspaceId);
+      const result = await request('manager/turn', { kind: 'inspect_turn', turnId: args.turnId });
+      await check(request, args.workspaceId);
+      if (result?.turnId !== args.turnId || !result.status) throw new Failure('No matching Manager turn receipt. Check the original workspace and turn ID.');
+      return result;
+    });
   register('workers', 'Refresh the 30 latest individual prepared worker results. Returns workspace, profile, checkouts, request IDs, stages and verification. Filter by exact taskId.',
     { ...pagination, taskId: z.string().optional() }, true, async (request, args) => {
       const result = await request('manager/delegation', { kind: 'list' });
@@ -405,6 +434,7 @@ export function createServer(require, open = connectDesktop) {
   register('delegate', 'Request one prepared worker in Activity. Use IDs from workers and a stable submission UUID. Reuse that UUID on recovery. This does not decide the approval.',
     { workspaceId, submissionId: z.uuid(), repositoryId: z.string(), checkoutId: z.string(), base: z.string(),
       objective: z.string().min(1).max(450), acceptance: z.array(z.string()).min(1).max(12),
+      requiresTerminalGit: z.boolean().optional().describe('Set true for tests or commits. Praxis requires a qualified local terminal and Git before approval. Omit for file-only work.'),
       ownedPaths: z.array(z.string()).min(1).max(24), dependencies: z.array(z.string()).default([]),
       uncertainties: z.array(z.string()).default([]), heldTicket: z.strictObject({ board: z.string(), nativeId: z.string() }).optional() },
     false, async (request, args) => {
