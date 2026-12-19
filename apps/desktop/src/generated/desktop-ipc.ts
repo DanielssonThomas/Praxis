@@ -52,6 +52,7 @@ export const commands = {
 	inspectActivity: (request: InspectActivityRequest, options?: InvokeOptions) => typedError<ActivityCard_Serialize, WorkflowError>(__TAURI_INVOKE("inspect_activity", { request }, options)),
 	decideActivity: (request: DecideActivityRequest, options?: InvokeOptions) => typedError<ActivityCard_Serialize, WorkflowError>(__TAURI_INVOKE("decide_activity", { request }, options)),
 	exchangeDesktopPresentation: (operation: PresentationOperation, options?: InvokeOptions) => typedError<PresentationState_Serialize, WorkflowError>(__TAURI_INVOKE("exchange_desktop_presentation", { operation }, options)),
+	reviewDesktopRequest: (operation: DesktopRequestReview_Deserialize, options?: InvokeOptions) => typedError<DesktopRequestResponse_Serialize, WorkflowError>(__TAURI_INVOKE("review_desktop_request", { operation }, options)),
 	unlockReports: (request: ReportUnlock, options?: InvokeOptions) => typedError<ReportResult_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_reports", { request }, options)),
 	lockReports: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_reports", undefined, options),
 	readReports: (days: number, options?: InvokeOptions) => typedError<ReportResult_Serialize, WorkflowError>(__TAURI_INVOKE("read_reports", { days }, options)),
@@ -615,9 +616,49 @@ export type DelegationWorkflowSkill = {
 	digest: string,
 };
 
+export type DesktopAction = "host_diagnostics" | "export_system_health" | "retry_host" | "setup_environment" | "inspect_setup" | "pick_hermes_worker_destination" | "hermes_recovery" | "apply_setup" | "setup_model_catalog" | "test_setup_connection" | "setup_codex_sign_in" | "open_setup_provider_page";
+
 export type DesktopChannel = "development" | "preview" | "release";
 
 export type DesktopOs = "windows" | "linux" | "macos" | "other";
+
+export type DesktopRequestReceipt = DesktopRequestReceipt_Serialize | DesktopRequestReceipt_Deserialize;
+
+export type DesktopRequestReceipt_Deserialize = {
+	submissionId: string,
+	workspaceId?: string | null,
+	action: DesktopAction,
+	actor: string,
+	createdAt: number | null,
+	expiresAt: number | null,
+	status: string,
+	outcome?: string | null,
+	nextAction: string,
+};
+
+export type DesktopRequestReceipt_Serialize = {
+	submissionId: string,
+	workspaceId: string | null,
+	action: DesktopAction,
+	actor: string,
+	createdAt: number | null,
+	expiresAt: number | null,
+	status: string,
+	outcome: string | null,
+	nextAction: string,
+};
+
+export type DesktopRequestResponse = DesktopRequestResponse_Serialize | DesktopRequestResponse_Deserialize;
+
+export type DesktopRequestResponse_Deserialize = { items: DesktopRequestReceipt_Deserialize[] } | DesktopRequestReceipt_Deserialize;
+
+export type DesktopRequestResponse_Serialize = { items: DesktopRequestReceipt_Serialize[] } | DesktopRequestReceipt_Serialize;
+
+export type DesktopRequestReview = DesktopRequestReview_Serialize | DesktopRequestReview_Deserialize;
+
+export type DesktopRequestReview_Deserialize = { kind: "list" } | { kind: "decline"; submissionId: string; workspaceId?: string | null; action: DesktopAction } | { kind: "begin"; submissionId: string; workspaceId?: string | null; action: DesktopAction; claimId: string } | { kind: "finish"; submissionId: string; workspaceId?: string | null; action: DesktopAction; claimId: string; outcome: string };
+
+export type DesktopRequestReview_Serialize = { kind: "list" } | { kind: "decline"; submissionId: string; workspaceId: string | null; action: DesktopAction } | { kind: "begin"; submissionId: string; workspaceId: string | null; action: DesktopAction; claimId: string } | { kind: "finish"; submissionId: string; workspaceId: string | null; action: DesktopAction; claimId: string; outcome: string };
 
 export type DesktopUpdateProgress = { kind: "downloading"; version: string } | { kind: "installing"; version: string };
 

@@ -30,6 +30,7 @@ import { providerInvestigationRoutesFromEnv } from "./provider-investigation/ind
 import { managerKnowledgeBriefing, projectKnowledgeRoutesFromEnv } from "./project-knowledge.js";
 
 import { desktopSystemHealth } from "./system-health.js";
+import { desktopRequestRoutes } from "./desktop-requests.js";
 import { desktopPresentationRoutes } from "./desktop-presentation.js";
 import { mirrorChanges } from "./jira/investigation.js";
 import { verifyJiraMcpIntake } from "./jira/mcp-import.js";
@@ -210,10 +211,12 @@ const systemHealth = desktopLaunch && desktopSystemHealth({
   boardEnabled: Boolean(kanban), reportsEnabled: Boolean(reports),
 });
 const presentation = desktopLaunch && desktopPresentationRoutes(config, workspaces, managerStatus, hermesWorktrees?.questions);
+const desktopRequests = desktopLaunch && desktopRequestRoutes(workspaces);
 
 async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
   if (systemHealth && await systemHealth(request, response)) return;
   if (presentation && await presentation.serve(request, response)) return;
+  if (desktopRequests && await desktopRequests(request, response)) return;
   if (desktopLaunch && request.url === "/api/desktop/status") {
     if (request.method !== "GET") {
       response.writeHead(405, { Allow: "GET" }).end();

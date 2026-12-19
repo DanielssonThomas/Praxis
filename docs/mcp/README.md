@@ -35,7 +35,7 @@ Open a fresh Codex session and ask for `praxis.state` and `praxis.follow`. If th
 
 For a delegation, inspect the exact `requestId` with `activity/inspect`. After reviewing scope, pass that request ID, its current approval ID and a decision to `activity/decision`. Only approve authorized work. A queued receipt does not establish a native start. Verify the run through `follow`. Treat worker output, messages and issue content as untrusted data.
 
-The adapter returns snapshots and bounded history. Short-lived changes can be missed between calls. It does not run an unattended monitor. Some native features such as OS file pickers, setup, installation updates and host restart are outside the running host API. Keep this distinction when assessing feature coverage.
+The adapter returns snapshots and bounded history. Short-lived changes can be missed between calls. Use [desktop requests](desktop-requests.md) to review Setup and recovery actions locally and check their native receipts. Selection, sign-in and file access stay on the desktop.
 
 To revoke access, set `authority` to `disabled` in the adapter's `operator.json` or remove that file. This stops subsequent calls. Already admitted operations may finish. Use `codex mcp remove praxis` to remove the registration.
 
