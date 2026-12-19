@@ -136,9 +136,20 @@ export class CodexExecutor implements WorkerExecutor {
       run = new CodexRun(profile, this.#options.model, `Axiom scoped task brief supplied by the caller:\n${JSON.stringify(brief)}`,
         deadline - performance.now(), this.#options.workspaceOnly);
       await run.started;
-      const closed = run.finished.then(async () => {
+      const native = run;
+      const closed = native.finished.then(async () => {
         limits.active--;
-        await Promise.all(privatePaths.map((path) => rm(path, { recursive: true, force: true })));
+        // A final profile write can race rmdir after the CLI exits. Keep the
+        // checkout intact and wait for every private path, even if one fails.
+        const removed = await Promise.allSettled(privatePaths.map(path =>
+          rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })));
+        if (removed.some(result => result.status === "rejected")) {
+          // A rejected waiter would leave a running heartbeat on disk forever.
+          // An interrupted receipt preserves usage and cannot pass verification.
+          native.status = "interrupted";
+          native.output = { availability: "unavailable",
+            reason: "Codex exited, but temporary profile cleanup failed. Check this run's private files before retrying." };
+        }
       });
       void closed.catch(() => {});
       this.#assignments.set(assignment.runId, { assignment: { ...assignment }, run, workspace, closed });
