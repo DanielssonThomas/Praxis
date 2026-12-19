@@ -91,6 +91,26 @@ async function openOverview(t, viewport, observation, count, pages) {
   return page;
 }
 
+test("Overview suspends periodic reads while hidden and refreshes on return", async t => {
+  const page = await openOverview(t, { width: 900, height: 700 }, "overview-background", 1);
+  await page.clock.install();
+  await page.reload();
+  await workers(page).first().waitFor();
+  const reads = () => page.evaluate(() => window.overviewFixture.readPages.length);
+  const visibility = state => page.evaluate(state => {
+    Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, state);
+  await visibility("hidden");
+  const count = await reads();
+  await page.clock.fastForward(5_000);
+  assert.equal(await reads(), count);
+  await visibility("visible");
+  assert.equal(await reads(), count + 1);
+  await page.clock.fastForward(1_100);
+  assert.equal(await reads(), count + 2);
+});
+
 test("Overview separates active, attention and history before paging and refreshes counts", async t => {
   const counts = { active: 0, attention: 11, history: 1 };
   const empty = { ...projection(0), counts };

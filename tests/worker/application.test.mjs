@@ -12,6 +12,47 @@ import { awaitWorkerReadiness } from "../../packages/shell/dist/worker-applicati
 import * as application from "../../packages/shell/dist/worker-application/index.js";
 import { preparationFailure } from "../../packages/shell/dist/hermes-worktrees.js";
 import { preparationFailureReason } from "@praxis/mcp";
+import { PreparationDeadlineExceeded } from "../../packages/shell/dist/project-preparation/project.js";
+
+test("the parent can expire while waiting for a verification receipt or listener", async t => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const budget = cap => {
+    if (now >= 10) throw new PreparationDeadlineExceeded();
+    return Math.min(10 - now, cap);
+  };
+  await assert.rejects(application.awaitWorkerVerification({ async send(request) {
+    if (request.command === "verify") return { state: "verifying" };
+    now = 20;
+    return { state: "verified" };
+  } }, budget, () => {}), PreparationDeadlineExceeded);
+  now = 0;
+  await assert.rejects(awaitWorkerReadiness({ async send() {
+    now = 20;
+    return { state: "waiting" };
+  } }, "http://127.0.0.1:8000", "/", budget, () => {}), PreparationDeadlineExceeded);
+});
+
+test("only a confirmed preparation deadline is reported without changing ownership or leaking raw detail", async () => {
+  const { confirmedStartupTimeout } = await import("@praxis/mcp");
+  const detail = new PreparationDeadlineExceeded().message;
+  const application = { stage: "pre_assignment", status: "failed", detail, cleanup: "closed" };
+  const ready = { status: "failed", phases: [{ id: "install", status: "completed", detail: "private step" }], application };
+  const record = { dispatch: "unsubmitted", preparation: "interrupted", projectReadiness: ready };
+  assert.match(preparationFailureReason(record), /not been submitted.*preparation reached its deadline.*install.*fresh checkout/i);
+  assert.doesNotMatch(preparationFailureReason(record), /private|startup timed out/i);
+  assert.equal(confirmedStartupTimeout(ready), false);
+  assert.equal(preparationFailure(ready).code, "invalidated");
+  assert.match(preparationFailure(ready).message, /preparation reached its deadline/i);
+  assert.equal(preparationFailure({ status: "failed", detail }).code, "invalidated");
+  application.cleanup = "unverified";
+  assert.match(preparationFailureReason(record), /cleanup is unverified/i);
+  assert.equal(preparationFailure(ready).code, undefined);
+  application.cleanup = "closed";
+  application.detail += " private";
+  assert.doesNotMatch(preparationFailureReason(record), /deadline|private/i);
+  assert.equal(preparationFailure(ready).code, undefined);
+});
 
 test("verification checks the parent budget before sending verify", async () => {
   const commands = [];

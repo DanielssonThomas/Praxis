@@ -1,4 +1,5 @@
 import { parse } from "yaml";
+import { preparationDeadlineMessage } from "@praxis/mcp";
 import { z } from "zod";
 import { join } from "node:path";
 import { readGitMetadata } from "../git-layout.js";
@@ -33,7 +34,7 @@ const declaration = z.object({
 
 export class PreparationUnavailable extends Error {}
 export class PreparationDeadlineExceeded extends Error {
-  constructor() { super("The project preparation reached its deadline."); }
+  constructor() { super(preparationDeadlineMessage); }
 }
 
 function missingFile(error: unknown) {

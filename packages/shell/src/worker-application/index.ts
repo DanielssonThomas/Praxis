@@ -95,6 +95,8 @@ export async function awaitWorkerReadiness(owner: Pick<ApplicationOwner, "send">
     const remaining = deadline - performance.now();
     if (remaining > 0) await delay(Math.min(100, remaining));
   }
+  // The parent can expire while a listener or HTTP probe is in flight.
+  budget(60_000);
   throw new ReportedFailure(startupTimeouts[phase]);
 }
 
@@ -102,7 +104,10 @@ export async function awaitWorkerVerification(owner: Pick<ApplicationOwner, "sen
     progress: () => void) {
   const deadline = performance.now() + budget(60_000);
   const checkDeadline = () => {
-    if (performance.now() >= deadline) throw new ReportedFailure("The declared verification script ran out of time.");
+    if (performance.now() >= deadline) {
+      budget(60_000);
+      throw new ReportedFailure("The declared verification script ran out of time.");
+    }
   };
   checkDeadline();
   const launched = await owner.send({ command: "verify" });
@@ -207,6 +212,7 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
     update({ status: "waiting_capacity", inputDigest, detail: "Waiting for an application and verification slot." });
     for (;;) {
       const current = await recheck();
+      budget(55_000);
       reserved = applications.reserve({ id: lease, workerId, revision: current.revision, sourceIdentity, inputDigest }, capacity);
       if (reserved) break;
       if (performance.now() >= expires) throw new ReportedFailure("Application verification capacity stayed full.");
@@ -247,6 +253,7 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
       await browserBinaries.check();
     }
     await recheck();
+    budget(60_000);
     const env = preparationEnvironment(checkout, workspace, temporary);
     owner = new ApplicationOwner(executable, checkout, {
       ...env, HOST: "127.0.0.1", PORT: String(port),
@@ -260,6 +267,7 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
         !applications.bind(lease, pid, closure)) {
       throw new Error("The native owner could not be bound to its durable lease.");
     }
+    budget(60_000);
     const start = await owner.send({ command: "start", execution: {
       checkout, node: process.execPath, manager: project.tool, startScript: project.application.start, verifyScript: project.verify, port,
     } });

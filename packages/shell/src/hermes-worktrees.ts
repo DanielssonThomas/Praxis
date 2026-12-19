@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
+import { setImmediate as yieldToHost } from "node:timers/promises";
 import { ApprovalError } from "@praxis/approvals";
 import type { ApprovalActivity, TaskDelegation } from "@praxis/approvals";
 import { contractVersion, eventIdSchema, eventSchema, sessionIdSchema, taskIdSchema, workspaceIdSchema } from "@praxis/contracts";
@@ -202,14 +203,27 @@ export class HermesWorktreeService implements TaskDelegation {
   }
 
   /** Headless accounting only: no dispatch, verification or checkout cleanup. */
-  collectCompletionActuals() {
-    for (const { record } of this.lifecycle.list()) {
-      if (!record.native || record.board !== this.board.worktreeBoard) continue;
-      const observed = this.board.observePreparedWorktrees([scope(record)]).get(record.id);
-      if (!observed?.board || observed.taskId !== record.native.taskId) continue;
-      for (const { heartbeatAt: _heartbeat, ...interval } of observed.attempts ?? []) {
-        this.store.completionActuals.observe({ schemaVersion: 1, runtime: "hermes", taskId: record.taskId, sessionId: record.sessionId,
-          ticket: { board: observed.board, cardId: observed.taskId }, attemptId: interval.runId, ...interval });
+  async collectCompletionActuals() {
+    const candidates = this.lifecycle.list().filter(({ record }) => record.native && record.board === this.board.worktreeBoard);
+    const batchSize = 8;
+    for (let offset = 0; offset < candidates.length; offset += batchSize) {
+      if (offset > 0) await yieldToHost();
+      if (this.closing) return;
+      const batch = candidates.slice(offset, offset + batchSize);
+      const observations = this.board.observePreparedWorktrees(batch.map(({ record }) => scope(record)));
+      for (const { record } of batch) {
+        let observed = observations.get(record.id);
+        // The native reader can return a partial batch after its own time limit.
+        if (!observed && batch.length > 1) {
+          await yieldToHost();
+          if (this.closing) return;
+          observed = this.board.observePreparedWorktrees([scope(record)]).get(record.id);
+        }
+        if (!observed?.board || observed.taskId !== record.native?.taskId || record.board !== this.board.worktreeBoard) continue;
+        for (const { heartbeatAt: _heartbeat, ...interval } of observed.attempts ?? []) {
+          this.store.completionActuals.observe({ schemaVersion: 1, runtime: "hermes", taskId: record.taskId, sessionId: record.sessionId,
+            ticket: { board: observed.board, cardId: observed.taskId }, attemptId: interval.runId, ...interval });
+        }
       }
     }
   }
