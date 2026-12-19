@@ -9,8 +9,32 @@ import { test } from "node:test";
 import { OperationalStore } from "@praxis/state";
 import { WorkerBrowserBinaries } from "../../packages/shell/dist/worker-application/browser-binaries.js";
 import { awaitWorkerReadiness } from "../../packages/shell/dist/worker-application/index.js";
+import * as application from "../../packages/shell/dist/worker-application/index.js";
 import { preparationFailure } from "../../packages/shell/dist/hermes-worktrees.js";
 import { preparationFailureReason } from "@praxis/mcp";
+
+test("verification checks the parent budget before sending verify", async () => {
+  const commands = [];
+  const exhausted = new Error("parent exhausted");
+  await assert.rejects(application.awaitWorkerVerification({ async send(request) {
+    commands.push(request.command);
+    return { state: "verifying" };
+  } }, () => { throw exhausted; }, () => {}), error => error === exhausted);
+  assert.deepEqual(commands, []);
+});
+
+test("verification rejects a receipt arriving after its own deadline", async t => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const commands = [];
+  await assert.rejects(application.awaitWorkerVerification({ async send(request) {
+    commands.push(request.command);
+    if (request.command === "verify") return { state: "verifying" };
+    now = 101;
+    return { state: "verified" };
+  } }, () => 100, () => {}), { message: "The declared verification script ran out of time." });
+  assert.deepEqual(commands, ["verify", "observe"]);
+});
 
 test("startup diagnostics retain the timed-out phase only with confirmed cleanup and no dispatch", () => {
   for (const [detail, phase] of [
