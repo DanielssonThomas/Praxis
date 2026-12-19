@@ -1,4 +1,4 @@
-use crate::models::host_status::{HostStatus, ManagerConnection};
+use crate::models::host_status::{HostStatus, ManagerConnection, ManagerRecovery};
 use crate::models::ipc_error::{IpcError, IpcErrorCode};
 use crate::services::local_host::LaunchStatus;
 use crate::state::host::ManagedHost;
@@ -17,6 +17,7 @@ struct HostProbe {
     protocol_version: u8,
     node_version: String,
     manager_connection: ManagerConnection,
+    manager_recovery: Option<ManagerRecovery>,
     device_operator: Option<bool>,
     workspace_enrollment_pending: Option<bool>,
 }
@@ -59,12 +60,16 @@ impl HostClient {
         if probe.protocol_version != 1 || !node_version_is_valid(&probe.node_version) {
             return Err(invalid_response());
         }
-        Ok(HostStatus::ready(
+        let mut status = HostStatus::ready(
             probe.node_version,
             probe.manager_connection,
             probe.device_operator,
             probe.workspace_enrollment_pending,
-        ))
+        );
+        if probe.manager_connection == ManagerConnection::Unavailable {
+            status.manager_recovery = probe.manager_recovery;
+        }
+        Ok(status)
     }
 
     pub(crate) fn request(
