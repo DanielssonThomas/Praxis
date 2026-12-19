@@ -160,6 +160,51 @@ test('a rejected routine journal write retains the category and failed outcome a
   assert.doesNotMatch(JSON.stringify(health), /private/i);
 });
 
+test('shutdown records interrupted and finished responses once before late close callbacks', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'praxis-http-shutdown-'));
+  const path = join(root, 'state.sqlite');
+  const id = 'workspace_shutdown';
+  let store = new OperationalStore(path);
+  let journal = hostEvents(store, path);
+  t.after(() => {
+    journal.close(); store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const request = { name: 'Shutdown', root, kind: 'work', mode: 'existing' };
+  store.workspaces.register(store.workspaces.beginPreparation(request), { ...request, schemaVersion: 1,
+    id, onboarding: { discovery: 'ready', managerInit: 'ready' } });
+  const observe = (url, method, writableFinished, statusCode, type) => {
+    const response = Object.assign(new EventEmitter(), { writableFinished, statusCode, getHeader: () => type });
+    journal.observe({ url, method }, response);
+    return response;
+  };
+  const open = [
+    observe('/api/desktop/status', 'POST', false),
+    observe('/api/overview?private', 'GET', false),
+    observe('/api/settings', 'GET', true, 503),
+    observe('/api/manager/turn', 'POST', true, 200, 'application/x-ndjson'),
+  ];
+  const completed = observe('/api/kanban', 'GET', true, 200);
+  completed.emit('close');
+  await journal.drain();
+  await journal.drain();
+  journal.close();
+  store.close();
+  for (const response of open) response.emit('close');
+  store = new OperationalStore(path);
+  journal = hostEvents(store, path);
+  const events = store.activityOperations.hostEvents(id, 0, 20).operations;
+  const expected = { desktop: 'interrupted', overview: 'interrupted', settings: 'failure', manager: 'unknown', kanban: 'success' };
+  for (const [service, outcome] of Object.entries(expected)) {
+    const rows = events.filter(entry => entry.service === service);
+    assert.deepEqual(rows.map(row => row.outcome), ['start', outcome], service);
+    assert.equal(rows[1].operationId, rows[0].operationId);
+  }
+  assert.equal(events.length, 10);
+  assert.doesNotMatch(JSON.stringify(events), /private/);
+  assert.equal(journal.health(id).lost, 0);
+});
+
 test('shutdown settles a contended background completion before closing the ledger', async t => {
   const f = fixture(t);
   let started;
