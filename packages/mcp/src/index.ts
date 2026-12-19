@@ -405,16 +405,27 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
   }));
   if (!managed && workspaceBoard && grant.principalId === workspaceManager) {
     mcp.registerTool("list_workspace_workers", {
-      description: "Discover active or historical prepared worker sessions in the selected workspace. Keep the same view and continue with nextOffset after an empty page.",
+      description: "Find approved workers newest request first. Check admissions for approvals without a confirmed reservation. Compare request IDs, never infer a verdict from completion. Keep the same view and continue with nextOffset even after an empty page.",
       inputSchema: z.strictObject({ offset: z.int().nonnegative().optional(), view: z.enum(["active", "history"]).default("active") }),
       annotations: { readOnlyHint: true },
-    }, ({ offset, view }) => answer(() => listWorkspaceWorkers(store, workspaceBoard, offset, view)));
+    }, ({ offset, view }) => answer(() => {
+      const page = listWorkspaceWorkers(store, workspaceBoard, offset, view);
+      const { workspaceId } = page;
+      const allowed = workspaceId && managerQuestions && (
+        canRequestWorkerReview(grant.workerControl, workspaceId, "message") ||
+        grant.presentation?.some(scope => scope.workspaceId === workspaceId && scope.targets.includes("worker_question")));
+      authorize();
+      return { ...page, questionAccess: allowed
+        ? { availability: "check_session", action: "Use list_worker_reports with workspaceId and sessionId for each active worker." }
+        : { availability: "unavailable", reason: "No active question access. Pending questions are unknown. Check the operator's Activity view." } };
+    }));
     mcp.registerTool("inspect_workspace_worker", {
       description: "Read the exact approved worker and its latest available Hermes observation. Use a sessionId from list_workspace_workers.",
       inputSchema: z.strictObject({ sessionId: sessionIdSchema }),
       annotations: { readOnlyHint: true },
     }, ({ sessionId }) => answer(() => {
       const worker = inspectWorkspaceWorker(store, workspaceBoard, sessionId);
+      authorize();
       if (!worker) throw new ToolError("forbidden", "The worker is outside the current workspace scope.");
       return { worker };
     }));
