@@ -35,7 +35,9 @@ export class TicketImportMolecule {
       if (result.status !== "ok" || !this.access.canRead("kanban")) throw new Error();
       this.requestId = crypto.randomUUID();
       this.preview.set(result.data);
-      this.feedback.set("Review the observed requirements before saving. No ticket has been created by this preview.");
+      this.feedback.set(result.data.explicit.length
+        ? "Review the requirements before saving. This preview has not created a ticket."
+        : "Confirmation is disabled until the preview includes explicit requirements.");
     } catch { this.feedback.set("Unlock Kanban and read this exact issue under an approved provider scope before importing."); }
     finally { this.busy.set(false); }
   }

@@ -43,6 +43,7 @@ test("an Atlassian sign-in only reads and publishes the approved exact issue", a
   let verifyUnavailable = false;
   let rejectOpen = false;
   let unexpectedIssue;
+  let heading = true;
   const calls = [];
   const connection = async () => ({ site, cloudId, async open() {
     if (rejectOpen) { rejectOpen = false; throw new Error("Unavailable app-server fixture"); }
@@ -56,7 +57,8 @@ test("an Atlassian sign-in only reads and publishes the approved exact issue", a
       if (verifyUnavailable) { verifyUnavailable = false; rejectOpen = true; }
       return { issues: { nodes: [{ id: unexpectedIssue ?? "20004", key: "FIX-4", webUrl: `https://${site}/browse/FIX-4`,
         fields: { project: { id: "10120", name: "Fixture", key: "FIX" }, issuetype: { id: "10131", name: "Task" },
-          status: { id: "1", name: "Open" }, summary: "An exact paid-free fixture", description: "## Acceptance criteria\n- Preserve the exact source.\n## Notes\nNo write.",
+          status: { id: "1", name: "Open" }, summary: "An exact paid-free fixture",
+          description: heading ? "## Acceptance criteria\n- Preserve the exact source.\n## Notes\nNo write." : "A description without criteria.",
           customFields: { "Requirements map": { id: "customfield_11007", value: { enabled: true } } } }, schema: {} }] } };
     } };
   } });
@@ -125,10 +127,26 @@ test("an Atlassian sign-in only reads and publishes the approved exact issue", a
   };
   const intakeFor = state => new TicketIntake(state.ticketIntake, native, (target, confirm) => verifyJiraMcpIntake(connection, state, target, confirm));
   const intake = intakeFor(store);
+  heading = false;
+  assert.equal((await get("/investigate", run)).status, 200);
+  const ambiguous = await intake.preview(target);
+  assert.deepEqual(ambiguous.explicit, []);
+  assert.ok(ambiguous.missing.some(text => text.includes("customfield_11007")));
+  assert.match(ambiguous.nextAction, /Acceptance Criteria heading.*read.*preview/i);
+  const unapproved = { ...target, title: ambiguous.title, requirements: "Copied from an ambiguous field.",
+    revision: ambiguous.revision, requestId: "unapproved-requirements" };
+  await assert.rejects(intake.submit(unapproved), { code: "unauthorized", message: /Acceptance Criteria heading/i });
+  heading = true;
+  assert.equal((await get("/investigate", run)).status, 200);
+  await assert.rejects(intake.submit(unapproved), { code: "unauthorized" });
+  assert.equal(created, 0);
   const preview = await intake.preview(target);
   assert.deepEqual(preview.explicit, ["Preserve the exact source."]);
   assert.ok(preview.missing.some(text => text.includes("customfield_11007")));
   const input = { ...target, title: preview.title, requirements: preview.explicit.join("\n"), revision: preview.revision, requestId: "confirmed-import" };
+  await assert.rejects(intake.submit({ ...input, requirements: "Another requirement" }),
+    { code: "unauthorized", message: /match.*preview/i });
+  assert.equal(created, 0);
   unexpectedIssue = "20005";
   assert.equal((await get("/investigate", run)).status, 409);
   await assert.rejects(intake.submit(input), { code: "unauthorized" });

@@ -1,2 +1,4 @@
-:host { display: block; margin-block: .5rem; }
+:host { display: block; margin-block: .5rem; overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.actions button:disabled { opacity: .6; cursor: not-allowed; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; }

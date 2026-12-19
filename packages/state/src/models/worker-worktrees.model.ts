@@ -80,6 +80,7 @@ export type WorkerWorktreeRecord = {
   source: Source; scopeDigest: string; board: string; assignee: string;
   path: string; branch: string; ownerPid: number;
   preparation: Preparation; dispatch: Dispatch; retention: Retention;
+  admissionFailure?: "reporting" | "scope" | "expired";
   staged?: { rootAnchor: string; gitAnchor: string; ownerIdentity?: string };
   projectReadiness?: ProjectReadiness;
   preparedBrief?: string;
@@ -90,12 +91,13 @@ export type WorkerWorktreeRecord = {
     workerHead: string; mergeCommit: string; destinationRef: string;
   };
   resumeReview?: { role: string; runId: string; reason: string; unavailable?: string; blockingQuestion?: { id: EventId; text: string } };
-  native?: { taskId: string; status: string; runId?: string; outcome?: "completed" | "failed" | "unknown" };
+  native?: { taskId: string; status: string; runId?: string; outcome?: "completed" | "failed" | "unknown";
+    blocked?: { reason?: string; endedAt?: string } };
 };
 
 export type Transition = Partial<Pick<WorkerWorktreeRecord,
   "preparation" | "dispatch" | "retention" | "staged" | "projectReadiness" | "preparedBrief" | "adoption" | "result" | "native" | "ownerPid" |
-  "resumeReview" | "mergedRelease">>;
+  "resumeReview" | "mergedRelease" | "admissionFailure">>;
 
 export type WorkloadObservation = { taskId: string; runId?: string; status: string;
   outcome?: "completed" | "failed" | "unknown"; workerSettled: boolean };

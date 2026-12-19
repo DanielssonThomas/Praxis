@@ -52,7 +52,10 @@
             <div class="attempt">
               <p>Attempt {{ attempt.number }} · {{ attempt.task?.stage ?? attempt.phase }}</p>
               @if (attempt.detail) { <p>{{ attempt.detail }}</p> }
-              @if (attempt.task?.approvalReason) { <p>{{ attempt.task?.approvalReason }}</p> }
+              @if (attempt.task?.attemptDetail) { <p>{{ attempt.task?.attemptDetail }}</p> }
+              @if (attempt.task?.approvalReason && attempt.task?.approvalReason !== attempt.task?.attemptDetail) {
+                <p>{{ attempt.task?.approvalReason }}</p>
+              }
               @if (attempt.task?.resumeReview; as review) {
                 <ng-container [ngTemplateOutlet]="resumeForm()"
                   [ngTemplateOutletContext]="{ $implicit: { requestId: attempt.requestId, review } }" />

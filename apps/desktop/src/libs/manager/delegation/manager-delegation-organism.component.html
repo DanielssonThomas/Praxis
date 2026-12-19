@@ -32,6 +32,11 @@
             <p>Enter each criterion and each repository-relative path on its own line.</p>
             <label>Interfaces and dependencies <textarea name="dependencies" maxlength="2200" rows="2"></textarea></label>
             <label>Uncertainties <textarea name="uncertainties" maxlength="2200" rows="2"></textarea></label>
+            <label class="require-terminal">
+              <input type="checkbox" name="requiresTerminalGit" aria-describedby="terminal-git-help" />
+              Require a local terminal and Git
+            </label>
+            <p id="terminal-git-help">Select this for tests or commits. Praxis checks the worker before approval. Leave it clear for file-only work.</p>
             @if (current.workflows.length) {
               <label>Reviewed workflow
                 <select name="workflow">
@@ -63,7 +68,8 @@
           @if (request.nativeId) { <p>Hermes task <code>{{ request.nativeId }}</code></p> }
           <div role="status"><praxis-operation-status [value]="operationStatus(request)" /></div>
           <button praxisButton type="button" (click)="activity.open('request', request.requestId)">Open request in Activity</button>
-          @if (request.approvalReason) { <p>{{ request.approvalReason }}</p> }
+          @if (request.attemptDetail) { <p>{{ request.attemptDetail }}</p> }
+          @if (request.approvalReason && request.approvalReason !== request.attemptDetail) { <p>{{ request.approvalReason }}</p> }
           @if (request.resumeReview; as review) {
             <praxis-manager-resume [review]="review" [busy]="busy()" (requested)="requestResume(request.requestId, $event)" />
           }
