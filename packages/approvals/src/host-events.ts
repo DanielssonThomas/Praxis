@@ -107,6 +107,7 @@ export function hostEvents(store: OperationalStore, database: string) {
 
   type Service = "routine" | "hermes_usage" | "accounting" | "codex" | "worktrees";
   const active = new Map<Service, Promise<void>>();
+  const pendingResponses = new Set<() => void>();
   let stopping = false;
 
   async function observeJob(service: Service, run: () => unknown) {
@@ -133,6 +134,9 @@ export function hostEvents(store: OperationalStore, database: string) {
   async function drain() {
     // Desktop allows two seconds to close. Stop waiting on locks and save gaps.
     stopping = true;
+    // The server can close before the final response close callbacks run.
+    // Record the last confirmed state while the original store is still open.
+    for (const finish of pendingResponses) finish();
     await Promise.allSettled(active.values());
   }
 
@@ -149,7 +153,11 @@ export function hostEvents(store: OperationalStore, database: string) {
     const identity = { workspace, operationId, epoch, service, method };
     function record(outcome: HostGap["outcome"], httpStatus?: number) {
       const at = new Date().toISOString();
-      try { store.activityOperations.recordHostEvent(identity.workspace, operationId, epoch, service, method, outcome, httpStatus); }
+      const write = () => store.activityOperations.recordHostEvent(identity.workspace, operationId, epoch, service, method, outcome, httpStatus, at);
+      try {
+        if (stopping) store.withoutBusyWait(write);
+        else write();
+      }
       catch (error) {
         missed({ category: category(error), ...identity, at, outcome, phase: outcome === "start" ? "begin" : "end",
           ...(httpStatus !== undefined && { httpStatus }) });
@@ -160,15 +168,19 @@ export function hostEvents(store: OperationalStore, database: string) {
   }
   function observe(request: IncomingMessage, response: ServerResponse) {
     const path = request.url?.split("?")[0];
-    if (!path?.startsWith("/api/") || path === "/api/activity/operations") return;
+    if (stopping || !path?.startsWith("/api/") || path === "/api/activity/operations") return;
     const route = path.split("/")[2] ?? "";
     const end = begin(services.has(route) ? route : "other", methods.has(request.method ?? "") ? request.method! : "other");
     if (!end) return;
-    response.once("close", () => {
+    const finish = () => {
+      if (!pendingResponses.delete(finish)) return;
+      response.off("close", finish);
       if (!response.writableFinished) return end("interrupted");
       const streaming = String(response.getHeader("content-type")).match(/ndjson|event-stream/);
       end(response.statusCode >= 400 ? "failure" : streaming ? "unknown" : "success", response.statusCode);
-    });
+    };
+    pendingResponses.add(finish);
+    response.once("close", finish);
   }
   return { observe, runBackground, background, drain, health, close: () => {
       try { flush(); } catch { console.warn("Host gap evidence could not be persisted before shutdown."); }
