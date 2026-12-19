@@ -71,6 +71,8 @@ A recording loss degrades the response without resetting the event cursor. A cur
 
 ## Codex event replay
 
+For live supervision from a new connection, set `source` to `host` and `latest` to `true` for the first page. The response is in ascending sequence order. If `olderAvailable` is true, the returned page omits earlier retained events. For a full audit, start without `latest` or a cursor. For subsequent reads, send the returned cursor and omit `latest`. A fresh starting point cannot establish what happened while disconnected.
+
 On a host and stdio adapter with PAX-133, read `state` for the selected workspace and `workers` for an exact request. Call `events` with that `workspaceId` and one of these selections.
 
 | Selection | Evidence |

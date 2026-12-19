@@ -18,7 +18,8 @@ const routes = new Set([route, `${route}/inspect`, `${route}/decision`, readRout
 const recentOperations = z.strictObject({ operationId: operationIdSchema.nullish() });
 const operationsInput = z.union([recentOperations, recentOperations.extend({
   workspaceId: workspaceIdSchema, after: z.int().nonnegative(), limit: z.int().min(1).max(50), source: z.literal("host").optional(),
-})]);
+  latest: z.literal(true).optional(),
+}).refine(value => !value.latest || (value.source === "host" && value.after === 0 && !value.operationId))]);
 const readInput = z.strictObject({ feature: z.enum(["manager_skills", "preparation_preference"]),
   operationId: operationIdSchema, workspaceId: workspaceIdSchema.nullable(), attempt: z.int().positive(),
   phase: z.enum(["begin", "success", "unavailable"]) });
@@ -146,7 +147,8 @@ export async function approvalRoutesFromEnv(taskDelegation?: TaskDelegation, man
           }
           const { after, limit, operationId } = input.data;
           if (input.data.source === "host") {
-            send(response, 200, { workspaceId, ...journal.health(workspaceId), ...store.activityOperations.hostEvents(workspaceId, after, limit) });
+            send(response, 200, { workspaceId, ...journal.health(workspaceId),
+              ...store.activityOperations.hostEvents(workspaceId, after, limit, input.data.latest) });
             return true;
           }
           const scope = { workspaceId, ...(operationId && { operationId }) };

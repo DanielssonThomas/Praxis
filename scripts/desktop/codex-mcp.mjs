@@ -279,6 +279,8 @@ async function replay(request, args, key) {
   if ((requestId && operationId) || (runId && !requestId)) throw new Failure('Choose one event source.');
   const host = args.source === 'host';
   if (host && (requestId || operationId)) throw new Failure('Choose one event source.');
+  if (args.latest && (!host || cursor !== undefined))
+    throw new Failure('Use latest only to start a new host observation. For recovery, send the original cursor alone.');
   const scope = JSON.stringify([workspaceId, requestId, operationId, runId, host]);
   const sign = value => createHmac('sha256', key).update(scope).update(value).digest('hex');
   const ensureScope = async () => {
@@ -297,8 +299,11 @@ async function replay(request, args, key) {
     }
   }
   const read = offset => request(requestId ? 'manager/delegation' : 'activity/operations',
-    { workspaceId, after: offset, limit, ...(requestId ? { kind: 'telemetry', requestId, runId } : host ? { source: 'host' } : { operationId }) });
+    { workspaceId, after: offset, limit, ...(requestId ? { kind: 'telemetry', requestId, runId }
+      : host ? { source: 'host', ...(args.latest && { latest: true }) } : { operationId }) });
   let view = await read(after);
+  if (args.latest && (typeof view.olderAvailable !== 'boolean' || view.gap || view.more !== false))
+    throw new Failure('Latest host page unavailable. Check the host version or replay from the beginning.');
   if (view.gap || view.status === 'gap' || (priorRun && priorRun !== view.runId)) {
     gap = true;
     after = 0;
@@ -353,6 +358,7 @@ async function replay(request, args, key) {
   }
   return { workspaceId, requestId, operationId, taskId, runId: view.runId, observedAt: new Date().toISOString(),
     status, warnings, gap, events, more: view.more, cursor: position + '.' + sign(position),
+    ...(args.latest && { olderAvailable: view.olderAvailable }),
     snapshot: requestId ? { stage, startedAt, heartbeatAt, endedAt, preparation, application, verification, attempt, changedPaths,
       reason: view.attemptDetail?.slice(0, 900), transitions: view.transitions, truncated: view.truncated }
       : host ? { epoch: view.epoch, lost: view.lost, durability: view.durability, unscoped: view.unscoped,
@@ -387,6 +393,7 @@ export function createServer(require, open = connectDesktop) {
   register('events', 'Resume ordered Activity history or one prepared worker request. Drain more before polling. Check gaps, status and snapshot.',
     { workspaceId, source: z.literal('host').optional(), requestId: z.string().min(1).optional(), runId: z.string().regex(/^[1-9]\d{0,15}$/).optional(),
       operationId: z.string().min(1).optional(), cursor: z.string().max(512).optional(),
+      latest: z.literal(true).optional().describe('Start with only the newest host page. Check olderAvailable for earlier history. Omit latest when resuming with the returned cursor.'),
       limit: z.int().min(1).max(50).default(30) }, true, (request, args) => replay(request, args, replayKeys.get(request) ?? localKey));
   const object = z.record(z.string(), z.json());
   register('state', 'Check Praxis desktop, workspace, health, worker stages and Activity. Supply the previous fingerprint to wait up to 20 seconds for changes. A snapshot cannot prove continuous coverage.',

@@ -30,6 +30,34 @@ test('Overview can request one view before paging without hiding work from exist
   assert.deepEqual(paths, ['overview?page=2&view=attention', 'overview?page=1']);
 });
 
+test('a live host observer can start at the latest page and resume without silently skipping a cursor', async t => {
+  const reads = [];
+  let olderHost = false;
+  const call = await connect(t, async (path, body) => {
+    assert.equal(path, 'activity/operations');
+    reads.push(body);
+    return { workspaceId: 'w', epoch: 'one', lost: 0, durability: 'available', more: false,
+      ...(body.latest && !olderHost && { olderAvailable: true }),
+      operations: body.latest ? [{ sequence: 19999 }, { sequence: 20000 }] : [{ sequence: body.after + 1 }] };
+  });
+  const args = { workspaceId: 'w', source: 'host', limit: 2 };
+  const result = await call('events', { ...args, latest: true });
+  assert.ok(!result.isError);
+  const live = JSON.parse(result.content[0].text);
+  assert.equal(live.olderAvailable, true);
+  assert.equal(live.gap, false);
+  assert.deepEqual(live.events.map(e => e.sequence), [19999, 20000]);
+  const next = JSON.parse((await call('events', { ...args, cursor: live.cursor })).content[0].text);
+  assert.equal(next.events[0].sequence, 20001);
+  assert.equal(next.gap, false);
+  assert.equal(reads[1].latest, undefined);
+  assert.ok((await call('events', { ...args, latest: true, cursor: live.cursor })).isError);
+  assert.ok((await call('events', { workspaceId: 'w', latest: true })).isError);
+  assert.equal(reads.length, 2);
+  olderHost = true;
+  assert.ok((await call('events', { ...args, latest: true })).isError);
+});
+
 test('events never certifies zero loss while the independent journal is unavailable', async t => {
   const call = await connect(t, async () => ({ workspaceId: 'w', epoch: 'one', lost: 0,
     gap: false, more: false, operations: [], durability: 'unavailable' }));
