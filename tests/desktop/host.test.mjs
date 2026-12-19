@@ -49,6 +49,43 @@ async function startOwnedHost(t, environment = {}, initialProfile, reuse) {
   return { host, exit, probe, settings, origin, home, authority };
 }
 
+test("an offline Manager still refreshes recovery after the service listener changes", async t => {
+  const desktop = `
+    export async function restoreDesktopConnection() {
+      const observed = ["unverified", undefined];
+      let hint = "previous";
+      return {
+        async ready() { hint = observed.shift(); return !hint; },
+        managerRecovery() { return hint; }
+      };
+    }
+  `;
+  const preload = `
+    import { registerHooks } from "node:module";
+    registerHooks({ resolve(specifier, context, next) {
+      if (specifier.endsWith("/setup/desktop/setup-runtime.mjs")) {
+        return { shortCircuit: true, url: ${JSON.stringify("data:text/javascript," + encodeURIComponent(desktop))} };
+      }
+      return next(specifier, context);
+    } });
+  `;
+  const gateway = createServer((_request, response) => response.writeHead(503).end()).listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  t.after(() => { gateway.closeAllConnections(); gateway.close(); });
+  const { probe } = await startOwnedHost(t, {
+    NODE_OPTIONS: "--import=data:text/javascript," + encodeURIComponent(preload),
+    PRAXIS_MANAGED_HOME: "isolated-test",
+    PRAXIS_HERMES_ORIGIN: `http://127.0.0.1:${gateway.address().port}/p/praxis-manager`,
+    PRAXIS_HERMES_API_KEY: "synthetic-desktop-connection",
+    PRAXIS_OPERATOR_TOKEN_DIGEST: "a".repeat(64),
+  }, "praxis-manager");
+  for (const recovery of ["unverified", undefined]) {
+    const status = await (await probe()).json();
+    assert.equal(status.managerConnection, "unavailable");
+    assert.equal(status.managerRecovery, recovery);
+  }
+});
+
 test("PAX-159 the owned host records an interrupted read before its operator connection closes", { timeout: 20_000 }, async t => {
   const token = 'isolated-pax159-test-operator-only';
   const env = {

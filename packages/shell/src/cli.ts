@@ -204,8 +204,9 @@ const assets = new Map([
 ]);
 
 async function managerStatus() {
-  const connection = await managerForeground.connection();
-  return connection === "connected" && desktopConnection && !await desktopConnection.ready() ? "unavailable" : connection;
+  // Service ownership can change even while the named Manager gateway is offline.
+  const [connection, ready] = await Promise.all([managerForeground.connection(), desktopConnection?.ready()]);
+  return connection === "connected" && ready === false ? "unavailable" : connection;
 }
 
 const systemHealth = desktopLaunch && desktopSystemHealth({
