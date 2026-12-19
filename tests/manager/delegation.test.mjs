@@ -486,6 +486,9 @@ test("the Manager discovers exact approved workers without inheriting their repo
   assert.deepEqual(await readCard(row.sessionId, f.managedKanban, "principal_other"), unavailableCard);
   assert.deepEqual(await readCard("session_unrelated"), unavailableCard);
   assert.equal(detail.worker.runtime.provenance, "cached");
+  assert.deepEqual([row.stage, row.nativeAvailability, row.runId, row.verification],
+    ["unknown", "unavailable", undefined, undefined]);
+  assert.match(row.nextAction, /inspect_workspace_worker/);
   assert.equal(detail.worker.runtime.runId, undefined);
   assert.equal(detail.worker.assignment.approvalId.length > 0, true);
   assert.equal(detail.worker.scope.access, "read_only");
@@ -512,10 +515,19 @@ test("the Manager discovers exact approved workers without inheriting their repo
     const observed = (await inspect()).worker.runtime;
     assert.deepEqual([observed.provenance, observed.status, observed.runId], ["observed", "running", "41"]);
     assert.ok(Date.parse(observed.observedAt) > Date.parse(observed.history[0].startedAt));
+    const activeRun = (await list()).workers[0];
+    assert.deepEqual([activeRun.dispatch, activeRun.stage, activeRun.nativeAvailability, activeRun.runId],
+      ["queued", "running", "observed", "41"]);
+    assert.equal(activeRun.verification, undefined);
+    assert.ok(Date.parse(activeRun.observedAt));
+    assert.equal(activeRun.history, undefined);
+    assert.equal((await inspect()).worker.stage, "running");
     native.prepare("UPDATE tasks SET assignee = 'different-receiver'").run();
     assert.equal((await inspect()).worker.runtime.provenance, "cached");
     assert.equal((await inspect()).worker.runtime.runId, undefined);
     assert.equal((await inspect()).worker.runtime.observedAt, undefined);
+    const stale = (await list()).workers[0];
+    assert.deepEqual([stale.stage, stale.nativeAvailability, stale.runId], ["unknown", "unavailable", undefined]);
     native.prepare("UPDATE tasks SET assignee=?,status='blocked',claim_lock=NULL,current_run_id=NULL,claim_expires=NULL").run(record.assignee);
     native.prepare("UPDATE task_runs SET status='blocked',outcome='blocked',ended_at=1600000011,summary=?")
       .run("Needs a reviewed input.\n" + "Additional context. ".repeat(90));
@@ -529,6 +541,11 @@ test("the Manager discovers exact approved workers without inheriting their repo
       claim_lock: "fixture-claim" }));
     addReceipt.run(record.native.taskId, "worker_result", JSON.stringify({
       pid: witness.pid, exit_code: 1, claim_lock: "fixture-claim" }));
+    const blockedList = (await list()).workers[0];
+    assert.deepEqual([blockedList.dispatch, blockedList.stage, blockedList.nativeAvailability, blockedList.runId],
+      ["queued", "blocked", "observed", "41"]);
+    assert.equal(blockedList.verification, undefined);
+    assert.doesNotMatch(JSON.stringify(blockedList), /Needs a reviewed input|Additional context|fixture-claim/);
     const blocked = (await inspect()).worker.runtime.blocker;
     assert.equal(blocked.availability, "observed");
     assert.match(blocked.reason, /^Needs a reviewed input\./);
@@ -634,12 +651,24 @@ test("the Manager discovers exact approved workers without inheriting their repo
         assert.deepEqual(await roster("history"), [created.sessionId]);
         const verified = (await call(replacement, "inspect_workspace_worker", { sessionId: created.sessionId })).structuredContent.worker;
         assert.equal(verified.currentAction.verification, "complete");
+        const done = (await call(replacement, "list_workspace_workers", { view: "history" })).structuredContent.workers[0];
+        assert.deepEqual([done.stage, done.dispatch, done.nativeAvailability, done.runId, done.verification],
+          ["done", "settled", "observed", "41", "complete"]);
+        assert.doesNotMatch(JSON.stringify(done), /Fixture verified|fixture-claim/);
         assert.deepEqual(verified.currentAction.reviewVerdict, { availability: "unavailable" });
         assert.doesNotMatch(JSON.stringify(verified.currentAction), /Fixture verified/);
         assert.deepEqual(await visible(), []);
+        owner.prepare("UPDATE tasks SET status='archived' WHERE id=?").run(record.native.taskId);
+        const archived = (await call(replacement, "list_workspace_workers", { view: "history" })).structuredContent.workers[0];
+        assert.deepEqual([archived.stage, archived.runId, archived.verification], ["archived", "41", "complete"]);
+        assert.equal((await call(replacement, "inspect_workspace_worker", { sessionId: created.sessionId }))
+          .structuredContent.worker.currentAction.verification, "complete");
         owner.prepare("UPDATE tasks SET status='blocked' WHERE id=?").run(record.native.taskId);
         assert.deepEqual(await roster("active"), [created.sessionId]);
         assert.deepEqual(await roster("history"), [], "The earlier success cannot hide currently blocked work.");
+        const rebound = (await call(replacement, "list_workspace_workers", { view: "active" })).structuredContent.workers[0];
+        assert.equal(rebound.stage, "blocked");
+        assert.equal(rebound.verification, undefined, "Only the matching completed native state can attest success.");
         const beforeRead = f.store.workerWorktrees.find(record.id);
         const [visibleWorker] = (await overview.list()).panes;
         assert.equal(visibleWorker.session.id, created.sessionId);

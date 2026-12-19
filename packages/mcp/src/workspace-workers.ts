@@ -215,13 +215,20 @@ function unsubmitted({ record, approvalState }: WorkerScope) {
     (approvalState === "approved" || approvalState === "uncertain");
 }
 
-function summary(store: OperationalStore, scope: WorkerScope): WorkspaceWorkerSummary {
+function summary(store: OperationalStore, scope: WorkerScope, observed?: WorkspaceWorkerRuntime): WorkspaceWorkerSummary {
   const { record, task, session, cardId } = scope;
+  const exact = observed?.provenance === "observed" ? observed : undefined;
   const stage = unsubmitted(scope) ? record.preparation === "interrupted" || scope.approvalState === "uncertain"
-    ? "never_submitted" : record.preparation === "ready" ? "prepared" : "preparing" : record.dispatch;
+    ? "never_submitted" : record.preparation === "ready" ? "prepared" : "preparing"
+    : exact?.status ?? (record.dispatch === "queued" || record.dispatch === "settled" ? "unknown" : record.dispatch);
+  const verification = exact?.runId && (exact.status === "done" || exact.status === "archived") &&
+      record.result?.runId === exact.runId
+    ? record.result.status : undefined;
   return { requestId: record.requestId, stage, taskId: task.id, sessionId: session.id, name: store.workerName(task, session),
     ticket: store.linkedTaskIssue(task.id), cardId, dispatch: record.dispatch, retention: record.retention,
-    ...(unsubmitted(scope) && { nativeAvailability: "unavailable" }) };
+    ...(exact ? { nativeAvailability: "observed", observedAt: exact.observedAt, runId: exact.runId, verification }
+      : { nativeAvailability: "unavailable",
+        nextAction: "Use inspect_workspace_worker with this sessionId. A dispatch receipt does not prove a live run." }) };
 }
 
 function observe(board: Board, { record, cardId }: WorkerScope) {
@@ -263,8 +270,15 @@ export function listWorkspaceWorkers(store: OperationalStore, board: Board, offs
   const admissions: NonNullable<ReturnType<typeof awaitingReservation>>[] = [];
   const requestOrder: EventId[] = [];
   let unavailable = 0;
-  const page = enrolled.slice(0, pageSize).flatMap(requestId => {
+  const entries = enrolled.slice(0, pageSize).map(requestId => {
     const row = store.workerWorktrees.findRequest(requestId);
+    const scope = row?.record.requestId === requestId && workerScope(store, selected.id, board, row.record);
+    return { requestId, row, scope };
+  });
+  // One bounded, read-only snapshot for all current bindings on this page.
+  const observed = inspectNativeWorktrees(board.home, board.slug, entries.flatMap(({ scope }) =>
+    scope && scope.currentOwner && scope.cardId ? [workerDispatchScope(scope.record)] : []));
+  const page = entries.flatMap(({ requestId, row, scope }) => {
     if (!row) {
       const admission = view === "active" && awaitingReservation(store, selected.id, requestId);
       if (admission) {
@@ -273,11 +287,10 @@ export function listWorkspaceWorkers(store: OperationalStore, board: Board, offs
       }
       return [];
     }
-    const { record, revision } = row;
-    const scope = record.requestId === requestId && workerScope(store, selected.id, board, record);
     if (!scope) return [];
+    const { revision } = row;
     // Give each previous binding its own bounded read so one unavailable native card cannot starve the rest.
-    const live = !scope.currentOwner || scope.record.result?.status === "complete" ? observe(board, scope) : undefined;
+    const live = scope.currentOwner ? observed.get(scope.record.id) : observe(board, scope);
     const confirmed = unsubmitted(scope) || scope.currentOwner || exactObservation(scope, live);
     if (store.workerWorktrees.find(scope.record.id)?.revision !== revision) return [];
     if (!confirmed) {
@@ -286,10 +299,10 @@ export function listWorkspaceWorkers(store: OperationalStore, board: Board, offs
     }
     if (store.workerWorktrees.workload(scope.record, live) !== view) return [];
     requestOrder.push(requestId);
-    return [scope];
+    return [summary(store, scope, runtime(board, scope, live))];
   });
   if (store.workspaces.snapshot().selected?.id !== selected.id) return { view, workers: [] };
-  return { workspaceId: selected.id, view, requestOrder, admissions, workers: page.map((scope) => summary(store, scope)),
+  return { workspaceId: selected.id, view, requestOrder, admissions, workers: page,
     unavailablePreviousBindings: unavailable ? { count: unavailable,
       reason: "The configured Hermes board could not verify those approved attempts by card, checkout, and receiver." } : undefined,
     nextOffset: enrolled.length > pageSize ? offset + pageSize : undefined };
@@ -318,9 +331,9 @@ export function inspectWorkspaceWorker(store: OperationalStore, board: Board, se
       reason: attemptDetail(record) ?? "The approved worker has not been submitted to Hermes." } };
   if (!current.currentOwner && !exactObservation(current, live)) return;
   const observed = runtime(board, current, live);
-  currentAction.verification = observed.provenance === "observed" && observed.runId &&
-    record.result?.runId === observed.runId ? record.result.status : undefined;
-  return { ...summary(store, current), workspaceId: selected.id, workload: store.workerWorktrees.workload(record, live),
+  const overview = summary(store, current, observed);
+  currentAction.verification = overview.verification;
+  return { ...overview, workspaceId: selected.id, workload: store.workerWorktrees.workload(record, live),
     assignment: { requestId: record.requestId, approvalId, approvalState, approvalRecordedAt,
       ownerBinding: current.currentOwner ? "current" : "previous_verified",
       profile: enrollment.profile.name, model: enrollment.profile.model, revision: record.source.revision, branch: record.branch },
