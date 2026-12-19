@@ -7,7 +7,7 @@ import { startupFailures, startupTimeouts } from "@praxis/mcp";
 import { gitDirectoryAnchor, isWithin, rejectRedirects } from "../git-layout.js";
 import { qualifiedWorkerBrowsers } from "../project-preparation/browser.js";
 import { cacheKey } from "../project-preparation/cache.js";
-import { inspectProject, projectInputsUnchanged, qualifyProject } from "../project-preparation/project.js";
+import { inspectProject, PreparationDeadlineExceeded, projectInputsUnchanged, qualifyProject } from "../project-preparation/project.js";
 import { preparationEnvironment } from "../project-preparation/tools.js";
 import { workerApplicationGitState, workerApplicationSource } from "../worker/worktree-git.js";
 import { WorkerBrowserBinaries } from "./browser-binaries.js";
@@ -96,6 +96,37 @@ export async function awaitWorkerReadiness(owner: Pick<ApplicationOwner, "send">
     if (remaining > 0) await delay(Math.min(100, remaining));
   }
   throw new ReportedFailure(startupTimeouts[phase]);
+}
+
+export async function awaitWorkerVerification(owner: Pick<ApplicationOwner, "send">, budget: Options["budget"],
+    progress: () => void) {
+  const deadline = performance.now() + budget(60_000);
+  const checkDeadline = () => {
+    if (performance.now() >= deadline) throw new ReportedFailure("The declared verification script ran out of time.");
+  };
+  checkDeadline();
+  const launched = await owner.send({ command: "verify" });
+  if (launched.state === "failed") throw phaseFailure(launched.reason);
+  checkDeadline();
+  if (launched.state !== "verifying") throw new Error("The native owner refused verification.");
+  progress();
+  for (;;) {
+    checkDeadline();
+    const observed = await owner.send({ command: "observe" });
+    if (observed.state === "failed") throw phaseFailure(observed.reason);
+    checkDeadline();
+    if (observed.state === "verified") return checkDeadline;
+    await delay(Math.min(125, Math.max(0, deadline - performance.now())));
+  }
+}
+
+export async function settleWorkerApplication(owner: Pick<ApplicationOwner, "close"> | undefined,
+    applications: Pick<Options["lifecycle"]["applications"], "closureConfirmed" | "settle">, lease: string,
+    reserved: boolean, browserBinaries?: Pick<WorkerBrowserBinaries, "release">) {
+  const acknowledged = owner === undefined || await owner.close().catch(() => false);
+  const closureConfirmed = reserved ? applications.closureConfirmed(lease, acknowledged) : acknowledged;
+  if (closureConfirmed) await browserBinaries?.release().catch(() => {});
+  return reserved ? applications.settle(lease, acknowledged) : acknowledged;
 }
 
 /** Requalifies the worker's current source. Post-work callers supply their current approved source fingerprint. */
@@ -251,34 +282,24 @@ export async function verifyWorkerApplication(options: Options): Promise<Receipt
         }
       }
     } else {
-      const launched = await owner.send({ command: "verify" });
-      if (launched.state === "failed") throw phaseFailure(launched.reason);
-      if (launched.state !== "verifying") throw new Error("The native owner refused verification.");
-      update({ status: "verifying", endpoint, detail: "Verifying the exact worker application at its owned endpoint." });
-      const verificationDeadline = performance.now() + budget(60_000);
-      for (;;) {
-        const observed = await owner.send({ command: "observe" });
-        if (observed.state === "failed") throw phaseFailure(observed.reason);
-        if (observed.state === "verified") break;
-        if (performance.now() >= verificationDeadline) throw new ReportedFailure("The declared verification script ran out of time.");
-        await delay(125);
-      }
+      const checkDeadline = await awaitWorkerVerification(owner, budget, () =>
+        update({ status: "verifying", endpoint, detail: "Verifying the exact worker application at its owned endpoint." }));
       await recheck();
       await browserBinaries?.check();
+      checkDeadline();
       if (!applications.owns(lease, workerId, pid) || (await owner.send({ command: "observe" })).state !== "verified") {
         throw new ReportedFailure("The completed result no longer matches the exact owned application.");
       }
+      checkDeadline();
     }
     state = { ...state, status: "passed", detail: options.preview ? "The interactive preview closed." : stage === "pre_assignment"
       ? "Application readiness passed on the prepared source." : "Verification passed on the current worker source." };
   } catch (error) {
     update({ status: authorizationError ? "interrupted" : "failed",
-      detail: error instanceof ReportedFailure ? error.message : "The owned application could not be verified." });
+      detail: error instanceof ReportedFailure || error instanceof PreparationDeadlineExceeded
+        ? error.message : "The owned application could not be verified." });
   } finally {
-    const acknowledged = owner === undefined || await owner.close().catch(() => false);
-    const closureConfirmed = reserved ? applications.closureConfirmed(lease, acknowledged) : acknowledged;
-    if (closureConfirmed) await browserBinaries?.release().catch(() => {});
-    const closed = reserved ? applications.settle(lease, acknowledged) : acknowledged;
+    const closed = await settleWorkerApplication(owner, applications, lease, reserved, browserBinaries);
     if (!closed) update({ status: "interrupted", detail: "The native application owner could not be reaped. Its resources remain reserved." });
     if (closed && !options.preview && stage === "post_work" && state.status === "passed" && state.artifactDirectory && evidenceAnchor) {
       const preview = await readOwnedPreview(join(workspace, "praxis", "artifacts"), state.artifactDirectory, evidenceAnchor);

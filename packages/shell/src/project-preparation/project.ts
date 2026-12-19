@@ -32,6 +32,9 @@ const declaration = z.object({
 });
 
 export class PreparationUnavailable extends Error {}
+export class PreparationDeadlineExceeded extends Error {
+  constructor() { super("The project preparation reached its deadline."); }
+}
 
 function missingFile(error: unknown) {
   return (error as NodeJS.ErrnoException).code === "ENOENT";

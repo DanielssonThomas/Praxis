@@ -36,6 +36,33 @@ test("verification rejects a receipt arriving after its own deadline", async t =
   assert.deepEqual(commands, ["verify", "observe"]);
 });
 
+test("deadline cleanup releases browsers only with confirmed closure and preserves an unverified lease", async () => {
+  for (const acknowledged of [true, false]) {
+    const calls = [];
+    const owner = { async close() { calls.push("close"); return acknowledged; } };
+    const applications = {
+      closureConfirmed(lease, closed) { calls.push(["confirm", lease, closed]); return closed; },
+      settle(lease, closed) { calls.push(["settle", lease, closed]); return closed; },
+    };
+    const binaries = { async release() { calls.push("release"); } };
+    assert.equal(await application.settleWorkerApplication(owner, applications, "lease", true, binaries), acknowledged);
+    assert.deepEqual(calls, ["close", ["confirm", "lease", acknowledged],
+      ...(acknowledged ? ["release"] : []), ["settle", "lease", acknowledged]]);
+  }
+});
+
+test("verification preserves native failures and rejects a late launch acknowledgement", async t => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  await assert.rejects(application.awaitWorkerVerification({ async send() {
+    return { state: "failed", reason: "listener_changed" };
+  } }, () => 100, () => {}), { message: "The application listener changed after its native owner was verified." });
+  await assert.rejects(application.awaitWorkerVerification({ async send() {
+    now = 100;
+    return { state: "verifying" };
+  } }, () => 100, () => {}), { message: "The declared verification script ran out of time." });
+});
+
 test("startup diagnostics retain the timed-out phase only with confirmed cleanup and no dispatch", () => {
   for (const [detail, phase] of [
     ["Timed out waiting for the worker application's owned listener.", /listener/i],
