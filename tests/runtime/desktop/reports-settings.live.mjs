@@ -136,7 +136,7 @@ test("packaged Settings edits an existing portable file, rejects invalid setting
 
   await setInput(app, "[name=managerProfile]", "INVALID PROFILE");
   await (await app.element(`${portableForm} button[type=submit]`)).click();
-  await app.waitForText("praxis-settings [role=status]", "Check Hermes manager profile.");
+  await app.waitForText(`${portableForm} [role=status]`, "Check Hermes manager profile.");
   assert.equal((await readSettings(settings)).manager.profile, "existing-manager");
   assert.doesNotMatch(await readFile(settings, "utf8"), /INVALID PROFILE|operatorToken|apiKey/);
   assert.equal(await app.execute(`
