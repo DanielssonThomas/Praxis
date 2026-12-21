@@ -5,6 +5,7 @@ import { gitDirectoryAnchor, rejectRedirects } from "../git-layout.js";
 import { prepareBrowsers } from "./browser.js";
 import { cacheKey, removeManagedRegistration, withDownloadStore } from "./cache.js";
 import { absentNpmInstall, captureNpmInventory } from "./npm-inventory.js";
+import { freshWindowsNpmDirectory, seedNpmDownloads } from "./npm-downloads.js";
 import { inspectProject, PreparationDeadlineExceeded, PreparationUnavailable, projectInputsUnchanged, qualifyProject } from "./project.js";
 import { preparationEnvironment, PreparationInterrupted, PreparationToolTimeout, runTool, runtimeLibc } from "./tools.js";
 import type { Readiness, Phase, Input, Progress } from "./models/project-preparation.model.js";
@@ -86,8 +87,10 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
   }
   const { manager, version, tool } = project;
   const workspaceCache = join(workspace, "praxis", "cache");
-  const key = cacheKey(["dependencies", 1, revision, manager, version, process.versions.node,
+  const dependencyKey = (commit: string) => cacheKey(["dependencies", 1, commit, manager, version, process.versions.node,
     process.versions.modules, process.platform, process.arch, runtimeLibc ?? null, project.inputs]);
+  const key = dependencyKey(revision);
+  const npmLock = project.inputs["npm-shrinkwrap.json"] ?? project.inputs["package-lock.json"];
   update({ manager, managerVersion: version });
   let scratch: string | undefined;
   let scratchAnchor: string | null = null;
@@ -113,9 +116,22 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
     const installed = await withDownloadStore(workspaceCache, key, async (downloads, _run, cache) => {
       update({ cache });
       await check();
+      let seeded = 0;
+      if (cache === "cold" && manager === "npm" && npmLock && input.previousNpmRevisions) {
+        const keys = input.previousNpmRevisions().map(dependencyKey);
+        if (keys.length) {
+          seeded = await seedNpmDownloads(workspaceCache, downloads, npmLock, keys, budget());
+          await check();
+        }
+      }
       phase("install", "running", "Running the declared manager in this worker checkout.");
       const start = performance.now();
-      captureInstall = manager === "npm" && Boolean(input.recordNpmInstall) && await absentNpmInstall(checkout);
+      const fresh = manager === "npm" && await absentNpmInstall(checkout);
+      captureInstall = fresh && Boolean(input.recordNpmInstall);
+      if (fresh && process.platform === "win32") {
+        await freshWindowsNpmDirectory(checkout, budget());
+        await check();
+      }
       const args = manager === "npm" ? ["ci", "--timing"] : ["install", "--frozen-lockfile", "--reporter=ndjson", "--store-dir", downloads];
       const result = await runTool(tool, args, checkout, {
         ...env, NPM_CONFIG_CACHE: manager === "npm" ? downloads : join(scratch!, "npm"),
@@ -138,6 +154,7 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
         : "The manager ran its normal lifecycle. Separate native and generated timings are unavailable.");
       phase("downloads", "completed", observed
         ? `Package reports show ${observed.downloads} fetched and ${observed.reused} reused.`
+        : seeded ? `Copied ${seeded} verified npm archive(s) into the private store. Separate transfer measurements are unavailable.`
         : "The manager used the compatible download store. Separate transfer measurements are unavailable.");
       budget();
       return true;
@@ -148,7 +165,6 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
       return state;
     }
     if (captureInstall) {
-      const npmLock = project.inputs["npm-shrinkwrap.json"] ?? project.inputs["package-lock.json"];
       const inventory = npmLock && await captureNpmInventory(checkout, JSON.parse(npmLock), budget(15_000)).catch(() => undefined);
       if (inventory) {
         await check();
