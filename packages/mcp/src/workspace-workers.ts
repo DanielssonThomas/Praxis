@@ -81,6 +81,7 @@ function awaitingReservation(store: OperationalStore, workspaceId: WorkspaceId, 
 
 function workerScope(store: OperationalStore, workspaceId: WorkspaceId, board: Pick<Board, "identity">, record: Worktree) {
   if (record.source?.workspaceId !== workspaceId || !/^[0-9a-f]{64}$/.test(record.board)) return;
+  if (interruptedInstall(record) && (record.board !== board.identity || store.workerWorktrees.applications.hasLease(record.id))) return;
   const { taskId, sessionId, requestId, source } = record;
   const prepared = store.workerWorktrees.preparedSession(sessionId, taskId);
   const enrollment = store.managerDelegations.request(requestId);
@@ -165,12 +166,22 @@ export function confirmedStartupTimeout(readiness: Worktree["projectReadiness"])
   return detail !== undefined && detail !== preparationDeadlineMessage && !Object.values(startupFailures).some(message => message === detail);
 }
 
+function interruptedInstall(record: Worktree): boolean {
+  const readiness = record.projectReadiness;
+  if (record.admissionFailure || record.preparedBrief || !record.staged?.rootAnchor || !record.staged.gitAnchor ||
+      record.retention !== "unverified" || readiness?.mode !== "compatible_downloads" ||
+      readiness.status !== "interrupted" || readiness.application || !readiness.phases?.length) return false;
+  const phases = readiness.phases;
+  return phases.length === 2 && phases.every(phase => phase.status === "failed") &&
+    phases.some(phase => phase.id === "downloads") && phases.some(phase => phase.id === "install");
+}
+
 export function confirmedPreDispatchFailure(record: Worktree): boolean {
   const readiness = record.projectReadiness;
   const app = readiness?.application;
   return record.dispatch === "unsubmitted" && !record.native && !record.adoption && !record.result &&
-    record.preparation === "interrupted" && readiness?.status === "failed" &&
-    app?.stage === "pre_assignment" && app.status === "failed" && app.cleanup === "closed";
+    record.preparation === "interrupted" && (interruptedInstall(record) ||
+      (readiness?.status === "failed" && app?.stage === "pre_assignment" && app.status === "failed" && app.cleanup === "closed"));
 }
 
 export function verifiedPreDispatchFailure(store: OperationalStore, workspaceId: WorkspaceId, identity: string, record: Worktree) {
@@ -213,6 +224,8 @@ export function preparationFailureReason(record: Worktree): string | undefined {
   if (failure) return prefix + (confirmedStartupTimeout(readiness) ? " Application startup timed out. " : " ") +
     failure + " Check startup and request a fresh checkout." +
     (confirmedPreDispatchFailure(record) ? " This requires a new approval." : "");
+  if (interruptedInstall(record)) return prefix +
+    " Project preparation was interrupted during install. Keep the checkout and temporary files. Check for remaining processes before requesting a fresh checkout with a new approval.";
   return prefix + (readiness.status === "failed" ? " Project preparation failed." : " Project preparation was interrupted.") +
     (phase ? " Check the " + phase.id + " step." : " The step and cause are unknown.") +
     (progress ? " Last completed step was " + progress.id + "." : " No completed step is confirmed.") +
