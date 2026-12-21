@@ -4160,7 +4160,22 @@ test("the approved held-card dispatch retains its exact adoption when the native
       },
     });
     try {
-      const activeView = await resumed.retainedTicketExecution(workspaceId, [activeTicket], await f.approvals.list());
+      const standalone = { ...activeTicket, nativeId: "t_fa1234cc" };
+      const capability = t.mock.method(f.board.triageOwner, "stopCapability", async () => ({ available: true }));
+      const outside = await resumed.retainedTicketExecution(workspaceId, [standalone], []);
+      assert.equal(outside.views.size, 0);
+      assert.equal(capability.mock.callCount(), 0, "an unrelated running worker must not trigger the native owner");
+      const activity = t.mock.fn(async () => f.approvals.list());
+      const cards = [standalone, activeTicket];
+      const firstPage = await resumed.retainedTicketExecution(workspaceId, cards, activity, { offset: 0, limit: 1 });
+      assert.equal(firstPage.tasks.length, 2);
+      assert.equal(firstPage.views.size, 0);
+      assert.equal(capability.mock.callCount(), 0);
+      assert.equal(activity.mock.callCount(), 0);
+      const activeView = await resumed.retainedTicketExecution(workspaceId, cards, activity, { offset: 1, limit: 1 });
+      assert.equal(activity.mock.callCount(), 1);
+      assert.equal(capability.mock.callCount(), 1);
+      capability.mock.restore();
       assert.equal(activeView.views.get(card).worker.stopRunId, activeRunId);
       assert.equal(activeView.views.get(card).worker.messageRunId, activeRunId);
       const message = (extra = {}) => resumed.ticketExecutionAction({ kind: "message", workspaceId, board, nativeId: card,

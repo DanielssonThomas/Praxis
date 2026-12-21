@@ -70,10 +70,11 @@ async function boardFixture(t, size = 24, managed = false) {
     routes = await kanbanRoutesFromEnv(async () => {
       const project = readTicketEstimate();
       return (...args) => { stats.estimates++; stats.beforeEstimate?.(); return project(...args); };
-    }, async (selected, tasks) => {
+    }, async (selected, tasks, page) => {
+      stats.page = page;
       assert.equal(selected, workspaceId);
       stats.executions++;
-      await stats.beforeExecution?.();
+      await stats.beforeExecution?.(page);
       return { tasks, views: new Map(tasks.map(c => [c.nativeId, { generation: stats.generation }])) };
     });
   } finally { process.env = previous; }
@@ -94,6 +95,25 @@ async function boardFixture(t, size = 24, managed = false) {
   };
   return { read, stats, cards, intakeBoard: reader.intakeBoard, worktreeBoard: reader.worktreeBoard, revoke: () => authorize(digest), store, workspaceId };
 }
+
+test("only the requested page is eligible for execution enrichment and late replies recheck the workspace", async t => {
+  const { read, stats, store } = await boardFixture(t);
+  const started = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  stats.beforeExecution = async page => {
+    if (page?.offset === 7) { started.resolve(); await gate.promise; }
+  };
+  const page = await read("?offset=1&limit=2");
+  assert.equal(page.status, 200);
+  assert.deepEqual(stats.page, { offset: 1, limit: 2 });
+  const slow = read("?offset=7&limit=2");
+  await started.promise;
+  try {
+    assert.equal((await read("?offset=2&limit=2")).status, 200);
+    store.workspaces.select("workspace_other");
+  } finally { gate.resolve(); }
+  assert.equal((await slow).status, 403);
+});
 
 test("Kanban limits concurrent page calculations and refreshes the next observation", async t => {
   const { read, stats, cards } = await boardFixture(t);
