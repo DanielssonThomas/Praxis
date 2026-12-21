@@ -135,9 +135,15 @@ test("the packaged operator denies, fences and approves exact real Hermes worker
   const click = async (selector) => {
     const toggle = selector === selectors.toggle;
     const opening = toggle && await desktop.execute("return document.querySelector('#activity-toggle').getAttribute('aria-expanded') === 'false'");
-    const button = await desktop.element(selector);
-    await desktop.execute("document.querySelector(arguments[0]).scrollIntoView({block:'center', inline:'nearest'})", selector);
-    await button.click();
+    // WebKit can finish the panel animation before its children enter the viewport.
+    await eventually(() => desktop.execute(`
+      const button = document.querySelector(arguments[0]);
+      if (!button || button.disabled) return false;
+      button.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+      const rect = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    `, selector), "The selected operator control did not become clickable.");
+    await (await desktop.element(selector)).click();
     if (toggle) {
       await eventually(() => desktop.execute(`
         const panel = document.querySelector("praxis-activity-panel");
