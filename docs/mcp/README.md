@@ -29,7 +29,7 @@ Open a fresh Codex session and ask for `praxis.state` and `praxis.follow`. If th
 | Tool | Purpose |
 | --- | --- |
 | `state` | Read health, recent requests, operation outcomes and Activity counts. Supply the returned fingerprint as `after` with `waitSeconds` up to 20 for a bounded change check. |
-| `follow` | Compare board counts with Overview, surface preparation failures and flag missing live output. With a task ID, include recent Manager receipts after a pane disappears. Only matching sessions share verification evidence. |
+| `follow` | With a task ID, read its Overview pages and exact Manager receipts, including earlier or interrupted attempts. Omit the ID to scan all workers. Board counts always cover the whole board. Only matching sessions share verification evidence. |
 | `read` | Read an allowlisted app view, including Manager, settings, Activity, reports, integrations and workspaces. Use `page` for Overview and `offset` and `limit` for top-level lists. |
 | `operations` | Inspect bounded Activity history and recovery actions by operation ID. |
 | `workers` | Refresh Manager results, including the 30 latest individual requests. Use checkout and workspace IDs from this response. |

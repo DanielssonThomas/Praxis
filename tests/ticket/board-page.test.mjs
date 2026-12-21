@@ -95,6 +95,24 @@ async function boardFixture(t, size = 24, managed = false) {
   return { read, stats, cards, intakeBoard: reader.intakeBoard, worktreeBoard: reader.worktreeBoard, revoke: () => authorize(digest), store, workspaceId };
 }
 
+test("operator board counts use the selected board without calculating or exposing unrelated forecasts", async t => {
+  const { read, stats, cards, workspaceId, revoke } = await boardFixture(t, 204);
+  const summary = () => read("?counts=1");
+  cards[203].status = "running";
+  const first = await summary();
+  assert.equal(first.status, 200);
+  assert.deepEqual(first.data, { selectedWorkspaceId: workspaceId, counts: { done: 203, running: 1 } });
+  cards[0].status = "blocked";
+  assert.deepEqual((await summary()).data.counts, { done: 202, running: 1, blocked: 1 });
+  assert.equal(stats.estimates, 0);
+  assert.equal(stats.actuals, 0);
+  assert.equal((await read("?counts=1&offset=0&limit=1")).status, 400);
+  stats.pause = () => { throw Error("unavailable"); };
+  assert.equal((await summary()).status, 503);
+  stats.pause = revoke;
+  assert.equal((await summary()).status, 403);
+});
+
 test("Kanban limits concurrent page calculations and refreshes the next observation", async t => {
   const { read, stats, cards } = await boardFixture(t);
   const requests = [read("?offset=5&limit=3"), read("?offset=5&limit=3"), read("?offset=12&limit=3")];

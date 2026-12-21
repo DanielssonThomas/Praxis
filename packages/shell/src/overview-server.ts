@@ -9,7 +9,7 @@ import { resolve } from "node:path";
 import { ApprovalError, recordedAttemptActivity } from "@praxis/approvals";
 import type { ApprovalActivity } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
-import { principalIdSchema, runtimeSessionSnapshotSchema, usageSchema, workerAssignmentSchema } from "@praxis/contracts";
+import { principalIdSchema, runtimeSessionSnapshotSchema, taskIdSchema, usageSchema, workerAssignmentSchema } from "@praxis/contracts";
 import type { RuntimeSessionSnapshot, Session, Usage } from "@praxis/contracts";
 import { HermesRuntime, HermesRuntimeError } from "@praxis/hermes-runtime";
 import type { HermesAssignment } from "@praxis/hermes-runtime";
@@ -76,15 +76,17 @@ function isPageNumber(page: number): boolean {
   return Number.isInteger(page) && page >= 1 && page <= maximumPage;
 }
 
-function readPage(query: string): { page: number; view?: OverviewView } | undefined {
+function readPage(query: string): { page: number; view?: OverviewView; taskId?: string } | undefined {
   const params = new URLSearchParams(query);
-  if ([...params.keys()].some(key => key !== "page" && key !== "view") || params.getAll("page").length > 1 || params.getAll("view").length > 1) return;
+  if ([...params.keys()].some(key => !["page", "view", "taskId"].includes(key) || params.getAll(key).length !== 1)) return;
+  const taskId = params.get("taskId") ?? undefined;
+  if (taskId !== undefined && (params.has("view") || !taskIdSchema.safeParse(taskId).success)) return;
   const view = params.get("view");
   if (view !== null && view !== "active" && view !== "attention" && view !== "history") return;
   const value = params.get("page");
   if (value !== null && !/^[1-9][0-9]{0,9}$/.test(value)) return;
   const page = value === null ? 1 : Number(value);
-  return isPageNumber(page) ? { page, view: view ?? undefined } : undefined;
+  return isPageNumber(page) ? { page, taskId, view: view ?? undefined } : undefined;
 }
 
 function classifyPane(pane: OverviewPane, prepared?: { view: OverviewView; reason: string }): { view: OverviewView; reason: string } {
@@ -149,18 +151,20 @@ export class OverviewService {
     }
   }
 
-  list(requestedPage = 1, view?: OverviewView): Promise<OverviewProjection> {
+  list(requestedPage = 1, view?: OverviewView, taskId?: string): Promise<OverviewProjection> {
     if (!isPageNumber(requestedPage)) return Promise.reject(new RangeError(invalidPage));
     if (view !== undefined && !["active", "attention", "history"].includes(view)) return Promise.reject(new RangeError("Invalid Overview view."));
-    const key = `${requestedPage}:${view ?? "default"}`;
+    if (taskId !== undefined && (view || !taskIdSchema.safeParse(taskId).success))
+      return Promise.reject(new RangeError("Supply one task ID without an Overview view."));
+    const key = JSON.stringify([requestedPage, view, taskId]);
     const pending = this.#pending.get(key);
     if (pending !== undefined) return pending;
-    const read = this.#project(requestedPage, view).finally(() => { this.#pending.delete(key); });
+    const read = this.#project(requestedPage, view, taskId).finally(() => { this.#pending.delete(key); });
     this.#pending.set(key, read);
     return read;
   }
 
-  async #project(requestedPage: number, view?: OverviewView): Promise<OverviewProjection> {
+  async #project(requestedPage: number, view?: OverviewView, targetTask?: string): Promise<OverviewProjection> {
     const { store, loadGrants, loadActivity, loadCodex, loadWorktrees, managerPrincipal, controls } = this.#options;
     const grants = await loadGrants();
     const hermes = assignmentsFor(grants).flatMap((binding) => {
@@ -173,6 +177,7 @@ export class OverviewService {
     const seen = new Set(hermes.map(({ session }) => session.id));
     const codexSource = await readOptionalSource(loadCodex);
     const codex = codexSource.entries.flatMap((entry) => {
+      if (targetTask && entry.assignment?.taskId !== targetTask) return [];
       const assignment = workerAssignmentSchema.safeParse(entry.assignment);
       const snapshot = runtimeSessionSnapshotSchema.safeParse(entry.observation.snapshot);
       const usage = usageSchema.safeParse(entry.observation.usage);
@@ -189,6 +194,7 @@ export class OverviewService {
     });
     const worktreeSource = await readOptionalSource(loadWorktrees);
     const worktrees = worktreeSource.entries.flatMap((entry) => {
+      if (targetTask && entry.taskId !== targetTask) return [];
       const task = store.getTask(entry.taskId);
       const session = store.getSession(entry.sessionId);
       if (!task || session?.taskId !== task.id || seen.has(session.id)) return [];
@@ -196,7 +202,9 @@ export class OverviewService {
       if (!view && entry.retired) return [];
       return [{ kind: "worktree" as const, task, session, ...entry }];
     });
-    const activeHermes = hermes.filter(({ key, binding }) =>
+    // Keep all grant keys for cursor revocation, but only inspect the requested task.
+    const relevant = targetTask ? hermes.filter(entry => entry.task.id === targetTask) : hermes;
+    const activeHermes = relevant.filter(({ key, binding }) =>
       !this.#observations.get(key)?.completed || controls.view(binding, false).mode !== "read_only");
     const eligible = [...(view ? hermes : activeHermes), ...codex, ...worktrees];
     const count = Math.max(1, Math.ceil(eligible.length / paneLimit));
@@ -511,7 +519,14 @@ export async function overviewRoutesFromEnv(loadActivity?: () => Promise<Approva
         } else {
           const query = readPage(queryStart === -1 ? "" : target.slice(queryStart + 1));
           if (query === undefined) send(response, 400, { code: "invalid_input", error: invalidPage });
-          else send(response, 200, await view.list(query.page, query.view));
+          else if (query.taskId) {
+            const revision = store.workspaces.selectionRevision();
+            const projection = await view.list(query.page, undefined, query.taskId);
+            requireCurrentAuthority();
+            if (store.workspaces.selectionRevision() !== revision) {
+              send(response, 409, { error: "Workspace changed during Overview. Refresh the selection." });
+            } else send(response, 200, projection);
+          } else send(response, 200, await view.list(query.page, query.view));
         }
       } catch (error) {
         if (error instanceof SessionControlError || error instanceof ApprovalError) {
