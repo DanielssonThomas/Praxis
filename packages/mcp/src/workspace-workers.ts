@@ -122,6 +122,7 @@ export const startupFailures = {
   http: "The application exited during the HTTP readiness check.",
 } as const;
 
+export const preparationToolTimeout = "The preparation tool timed out. Its process family is unverified. The checkout and temporary files were retained.";
 export const preparationDeadlineMessage = "The project preparation reached its deadline.";
 
 export function startupFailureDetail(readiness: Worktree["projectReadiness"]): string | undefined {
@@ -165,6 +166,12 @@ export function preparationFailureReason(record: Worktree): string | undefined {
   const phases = readiness.phases?.filter(p => ["downloads", "install", "lifecycle", "browser", "verification"].includes(p.id));
   const phase = phases?.reverse().find(p => p.status === "failed" || p.status === "running");
   const progress = phases?.find(p => p.status === "completed");
+  if (!app && readiness.status === "interrupted" && readiness.detail === preparationToolTimeout &&
+      phase?.status === "failed" && (phase.id === "install" || phase.id === "browser") &&
+      phase.detail === preparationToolTimeout) {
+    return prefix + " The " + phase.id + " step timed out. The process family is unverified." +
+      " Check for remaining processes before requesting a fresh checkout. Leave the retained files in place.";
+  }
   if (failure === preparationDeadlineMessage) return prefix + " " + failure +
     (progress ? " Last completed step was " + progress.id + "." : " No completed step is confirmed.") +
     " Check available capacity before requesting a fresh checkout.";

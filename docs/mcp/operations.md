@@ -51,6 +51,8 @@ Three host paths have separate handling. Activity exposes `host:activity/operati
 
 For Manager supervision, read both `active` and `history`. Follow `nextOffset` even after an empty page. The newest request comes first in `requestOrder`, which includes both approved requests awaiting checkout confirmation in `admissions` and retained assignments in `workers`. Match the request ID before using the session ID. Refresh from the first page when assignments change and deduplicate by request ID. A title can be shared by several attempts.
 
+If the installation or browser step times out with an unverified process family, leave the retained checkout and temporary files in place. Check for remaining processes and confirm the worker was never submitted before requesting a new checkout and approval. A generic interruption by itself cannot confirm a timeout.
+
 An approval alone cannot confirm checkout reservation or dispatch. Inspect the selected worker to see its preparation or failure and the current native run. A verification status describes only a result linked to that run. It cannot establish a review verdict. If `questionAccess` is unavailable, say that pending questions are unknown. When directed to check an active session, use its workspace and session IDs and follow every page of reports.
 
 The HTTP service grants each operation to eligible principals. Discover available tools with that principal's own client. Missing tools require reviewing its grants and supported backend. Never borrow another client's credentials. On a changed grant reconnect and confirm current scope.
