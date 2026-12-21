@@ -57,6 +57,38 @@ test('reservation guidance follows only the matching profile and changes with cu
   assert.ok((await call('state')).isError);
 });
 
+test('one board observation avoids positive worktree guidance on inconsistent or missing board evidence', async t => {
+  let board = [{ id: 'board', state: 'unavailable', checkedAt: 123, detail: 'private' }];
+  let state = 'unverified';
+  const call = await connect(t, async path => {
+    if (path === 'manager/delegation') return { workspaceId: 'w', availability: 'ready', requests: [] };
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'activity/operations') return { workspaceId: 'w', operations: [] };
+    if (path === 'activity') return [];
+    if (path === 'desktop/system-health') return { checks: [
+      { id: 'worktrees', state, checkedAt: 123 }, ...board,
+    ] };
+    return {};
+  });
+  const read = async () => JSON.parse((await call('state')).content[0].text).checks;
+  const [worktrees, unavailable] = await read();
+  assert.doesNotMatch(JSON.stringify(worktrees), /are readable/);
+  assert.match(worktrees.nextAction, /board/i);
+  assert.match(unavailable.nextAction, /board.*refresh/i);
+  assert.doesNotMatch(JSON.stringify(unavailable), /private/);
+  state = 'unavailable';
+  const [blocked] = await read();
+  assert.match(blocked.nextAction, /workspace.*board.*refresh/i);
+  assert.match(blocked.evidence, /could not confirm.*board/i);
+  state = 'unverified';
+  board = [];
+  assert.doesNotMatch((await read())[0].evidence, /are readable/);
+  board = [{ id: 'board', state: 'ready', checkedAt: 123 }];
+  assert.match((await read())[0].evidence, /board are readable/);
+  board.push({ id: 'board', state: 'unavailable' });
+  assert.doesNotMatch((await read())[0].evidence, /are readable/);
+});
+
 test('operator health cannot infer missing configuration from a failed workspace check', async t => {
   let state = 'unavailable';
   const ids = ['workers', 'repositories', 'approvals', 'worktrees'];
