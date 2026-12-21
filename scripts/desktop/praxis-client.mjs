@@ -100,6 +100,17 @@ export function clientServer(require, profile, send = clientTransport(profile)) 
   register('decide', 'Approve or deny after checking the exact request from a different client. Inspect after any lost response.',
     { ...tracked, approvalId: z.string().regex(/^approval_[\w.-]+$/), decision: z.enum(['approve', 'deny']) }, false);
   register('follow', 'Refresh the original request and check native stage, blockers, changes and verification.', tracked, true);
+  register('desktop_request', 'Request local desktop review or check or cancel your own request. Read and execute required. Setup and maintenance also require admin. The owner chooses locally. Reconnect using status and the original UUID.',
+    { ...selected, submissionId: z.uuid(), kind: z.enum(['request', 'status', 'cancel']),
+      action: z.enum(['host_diagnostics', 'export_system_health', 'retry_host', 'setup_environment', 'inspect_setup',
+        'pick_hermes_worker_destination', 'hermes_recovery', 'apply_setup', 'setup_model_catalog',
+        'test_setup_connection', 'setup_codex_sign_in', 'open_setup_provider_page',
+        'unlock_manager', 'lock_manager', 'unlock_overview', 'lock_overview',
+        'unlock_activity', 'lock_activity', 'kanban_unlock', 'kanban_lock',
+        'unlock_reports', 'lock_reports', 'unlock_workspace_registry',
+        'unlock_provider_investigation', 'unlock_jira_investigation', 'kanban_open_issue',
+        'pick_workspace_root', 'exchange_desktop_presentation', 'observe_read']) },
+    false, ({ kind, ...rest }) => ({ kind: 'desktop_request', operation: kind, ...rest }));
   register('audit', 'Review the last 100 redacted client events in this workspace. Requires admin permission.', selected, true);
   return server;
 }

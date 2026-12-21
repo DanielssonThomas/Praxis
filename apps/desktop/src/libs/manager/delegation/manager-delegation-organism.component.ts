@@ -52,6 +52,14 @@ export class ManagerDelegationOrganism {
   });
   protected readonly unavailable = computed(() => {
     const data = this.data();
+    if (data?.availability === "profile_required" && data.profile) {
+      if (data.profileIssue === "reporting_reserved") {
+        return "Another assignment has reserved this worker. Wait and refresh task results, or choose another qualified worker in Settings.";
+      }
+      if (data.profileIssue === "reporter_unavailable") {
+        return "Praxis cannot confirm worker reporting. Check the worker connection in Settings and refresh task results.";
+      }
+    }
     return data && availability[data.availability];
   });
   protected readonly individualRequests = computed(() => this.data()?.requests.filter(({ collaboration }) => !collaboration) ?? []);

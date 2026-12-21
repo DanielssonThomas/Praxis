@@ -4,7 +4,7 @@ import { Channel, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commands } from "../../generated/desktop-ipc";
 import { DesktopReview } from "./desktop-review";
-import type { OverviewView, ReadFeature, ReadPhase } from "../../generated/desktop-ipc";
+import type { DesktopAction, OverviewView, ReadFeature, ReadPhase } from "../../generated/desktop-ipc";
 import type {
   DesktopUpdateProgress, ManagerFrame, ManagerTurnRequest, SetupCodexRequest, SetupProgress, SetupRequest,
 } from "../../generated/desktop-ipc";
@@ -41,8 +41,8 @@ class ObservedRead {
     return this.retry;
   }
 
-  async run<T>(read: () => Promise<{status: "ok"; data: T} | {status: "error"}>) {
-    const previous = this.receipt();
+  async run<T>(read: () => Promise<{status: "ok"; data: T} | {status: "error"}>, mode: "local" | "review" = "local") {
+    const previous = mode === "local" ? this.receipt() : undefined;
     const freshId = () => `operation_${this.feature}_${crypto.randomUUID()}`;
     let operationId = previous?.operationId ?? freshId();
     let attempt = previous ? previous.attempt + 1 : 1;
@@ -65,13 +65,15 @@ class ObservedRead {
     if (typeof workspaceId === "string" && await observe(result.status === "ok" ? "success" : "unavailable", workspaceId) === workspaceId) {
       details = `Activity attempt ${attempt}: ${result.status === "ok" ? "completed" : "unavailable"}.`;
       historyUnavailable = false;
-      this.retry = result.status === "error" ? {operationId, workspaceId, attempt} : undefined;
-      try {
-        if (this.retry) localStorage.setItem(this.key, JSON.stringify(this.retry));
-        else if (this.receipt()?.operationId === operationId) localStorage.removeItem(this.key);
-      } catch { /* In-memory retry remains available. */ }
+      if (mode === "local") {
+        this.retry = result.status === "error" ? {operationId, workspaceId, attempt} : undefined;
+        try {
+          if (this.retry) localStorage.setItem(this.key, JSON.stringify(this.retry));
+          else if (this.receipt()?.operationId === operationId) localStorage.removeItem(this.key);
+        } catch { /* In-memory retry remains available. */ }
+      }
     }
-    return {result, details, historyUnavailable, operationId: !historyUnavailable && typeof workspaceId === "string" ? operationId : undefined};
+    return {result, details, historyUnavailable, workspaceId, operationId: !historyUnavailable && typeof workspaceId === "string" ? operationId : undefined};
   }
 }
 
@@ -126,24 +128,57 @@ export class DesktopBridge {
   readonly openSetupProviderPage = (page: Parameters<typeof commands.openSetupProviderPage>[0]) =>
     this.review.run("open_setup_provider_page", () => commands.openSetupProviderPage(page),
       result => result.status === "ok" ? "opened" : "failed");
-  readonly unlockManager = commands.unlockManager;
+  async currentAccess(action: DesktopAction) {
+    const read = () => {
+      switch (action) {
+        case "lock_manager":
+        case "unlock_manager": return this.readManagerBriefing();
+        case "lock_overview":
+        case "unlock_overview": return this.readOverview(1, "active");
+        case "lock_activity":
+        case "unlock_activity": return this.readActivity();
+        case "lock_reports":
+        case "unlock_reports": return this.readReports(30);
+        case "kanban_lock":
+        case "kanban_unlock": return this.kanbanList();
+        case "unlock_workspace_registry": return this.readWorkspaceRegistry();
+        case "unlock_provider_investigation": return this.readProviderInvestigation();
+        case "unlock_jira_investigation": return this.readJiraInvestigation(null);
+        default: return undefined;
+      }
+    };
+    const result = await read();
+    if (result?.status === "ok") return "open";
+    const error = result?.error;
+    if (error && (("code" in error && error.code === "locked") ||
+      ("kind" in error && error.kind === "operator_required"))) return "locked";
+    return "unknown";
+  }
+
+  readonly unlockManager = (input: Parameters<typeof commands.unlockManager>[0]) =>
+    this.review.run("unlock_manager", () => commands.unlockManager(input),
+      result => result.status === "ok" ? "unlocked" : "failed");
   readonly managerWorkflow = commands.managerWorkflow;
   readonly managerDelegation = commands.managerDelegation;
   readonly managerCatalog = commands.managerCatalog;
   readonly managerDispatcherTransfer = commands.managerDispatcherTransfer;
   readonly readManagerBriefing = commands.readManagerBriefing;
   readonly confirmManagerBriefing = commands.confirmManagerBriefing;
-  readonly lockManager = commands.lockManager;
+  readonly lockManager = () => this.review.localLock("lock_manager", () => commands.lockManager());
   readonly resetManager = commands.resetManager;
-  readonly unlockOverview = commands.unlockOverview;
-  readonly lockOverview = commands.lockOverview;
+  readonly unlockOverview = (input: Parameters<typeof commands.unlockOverview>[0]) =>
+    this.review.run("unlock_overview", () => commands.unlockOverview(input),
+      result => result.status === "ok" ? "unlocked" : "failed");
+  readonly lockOverview = () => this.review.localLock("lock_overview", () => commands.lockOverview());
   readonly readOverview = (page: number, view: OverviewView) => commands.readOverview({ page, view });
   readonly changeOverviewPreference = commands.changeOverviewPreference;
   readonly controlSession = commands.controlSession;
   readonly readDailyPlan = commands.readDailyPlan;
   readonly requestDailyDispatch = commands.requestDailyDispatch;
-  readonly unlockActivity = commands.unlockActivity;
-  readonly lockActivity = commands.lockActivity;
+  readonly unlockActivity = (input: Parameters<typeof commands.unlockActivity>[0]) =>
+    this.review.run("unlock_activity", () => commands.unlockActivity(input),
+      result => result.status === "ok" ? "unlocked" : "failed");
+  readonly lockActivity = () => this.review.localLock("lock_activity", () => commands.lockActivity());
   readonly readActivity = commands.readActivity;
   readonly readActivityOperations = (operationId?: string) => commands.readActivityOperations(operationId ?? null);
   readonly observeRead = commands.observeRead;
@@ -155,17 +190,23 @@ export class DesktopBridge {
   readonly kanbanIntake = commands.kanbanIntake;
   readonly kanbanSaveForecast = commands.kanbanSaveForecast;
   readonly kanbanTicketExecution = commands.kanbanTicketExecution;
-  readonly kanbanUnlock = commands.kanbanUnlock;
-  readonly kanbanLock = commands.kanbanLock;
+  readonly kanbanUnlock = (input: Parameters<typeof commands.kanbanUnlock>[0]) =>
+    this.review.run("kanban_unlock", () => commands.kanbanUnlock(input),
+      result => result.status === "ok" ? "unlocked" : "failed");
+  readonly kanbanLock = () => this.review.localLock("kanban_lock", () => commands.kanbanLock());
   readonly kanbanLinkIssue = commands.kanbanLinkIssue;
-  readonly kanbanOpenIssue = commands.kanbanOpenIssue;
+  readonly kanbanOpenIssue = (input: Parameters<typeof commands.kanbanOpenIssue>[0]) =>
+    this.review.run("kanban_open_issue", () => commands.kanbanOpenIssue(input),
+      result => result.status === "ok" ? "opened" : "failed");
   readonly readSettings = commands.readSettings;
   readonly saveSettings = commands.saveSettings;
   readonly saveDisplayTheme = commands.saveDisplayTheme;
   readonly workspaceRepositoryDiscovery = commands.workspaceRepositoryDiscovery;
   readonly workspaceProjectKnowledge = commands.workspaceProjectKnowledge;
   readonly readWorkspaceRegistry = commands.readWorkspaceRegistry;
-  readonly unlockWorkspaceRegistry = commands.unlockWorkspaceRegistry;
+  readonly unlockWorkspaceRegistry = (input: Parameters<typeof commands.unlockWorkspaceRegistry>[0]) =>
+    this.review.run("unlock_workspace_registry", () => commands.unlockWorkspaceRegistry(input),
+      result => result.status === "ok" ? "unlocked" : "failed");
   readonly createWorkspace = commands.createWorkspace;
   readonly workspaceRelocation = commands.workspaceRelocation;
   readonly workspaceStorageReview = commands.workspaceStorageReview;
@@ -176,14 +217,24 @@ export class DesktopBridge {
   };
   readonly chooseWorkspaceOnboarding = commands.chooseWorkspaceOnboarding;
   readonly pickWorkspaceRoot = commands.pickWorkspaceRoot;
+  readonly reviewFolder = () => this.review.run("pick_workspace_root", () => this.pickWorkspaceRoot(null),
+    result => result.status === "error" ? "failed" : result.data ? "selected" : "cancelled");
+  readonly reviewRead = (workspaceId: string | null) => this.review.run("observe_read",
+    () => this.observedRead("preparation_preference").run(() => this.readSettings(), "review"),
+    report => report.workspaceId !== workspaceId || !report.operationId ? "interrupted" :
+      report.result.status === "ok" ? "recorded" : "failed");
   readonly readProviderInvestigation = commands.readProviderInvestigation;
-  readonly unlockProviderInvestigation = commands.unlockProviderInvestigation;
+  readonly unlockProviderInvestigation = (input: Parameters<typeof commands.unlockProviderInvestigation>[0]) =>
+    this.review.run("unlock_provider_investigation", () => commands.unlockProviderInvestigation(input),
+      result => result.status === "ok" ? "unlocked" : "failed");
   readonly decideProviderInvestigation = commands.decideProviderInvestigation;
   readonly revokeProviderInvestigation = commands.revokeProviderInvestigation;
   readonly runProviderInvestigation = commands.runProviderInvestigation;
   readonly setJiraMirrorEnabled = commands.setJiraMirrorEnabled;
   readonly readJiraInvestigation = commands.readJiraInvestigation;
-  readonly unlockJiraInvestigation = commands.unlockJiraInvestigation;
+  readonly unlockJiraInvestigation = (input: Parameters<typeof commands.unlockJiraInvestigation>[0]) =>
+    this.review.run("unlock_jira_investigation", () => commands.unlockJiraInvestigation(input),
+      result => result.status === "ok" ? "unlocked" : "failed");
   readonly decideJiraInvestigation = commands.decideJiraInvestigation;
   readonly revokeJiraInvestigation = commands.revokeJiraInvestigation;
   readonly runJiraInvestigation = commands.runJiraInvestigation;
@@ -199,8 +250,10 @@ export class DesktopBridge {
   windowIsMaximized(): Promise<boolean> {
     return getCurrentWindow().isMaximized();
   }
-  readonly unlockReports = commands.unlockReports;
-  readonly lockReports = commands.lockReports;
+  readonly unlockReports = (input: Parameters<typeof commands.unlockReports>[0]) =>
+    this.review.run("unlock_reports", () => commands.unlockReports(input),
+      result => result.status === "ok" ? "unlocked" : "failed");
+  readonly lockReports = () => this.review.localLock("lock_reports", () => commands.lockReports());
   readonly readReports = commands.readReports;
   readonly saveReportPreferences = commands.saveReportPreferences;
   readonly clearReportHistory = commands.clearReportHistory;

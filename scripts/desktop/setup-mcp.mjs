@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { managerMcpBuildProof, managerOwnerProof } from "@praxis/mcp";
 import { fenceIdleManagedMcpOperations } from "@praxis/state";
 import { run } from "./setup-downloads.mjs";
@@ -57,6 +59,92 @@ export async function observeManagedMcp({ endpoint, credential, binding, key, ex
       ? { state: "legacy" } : { state: "blocked" };
   } catch (error) {
     return { state: error.cause?.code === "ECONNREFUSED" ? "absent" : "blocked" };
+  }
+}
+
+function workerCatalog(discovery, questions) {
+  return [
+    { name: "Praxis worker discovery", available: false, ...discovery },
+    { name: "Praxis worker questions", available: false,
+      description: "Question access is unknown. Check Activity for pending questions.", ...questions },
+  ];
+}
+
+function currentOwner(observed) {
+  const proof = observed?.evidence;
+  return observed?.state === "current" && digest.test(proof?.build) && digest.test(proof?.instance) &&
+    Number.isSafeInteger(proof?.pid) && proof.pid > 0 ? proof : undefined;
+}
+
+function questionEntry(access, names) {
+  if (access === "not_granted") return {
+    description: "Question access is not granted in this workspace. Check Activity for questions and review the Manager permissions.",
+  };
+  if (names.has("list_worker_reports")) {
+    if (access === "request_review" && names.has("request_prepared_worker_review")) return {
+      available: true, description: "Use list_worker_reports for the exact active session. Use request_prepared_worker_review to propose a reply for operator approval.",
+    };
+    if (access === "read_only" || access === "request_review") return {
+      available: true, description: "Read-only access. Use list_worker_reports for the exact active session. Answer through Activity.",
+    };
+  }
+  return { description: "The question owner is unavailable. Check Activity and reconnect the Manager before trying again." };
+}
+
+export async function readManagedWorkerCatalog({ endpoint, credential, observe, workspaceId }) {
+  const unavailable = () => workerCatalog({
+    description: "Could not verify the current Praxis service. Check System health, reconnect and refresh /tools after the current turn.",
+  });
+  let client;
+  try {
+    if (!credential || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/mcp$/.test(endpoint)) return unavailable();
+    const url = new URL(endpoint);
+    const owner = currentOwner(await observe());
+    if (!owner) return unavailable();
+
+    const deadline = AbortSignal.timeout(2500);
+    client = new Client({ name: "praxis-manager-catalog", version: "1" });
+    const transport = new StreamableHTTPClientTransport(url, {
+      requestInit: { headers: { authorization: `Bearer ${credential}` } },
+      fetch: (target, options) => {
+        if (String(target) !== endpoint) throw new Error("Unexpected catalog endpoint.");
+        const signal = options?.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
+        return fetch(target, { ...options, signal, redirect: "error" });
+      },
+      reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 0, maxReconnectionDelay: 0, reconnectionDelayGrowFactor: 1 },
+    });
+    await client.connect(transport, { signal: deadline });
+    const tools = await client.listTools({}, { signal: deadline });
+    const names = new Set(tools.tools.map(tool => tool.name));
+    const discovery = names.has("list_workspace_workers") && names.has("inspect_workspace_worker");
+    const result = discovery && names.has("inspect_workspace_worker_access")
+      ? await client.callTool({ name: "inspect_workspace_worker_access", arguments: {} }, undefined, { signal: deadline })
+      : undefined;
+    await client.close();
+    client = undefined;
+    const latest = currentOwner(await observe());
+    if (!latest || latest.build !== owner.build || latest.instance !== owner.instance || latest.pid !== owner.pid) return unavailable();
+    if (!discovery) return workerCatalog({
+      description: "Worker tools are not registered for this Manager. Check the named profile in Setup, then reconnect and refresh /tools.",
+    });
+    if (!result) return workerCatalog({
+      description: "This service cannot report workspace access. Check the installed version in System health, then refresh /tools.",
+    });
+    if (result.isError) return unavailable();
+    const access = result.structuredContent;
+    if (access?.selectionRequired) return workerCatalog({ description: "Select a workspace, then run /tools again." });
+    if (!access?.workspaceId || !access.questions?.access) return unavailable();
+    if (access.workspaceId !== workspaceId) {
+      const description = "The selected workspace changed. Check the selection and run /tools again.";
+      return workerCatalog({ description }, { description });
+    }
+    return workerCatalog({ available: true,
+      description: "The service offers list_workspace_workers and inspect_workspace_worker. Access in this session is unconfirmed. After the current turn, ask Manager to find those tools by name and check the latest request. Keep the conversation open.",
+    }, questionEntry(access.questions.access, names));
+  } catch {
+    return unavailable();
+  } finally {
+    await client?.close().catch(() => undefined);
   }
 }
 

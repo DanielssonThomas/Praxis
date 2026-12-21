@@ -186,12 +186,18 @@ async function snapshot(request) {
   const decisions = activity?.map(({ requestId, state, native }) => ({ requestId, state, status: native?.status }));
   if (!requests || !checks || !decisions || !operations) errors.snapshot = 'Missing app observations. Do not infer idle.';
   if (manager && manager.availability !== 'ready') errors.delegation = manager.availability ?? 'unavailable';
-  const observation = { workspaceId, host, checks: checks?.map(({ checkedAt, ...facts }) => facts),
+  const delegation = manager?.availability !== 'profile_required' ? undefined
+    : manager.profile && manager.profileIssue === 'reporting_reserved'
+      ? { reason: 'reporting_reserved', nextAction: 'Wait and check again, or choose another qualified worker in Settings.' }
+      : manager.profile && manager.profileIssue === 'reporter_unavailable'
+        ? { reason: 'reporter_unavailable', nextAction: 'Check the worker connection in Settings and refresh state.' }
+        : { reason: 'profile_required', nextAction: 'Choose a qualified worker in Settings.' };
+  const observation = { workspaceId, host, delegation, checks: checks?.map(({ checkedAt, ...facts }) => facts),
     availability: manager?.availability, errors, requests, decisions, operations };
   const fingerprint = createHash('sha256').update(JSON.stringify(observation)).digest('hex');
   return { fingerprint, observedAt: new Date().toISOString(), workspaceId, host, checks, errors,
     status: Object.keys(errors).length || checks?.some(c => c.state !== 'ready') ? 'degraded' : 'observed',
-    availability: manager?.availability, recentAttemptCounts: counts(requests, 'stage'), decisions: counts(decisions, 'state'),
+    availability: manager?.availability, delegation, recentAttemptCounts: counts(requests, 'stage'), decisions: counts(decisions, 'state'),
     latestAttempts: requests?.slice(0, 5), recentOperations: operations?.slice(0, 5),
     coverage: 'Manager returns at most 30 individual attempts. Check Overview and Kanban for other workers. Activity and operations have bounded history. Intermediate events may be missing.' };
 }
@@ -395,11 +401,16 @@ export function createServer(require, open = connectDesktop) {
   const pagination = { offset: z.int().nonnegative().default(0), limit: z.int().min(1).max(50).default(10) };
   const workspaceId = z.string().min(1);
   const localKey = randomBytes(32);
-  register('desktop_request', 'Request local desktop review or inspect or cancel it. Supply the selected workspace (null before selection), action and one stable UUID. Keep files, sign-in and choices on the desktop. Navigation or host closure alone cannot confirm completion.',
+  register('desktop_request', 'Request desktop access, a local choice, a native check or setup. Inspect or cancel the same request. Supply the selected workspace (null before selection), action and one stable UUID. Keep files, sign-in and choices on the desktop. Navigation or host closure alone cannot confirm completion.',
     { workspaceId: workspaceId.nullable(), submissionId: z.uuid(), kind: z.enum(['request', 'status', 'cancel']),
       action: z.enum(['host_diagnostics', 'export_system_health', 'retry_host', 'setup_environment', 'inspect_setup',
         'pick_hermes_worker_destination', 'hermes_recovery', 'apply_setup', 'setup_model_catalog',
-        'test_setup_connection', 'setup_codex_sign_in', 'open_setup_provider_page']) },
+        'test_setup_connection', 'setup_codex_sign_in', 'open_setup_provider_page',
+        'unlock_manager', 'lock_manager', 'unlock_overview', 'lock_overview',
+        'unlock_activity', 'lock_activity', 'kanban_unlock', 'kanban_lock',
+        'unlock_reports', 'lock_reports', 'unlock_workspace_registry',
+        'unlock_provider_investigation', 'unlock_jira_investigation', 'kanban_open_issue',
+        'pick_workspace_root', 'exchange_desktop_presentation', 'observe_read']) },
     false, async (request, args) => {
       await check(request, args.workspaceId);
       return request('desktop/requests', args);

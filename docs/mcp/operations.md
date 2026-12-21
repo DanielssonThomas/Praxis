@@ -45,6 +45,8 @@ For `delegate`, use the registered checkout's full ref or commit hash for `base`
 
 For `manager/delegation`, inspect `list`, `read_profile` and `telemetry` before changing anything. Use `select_profile` and `select_collaboration` for future work. A standalone `create` can require terminal and Git. A team plan uses `create_collaboration`, `request_collaboration_attempt` and `record_collaboration_entry`. A supported hold can use `request_resume` with reviewed guidance. A settled run may offer `retry_verification`. Review the original run before using `review_reporting` and `settle_reporting` to release only its reporting reservation.
 
+An `uncertain` Activity claim cannot be replayed. For a prepared delegation, `scope.workerNotSubmitted: true` means the exact workspace and approved checkout still match, the pre-assignment application check failed and its cleanup closed before any worker was submitted. Activity shows **No worker started**. Follow `scope.attemptDetail`, fix the prerequisite and request a new approval for a fresh checkout. If the flag is absent, inspect the original request, telemetry and any native run before deciding. Never infer absence of a worker from silence or a missing receipt.
+
 Three host paths have separate handling. Activity exposes `host:activity/operations` through the operations and events tools. The desktop reports its own observations to `host:activity/observe-read` and exchanges pending presentation requests at `host:desktop/presentation`. For those two paths see PAX-146. A scoped client can check an offer's receipt without taking over the desktop exchange.
 
 ### Scoped service
@@ -58,7 +60,7 @@ The HTTP service grants each operation to eligible principals. Discover availabl
 | Role or grant | Scoped tool | Owner, review, evidence and recovery |
 | --- | --- | --- |
 | Task grants | `scoped:inspect_task`, `scoped:inspect_worker`, `scoped:request_action` | Inspect in-scope task and live assignment. Submit granted actions for Activity review with stable submission IDs. Recheck Activity on uncertain transport. |
-| Manager | `scoped:list_workspace_workers`, `scoped:inspect_workspace_worker`, `scoped:inspect_workspace_health`, `scoped:inspect_daily_plan` | Match workspace, session and run. Page through active and historical entries. Treat missing evidence or stale checks as unresolved. Refresh after a change of owner. |
+| Manager | `scoped:inspect_workspace_worker_access`, `scoped:list_workspace_workers`, `scoped:inspect_workspace_worker`, `scoped:inspect_workspace_health`, `scoped:inspect_daily_plan` | Match workspace, session and run. Page through active and historical entries. Treat missing evidence or stale checks as unresolved. Refresh after a change of owner. |
 | Manager control | `scoped:list_worker_reports`, `scoped:request_prepared_worker_review` | Read granted reports and current questions. Request a message, reply or stop for an exact live run. Activity decides. Recheck the native result and acknowledgement separately. |
 | Worker | `scoped:report_worker`, `scoped:capture_checkpoint` | Submit a report for the granted session. Capture a permitted clean or workspace observation. Match receipt, run and source digest. Repeat the original submission only when supported. |
 | Presentation | `scoped:request_desktop_presentation`, `scoped:read_desktop_presentation` | The open desktop handles authorized offers. Read displayed, dismissed, expired or unavailable status. A display receipt gives no approval. Use a new offer after disconnect only by intent. |
@@ -126,6 +128,8 @@ If profile selection returns `profile_in_use`, check the original decision in Ac
 ## Settling a blocked standalone worker
 
 Match the request and run IDs in `follow` and Activity. If the exit is unconfirmed or the observation is stale, refresh before acting. "Report withheld for privacy" means a report was present but could not be displayed safely. "No safe report is available" means there is no displayable report or withholding evidence for this run. Neither message establishes why the worker stopped. After a confirmed exit, check whether the checkout exists and matches the approved run. If it does, compare any retained changes with the approved scope before considering another attempt. If you cannot match it, inspect the original request in Activity before proceeding. A commit alone does not establish a successful result.
+
+When `state` returns `profile_required`, read `delegation.reason` and `delegation.nextAction`. A selected worker may be busy (`reporting_reserved`) or its connection may need attention (`reporter_unavailable`). Paired clients receive the same distinction in `discover.profileIssue`, with guidance in `nextAction`. Wait and refresh or select another qualified worker when busy. Check the connection in Settings when reporting is unavailable. Neither signal authorizes releasing a reservation.
 
 If `workers` returns `profile_required`, check `reporting`. A `reporting_reserved` reason identifies the request holding the selected profile in this workspace. Use another qualified profile to keep working. To retire the reservation after independent review, inspect the worker's result, application status, failed checks and retained work first.
 
