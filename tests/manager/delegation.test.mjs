@@ -2361,6 +2361,69 @@ test("explicit Git tasks refuse a file-only profile before approval and recheck 
   assert.equal(f.board.submissions.length, 0);
 });
 
+for (const fault of ["board", "worker", "changed", "terminal", "authorization", "revision", "missing"]) {
+  test("approval evidence distinguishes missing verification from changed scope: " + fault, async t => {
+    const f = await fixture(t);
+    const { workspaceId, board, workers, approvals } = f;
+    await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+    const input = { ...f.payload, requiresTerminalGit: true };
+    const { requestId } = (await f.request(input)).body.created;
+    const review = await approvals.inspect(requestId);
+    const qualify = workers.qualify;
+    const failed = async () => { throw Error("private secret /home/private/fixture"); };
+    if (fault === "board") board.supportsPreparedWorktrees = failed;
+    if (fault === "worker") workers.qualify = failed;
+    if (fault === "changed") workers.qualify = async () => f.second;
+    if (fault === "terminal") f.excludeTerminal();
+    if (fault === "authorization") f.changeProfile();
+    if (fault === "revision") await f.git("commit", "--allow-empty", "-m", "New revision");
+    if (fault === "missing") await f.git("branch", "-m", "other");
+    await assert.rejects(approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" }),
+      { code: "invalidated" });
+    board.supportsPreparedWorktrees = async () => true;
+    workers.qualify = qualify;
+    const result = await approvals.inspect(requestId);
+    assert.equal(result.state, "invalidated");
+    assert.doesNotMatch(result.reason, /private|secret|fixture|home/);
+    const messages = {
+      board: /could not verify.+board.+new request/i,
+      worker: /could not verify.+worker profile.+new request/i,
+      changed: /worker profile changed.+new request/i,
+      terminal: /terminal.+Git.+new request/i,
+      authorization: /could not confirm.+authorization.+new request/i,
+      revision: /repository revision changed.+new request/i,
+      missing: /could not verify.+repository revision.+new request/i,
+    };
+    assert.match(result.reason, messages[fault]);
+    const list = (await f.request({ kind: "list", workspaceId })).body.requests;
+    const receipt = list.find(entry => entry.requestId === requestId);
+    assert.equal(receipt.approvalReason, result.reason);
+    assert.equal(receipt.nativeId, null);
+    assert.equal(f.store.workerWorktrees.findRequest(requestId), undefined);
+    assert.equal(board.submissions.length, 0);
+    if (fault === "board") {
+      const replacement = (await f.request({ ...input, submissionId: randomUUID() })).body.created;
+      assert.equal((await approveFixtureRequest(f, replacement.requestId)).state, "resolved");
+      assert.equal(board.submissions.length, 1);
+      assert.deepEqual(await approvals.inspect(requestId), result);
+    }
+  });
+}
+
+for (const observationsAllowed of [1, 2]) test("a missing board after preview before dispatch retains safe evidence " + observationsAllowed, async t => {
+  const f = await fixture(t);
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const { requestId } = (await f.request(f.payload)).body.created;
+  const review = await f.approvals.inspect(requestId);
+  let observations = 0;
+  f.board.supportsPreparedWorktrees = async () => ++observations <= observationsAllowed;
+  const result = await f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
+  assert.equal(result.state, "invalidated");
+  assert.match(result.reason, /could not verify.+board.+new request/i);
+  assert.equal(f.board.submissions.length, 0);
+  assert.equal(f.store.workerWorktrees.findRequest(requestId), undefined);
+});
+
 test("collaboration requires an effective local Git terminal and preserves an ordinary file-only worker", { timeout: 20_000 }, async (t) => {
   const f = await fixture(t);
   f.excludeTerminal();
