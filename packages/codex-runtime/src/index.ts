@@ -136,12 +136,17 @@ export class CodexExecutor implements WorkerExecutor {
       run = new CodexRun(profile, this.#options.model, `Axiom scoped task brief supplied by the caller:\n${JSON.stringify(brief)}`,
         deadline - performance.now(), this.#options.workspaceOnly);
       await run.started;
+      const cleanup: Entry["cleanup"] = { state: "pending" };
       const closed = run.finished.then(async () => {
         limits.active--;
-        await Promise.all(privatePaths.map((path) => rm(path, { recursive: true, force: true })));
+        // A final profile write can race rmdir after the CLI exits. Keep the
+        // checkout intact and wait for every private path, even if one fails.
+        const removed = await Promise.allSettled(privatePaths.map(path =>
+          rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })));
+        cleanup.state = removed.some(result => result.status === "rejected") ? "failed" : "complete";
       });
       void closed.catch(() => {});
-      this.#assignments.set(assignment.runId, { assignment: { ...assignment }, run, workspace, closed });
+      this.#assignments.set(assignment.runId, { assignment: { ...assignment }, run, workspace, closed, cleanup });
       return assignment;
     } catch (cause) {
       if (run !== undefined) {
@@ -157,11 +162,19 @@ export class CodexExecutor implements WorkerExecutor {
   }
 
   inspectAssignment(value: unknown): WorkerObservation {
-    const { assignment, run } = this.#entry(value);
+    const { assignment, run, cleanup } = this.#entry(value);
     const { schemaVersion, taskId, sessionId } = assignment;
+    // Even the first detached observation may race a fast CLI exit. Never
+    // persist a successful receipt while cleanup can still invalidate it.
+    const exited = ["completed", "interrupted", "stopped", "failed"].includes(run.status);
+    const status = cleanup.state === "failed" ? "interrupted"
+      : exited && cleanup.state === "pending" ? "stopping" : run.status;
+    const output = cleanup.state === "failed" ? { availability: "unavailable" as const,
+      reason: "Codex exited, but temporary profile cleanup failed. Check this run's private files before retrying." }
+      : { ...run.output };
     const identity = { schemaVersion, sessionId, id: `usage_${assignment.runId}` };
     return {
-      snapshot: { schemaVersion, taskId, sessionId, status: run.status, output: { ...run.output } },
+      snapshot: { schemaVersion, taskId, sessionId, status, output },
       usage: usageSchema.parse(run.usage === undefined
         ? { ...identity, metering: "unknown", reason: "Codex has not reported validated completion usage." }
         : { ...identity, metering: "reported", inputTokens: run.usage.input_tokens, outputTokens: run.usage.output_tokens }),
