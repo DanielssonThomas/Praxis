@@ -10,7 +10,7 @@ import type { EventId, WorkspaceId } from "@praxis/contracts";
 import { attemptDetail, preparationFailureReason } from "@praxis/mcp";
 import type { ManagedDelegation, McpClient, McpPermission, OperationalStore } from "@praxis/state";
 import type { DelegationDependencies } from "./models/delegation.model.js";
-import { reporterAvailable } from "../worker/scope.js";
+import { reportingIssue } from "../worker/scope.js";
 
 const permissions = z.array(z.enum(["read", "execute", "approve", "admin"])).min(1).max(4)
   .refine(items => new Set(items).size === items.length);
@@ -172,9 +172,12 @@ async function discovery(store: OperationalStore, workspaceId: WorkspaceId, clie
     checkouts.map(({ id: checkoutId }) => ({ repositoryId, checkoutId, alias: safeText(alias) }))).slice(0, 100);
   const selected = store.managerDelegations.profile(workspaceId);
   const profile = selected && await workers.qualify(selected.name);
-  const available = selected && profile?.identity === selected.identity && workers.matches(selected);
-  const ready = available && reporterAvailable(selected, workers, store.workerWorktrees);
-  const requests = (await deps.activity()).flatMap(item => {
+  const activity = await deps.activity();
+  const available = selected && profile?.identity === selected.identity && workers.matches(selected)
+    && store.managerDelegations.profile(workspaceId)?.identity === selected.identity;
+  const issue = available ? reportingIssue(selected, workers, store, workspaceId) : undefined;
+  const ready = available && !issue;
+  const requests = activity.flatMap(item => {
     if (item.action.kind !== "task.delegate" || !["attention", "processing"].includes(item.state)) return [];
     const origin = store.mcpClients.origin(workspaceId, item.requestId);
     return origin && (origin === client.id || client.permissions.includes("approve")) ?
@@ -184,8 +187,12 @@ async function discovery(store: OperationalStore, workspaceId: WorkspaceId, clie
     profile: profile && available ? { name: profile.name, provider: profile.provider, model: profile.model,
       terminalGit: Boolean(profile.terminalGit) } : null,
     availability: !ready ? "profile_required" : !checkouts.length ? "checkout_required" : "ready",
-    ...(!ready ? { reason: available ? "The worker reporter is unavailable or reserved." : "A qualified worker is required.",
-      nextAction: "Choose an available prepared worker in Settings." }
+    ...(issue?.reason === "reporting_reserved" ? { profileIssue: issue.reason,
+      reason: "Another assignment has reserved this worker.",
+      nextAction: "Wait and check again, or choose another qualified worker in Settings." }
+      : issue ? { profileIssue: issue.reason, reason: "Praxis cannot confirm worker reporting.",
+        nextAction: "Check the worker connection in Settings and try discovery again." }
+      : !ready ? { reason: "A qualified worker is required.", nextAction: "Choose an available prepared worker in Settings." }
       : !checkouts.length ? { nextAction: "Register a checkout in the selected workspace." } : {}) };
 }
 
