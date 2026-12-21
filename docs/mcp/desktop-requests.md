@@ -4,7 +4,7 @@ The local operator can call `desktop_request` from the Praxis Windows stdio adap
 
 ## Paired clients
 
-Call `connect` and use the exact granted workspace. Read and Execute let you request a local access change, a folder choice, a linked issue, a presentation check or a read observation. Setup and maintenance also require Admin. The desktop owner decides each request. No client can begin or finish it. A paired response wraps the receipt in `receipt`.
+Call `connect` and use the exact granted workspace. Read and Execute let you request a local access change, a folder choice, a linked issue, a presentation check or a read observation. Setup, report export, update checks and installation also require Admin. The desktop owner decides each request. No client can begin or finish it. A paired response wraps the receipt in `receipt`.
 
 One new request consumes one unit from the grant. An identical submission, a status check and cancellation do not consume additional units. Use the same identity and UUID to inspect the outcome after reconnecting. A different identity or a changed grant cannot read that receipt. Pending requests lapse if the grant changes, expires or is revoked before local review.
 
