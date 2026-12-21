@@ -11,7 +11,7 @@ export interface McpClient {
 }
 export interface McpClientGrant { permissions: McpPermission[]; expiresAt: number; maxRequests: number }
 export type McpClientNote = "refused" | "approved" | "denied" | "inspected";
-export interface McpClientAudit { time: number; clientId: string; version: number; event: "pair" | "grant" | "revoke" | "bind" | McpClientNote; requestId?: EventId }
+export interface McpClientAudit { time: number; clientId: string; version: number; event: "pair" | "grant" | "revoke" | "bind" | "desktop_request" | McpClientNote; requestId?: EventId }
 
 const validPermissions: readonly string[] = ["read", "execute", "approve", "admin"];
 function permissions(value: unknown, nonempty = false): McpPermission[] {
@@ -110,6 +110,14 @@ export class McpClients {
         .run(grant === null ? "revoked" : "granted", JSON.stringify(scopes), grant?.expiresAt ?? 0, grant?.maxRequests ?? 0, id);
       const changed = this.get(id)!; this.append(workspace, changed, grant === null ? "revoke" : "grant"); return changed;
     });
+  }
+  consumeDesktopRequest(workspace: WorkspaceId, id: string, version: number): boolean {
+    if (!this.db.isTransaction) throw new Error("Desktop review requires a transaction");
+    if (!this.permitted(workspace, id, version, "execute")) return false;
+    const updated = this.db.prepare("UPDATE mcp_clients SET used=used+1 WHERE id=? AND used < max_requests").run(id);
+    if (!updated.changes) return false;
+    this.append(workspace, this.get(id)!, "desktop_request");
+    return true;
   }
   bind(workspace: WorkspaceId, request: EventId, id: string, version: number): void {
     if (!this.db.isTransaction) throw new Error("MCP binding requires a transaction");

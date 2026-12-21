@@ -62,6 +62,26 @@ test('each paired profile has a distinct durable identity without any operator c
   assert.equal(calls.length, 1);
 });
 
+test('paired desktop review exposes bounded handoffs, never native claims or local settings', async t => {
+  const { clientServer } = await paired();
+  const calls = [];
+  const client = await connect(t, clientServer(require, { credential: randomUUID() }, async input => {
+    calls.push(input);
+    return { receipt: { status: 'pending' } };
+  }));
+  const owner = await connect(t, createServer(require, async () => { throw Error('offline'); }));
+  const actions = async session => (await session.listTools()).tools.find(tool =>
+    tool.name === 'desktop_request').inputSchema.properties.action.enum.sort();
+  assert.deepEqual(await actions(client), await actions(owner));
+  const submit = { workspaceId, kind: 'request', submissionId: randomUUID(), action: 'pick_workspace_root' };
+  const call = args => client.callTool({ name: 'desktop_request', arguments: args });
+  for (const mutation of [{ kind: 'begin' }, { credential: 'private' }, { path: 'private' }, { action: 'unknown' }])
+    assert.equal((await call({ ...submit, ...mutation })).isError, true);
+  assert.equal(calls.length, 0);
+  assert.ok(!(await call(submit)).isError);
+  assert.deepEqual(calls, [{ ...submit, kind: 'desktop_request', operation: 'request' }]);
+});
+
 test('paired delegation can discover and correct invalid scope before contacting the desktop', async t => {
   const { clientServer } = await paired();
   const calls = [];

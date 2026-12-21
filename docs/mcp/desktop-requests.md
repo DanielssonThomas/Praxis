@@ -2,6 +2,12 @@
 
 The local operator can call `desktop_request` from the Praxis Windows stdio adapter. Use this tool for Setup, recovery, desktop access and local choices. Signing in, changing configuration, opening a provider page and choosing a file require local review. A request never takes focus or sends a password, folder, model list, URL or file to the caller.
 
+## Paired clients
+
+Call `connect` and use the exact granted workspace. Read and Execute let you request a local access change, a folder choice, a linked issue, a presentation check or a read observation. Setup and maintenance also require Admin. The desktop owner decides each request. No client can begin or finish it. A paired response wraps the receipt in `receipt`.
+
+One new request consumes one unit from the grant. An identical submission, a status check and cancellation do not consume additional units. Use the same identity and UUID to inspect the outcome after reconnecting. A different identity or a changed grant cannot read that receipt. Pending requests lapse if the grant changes, expires or is revoked before local review.
+
 ## Submit once
 
 Run `state` to confirm the workspace. Use its exact ID, or `null` if no workspace is selected. Generate one UUID for the action. Keep the three identifiers unchanged for the entire request.

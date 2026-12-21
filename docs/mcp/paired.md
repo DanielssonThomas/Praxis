@@ -27,9 +27,9 @@ $adapter = Join-Path $directory 'praxis-client.mjs'
 | Permission | Available operations |
 | --- | --- |
 | Read | Discover the current worker and registered checkouts, inspect and follow this client's work. Reviewers with read access also see pending client requests in the workspace. |
-| Execute | Request one scoped delegation. Each newly recorded request consumes one unit, including a request subsequently denied. Include Read to monitor work. |
+| Execute | Request a scoped delegation or, with Read, ask for a [desktop handoff](desktop-requests.md). Each new request uses one unit even if later declined. Include Read to monitor work. |
 | Approve | Deny another paired client's request in this workspace. Approving work also requires Read so the reviewer can inspect the complete brief. A client cannot decide its own request even with all four permissions. |
-| Admin | Read the last 100 redacted access events. Only the local operator can grant client permissions. |
+| Admin | Read the last 100 redacted access events. With Read and Execute, request local Setup or maintenance review. Only the local operator can grant client permissions. |
 
 ## Request and review work
 
