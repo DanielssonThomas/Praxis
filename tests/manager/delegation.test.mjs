@@ -123,7 +123,8 @@ async function fixture(t, { service = HermesWorktreeService, legacy = false, pro
   }) : undefined;
   const runtime = new service(legacy ? enrollment : undefined, authority, database, digest, board,
     legacy ? undefined : workers, workflows, jiraAdmission, proveShared, heldJiraProof);
-  const manager = managerDelegationRoutesFromEnv({ workers, workflows, refresh: (workspaceId, planId) => runtime.refreshManaged(workspaceId, planId),
+  const manager = managerDelegationRoutesFromEnv({ workers, workflows, reportingBoard: runtime.reportingBoard,
+    refresh: (workspaceId, planId) => runtime.refreshManaged(workspaceId, planId),
     inspect: id => approvals.inspect(id), decide: (input, verify) => approvals.decide(input, verify),
     changingActiveProfile: (workspaceId, identity) => runtime.changingActiveProfile(workspaceId, identity),
     activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId),
@@ -339,7 +340,10 @@ test("attempt diagnostics distinguish active preparation, submission uncertainty
 });
 
 async function pairedFixture(t) {
-  const f = await fixture(t);
+  return pairedAccess(await fixture(t));
+}
+
+async function pairedAccess(f) {
   const { workspaceId, endpoint, operator } = f;
   await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
   const access = async (token, body, owner = false, origin = endpoint.origin) => {
@@ -370,6 +374,86 @@ async function pairedFixture(t) {
   };
   return { ...f, access, admin, pair };
 }
+
+test("paired held ticket lookup returns only the native selection for a confirmed Jira card", async t => {
+  const f = await jiraHeldFixture(t, true);
+  const a = await pairedAccess(f);
+  const client = await a.pair("Planner", ["read", "execute"]);
+  const { board, nativeId } = f.selection.heldTicket;
+  const task = { nativeId, status: "blocked", assignee: null, task: { title: f.current.title } };
+  f.board.list = async () => [task];
+  const lookup = { kind: "held_tickets", offset: 0, limit: 1 };
+  const page = await client.send(lookup);
+  assert.equal(page.status, 200);
+  assert.deepEqual(page.items, [{ board, nativeId, title: f.current.title, issueKey: "PAX-7", readiness: "jira_check_required" }]);
+  assert.equal(page.nextOffset, null);
+  assert.doesNotMatch(JSON.stringify(page), /jira_issue|site|requirements|Keep it held|token|intakeKey/);
+  assert.equal((await client.connect()).client.used, 0);
+  assert.equal(f.checks.length, 0);
+  assert.deepEqual(f.board.submissions, []);
+  const heldTicket = { board: page.items[0].board, nativeId: page.items[0].nativeId };
+  const denied = await client.send({ ...f.payload, heldTicket });
+  assert.equal(denied.status, 409);
+  assert.equal(f.checks.length, 1, "Jira admission remains a separate mandatory decision");
+  assert.deepEqual(f.board.submissions, []);
+});
+
+test("paired held ticket pages skip mismatched, private, started and unrelated cards without disclosing their contents", async t => {
+  const f = await pairedFixture(t);
+  const a = await f.pair("Planner", ["read", "execute"]);
+  const board = f.board.intakeBoard = "fixture-intake-board";
+  const records = new Map(), rows = [];
+  for (const [index, title] of ["Another workspace", "Before edit", "token=private", "Already run", "Held ticket"].entries()) {
+    const nativeId = "t_aabb123" + index;
+    const task = { nativeId, status: "blocked", assignee: null, task: { title } };
+    rows.push(task);
+    if (!index) continue;
+    const { id } = f.store.ticketIntake.reserve(board,
+      { workspaceId: f.workspaceId, requestId: randomUUID(), title, requirements: "Local contents" });
+    assert.ok(f.store.ticketIntake.bind(id, nativeId, true));
+    records.set(id, { ...task, started: index === 3, contentMatches: index !== 1 });
+  }
+  f.board.list = async () => rows;
+  f.board.readIntake = key => records.get(key);
+  const lookup = { kind: "held_tickets", offset: 0, limit: 1 };
+  const seen = [];
+  let offset = 0;
+  do {
+    const page = await a.send({ ...lookup, offset });
+    assert.equal(page.status, 200);
+    assert.ok(page.items.length <= 1);
+    assert.ok(page.nextOffset === null || (page.nextOffset > offset && page.nextOffset <= rows.length));
+    offset = page.nextOffset;
+    seen.push(...page.items);
+  } while (offset !== null);
+  assert.deepEqual(seen, [{ board, nativeId: "t_aabb1234", title: "Held ticket", readiness: "review_required" }]);
+  assert.equal((await a.send({ ...lookup, limit: 26 })).status, 400);
+  assert.equal((await a.send({ ...lookup, offset: -1 })).status, 400);
+  assert.equal((await a.send({ ...lookup, workspaceId: "workspace_different" })).status, 403);
+  const observer = await f.pair("Observer", ["read"]);
+  assert.equal((await observer.send(lookup)).status, 403);
+  f.board.list = async () => { throw Error("private board"); };
+  const failure = await a.send(lookup);
+  assert.equal(failure.status, 503);
+  assert.ok(failure.nextAction && !JSON.stringify(failure).includes("private"));
+  f.board.list = async () => {
+    await f.admin({ ...a.input, grant: null });
+    return rows;
+  };
+  assert.equal((await a.send(lookup)).status, 403);
+  assert.deepEqual(f.board.submissions, []);
+});
+
+test("paired held ticket lookup stops on expiry even when the board was previously available", async t => {
+  const f = await pairedFixture(t);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const client = await f.pair("Planner", ["read", "execute"]);
+  f.board.intakeBoard = "fixture-intake-board";
+  f.board.list = async () => { now += 301_000; return []; };
+  assert.equal((await client.send({ kind: "held_tickets", limit: 10, offset: 0 })).status, 403);
+  assert.equal((await client.send({ kind: "held_tickets", limit: 10, offset: 0 })).status, 403);
+});
 
 async function heldClientFixture(t, requirements) {
   const f = await pairedFixture(t);
