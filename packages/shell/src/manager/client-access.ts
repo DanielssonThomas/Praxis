@@ -24,6 +24,8 @@ const ownerInput = z.discriminatedUnion("kind", [
 const accessInput = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("pair"), name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,63}$/), requested: permissions }),
   z.strictObject({ kind: z.enum(["discover", "audit"]), ...selected }),
+  z.strictObject({ kind: z.literal("held_tickets"), ...selected, offset: z.int().min(0).max(1_000_000).default(0),
+    limit: z.int().min(1).max(25).default(10) }),
   z.strictObject({ kind: z.enum(["inspect", "follow"]), ...tracked }),
   z.strictObject({ kind: z.literal("decide"), ...tracked, approvalId: approvalIdSchema, decision: z.enum(["approve", "deny"]) }),
 ]);
@@ -120,6 +122,40 @@ function card(managed: ManagedDelegation, item: ApprovalActivity) {
       provider: managed.profile.provider, ownedPaths: managed.ownedPaths, requiresTerminalGit: Boolean(managed.requiresTerminalGit),
       acceptance: acceptance.map(safeText), dependencies: dependencies.map(safeText), uncertainties: uncertainties.map(safeText),
       ...(managed.heldCard && { nativeId: managed.heldCard.card, board: managed.heldCard.board }) } };
+}
+
+async function heldTickets(store: OperationalStore, workspaceId: WorkspaceId, deps: DelegationDependencies,
+  offset: number, limit: number, verify: () => void) {
+  const native = deps.reportingBoard;
+  if (!native || !deps.reviewHeldTicket) throw unavailable("held_tickets");
+  const board = native.intakeBoard;
+  const rows = await native.list();
+  verify();
+  if (!/^[A-Za-z0-9_-]{1,96}$/.test(board) || native.intakeBoard !== board) throw unavailable("held_tickets");
+  // Page only this workspace's confirmed cards. Never disclose a foreign card or the full board count.
+  const cards = rows.flatMap(row => {
+    if (row.status !== "blocked" || row.assignee !== null || !/^t_[a-f0-9]{8,64}$/.test(row.nativeId)) return [];
+    const confirmed = store.ticketIntake.confirmedAdoption(board, row.nativeId, workspaceId);
+    if (!confirmed || row.task.title !== confirmed.original.title || safeText(row.task.title) !== row.task.title) return [];
+    const body = ticketIntakeBody(confirmed.original);
+    if (body.length > 12_000 || body.split(/\r?\n|\t/).some(line => filteredText(line) !== line)) return [];
+    return [{ nativeId: row.nativeId, title: row.task.title, body, confirmed }];
+  }).sort((a, b) => a.nativeId.localeCompare(b.nativeId));
+  const items = cards.slice(offset, offset + limit).flatMap(({ nativeId, title, body, confirmed }) => {
+    const current = native.readIntake(confirmed.intakeKey, { title, body });
+    if (!current || current.nativeId !== nativeId || current.status !== "blocked" || current.started ||
+        current.assignee !== null || !current.contentMatches) return [];
+    const source = confirmed.original.source;
+    if (source?.provider === "jira" && !confirmed.jiraIssueId) return [];
+    return [{ board, nativeId, title, ...(source?.provider === "jira" && { issueKey: source.issueKey }),
+      readiness: source?.provider === "jira" ? "jira_check_required" : "review_required" }];
+  });
+  verify();
+  const nextOffset = offset + limit < cards.length ? offset + limit : null;
+  return { workspaceId, items, nextOffset,
+    nextAction: nextOffset !== null ? "Continue with nextOffset even if this page is empty." :
+      items.length ? "Use the exact board and nativeId as heldTicket. Delegation checks current access and requires independent review." :
+      "No matching held tickets remain on this page. Confirm the workspace and saved ticket in Kanban." };
 }
 
 async function discovery(store: OperationalStore, workspaceId: WorkspaceId, client: McpClient, deps: DelegationDependencies) {
@@ -228,6 +264,16 @@ export async function clientAccess(request: IncomingMessage, { store, dependenci
     if (!parsed.success || parsed.data.kind === "pair") throw bad();
     const data = parsed.data;
     if (data.kind === "audit") { verify("admin"); return { audit: clients.audit(workspaceId) }; }
+    if (data.kind === "held_tickets") {
+      const current = () => { verify("read"); verify("execute"); };
+      current();
+      try { return await heldTickets(store, workspaceId, deps, data.offset, data.limit, current); }
+      catch (error) {
+        current();
+        if (error instanceof ClientAccessError) throw error;
+        throw unavailable("held_tickets");
+      }
+    }
     if (data.kind === "discover") {
       verify("read");
       const result = await discovery(store, workspaceId, client, deps).catch(() => { throw unavailable("discovery"); });

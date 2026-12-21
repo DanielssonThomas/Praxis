@@ -19,6 +19,7 @@ export interface SessionControlView {
   mode: "read_only" | "manual" | "automated_write";
   canTakeover: boolean;
   canGuide: boolean;
+  draftKey?: string;
   canReturn: boolean;
   guidance: "none" | "pending" | "uncertain" | NativeProof;
 }
