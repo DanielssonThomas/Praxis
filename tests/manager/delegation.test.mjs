@@ -316,6 +316,82 @@ test("dispatch proof excludes unknown submission, cleanup and interrupted applic
   assert.doesNotMatch(preparationFailureReason(record), /private|listener changed/);
 });
 
+test("worker checkout accepts a slow creation once without increasing short Git probe budgets", async t => {
+  const timing = await (await import("./worker-checkout.fixture.mjs")).checkoutDuration(13_000);
+  const f = await fixture(t, timing);
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
+  assert.equal(f.board.submissions.length, 1);
+  assert.equal(timing.creations.length, 1);
+  assert.ok(timing.creations[0] > 13_000 && timing.creations[0] <= 60_000);
+  assert.ok(timing.probes.length > 1 && timing.probes.every(limit => limit === 10_000));
+  const { record } = f.store.workerWorktrees.findRequest(requestId);
+  assert.equal(record.dispatch, "queued");
+  assert.equal((await execute("git", ["-C", record.path, "rev-parse", "HEAD"])).stdout.trim(), record.source.revision);
+});
+
+test("worker checkout leaves a late directory unverified and reports Git without reusing the claim", async t => {
+  const timing = await (await import("./worker-checkout.fixture.mjs")).checkoutDuration(90_000);
+  const f = await pairedAccess(await fixture(t, { ...timing, workspaceDiscovery: true }));
+  const owner = await f.pair("Planner", ["read", "execute"]);
+  const { requestId } = await owner.send(f.payload);
+  const review = await f.approvals.inspect(requestId);
+  const input = { requestId, approvalId: review.approval.id, decision: "approve" };
+  assert.equal((await f.approvals.decide(input)).state, "uncertain");
+  const { record } = f.store.workerWorktrees.findRequest(requestId);
+  assert.equal(record.dispatch, "unsubmitted");
+  assert.equal(record.preparation, "interrupted");
+  assert.equal(record.retention, "unverified");
+  assert.equal(record.staged, undefined);
+  assert.ok((await lstat(record.path)).isDirectory());
+  const activity = await f.approvals.inspect(requestId);
+  assert.equal(activity.scope.workerNotSubmitted, true);
+  assert.match(activity.reason, /Git.*checkout.*unverified.*new approval/i);
+  assert.doesNotMatch(activity.reason, /private|unknown/i);
+  const page = await f.request({ kind: "list", workspaceId: f.workspaceId });
+  assert.equal(page.body.requests.find(r => r.requestId === requestId).attemptDetail, activity.reason);
+  const follow = () => owner.send({ kind: "follow", requestId });
+  assert.equal((await follow()).reason, activity.reason);
+  const board = f.board.worktreeBoard;
+  f.board.worktreeBoard = "a".repeat(64);
+  assert.equal((await f.approvals.inspect(requestId)).scope.workerNotSubmitted, undefined);
+  const foreign = await f.request({ kind: "list", workspaceId: f.workspaceId });
+  const unknown = foreign.body.requests.find(r => r.requestId === requestId);
+  const receipt = await follow();
+  assert.doesNotMatch(JSON.stringify({ unknown, receipt }), /not been submitted|Git did not confirm|fresh approval/i);
+  assert.equal(receipt.stage, "unverified");
+  assert.match(receipt.nextAction, /reconnect|do not retry/i);
+  f.board.worktreeBoard = board;
+  const { confirmedPreDispatchFailure } = await import("@praxis/mcp");
+  for (const change of [{ dispatch: "submitting" }, { native: {} }, { staged: {} }, { projectReadiness: {} }, { adoption: {} }]) {
+    assert.equal(confirmedPreDispatchFailure({ ...record, ...change }), false);
+  }
+  await assert.rejects(f.approvals.decide(input), { code: "already_decided" });
+  assert.equal(timing.creations.length, 1);
+  assert.equal(f.board.submissions.length, 0);
+});
+
+test("worker checkout rechecks the independent reviewer if the grant changes during creation", async t => {
+  const timing = await (await import("./worker-checkout.fixture.mjs")).checkoutDuration(13_000);
+  const f = await pairedAccess(await fixture(t, timing));
+  const owner = await f.pair("Planner", ["read", "execute"]);
+  const reviewer = await f.pair("Reviewer", ["read", "approve"]);
+  const { requestId } = await owner.send(f.payload);
+  const { approvalId } = await reviewer.send({ kind: "inspect", requestId });
+  let revoked = false;
+  timing.afterCreation = async () => {
+    revoked = (await f.admin({ ...reviewer.input, grant: null })).status === 200;
+  };
+  const result = await reviewer.send({ kind: "decide", requestId, approvalId, decision: "approve" });
+  assert.ok(revoked);
+  assert.equal(result.status, 403);
+  const { record } = f.store.workerWorktrees.findRequest(requestId);
+  assert.ok(record.staged);
+  assert.equal(record.dispatch, "unsubmitted");
+  assert.equal(f.board.submissions.length, 0);
+});
+
 test("an interrupted dependency install is unsubmitted only with exact current authority", { timeout: 30_000 }, async t => {
   const f = await fixture(t, { workspaceDiscovery: true, application: true });
   const workspaceId = f.workspaceId;
