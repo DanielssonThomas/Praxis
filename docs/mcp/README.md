@@ -36,6 +36,36 @@ Open a fresh Codex session and ask for `praxis.state` and `praxis.follow`. If th
 | `delegate` | Submit a scoped prepared task for Activity review. Keep the same submission UUID if the response is lost. Inspect existing work before retrying. |
 | `operate` | Invoke an allowlisted operator action with the selected workspace ID and the existing desktop request body. Use the [desktop contracts](../../apps/desktop/src/generated/desktop-ipc.ts) for inputs. |
 
+### Send a Manager prompt
+
+Read `manager/turn` first. Use the current `generation`, the selected `workspaceId` and a unique, stable `turnId`. Replace the example values below.
+
+For an ordinary prompt, call `operate` with the workspace ID only at the top level.
+
+```json
+{
+  "operation": "manager/turn",
+  "workspaceId": "workspace_example",
+  "generation": "current-generation",
+  "input": { "turnId": "status-01", "prompt": "Which workers are active?", "returnAfterAcceptance": true }
+}
+```
+
+With `returnAfterAcceptance`, follow the accepted turn using `manager_turn_status` with the original workspace ID and turn ID. Use the same lookup if the reply is interrupted. Never resend an unconfirmed turn.
+
+For explicit initialization, use the exact prompt `/init`. Repeat the selected workspace ID inside `input` and include `intent`. Choose `initial` for eligible first setup or `refresh` for an intentional refresh. Omit `returnAfterAcceptance`.
+
+```json
+{
+  "operation": "manager/turn",
+  "workspaceId": "workspace_example",
+  "generation": "current-generation",
+  "input": { "turnId": "init-01", "prompt": "/init", "workspaceId": "workspace_example", "intent": "initial" }
+}
+```
+
+If setup is interrupted, reopen Manager and check the initialization status before taking any further action.
+
 ### Prepare a worker request
 
 Keep the objective on one line of up to 450 characters. Supply 1 to 12 single-line acceptance criteria of up to 420 characters **each**. Split a longer criterion into independently testable items. Dependencies and uncertainties each allow up to 8 single-line items of up to 270 characters. Text lengths count UTF-16 code units after trimming. An emoji may use two units.

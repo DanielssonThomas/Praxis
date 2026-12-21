@@ -368,6 +368,22 @@ test("the local manager route authenticates the operator and durably resets only
   assert.equal((await submit(turn, operator, "http://example.invalid")).status, 403);
   assert.equal((await submit({ ...turn, sessionId: "session_spoofed" })).status, 400);
   assert.equal((await submit({ ...turn, turnId: "bad/id" })).status, 400);
+  const nested = { ...turn, workspaceId: "workspace_fixture" };
+  assert.equal((await submit(nested, "fixture-mcp-only")).status, 401);
+  const redundant = await submit(nested);
+  const guidance = (await redundant.json()).error;
+  assert.match(guidance, /remove input\.workspaceId/i);
+  assert.match(guidance, /outer workspaceId/i);
+  assert.doesNotMatch(guidance, /\/init|setup|registered workspace/i);
+  assert.equal(redundant.status, 400);
+  const incompleteInit = await submit({ ...turn, prompt: "/init" });
+  assert.equal(incompleteInit.status, 409);
+  assert.match((await incompleteInit.json()).error, /workspaceId.*intent|intent.*workspaceId/i);
+  const wrongPrompt = await submit({ ...nested, intent: "initial" });
+  assert.equal(wrongPrompt.status, 409);
+  assert.match((await wrongPrompt.json()).error, /exact.*\/init/i);
+  assert.equal((await submit({ ...nested, intent: "invalid" })).status, 400);
+  assert.equal(submissions.length, 0);
   const catalog = (kind, token = operator, method = "GET") => fetch(
     new URL("/api/manager/catalog/" + kind, shell.origin),
     { method, headers: { Authorization: `Bearer ${token}`, Origin: new URL(shell.origin).origin } },

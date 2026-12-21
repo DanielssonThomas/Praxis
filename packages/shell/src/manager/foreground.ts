@@ -465,10 +465,19 @@ export function managerForegroundFromEnv(
       }
       const { prompt, turnId, intent, workspaceId } = input.data;
       const skill = parseManagerSkill(prompt);
-      if (intent || workspaceId || skill?.name.toLowerCase() === "init" || (skill && isWorkspaceInitAlias(skill.name))) {
-        if (!onboarding || !intent || !workspaceId || input.data.returnAfterAcceptance || prompt.trim().toLowerCase() !== "/init") {
-          throw new ManagerInitError(409, "Open a registered workspace in Manager to use /init.");
+      const initCommand = skill && (skill.name.toLowerCase() === "init" || isWorkspaceInitAlias(skill.name));
+      if (workspaceId && !intent && !initCommand) {
+        sendError(response, 400, "For a regular prompt, remove input.workspaceId. Keep the outer workspaceId when using MCP.");
+        return true;
+      }
+      if (intent || initCommand) {
+        if (prompt.trim().toLowerCase() !== "/init") {
+          throw new ManagerInitError(409, "To initialize a workspace, use the exact prompt /init. For regular prompts omit intent and input.workspaceId.");
         }
+        if (!intent || !workspaceId || input.data.returnAfterAcceptance) {
+          throw new ManagerInitError(409, "For /init, include workspaceId and intent (initial or refresh) in the input. Omit returnAfterAcceptance.");
+        }
+        if (!onboarding) throw new ManagerInitError(409, "Open a registered workspace in Manager to use /init.");
         const preparation = new AbortController();
         const cancel = () => preparation.abort();
         response.once("close", cancel);
