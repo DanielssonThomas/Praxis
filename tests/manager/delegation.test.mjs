@@ -783,7 +783,9 @@ test("paired in-flight follow denies a revoked grant without affecting another c
   const denied = await pending;
   assert.equal(denied.status, 403);
   assert.doesNotMatch(JSON.stringify(denied), /Verification requires input|t_abcdef01|marker\.txt/);
-  for (const key of ["stage", "worker", "workerBrief", "scope", "sessionId", "requestId"]) {
+  assert.equal(denied.stage, "authorization");
+  assert.equal(denied.code, "access_required");
+  for (const key of ["worker", "workerBrief", "scope", "sessionId", "requestId", "nativeId", "runId", "result"]) {
     assert.equal(denied[key], undefined);
   }
   const stillAllowed = await bob.send(follow);
