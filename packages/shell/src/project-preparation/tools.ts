@@ -21,6 +21,7 @@ const resourceNpm = join(resourceBin, "node_modules", "npm", "bin", "npm-cli.js"
 const resourceNode = join(resourceBin, process.platform === "win32" ? "node.exe" : "node");
 
 export class PreparationInterrupted extends Error {}
+export class PreparationToolTimeout extends PreparationInterrupted {}
 
 export const runtimeLibc = process.platform === "linux"
   ? (process.report.getReport() as { header: { glibcVersionRuntime?: string } }).header.glibcVersionRuntime : undefined;
@@ -95,11 +96,15 @@ export function npmArgumentParser(cli: string): NpmPackageArg {
 }
 
 export async function runTool(cli: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, timeout: number) {
+  const signal = AbortSignal.timeout(timeout);
   try {
-    const result = await execute(process.execPath, [cli, ...args], { cwd, env, windowsHide: true, timeout, maxBuffer: 2 * 1024 * 1024 });
+    const result = await execute(process.execPath, [cli, ...args], { cwd, env, windowsHide: true, signal, maxBuffer: 2 * 1024 * 1024 });
     return { ok: true, stdout: result.stdout };
   } catch (error) {
     const stopped = error as NodeJS.ErrnoException & { killed?: boolean; signal?: string; stderr?: string };
+    if (signal.aborted && stopped.code === "ABORT_ERR" && stopped.cause === signal.reason) {
+      throw new PreparationToolTimeout("The tool timed out before its process family could be verified.");
+    }
     if (stopped.killed || stopped.signal) throw new PreparationInterrupted("The package tool stopped before its process family could be verified.");
     if (stopped.code === "ENOSPC" || /(?:\bcode\s+ENOSPC\b|\bERR_PNPM_ENOSPC\b|\bENOSPC:\s*no space left on device\b)/i.test(stopped.stderr ?? "")) {
       throw Object.assign(new Error("The preparation tool ran out of disk space."), { code: "ENOSPC" });

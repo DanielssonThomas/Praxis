@@ -1,11 +1,12 @@
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { preparationToolTimeout } from "@praxis/mcp";
 import { gitDirectoryAnchor, rejectRedirects } from "../git-layout.js";
 import { prepareBrowsers } from "./browser.js";
 import { cacheKey, removeManagedRegistration, withDownloadStore } from "./cache.js";
 import { absentNpmInstall, captureNpmInventory } from "./npm-inventory.js";
 import { inspectProject, PreparationDeadlineExceeded, PreparationUnavailable, projectInputsUnchanged, qualifyProject } from "./project.js";
-import { preparationEnvironment, PreparationInterrupted, runTool, runtimeLibc } from "./tools.js";
+import { preparationEnvironment, PreparationInterrupted, PreparationToolTimeout, runTool, runtimeLibc } from "./tools.js";
 import type { Readiness, Phase, Input, Progress } from "./models/project-preparation.model.js";
 
 const elapsed = (start: number) => Math.round(performance.now() - start);
@@ -52,7 +53,7 @@ async function npmLifecycle(logs: string) {
 export async function prepareProject(input: Input, authorize: () => Promise<void>, progress: Progress): Promise<Readiness> {
   const { checkout, workspace, revision, mode } = input;
   const deadline = performance.now() + 220_000;
-  const budget = (cap: number) => {
+  const budget = (cap = Infinity) => {
     const remaining = Math.floor(deadline - performance.now());
     if (remaining <= 0) throw new PreparationDeadlineExceeded();
     return Math.min(remaining, cap);
@@ -119,12 +120,13 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
       const result = await runTool(tool, args, checkout, {
         ...env, NPM_CONFIG_CACHE: manager === "npm" ? downloads : join(scratch!, "npm"),
         NPM_CONFIG_LOGS_DIR: npmLogs,
-      }, budget(95_000));
+      }, budget());
       const intact = result.ok && await projectInputsUnchanged(project).catch(() => false);
       phase("install", intact ? "completed" : "failed", intact ? "Installed into this worker checkout."
         : !result.ok ? "The declared manager failed. The checkout was preserved."
         : "The installation changed a declared dependency input. The checkout was preserved.", elapsed(start));
       if (!intact) return false;
+      budget();
       if (manager === "pnpm") {
         // pnpm records links back to each installing checkout. Only download content and its index are shared.
         await removeManagedRegistration(join(downloads, "v11"), "projects");
@@ -137,6 +139,7 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
       phase("downloads", "completed", observed
         ? `Package reports show ${observed.downloads} fetched and ${observed.reused} reused.`
         : "The manager used the compatible download store. Separate transfer measurements are unavailable.");
+      budget();
       return true;
     }, { publish: (result) => result, waitMs: budget(95_000) });
     if (!installed) {
@@ -177,6 +180,7 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
       "The declared " + project.verify + " script is waiting for the worker's application endpoint.");
     else phase("verification", "skipped", "The project has no declared application verification script.");
     const completed = browsersReady && applicationReady;
+    if (completed) budget();
     update({ status: completed ? "prepared" : "failed", detail: completed
       ? "Project preparation completed in this worker checkout."
       : "A declared prerequisite failed. Start a newly authorized worker session for a fresh checkout." });
@@ -184,6 +188,10 @@ export async function prepareProject(input: Input, authorize: () => Promise<void
   } catch (error) {
     if (!authorized) throw error;
     keepScratch = error instanceof PreparationInterrupted;
+    if (error instanceof PreparationToolTimeout) {
+      update(stoppedReadiness(state, "interrupted", preparationToolTimeout));
+      return state;
+    }
     const diskFull = !keepScratch && ((error as NodeJS.ErrnoException | undefined)?.code === "ENOSPC" ||
       (await statfs(checkout, { bigint: true }).catch(() => undefined))?.bavail === 0n);
     const detail = error instanceof PreparationDeadlineExceeded ? error.message
