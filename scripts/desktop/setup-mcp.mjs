@@ -154,7 +154,7 @@ export async function readManagedWorkerCatalog({ endpoint, credential, observe, 
       return workerCatalog({ description }, { description });
     }
     return workerCatalog({ available: true,
-      description: "The service offers list_workspace_workers and inspect_workspace_worker. Access in this session is unconfirmed. If Hermes reports a pre_tool_call timeout, wait for the pending check. Ask Manager to run these reads one at a time, starting with inspect_workspace_worker_access. Keep this conversation open.",
+      description: "The service offers list_workspace_workers and inspect_workspace_worker. Access in this session is unconfirmed. If Hermes reports a pre_tool_call timeout, wait for the pending check. Ask Manager to run these reads one at a time, starting with inspect_workspace_worker_access. If the shared Hermes check is unavailable, ask Manager to retry the same read once. If it still fails, check Activity. Keep this conversation open.",
     }, questionEntry(access.questions.access, names));
   } catch (error) {
     if (!owner || !await sameOwner().catch(() => false)) return unavailable();
