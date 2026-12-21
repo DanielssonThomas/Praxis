@@ -94,6 +94,8 @@ A recording loss degrades the response without resetting the event cursor. A cur
 
 For live supervision from a new connection, set `source` to `host` and `latest` to `true` for the first page. The response is in ascending sequence order. If `olderAvailable` is true, the returned page omits earlier retained events. For a full audit, start without `latest` or a cursor. For subsequent reads, send the returned cursor and omit `latest`. A fresh starting point cannot establish what happened while disconnected.
 
+If workers, repositories, approvals or worktrees are unavailable, check the selected workspace and refresh state. A missing workspace proof can affect several of these checks at once. Check the original assignment before changing configuration or sending work again.
+
 On a host and stdio adapter with PAX-133, read `state` for the selected workspace and `workers` for an exact request. Call `events` with that `workspaceId` and one of these selections.
 
 | Selection | Evidence |

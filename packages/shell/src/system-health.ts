@@ -68,7 +68,25 @@ export function desktopSystemHealth(dependencies: Dependencies) {
 
   function inspect() {
     const manager = Promise.resolve().then(dependencies.managerStatus);
-    const workspace = Promise.resolve().then(() => dependencies.workspaces?.desktopSelectedForManager());
+    let verifyScope: (() => void) | undefined;
+    const workspace = Promise.resolve().then(async () => {
+      const owner = dependencies.workspaces;
+      if (!owner) return;
+      const scope = await owner.nativeScope();
+      const revision = scope.store.workspaces.selectionRevision();
+      verifyScope = () => {
+        scope.verify();
+        if (revision !== scope.store.workspaces.selectionRevision()) throw new Error("Workspace selection changed.");
+      };
+      if (!scope.workspaceId) return;
+      // Existing checkouts can time out during the enrollment proof. Only an absent selection means no workspace.
+      const selection = await owner.desktopSelectedForManager();
+      verifyScope();
+      if (selection?.selected.id !== scope.workspaceId) throw new Error("Workspace proof unavailable.");
+      const verifySelection = verifyScope;
+      verifyScope = () => { verifySelection(); selection.verify(); };
+      return selection;
+    });
     let publish: ((checks: readonly SystemHealthCheck[]) => void) | undefined;
     void workspace.then(selection => {
       if (selection?.ready) publish = dependencies.workspaces?.prepareHealthObservation(selection.selected.id, selection.verify);
@@ -131,6 +149,11 @@ export function desktopSystemHealth(dependencies: Dependencies) {
       }),
       check("sync", () => lastSync(managedHome)),
     ]).then(checks => {
+      try { verifyScope?.(); }
+      catch {
+        return checks.map(check => ["workers", "repositories", "worktrees", "approvals"].includes(check.id)
+          ? { ...check, state: "unavailable" as const } : check);
+      }
       try { publish?.(checks); }
       catch { /* The desktop still owns the live result when workspace evidence cannot be saved. */ }
       return checks;
