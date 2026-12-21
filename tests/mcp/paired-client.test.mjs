@@ -62,6 +62,37 @@ test('each paired profile has a distinct durable identity without any operator c
   assert.equal(calls.length, 1);
 });
 
+test('paired held ticket discovery validates pagination and forwards only the selected workspace and page', async t => {
+  const { clientServer } = await paired();
+  const calls = [];
+  const pages = [
+    { workspaceId, items: [{ board: 'board_a', nativeId: 'ticket_a', title: 'Untrusted title', issueKey: 'PAX-1', readiness: 'held' }], nextOffset: 10, nextAction: 'Continue' },
+    { workspaceId, items: [{ board: 'board_b', nativeId: 'ticket_b', title: 'Another title', readiness: 'held' }], nextOffset: null, nextAction: 'Choose' }
+  ];
+  const client = await connect(t, clientServer(require, { credential: 'example-private-value' }, async input => {
+    calls.push(input);
+    return pages[calls.length - 1];
+  }));
+  const tool = (await client.listTools()).tools.find(item => item.name === 'held_tickets');
+  assert.ok(tool);
+  assert.equal(tool.annotations.readOnlyHint, true);
+  for (const args of [{}, { workspaceId, extra: true }, { workspaceId: 1 },
+    { workspaceId, offset: '0' }, { workspaceId, offset: 0.5 }, { workspaceId, offset: -1 }, { workspaceId, offset: 1000001 },
+    { workspaceId, limit: '1' }, { workspaceId, limit: 1.5 }, { workspaceId, limit: 0 }, { workspaceId, limit: 26 }]) {
+    assert.ok((await client.callTool({ name: 'held_tickets', arguments: args })).isError);
+  }
+  assert.equal(calls.length, 0);
+  for (const [args, expected, page] of [
+    [{ workspaceId }, { kind: 'held_tickets', workspaceId, offset: 0, limit: 10 }, pages[0]],
+    [{ workspaceId, offset: 1000000, limit: 25 }, { kind: 'held_tickets', workspaceId, offset: 1000000, limit: 25 }, pages[1]]
+  ]) {
+    const result = await client.callTool({ name: 'held_tickets', arguments: args });
+    assert.ok(!result.isError);
+    assert.deepEqual(calls.at(-1), expected);
+    assert.deepEqual(JSON.parse(result.content[0].text), page);
+  }
+});
+
 test('paired delegation can discover and correct invalid scope before contacting the desktop', async t => {
   const { clientServer } = await paired();
   const calls = [];
