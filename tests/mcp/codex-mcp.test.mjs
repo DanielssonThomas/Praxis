@@ -375,6 +375,26 @@ test('questions and request_answer bind each read or proposal to a live workspac
     { kind: 'questions', ...scope, before, limit: 3 }, { kind: 'request_answer', ...reply }]);
 });
 
+test('a lost Manager history response gives read-only recovery through the SDK', async t => {
+  const calls = [];
+  let refusal = false;
+  const read = operator(1234, 'private-operator', async (url, options) => {
+    calls.push([new URL(url).pathname, options.method]);
+    if (refusal) return Response.json({ error: 'Manager history access was refused. Check System health.' }, { status: 503 });
+    throw new Error('private history failure');
+  });
+  const call = await connect(t, read);
+  const lost = await call('read', { view: 'manager/turn' });
+  assert.equal(lost.isError, true);
+  assert.match(lost.content[0].text, /history.*reconnect.*without resending/i);
+  assert.doesNotMatch(lost.content[0].text, /private|token/);
+  refusal = true;
+  const refused = await call('read', { view: 'manager/turn' });
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, /HTTP 503.*access.*System health/i);
+  assert.deepEqual(calls, [['/api/manager/turn', 'GET'], ['/api/manager/turn', 'GET']]);
+});
+
 test('a dropped Manager stream explains exact status recovery without leaking the prompt', async () => {
   let posts = 0;
   const request = operator(1234, 'private-operator', async () => {
