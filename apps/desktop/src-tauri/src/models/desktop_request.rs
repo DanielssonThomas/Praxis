@@ -16,6 +16,23 @@ pub(crate) enum DesktopAction {
     TestSetupConnection,
     SetupCodexSignIn,
     OpenSetupProviderPage,
+    UnlockManager,
+    LockManager,
+    UnlockOverview,
+    LockOverview,
+    UnlockActivity,
+    LockActivity,
+    KanbanUnlock,
+    KanbanLock,
+    UnlockReports,
+    LockReports,
+    UnlockWorkspaceRegistry,
+    UnlockProviderInvestigation,
+    UnlockJiraInvestigation,
+    KanbanOpenIssue,
+    PickWorkspaceRoot,
+    ExchangeDesktopPresentation,
+    ObserveRead,
 }
 
 #[derive(Deserialize, Serialize, Type)]

@@ -77,6 +77,24 @@ class HeldJiraRefusal extends ApprovalError {
 
 const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 class ScopeChanged extends ApprovalError {}
+class PlanRefusal extends ScopeChanged {
+  constructor(message: string) { super("invalidated", message); }
+}
+
+// Revalidation never forwards a subprocess error or a local path to Activity.
+const planRecovery = {
+  "repository revision": "Check the Git reference in the selected checkout",
+  "worktree folder": "Check access to the workspace folder",
+  "worker profile": "Check the selected worker in Manager",
+  "board support for prepared workers": "Check the Hermes installation and Kanban access",
+} as const;
+const planUnavailable = (source: keyof typeof planRecovery) =>
+  new PlanRefusal(`Praxis could not verify the ${source}. ${planRecovery[source]} before making a new request.`);
+
+async function planCheck<T>(source: keyof typeof planRecovery, read: () => Promise<T>) {
+  try { return await read(); }
+  catch { throw planUnavailable(source); }
+}
 const invalidated = () => new ScopeChanged("invalidated", "The approved Hermes worktree scope changed. A new request is required.");
 export function preparationFailure(readiness: NonNullable<Allocation["projectReadiness"]>): Error {
   const detail = startupFailureDetail(readiness);
@@ -84,7 +102,7 @@ export function preparationFailure(readiness: NonNullable<Allocation["projectRea
   return new Error("The declared project preparation failed.");
 }
 function refuseChangedPlan(error: unknown): never {
-  throw error instanceof HeldJiraRefusal ? error : invalidated();
+  throw error instanceof HeldJiraRefusal || error instanceof PlanRefusal ? error : invalidated();
 }
 const uncertain = () => new Error("The transferred Hermes task could not be verified. See Overview for its retained worktree.");
 const archiveActor = "principal_praxis_local_archive";
@@ -958,14 +976,26 @@ export class HermesWorktreeService implements TaskDelegation {
     const { enrollment, task, session, identity, workspaceRoot } = admission;
     const { workspaceId, repositoryId, checkoutId, base } = enrollment;
     const [revision, worktreeRoot, supported] = await Promise.all([
-      resolveWorkerBase(identity, base), workerRootFor(workspaceRoot), admission.managed?.heldCard
+      planCheck("repository revision", () => resolveWorkerBase(identity, base)),
+      planCheck("worktree folder", () => workerRootFor(workspaceRoot)),
+      planCheck("board support for prepared workers", () => admission.managed?.heldCard
         ? this.board.triageOwner.preparedCapability().then(({ available }) => available)
-        : this.board.supportsPreparedWorktrees(),
+        : this.board.supportsPreparedWorktrees()),
     ]);
-    const qualified = admission.managed && await this.workers?.qualify(enrollment.assignee);
-    if (!supported || (admission.managed && (admission.managed.revision !== revision ||
-        qualified?.identity !== admission.managed.profile.identity ||
-        (admission.managed.collaboration || admission.managed.requiresTerminalGit) && !qualified.terminalGit))) throw invalidated();
+    if (!supported) throw planUnavailable("board support for prepared workers");
+    if (admission.managed) {
+      if (admission.managed.revision !== revision) {
+        throw new PlanRefusal("The repository revision changed. Review the current revision before making a new request.");
+      }
+      const qualified = await planCheck("worker profile", async () => this.workers?.qualify(enrollment.assignee));
+      if (!qualified) throw planUnavailable("worker profile");
+      if (qualified.identity !== admission.managed.profile.identity) {
+        throw new PlanRefusal("The worker profile changed. Review the selected worker before making a new request.");
+      }
+      if ((admission.managed.collaboration || admission.managed.requiresTerminalGit) && !qualified.terminalGit) {
+        throw new PlanRefusal("Choose a worker with local terminal and Git access before making a new request.");
+      }
+    }
     if (admission.managed?.collaboration?.integration) await this.verifyCollaborationInputs(admission.managed);
     const source = {
       workspaceId, repositoryId, checkoutId, ...identity, base, revision,
@@ -999,7 +1029,7 @@ export class HermesWorktreeService implements TaskDelegation {
       return;
     }
     try { return (await this.plan(request)).scopeDigest; } catch (error) {
-      if (error instanceof HeldJiraRefusal) return { refusal: error.message };
+      if (error instanceof HeldJiraRefusal || error instanceof PlanRefusal) return { refusal: error.message };
     }
   }
 

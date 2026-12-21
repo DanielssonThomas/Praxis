@@ -62,6 +62,26 @@ test('each paired profile has a distinct durable identity without any operator c
   assert.equal(calls.length, 1);
 });
 
+test('paired desktop review exposes bounded handoffs, never native claims or local settings', async t => {
+  const { clientServer } = await paired();
+  const calls = [];
+  const client = await connect(t, clientServer(require, { credential: randomUUID() }, async input => {
+    calls.push(input);
+    return { receipt: { status: 'pending' } };
+  }));
+  const owner = await connect(t, createServer(require, async () => { throw Error('offline'); }));
+  const actions = async session => (await session.listTools()).tools.find(tool =>
+    tool.name === 'desktop_request').inputSchema.properties.action.enum.sort();
+  assert.deepEqual(await actions(client), await actions(owner));
+  const submit = { workspaceId, kind: 'request', submissionId: randomUUID(), action: 'pick_workspace_root' };
+  const call = args => client.callTool({ name: 'desktop_request', arguments: args });
+  for (const mutation of [{ kind: 'begin' }, { credential: 'private' }, { path: 'private' }, { action: 'unknown' }])
+    assert.equal((await call({ ...submit, ...mutation })).isError, true);
+  assert.equal(calls.length, 0);
+  assert.ok(!(await call(submit)).isError);
+  assert.deepEqual(calls, [{ ...submit, kind: 'desktop_request', operation: 'request' }]);
+});
+
 test('paired delegation can discover and correct invalid scope before contacting the desktop', async t => {
   const { clientServer } = await paired();
   const calls = [];
@@ -82,6 +102,37 @@ test('paired delegation can discover and correct invalid scope before contacting
   assert.equal(calls.length, 0);
   assert.ok(!(await client.callTool({ name: 'delegate', arguments: args })).isError);
   assert.equal(calls.length, 1);
+});
+
+test('paired held ticket discovery validates pagination and forwards only the selected workspace and page', async t => {
+  const { clientServer } = await paired();
+  const calls = [];
+  const pages = [
+    { workspaceId, items: [{ board: 'board_a', nativeId: 'ticket_a', title: 'Untrusted title', issueKey: 'PAX-1', readiness: 'held' }], nextOffset: 10, nextAction: 'Continue' },
+    { workspaceId, items: [{ board: 'board_b', nativeId: 'ticket_b', title: 'Another title', readiness: 'held' }], nextOffset: null, nextAction: 'Choose' }
+  ];
+  const client = await connect(t, clientServer(require, { credential: 'example-private-value' }, async input => {
+    calls.push(input);
+    return pages[calls.length - 1];
+  }));
+  const tool = (await client.listTools()).tools.find(item => item.name === 'held_tickets');
+  assert.ok(tool);
+  assert.equal(tool.annotations.readOnlyHint, true);
+  for (const args of [{}, { workspaceId, extra: true }, { workspaceId: 1 },
+    { workspaceId, offset: '0' }, { workspaceId, offset: 0.5 }, { workspaceId, offset: -1 }, { workspaceId, offset: 1000001 },
+    { workspaceId, limit: '1' }, { workspaceId, limit: 1.5 }, { workspaceId, limit: 0 }, { workspaceId, limit: 26 }]) {
+    assert.ok((await client.callTool({ name: 'held_tickets', arguments: args })).isError);
+  }
+  assert.equal(calls.length, 0);
+  for (const [args, expected, page] of [
+    [{ workspaceId }, { kind: 'held_tickets', workspaceId, offset: 0, limit: 10 }, pages[0]],
+    [{ workspaceId, offset: 1000000, limit: 25 }, { kind: 'held_tickets', workspaceId, offset: 1000000, limit: 25 }, pages[1]]
+  ]) {
+    const result = await client.callTool({ name: 'held_tickets', arguments: args });
+    assert.ok(!result.isError);
+    assert.deepEqual(calls.at(-1), expected);
+    assert.deepEqual(JSON.parse(result.content[0].text), page);
+  }
 });
 
 test('an independent request rediscovers the host, refuses a redirect and never replays a decision after a lost response', async t => {

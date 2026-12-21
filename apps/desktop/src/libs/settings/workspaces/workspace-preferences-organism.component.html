@@ -90,6 +90,7 @@
             </div>
           }
         } @else {
+          <p>Open workspace preferences to review MCP requests on this desktop. Your credential stays here.</p>
           <praxis-operator-unlock formName="Open workspace preferences" action="Open workspace preferences"
             [busy]="busy()" (credentialSubmitted)="unlock($event)" />
         }

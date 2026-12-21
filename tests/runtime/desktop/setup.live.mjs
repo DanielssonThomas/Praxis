@@ -73,12 +73,15 @@ test("packaged Setup gates the workspace through host recovery and Manager disco
   desktop = await startDesktop(binary, { environment });
   assert.equal((await desktop.handles()).length, 1);
   assert.equal(await desktop.execute("return location.protocol"), "tauri:");
+  const openSetup = 'main[data-view="starting"] .page-content > button';
+  await desktop.waitForText(openSetup, "Open Setup");
+  await (await desktop.element(openSetup)).click();
   await desktop.waitForText("h1", "Setup");
   await desktop.waitForText("praxis-setup section > p", "Praxis detected Linux (x64).");
   assert.equal(await desktop.execute("return !document.querySelector('praxis-command-bar, #main-navigation')"), true);
   await desktop.waitForText(hostStatus, "The local Praxis host resources are missing.");
   await desktop.waitForText(".host-check p:nth-child(2)", "Check the desktop installation, then retry the local host.");
-  assert.equal(await desktop.execute("return !document.querySelector('praxis-host-launch')"), true);
+  assert.equal(await desktop.execute("return !document.querySelector('praxis-host-launch [role=status], praxis-host-launch button')"), true);
   const retry = await desktop.element(".host-check button");
   assert.equal(await retry.text(), "Retry local host");
   if (evidence) await desktop.screenshot(join(evidence, "setup-native-missing-host.png"));
@@ -103,7 +106,7 @@ test("packaged Setup gates the workspace through host recovery and Manager disco
   const profileField = await desktop.element("#setup-profile-name");
   await profileField.clear();
   await profileField.type(profile + enter);
-  await desktop.waitForText("praxis-setup .feedback", "Profile saved. Continue to verify the connection.");
+  await desktop.waitForText("praxis-setup .profile-form + .feedback", "Profile saved. Continue to verify the connection.");
   await (await desktop.element("praxis-setup footer button.primary")).click();
   await desktop.waitForText(guideHeading, "Verify the Manager connection");
   await desktop.waitForText(".connection-status", "The named Hermes Manager is connected.");

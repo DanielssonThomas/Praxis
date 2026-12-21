@@ -78,7 +78,8 @@ export class ManagerService {
   readonly status = signal(this.supported ? "" : "The desktop Manager connection is unavailable.");
 
   unlockDevice(visit: number): void {
-    if (visit !== this.workspaceVisit || (this.devicePaused && !this.unlocked())) return;
+    if (visit !== this.workspaceVisit || this.native.review.selection()?.action === "lock_manager" ||
+        (this.devicePaused && !this.unlocked())) return;
     if (this.unlocking() || this.resetting) {
       if (this.openingWorkspaceVisit !== visit) this.queuedDeviceVisit = visit;
       return;

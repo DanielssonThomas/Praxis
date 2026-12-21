@@ -4,7 +4,8 @@ import { desktopBrowserSuite } from "./desktop-browser-fixture.mjs";
 
 const { open, capture } = desktopBrowserSuite();
 
-function initialize(action) {
+function initialize(input) {
+  const action = typeof input === "string" ? input : input.action;
   const request = { submissionId: "1b927590-9f8c-4368-8fe1-34df538b23f5", actor: "operator",
     workspaceId: "workspace_example", status: "pending", action, expiresAt: Date.now() + 600000 };
   const ops = window.nativeOperations = [];
@@ -13,10 +14,27 @@ function initialize(action) {
     metadata: { currentWindow: { label: "main" } },
     async invoke(command, args) {
       if (command === "host_status") return { stage: "ready", nodeVersion: "24.22.3", deviceOperator: true };
-      if (command === "read_overview") return { page: { number: 1, count: 1 }, panes: [],
+      if (typeof input === "object" && (command === input.unlock || command === input.read)) {
+        ops.push(command);
+        throw { code: "locked", message: "Locked for review." };
+      }
+      if (command === "observe_read" && action === "observe_read") {
+        ops.push(args.observation);
+        return request.workspaceId;
+      }
+      if (command === "read_settings" && action === "observe_read") return { manager: { model: "private" } };
+      if (command === "lock_overview" && action === "lock_overview") {
+        ops.push("locked");
+        return;
+      }
+      if (command === "read_overview" || (command === "unlock_overview" && action === "lock_overview")) return { page: { number: 1, count: 1 }, panes: [],
         association: { available: true, reason: null }, counts: { active: 0, history: 0, attention: 0 } };
       if (command === "review_desktop_request") {
         const input = args.operation;
+        if (input.kind === "list" && action === "locked_queue") {
+          window.lockedList = true;
+          throw { code: "locked", message: "private details" };
+        }
         if (input.kind === "list" && action === "queue_unavailable") {
           if (window.failedList) return { items: [] };
           window.failedList = true;
@@ -52,6 +70,16 @@ function initialize(action) {
 }
 
 const mobile = { width: 390, height: 844 };
+test("a manual desktop before operator unlock has no outage or misleading retry", async t => {
+  const page = await open(t, { width: 360, height: 620 }, "desktop-locked", "#/overview",
+    { initialize, initializeArg: "locked_queue" });
+  await page.waitForFunction(() => window.lockedList);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const banner = page.locator("praxis-desktop-request");
+  assert.doesNotMatch(await banner.innerText(), /unavailable|health|private|retry/i);
+  assert.equal(await banner.getByRole("button").count(), 0);
+});
+
 test("an unavailable desktop queue is visible, distinct from Overview refresh and safe to retry", async t => {
   const page = await open(t, { width: 360, height: 620 }, "desktop-unavailable", "#/overview",
     { initialize, initializeArg: "queue_unavailable" });
@@ -66,6 +94,63 @@ test("an unavailable desktop queue is visible, distinct from Overview refresh an
   await retry.click();
   await notice.getByText(/unavailable/i).waitFor({ state: "hidden" });
   assert.deepEqual(await page.evaluate(() => window.nativeOperations), []);
+});
+
+test("a desktop request cannot replay the operator's prior Activity read or consume its retry", async t => {
+  const page = await open(t, mobile, "desktop-read", "#/overview", { initialize, initializeArg: "observe_read" });
+  const key = "praxis.read-retry.preparation_preference";
+  const prior = { operationId: "operation_preparation_preference_previous", attempt: 2, workspaceId: "workspace_example" };
+  await page.evaluate(({ key, prior }) => localStorage.setItem(key, JSON.stringify(prior)), { key, prior });
+  await page.getByRole("button", { name: "Check recording", exact: true }).click();
+  await page.waitForFunction(() => window.nativeOperations.some(op => op.kind === "finish"));
+  const events = await page.evaluate(() => window.nativeOperations);
+  assert.deepEqual(events.map(x => x.kind ?? x.phase), ["begin", "begin", "success", "finish"]);
+  assert.equal(events.at(-1).outcome, "recorded");
+  assert.notEqual(events[1].operationId, prior.operationId);
+  assert.equal(events[1].attempt, 1);
+  assert.equal(events[1].operationId, events[2].operationId);
+  assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), key), prior);
+  assert.doesNotMatch(JSON.stringify(events), /private/);
+});
+
+for (const [action, label, unlock, read] of [
+  ["lock_manager", "Manager", "unlock_manager", "read_manager_briefing"],
+  ["lock_reports", "Reports", "unlock_reports", "read_reports"],
+  ["kanban_lock", "Kanban", "kanban_unlock", "kanban_list"],
+  ["lock_overview", "Overview", "unlock_overview", "read_overview"],
+  ["lock_activity", "Activity", "unlock_activity", "read_activity"],
+]) {
+  test("a device lock review never unlocks " + label + " while opening or confirming", async t => {
+    const initial = action === "lock_overview" ? "#/reports" : "#/overview";
+    const page = await open(t, mobile, "desktop-access-" + action, initial,
+      { initialize, initializeArg: { action, unlock, read } });
+    const panel = page.locator("praxis-desktop-request");
+    await panel.getByRole("button", { name: "Open " + label, exact: true }).click({ timeout: 5000 });
+    if (action !== "lock_activity") await page.waitForURL("**/#/" + label.toLowerCase(), { timeout: 4000 });
+    await panel.getByRole("button", { name: "Check current access" }).click({ timeout: 4000 });
+    await page.waitForFunction(() => window.nativeOperations.some(op => op.kind === "finish"), undefined, { timeout: 4000 });
+    const ops = await page.evaluate(() => window.nativeOperations);
+    assert.ok(!ops.includes(unlock), "Unexpected " + unlock + " on device access");
+    assert.equal(ops.at(-1).outcome, "already_locked");
+  });
+}
+
+test("opening Overview for a lock only reports the operator's actual lock", async t => {
+  const page = await open(t, { width: 360, height: 620 }, "desktop-lock", "#/overview",
+    { initialize, initializeArg: "lock_overview" });
+  const notice = page.locator("praxis-desktop-request");
+  await notice.getByRole("button", { name: "Open Overview", exact: true }).click();
+  await notice.getByText(/Already locked/).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.nativeOperations), []);
+  await notice.getByRole("button", { name: "Check current access" }).click();
+  await notice.getByText(/still open/i).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.nativeOperations), []);
+  await capture(page, "desktop-access-lock-360");
+  await page.getByRole("button", { name: "Lock overview", exact: true }).click();
+  await page.waitForFunction(() => window.nativeOperations.some(op => op.kind === "finish"));
+  const events = await page.evaluate(() => window.nativeOperations);
+  assert.deepEqual(events.map(x => x.kind ?? x), ["locked", "begin", "finish"]);
+  assert.equal(events.at(-1).outcome, "locked");
 });
 
 test("the desktop waits for local review and returns only the native environment category", async t => {

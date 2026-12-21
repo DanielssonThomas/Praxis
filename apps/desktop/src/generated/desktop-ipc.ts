@@ -44,7 +44,7 @@ export const commands = {
 	changeOverviewPreference: (request: OverviewPreference, options?: InvokeOptions) => typedError<OverviewPreferenceReceipt, WorkflowError>(__TAURI_INVOKE("change_overview_preference", { request }, options)),
 	readDailyPlan: (fromManager: boolean, options?: InvokeOptions) => typedError<DailyPlanView_Serialize, WorkflowError>(__TAURI_INVOKE("read_daily_plan", { fromManager }, options)),
 	requestDailyDispatch: (fromManager: boolean, request: DailyDispatchRequest, options?: InvokeOptions) => typedError<DailyDispatchReceipt, WorkflowError>(__TAURI_INVOKE("request_daily_dispatch", { fromManager, request }, options)),
-	controlSession: (request: SessionControlRequest, options?: InvokeOptions) => typedError<SessionControl_Serialize, WorkflowError>(__TAURI_INVOKE("control_session", { request }, options)),
+	controlSession: (request: SessionControlRequest_Deserialize, options?: InvokeOptions) => typedError<SessionControl_Serialize, WorkflowError>(__TAURI_INVOKE("control_session", { request }, options)),
 	unlockActivity: (token: string, options?: InvokeOptions) => typedError<ActivityCard_Serialize[], WorkflowError>(__TAURI_INVOKE("unlock_activity", { token }, options)),
 	lockActivity: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_activity", undefined, options),
 	readActivity: (options?: InvokeOptions) => typedError<ActivityCard_Serialize[], WorkflowError>(__TAURI_INVOKE("read_activity", undefined, options)),
@@ -641,7 +641,7 @@ export type DelegationWorkflowSkill = {
 	digest: string,
 };
 
-export type DesktopAction = "host_diagnostics" | "export_system_health" | "retry_host" | "setup_environment" | "inspect_setup" | "pick_hermes_worker_destination" | "hermes_recovery" | "apply_setup" | "setup_model_catalog" | "test_setup_connection" | "setup_codex_sign_in" | "open_setup_provider_page";
+export type DesktopAction = "host_diagnostics" | "export_system_health" | "retry_host" | "setup_environment" | "inspect_setup" | "pick_hermes_worker_destination" | "hermes_recovery" | "apply_setup" | "setup_model_catalog" | "test_setup_connection" | "setup_codex_sign_in" | "open_setup_provider_page" | "unlock_manager" | "lock_manager" | "unlock_overview" | "lock_overview" | "unlock_activity" | "lock_activity" | "kanban_unlock" | "kanban_lock" | "unlock_reports" | "lock_reports" | "unlock_workspace_registry" | "unlock_provider_investigation" | "unlock_jira_investigation" | "kanban_open_issue" | "pick_workspace_root" | "exchange_desktop_presentation" | "observe_read";
 
 export type DesktopChannel = "development" | "preview" | "release";
 
@@ -2107,6 +2107,20 @@ export type ManagerWorkspaceInit_Serialize = {
 	turnId: string | null,
 };
 
+export type ManualSession = ManualSession_Serialize | ManualSession_Deserialize;
+
+export type ManualSession_Deserialize = {
+	sessionId: string,
+	page: number,
+	draftKey?: string | null,
+};
+
+export type ManualSession_Serialize = {
+	sessionId: string,
+	page: number,
+	draftKey?: string,
+};
+
 export type MemoryPreferences = {
 	enabled: boolean,
 };
@@ -2289,6 +2303,7 @@ export type OverviewProjection_Deserialize = {
 	association: OverviewAssociation_Deserialize,
 	page: OverviewPage,
 	counts?: OverviewCounts | null,
+	manual?: ManualSession_Deserialize[] | null,
 	sources?: OverviewSources | null,
 };
 
@@ -2297,6 +2312,7 @@ export type OverviewProjection_Serialize = {
 	association: OverviewAssociation_Serialize,
 	page: OverviewPage,
 	counts?: OverviewCounts,
+	manual?: ManualSession_Serialize[],
 	sources?: OverviewSources,
 };
 
@@ -2855,12 +2871,17 @@ export type SessionControl = SessionControl_Serialize | SessionControl_Deseriali
 
 export type SessionControlMode = "read_only" | "manual" | "automated_write";
 
-export type SessionControlRequest = { operation: "takeover"; sessionId: string } | { operation: "guide"; sessionId: string; text: string } | { operation: "return"; sessionId: string };
+export type SessionControlRequest = SessionControlRequest_Serialize | SessionControlRequest_Deserialize;
+
+export type SessionControlRequest_Deserialize = { operation: "takeover"; sessionId: string } | { operation: "guide"; sessionId: string; text: string; draftKey?: string | null } | { operation: "return"; sessionId: string };
+
+export type SessionControlRequest_Serialize = { operation: "takeover"; sessionId: string } | { operation: "guide"; sessionId: string; text: string; draftKey?: string } | { operation: "return"; sessionId: string };
 
 export type SessionControl_Deserialize = {
 	mode: SessionControlMode,
 	canTakeover: boolean,
 	canGuide: boolean,
+	draftKey?: string | null,
 	canReturn: boolean,
 	guidance: GuidanceReceipt,
 	unavailableReason?: string | null,
@@ -2870,6 +2891,7 @@ export type SessionControl_Serialize = {
 	mode: SessionControlMode,
 	canTakeover: boolean,
 	canGuide: boolean,
+	draftKey?: string,
 	canReturn: boolean,
 	guidance: GuidanceReceipt,
 	unavailableReason?: string,

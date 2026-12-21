@@ -123,7 +123,8 @@ async function fixture(t, { service = HermesWorktreeService, legacy = false, pro
   }) : undefined;
   const runtime = new service(legacy ? enrollment : undefined, authority, database, digest, board,
     legacy ? undefined : workers, workflows, jiraAdmission, proveShared, heldJiraProof);
-  const manager = managerDelegationRoutesFromEnv({ workers, workflows, refresh: (workspaceId, planId) => runtime.refreshManaged(workspaceId, planId),
+  const manager = managerDelegationRoutesFromEnv({ workers, workflows, reportingBoard: runtime.reportingBoard,
+    refresh: (workspaceId, planId) => runtime.refreshManaged(workspaceId, planId),
     inspect: id => approvals.inspect(id), decide: (input, verify) => approvals.decide(input, verify),
     changingActiveProfile: (workspaceId, identity) => runtime.changingActiveProfile(workspaceId, identity),
     activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId),
@@ -339,7 +340,10 @@ test("attempt diagnostics distinguish active preparation, submission uncertainty
 });
 
 async function pairedFixture(t) {
-  const f = await fixture(t);
+  return pairedAccess(await fixture(t));
+}
+
+async function pairedAccess(f) {
   const { workspaceId, endpoint, operator } = f;
   await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
   const access = async (token, body, owner = false, origin = endpoint.origin) => {
@@ -371,6 +375,62 @@ async function pairedFixture(t) {
   return { ...f, access, admin, pair };
 }
 
+test("paired desktop review ties each local action and readback to a grant and charges only a fresh request", async t => {
+  const f = await pairedFixture(t);
+  const a = await f.pair("Planner", ["read", "execute"]);
+  const b = await f.pair("Independent", ["read", "execute", "admin"]);
+  const read = await f.pair("Observer", ["read"]);
+  const data = { submissionId: randomUUID(), action: "pick_workspace_root" };
+  const submit = { ...data, kind: "desktop_request", operation: "request" };
+  const native = input => f.store.desktopRequests.exchange({ ...data, workspaceId: f.workspaceId, ...input }, f.workspaceId, "operator", true);
+  assert.equal((await read.send(submit)).status, 403);
+  assert.equal((await a.send({ ...submit, action: "apply_setup" })).status, 403);
+  assert.equal((await a.send({ ...submit, workspaceId: "workspace_other" })).status, 403);
+  assert.equal((await a.send({ ...submit, path: "private" })).status, 400);
+  assert.equal((await a.send({ ...submit, operation: "begin", claimId: randomUUID() })).status, 400);
+  const receipt = await a.send(submit);
+  assert.equal(receipt.status, 200);
+  assert.equal(receipt.receipt.actor, a.client.id);
+  assert.equal(receipt.receipt.status, "pending");
+  assert.deepEqual(await a.send(submit), receipt);
+  assert.equal((await a.send({ ...submit, submissionId: randomUUID() })).status, 429);
+  assert.equal((await b.send({ ...submit, operation: "status" })).status, 409);
+  assert.equal((await b.send({ ...submit, operation: "cancel" })).status, 409);
+  const claim = { kind: "begin", claimId: randomUUID() };
+  assert.equal(native(claim).value.status, "running");
+  assert.equal((await a.send({ ...submit, operation: "cancel" })).status, 409);
+  assert.equal(native({ ...claim, kind: "finish", outcome: "selected" }).value.status, "completed");
+  const result = await a.send({ ...submit, operation: "status" });
+  assert.equal(result.receipt.outcome, "selected");
+  assert.doesNotMatch(JSON.stringify(result), /private|claimId|grantVersion/);
+  assert.equal((await a.connect()).client.used, 1);
+  const audit = (await f.admin({ kind: "list" })).audit.filter(row => row.event === "desktop_request");
+  assert.equal(audit.length, 1);
+  assert.equal(audit[0].clientId, a.client.id);
+  assert.ok(!JSON.stringify(audit).includes(data.submissionId));
+});
+
+test("paired desktop review cannot survive revocation, changed grants or expiry before the owner acts", async t => {
+  const f = await pairedFixture(t);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  for (const mode of ["withdraw", "revoke", "edit", "expire"]) {
+    const a = await f.pair("Desktop " + mode, ["read", "execute", "admin"]);
+    const data = { submissionId: randomUUID(), action: "apply_setup" };
+    const submit = { ...data, kind: "desktop_request", operation: "request" };
+    const owner = input => f.store.desktopRequests.exchange(input, f.workspaceId, "operator", true);
+    assert.equal((await a.send(submit)).status, 200);
+    if (mode === "withdraw") assert.equal((await a.send({ ...submit, operation: "cancel" })).receipt.status, "cancelled");
+    if (mode === "revoke") assert.equal((await f.admin({ ...a.input, grant: null })).status, 200);
+    if (mode === "edit") assert.equal((await f.admin(a.input)).status, 200);
+    if (mode === "expire") now += 301_000;
+    const claim = { ...data, workspaceId: f.workspaceId, kind: "begin", claimId: randomUUID() };
+    assert.equal(owner(claim).kind, "conflict");
+    assert.deepEqual(owner({ kind: "list" }).value.items, []);
+    if (mode !== "withdraw") assert.equal((await a.send({ ...submit, operation: "status" })).status, mode === "edit" ? 409 : 403);
+  }
+});
+
 async function heldClientFixture(t, requirements) {
   const f = await pairedFixture(t);
   const title = "Independent review of the original held task";
@@ -387,6 +447,86 @@ async function heldClientFixture(t, requirements) {
   const response = await planner.send({ ...f.payload, heldTicket: { board, nativeId } });
   return { ...f, planner, reviewer, response, original: { title, body: requirements } };
 }
+
+test("paired held ticket lookup returns only the native selection for a confirmed Jira card", async t => {
+  const f = await jiraHeldFixture(t, true);
+  const a = await pairedAccess(f);
+  const client = await a.pair("Planner", ["read", "execute"]);
+  const { board, nativeId } = f.selection.heldTicket;
+  const task = { nativeId, status: "blocked", assignee: null, task: { title: f.current.title } };
+  f.board.list = async () => [task];
+  const lookup = { kind: "held_tickets", offset: 0, limit: 1 };
+  const page = await client.send(lookup);
+  assert.equal(page.status, 200);
+  assert.deepEqual(page.items, [{ board, nativeId, title: f.current.title, issueKey: "PAX-7", readiness: "jira_check_required" }]);
+  assert.equal(page.nextOffset, null);
+  assert.doesNotMatch(JSON.stringify(page), /jira_issue|site|requirements|Keep it held|token|intakeKey/);
+  assert.equal((await client.connect()).client.used, 0);
+  assert.equal(f.checks.length, 0);
+  assert.deepEqual(f.board.submissions, []);
+  const heldTicket = { board: page.items[0].board, nativeId: page.items[0].nativeId };
+  const denied = await client.send({ ...f.payload, heldTicket });
+  assert.equal(denied.status, 409);
+  assert.equal(f.checks.length, 1, "Jira admission remains a separate mandatory decision");
+  assert.deepEqual(f.board.submissions, []);
+});
+
+test("paired held ticket pages skip mismatched, private, started and unrelated cards without disclosing their contents", async t => {
+  const f = await pairedFixture(t);
+  const a = await f.pair("Planner", ["read", "execute"]);
+  const board = f.board.intakeBoard = "fixture-intake-board";
+  const records = new Map(), rows = [];
+  for (const [index, title] of ["Another workspace", "Before edit", "token=private", "Already run", "Held ticket"].entries()) {
+    const nativeId = "t_aabb123" + index;
+    const task = { nativeId, status: "blocked", assignee: null, task: { title } };
+    rows.push(task);
+    if (!index) continue;
+    const { id } = f.store.ticketIntake.reserve(board,
+      { workspaceId: f.workspaceId, requestId: randomUUID(), title, requirements: "Local contents" });
+    assert.ok(f.store.ticketIntake.bind(id, nativeId, true));
+    records.set(id, { ...task, started: index === 3, contentMatches: index !== 1 });
+  }
+  f.board.list = async () => rows;
+  f.board.readIntake = key => records.get(key);
+  const lookup = { kind: "held_tickets", offset: 0, limit: 1 };
+  const seen = [];
+  let offset = 0;
+  do {
+    const page = await a.send({ ...lookup, offset });
+    assert.equal(page.status, 200);
+    assert.ok(page.items.length <= 1);
+    assert.ok(page.nextOffset === null || (page.nextOffset > offset && page.nextOffset <= rows.length));
+    offset = page.nextOffset;
+    seen.push(...page.items);
+  } while (offset !== null);
+  assert.deepEqual(seen, [{ board, nativeId: "t_aabb1234", title: "Held ticket", readiness: "review_required" }]);
+  assert.equal((await a.send({ ...lookup, limit: 26 })).status, 400);
+  assert.equal((await a.send({ ...lookup, offset: -1 })).status, 400);
+  assert.equal((await a.send({ ...lookup, workspaceId: "workspace_different" })).status, 403);
+  const observer = await f.pair("Observer", ["read"]);
+  assert.equal((await observer.send(lookup)).status, 403);
+  f.board.list = async () => { throw Error("private board"); };
+  const failure = await a.send(lookup);
+  assert.equal(failure.status, 503);
+  assert.ok(failure.nextAction && !JSON.stringify(failure).includes("private"));
+  f.board.list = async () => {
+    await f.admin({ ...a.input, grant: null });
+    return rows;
+  };
+  assert.equal((await a.send(lookup)).status, 403);
+  assert.deepEqual(f.board.submissions, []);
+});
+
+test("paired held ticket lookup stops on expiry even when the board was previously available", async t => {
+  const f = await pairedFixture(t);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const client = await f.pair("Planner", ["read", "execute"]);
+  f.board.intakeBoard = "fixture-intake-board";
+  f.board.list = async () => { now += 301_000; return []; };
+  assert.equal((await client.send({ kind: "held_tickets", limit: 10, offset: 0 })).status, 403);
+  assert.equal((await client.send({ kind: "held_tickets", limit: 10, offset: 0 })).status, 403);
+});
 
 test("paired independent review includes the exact original held card outside the instructions", async t => {
   const f = await heldClientFixture(t, "Original requirements. Check the draft before dispatch.");
@@ -844,6 +984,74 @@ test("a standalone approved worker can receive exactly one reviewed answer to it
   assert.equal(sends, 1);
 });
 
+test("worker discovery checks selected question grants without reading a worker or dispatching a reply", async t => {
+  const f = await fixture(t, { workspaceDiscovery: true });
+  const { readManagedWorkerCatalog } = await import("../../scripts/desktop/setup-mcp.mjs");
+  const observe = async () => ({ state: "current", evidence: { build: "a".repeat(64), instance: "b".repeat(64), pid: 3 } });
+  let calls = 0;
+  const fail = async () => { calls++; throw new Error("Not a read-only discovery operation"); };
+  for (const mode of ["missing_owner", "read_only", "request_review", "other_workspace"]) {
+    const workspaceId = mode === "other_workspace" ? "workspace_elsewhere" : f.workspaceId;
+    const grants = [{ ...f.currentGrants()[0], ...(mode === "read_only"
+      ? { presentation: [{ workspaceId, targets: ["worker_question"] }] }
+      : { workerControl: [{ workspaceId, actions: ["message"] }] }) }];
+    const server = createPraxisMcpServer({ store: f.store, grants, loadGrants: () => grants,
+      workspaceManager: f.discoveryPrincipal, managedBoard: f.managedBoard,
+      workspaceBoard: { ...f.managedBoard, identity: f.managedKanban.PRAXIS_KANBAN_WORKTREE_IDENTITY },
+      ownerHandoff: { binding: "c".repeat(64), secret: "d".repeat(64) },
+      managedQuestions: mode === "missing_owner" ? undefined : { readScope: fail }, requestPreparedWorkerReview: fail });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const endpoint = "http://127.0.0.1:" + server.address().port + "/mcp";
+      const [, questions] = await readManagedWorkerCatalog({ endpoint, credential: discoveryToken, observe, workspaceId: f.workspaceId });
+      if (mode === "request_review") {
+        const stale = await readManagedWorkerCatalog({ endpoint, credential: discoveryToken, observe, workspaceId: "workspace_changed" });
+        assert.ok(stale.every(entry => !entry.available));
+        assert.match(stale[1].description, /workspace.*\/tools/i);
+      }
+      assert.equal(questions.available, mode === "read_only" || mode === "request_review", mode);
+      assert.match(questions.description, { missing_owner: /owner/i, read_only: /read.only/i,
+        request_review: /request_prepared_worker_review/, other_workspace: /not granted/i }[mode]);
+    } finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
+  }
+  assert.equal(calls, 0);
+});
+
+test("worker discovery checks a real scoped MCP owner without reading jobs, resetting the Manager, or granting questions", async t => {
+  const f = await fixture(t, { workspaceDiscovery: true });
+  const manager = new Client({ name: "worker-access-check", version: "1" });
+  t.after(() => manager.close());
+  await manager.connect(new StreamableHTTPClientTransport(new URL(f.mcpUrl), {
+    requestInit: { headers: { authorization: `Bearer ${discoveryToken}` } },
+  }));
+  const name = "inspect_workspace_worker_access";
+  assert.ok((await manager.listTools()).tools.some(tool => tool.name === name));
+  const state = (await manager.callTool({ name, arguments: {} })).structuredContent;
+  assert.equal(state.workspaceId, f.workspaceId);
+  assert.equal(state.questions.access, "not_granted");
+  assert.doesNotMatch(JSON.stringify(state), /taskId|sessionId|token|Bearer/);
+  const { readManagedWorkerCatalog } = await import("../../scripts/desktop/setup-mcp.mjs");
+  const owner = { state: "current", evidence: { build: "a".repeat(64), instance: "b".repeat(64), pid: 3 } };
+  const discover = (observe, credential = discoveryToken) => readManagedWorkerCatalog({ endpoint: f.mcpUrl, credential, observe, workspaceId: f.workspaceId });
+  const tools = await discover(async () => owner);
+  assert.deepEqual(tools.map(item => [item.name, item.available]), [
+    ["Praxis worker discovery", true], ["Praxis worker questions", false],
+  ]);
+  assert.match(tools[0].description, /list_workspace_workers.*inspect_workspace_worker/);
+  assert.match(tools[0].description, /session.*unconfirmed|does not confirm.*session/i);
+  assert.match(tools[1].description, /not granted.*Activity/i);
+  let observations = 0;
+  const replaced = await discover(async () => ++observations === 1 ? owner :
+    { ...owner, evidence: { ...owner.evidence, instance: "c".repeat(64) } });
+  assert.equal(replaced[0].available, false);
+  assert.match(replaced[0].description, /reconnect|refresh/i);
+  assert.equal(f.board.submissions.length, 0);
+});
+
 test("the Manager discovers exact approved workers without inheriting their reporting grants", { timeout: 30_000 }, async (t) => {
   const f = await fixture(t, { workspaceDiscovery: true });
   await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
@@ -878,6 +1086,12 @@ test("the Manager discovers exact approved workers without inheriting their repo
   const list = async () => (await call(manager, "list_workspace_workers", {})).structuredContent;
   assert.ok((await manager.listTools()).tools.some(({ name }) => name === "list_workspace_workers"));
   assert.ok(!(await reporter.listTools()).tools.some(({ name }) => name === "list_workspace_workers"));
+  assert.ok(!(await reporter.listTools()).tools.some(({ name }) => name === "inspect_workspace_worker_access"));
+  const { readManagedWorkerCatalog } = await import("../../scripts/desktop/setup-mcp.mjs");
+  const reporterCatalog = await readManagedWorkerCatalog({ endpoint: f.mcpUrl, credential: f.tokenFor(f.profile.name),
+    observe: async () => ({ state: "current", evidence: { build: "a".repeat(64), instance: "b".repeat(64), pid: 3 } }) });
+  assert.equal(reporterCatalog[0].available, false);
+  assert.match(reporterCatalog[0].description, /not registered/i);
   const row = (await list()).workers[0];
   assert.ok(row, "The configured runtime owner and the retained worker must use the same board binding.");
   assert.deepEqual([row.taskId, row.sessionId, row.cardId], [created.taskId, created.sessionId, record.native.taskId]);
@@ -2359,6 +2573,69 @@ test("explicit Git tasks refuse a file-only profile before approval and recheck 
     { code: "invalidated" });
   assert.equal(f.store.workerWorktrees.findRequest(id), undefined);
   assert.equal(f.board.submissions.length, 0);
+});
+
+for (const fault of ["board", "worker", "changed", "terminal", "authorization", "revision", "missing"]) {
+  test("approval evidence distinguishes missing verification from changed scope: " + fault, async t => {
+    const f = await fixture(t);
+    const { workspaceId, board, workers, approvals } = f;
+    await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+    const input = { ...f.payload, requiresTerminalGit: true };
+    const { requestId } = (await f.request(input)).body.created;
+    const review = await approvals.inspect(requestId);
+    const qualify = workers.qualify;
+    const failed = async () => { throw Error("private secret /home/private/fixture"); };
+    if (fault === "board") board.supportsPreparedWorktrees = failed;
+    if (fault === "worker") workers.qualify = failed;
+    if (fault === "changed") workers.qualify = async () => f.second;
+    if (fault === "terminal") f.excludeTerminal();
+    if (fault === "authorization") f.changeProfile();
+    if (fault === "revision") await f.git("commit", "--allow-empty", "-m", "New revision");
+    if (fault === "missing") await f.git("branch", "-m", "other");
+    await assert.rejects(approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" }),
+      { code: "invalidated" });
+    board.supportsPreparedWorktrees = async () => true;
+    workers.qualify = qualify;
+    const result = await approvals.inspect(requestId);
+    assert.equal(result.state, "invalidated");
+    assert.doesNotMatch(result.reason, /private|secret|fixture|home/);
+    const messages = {
+      board: /could not verify.+board.+new request/i,
+      worker: /could not verify.+worker profile.+new request/i,
+      changed: /worker profile changed.+new request/i,
+      terminal: /terminal.+Git.+new request/i,
+      authorization: /could not confirm.+authorization.+new request/i,
+      revision: /repository revision changed.+new request/i,
+      missing: /could not verify.+repository revision.+new request/i,
+    };
+    assert.match(result.reason, messages[fault]);
+    const list = (await f.request({ kind: "list", workspaceId })).body.requests;
+    const receipt = list.find(entry => entry.requestId === requestId);
+    assert.equal(receipt.approvalReason, result.reason);
+    assert.equal(receipt.nativeId, null);
+    assert.equal(f.store.workerWorktrees.findRequest(requestId), undefined);
+    assert.equal(board.submissions.length, 0);
+    if (fault === "board") {
+      const replacement = (await f.request({ ...input, submissionId: randomUUID() })).body.created;
+      assert.equal((await approveFixtureRequest(f, replacement.requestId)).state, "resolved");
+      assert.equal(board.submissions.length, 1);
+      assert.deepEqual(await approvals.inspect(requestId), result);
+    }
+  });
+}
+
+for (const observationsAllowed of [1, 2]) test("a missing board after preview before dispatch retains safe evidence " + observationsAllowed, async t => {
+  const f = await fixture(t);
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const { requestId } = (await f.request(f.payload)).body.created;
+  const review = await f.approvals.inspect(requestId);
+  let observations = 0;
+  f.board.supportsPreparedWorktrees = async () => ++observations <= observationsAllowed;
+  const result = await f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
+  assert.equal(result.state, "invalidated");
+  assert.match(result.reason, /could not verify.+board.+new request/i);
+  assert.equal(f.board.submissions.length, 0);
+  assert.equal(f.store.workerWorktrees.findRequest(requestId), undefined);
 });
 
 test("collaboration requires an effective local Git terminal and preserves an ordinary file-only worker", { timeout: 20_000 }, async (t) => {

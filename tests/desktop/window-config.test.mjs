@@ -22,6 +22,14 @@ test("only macOS opts into system window decorations", async () => {
   })));
 });
 
+test("the local review queue has a main-window capability in the native build", async () => {
+  const capability = await config("capabilities/main.json");
+  const manifest = await readFile(new URL("build.rs", directory), "utf8");
+  assert.deepEqual(capability.windows, ["main"]);
+  assert.ok(capability.permissions.includes("allow-review-desktop-request"));
+  assert.match(manifest, /"review_desktop_request"/);
+});
+
 test("the packaged Settings theme command has a main-window capability", async () => {
   const [capability, manifest] = await Promise.all([
     config("capabilities/main.json"),

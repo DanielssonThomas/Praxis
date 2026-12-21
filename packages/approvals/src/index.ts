@@ -333,6 +333,9 @@ export class ApprovalService {
     this.#requireUnexpired(review);
     const scope = await this.#delegationScope(request, grants);
     if (scope && "refusal" in scope) throw new ApprovalError("invalidated", scope.refusal);
+    if (!scope && request.action.kind === "task.delegate") {
+      throw new ApprovalError("invalidated", "Praxis could not confirm the authorization and scope. Check current access before making a new request.");
+    }
     if (scope?.scopeDigest !== review.scopeDigest
       || (review.mode === "approval" && review.sessionId !== undefined && scope.sessionId !== review.sessionId)) {
       throw new ApprovalError("invalidated", "The approved task delegation scope changed. A new request is required.");
