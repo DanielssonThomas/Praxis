@@ -1832,6 +1832,26 @@ test("Manager readiness follows the selected reporter reservation without releas
   assert.equal((await select(f.second.name)).body.availability, "profile_required");
 });
 
+test("explicit Git tasks refuse a file-only profile before approval and recheck before checkout", async t => {
+  const f = await fixture(t);
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const task = { ...f.payload, requiresTerminalGit: true };
+  const accepted = await f.request(task);
+  assert.equal(accepted.status, 200);
+  const id = accepted.body.created.requestId;
+  assert.equal(f.store.managerDelegations.request(id).requiresTerminalGit, true);
+  const review = await f.approvals.inspect(id);
+  f.excludeTerminal();
+  const refused = await f.request({ ...task, submissionId: randomUUID() });
+  assert.equal(refused.status, 409);
+  assert.match(refused.body.error, /terminal.+Git/);
+  assert.equal((await f.request(task)).body.created.requestId, id);
+  await assert.rejects(f.approvals.decide({ requestId: id, approvalId: review.approval.id, decision: "approve" }),
+    { code: "invalidated" });
+  assert.equal(f.store.workerWorktrees.findRequest(id), undefined);
+  assert.equal(f.board.submissions.length, 0);
+});
+
 for (const fault of ["board", "worker", "changed", "terminal", "authorization", "revision", "missing"]) {
   test("approval evidence distinguishes missing verification from changed scope: " + fault, async t => {
     const f = await fixture(t);
@@ -1893,26 +1913,6 @@ for (const observationsAllowed of [1, 2]) test("a missing board after preview be
   assert.match(result.reason, /could not verify.+board.+new request/i);
   assert.equal(f.board.submissions.length, 0);
   assert.equal(f.store.workerWorktrees.findRequest(requestId), undefined);
-});
-
-test("explicit Git tasks refuse a file-only profile before approval and recheck before checkout", async t => {
-  const f = await fixture(t);
-  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
-  const task = { ...f.payload, requiresTerminalGit: true };
-  const accepted = await f.request(task);
-  assert.equal(accepted.status, 200);
-  const id = accepted.body.created.requestId;
-  assert.equal(f.store.managerDelegations.request(id).requiresTerminalGit, true);
-  const review = await f.approvals.inspect(id);
-  f.excludeTerminal();
-  const refused = await f.request({ ...task, submissionId: randomUUID() });
-  assert.equal(refused.status, 409);
-  assert.match(refused.body.error, /terminal.+Git/);
-  assert.equal((await f.request(task)).body.created.requestId, id);
-  await assert.rejects(f.approvals.decide({ requestId: id, approvalId: review.approval.id, decision: "approve" }),
-    { code: "invalidated" });
-  assert.equal(f.store.workerWorktrees.findRequest(id), undefined);
-  assert.equal(f.board.submissions.length, 0);
 });
 
 test("collaboration requires an effective local Git terminal and preserves an ordinary file-only worker", { timeout: 20_000 }, async (t) => {
