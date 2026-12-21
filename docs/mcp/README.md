@@ -88,13 +88,17 @@ For native inspection, set `PRAXIS_HERMES_ORIGIN` and `PRAXIS_HERMES_API_KEY` in
 | `inspect_workspace_worker` | Managed Manager only. Use a session ID from discovery to read its assignment, approval, preparation, allowed paths and workspace-relative work location. Returns the exact observed Hermes card and current run when verified. |
 | `inspect_workspace_health` | Configured Manager only. Read explicitly granted checks from the selected workspace’s last System Health observation. |
 | `request_prepared_worker_review` | Managed Manager only. Request operator Activity review for an explicitly granted `message` or `stop` on an exact active prepared run. Returns a pending request ID. |
-| `report_worker` | Record progress, a question, a result or a blocker for a session with `canReport`. The active worker can explicitly acknowledge a reviewed answer. |
+| `report_worker` | Record progress, a question, a result or a blocker for a session with `canReport`. The active worker can explicitly acknowledge a reviewed answer. On review assignments, it can record one advisory `reviewVerdict` with its result. |
 | `list_worker_reports` | Read reports for a granted task and session, or active scoped questions for the selected, authorized managed Manager. [Worker reports and controls](../worker-controls.md#read-recorded-reports) |
 | `request_action` | Persist a pending action request for a granted kind and target. The [approval service](../approvals.md) owns execution. |
 | `request_desktop_presentation` | Ask the open operator desktop to show an explicitly granted view, Activity, a scoped Activity review, or an exact worker question. |
 | `read_desktop_presentation` | Read the bounded receipt for an exact desktop presentation request from this principal. |
 
 Each operational write carries a caller-generated `submissionId` using the event ID format. Retry with the same identifier, timestamp and data to reuse the original record. The server derives the durable identity from the authenticated principal. Reusing the identifier with different content produces a conflict. The caller supplies `occurredAt` as reported event time. Approval enforcement and expiry require their own server-owned time.
+
+For a review assignment, call `report_worker` before completing the native run. Use `phase` set to `result`, the assigned session ID, a stable submission ID, the time, a concise message and either `reviewVerdict: "approve"` or `reviewVerdict: "request_changes"`. Only the active managed reporter can supply a verdict. Reuse an identical submission only to recover its receipt. A different verdict requires a new review. Ordinary result messages are never interpreted as votes.
+
+After the worker exits, use `inspect_workspace_worker` and check `currentAction.reviewVerdict`. Paired clients use `follow` and check `reviewVerdict`. A reported value contains the native run ID and the advisory verdict. If unavailable, check the exact run and ask the operator to review the evidence. Keep verification and review separate. A verdict cannot authorize a merge, an approval or a new assignment.
 
 After a reconnect, run `/tools` in Manager. The Praxis entries check the current desktop service for the selected workspace. Run the command again when you switch workspaces. A registered tool may still need discovery in the current conversation. Let the active reply finish, then ask Manager to find `list_workspace_workers` and `inspect_workspace_worker` by name and check the latest approved request. Keep the conversation open. If the check fails, use System health and review pending questions in Activity. A missing question grant leaves the answer status unknown.
 

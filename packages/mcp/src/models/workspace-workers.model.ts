@@ -25,7 +25,8 @@ export type WorkspaceWorkerSummary = Pick<Worktree, "dispatch" | "retention"> & 
 
 export type WorkspaceWorkerAction = Pick<Worktree, "preparation" | "dispatch"> & {
   verification?: NonNullable<Worktree["result"]>["status"];
-  reviewVerdict: { availability: "unavailable" };
+  reviewVerdict: { availability: "unavailable" } |
+    { availability: "reported"; runId: string; verdict: "approve" | "request_changes" };
 };
 
 export type WorkspaceWorkerBlocker =
