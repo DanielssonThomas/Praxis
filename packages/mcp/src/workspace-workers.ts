@@ -145,9 +145,10 @@ export function confirmedStartupTimeout(readiness: Worktree["projectReadiness"])
 export function confirmedPreDispatchFailure(record: Worktree): boolean {
   const readiness = record.projectReadiness;
   const app = readiness?.application;
-  return record.dispatch === "unsubmitted" && !record.native && !record.adoption && !record.result &&
-    record.preparation === "interrupted" && readiness?.status === "failed" &&
-    app?.stage === "pre_assignment" && app.status === "failed" && app.cleanup === "closed";
+  if (record.dispatch !== "unsubmitted" || record.native || record.adoption || record.result ||
+      record.preparation !== "interrupted") return false;
+  if (record.admissionFailure === "checkout") return !record.staged && !readiness && record.retention === "unverified";
+  return readiness?.status === "failed" && app?.stage === "pre_assignment" && app.status === "failed" && app.cleanup === "closed";
 }
 
 export function verifiedPreDispatchFailure(store: OperationalStore, workspaceId: WorkspaceId, identity: string, record: Worktree) {
@@ -164,6 +165,8 @@ export function preparationFailureReason(record: Worktree): string | undefined {
   const prefix = "The approved worker has not been submitted to Hermes.";
   if (readiness?.application?.cleanup === "unverified")
     return prefix + " Application cleanup is unverified. Check the retained checkout before starting another worker.";
+  if (record.admissionFailure === "checkout" && confirmedPreDispatchFailure(record)) return prefix +
+    " Git did not confirm checkout creation. The folder is unverified. Wait for Git to finish and inspect the folder before requesting a fresh checkout with a new approval.";
   if (record.admissionFailure === "expired") return prefix +
     " The approval expired during preparation before dispatch. Check available capacity and request a new approval.";
   if (record.admissionFailure === "reporting") return prefix +

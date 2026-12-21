@@ -43,7 +43,7 @@ import { readOwnedPreview } from "./worker-application/preview.js";
 import { readAuthoritativeDailyPlan, requireDailyPlanBinding, requireDailyPlanScope } from "./daily-plan/dispatch.js";
 import type { DailyDispatchDraft } from "./daily-plan/models/dispatch.model.js";
 import {
-  collaborationWorkerChanges, inspectWorktreeRetention, prepareWorkerWorktree, qualifyWorkerMerge,
+  collaborationWorkerChanges, inspectWorktreeRetention, prepareWorkerWorktree, qualifyWorkerMerge, WorkerCheckoutError,
   resolveWorkerBase, UntrackedWorkerFilesError, verifyWorkerPreparation, workerApplicationGitState, workerApplicationSource, workerChangedPaths, workerRootFor,
 } from "./worker/worktree-git.js";
 import type {
@@ -1328,6 +1328,7 @@ export class HermesWorktreeService implements TaskDelegation {
       this.lifecycle.releaseReporting(record.requestId);
       const projectReadiness = state.record.projectReadiness;
       const stopped = this.lifecycle.advance(state, { preparation: "interrupted", retention: "unverified",
+        ...(error instanceof WorkerCheckoutError && { admissionFailure: "checkout" as const }),
         ...(error instanceof ReportingAdmissionError && { admissionFailure: "reporting" as const }),
         ...(error instanceof ScopeChanged && { admissionFailure: "scope" as const }),
         ...(error instanceof ApprovalError && error.code === "expired" && { admissionFailure: "expired" as const }),
