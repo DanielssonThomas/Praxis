@@ -24,7 +24,8 @@
           <h2>Choose access</h2>
           <button type="button" praxisButton (click)="fullControl()" [disabled]="owner.saving()">Full control</button>
         </div>
-        <p>Full control selects all four permissions for this workspace. The client cannot approve its own work.</p>
+        <p>Full control selects all four permissions for this workspace. The client cannot approve its own work.
+          The desktop owner decides each local action.</p>
         <fieldset [disabled]="owner.saving()">
           <legend>Custom permissions</legend>
           @for (permission of permissions; track permission.key) {
