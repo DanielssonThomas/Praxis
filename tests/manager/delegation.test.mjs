@@ -505,6 +505,20 @@ test("paired reviewers cannot receive local secrets in varied formats or path co
   assert.equal(requireReviewableBrief("Read docs/README.md\nDo not expose credentials."), "Read docs/README.md\nDo not expose credentials.");
 });
 
+test("paired worker briefs preserve the Manager initialization command in prose", async () => {
+  const { requireReviewableBrief } = await import("../../packages/shell/dist/manager/client-access.js");
+  const brief = "Show the correct normal turn input and the distinct /init form.";
+  assert.equal(requireReviewableBrief(brief), brief);
+});
+
+test("paired worker briefs reject initialization command path suffixes and private paths", async () => {
+  const { requireReviewableBrief } = await import("../../packages/shell/dist/manager/client-access.js");
+  for (const example of ["/init/private", "/init/file.txt", "/data/private", "~/private/file", "D:/Users/private-fixture"]) {
+    assert.throws(() => requireReviewableBrief("Heading\n" + example),
+      e => e.status === 400 && e.stage === "preflight" && !e.message.includes(example));
+  }
+});
+
 test("paired clients reject a private repository instruction before saving a delegation", async t => {
   const f = await pairedFixture(t);
   const planner = await f.pair("Planner", ["read", "execute"]);
