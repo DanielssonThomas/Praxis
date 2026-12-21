@@ -10,7 +10,7 @@ import type { RuntimeSessionSnapshot, SessionId, TaskId } from "@praxis/contract
 import { HermesKanban, KanbanError, ticketIntakeBody } from "@praxis/kanban";
 import type { KanbanTask, ReviewedWorkerRuntime } from "@praxis/kanban";
 import type { TicketExecutionRequest } from "@praxis/kanban/http";
-import { attemptDetail, settledBlock, startupFailureDetail, mcpAuthoritySchema } from "@praxis/mcp";
+import { attemptDetail, verifiedPreDispatchFailure, settledBlock, startupFailureDetail, mcpAuthoritySchema } from "@praxis/mcp";
 import type { RequestPreparedWorkerReview } from "@praxis/mcp";
 import { observeWorkerScope, ReportingAdmissionError } from "./worker/scope.js";
 import { preparedView } from "./worker/overview.js";
@@ -333,6 +333,8 @@ export class HermesWorktreeService implements TaskDelegation {
         base: managed.base, revision: managed.revision, profile: managed.profile.name,
         provider: managed.profile.provider, model: managed.profile.model, ownedPaths: managed.ownedPaths,
         ...(detail && { attemptDetail: detail }),
+        ...(detail && record && verifiedPreDispatchFailure(this.store, managed.workspaceId, this.board.worktreeBoard, record)
+          && { workerNotSubmitted: true as const }),
       };
       const held = managed.heldCard;
       const nativeId = record?.board === this.board.worktreeBoard && record.taskId === managed.taskId

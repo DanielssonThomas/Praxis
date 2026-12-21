@@ -76,7 +76,8 @@ const next: Partial<Record<ActivityCard["phase"]["state"], string>> = {
 export function activityOperation(card: ActivityCard): OperationStatus {
   const { state } = card.phase;
   if (card.action.kind === "task.delegate" && card.scope?.attemptDetail) {
-    return { label: state === "resolved" ? "Worker needs attention" : activityLabels[state],
+    const beforeDispatch = state === "uncertain" && card.scope.workerNotSubmitted === true;
+    return { label: beforeDispatch ? "No worker started" : state === "resolved" ? "Worker needs attention" : activityLabels[state],
       severity: state === "processing" ? "information" : "warning", detail: activityDetail(card) };
   }
   if (card.action.kind === "task.stop" && state === "resolved" && card.phase.native.status === "stopping") {

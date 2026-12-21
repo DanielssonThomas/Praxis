@@ -186,12 +186,18 @@ async function snapshot(request) {
   const decisions = activity?.map(({ requestId, state, native }) => ({ requestId, state, status: native?.status }));
   if (!requests || !checks || !decisions || !operations) errors.snapshot = 'Missing app observations. Do not infer idle.';
   if (manager && manager.availability !== 'ready') errors.delegation = manager.availability ?? 'unavailable';
-  const observation = { workspaceId, host, checks: checks?.map(({ checkedAt, ...facts }) => facts),
+  const delegation = manager?.availability !== 'profile_required' ? undefined
+    : manager.profile && manager.profileIssue === 'reporting_reserved'
+      ? { reason: 'reporting_reserved', nextAction: 'Wait and check again, or choose another qualified worker in Settings.' }
+      : manager.profile && manager.profileIssue === 'reporter_unavailable'
+        ? { reason: 'reporter_unavailable', nextAction: 'Check the worker connection in Settings and refresh state.' }
+        : { reason: 'profile_required', nextAction: 'Choose a qualified worker in Settings.' };
+  const observation = { workspaceId, host, delegation, checks: checks?.map(({ checkedAt, ...facts }) => facts),
     availability: manager?.availability, errors, requests, decisions, operations };
   const fingerprint = createHash('sha256').update(JSON.stringify(observation)).digest('hex');
   return { fingerprint, observedAt: new Date().toISOString(), workspaceId, host, checks, errors,
     status: Object.keys(errors).length || checks?.some(c => c.state !== 'ready') ? 'degraded' : 'observed',
-    availability: manager?.availability, recentAttemptCounts: counts(requests, 'stage'), decisions: counts(decisions, 'state'),
+    availability: manager?.availability, delegation, recentAttemptCounts: counts(requests, 'stage'), decisions: counts(decisions, 'state'),
     latestAttempts: requests?.slice(0, 5), recentOperations: operations?.slice(0, 5),
     coverage: 'Manager returns at most 30 individual attempts. Check Overview and Kanban for other workers. Activity and operations have bounded history. Intermediate events may be missing.' };
 }
