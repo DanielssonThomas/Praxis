@@ -1,6 +1,9 @@
 <footer>
   <form aria-label="Command bar" autocomplete="off" (submit)="send(command().value, $event)">
     <div class="feedback" role="status">{{ feedback() }}</div>
+    @if (managerContext()?.replying) {
+      <div id="manager-reply-status" class="feedback" role="status">Manager is still replying. Wait to send your next message.</div>
+    }
     @if (managerContext()?.skillFailure; as diagnostic) {
       <p role="status">Manager could not read the skill catalog. Skill suggestions are unavailable.</p>
       <details><summary>Skill lookup details</summary>{{ diagnostic }}</details>
@@ -74,7 +77,7 @@
         rows="1"
         aria-label="Command"
         aria-autocomplete="list"
-        aria-describedby="command-instructions"
+        [attr.aria-describedby]="managerContext()?.replying ? 'command-instructions manager-reply-status' : 'command-instructions'"
         title="Enter to send · Shift+Enter for a line break"
         [attr.aria-controls]="matches().length ? 'command-suggestions' : null"
         [attr.aria-activedescendant]="activeId()"

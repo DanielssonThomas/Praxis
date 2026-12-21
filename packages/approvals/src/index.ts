@@ -63,6 +63,49 @@ function readRequest(event: Event | undefined): ActionRequest {
   return { requestId: event.id, action, actorId };
 }
 
+function recordedStage<S extends Stage>(store: OperationalStore, request: ActionRequest, stage: S): StageValue<S> | undefined {
+  const event = store.getEvent(stageId(request.action, stage));
+  if (event === undefined) return;
+  const details = event.details;
+  if (details?.type !== "action_lifecycle" || details.requestId !== request.requestId
+    || details.actionId !== request.action.id || details.transition.stage !== stage) {
+    throw new Error("The activity journal does not match the exact request.");
+  }
+  return details.transition.value as StageValue<S>;
+}
+
+// A display preference may run under a store transaction. Read the recorded facts only.
+// Never expire a decision, reconcile native work or contact a provider on this path.
+export function recordedAttemptActivity(store: OperationalStore, targets: ReadonlySet<string>): ApprovalActivity[] {
+  const relevant = (action: Action) => targets.has(action.target.id);
+  const activity: ApprovalActivity[] = [];
+  for (const event of store.eventsOfKind("action.requested")) {
+    if (event.details?.type !== "action_request" || !relevant(event.details.action)) continue;
+    const request = readRequest(event);
+    const settlement = recordedStage(store, request, "settlement");
+    if (settlement?.outcome === "resolved") {
+      activity.push({ ...request, state: "resolved", native: settlement.native });
+    } else if (settlement) {
+      activity.push({ ...request, state: settlement.outcome, reason: settlement.reason });
+    } else {
+      const decision = recordedStage(store, request, "decision");
+      const evaluation = recordedStage(store, request, "evaluation");
+      if (decision?.kind === "deny") activity.push({ ...request, state: "denied" });
+      else if (decision?.kind === "expired" || decision?.kind === "invalidated")
+        activity.push({ ...request, state: decision.kind, reason: decision.reason });
+      else if (!decision && evaluation?.mode === "refused")
+        activity.push({ ...request, state: "refused", reason: evaluation.reason });
+      else if (decision) activity.push({ ...request, state: "uncertain", reason: "No recorded settlement." });
+      else activity.push({ ...request, state: "processing" });
+    }
+  }
+  for (const { id, details } of store.eventsOfKind("management.escalated")) {
+    if (details?.type === "management_escalation" && relevant(details.action))
+      activity.push({ requestId: id, actorId: details.actorId, action: details.action, state: "escalated", reason: details.reason });
+  }
+  return activity;
+}
+
 function isPreparedTaskAction({ action }: ActionRequest): boolean {
   return ["task.delegate", "task.archive", "task.resume", "task.stop", "task.message"].includes(action.kind) && action.target.kind === "task";
 }
@@ -594,14 +637,7 @@ export class ApprovalService {
   }
 
   #readStage<S extends Stage>(request: ActionRequest, stage: S): StageValue<S> | undefined {
-    const event = this.#store.getEvent(stageId(request.action, stage));
-    if (event === undefined) return;
-    const details = event.details;
-    if (details?.type !== "action_lifecycle" || details.requestId !== request.requestId
-      || details.actionId !== request.action.id || details.transition.stage !== stage) {
-      throw new Error("The activity journal does not match the exact request.");
-    }
-    return details.transition.value as StageValue<S>;
+    return recordedStage(this.#store, request, stage);
   }
 
   #writeStage(request: ActionRequest, transition: ActionLifecycle) {

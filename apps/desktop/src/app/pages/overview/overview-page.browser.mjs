@@ -52,6 +52,10 @@ function installFixture({ initial, readOnly, pages }) {
     async invoke(command, args) {
       const fixture = window.overviewFixture;
       switch (command) {
+        case "review_desktop_request": {
+          if (args.operation.kind === "list") return { items: [] };
+          throw new Error("Unconfigured desktop review");
+        }
         case "host_status": return { stage: "ready", nodeVersion: "24.22.3" };
         case "read_overview": {
           const page = args?.request?.page ?? 1;
@@ -63,6 +67,20 @@ function installFixture({ initial, readOnly, pages }) {
             await new Promise((resolve) => { fixture.releaseRead = resolve; });
           }
           return response;
+        }
+        case "change_overview_preference": {
+          const change = args.request;
+          (fixture.changes ??= []).push(change);
+          if (fixture.stale) throw { code: "conflict", message: "This attempt changed. Refresh Overview." };
+          const from = change.dismissed ? "attention" : "history";
+          const to = change.dismissed ? "history" : "attention";
+          const [row] = fixture.pages[from][1].panes.splice(0, 1);
+          row.preference = { ...change, revision: change.revision + 1 };
+          fixture.pages[to][1].panes.push(row);
+          for (const view of ["active", "attention", "history"]) {
+            fixture.pages[view][1].counts = { active: 0, attention: Number(!change.dismissed), history: Number(change.dismissed) };
+          }
+          return { changed: true };
         }
         case "control_session": {
           const request = args.request;
@@ -145,6 +163,62 @@ test("Overview separates active, attention and history before paging and refresh
   await page.getByText(/No active sessions/).waitFor();
   assert.equal(await workers(page).count(), 0);
   await capture(page, "overview-views-idle");
+});
+
+test("Overview moves a settled attempt to History, restores by keyboard and explains stale clicks", async t => {
+  const counts = { active: 0, attention: 1, history: 0 };
+  const failed = { ...projection(1), counts };
+  const row = failed.panes[0];
+  row.control = readOnly;
+  row.runtime.snapshot.status = "failed";
+  row.reason = "Preparation was interrupted before dispatch.";
+  row.preference = { workspaceId: "workspace_example", requestId: "event_example", revision: 0, dismissed: false,
+    evidence: "a".repeat(64) };
+  const page = await openOverview(t, { width: 390, height: 840 }, "overview-preference", 0, {
+    active: { 1: { ...projection(0), counts } }, attention: { 1: failed }, history: { 1: { ...projection(0), counts } },
+  });
+  const button = name => page.getByRole("button", { name });
+  await button(/Needs attention 1/).click();
+  await button(/Expand Add catalog/).click();
+  const dismiss = button("Dismiss to History");
+  await dismiss.scrollIntoViewIfNeeded();
+  await page.getByText(/Only changes where this attempt appears/).waitFor();
+  await assertNoHorizontalOverflow(page);
+  await capture(page, "overview-dismiss-mobile");
+  await dismiss.click();
+  await button(/History 1/).click();
+  await button(/Expand Add catalog/).click();
+  await button("Restore to Needs attention").press("Enter");
+  await button(/Needs attention 1/).click();
+  assert.deepEqual(await page.evaluate(() => window.overviewFixture.changes), [
+    { ...row.preference, dismissed: true }, { ...row.preference, revision: 1, dismissed: false },
+  ]);
+  await page.evaluate(() => { window.overviewFixture.stale = true; });
+  await button(/Expand Add catalog/).click();
+  await dismiss.click();
+  await page.getByText(/This attempt changed/).waitFor();
+  await button(/Needs attention 1/).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.overviewFixture.controls), []);
+});
+
+test("a verified replacement opens the exact session on its own History page", async t => {
+  const counts = { active: 0, attention: 0, history: 11 };
+  const old = { ...projection(1), counts, page: { number: 1, count: 2 } };
+  const next = { ...projection(1), counts, page: { number: 2, count: 2 } };
+  next.panes[0].session.id = "session_verified";
+  next.panes[0].task.title = "Updated search";
+  next.panes[0].worktree = { preparation: "ready", retention: "review", revision: "a".repeat(40),
+    branch: "example", verification: { runId: "23", status: "complete", detail: "Passed" } };
+  next.panes[0].runtime.snapshot.status = "completed";
+  old.panes[0].replacement = { sessionId: "session_verified", page: 2, runId: "23" };
+  old.panes[0].reason = "Replaced by verified run 23 for the same role.";
+  const page = await openOverview(t, { width: 920, height: 760 }, "overview-replacement", 0, {
+    active: { 1: { ...projection(0), counts } }, history: { 1: old, 2: next },
+  });
+  await page.getByRole("button", { name: /History 11/ }).click();
+  await page.getByRole("button", { name: "Open verified run 23" }).click();
+  await page.getByRole("button", { name: "Collapse Updated search" }).waitFor();
+  await page.getByText("Page 2 of 2").waitFor();
 });
 
 test("Overview source failure preserves visible workers and recovers on refresh", async t => {

@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { ApprovalService } from "@praxis/approvals";
+import { ApprovalService, recordedAttemptActivity } from "@praxis/approvals";
 import { investigationContext, investigationSource } from "@praxis/contracts";
 import { GitHubIssueProvider, HermesKanban } from "@praxis/kanban";
 import { digestArchiveAdmission, digestReviewedMessage, inspectNativeWorktree } from "@praxis/hermes-runtime";
@@ -1523,6 +1523,38 @@ async function approveFixtureRequest(f, requestId) {
   const review = await f.approvals.inspect(requestId);
   return f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
 }
+
+test("Overview preference rechecks a reviewed block without mutating native work or active approval", async t => {
+  const f = await fixture(t);
+  const { workspaceId, board } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
+  board.observed = { taskId: "t_abcdef01", runId: "78", status: "blocked", outcome: "failed",
+    workerSettled: true, release: false, summary: "Stopped with a prior failure." };
+  const view = new OverviewService({ store: f.store, runtime: {}, loadGrants: f.currentGrants,
+    loadWorktrees: () => f.runtime.list(), loadActivity: () => f.approvals.list(), controls: {},
+    preferenceActivity: recordedAttemptActivity,
+    observeAttempt: (...args) => f.runtime.observeAttempt(...args) });
+  const attention = () => view.list(1, "attention");
+  assert.equal((await attention()).panes[0].preference, undefined);
+  const lifecycle = f.store.workerWorktrees;
+  const stored = lifecycle.findRequest(requestId);
+  assert.ok(lifecycle.releaseReviewedReporting(stored, f.profile.identity, "78", "a".repeat(64)));
+  const [pane] = (await attention()).panes;
+  assert.equal(pane.preference?.requestId, requestId);
+  const change = { ...pane.preference, dismissed: true };
+  const before = lifecycle.findRequest(requestId);
+  board.observed.activeRunId = "79";
+  assert.equal(await view.changeAttempt(change), false);
+  delete board.observed.activeRunId;
+  assert.equal(await view.changeAttempt(change), true);
+  assert.deepEqual(lifecycle.findRequest(requestId), before);
+  assert.equal(board.submissions.length, 1);
+  assert.equal((await view.list(1, "history")).panes[0].preference.dismissed, true);
+  board.observed = { ...board.observed, status: "running", activeRunId: "79", workerSettled: false };
+  assert.equal((await view.list(1, "active")).panes[0].preference, undefined);
+});
 
 test("profile switching waits only for the approved checkout being prepared in this workspace", async t => {
   const f = await fixture(t);

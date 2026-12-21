@@ -1,6 +1,6 @@
 use crate::models::overview::{
     DailyDispatchReceipt, DailyDispatchRequest, DailyPlanView, OverviewPageRequest,
-    OverviewProjection,
+    OverviewPreference, OverviewPreferenceReceipt, OverviewProjection,
 };
 use crate::models::session_control::{SessionControl, SessionControlRequest};
 use crate::models::workflow_error::WorkflowError;
@@ -57,6 +57,17 @@ pub(crate) async fn read_overview(
     request: Option<OverviewPageRequest>,
 ) -> Result<OverviewProjection, WorkflowError> {
     overview::read(&client, &host, &sessions, request.as_ref()).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn change_overview_preference(
+    client: State<'_, HostClient>,
+    host: State<'_, ManagedHost>,
+    sessions: State<'_, OperatorSessions>,
+    request: OverviewPreference,
+) -> Result<OverviewPreferenceReceipt, WorkflowError> {
+    overview::change_preference(&client, &host, &sessions, &request).await
 }
 
 #[tauri::command]

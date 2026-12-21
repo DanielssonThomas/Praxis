@@ -14,6 +14,7 @@ import { attemptDetail, verifiedPreDispatchFailure, settledBlock, startupFailure
 import type { RequestPreparedWorkerReview } from "@praxis/mcp";
 import { observeWorkerScope, ReportingAdmissionError } from "./worker/scope.js";
 import { preparedView } from "./worker/overview.js";
+import { attemptObservation, type AttemptObservation, type AttemptPreference } from "./worker/overview-attempts.js";
 import { rejectRedirects } from "./git-layout.js";
 import { parseSettings, readSettings, settingsPath, type ProjectPreparationMode, type Settings } from "@praxis/settings";
 import { ManagerCollaborationError, OperationalStore, workerDispatchScope as scope, WorkspaceRegistryError } from "@praxis/state";
@@ -1410,6 +1411,18 @@ export class HermesWorktreeService implements TaskDelegation {
     return this.scanning ??= this.observe().finally(() => { this.scanning = undefined; });
   }
 
+  // Recheck the exact native claim without reconciliation, dispatch, or reporting changes.
+  async observeAttempt(workspaceId: AttemptPreference["workspaceId"], requestId: AttemptPreference["requestId"]):
+    Promise<AttemptObservation | undefined> {
+    const stored = this.lifecycle.findRequest(requestId);
+    if (!stored || stored.record.source.workspaceId !== workspaceId ||
+        this.store.workspaces.snapshot().selected?.id !== workspaceId) return;
+    const { record, revision } = stored;
+    const live = record.native ? await this.board.observePreparedWorktree(scope(record)) : undefined;
+    if (this.lifecycle.findRequest(requestId)?.revision !== revision) return;
+    return attemptObservation(requestId, live);
+  }
+
   requestResume(input: BeginResume, verify: () => void) {
     return this.resumes.request(input, verify);
   }
@@ -1677,7 +1690,8 @@ export class HermesWorktreeService implements TaskDelegation {
         !this.stops.runForReview(record, nativeReceipt.activeRunId));
       const overview = preparedView(record, nativeReceipt, { retired, stopped: Boolean(stopped), stopPending });
       rows.push({ taskId: record.taskId, sessionId: record.sessionId, snapshot: overviewSnapshot(record, nativeReceipt), retired,
-        overview, managedWorkspace: managed ? prior.source.workspaceId : undefined, worktree: {
+        overview, managedWorkspace: managed ? prior.source.workspaceId : undefined,
+        ...(managed && { attempt: attemptObservation(record.requestId, nativeReceipt) }), worktree: {
         preparation: record.preparation, retention: record.retention, revision: record.source.revision, branch: record.branch,
         projectReadiness: record.projectReadiness,
         ...(currentResult && { verification: { runId: currentResult.runId, status: currentResult.status, detail: currentResult.detail } }),
