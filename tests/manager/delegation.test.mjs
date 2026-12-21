@@ -642,10 +642,24 @@ test("paired approval adopts only the reviewed ticket and exact instructions onc
   assert.deepEqual(f.board.submissions, []);
 });
 
+test("paired review preserves the original Jira description with a Manager command", async t => {
+  const criteria = "Show the correct normal turn input and the distinct /init form.";
+  const f = await heldClientFixture(t, criteria);
+  assert.equal(f.response.status, 200);
+  const review = await f.reviewer.send({ kind: "inspect", requestId: f.response.requestId });
+  assert.deepEqual(review.originalTicket, f.original);
+  assert.equal(review.originalTicket.body, criteria);
+  assert.equal((await f.planner.send({ kind: "discover" })).remaining, 0);
+  assert.equal(f.board.submissions.length, 0);
+});
+
 test("paired review refuses local path roots outside the usual home directories", async t => {
   const f = await heldClientFixture(t, "Read /data/private-fixture/message.txt.");
   assert.equal(f.response.status, 400);
   assert.equal(f.response.stage, "preflight");
+  assert.match(f.response.reason, /original ticket/i);
+  assert.match(f.response.nextAction, /ticket/i);
+  assert.equal((await f.reviewer.send({ kind: "discover" })).requests.length, 0);
   assert.doesNotMatch(JSON.stringify(f.response), /private-fixture/);
   assert.equal((await f.planner.send({ kind: "discover" })).remaining, 1);
   assert.equal(f.board.submissions.length, 0);
@@ -704,6 +718,23 @@ test("paired reviewers cannot receive local secrets in varied formats or path co
   assert.equal(requireReviewableBrief("Read docs/README.md\nDo not expose credentials."), "Read docs/README.md\nDo not expose credentials.");
 });
 
+test("paired worker briefs preserve the Manager initialization command in prose", async () => {
+  const { requireReviewableBrief } = await import("../../packages/shell/dist/manager/client-access.js");
+  const brief = "Show the correct normal turn input and the distinct /init form.";
+  assert.equal(requireReviewableBrief(brief), brief);
+});
+
+test("paired worker briefs reject initialization command path suffixes and private paths", async () => {
+  const { requireReviewableBrief } = await import("../../packages/shell/dist/manager/client-access.js");
+  for (const example of [
+    "/init/private", "/init/file.txt", "/init%2Fprivate", "/init.bak", "/init?path=/private",
+    "/init\\local", "//init", "/init/../private", "/data/private", "~/private/file", "D:/Users/private-fixture",
+  ]) {
+    assert.throws(() => requireReviewableBrief("Heading\n" + example),
+      e => e.status === 400 && e.stage === "preflight" && !e.message.includes(example));
+  }
+});
+
 test("paired clients reject a private repository instruction before saving a delegation", async t => {
   const f = await pairedFixture(t);
   const planner = await f.pair("Planner", ["read", "execute"]);
@@ -712,6 +743,7 @@ test("paired clients reject a private repository instruction before saving a del
   const reply = await planner.send(f.payload);
   assert.equal(reply.status, 400);
   assert.equal(reply.stage, "preflight");
+  assert.match(reply.reason, /worker brief/i);
   assert.doesNotMatch(JSON.stringify(reply), /private-fixture/);
   assert.equal((await planner.send({ kind: "discover" })).remaining, 1);
   assert.equal(f.board.submissions.length, 0);
