@@ -178,13 +178,23 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
     const candidates = tasks.filter(task => task.status === "done" || task.status === "archived");
     const keys = new Set(visible.map(task => task.nativeId));
     if (visible.length) for (const task of candidates) keys.add(task.nativeId);
-    const owners = store.ticketIntake.forecastScopes(reader.intakeBoard, reader.worktreeBoard, [...keys], selected);
+    const ids = [...keys];
+    const currentOwners = () => store.ticketIntake.forecastScopes(reader.intakeBoard, reader.worktreeBoard, ids, selected);
+    const owners = currentOwners();
+    // A held intake or a newly observed worktree can change attribution without a workspace switch.
+    const checkOwners = () => {
+      const current = currentOwners();
+      if (ids.some(id => current.get(id) !== owners.get(id))) {
+        throw new KanbanError("unauthorized", "Ticket ownership changed while loading the board. Refresh the board.");
+      }
+    };
     const scoped = new Map<string, ReturnType<typeof enrollForecast>>();
     const lookup = managedCards(store, reader.worktreeBoard, selected);
     let slice = performance.now();
     const yieldToHost = async () => {
       await setImmediate();
       await checkBoard(revision);
+      checkOwners();
       slice = performance.now();
     };
     for (const [id, owner] of owners) {
@@ -207,8 +217,9 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
       }) });
     }
     const firstTicket = selected && intake.firstTicket(selected);
-    return { ...view, selectedWorkspaceId: selected, ...(firstTicket && { firstTicket }),
+    const data = { ...view, selectedWorkspaceId: selected, ...(firstTicket && { firstTicket }),
       tasks: page ? { offset: from, items, total: tasks.length, next: until < tasks.length ? until : null } : items };
+    return { data, checkOwners };
   }
 
   // A concurrent refresh for the same view shares the work. Never retain a completed snapshot.
@@ -236,8 +247,9 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
           current = readBoard(revision, page).finally(() => loading.delete(key));
           loading.set(key, current);
         }
-        const data = await current;
+        const { data, checkOwners } = await current;
         await checkBoard(revision);
+        checkOwners();
         send(response, 200, data);
       } else if (path === forecastEndpoint && request.method === "POST") {
         const input = operatorForecastEditSchema.safeParse(await readOperatorJson(request));

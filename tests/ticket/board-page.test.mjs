@@ -69,7 +69,7 @@ async function boardFixture(t, size = 24, managed = false) {
       PRAXIS_KANBAN_BOARD: "default", PRAXIS_KANBAN_HERMES_BIN: "unused", PRAXIS_MCP_CONFIG_FILE: file, PRAXIS_OPERATOR_TOKEN_DIGEST: digest };
     routes = await kanbanRoutesFromEnv(async () => {
       const project = readTicketEstimate();
-      return (...args) => { stats.estimates++; return project(...args); };
+      return (...args) => { stats.estimates++; stats.beforeEstimate?.(); return project(...args); };
     }, async (selected, tasks) => {
       assert.equal(selected, workspaceId);
       stats.executions++;
@@ -92,7 +92,7 @@ async function boardFixture(t, size = 24, managed = false) {
     const res = await fetch(origin + "/api/kanban" + suffix, { headers: { origin, authorization: "Bearer " + token } });
     return { status: res.status, data: await res.json().catch(() => undefined) };
   };
-  return { read, stats, cards, intakeBoard: reader.intakeBoard, revoke: () => authorize(digest), store, workspaceId };
+  return { read, stats, cards, intakeBoard: reader.intakeBoard, worktreeBoard: reader.worktreeBoard, revoke: () => authorize(digest), store, workspaceId };
 }
 
 test("Kanban limits concurrent page calculations and refreshes the next observation", async t => {
@@ -138,6 +138,24 @@ test("Kanban reads the managed worker registry once for a fresh board", async t 
   assert.equal(response.data.tasks.length, cards.length);
   assert.ok(response.data.tasks.every(card => JSON.stringify(card.estimate).includes("Prepared Hermes delegation")));
   assert.ok(stats.worktreeLists <= 1, "worktree scans: " + stats.worktreeLists);
+});
+
+for (const index of [0, 2]) test("Kanban withholds a page after ownership changes for " +
+    (index === 0 ? "a visible card" : "a comparison outside the page"), async t => {
+  const { read, stats, cards, store, worktreeBoard } = await boardFixture(t, 3);
+  stats.beforeEstimate = () => {
+    stats.beforeEstimate = undefined;
+    const nativeId = cards[index].nativeId;
+    assert.ok(store.workerWorktrees.reserve({ requestId: "event_conflict", taskId: "task_new", sessionId: "session_new",
+      id: "worker_new", path: "other", source: { workspaceId: "workspace_other" },
+      board: worktreeBoard, native: { taskId: nativeId } }));
+  };
+  const page = await read("?offset=0&limit=1");
+  assert.equal(page.status, 403);
+  assert.ok(!page.data.tasks);
+  const next = await read("?offset=0&limit=1");
+  assert.equal(next.status, 200);
+  assert.equal(Boolean(next.data.tasks.items[0].estimate), index !== 0);
 });
 
 test("Kanban ownership is limited to this selection, board and requested card IDs", async t => {
