@@ -38,6 +38,8 @@ dialog {
   overflow: auto;
 }
 
+dialog[open] { display: flex; flex-direction: column; }
+.import-details { min-block-size: 0; overflow: auto; }
 dialog::backdrop { background: rgb(0 0 0 / 57%); }
 dialog p { margin-block-start: 0.65rem; }
-.setup-result-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-block-start: 1rem; }
+.setup-result-actions { display: flex; flex-shrink: 0; flex-wrap: wrap; gap: 0.5rem; margin-block-start: 1rem; }

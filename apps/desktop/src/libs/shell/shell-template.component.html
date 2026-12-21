@@ -4,6 +4,7 @@
   [activityAvailable]="activity.supported" [activityOpened]="activity.opened()"
   [activityAttentionCount]="activity.attentionCount()"
   (activityToggled)="toggleActivity()" />
+@if (access.open()) { <praxis-client-access [disabled]="setupBusy()" /> }
 <span class="navigation-announcement" role="status" aria-atomic="true">{{ navigation.announcement() }}</span>
 <div class="workspace">
   <main [attr.data-view]="access.open() || access.reconnecting() || access.retainingDispatcher() || navigation.view().id === 'health' ? navigation.view().id : access.starting() && navigation.view().id !== 'setup' ? 'starting' : 'setup'"
