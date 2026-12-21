@@ -12,7 +12,8 @@ import type { SetupOperation } from "./models/setup-operation.model";
 })
 export class SetupOperationMolecule {
   readonly operation = input.required<SetupOperation>();
-  readonly importNeedsRetry = input(false);
+  readonly importProblems = input(0);
+  readonly pendingAuthorizations = input(0);
   readonly dismissed = output<void>();
   readonly workspaceRequested = output<void>();
 
@@ -43,8 +44,16 @@ export class SetupOperationMolecule {
         return { label: this.progressLabels[operation.stage], severity: "information" };
       case "error":
         return { label: "Setup failed", severity: "error", nextAction: "Return to Setup to review the next step." };
-      case "complete":
-        return { label: "Manager and worker connected", severity: "success" };
+      case "complete": {
+        const label = "Manager and worker connected";
+        const problems = this.importProblems();
+        const pending = this.pendingAuthorizations();
+        if (!problems && !pending) return { label, severity: "success" };
+        const steps: string[] = [];
+        if (problems) steps.push(problems === 1 ? "1 import needs review." : problems + " imports need review.");
+        if (pending) steps.push(pending === 1 ? "1 connection needs authorization." : pending + " connections need authorization.");
+        return { label, severity: "warning", detail: steps.join(" ") };
+      }
     }
   });
 

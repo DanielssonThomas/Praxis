@@ -51,15 +51,17 @@ export async function observeWorkerScope(delegation: ManagedDelegation, workers:
   } catch (error) { throw error instanceof ApprovalError ? error : unavailable(); }
 }
 
-export function reporterAvailable(profile: ManagedDelegation["profile"], workers: WorkerProfileAuthority,
-  lifecycle: OperationalStore["workerWorktrees"]): boolean {
+// Only a reservation belonging to this selected profile and workspace can explain a busy worker.
+export function reportingIssue(profile: ManagedDelegation["profile"], workers: WorkerProfileAuthority,
+  store: OperationalStore, workspaceId: ManagedDelegation["workspaceId"]) {
   try {
-    return !lifecycle.reporting(installedReporter(profile, workers).digest);
-  } catch { return false; }
-}
-
-export function reportingReservation(profile: ManagedDelegation["profile"], workers: WorkerProfileAuthority,
-  lifecycle: OperationalStore["workerWorktrees"]) {
-  try { return lifecycle.reporting(installedReporter(profile, workers).digest); }
-  catch { return undefined; }
+    const reserved = store.workerWorktrees.reporting(installedReporter(profile, workers).digest);
+    if (!reserved) return;
+    const owner = store.managerDelegations.request(reserved.requestId);
+    if (owner?.workspaceId === workspaceId && owner.profile.identity === profile.identity &&
+        reserved.identity === profile.identity && owner.taskId === reserved.taskId && owner.sessionId === reserved.sessionId) {
+      return { reason: "reporting_reserved", requestId: owner.requestId } as const;
+    }
+  } catch { /* Missing evidence does not establish a reservation. */ }
+  return { reason: "reporter_unavailable" } as const;
 }

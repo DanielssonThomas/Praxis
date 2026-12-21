@@ -229,6 +229,7 @@ p { margin: 0 0 0.65rem; color: var(--muted); font-size: 0.87rem; overflow-wrap:
 .provider-links button:disabled { opacity: 0.65; cursor: default; }
 .setup-consent { flex: 1 1 100%; margin: 0; }
 .setup-import-results { margin-block: 1rem; }
+.setup-import-results:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .setup-import-results h2 { margin: 0; font-size: 1rem; }
 .setup-import-results ul { display: grid; gap: 0.6rem; padding-inline-start: 1.2rem; }
 .setup-import-results li { overflow-wrap: anywhere; }

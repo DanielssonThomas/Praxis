@@ -11,6 +11,7 @@ pub(crate) mod manager;
 pub(crate) mod manager_briefing;
 pub(crate) mod manager_delegation;
 pub(crate) mod manager_workflow;
+pub(crate) mod mcp_clients;
 pub(crate) mod overview;
 pub(crate) mod overview_preference;
 pub(crate) mod presentation;

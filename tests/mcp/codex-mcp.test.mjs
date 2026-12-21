@@ -15,6 +15,48 @@ async function connect(t, request) {
   return (name, args = {}) => client.callTool({ name, arguments: args });
 }
 
+test('Kanban request pages are bounded at the host and preserve the board total', async t => {
+  const calls = [];
+  const call = await connect(t, async path => {
+    calls.push(path);
+    return { selectedWorkspaceId: 'w', tasks: { total: 197, offset: 112, items: [{ nativeId: 'n' }], next: 120 } };
+  });
+  const reply = await call('read', { view: 'kanban', offset: 112, limit: 8 });
+  assert.equal(JSON.parse(reply.content[0].text).tasks.total, 197);
+  assert.deepEqual(calls, ['kanban?offset=112&limit=8']);
+});
+
+test('reservation guidance follows only the matching profile and changes with current readiness', async t => {
+  const view = { workspaceId: 'w', availability: 'profile_required', requests: [], profile: { name: 'worker' },
+    profileIssue: 'reporting_reserved', reporting: { requestId: 'event_r', reason: 'reporting_reserved', nextAction: 'private' } };
+  const call = await connect(t, async path => {
+    if (path === 'manager/delegation') return view;
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'activity/operations') return { workspaceId: 'w', operations: [] };
+    if (path === 'activity') return [];
+    if (path === 'desktop/system-health') return { checks: [] };
+    return {};
+  });
+  const read = async () => JSON.parse((await call('state')).content[0].text);
+  const busy = await read();
+  assert.equal(busy.availability, 'profile_required');
+  assert.equal(busy.delegation.reason, 'reporting_reserved');
+  assert.match(busy.delegation.nextAction, /wait.*another/i);
+  assert.doesNotMatch(JSON.stringify(busy), /private|event_r/);
+  view.profileIssue = 'reporter_unavailable';
+  delete view.reporting;
+  const missing = await read();
+  assert.equal(missing.delegation.reason, 'reporter_unavailable');
+  assert.notEqual(missing.fingerprint, busy.fingerprint);
+  view.profile = null;
+  delete view.profileIssue;
+  assert.equal((await read()).delegation.reason, 'profile_required');
+  view.availability = 'ready';
+  assert.equal((await read()).delegation, undefined);
+  view.workspaceId = 'other';
+  assert.ok((await call('state')).isError);
+});
+
 test('Overview can request one view before paging without hiding work from existing clients', async t => {
   const paths = [];
   const call = await connect(t, async path => {
@@ -545,6 +587,32 @@ test('desktop discovery distinguishes missing app, host, listener and timeout wi
       throw Object.assign(new Error('private crash output'), failure);
     }), error => expected.test(error.message) && !error.message.includes('private crash'));
   }
+});
+
+test('targeted follow and workers retain an exact attempt beyond the latest thirty', async t => {
+  const receipt = { requestId: 'earlier', taskId: 'task_old', sessionId: 'session_old', stage: 'uncertain',
+    attemptDetail: 'No worker started. Verify startup and request a new approval.' };
+  const call = await connect(t, async (path, body) => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'manager/delegation') {
+      const match = body.kind === 'list' && body.taskId === receipt.taskId && body.workspaceId === 'w';
+      return { workspaceId: 'w', requests: match ? [receipt] : [] };
+    }
+    if (path === 'kanban') return { selectedWorkspaceId: 'w', tasks: [] };
+    if (path === 'overview?page=1') return { page: { number: 1, count: 1 }, panes: [{
+      task: { id: receipt.taskId }, session: { id: receipt.sessionId }, runtime: { snapshot: { status: 'unknown' } },
+      worktree: { projectReadiness: { status: 'interrupted', detail: 'Old generic detail.' } }
+    }] };
+    throw Error('unexpected');
+  });
+  const read = async (tool, args) => JSON.parse((await call(tool, args)).content[0].text);
+  const target = { taskId: receipt.taskId };
+  const [worker] = (await read('follow', target)).workers.items;
+  assert.equal(worker.requestId, receipt.requestId);
+  assert.equal(worker.sessionId, receipt.sessionId);
+  assert.equal(worker.reason, receipt.attemptDetail);
+  assert.deepEqual((await read('workers', target)).requests.items, [receipt]);
+  assert.deepEqual((await read('workers', {})).requests.items, []);
 });
 
 test('follow retains preparation failure and verification after the pane disappears', async t => {

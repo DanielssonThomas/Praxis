@@ -54,6 +54,7 @@ export const commands = {
 	decideActivity: (request: DecideActivityRequest, options?: InvokeOptions) => typedError<ActivityCard_Serialize, WorkflowError>(__TAURI_INVOKE("decide_activity", { request }, options)),
 	exchangeDesktopPresentation: (operation: PresentationOperation, options?: InvokeOptions) => typedError<PresentationState_Serialize, WorkflowError>(__TAURI_INVOKE("exchange_desktop_presentation", { operation }, options)),
 	reviewDesktopRequest: (operation: DesktopRequestReview_Deserialize, options?: InvokeOptions) => typedError<DesktopRequestResponse_Serialize, WorkflowError>(__TAURI_INVOKE("review_desktop_request", { operation }, options)),
+	reviewMcpClients: (operation: McpClientReview_Deserialize, options?: InvokeOptions) => typedError<McpClientResponse_Serialize, WorkflowError>(__TAURI_INVOKE("review_mcp_clients", { operation }, options)),
 	unlockReports: (request: ReportUnlock, options?: InvokeOptions) => typedError<ReportResult_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_reports", { request }, options)),
 	lockReports: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_reports", undefined, options),
 	readReports: (days: number, options?: InvokeOptions) => typedError<ReportResult_Serialize, WorkflowError>(__TAURI_INVOKE("read_reports", { days }, options)),
@@ -83,7 +84,8 @@ export const commands = {
 	decideJiraInvestigation: (decision: JiraDecision_Deserialize, connection: JiraConnection | null, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("decide_jira_investigation", { decision, connection }, options)),
 	revokeJiraInvestigation: (revocation: InvestigationRevoke, connection: JiraConnection | null, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("revoke_jira_investigation", { revocation, connection }, options)),
 	runJiraInvestigation: (run: JiraRun, connection: JiraConnection | null, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("run_jira_investigation", { run, connection }, options)),
-	updateDesktop: (progress: Channel<DesktopUpdateProgress>, options?: InvokeOptions) => typedError<DesktopUpdateResult, WorkflowError>(__TAURI_INVOKE("update_desktop", { progress }, options)),
+	checkDesktopUpdate: (options?: InvokeOptions) => typedError<DesktopUpdateInspection_Serialize, WorkflowError>(__TAURI_INVOKE("check_desktop_update", undefined, options)),
+	updateDesktop: (progress: Channel<DesktopUpdateProgress>, expected: DesktopUpdateTarget | null, options?: InvokeOptions) => typedError<DesktopUpdateResult, WorkflowError>(__TAURI_INVOKE("update_desktop", { progress, expected }, options)),
 };
 
 /* Types */
@@ -643,7 +645,7 @@ export type DelegationWorkflowSkill = {
 	digest: string,
 };
 
-export type DesktopAction = "host_diagnostics" | "export_system_health" | "retry_host" | "setup_environment" | "inspect_setup" | "pick_hermes_worker_destination" | "hermes_recovery" | "apply_setup" | "setup_model_catalog" | "test_setup_connection" | "setup_codex_sign_in" | "open_setup_provider_page" | "unlock_manager" | "lock_manager" | "unlock_overview" | "lock_overview" | "unlock_activity" | "lock_activity" | "kanban_unlock" | "kanban_lock" | "unlock_reports" | "lock_reports" | "unlock_workspace_registry" | "unlock_provider_investigation" | "unlock_jira_investigation" | "kanban_open_issue" | "pick_workspace_root" | "exchange_desktop_presentation" | "observe_read";
+export type DesktopAction = "host_diagnostics" | "export_system_health" | "export_report" | "check_desktop_update" | "update_desktop" | "retry_host" | "setup_environment" | "inspect_setup" | "pick_hermes_worker_destination" | "hermes_recovery" | "apply_setup" | "setup_model_catalog" | "test_setup_connection" | "setup_codex_sign_in" | "open_setup_provider_page" | "unlock_manager" | "lock_manager" | "unlock_overview" | "lock_overview" | "unlock_activity" | "lock_activity" | "kanban_unlock" | "kanban_lock" | "unlock_reports" | "lock_reports" | "unlock_workspace_registry" | "unlock_provider_investigation" | "unlock_jira_investigation" | "kanban_open_issue" | "pick_workspace_root" | "exchange_desktop_presentation" | "observe_read";
 
 export type DesktopChannel = "development" | "preview" | "release";
 
@@ -660,6 +662,7 @@ export type DesktopRequestReceipt_Deserialize = {
 	expiresAt: number | null,
 	status: string,
 	outcome?: string | null,
+	update?: DesktopUpdateInspection_Deserialize | null,
 	nextAction: string,
 };
 
@@ -672,6 +675,7 @@ export type DesktopRequestReceipt_Serialize = {
 	expiresAt: number | null,
 	status: string,
 	outcome: string | null,
+	update: DesktopUpdateInspection_Serialize | null,
 	nextAction: string,
 };
 
@@ -683,14 +687,38 @@ export type DesktopRequestResponse_Serialize = { items: DesktopRequestReceipt_Se
 
 export type DesktopRequestReview = DesktopRequestReview_Serialize | DesktopRequestReview_Deserialize;
 
-export type DesktopRequestReview_Deserialize = { kind: "list" } | { kind: "decline"; submissionId: string; workspaceId?: string | null; action: DesktopAction } | { kind: "begin"; submissionId: string; workspaceId?: string | null; action: DesktopAction; claimId: string } | { kind: "finish"; submissionId: string; workspaceId?: string | null; action: DesktopAction; claimId: string; outcome: string };
+export type DesktopRequestReview_Deserialize = { kind: "list" } | { kind: "decline"; submissionId: string; workspaceId?: string | null; action: DesktopAction } | { kind: "begin"; submissionId: string; workspaceId?: string | null; action: DesktopAction; claimId: string; update?: DesktopUpdateInspection_Deserialize | null } | { kind: "finish"; submissionId: string; workspaceId?: string | null; action: DesktopAction; claimId: string; outcome: string };
 
-export type DesktopRequestReview_Serialize = { kind: "list" } | { kind: "decline"; submissionId: string; workspaceId: string | null; action: DesktopAction } | { kind: "begin"; submissionId: string; workspaceId: string | null; action: DesktopAction; claimId: string } | { kind: "finish"; submissionId: string; workspaceId: string | null; action: DesktopAction; claimId: string; outcome: string };
+export type DesktopRequestReview_Serialize = { kind: "list" } | { kind: "decline"; submissionId: string; workspaceId: string | null; action: DesktopAction } | { kind: "begin"; submissionId: string; workspaceId: string | null; action: DesktopAction; claimId: string; update?: DesktopUpdateInspection_Serialize } | { kind: "finish"; submissionId: string; workspaceId: string | null; action: DesktopAction; claimId: string; outcome: string };
+
+export type DesktopUpdateInspection = DesktopUpdateInspection_Serialize | DesktopUpdateInspection_Deserialize;
+
+export type DesktopUpdateInspection_Deserialize = {
+	installedVersion: string,
+	executableSha256: string,
+	state: DesktopUpdateState,
+	target?: DesktopUpdateTarget | null,
+};
+
+export type DesktopUpdateInspection_Serialize = {
+	installedVersion: string,
+	executableSha256: string,
+	state: DesktopUpdateState,
+	target: DesktopUpdateTarget | null,
+};
 
 export type DesktopUpdateProgress = { kind: "downloading"; version: string } | { kind: "installing"; version: string };
 
 export type DesktopUpdateResult = {
 	version: string,
+};
+
+export type DesktopUpdateState = "current" | "available" | "unsupported" | "unavailable";
+
+export type DesktopUpdateTarget = {
+	version: string,
+	revision: string,
+	installerSha256: string,
 };
 
 export type DiscoveryCancellation = {
@@ -1955,6 +1983,7 @@ export type ManagerDelegationView = ManagerDelegationView_Serialize | ManagerDel
 export type ManagerDelegationView_Deserialize = {
 	workspaceId?: string | null,
 	availability: ManagerDelegationAvailability,
+	profileIssue?: ManagerProfileIssue | null,
 	checkouts: ManagerDelegationCheckout[],
 	profile?: PreparedWorkerProfile | null,
 	requests: ManagerDelegationReceipt_Deserialize[],
@@ -1968,6 +1997,7 @@ export type ManagerDelegationView_Deserialize = {
 export type ManagerDelegationView_Serialize = {
 	workspaceId: string | null,
 	availability: ManagerDelegationAvailability,
+	profileIssue?: ManagerProfileIssue,
 	checkouts: ManagerDelegationCheckout[],
 	profile: PreparedWorkerProfile | null,
 	requests: ManagerDelegationReceipt_Serialize[],
@@ -2019,7 +2049,9 @@ export type ManagerPreferences_Serialize = {
 	model: string | null,
 };
 
-export type ManagerRecovery = "previous" | "unverified" | "reopen" | "repair" | "pending";
+export type ManagerProfileIssue = "reporting_reserved" | "reporter_unavailable";
+
+export type ManagerRecovery = "previous" | "unverified" | "reopen" | "repair" | "pending" | "probe" | "capabilities";
 
 export type ManagerResource = ManagerResource_Serialize | ManagerResource_Deserialize;
 
@@ -2122,6 +2154,60 @@ export type ManualSession_Serialize = {
 	page: number,
 	draftKey?: string,
 };
+
+export type McpClient = {
+	id: string,
+	workspaceId: string,
+	code: string,
+	name: string,
+	version: number,
+	status: McpClientStatus,
+	requested: McpPermission[],
+	permissions: McpPermission[],
+	expiresAt: number | null,
+	maxRequests: number,
+	used: number,
+};
+
+export type McpClientAudit = McpClientAudit_Serialize | McpClientAudit_Deserialize;
+
+export type McpClientAudit_Deserialize = {
+	time: number | null,
+	clientId: string,
+	version: number,
+	event: string,
+	requestId?: string | null,
+};
+
+export type McpClientAudit_Serialize = {
+	time: number | null,
+	clientId: string,
+	version: number,
+	event: string,
+	requestId: string | null,
+};
+
+export type McpClientGrant = {
+	permissions: McpPermission[],
+	expiresAt: number | null,
+	maxRequests: number,
+};
+
+export type McpClientResponse = McpClientResponse_Serialize | McpClientResponse_Deserialize;
+
+export type McpClientResponse_Deserialize = ({ clients: McpClient[]; audit: McpClientAudit_Deserialize[] }) & { client?: never } | ({ client: McpClient }) & { audit?: never; clients?: never };
+
+export type McpClientResponse_Serialize = ({ clients: McpClient[]; audit: McpClientAudit_Serialize[] }) & { client?: never } | ({ client: McpClient }) & { audit?: never; clients?: never };
+
+export type McpClientReview = McpClientReview_Serialize | McpClientReview_Deserialize;
+
+export type McpClientReview_Deserialize = { kind: "list"; workspaceId: string } | { kind: "update"; workspaceId: string; clientId: string; version: number; grant: McpClientGrant | null };
+
+export type McpClientReview_Serialize = { kind: "list"; workspaceId: string } | { kind: "update"; workspaceId: string; clientId: string; version: number; grant: McpClientGrant | null };
+
+export type McpClientStatus = "pending" | "granted" | "revoked";
+
+export type McpPermission = "read" | "execute" | "approve" | "admin";
 
 export type MemoryPreferences = {
 	enabled: boolean,

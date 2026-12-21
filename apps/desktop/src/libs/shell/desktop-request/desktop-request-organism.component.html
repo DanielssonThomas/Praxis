@@ -4,14 +4,27 @@
     <div>
       <span class="context">MCP request · {{ request.actor === "operator" ? "Local operator" : request.actor }} · {{ request.submissionId.slice(0, 8) }}</span>
       <strong>{{ copy[0] }}</strong>
-      <p>{{ copy[1] }}</p>
-      @if (review.selection()) {
-        <p role="status">{{ accessNote() ?? (copy[4] ? "Already " + copy[4] + "? Check current access to confirm." : "Waiting for your action here. You can still decline.") }}</p>
+      @if (inspection(); as current) {
+        @if (current.target; as target) {
+          <p>Installed {{ current.installedVersion }}. Update to {{ target.version }} and restart Praxis?</p>
+          <p>Save your work first. The desktop checks the signature and installer before starting.</p>
+          <p>Source revision <code>{{ target.revision }}</code></p>
+          <p>Installer SHA-256 <code>{{ target.installerSha256 }}</code></p>
+        }
+      } @else {
+        <p>{{ copy[1] }}</p>
+        @if (checkingUpdate()) {
+          <p role="status">Checking the installed build and preview…</p>
+        } @else if (review.selection()) {
+          <p role="status">{{ accessNote() ?? (copy[4] ? "Already " + copy[4] + "? Check current access to confirm." : "Waiting for your action here. You can still decline.") }}</p>
+        }
       }
     </div>
     <div class="buttons">
-      @if (!copy[4] || !destinationOpen()) {
-        <button type="button" class="primary" [disabled]="disabled() || review.busy()" (click)="reviewRequest()">{{ copy[2] }}</button>
+      @if (inspection()?.target; as target) {
+        <button type="button" class="primary" [disabled]="disabled() || review.busy()" (click)="install()">Install {{ target.version }} and restart</button>
+      } @else if (!copy[4] || !destinationOpen()) {
+        <button type="button" class="primary" [disabled]="disabled() || review.busy() || checkingUpdate()" (click)="reviewRequest()">{{ copy[2] }}</button>
       }
       @if (review.selection() && copy[4]) {
         <button type="button" [disabled]="disabled() || review.busy() || checking()" (click)="checkAccess()">Check current access</button>

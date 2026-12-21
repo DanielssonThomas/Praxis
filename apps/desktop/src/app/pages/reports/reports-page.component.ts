@@ -113,9 +113,20 @@ export class ReportsPage {
     void this.request(() => this.bridge.clearReportHistory(report.days, { confirmed: true }), "Report history cleared.");
   }
 
-  protected exportReport(): void {
+  protected async exportReport(): Promise<void> {
     const report = this.report();
     if (!report || !this.exportAvailable()) return;
+    const revision = this.bridge.workspaceRevision();
+    try {
+      await this.bridge.review.run("export_report", async () => {
+        if (report !== this.report() || !this.exportAvailable() || revision !== this.bridge.workspaceRevision())
+          throw new Error("Report access changed.");
+        this.download(report);
+      }, () => "download_requested");
+    } catch { this.status.set("Report export unavailable. Refresh Reports and review the current request."); }
+  }
+
+  private download(report: ReportResult) {
     const metrics = this.visibleMetrics();
     const buckets = report.buckets.map(({ day, metrics: values }) => ({
       day, metrics: Object.fromEntries(metrics.map((metric) => [metric, values[metric] ?? null])),

@@ -7,24 +7,26 @@
     </section>
   } @else {
     <dialog #dialog aria-labelledby="setup-result-title"
-      [attr.aria-describedby]="current.kind === 'error' ? 'setup-result-problem' : null"
+      [attr.aria-describedby]="current.kind === 'error' ? 'setup-result-problem' : 'setup-connection-status'"
       (cancel)="dismiss($event)" (keydown.escape)="$event.stopPropagation()">
       <h1 id="setup-result-title">
         @if (current.kind === 'error') { Setup failed }
         @else if (current.downloaded) { Hermes installed and connected }
         @else { Connection ready }
       </h1>
-      <praxis-operation-status [value]="status()" />
+      <praxis-operation-status id="setup-connection-status" [value]="status()" />
       @if (current.kind === 'error') {
         <p id="setup-result-problem">{{ current.problem }}</p>
       }
-      @else { <ng-content /> }
+      @else {
+        <div class="import-details"><ng-content /></div>
+      }
       <div class="setup-result-actions">
         <button #action praxisButton type="button" class="primary"
           (click)="current.kind === 'complete' ? workspaceRequested.emit() : dismiss()">
           {{ current.kind === 'complete' ? 'Go to workspace' : 'Back to Setup' }}
         </button>
-        @if (current.kind === 'complete' && importNeedsRetry()) {
+        @if (current.kind === 'complete' && importProblems() > 0) {
           <button praxisButton type="button" (click)="dismiss()">Back to Setup</button>
         }
       </div>

@@ -575,8 +575,9 @@ export class HermesWorktreeService implements TaskDelegation {
     for (const { nativeId, status } of live) {
       if (status !== "done" && status !== "triage" && status !== "archived") continue;
       const confirmed = this.store.ticketIntake.confirmedAdoption(board, nativeId, workspaceId);
+      if (!confirmed) continue;
       const request = this.store.managerDelegations.latestHeld(workspaceId, board, nativeId);
-      if (!confirmed || request?.heldCard?.intakeKey !== confirmed.intakeKey) continue;
+      if (request?.heldCard?.intakeKey !== confirmed.intakeKey) continue;
       const state = this.lifecycle.findRequest(request.requestId);
       const record = state?.record;
       if (!state || record?.source.workspaceId !== workspaceId || record.board !== this.board.worktreeBoard ||

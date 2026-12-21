@@ -6,13 +6,13 @@ import { ApprovalError } from "@praxis/approvals";
 import type { ApprovalActivity } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { actionSchema, contractVersion, eventIdSchema, eventSchema, sessionIdSchema, taskIdSchema, workspaceIdSchema } from "@praxis/contracts";
-import type { EventId, Session, Task, WorkspaceId } from "@praxis/contracts";
+import type { EventId, Session, Task, TaskId, WorkspaceId } from "@praxis/contracts";
 import { attemptDetail, mcpAuthoritySchema, preparationFailureReason } from "@praxis/mcp";
 import { ManagerCollaborationError, OperationalStore, OperationalStoreError, WorkspaceRegistryError } from "@praxis/state";
 import type { CollaborationAttempt, CollaborationAttemptScope, CollaborationHandoff, CollaborationPlan, CollaborationRole, ManagedDelegation, ManagedWorkerResult, ManagedWorkflowAdoption, PreparedWorkerProfile } from "@praxis/state";
 import { z } from "zod";
 import { resolveWorkerBase, workerGitEnvironment, workerInstructions } from "../worker/worktree-git.js";
-import { preflightWorkerScope, reporterAvailable, reportingReservation } from "../worker/scope.js";
+import { preflightWorkerScope, reportingIssue } from "../worker/scope.js";
 import type { ManagerWorkflow } from "./workflow.js";
 import { readManagerInitSettings } from "./onboarding.js";
 import { settingsPath } from "@praxis/settings";
@@ -81,7 +81,7 @@ const requestAttempt = z.strictObject({
 });
 const input = z.union([
   operatorQuestions,
-  z.strictObject({ kind: z.literal("list"), workspaceId: workspaceIdSchema.optional() }),
+  z.strictObject({ kind: z.literal("list"), workspaceId: workspaceIdSchema.optional(), taskId: taskIdSchema.optional() }),
   z.strictObject({ kind: z.literal("telemetry"), workspaceId: workspaceIdSchema, requestId: eventIdSchema,
     runId: z.string().regex(/^[1-9]\d{0,15}$/).optional(), after: z.int().nonnegative(), limit: z.int().min(1).max(50) }),
   z.strictObject({ kind: z.literal("review_reporting"), workspaceId: workspaceIdSchema, requestId: eventIdSchema }),
@@ -489,10 +489,12 @@ function summarize(delegation: ManagedDelegation, store: OperationalStore, datab
     : native?.retention === "unverified" ? "unverified" : native?.native?.status ?? native?.dispatch ?? "pending_approval";
   const result = native?.result && native.native?.runId === native.result.runId && (stage === "done" || stage === "archived")
     ? native.result : undefined;
-  const unverifiedCheckout = native?.admissionFailure === "checkout" &&
+  const interruptedInstall = native?.projectReadiness?.status === "interrupted" && !native.projectReadiness.application &&
+    native.projectReadiness.phases.some(p => p.id === "install" && p.status === "failed");
+  const unverifiedPreparation = (native?.admissionFailure === "checkout" || interruptedInstall) &&
     (activity?.state !== "uncertain" || !activity.scope?.workerNotSubmitted);
-  const preparationReason = native && activity?.state === "uncertain" && !unverifiedCheckout ? preparationFailureReason(native) : undefined;
-  const detail = native && !unverifiedCheckout ? attemptDetail(native) : undefined;
+  const preparationReason = native && activity?.state === "uncertain" && !unverifiedPreparation ? preparationFailureReason(native) : undefined;
+  const detail = native && !unverifiedPreparation ? attemptDetail(native) : undefined;
   const approvalReason = preparationReason ?? (recovered ? "Hermes confirmed this task after the original dispatch response was lost."
     : activity && "reason" in activity ? activity.reason : undefined);
   return { requestId, title, taskId, sessionId, base, revision, branch: native?.branch ?? null, nativeId: native?.native?.taskId ?? null,
@@ -530,7 +532,8 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
     return resolve(current.database);
   };
   let active: { database: string; store: OperationalStore } | undefined;
-  function view(store: OperationalStore, database: string, approvals: Map<string, ApprovalActivity>, scope?: WorkspaceId, preferredPlan?: string) {
+  function view(store: OperationalStore, database: string, approvals: Map<string, ApprovalActivity>,
+    scope?: WorkspaceId, preferredPlan?: string, taskId?: TaskId) {
     const selected = scope ? store.workspaces.requireSelected(scope) : store.workspaces.snapshot().selected;
     if (!selected) return { workspaceId: null, checkouts: [], profile: null, requests: [], availability: "workspace_required" };
     const id = selected.id;
@@ -538,10 +541,12 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
       ({ repositoryId, checkoutId, alias, path }))).slice(0, 100);
     const savedProfile = store.managerDelegations.profile(id);
     const profile = displayProfile(savedProfile);
-    const requests = store.managerDelegations.forWorkspace(id, true)
+    const requests = (taskId ? store.managerDelegations.individualForTask(id, taskId) : store.managerDelegations.forWorkspace(id, true))
       .map((record) => summarize(record, store, database, workflows, approvals.get(record.requestId)));
+    const qualified = workers && savedProfile && workers.matches(savedProfile);
+    const issue = qualified ? reportingIssue(savedProfile, workers, store, id) : undefined;
     const availability = !workers ? "runtime_unavailable"
-      : !savedProfile || !workers.matches(savedProfile) || !reporterAvailable(savedProfile, workers, store.workerWorktrees) ? "profile_required"
+      : !qualified || issue ? "profile_required"
       : !checkouts.length ? "checkout_required" : "ready";
     const collaboration = store.managerCollaborations.preferences(id);
     const collaborations = store.managerCollaborations.plans(id, preferredPlan).map(({ inputDigest: _digest, checkoutIdentity: _identity, ...plan }) => {
@@ -564,14 +569,11 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
       return { ...plan, coordinator: roleView(plan.coordinator), workers: plan.workers.map(roleView),
         entries: store.managerCollaborations.entries(plan.id) };
     });
-    const reserved = savedProfile && workers && availability === "profile_required"
-      ? reportingReservation(savedProfile, workers, store.workerWorktrees) : undefined;
-    const owner = reserved && store.managerDelegations.request(reserved.requestId);
-    const reporting = owner?.workspaceId === id && owner.profile.identity === savedProfile?.identity
-      ? { requestId: owner.requestId, reason: "reporting_reserved", nextAction:
-        "Choose another qualified profile. For a stopped standalone blocked worker, use review_reporting before settle_reporting." }
+    const reporting = issue?.reason === "reporting_reserved" ? { ...issue, nextAction:
+      "Wait or choose another qualified profile. For a stopped standalone blocked worker, use review_reporting before settle_reporting." }
       : undefined;
-    return { workspaceId: id, checkouts, profile, requests, availability, collaboration, collaborations, reporting };
+    return { workspaceId: id, checkouts, profile, requests, availability, collaboration, collaborations, reporting,
+      profileIssue: issue?.reason };
   }
   const send = (response: ServerResponse, status: number, data: unknown) => {
     response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }).end(JSON.stringify(data));
@@ -779,7 +781,7 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
         const approvals = new Map(entries?.map((item) => [item.requestId, item]));
         verify();
         const preferredPlan = planned?.id ?? ("planId" in data ? data.planId : undefined);
-        const current = view(store, database, approvals, workspaceId, preferredPlan);
+        const current = view(store, database, approvals, workspaceId, preferredPlan, data.kind === "list" ? data.taskId : undefined);
         sendView(response, { ...current, ...(profileOnly && { checkouts: [], requests: [], collaborations: [] }),
           ...(choices?.length && { workflows: choices }),
           ...(resumeRequestId && { resumeRequestId }),

@@ -7,10 +7,11 @@ import type { ApprovalActivity } from "@praxis/approvals";
 import { readOperatorJson } from "@praxis/approvals/http";
 import { approvalIdSchema, eventIdSchema, workspaceIdSchema } from "@praxis/contracts";
 import type { EventId, WorkspaceId } from "@praxis/contracts";
-import { attemptDetail, preparationFailureReason } from "@praxis/mcp";
+import { attemptDetail, preparationFailureReason, reportedWorkerReview } from "@praxis/mcp";
+import { workerDispatchScope } from "@praxis/state";
 import type { ManagedDelegation, McpClient, McpPermission, OperationalStore } from "@praxis/state";
 import type { DelegationDependencies } from "./models/delegation.model.js";
-import { reporterAvailable } from "../worker/scope.js";
+import { reportingIssue } from "../worker/scope.js";
 
 const permissions = z.array(z.enum(["read", "execute", "approve", "admin"])).min(1).max(4)
   .refine(items => new Set(items).size === items.length);
@@ -68,8 +69,10 @@ function filteredText(value: string) {
     .replace(/\b[\w.-]*(?:password|passwd|token|api[_-]?key|credential|secret|access[_-]?key|private[_-]?key|authorization)["']?\s*[:=].*/gi, "[redacted]")
     .replace(/-----BEGIN [\w ]*PRIVATE KEY-----.*|ssh-(?:rsa|ed25519)\s+\S+|\b[\w+.-]+:\/\/[^\s/]+@/gi, "[redacted]")
     .replace(/(?:\b[a-z]:[\\/]|\bfile:\/\/|\\\\|~[\\/])\S+/gi, "[local path]")
-    // Any local root can hold private data. Preserve relative paths and URL separators.
-    .replace(/(?<![\p{L}\p{N}._%+@/-])(?:\/(?!\/)|(?<!:)\/\/)\S+/gu, "[local path]")
+    // Match the whole token first. Only the literal Manager command and sentence punctuation
+    // are public. A suffix, descendant, network share or encoded path must still be refused.
+    .replace(/(?<![\p{L}\p{N}._%+@/-])(?:\/(?!\/)|(?<!:)\/\/)\S+/gu,
+      token => /^\/init[.,!?]?$/.test(token) ? token : "[local path]")
     .replace(/[\p{Cc}\p{Cf}]/gu, " ");
 }
 
@@ -78,8 +81,11 @@ function safeText(value: string) {
 }
 
 // A redacted or shortened copy would change the scope being approved.
-export function requireReviewableBrief(brief: string) {
+export function requireReviewableBrief(brief: string, source: "brief" | "ticket" = "brief") {
   if (brief.length > 12_000 || brief.split(/\r?\n|\t/).some(line => filteredText(line) !== line)) {
+    if (source === "ticket") throw new ClientAccessError(400, "invalid_input", "preflight",
+      "The original ticket cannot be shared in full with a reviewer.",
+      "Check the ticket title and body for private paths, credentials, hidden characters and the 12,000-character limit. Refresh the ticket after correcting it.");
     throw new ClientAccessError(400, "invalid_input", "preflight",
       "The worker brief cannot be shared in full with a reviewer.",
       "Check the task length, repository instructions and knowledge for private paths or credentials in the desktop.");
@@ -100,8 +106,8 @@ export function pairedTicket(store: OperationalStore, workspace: WorkspaceId, he
   const match = store.ticketIntake.confirmedAdoption(held.board, held.card, workspace);
   if (!match || match.intakeKey !== held.intakeKey) throw stale();
   const ticket = { title: match.original.title, body: ticketIntakeBody(match.original) };
-  requireReviewableBrief(ticket.title);
-  requireReviewableBrief(ticket.body);
+  requireReviewableBrief(ticket.title, "ticket");
+  requireReviewableBrief(ticket.body, "ticket");
   return { ticket, digest: createHash("sha256").update(JSON.stringify(ticket)).digest("hex") };
 }
 
@@ -167,9 +173,12 @@ async function discovery(store: OperationalStore, workspaceId: WorkspaceId, clie
     checkouts.map(({ id: checkoutId }) => ({ repositoryId, checkoutId, alias: safeText(alias) }))).slice(0, 100);
   const selected = store.managerDelegations.profile(workspaceId);
   const profile = selected && await workers.qualify(selected.name);
-  const available = selected && profile?.identity === selected.identity && workers.matches(selected);
-  const ready = available && reporterAvailable(selected, workers, store.workerWorktrees);
-  const requests = (await deps.activity()).flatMap(item => {
+  const activity = await deps.activity();
+  const available = selected && profile?.identity === selected.identity && workers.matches(selected)
+    && store.managerDelegations.profile(workspaceId)?.identity === selected.identity;
+  const issue = available ? reportingIssue(selected, workers, store, workspaceId) : undefined;
+  const ready = available && !issue;
+  const requests = activity.flatMap(item => {
     if (item.action.kind !== "task.delegate" || !["attention", "processing"].includes(item.state)) return [];
     const origin = store.mcpClients.origin(workspaceId, item.requestId);
     return origin && (origin === client.id || client.permissions.includes("approve")) ?
@@ -179,8 +188,12 @@ async function discovery(store: OperationalStore, workspaceId: WorkspaceId, clie
     profile: profile && available ? { name: profile.name, provider: profile.provider, model: profile.model,
       terminalGit: Boolean(profile.terminalGit) } : null,
     availability: !ready ? "profile_required" : !checkouts.length ? "checkout_required" : "ready",
-    ...(!ready ? { reason: available ? "The worker reporter is unavailable or reserved." : "A qualified worker is required.",
-      nextAction: "Choose an available prepared worker in Settings." }
+    ...(issue?.reason === "reporting_reserved" ? { profileIssue: issue.reason,
+      reason: "Another assignment has reserved this worker.",
+      nextAction: "Wait and check again, or choose another qualified worker in Settings." }
+      : issue ? { profileIssue: issue.reason, reason: "Praxis cannot confirm worker reporting.",
+        nextAction: "Check the worker connection in Settings and try discovery again." }
+      : !ready ? { reason: "A qualified worker is required.", nextAction: "Choose an available prepared worker in Settings." }
       : !checkouts.length ? { nextAction: "Register a checkout in the selected workspace." } : {}) };
 }
 
@@ -195,8 +208,11 @@ async function follow(store: OperationalStore, managed: ManagedDelegation, deps:
   if (!record) return { ...receipt, stage: item.state === "attention" ? "pending_approval" : item.state,
     nextAction: item.state === "attention" ? "Ask a different authorized reviewer to inspect the scope." :
       item.state === "processing" ? "Wait for approval processing and follow the same request." : "Inspect Activity." };
-  if (record.admissionFailure === "checkout" && (item.state !== "uncertain" || !item.scope?.workerNotSubmitted)) {
-    return { ...receipt, stage: "unverified", reason: "Checkout ownership is unverified.",
+  const checkout = record.admissionFailure === "checkout";
+  const interruptedInstall = record.projectReadiness?.status === "interrupted" && !record.projectReadiness.application &&
+    record.projectReadiness.phases.some(p => p.id === "install" && p.status === "failed");
+  if ((checkout || interruptedInstall) && (item.state !== "uncertain" || !item.scope?.workerNotSubmitted)) {
+    return { ...receipt, stage: "unverified", reason: checkout ? "Checkout ownership is unverified." : "Preparation ownership is unverified.",
       nextAction: "Reconnect and inspect the original approval. Do not retry dispatch." };
   }
   const failed = preparationFailureReason(record);
@@ -205,7 +221,11 @@ async function follow(store: OperationalStore, managed: ManagedDelegation, deps:
   const reason = failed ?? attemptDetail(record);
   const settled = native?.runId && record.result?.runId === native.runId && record.dispatch === "settled" &&
     record.retention !== "unverified" ? record.result : undefined;
-  return { ...receipt, stage, runId: native?.runId, nativeId: native?.taskId, preparation: record.preparation,
+  const live = record.dispatch === "settled" && native?.runId && ["done", "archived"].includes(stage)
+    ? deps.reportingBoard?.observePreparedWorktrees([workerDispatchScope(record)]).get(record.id) : undefined;
+  const reviewVerdict = reportedWorkerReview(store, record, live);
+  verify();
+  return { ...receipt, stage, runId: native?.runId, nativeId: native?.taskId, preparation: record.preparation, reviewVerdict,
     ...(reason && { reason: safeText(reason) }),
     ...(settled && { result: { status: settled.status, detail: safeText(settled.detail),
       changedPaths: settled.changedPaths?.slice(0, 100).map(safeText), sourceIdentity: settled.sourceIdentity,
@@ -213,6 +233,8 @@ async function follow(store: OperationalStore, managed: ManagedDelegation, deps:
     nextAction: failed ? "Review the retained preparation failure and request a fresh approval." :
       stage === "unverified" ? "Reconnect and inspect the same attempt. Do not retry dispatch." :
       stage === "blocked" || stage === "triage" ? "Review the exact worker question or failure in Manager." :
+      reviewVerdict.availability === "reported" && reviewVerdict.verdict === "request_changes"
+        ? "The worker requested changes. Resolve the review findings and check verification separately." :
       settled?.status === "complete" ? "Review the verified changes before integrating." :
       settled?.status === "review_required" ? "Inspect the retained checkout and verification report." :
       "Follow this request until a verified result or a specific blocker appears." };
