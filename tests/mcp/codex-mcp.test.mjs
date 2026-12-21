@@ -355,7 +355,7 @@ test('a dropped Manager stream explains exact status recovery without leaking th
     throw new Error('transport failed');
   });
   await assert.rejects(request('manager/turn', { prompt: 'private prompt', turnId: 'original' }), error => {
-    assert.match(error.message, /manager_turn_status.*original turn ID/);
+    assert.match(error.message, /manager_turn_status.*original turn ID.*do not resubmit/i);
     assert.doesNotMatch(error.message, /private/);
     return true;
   });

@@ -70,7 +70,7 @@ export function operator(port, token, send = fetch, revalidate) {
         if (route === 'activity/decision')
           throw new Failure('Decision outcome unconfirmed. Use activity/inspect with the original requestId. Do not send a second decision.');
         if (route === 'manager/turn' && body?.turnId && !body.intent) {
-          throw new Failure('Manager response unavailable. Use manager_turn_status with the original turn ID before retrying. Outcome unconfirmed.');
+          throw new Failure('Manager response unavailable. Use manager_turn_status with the original turn ID. Do not resubmit the prompt.');
         }
         throw new Failure(route + ' unavailable. Inspect current state before retrying. Outcome unconfirmed.');
       }
