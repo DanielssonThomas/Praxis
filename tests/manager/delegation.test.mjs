@@ -513,7 +513,10 @@ test("paired worker briefs preserve the Manager initialization command in prose"
 
 test("paired worker briefs reject initialization command path suffixes and private paths", async () => {
   const { requireReviewableBrief } = await import("../../packages/shell/dist/manager/client-access.js");
-  for (const example of ["/init/private", "/init/file.txt", "/data/private", "~/private/file", "D:/Users/private-fixture"]) {
+  for (const example of [
+    "/init/private", "/init/file.txt", "/init%2Fprivate", "/init.bak", "/init?path=/private",
+    "/init\\local", "//init", "/init/../private", "/data/private", "~/private/file", "D:/Users/private-fixture",
+  ]) {
     assert.throws(() => requireReviewableBrief("Heading\n" + example),
       e => e.status === 400 && e.stage === "preflight" && !e.message.includes(example));
   }
