@@ -17,6 +17,46 @@ async function listen(t, handler) {
   return "http://127.0.0.1:" + server.address().port;
 }
 
+test("worker diagnostics distinguish denial, selection, malformed replies, timeout and transport", { timeout: 15_000 }, async t => {
+  const calls = [];
+  let mode;
+  const endpoint = (await listen(t, async (request, response) => {
+    if (request.method !== "POST") return response.writeHead(405).end();
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const { id, method, params } = JSON.parse(body);
+    if (id === undefined) return response.writeHead(202).end();
+    const send = result => response.writeHead(200, { "Content-Type": "application/json" })
+      .end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+    if (method === "initialize") return send({ protocolVersion: params.protocolVersion,
+      capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } });
+    if (method === "tools/list") return send({ tools: ["inspect_workspace_worker_access", "list_workspace_workers",
+      "inspect_workspace_worker"].map(name => ({ name, inputSchema: { type: "object" } })) });
+    calls.push([method, params.name]);
+    if (mode === "transport") return response.writeHead(503).end("private gateway error");
+    if (mode === "permission") return response.writeHead(403).end("private refusal");
+    if (mode === "slow") return;
+    if (mode === "malformed") return send({ content: [], structuredContent: { workspaceId: "workspace_one", questions: { access: "made_up" } } });
+    if (mode === "select") return send({ content: [], structuredContent: { selectionRequired: true } });
+    if (mode === "other") return send({ content: [], structuredContent: { workspaceId: "workspace_two", questions: { access: "read_only" } } });
+    send({ isError: true, content: [{ type: "text", text: "private token" }],
+      structuredContent: { code: mode, message: "private diagnostic" } });
+  })) + "/mcp";
+  const observe = async () => ({ state: "current", evidence: { build: "a".repeat(64), instance: "b".repeat(64), pid: 3 } });
+  for (const [kind, expected] of Object.entries({
+    forbidden: /denied.*permission/i, permission: /denied.*permission/i, select: /select a workspace/i,
+    other: /workspace changed/i, malformed: /invalid.*version/i, transport: /connection.*System health/i,
+    unavailable: /worker access.*unavailable/i, slow: /timed out.*wait.*one at a time/i,
+  })) {
+    mode = kind;
+    const entries = await setup.readManagedWorkerCatalog({ endpoint, observe, credential: "unused", workspaceId: "workspace_one" });
+    assert.match(entries[0].description, expected, kind);
+    assert.ok(entries.every(entry => !entry.available));
+    assert.doesNotMatch(JSON.stringify(entries), /private|token|127\.0\.0\.1|unused|workspace_two/i);
+    assert.deepEqual(calls.splice(0), [["tools/call", "inspect_workspace_worker_access"]]);
+  }
+});
+
 test("unobserved, occupied, replaced and incompatible service owners never receive a catalog credential", async t => {
   let sent = 0;
   const endpoint = (await listen(t, (_, response) => { sent++; response.writeHead(500).end(); })) + "/mcp";
