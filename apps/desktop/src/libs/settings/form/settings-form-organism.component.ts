@@ -1,8 +1,7 @@
 import { afterNextRender, Component, inject, Injector, input, output, signal } from "@angular/core";
 import type { PortableSettings, WorkerRuntime } from "../../../generated/desktop-ipc";
 import { ButtonAtom } from "../../ui/button";
-
-interface Correction { name: string; label: string; help: string }
+import type { Correction } from "./models/correction.model";
 
 function corrections(form: HTMLFormElement, settings: PortableSettings): Correction[] {
   const issues: Correction[] = [];
