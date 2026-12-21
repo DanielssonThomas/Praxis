@@ -637,6 +637,28 @@ export class HermesWorktreeService implements TaskDelegation {
       nextAction: "Inspect this request in Activity. Review the exact question, answer and active run before deciding." };
   }
 
+  async requestPairedStop(input: Pick<ManagedDelegation, "workspaceId" | "requestId"> & { runId: string; submissionId: string },
+    paired: import("./worker/models/review-scope.model.js").PairedReviewSubmission) {
+    const lookup = () => {
+      if (this.store.workspaces.snapshot().selected?.id !== input.workspaceId || paired.client.delegationId !== input.requestId) return;
+      const managed = this.store.managerDelegations.request(input.requestId);
+      const record = this.lifecycle.findRequest(input.requestId)?.record;
+      const card = record?.native?.taskId;
+      if (!managed || !record || !card || record.dispatch !== "queued" || record.requestId !== input.requestId ||
+          managed.workspaceId !== input.workspaceId || record.source.workspaceId !== input.workspaceId ||
+          managed.sessionId !== record.sessionId || managed.taskId !== record.taskId ||
+          managed.repositoryId !== record.source.repositoryId || managed.checkoutId !== record.source.checkoutId ||
+          record.board !== this.board.worktreeBoard || this.store.sessionControl(record.sessionId)) return;
+      if (!record.adoption && !managed.heldCard) return record;
+      if (record.adoption?.card !== card || managed.heldCard?.card !== card || managed.heldCard.board !== this.board.intakeBoard) return;
+      const adoption = this.store.ticketIntake.confirmedAdoption(this.board.intakeBoard, card, input.workspaceId);
+      if (adoption?.intakeKey === record.adoption.intakeKey) return record;
+    };
+    const record = lookup();
+    if (!record) return;
+    return this.stops.request(record, input.submissionId, input.runId, lookup, undefined, paired);
+  }
+
   readonly requestPreparedWorkerReview: RequestPreparedWorkerReview = async (input, manager, authorize) => {
     const lookup = () => {
       if (this.store.workspaces.snapshot().selected?.id !== input.workspaceId) return;
@@ -1076,7 +1098,7 @@ export class HermesWorktreeService implements TaskDelegation {
   async execute(request: Request, expected: string, authorize?: () => void): Promise<RuntimeSessionSnapshot> {
     authorize?.();
     if (request.action.kind === "task.resume") return this.resumes.execute(request, expected);
-    if (request.action.kind === "task.stop") return this.stops.execute(request, expected);
+    if (request.action.kind === "task.stop") return this.stops.execute(request, expected, authorize);
     if (request.action.kind === "task.message") return this.messages.execute(request, expected);
     if (request.action.kind === "task.archive") {
       const current = this.archiveBinding(request);
