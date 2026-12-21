@@ -15,6 +15,37 @@ async function connect(t, request) {
   return (name, args = {}) => client.callTool({ name, arguments: args });
 }
 
+test('reservation guidance follows only the matching profile and changes with current readiness', async t => {
+  const view = { workspaceId: 'w', availability: 'profile_required', requests: [], profile: { name: 'worker' },
+    profileIssue: 'reporting_reserved', reporting: { requestId: 'event_r', reason: 'reporting_reserved', nextAction: 'private' } };
+  const call = await connect(t, async path => {
+    if (path === 'manager/delegation') return view;
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'activity/operations') return { workspaceId: 'w', operations: [] };
+    if (path === 'activity') return [];
+    if (path === 'desktop/system-health') return { checks: [] };
+    return {};
+  });
+  const read = async () => JSON.parse((await call('state')).content[0].text);
+  const busy = await read();
+  assert.equal(busy.availability, 'profile_required');
+  assert.equal(busy.delegation.reason, 'reporting_reserved');
+  assert.match(busy.delegation.nextAction, /wait.*another/i);
+  assert.doesNotMatch(JSON.stringify(busy), /private|event_r/);
+  view.profileIssue = 'reporter_unavailable';
+  delete view.reporting;
+  const missing = await read();
+  assert.equal(missing.delegation.reason, 'reporter_unavailable');
+  assert.notEqual(missing.fingerprint, busy.fingerprint);
+  view.profile = null;
+  delete view.profileIssue;
+  assert.equal((await read()).delegation.reason, 'profile_required');
+  view.availability = 'ready';
+  assert.equal((await read()).delegation, undefined);
+  view.workspaceId = 'other';
+  assert.ok((await call('state')).isError);
+});
+
 test('Overview can request one view before paging without hiding work from existing clients', async t => {
   const paths = [];
   const call = await connect(t, async path => {

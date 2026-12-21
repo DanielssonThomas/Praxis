@@ -36,6 +36,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "unlock_overview",
         "lock_overview",
         "read_overview",
+        "change_overview_preference",
         "read_daily_plan",
         "request_daily_dispatch",
         "control_session",
