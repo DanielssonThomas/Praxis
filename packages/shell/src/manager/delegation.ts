@@ -84,6 +84,8 @@ const input = z.union([
   z.strictObject({ kind: z.literal("list"), workspaceId: workspaceIdSchema.optional(), taskId: taskIdSchema.optional() }),
   z.strictObject({ kind: z.literal("telemetry"), workspaceId: workspaceIdSchema, requestId: eventIdSchema,
     runId: z.string().regex(/^[1-9]\d{0,15}$/).optional(), after: z.int().nonnegative(), limit: z.int().min(1).max(50) }),
+  z.strictObject({ kind: z.literal("request_stop"), workspaceId: workspaceIdSchema, requestId: eventIdSchema,
+    runId: z.string().regex(/^[1-9]\d{0,15}$/).refine(value => Number.isSafeInteger(Number(value))), submissionId: z.uuid() }),
   z.strictObject({ kind: z.literal("review_reporting"), workspaceId: workspaceIdSchema, requestId: eventIdSchema }),
   z.strictObject({ kind: z.literal("settle_reporting"), workspaceId: workspaceIdSchema, requestId: eventIdSchema,
     runId: z.string().regex(/^[1-9]\d{0,15}$/), reviewDigest: z.string().regex(/^[a-f0-9]{64}$/),
@@ -691,6 +693,17 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
           if (!result) throw new DelegationError(409, "scope_changed",
             "Refresh the exact running worker and its question page. Answers require an eligible live worker.");
           send(response, 200, result);
+          return true;
+        }
+        if (data.kind === "request_stop") {
+          if (!dependencies.operatorStop) throw new DelegationError(503, "unavailable",
+            "The local worker owner is unavailable. Reconnect and check Activity before requesting a stop.");
+          const review = await dependencies.operatorStop(data, verify);
+          verify();
+          store.workspaces.requireSelected(data.workspaceId);
+          if (!review) throw new DelegationError(409, "scope_changed",
+            "Check the selected workspace and exact active standalone run. For an adopted ticket use Kanban. Check Activity for an existing review.");
+          send(response, 200, review);
           return true;
         }
         if (data.kind === "review_reporting" || data.kind === "settle_reporting") {

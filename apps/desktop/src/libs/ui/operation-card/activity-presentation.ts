@@ -80,6 +80,9 @@ export function activityOperation(card: ActivityCard): OperationStatus {
     return { label: beforeDispatch ? "No worker started" : state === "resolved" ? "Worker needs attention" : activityLabels[state],
       severity: state === "processing" ? "information" : "warning", detail: activityDetail(card) };
   }
+  if (card.action.kind === "task.stop" && state === "resolved" && card.phase.native.status === "stopped") {
+    return { label: "Exit confirmed", severity: "success", detail: "Review the retained checkout before starting another run." };
+  }
   if (card.action.kind === "task.stop" && state === "resolved" && card.phase.native.status === "stopping") {
     return { label: "Stop requested", severity: "information", detail: "Waiting for Hermes to confirm the exact worker exited." };
   }

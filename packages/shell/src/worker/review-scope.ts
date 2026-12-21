@@ -7,6 +7,7 @@ import { canRequestWorkerReview, mcpAuthoritySchema, workerReviewGrantDigest } f
 import type { McpGrant } from "@praxis/mcp";
 import type { OperationalStore, WorkerReviewManager } from "@praxis/state";
 import { taskActionRequest } from "../task-approval.js";
+import type { WorkerRecord } from "./models/stop-review.model.js";
 import type {
   Request,
   Scope,
@@ -24,6 +25,19 @@ export const workerReviewDigest = (value: unknown) => createHash("sha256").updat
 
 export { workerReviewBoardIdentity } from "@praxis/hermes-runtime";
 
+// Operator recovery is bound to the admitted worker, independently of any later change to a client grant.
+export function standaloneOperatorWorker(store: OperationalStore, record: WorkerRecord) {
+  const { requestId, taskId, sessionId, source } = record;
+  const managed = store.managerDelegations.request(requestId);
+  const prepared = store.workerWorktrees.preparedSession(sessionId, taskId);
+  return !!managed && !record.adoption && !managed.heldCard && !managed.dailyPlan && !managed.collaboration &&
+    managed.workspaceId === source.workspaceId && managed.requestId === requestId && managed.taskId === taskId &&
+    managed.sessionId === sessionId && managed.repositoryId === source.repositoryId && managed.checkoutId === source.checkoutId &&
+    managed.revision === source.revision && managed.base === source.base && managed.profile.name === record.assignee &&
+    store.getSession(sessionId)?.taskId === taskId && prepared?.key === record.id &&
+    record.id === "worker_" + workerReviewDigest([requestId, sessionId]);
+}
+
 export function selectedWorkerReview<T extends Scope & { manager?: WorkerReviewManager }>(store: OperationalStore, board: HermesKanban,
   request: Request, actor: Request["actorId"], action: "task.stop" | "task.message", saved?: T) {
   if (!saved || request.actorId !== (saved.manager?.principalId ?? actor) || request.action.kind !== action || request.action.target.kind !== "task" ||
@@ -33,6 +47,11 @@ export function selectedWorkerReview<T extends Scope & { manager?: WorkerReviewM
   const record = store.workerWorktrees.find(saved.workerId)?.record;
   if (!record || record.taskId !== request.action.target.id || record.native?.taskId !== saved.card ||
       record.source.workspaceId !== saved.workspaceId || record.board !== board.worktreeBoard) return;
+  if ("operatorDelegation" in saved) {
+    if (action === "task.stop" && !saved.manager && saved.operatorDelegation === record.requestId &&
+        standaloneOperatorWorker(store, record)) return { saved, record };
+    return;
+  }
   if (record.adoption) {
     const adoption = store.ticketIntake.confirmedAdoption(saved.board, saved.card, saved.workspaceId);
     if (adoption?.intakeKey === record.adoption.intakeKey && record.adoption.card === saved.card) return { saved, record };

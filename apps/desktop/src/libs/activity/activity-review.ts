@@ -18,6 +18,7 @@ export function matchesActivityReview(card: ActivityCard | undefined, review: Ac
       && JSON.stringify(card.scope) === JSON.stringify(review.scope)))
     && JSON.stringify(card.heldTicket) === JSON.stringify(review.heldTicket)
     && JSON.stringify(card.questionReview) === JSON.stringify(review.questionReview)
+    && JSON.stringify(card.stopReview) === JSON.stringify(review.stopReview)
     && (review.action.kind !== "task.resume" || matchesResumeReview(card.resumeReview, review.resumeReview));
 }
 

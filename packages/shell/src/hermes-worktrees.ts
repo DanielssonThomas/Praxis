@@ -622,6 +622,10 @@ export class HermesWorktreeService implements TaskDelegation {
       { stop: stop?.available === true, message: message?.available === true }) };
   }
 
+  requestOperatorStop(input: Parameters<WorkerStopReview["requestOperator"]>[0], verify: () => void) {
+    return this.stops.requestOperator(input, verify);
+  }
+
   async operatorQuestions(input: import("./worker/questions.js").OperatorQuestions, verify: () => void) {
     verify();
     if (input.kind === "questions") return this.questions.operatorPage(input);

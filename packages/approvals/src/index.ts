@@ -569,6 +569,10 @@ export class ApprovalService {
       display?.scope.workerNotSubmitted && display.scope.attemptDetail;
     return { ...observed, ...display, ...(failure && { reason: failure }),
       ...(delegationRuntime && { delegationRuntime }), ...(targetName !== undefined && { targetName }),
+      ...(stop && record && managed && !held && !record.adoption && stop.workerId === record.id &&
+        stop.workspaceId === managed.workspaceId && managed.taskId === record.taskId && managed.sessionId === record.sessionId &&
+        stop.card === record.native?.taskId && request.action.target.id === record.taskId &&
+        { stopReview: { nativeId: stop.card, runId: String(stop.run) } }),
       ...(message && question?.kind === "worker.question" && question.subject.kind === "session" &&
         question.subject.id === record?.sessionId && question.details?.type === "worker_report" && {
         questionReview: { nativeId: message.card, runId: String(message.run), question: question.details.message,

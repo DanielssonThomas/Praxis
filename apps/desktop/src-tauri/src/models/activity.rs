@@ -123,6 +123,7 @@ pub(crate) struct ActivityRecord {
     delegation_runtime: Option<ActivityDelegationRuntime>,
     held_ticket: Option<ActivityHeldTicketReview>,
     question_review: Option<ActivityQuestionReview>,
+    stop_review: Option<ActivityStopReview>,
     scope: Option<ActivityBoundScope>,
     ticket: Option<ActivityTicket>,
     resume_review: Option<ActivityResumeReview>,
@@ -145,6 +146,8 @@ pub(crate) struct ActivityCard {
     #[serde(skip_serializing_if = "Option::is_none")]
     question_review: Option<ActivityQuestionReview>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    stop_review: Option<ActivityStopReview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     scope: Option<ActivityBoundScope>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ticket: Option<ActivityTicket>,
@@ -163,6 +166,7 @@ impl From<ActivityRecord> for ActivityCard {
             delegation_runtime: record.delegation_runtime,
             held_ticket: record.held_ticket,
             question_review: record.question_review,
+            stop_review: record.stop_review,
             scope: record.scope,
             ticket: record.ticket,
             resume_review: record.resume_review,
@@ -211,6 +215,13 @@ pub(crate) struct ActivityHeldTicketReview {
     verified_source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     plan: Option<ActivityDailyPlanReview>,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ActivityStopReview {
+    native_id: String,
+    run_id: String,
 }
 
 #[derive(Deserialize, Serialize, Type)]
@@ -350,4 +361,31 @@ pub(crate) struct DecideActivityRequest {
 pub(crate) enum OperatorDecision {
     Approve,
     Deny,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ActivityCard, ActivityRecord};
+    use serde_json::json;
+
+    #[test]
+    fn standalone_stop_review_preserves_the_native_identifiers_only() {
+        let mut record = json!({
+            "requestId": "event_stop", "actorId": "principal_local_worker_stop",
+            "action": { "kind": "task.stop", "target": { "kind": "task", "id": "task_checked" } },
+            "state": "processing",
+            "stopReview": { "nativeId": "t_11223344", "runId": "41", "private": "do not forward" }
+        });
+        let convert = |record| {
+            let item: ActivityRecord = serde_json::from_value(record).unwrap();
+            serde_json::to_value(ActivityCard::from(item)).unwrap()
+        };
+        let card = convert(record.clone());
+        assert_eq!(
+            card["stopReview"],
+            json!({ "nativeId": "t_11223344", "runId": "41" })
+        );
+        record.as_object_mut().unwrap().remove("stopReview");
+        assert!(convert(record).get("stopReview").is_none());
+    }
 }

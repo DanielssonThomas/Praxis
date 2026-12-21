@@ -497,6 +497,20 @@ export function createServer(require, open = connectDesktop) {
       if (!result?.requestId) throw new Failure('Missing answer review receipt. Inspect Activity before retrying.');
       return result;
     });
+  register('request_stop', 'Request Activity review for one exact running standalone worker, including after a client loses access. Use a stable submission UUID. Inspect the returned requestId before deciding. Stopping retains the checkout. Wait for confirmed exit.',
+    { ...liveWorker, runId: liveWorker.runId.refine(value => Number.isSafeInteger(Number(value))), submissionId: z.uuid() },
+    false, async (request, args) => {
+      await check(request, args.workspaceId);
+      const review = await request('manager/delegation', { kind: 'request_stop', ...args });
+      try { await check(request, args.workspaceId); }
+      catch { throw new Failure('Workspace changed or unavailable. Check the original workspace in Activity. Do not repeat the request.'); }
+      if (review?.workspaceId !== args.workspaceId || review.delegationId !== args.requestId || review.runId !== args.runId ||
+          !['review_requested', 'existing_review'].includes(review.status) || !review.requestId || review.requestId === args.requestId ||
+          !/^t_[a-f0-9]{8,64}$/.test(review.nativeId)) {
+        throw new Failure('Stop review unconfirmed. Inspect the original worker and Activity before requesting another stop.');
+      }
+      return review;
+    });
   const line = limit => z.string().trim().min(1).max(limit).refine(value => !/\p{Cc}|\p{Cf}/u.test(value),
     'Use a single line without control or formatting characters.');
   const ownedPath = z.string().min(1).max(250).refine(value =>

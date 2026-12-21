@@ -153,6 +153,7 @@ const managerDelegation = managerDelegationRoutesFromEnv({
   changingActiveProfile: hermesWorktrees && ((workspaceId, identity) => hermesWorktrees.changingActiveProfile(workspaceId, identity)),
   activity: activity?.list,
   retryVerification: hermesWorktrees && ((requestId, workspaceId, runId) => hermesWorktrees.retryVerification(requestId, workspaceId, runId)),
+  operatorStop: hermesWorktrees && ((input, verify) => hermesWorktrees.requestOperatorStop(input, verify)),
   requestResume: hermesWorktrees && ((input, verify) => hermesWorktrees.requestResume(input, verify)),
   reviewHeldTicket: hermesWorktrees && ((workspaceId, selection) => hermesWorktrees.reviewHeldTicket(workspaceId, selection)),
 });

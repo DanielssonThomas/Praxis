@@ -17,6 +17,7 @@ export type CommitDailyPlanReview = <T>(write: () => T) => T;
 export type HeldTicketReview = { heldCard: NonNullable<ManagedDelegation["heldCard"]>; importProof?: HeldJiraImportProof };
 
 export type DelegationDependencies = {
+  operatorStop?: import("../../hermes-worktrees.js").HermesWorktreeService["requestOperatorStop"];
   questions?: import("../../hermes-worktrees.js").HermesWorktreeService["operatorQuestions"];
   reportingBoard?: import("@praxis/kanban").HermesKanban;
   telemetry?(managed: ManagedDelegation, after: number, limit: number, runId?: string):
