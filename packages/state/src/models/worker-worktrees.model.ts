@@ -92,7 +92,7 @@ export type WorkerWorktreeRecord = {
   };
   resumeReview?: { role: string; runId: string; reason: string; unavailable?: string; blockingQuestion?: { id: EventId; text: string } };
   native?: { taskId: string; status: string; runId?: string; outcome?: "completed" | "failed" | "unknown";
-    blocked?: { reason?: string; endedAt?: string } };
+    blocked?: { reason?: string; reasonWithheld?: true; endedAt?: string } };
 };
 
 export type Transition = Partial<Pick<WorkerWorktreeRecord,
