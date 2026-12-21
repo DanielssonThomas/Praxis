@@ -380,7 +380,11 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
     assert.equal(await page.evaluate(() => window.settingsFixture.manager.profile), "portable-manager");
     assert.equal(await page.evaluate(() => window.saveAttempts), 1);
     await capture(page, "settings-invalid-" + viewport.width);
+    await profile.fill("still invalid");
+    await form.locator("[name=managerProfile][aria-invalid=true]").waitFor();
+    assert.match(await help.innerText(), /lowercase/);
     await profile.fill("valid-again");
+    await help.waitFor({ state: "hidden" });
     for (const [name, invalid, correction, pattern] of [
       ["profiles", "profile_ok, one..two", "one, two", /lowercase/i],
       ["profiles", Array(21).fill("a").join(","), "one, two", /20/],
@@ -398,6 +402,11 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
       assert.equal(await field.evaluate(inWorkspace), true);
       assert.match(await help.innerText(), pattern);
       assert.equal(await page.evaluate(() => window.saveAttempts), 1);
+      if (name === "maxTaskTokens") {
+        await field.fill("-1");
+        await form.locator("[name=maxTaskTokens][aria-invalid=true]").waitFor();
+        assert.match(await help.innerText(), /whole number/);
+      }
       await field.fill(correction);
       await help.waitFor({ state: "hidden" });
     }
