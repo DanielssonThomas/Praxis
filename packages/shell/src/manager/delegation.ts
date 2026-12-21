@@ -12,7 +12,7 @@ import { ManagerCollaborationError, OperationalStore, OperationalStoreError, Wor
 import type { CollaborationAttempt, CollaborationAttemptScope, CollaborationHandoff, CollaborationPlan, CollaborationRole, ManagedDelegation, ManagedWorkerResult, ManagedWorkflowAdoption, PreparedWorkerProfile } from "@praxis/state";
 import { z } from "zod";
 import { resolveWorkerBase, workerGitEnvironment, workerInstructions } from "../worker/worktree-git.js";
-import { preflightWorkerScope, reporterAvailable, reportingReservation } from "../worker/scope.js";
+import { preflightWorkerScope, reportingIssue } from "../worker/scope.js";
 import type { ManagerWorkflow } from "./workflow.js";
 import { readManagerInitSettings } from "./onboarding.js";
 import { settingsPath } from "@praxis/settings";
@@ -538,8 +538,10 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
     const profile = displayProfile(savedProfile);
     const requests = store.managerDelegations.forWorkspace(id, true)
       .map((record) => summarize(record, store, database, workflows, approvals.get(record.requestId)));
+    const qualified = workers && savedProfile && workers.matches(savedProfile);
+    const issue = qualified ? reportingIssue(savedProfile, workers, store, id) : undefined;
     const availability = !workers ? "runtime_unavailable"
-      : !savedProfile || !workers.matches(savedProfile) || !reporterAvailable(savedProfile, workers, store.workerWorktrees) ? "profile_required"
+      : !qualified || issue ? "profile_required"
       : !checkouts.length ? "checkout_required" : "ready";
     const collaboration = store.managerCollaborations.preferences(id);
     const collaborations = store.managerCollaborations.plans(id, preferredPlan).map(({ inputDigest: _digest, checkoutIdentity: _identity, ...plan }) => {
@@ -562,14 +564,11 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
       return { ...plan, coordinator: roleView(plan.coordinator), workers: plan.workers.map(roleView),
         entries: store.managerCollaborations.entries(plan.id) };
     });
-    const reserved = savedProfile && workers && availability === "profile_required"
-      ? reportingReservation(savedProfile, workers, store.workerWorktrees) : undefined;
-    const owner = reserved && store.managerDelegations.request(reserved.requestId);
-    const reporting = owner?.workspaceId === id && owner.profile.identity === savedProfile?.identity
-      ? { requestId: owner.requestId, reason: "reporting_reserved", nextAction:
-        "Choose another qualified profile. For a stopped standalone blocked worker, use review_reporting before settle_reporting." }
+    const reporting = issue?.reason === "reporting_reserved" ? { ...issue, nextAction:
+      "Wait or choose another qualified profile. For a stopped standalone blocked worker, use review_reporting before settle_reporting." }
       : undefined;
-    return { workspaceId: id, checkouts, profile, requests, availability, collaboration, collaborations, reporting };
+    return { workspaceId: id, checkouts, profile, requests, availability, collaboration, collaborations, reporting,
+      profileIssue: issue?.reason };
   }
   const send = (response: ServerResponse, status: number, data: unknown) => {
     response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }).end(JSON.stringify(data));

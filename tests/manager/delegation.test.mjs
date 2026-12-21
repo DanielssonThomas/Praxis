@@ -248,6 +248,79 @@ test("background accounting yields between bounded board reads and retries missi
   assert.equal(f.board.submissions.length, 0);
 });
 
+test("dispatch proof excludes unknown submission, cleanup and interrupted application checks", async () => {
+  const { confirmedPreDispatchFailure, preparationFailureReason, confirmedStartupTimeout } = await import("@praxis/mcp");
+  const application = { stage: "pre_assignment", status: "failed", cleanup: "closed",
+    detail: "The application listener changed after its native owner was verified." };
+  const readiness = { status: "failed", application };
+  const record = { dispatch: "unsubmitted", preparation: "interrupted", projectReadiness: readiness };
+  assert.match(preparationFailureReason(record), /listener.*could not be confirmed.*new approval/i);
+  assert.doesNotMatch(preparationFailureReason(record), /listener changed|timed out/i);
+  assert.equal(confirmedStartupTimeout(readiness), false);
+  assert.equal(confirmedPreDispatchFailure(record), true);
+  for (const change of [{ dispatch: "uncertain" }, { dispatch: "submitted" }, { preparation: "preparing" },
+    { native: {} }, { result: {} }, { adoption: {} }, { projectReadiness: undefined },
+    { projectReadiness: { ...readiness, status: "interrupted" } },
+    ...[{ stage: "post_work" }, { status: "interrupted" }, { cleanup: "unverified" }, { cleanup: undefined }]
+      .map(delta => ({ projectReadiness: { ...readiness, application: { ...application, ...delta } } }))]) {
+    assert.equal(confirmedPreDispatchFailure({ ...record, ...change }), false);
+  }
+  application.detail += " private exception";
+  assert.doesNotMatch(preparationFailureReason(record), /private|listener changed/);
+});
+
+test("Activity explains a closed pre-dispatch failure without changing the claim or replaying it", { timeout: 30_000 }, async t => {
+  const f = await fixture(t, { workspaceDiscovery: true });
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  const fault = new DatabaseSync(f.database);
+  try {
+    fault.exec("CREATE TRIGGER stop_fixture_preparation BEFORE UPDATE ON worker_worktree " +
+      "WHEN json_extract(NEW.payload,'$.staged') IS NOT NULL BEGIN SELECT RAISE(ABORT,'fixture stop'); END");
+    assert.equal((await approveFixtureRequest(f, requestId)).state, "uncertain");
+  } finally {
+    fault.exec("DROP TRIGGER stop_fixture_preparation");
+    fault.close();
+  }
+  const original = await f.approvals.inspect(requestId);
+  assert.equal(original.scope.workerNotSubmitted, undefined);
+  const record = () => f.store.workerWorktrees.findRequest(requestId);
+  const application = { stage: "pre_assignment", status: "failed", cleanup: "unverified",
+    detail: "The application listener changed after its native owner was verified." };
+  const set = () => assert.ok(f.store.workerWorktrees.advance(record(), { preparation: "interrupted",
+    projectReadiness: { mode: "on_demand", status: "failed", phases: [], application, detail: "private details" } }));
+  set();
+  const unsafe = await f.approvals.inspect(requestId);
+  assert.equal(unsafe.scope.workerNotSubmitted, undefined);
+  assert.equal(unsafe.reason, original.reason);
+  application.cleanup = "closed";
+  set();
+  const prior = record();
+  const events = f.store.eventsFor(original.action.id);
+  const exact = await f.approvals.inspect(requestId);
+  assert.equal(exact.state, "uncertain");
+  assert.equal(exact.scope.workerNotSubmitted, true);
+  assert.match(exact.reason, /not been submitted.*listener.*new approval/i);
+  assert.doesNotMatch(exact.reason, /private|listener changed/);
+  const page = await f.request({ kind: "list", workspaceId: f.workspaceId });
+  assert.equal(page.body.requests.find(r => r.requestId === requestId).attemptDetail, exact.scope.attemptDetail);
+  assert.equal(exact.reason, exact.scope.attemptDetail);
+  assert.deepEqual(f.store.eventsFor(original.action.id), events);
+  assert.deepEqual(record(), prior);
+  assert.equal(f.board.submissions.length, 0);
+  const board = f.board.worktreeBoard;
+  f.board.worktreeBoard = "different-owner";
+  const foreign = await f.approvals.inspect(requestId);
+  assert.equal(foreign.scope.workerNotSubmitted, undefined);
+  assert.equal(foreign.reason, original.reason);
+  f.board.worktreeBoard = board;
+  const fresh = await f.request({ ...f.payload, submissionId: randomUUID() });
+  assert.notEqual(fresh.body.created.requestId, requestId);
+  assert.equal((await f.approvals.inspect(fresh.body.created.requestId)).state, "attention");
+  assert.equal((await f.approvals.inspect(requestId)).scope.workerNotSubmitted, true);
+  assert.equal(f.board.submissions.length, 0);
+});
+
 test("preparation diagnostics require proof of no submission and protect uncertain cleanup", async () => {
   const { preparationFailureReason } = await import("@praxis/mcp");
   const application = { stage: "pre_assignment", status: "failed", cleanup: "unverified",
@@ -569,10 +642,24 @@ test("paired approval adopts only the reviewed ticket and exact instructions onc
   assert.deepEqual(f.board.submissions, []);
 });
 
+test("paired review preserves the original Jira description with a Manager command", async t => {
+  const criteria = "Show the correct normal turn input and the distinct /init form.";
+  const f = await heldClientFixture(t, criteria);
+  assert.equal(f.response.status, 200);
+  const review = await f.reviewer.send({ kind: "inspect", requestId: f.response.requestId });
+  assert.deepEqual(review.originalTicket, f.original);
+  assert.equal(review.originalTicket.body, criteria);
+  assert.equal((await f.planner.send({ kind: "discover" })).remaining, 0);
+  assert.equal(f.board.submissions.length, 0);
+});
+
 test("paired review refuses local path roots outside the usual home directories", async t => {
   const f = await heldClientFixture(t, "Read /data/private-fixture/message.txt.");
   assert.equal(f.response.status, 400);
   assert.equal(f.response.stage, "preflight");
+  assert.match(f.response.reason, /original ticket/i);
+  assert.match(f.response.nextAction, /ticket/i);
+  assert.equal((await f.reviewer.send({ kind: "discover" })).requests.length, 0);
   assert.doesNotMatch(JSON.stringify(f.response), /private-fixture/);
   assert.equal((await f.planner.send({ kind: "discover" })).remaining, 1);
   assert.equal(f.board.submissions.length, 0);
@@ -631,6 +718,23 @@ test("paired reviewers cannot receive local secrets in varied formats or path co
   assert.equal(requireReviewableBrief("Read docs/README.md\nDo not expose credentials."), "Read docs/README.md\nDo not expose credentials.");
 });
 
+test("paired worker briefs preserve the Manager initialization command in prose", async () => {
+  const { requireReviewableBrief } = await import("../../packages/shell/dist/manager/client-access.js");
+  const brief = "Show the correct normal turn input and the distinct /init form.";
+  assert.equal(requireReviewableBrief(brief), brief);
+});
+
+test("paired worker briefs reject initialization command path suffixes and private paths", async () => {
+  const { requireReviewableBrief } = await import("../../packages/shell/dist/manager/client-access.js");
+  for (const example of [
+    "/init/private", "/init/file.txt", "/init%2Fprivate", "/init.bak", "/init?path=/private",
+    "/init\\local", "//init", "/init/../private", "/data/private", "~/private/file", "D:/Users/private-fixture",
+  ]) {
+    assert.throws(() => requireReviewableBrief("Heading\n" + example),
+      e => e.status === 400 && e.stage === "preflight" && !e.message.includes(example));
+  }
+});
+
 test("paired clients reject a private repository instruction before saving a delegation", async t => {
   const f = await pairedFixture(t);
   const planner = await f.pair("Planner", ["read", "execute"]);
@@ -639,6 +743,7 @@ test("paired clients reject a private repository instruction before saving a del
   const reply = await planner.send(f.payload);
   assert.equal(reply.status, 400);
   assert.equal(reply.stage, "preflight");
+  assert.match(reply.reason, /worker brief/i);
   assert.doesNotMatch(JSON.stringify(reply), /private-fixture/);
   assert.equal((await planner.send({ kind: "discover" })).remaining, 1);
   assert.equal(f.board.submissions.length, 0);
@@ -2522,12 +2627,43 @@ test("Manager readiness follows the selected reporter reservation without releas
   assert.equal((await approveFixtureRequest(f, created.requestId)).state, "resolved");
   const list = await f.request({ kind: "list", workspaceId: f.workspaceId });
   assert.equal(list.body.availability, "profile_required");
-  assert.equal((await select(f.second.name)).body.availability, "ready");
+  assert.equal(list.body.profileIssue, "reporting_reserved");
+  assert.equal(list.body.reporting.requestId, created.requestId);
+  const { reportingIssue } = await import("../../packages/shell/dist/worker/scope.js");
+  const selected = f.store.managerDelegations.profile(f.workspaceId);
+  assert.deepEqual(reportingIssue(selected, f.workers, f.store, "workspace_other"), { reason: "reporter_unavailable" });
+  assert.deepEqual(reportingIssue({ ...selected, identity: "0".repeat(64) }, f.workers, f.store, f.workspaceId),
+    { reason: "reporter_unavailable" });
+  const changed = await select(f.second.name);
+  assert.equal(changed.body.availability, "ready");
+  assert.equal(changed.body.profileIssue, undefined);
+  assert.equal(changed.body.reporting, undefined);
   assert.equal(f.store.workerWorktrees.reporting(hash(f.tokenFor(f.profile.name))).requestId, created.requestId);
   f.workers.reporting = () => ({ token: f.tokenFor(f.second.name), endpoint: "https://example.invalid/mcp" });
   assert.equal((await select(f.second.name)).body.availability, "profile_required");
   f.workers.reporting = () => undefined;
-  assert.equal((await select(f.second.name)).body.availability, "profile_required");
+  const missing = await select(f.second.name);
+  assert.equal(missing.body.availability, "profile_required");
+  assert.equal(missing.body.profileIssue, "reporter_unavailable");
+  assert.equal(missing.body.reporting, undefined);
+});
+
+test("paired discovery distinguishes a busy worker without disclosing the other client's request", async t => {
+  const f = await pairedFixture(t);
+  const observer = await f.pair("Observer", ["read"]);
+  const { body: { created } } = await f.request(f.payload);
+  assert.equal((await approveFixtureRequest(f, created.requestId)).state, "resolved");
+  const check = () => observer.send({ kind: "discover" });
+  const held = await check();
+  assert.equal(held.availability, "profile_required");
+  assert.equal(held.profileIssue, "reporting_reserved");
+  assert.match(held.nextAction, /wait.*another/i);
+  assert.ok(!JSON.stringify(held).includes(created.requestId));
+  assert.equal((await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.second.name })).status, 200);
+  assert.equal((await check()).profileIssue, undefined);
+  f.workers.reporting = () => undefined;
+  assert.equal((await check()).profileIssue, "reporter_unavailable");
+  assert.equal(f.store.workerWorktrees.reporting(hash(f.tokenFor(f.profile.name))).requestId, created.requestId);
 });
 
 test("a prepared approval identifies Hermes only while its current enrollment and authority agree", async t => {
