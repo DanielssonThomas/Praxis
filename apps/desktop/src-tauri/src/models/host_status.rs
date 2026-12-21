@@ -54,6 +54,8 @@ pub(crate) enum ManagerRecovery {
     Reopen,
     Repair,
     Pending,
+    Probe,
+    Capabilities,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]

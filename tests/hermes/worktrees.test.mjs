@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { ChildProcess, execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { access, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
@@ -33,9 +33,13 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
   holdFinalSource = false, npmRetention = false, bundledHost } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-approved-worktree-")));
   const hosts = [];
-  let runtime;
+  let runtime, closed = false;
   t.after(async () => {
-    try { await Promise.all(hosts.map((host) => host.close())); }
+    closed = true;
+    try {
+      const results = await Promise.allSettled(hosts.map(close => close()));
+      for (const result of results) if (result.status === "rejected") throw result.reason;
+    }
     finally {
       await runtime?.close();
       await rm(root, { recursive: true, force: true, maxRetries: 3 });
@@ -223,6 +227,7 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
     syncBuiltinESMExports();
   `);
   async function open(checkShutdown = false) {
+    assert.ok(!closed && !t.signal?.aborted, "worktree fixture is closed");
     const packaged = bundledHost ?? (npmRetention ? process.env.PRAXIS_HERMES_NPM_RETENTION_BUNDLE : undefined) ??
       (runtime && process.env.PRAXIS_TEST_WINDOWS_HOST);
     const shell = packaged ? join(packaged, "app", "dist", "cli.js") : "packages/shell/dist/cli.js";
@@ -243,17 +248,26 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
     });
     let failedScan = false;
     child.stderr?.on("data", data => { if (data.toString().includes("background job unavailable: worktrees")) failedScan = true; });
+    // A test deadline may run teardown during startup, including on a later reopen.
+    // Own the process synchronously and share one close between the test and its hook.
     const exited = once(child, "exit");
+    let closing;
+    const close = () => closing ??= (async () => {
+      if (!child.stdin.writableEnded) child.stdin.end();
+      const deadline = setTimeout(() => child.kill("SIGKILL"), 10_000);
+      try {
+        assert.deepEqual(await exited, [0, null]);
+        assert.equal(failedScan, false, "closing host must let the initial worktree scan finish");
+      } finally { clearTimeout(deadline); }
+    })();
+    hosts.push(close);
     const output = await Promise.race([once(child.stdout, "data").then(([buffer]) => buffer.toString()), exited.then(() => "")]);
+    assert.ok(!closed && !t.signal?.aborted, "worktree fixture is closed");
     assert.match(output, /^Praxis at http:\/\/127\.0\.0\.1:\d+\//);
     const base = new URL(output.slice("Praxis at ".length).trim());
     const host = {
       pid: child.pid,
-      async close() {
-        if (!child.stdin.writableEnded) child.stdin.end();
-        assert.deepEqual(await exited, [0, null]);
-        assert.equal(failedScan, false, "closing host must let the initial worktree scan finish");
-      },
+      close,
       async request(path, body) {
         // Match the native route budgets while each test retains its own overall deadline.
         const timeout = path === "/api/activity/decision" ? 270_000 : path.startsWith("/api/activity/") ? 25_000
@@ -266,7 +280,6 @@ async function prepare(t, { loseReceipt = false, holdVerification = false, launc
         return { status: response.status, body: await response.json() };
       },
     };
-    hosts.push(host);
     return host;
   }
 
@@ -345,6 +358,58 @@ function publishNativeAttempt(file, ownerPid, status = "archived", { rowPid = nu
     }
   } finally { database.close(); }
 }
+
+async function controlledFixture(t) {
+  let teardown;
+  const fixture = await prepare({ signal: t.signal, after(fn) {
+    let result;
+    teardown = () => result ??= fn();
+    t.after(teardown);
+  } });
+  return { ...fixture, teardown };
+}
+
+test("teardown owns an opening worktree host before readiness", { timeout: 20_000 }, async t => {
+  const { root, host, open, teardown } = await controlledFixture(t);
+  await host.close();
+  // Delay readiness until after teardown starts, as when a test times out during reopen.
+  await writeFile(join(root, "native-adapter.mjs"), `
+    process.stdin.resume();
+    process.stdin.on("end", () => process.exit(0));
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    process.stdout.write("Praxis at http://127.0.0.1:9/\\n");
+    await new Promise(() => {});
+  `);
+  const spawn = ChildProcess.prototype.spawn;
+  let opening;
+  t.mock.method(ChildProcess.prototype, "spawn", function (options) {
+    const status = spawn.call(this, options);
+    if (options.args.includes("packages/shell/dist/cli.js")) opening = this;
+    return status;
+  });
+  const result = open().then(() => "ready", () => "closed");
+  try {
+    assert.ok(opening?.pid);
+    await teardown();
+    assert.ok(opening.exitCode !== null || opening.signalCode !== null, "startup child escaped cleanup");
+    assert.equal(await result, "closed");
+  } finally {
+    if (opening && opening.exitCode === null && opening.signalCode === null) {
+      const exited = once(opening, "exit");
+      opening.kill();
+      await exited;
+    }
+    await result;
+  }
+});
+
+test("teardown prevents late callbacks from reopening a worktree host", { timeout: 20_000 }, async t => {
+  const { open, teardown } = await controlledFixture(t);
+  await teardown();
+  const spawn = t.mock.method(ChildProcess.prototype, "spawn", () => { throw new Error("late child launch"); });
+  await assert.rejects(open(), /fixture is closed/);
+  assert.equal(spawn.mock.callCount(), 0);
+});
 
 test("headless host settles attempts without Overview and replays after restart", { timeout: 40_000 }, async t => {
   const { host, open, boardDatabase, database } = await prepare(t);

@@ -27,7 +27,7 @@ fieldset {
 legend { padding-inline: 0.35rem; font-weight: 650; }
 .toggle-panel { grid-column: span 3; }
 
-.field { display: grid; gap: 0.3rem; min-inline-size: 0; font-size: 0.88rem; }
+.field { display: grid; align-content: start; gap: 0.3rem; min-inline-size: 0; font-size: 0.88rem; }
 .check { display: flex; align-items: start; gap: 0.5rem; font-size: 0.88rem; }
 .check input { margin: 0.22rem 0 0; accent-color: var(--accent); }
 
@@ -44,6 +44,10 @@ legend { padding-inline: 0.35rem; font-weight: 650; }
 }
 
 input, select { scroll-margin-block-end: 5.5rem; }
+
+#settings-correction { color: var(--text); font-size: 0.83rem; line-height: 1.4; }
+.field input[aria-invalid="true"] { border-color: var(--accent); }
+.save-bar strong { color: var(--text); }
 
 .save-bar {
   position: sticky;

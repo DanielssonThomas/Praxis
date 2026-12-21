@@ -119,6 +119,10 @@ export class WorkerApplications {
     return closed;
   }
 
+  hasLease(workerId: string): boolean {
+    return Boolean(this.database.prepare("SELECT 1 FROM worker_application_lease WHERE worker_id=? LIMIT 1").get(workerId));
+  }
+
   preventsCleanup(workerId: string) {
     this.recover();
     return Boolean(this.database.prepare(`SELECT 1 FROM worker_application_lease

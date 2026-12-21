@@ -49,6 +49,147 @@ async function startOwnedHost(t, environment = {}, initialProfile, reuse) {
   return { host, exit, probe, settings, origin, home, authority };
 }
 
+function managedFixture(desktop) {
+  const preload = `
+    import { registerHooks } from "node:module";
+    registerHooks({ resolve(specifier, context, next) {
+      if (specifier.endsWith("/setup/desktop/setup-runtime.mjs")) {
+        return { shortCircuit: true, url: ${JSON.stringify("data:text/javascript," + encodeURIComponent(desktop))} };
+      }
+      return next(specifier, context);
+    } });
+  `;
+  return "--import=data:text/javascript," + encodeURIComponent(preload);
+}
+
+async function probeFixture(t, respond, desktop) {
+  let calls = 0;
+  const gateway = createServer(async (request, response) => {
+    assert.equal(request.url, "/p/praxis-manager/v1/capabilities");
+    assert.equal(request.method, "GET");
+    const result = await respond(++calls);
+    if (result === "drop") return response.destroy();
+    if (result === "stall") return;
+    if (result === "partial") {
+      response.writeHead(200, { "Content-Type": "application/json", "Content-Length": "256" });
+      response.write('{"platform":');
+      await delay(50);
+      return response.destroy();
+    }
+    if (result === "malformed") return response.writeHead(200).end('{"platform":');
+    response.setHeader("Connection", "close");
+    response.writeHead(result, { "Content-Type": "application/json" }).end(JSON.stringify({
+      platform: "hermes-agent", auth: { type: "bearer", required: true },
+      features: { run_submission: true, run_status: true },
+    }));
+  }).listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  t.after(() => { gateway.closeAllConnections(); gateway.close(); });
+  const { probe, settings } = await startOwnedHost(t, {
+    ...(desktop && { NODE_OPTIONS: managedFixture(desktop), PRAXIS_MANAGED_HOME: "isolated-test" }),
+    PRAXIS_HERMES_ORIGIN: `http://127.0.0.1:${gateway.address().port}/p/praxis-manager`,
+    PRAXIS_HERMES_API_KEY: "synthetic-desktop-connection",
+    PRAXIS_OPERATOR_TOKEN_DIGEST: "a".repeat(64),
+  }, "praxis-manager");
+  const read = async () => {
+    const response = await probe();
+    assert.equal(response.status, 200);
+    const status = await response.text();
+    assert.ok(Buffer.byteLength(status) <= 256);
+    assert.doesNotMatch(status, /synthetic-desktop|isolated-test|Bearer|127\.0\.0\.1/);
+    const { managerConnection, managerRecovery } = JSON.parse(status);
+    return [managerConnection, managerRecovery];
+  };
+  return { read, settings, calls: () => calls };
+}
+
+test("Manager status recovers a dropped capability read once and never caches health", async t => {
+  const actions = ["drop", 200, "drop", "drop", 401, 200];
+  const f = await probeFixture(t, () => actions.shift());
+  assert.deepEqual(await f.read(), ["connected", undefined]);
+  assert.equal(f.calls(), 2);
+  assert.deepEqual(await f.read(), ["unavailable", "probe"]);
+  assert.equal(f.calls(), 4);
+  assert.deepEqual(await f.read(), ["unavailable", "capabilities"]);
+  assert.equal(f.calls(), 5);
+  assert.deepEqual(await f.read(), ["connected", undefined]);
+});
+
+test("Manager status retries an interrupted JSON body but never a complete malformed response", async t => {
+  const values = ["partial", 200, "malformed", 200];
+  const f = await probeFixture(t, () => values.shift());
+  assert.deepEqual(await f.read(), ["connected", undefined]);
+  assert.equal(f.calls(), 2);
+  assert.deepEqual(await f.read(), ["unavailable", "capabilities"]);
+  assert.equal(f.calls(), 3);
+});
+
+test("Manager status does not report connected over a newer service ownership warning", async t => {
+  const desktop = `
+    export async function restoreDesktopConnection() {
+      return { async ready() { return true; }, managerRecovery() { return "previous"; } };
+    }
+  `;
+  const f = await probeFixture(t, () => 200, desktop);
+  assert.deepEqual(await f.read(), ["unavailable", "previous"]);
+  assert.equal(f.calls(), 1);
+});
+
+test("Manager status bounds a slow probe inside the native timeout and keeps concurrent reads independent", async t => {
+  const f = await probeFixture(t, n => n === 1 ? "stall" : 200);
+  const responses = await Promise.all([f.read(), f.read()]);
+  assert.deepEqual(responses, [["connected", undefined], ["connected", undefined]]);
+  assert.equal(f.calls(), 3);
+});
+
+test("Manager status refuses an owner replaced while the gateway responds", async t => {
+  const desktop = `
+    import { existsSync } from "node:fs";
+    export async function restoreDesktopConnection() {
+      const current = () => !existsSync(process.env.PRAXIS_CONFIG_FILE + ".replaced");
+      return { async ready() { return current(); }, managerRecovery() { return current() ? undefined : "previous"; } };
+    }
+  `;
+  const f = await probeFixture(t, async () => {
+    await writeFile(f.settings + ".replaced", "replaced");
+    return 200;
+  }, desktop);
+  assert.deepEqual(await f.read(), ["unavailable", "previous"]);
+  assert.equal(f.calls(), 1);
+});
+
+test("Manager status discards a replaced credential before retry or a connected response", async t => {
+  const desktop = `
+    import { existsSync } from "node:fs";
+    export async function restoreDesktopConnection() {
+      const current = () => !existsSync(process.env.PRAXIS_CONFIG_FILE + ".replaced");
+      return {
+        activation: { binding: "fixture", apiKey: () => current() ? "first" : "second" },
+        async ready() { return true; }, managerRecovery() {}
+      };
+    }
+  `;
+  for (const result of [200, "drop"]) {
+    const f = await probeFixture(t, async () => {
+      await writeFile(f.settings + ".replaced", "replaced");
+      return result;
+    }, desktop);
+    assert.deepEqual(await f.read(), ["unavailable", "unverified"]);
+    assert.equal(f.calls(), 1);
+  }
+});
+
+test("Manager status refuses a newly selected profile during the readiness check", async t => {
+  const f = await probeFixture(t, async () => {
+    const other = defaultSettings();
+    other.manager.profile = "other-manager";
+    await writeFile(f.settings, JSON.stringify(other));
+    return 200;
+  });
+  assert.deepEqual(await f.read(), ["unconfigured", undefined]);
+  assert.equal(f.calls(), 1);
+});
+
 test("an offline Manager still refreshes recovery after the service listener changes", async t => {
   const desktop = `
     export async function restoreDesktopConnection() {
@@ -60,26 +201,17 @@ test("an offline Manager still refreshes recovery after the service listener cha
       };
     }
   `;
-  const preload = `
-    import { registerHooks } from "node:module";
-    registerHooks({ resolve(specifier, context, next) {
-      if (specifier.endsWith("/setup/desktop/setup-runtime.mjs")) {
-        return { shortCircuit: true, url: ${JSON.stringify("data:text/javascript," + encodeURIComponent(desktop))} };
-      }
-      return next(specifier, context);
-    } });
-  `;
   const gateway = createServer((_request, response) => response.writeHead(503).end()).listen(0, "127.0.0.1");
   await once(gateway, "listening");
   t.after(() => { gateway.closeAllConnections(); gateway.close(); });
   const { probe } = await startOwnedHost(t, {
-    NODE_OPTIONS: "--import=data:text/javascript," + encodeURIComponent(preload),
+    NODE_OPTIONS: managedFixture(desktop),
     PRAXIS_MANAGED_HOME: "isolated-test",
     PRAXIS_HERMES_ORIGIN: `http://127.0.0.1:${gateway.address().port}/p/praxis-manager`,
     PRAXIS_HERMES_API_KEY: "synthetic-desktop-connection",
     PRAXIS_OPERATOR_TOKEN_DIGEST: "a".repeat(64),
   }, "praxis-manager");
-  for (const recovery of ["unverified", undefined]) {
+  for (const recovery of ["unverified", "probe"]) {
     const status = await (await probe()).json();
     assert.equal(status.managerConnection, "unavailable");
     assert.equal(status.managerRecovery, recovery);
