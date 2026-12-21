@@ -62,6 +62,28 @@ test('each paired profile has a distinct durable identity without any operator c
   assert.equal(calls.length, 1);
 });
 
+test('paired delegation can discover and correct invalid scope before contacting the desktop', async t => {
+  const { clientServer } = await paired();
+  const calls = [];
+  const client = await connect(t, clientServer(require, { credential: 'example-private-value' }, async input => {
+    calls.push(input);
+    return { requestId: 'event_recorded' };
+  }));
+  const properties = (await client.listTools()).tools.find(item => item.name === 'delegate').inputSchema.properties;
+  assert.equal(properties.acceptance.items.maxLength, 420);
+  const args = { workspaceId, submissionId: randomUUID(), repositoryId: 'repository_x', checkoutId: 'checkout_x',
+    base: 'refs/heads/main', objective: 'Check the view', ownedPaths: ['src'], acceptance: ['a'.repeat(420)] };
+  for (const invalid of [{ acceptance: ['private-canary'.padEnd(421, 'x')] }, { ownedPaths: ['private-canary/../folder'] },
+    { dependencies: ['private-canary\nadditional'] }]) {
+    const result = await client.callTool({ name: 'delegate', arguments: { ...args, ...invalid } });
+    assert.equal(result.isError, true);
+    assert.doesNotMatch(JSON.stringify(result), /private-canary/);
+  }
+  assert.equal(calls.length, 0);
+  assert.ok(!(await client.callTool({ name: 'delegate', arguments: args })).isError);
+  assert.equal(calls.length, 1);
+});
+
 test('paired held ticket discovery validates pagination and forwards only the selected workspace and page', async t => {
   const { clientServer } = await paired();
   const calls = [];
@@ -91,28 +113,6 @@ test('paired held ticket discovery validates pagination and forwards only the se
     assert.deepEqual(calls.at(-1), expected);
     assert.deepEqual(JSON.parse(result.content[0].text), page);
   }
-});
-
-test('paired delegation can discover and correct invalid scope before contacting the desktop', async t => {
-  const { clientServer } = await paired();
-  const calls = [];
-  const client = await connect(t, clientServer(require, { credential: 'example-private-value' }, async input => {
-    calls.push(input);
-    return { requestId: 'event_recorded' };
-  }));
-  const properties = (await client.listTools()).tools.find(item => item.name === 'delegate').inputSchema.properties;
-  assert.equal(properties.acceptance.items.maxLength, 420);
-  const args = { workspaceId, submissionId: randomUUID(), repositoryId: 'repository_x', checkoutId: 'checkout_x',
-    base: 'refs/heads/main', objective: 'Check the view', ownedPaths: ['src'], acceptance: ['a'.repeat(420)] };
-  for (const invalid of [{ acceptance: ['private-canary'.padEnd(421, 'x')] }, { ownedPaths: ['private-canary/../folder'] },
-    { dependencies: ['private-canary\nadditional'] }]) {
-    const result = await client.callTool({ name: 'delegate', arguments: { ...args, ...invalid } });
-    assert.equal(result.isError, true);
-    assert.doesNotMatch(JSON.stringify(result), /private-canary/);
-  }
-  assert.equal(calls.length, 0);
-  assert.ok(!(await client.callTool({ name: 'delegate', arguments: args })).isError);
-  assert.equal(calls.length, 1);
 });
 
 test('an independent request rediscovers the host, refuses a redirect and never replays a decision after a lost response', async t => {

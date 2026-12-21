@@ -23,9 +23,9 @@ const ownerInput = z.discriminatedUnion("kind", [
 ]);
 const accessInput = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("pair"), name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,63}$/), requested: permissions }),
+  z.strictObject({ kind: z.enum(["discover", "audit"]), ...selected }),
   z.strictObject({ kind: z.literal("held_tickets"), ...selected, offset: z.int().min(0).max(1_000_000).default(0),
     limit: z.int().min(1).max(25).default(10) }),
-  z.strictObject({ kind: z.enum(["discover", "audit"]), ...selected }),
   z.strictObject({ kind: z.enum(["inspect", "follow"]), ...tracked }),
   z.strictObject({ kind: z.literal("decide"), ...tracked, approvalId: approvalIdSchema, decision: z.enum(["approve", "deny"]) }),
 ]);

@@ -375,6 +375,23 @@ async function pairedAccess(f) {
   return { ...f, access, admin, pair };
 }
 
+async function heldClientFixture(t, requirements) {
+  const f = await pairedFixture(t);
+  const title = "Independent review of the original held task";
+  const board = f.board.intakeBoard = "fixture-intake-board";
+  const nativeId = "t_aabb1234";
+  const { id } = f.store.ticketIntake.reserve(board,
+    { workspaceId: f.workspaceId, requestId: "intake-paired", title, requirements });
+  assert.ok(f.store.ticketIntake.bind(id, nativeId, true));
+  f.board.readIntake = (_key, expected) => ({ nativeId, status: "blocked", started: false, assignee: null,
+    task: { id: "task_original_held", title }, contentMatches: expected?.title === title && expected.body === requirements });
+  f.board.triageOwner = { preparedCapability: async () => ({ available: true }) };
+  const planner = await f.pair("Planner", ["read", "execute"]);
+  const reviewer = await f.pair("Reviewer", ["read", "approve"]);
+  const response = await planner.send({ ...f.payload, heldTicket: { board, nativeId } });
+  return { ...f, planner, reviewer, response, original: { title, body: requirements } };
+}
+
 test("paired held ticket lookup returns only the native selection for a confirmed Jira card", async t => {
   const f = await jiraHeldFixture(t, true);
   const a = await pairedAccess(f);
@@ -454,23 +471,6 @@ test("paired held ticket lookup stops on expiry even when the board was previous
   assert.equal((await client.send({ kind: "held_tickets", limit: 10, offset: 0 })).status, 403);
   assert.equal((await client.send({ kind: "held_tickets", limit: 10, offset: 0 })).status, 403);
 });
-
-async function heldClientFixture(t, requirements) {
-  const f = await pairedFixture(t);
-  const title = "Independent review of the original held task";
-  const board = f.board.intakeBoard = "fixture-intake-board";
-  const nativeId = "t_aabb1234";
-  const { id } = f.store.ticketIntake.reserve(board,
-    { workspaceId: f.workspaceId, requestId: "intake-paired", title, requirements });
-  assert.ok(f.store.ticketIntake.bind(id, nativeId, true));
-  f.board.readIntake = (_key, expected) => ({ nativeId, status: "blocked", started: false, assignee: null,
-    task: { id: "task_original_held", title }, contentMatches: expected?.title === title && expected.body === requirements });
-  f.board.triageOwner = { preparedCapability: async () => ({ available: true }) };
-  const planner = await f.pair("Planner", ["read", "execute"]);
-  const reviewer = await f.pair("Reviewer", ["read", "approve"]);
-  const response = await planner.send({ ...f.payload, heldTicket: { board, nativeId } });
-  return { ...f, planner, reviewer, response, original: { title, body: requirements } };
-}
 
 test("paired independent review includes the exact original held card outside the instructions", async t => {
   const f = await heldClientFixture(t, "Original requirements. Check the draft before dispatch.");
