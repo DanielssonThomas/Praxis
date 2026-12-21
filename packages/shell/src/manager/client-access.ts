@@ -64,8 +64,10 @@ function filteredText(value: string) {
     .replace(/\b[\w.-]*(?:password|passwd|token|api[_-]?key|credential|secret|access[_-]?key|private[_-]?key|authorization)["']?\s*[:=].*/gi, "[redacted]")
     .replace(/-----BEGIN [\w ]*PRIVATE KEY-----.*|ssh-(?:rsa|ed25519)\s+\S+|\b[\w+.-]+:\/\/[^\s/]+@/gi, "[redacted]")
     .replace(/(?:\b[a-z]:[\\/]|\bfile:\/\/|\\\\|~[\\/])\S+/gi, "[local path]")
-    // Any local root can hold private data. Preserve relative paths and URL separators.
-    .replace(/(?<![\p{L}\p{N}._%+@/-])(?:\/(?!\/)|(?<!:)\/\/)\S+/gu, "[local path]")
+    // Match the whole token first. Only the literal Manager command and sentence punctuation
+    // are public. A suffix, descendant, network share or encoded path must still be refused.
+    .replace(/(?<![\p{L}\p{N}._%+@/-])(?:\/(?!\/)|(?<!:)\/\/)\S+/gu,
+      token => /^\/init[.,!?]?$/.test(token) ? token : "[local path]")
     .replace(/[\p{Cc}\p{Cf}]/gu, " ");
 }
 
@@ -74,8 +76,11 @@ function safeText(value: string) {
 }
 
 // A redacted or shortened copy would change the scope being approved.
-export function requireReviewableBrief(brief: string) {
+export function requireReviewableBrief(brief: string, source: "brief" | "ticket" = "brief") {
   if (brief.length > 12_000 || brief.split(/\r?\n|\t/).some(line => filteredText(line) !== line)) {
+    if (source === "ticket") throw new ClientAccessError(400, "invalid_input", "preflight",
+      "The original ticket cannot be shared in full with a reviewer.",
+      "Check the ticket title and body for private paths, credentials, hidden characters and the 12,000-character limit. Refresh the ticket after correcting it.");
     throw new ClientAccessError(400, "invalid_input", "preflight",
       "The worker brief cannot be shared in full with a reviewer.",
       "Check the task length, repository instructions and knowledge for private paths or credentials in the desktop.");
@@ -96,8 +101,8 @@ export function pairedTicket(store: OperationalStore, workspace: WorkspaceId, he
   const match = store.ticketIntake.confirmedAdoption(held.board, held.card, workspace);
   if (!match || match.intakeKey !== held.intakeKey) throw stale();
   const ticket = { title: match.original.title, body: ticketIntakeBody(match.original) };
-  requireReviewableBrief(ticket.title);
-  requireReviewableBrief(ticket.body);
+  requireReviewableBrief(ticket.title, "ticket");
+  requireReviewableBrief(ticket.body, "ticket");
   return { ticket, digest: createHash("sha256").update(JSON.stringify(ticket)).digest("hex") };
 }
 
