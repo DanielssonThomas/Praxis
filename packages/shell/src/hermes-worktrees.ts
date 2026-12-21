@@ -326,15 +326,16 @@ export class HermesWorktreeService implements TaskDelegation {
       const managed = this.managed(request);
       if (!managed || this.store.workspaces.snapshot().selected?.id !== managed.workspaceId) return;
       const record = this.lifecycle.findRequest(request.requestId)?.record;
+      const verifiedFailure = record && verifiedPreDispatchFailure(this.store, managed.workspaceId, this.board.worktreeBoard, record);
       const detail = record?.board === this.board.worktreeBoard && record.taskId === managed.taskId &&
-        record.sessionId === managed.sessionId ? attemptDetail(record) : undefined;
+        record.sessionId === managed.sessionId && (record.admissionFailure !== "checkout" || verifiedFailure)
+        ? attemptDetail(record) : undefined;
       const scope = {
         workspace: managed.workspaceId, repository: managed.repositoryId, checkout: managed.checkoutId,
         base: managed.base, revision: managed.revision, profile: managed.profile.name,
         provider: managed.profile.provider, model: managed.profile.model, ownedPaths: managed.ownedPaths,
         ...(detail && { attemptDetail: detail }),
-        ...(detail && record && verifiedPreDispatchFailure(this.store, managed.workspaceId, this.board.worktreeBoard, record)
-          && { workerNotSubmitted: true as const }),
+        ...(detail && verifiedFailure && { workerNotSubmitted: true as const }),
       };
       const held = managed.heldCard;
       const nativeId = record?.board === this.board.worktreeBoard && record.taskId === managed.taskId
@@ -1740,7 +1741,10 @@ export class HermesWorktreeService implements TaskDelegation {
       const stopped = nativeReceipt?.runId && nativeReceipt.workerSettled && this.stops.confirmedStop(record, nativeReceipt.runId);
       const stopPending = Boolean(record.adoption && nativeReceipt?.activeRunId &&
         !this.stops.runForReview(record, nativeReceipt.activeRunId));
-      const overview = preparedView(record, nativeReceipt, { retired, stopped: Boolean(stopped), stopPending });
+      const overview = record.admissionFailure === "checkout" &&
+        !verifiedPreDispatchFailure(this.store, record.source.workspaceId, this.board.worktreeBoard, record)
+        ? { view: "attention" as const, reason: "Checkout ownership is unverified. Reconnect and inspect the original approval." }
+        : preparedView(record, nativeReceipt, { retired, stopped: Boolean(stopped), stopPending });
       rows.push({ taskId: record.taskId, sessionId: record.sessionId, snapshot: overviewSnapshot(record, nativeReceipt), retired,
         overview, managedWorkspace: managed ? prior.source.workspaceId : undefined,
         ...(managed && { attempt: attemptObservation(record.requestId, nativeReceipt) }), worktree: {

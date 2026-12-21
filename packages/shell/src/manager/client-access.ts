@@ -195,6 +195,10 @@ async function follow(store: OperationalStore, managed: ManagedDelegation, deps:
   if (!record) return { ...receipt, stage: item.state === "attention" ? "pending_approval" : item.state,
     nextAction: item.state === "attention" ? "Ask a different authorized reviewer to inspect the scope." :
       item.state === "processing" ? "Wait for approval processing and follow the same request." : "Inspect Activity." };
+  if (record.admissionFailure === "checkout" && (item.state !== "uncertain" || !item.scope?.workerNotSubmitted)) {
+    return { ...receipt, stage: "unverified", reason: "Checkout ownership is unverified.",
+      nextAction: "Reconnect and inspect the original approval. Do not retry dispatch." };
+  }
   const failed = preparationFailureReason(record);
   const native = record.native;
   const stage = failed ? "preparation" : record.retention === "unverified" ? "unverified" : native?.status ?? record.dispatch;

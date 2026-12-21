@@ -58,6 +58,7 @@ function awaitingReservation(store: OperationalStore, workspaceId: WorkspaceId, 
 
 function workerScope(store: OperationalStore, workspaceId: WorkspaceId, board: Pick<Board, "identity">, record: Worktree) {
   if (record.source?.workspaceId !== workspaceId || !/^[0-9a-f]{64}$/.test(record.board)) return;
+  if (record.admissionFailure === "checkout" && record.board !== board.identity) return;
   const { taskId, sessionId, requestId, source } = record;
   const prepared = store.workerWorktrees.preparedSession(sessionId, taskId);
   const enrollment = store.managerDelegations.request(requestId);
