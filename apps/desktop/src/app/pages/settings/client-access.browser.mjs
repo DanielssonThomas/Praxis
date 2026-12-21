@@ -100,6 +100,59 @@ for (const viewport of [narrow, wide]) {
   });
 }
 
+for (const viewport of [narrow, wide]) {
+  for (const [choice, label] of [[undefined, "1 hour"], [15, "15 minutes"], [43200, "30 days"]]) {
+    test("paired expiry matches the displayed choice, summary and saved duration " + (choice ?? "default") + " at " + viewport.width, async t => {
+      const tag = "client-expiry-" + viewport.width + "-" + (choice ?? "default");
+      const page = await start(t, viewport, tag);
+      const dialog = page.getByRole("dialog", { name: /Permissions for Planner/ });
+      await dialog.getByRole("checkbox", { name: /pairing code matches/i }).check();
+      await dialog.getByRole("checkbox", { name: "Read", exact: true }).check();
+      const expiry = dialog.getByLabel("Access expires");
+      if (choice) await expiry.selectOption(String(choice));
+      await expiry.focus();
+      const displayed = await expiry.evaluate(field => [field.value, field.selectedOptions[0].textContent]);
+      const summary = await dialog.locator("footer p").innerText();
+      await capture(page, tag);
+      const before = await page.evaluate(() => Date.now());
+      await dialog.getByRole("button", { name: "Grant access" }).press("Enter");
+      await page.waitForFunction(() => window.state.decisions.length === 1);
+      const { decision, after } = await page.evaluate(() => ({ decision: window.state.decisions[0], after: Date.now() }));
+      const minutes = choice ?? 60;
+      const duration = decision.grant.expiresAt - before;
+      assert.ok(duration >= minutes * 60000 && duration <= minutes * 60000 + (after - before));
+      assert.ok(summary.includes(label), summary);
+      assert.deepEqual(displayed, [String(minutes), "In " + label],
+        "The selector must match the summary and the saved " + Math.round(duration / 60000) + " minutes");
+      assert.deepEqual(decision.grant.permissions, ["read"]);
+      assert.equal(await page.evaluate(() => window.state.decisions.length), 1);
+    });
+  }
+
+  test("cancel and switch resets the paired expiry control at " + viewport.width, async t => {
+    const page = await start(t, viewport, "client-expiry-switch-" + viewport.width);
+    const dialog = page.getByRole("dialog");
+    const expiry = dialog.getByLabel("Access expires");
+    await expiry.selectOption("1440");
+    await dialog.getByRole("button", { name: "Later" }).click();
+    await page.getByRole("button", { name: "Manage MCP connections" }).click();
+    await dialog.getByRole("button", { name: "Review Reviewer" }).click();
+    assert.equal(await expiry.inputValue(), "60");
+    await dialog.locator("footer").getByText(/5 requests.*1 hour/i).waitFor();
+    assert.equal(await page.evaluate(() => window.state.decisions.length), 0);
+    await expiry.selectOption("10080");
+    await dialog.locator("footer").getByText(/5 requests.*7 days/i).waitFor();
+    const before = await page.evaluate(() => Date.now());
+    await dialog.getByRole("button", { name: "Save changes" }).press("Enter");
+    await page.waitForFunction(() => window.state.decisions.length === 1);
+    assert.ok(await page.evaluate(start => {
+      const [decision] = window.state.decisions;
+      const at = decision.grant.expiresAt - 10080 * 60000;
+      return decision.clientId === window.state.clients[1].id && at >= start && at <= Date.now();
+    }, before));
+  });
+}
+
 test("cancel leaves no grant and the operator can edit and revoke another client", async t => {
   const page = await start(t, narrow, "mcp-cancel");
   const dialog = page.getByRole("dialog");
