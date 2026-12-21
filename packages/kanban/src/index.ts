@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
 import { closeSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { realpath } from "node:fs/promises";
@@ -39,6 +39,20 @@ export type { HermesArchiveAdmission, HermesPreparedAdmission } from "@praxis/he
 
 const execute = promisify(execFile);
 const pendingLists = new Map<string, Promise<NativeTask[]>>();
+
+// A signal does not release the child's working directory. Keep the shared read reserved
+// through close, with a separate teardown bound if termination cannot be confirmed.
+function closeTimedOutList(child: ChildProcess): Promise<boolean> {
+  return new Promise(resolve => {
+    const closed = () => { clearTimeout(limit); resolve(true); };
+    const limit = setTimeout(() => { child.off("close", closed); resolve(false); }, 500);
+    child.once("close", closed);
+    try { child.kill("SIGKILL"); } catch { /* The close event is the only confirmation. */ }
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+  });
+}
+
 const nativeIdSchema = z.string().regex(/^t_[0-9a-f]{8,64}$/);
 const boardSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
 const nativeRowSchema = z.object({
@@ -108,14 +122,16 @@ export class HermesKanban {
           { ...this.#options(), timeout: 0 });
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-          ({ stdout } = await Promise.race([invocation, new Promise<never>((_, reject) => {
-            timer = setTimeout(() => {
-              invocation.child.kill("SIGKILL");
-              invocation.child.stdout?.destroy();
-              invocation.child.stderr?.destroy();
-              reject(new KanbanError("unavailable", "Hermes Kanban list timed out. Refresh the board when Hermes is responsive."));
-            }, remaining);
-          })]));
+          const result = await Promise.race([invocation, new Promise<undefined>(resolve => {
+            timer = setTimeout(() => resolve(undefined), remaining);
+          })]);
+          if (!result) {
+            const closed = await closeTimedOutList(invocation.child);
+            throw new KanbanError("unavailable", closed
+              ? "Hermes Kanban list timed out. Refresh the board when Hermes is responsive."
+              : "Hermes Kanban list timed out. Check that the process has stopped before refreshing the board.");
+          }
+          stdout = result.stdout;
         } finally { if (timer) clearTimeout(timer); }
       } catch (error) {
         if (error instanceof KanbanError) throw error;
