@@ -269,6 +269,78 @@ test("dispatch proof excludes unknown submission, cleanup and interrupted applic
   assert.doesNotMatch(preparationFailureReason(record), /private|listener changed/);
 });
 
+test("an interrupted dependency install is unsubmitted only with exact current authority", { timeout: 30_000 }, async t => {
+  const f = await fixture(t, { workspaceDiscovery: true, application: true });
+  const workspaceId = f.workspaceId;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  const fault = new DatabaseSync(f.database);
+  try {
+    fault.exec("CREATE TRIGGER stop_fixture_install BEFORE UPDATE ON worker_worktree " +
+      "WHEN json_extract(NEW.payload,'$.projectReadiness') IS NOT NULL BEGIN SELECT RAISE(ABORT,'fixture stop'); END");
+    assert.equal((await approveFixtureRequest(f, requestId)).state, "uncertain");
+  } finally {
+    fault.exec("DROP TRIGGER stop_fixture_install");
+    fault.close();
+  }
+  const record = () => f.store.workerWorktrees.findRequest(requestId);
+  assert.ok(record().record.staged?.rootAnchor && record().record.staged?.gitAnchor);
+  const readiness = { mode: "compatible_downloads", status: "interrupted", detail: "private details",
+    phases: ["downloads", "install"].map(id => ({ id, status: "failed", detail: "private details" })) };
+  assert.ok(f.store.workerWorktrees.advance(record(), { preparation: "interrupted", projectReadiness: readiness }));
+  const original = record();
+  const exact = await f.approvals.inspect(requestId);
+  assert.equal(exact.state, "uncertain");
+  assert.equal(exact.scope.workerNotSubmitted, true);
+  assert.match(exact.reason, /not been submitted.*install.*new approval/i);
+  const follow = async () => (await f.request({ kind: "list", workspaceId, taskId: original.record.taskId })).body.requests[0];
+  assert.equal((await follow()).attemptDetail, exact.reason);
+  assert.doesNotMatch(exact.reason, /private|cleanup finished|timed out/i);
+  assert.deepEqual(record(), original);
+  const { confirmedPreDispatchFailure } = await import("@praxis/mcp");
+  for (const change of [{ staged: undefined }, { dispatch: "uncertain" }, { preparedBrief: "later" },
+    { result: {} }, { native: {} }, { adoption: {} }, { projectReadiness: { ...readiness, phases: [] } },
+    { projectReadiness: { ...readiness, phases: [...readiness.phases, { id: "verification", status: "running" }] } },
+    { projectReadiness: { ...readiness, application: { cleanup: "unverified" } } }]) {
+    assert.equal(confirmedPreDispatchFailure({ ...original.record, ...change }), false);
+  }
+  const board = f.board.worktreeBoard;
+  f.board.worktreeBoard = "different-owner";
+  const foreign = await f.approvals.inspect(requestId);
+  assert.equal(foreign.scope.workerNotSubmitted, undefined);
+  assert.doesNotMatch(foreign.reason, /not been submitted/i);
+  assert.equal((await follow()).attemptDetail, undefined);
+  f.board.worktreeBoard = board;
+  assert.ok(f.store.workerWorktrees.applications.reserve({ id: "lease_attempt", workerId: original.record.id,
+    revision: original.revision, sourceIdentity: "fixture", inputDigest: "fixture" }, 1));
+  assert.equal((await f.approvals.inspect(requestId)).scope.workerNotSubmitted, undefined);
+  assert.equal((await follow()).attemptDetail, undefined);
+  assert.equal(f.board.submissions.length, 0);
+});
+
+test("targeted Manager requests keep their task beyond the latest thirty and exclude other scopes", async t => {
+  const f = await fixture(t);
+  const workspaceId = f.workspaceId;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const { body: { created } } = await f.request(f.payload);
+  const saved = f.store.managerDelegations.request(created.requestId);
+  for (let n = 0; n < 30; n++) {
+    const key = hash("later fixture " + n);
+    f.store.managerDelegations.insert({ ...saved, requestId: "event_" + key, taskId: "task_" + key, sessionId: "session_" + key });
+  }
+  const page = await f.request({ kind: "list", workspaceId });
+  assert.equal(page.body.requests.length, 30);
+  assert.ok(!page.body.requests.some(r => r.requestId === created.requestId));
+  const target = { kind: "list", workspaceId, taskId: created.taskId };
+  const exact = await f.request(target);
+  assert.equal(exact.status, 200);
+  assert.deepEqual(exact.body.requests.map(r => [r.requestId, r.taskId, r.sessionId]),
+    [[created.requestId, created.taskId, created.sessionId]]);
+  assert.deepEqual((await f.request({ ...target, taskId: "task_missing" })).body.requests, []);
+  assert.notEqual((await f.request({ ...target, workspaceId: "workspace_other" })).status, 200);
+  assert.equal(f.board.submissions.length, 0);
+});
+
 test("Activity explains a closed pre-dispatch failure without changing the claim or replaying it", { timeout: 30_000 }, async t => {
   const f = await fixture(t, { workspaceDiscovery: true });
   await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
