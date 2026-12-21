@@ -270,6 +270,13 @@ export class ApprovalService {
     return { assignment, scopeDigest: digest({ actorId, action, grant, assignment }) };
   }
 
+  #invalidDelegation(request: ActionRequest, fallback: string): ApprovalError {
+    const changed = request.action.kind === "task.delegate" && this.#taskDelegation?.selectedWorkerChanged?.(request);
+    return new ApprovalError("invalidated", changed
+      ? "The selected worker changed. Review the current worker and make a new request to delegate this task."
+      : fallback);
+  }
+
   #canDelegate(request: ActionRequest, grants: McpGrant[]): boolean {
     const { action, actorId } = request;
     const { target } = action;
@@ -334,7 +341,7 @@ export class ApprovalService {
     const scope = await this.#delegationScope(request, grants);
     if (scope && "refusal" in scope) throw new ApprovalError("invalidated", scope.refusal);
     if (!scope && request.action.kind === "task.delegate") {
-      throw new ApprovalError("invalidated", "Praxis could not confirm the authorization and scope. Check current access before making a new request.");
+      throw this.#invalidDelegation(request, "Praxis could not confirm the authorization and scope. Check current access before making a new request.");
     }
     if (scope?.scopeDigest !== review.scopeDigest
       || (review.mode === "approval" && review.sessionId !== undefined && scope.sessionId !== review.sessionId)) {
@@ -656,7 +663,7 @@ export class ApprovalService {
       if (isPreparedTaskAction(request)) {
         this.#requireUnexpired(evaluation);
         if (!this.#canDelegate(request, grants)) {
-          throw new ApprovalError("invalidated", "The actor no longer has scope to delegate this task.");
+          throw this.#invalidDelegation(request, "The actor no longer has scope to delegate this task.");
         }
       } else {
         this.#requireBinding(request, evaluation, grants);
