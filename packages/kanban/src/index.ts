@@ -38,6 +38,7 @@ export type {
 export type { HermesArchiveAdmission, HermesPreparedAdmission } from "@praxis/hermes-runtime";
 
 const execute = promisify(execFile);
+const pendingLists = new Map<string, Promise<NativeTask[]>>();
 const nativeIdSchema = z.string().regex(/^t_[0-9a-f]{8,64}$/);
 const boardSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
 const nativeRowSchema = z.object({
@@ -84,9 +85,57 @@ export class HermesKanban {
   }
 
   async list(): Promise<NativeTask[]> {
-    const value = await this.#read(["list", "--json"]);
+    const key = JSON.stringify([this.#home, this.#board, this.#runtimeHome, this.#executable]);
+    let reading = pendingLists.get(key);
+    if (!reading) {
+      reading = this.#list().finally(() => pendingLists.delete(key));
+      pendingLists.set(key, reading);
+    }
+    // Share only the in-flight native observation. Each caller owns its task projection.
+    return structuredClone(await reading);
+  }
+
+  async #list(): Promise<NativeTask[]> {
+    const deadline = performance.now() + 8_000;
+    let value: unknown;
+    for (let attempt = 0; ; attempt++) {
+      const remaining = Math.floor(deadline - performance.now());
+      if (remaining <= 0) throw new KanbanError("unavailable", "Hermes Kanban list timed out. Refresh the board when Hermes is responsive.");
+      let stdout: string;
+      try {
+        const profile = this.#runtimeHome === undefined ? [] : ["-p", "default"];
+        const invocation = execute(this.#executable, [...profile, "kanban", "--board", this.#board, "list", "--json"],
+          { ...this.#options(), timeout: 0 });
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          ({ stdout } = await Promise.race([invocation, new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              invocation.child.kill("SIGKILL");
+              invocation.child.stdout?.destroy();
+              invocation.child.stderr?.destroy();
+              reject(new KanbanError("unavailable", "Hermes Kanban list timed out. Refresh the board when Hermes is responsive."));
+            }, remaining);
+          })]));
+        } finally { if (timer) clearTimeout(timer); }
+      } catch (error) {
+        if (error instanceof KanbanError) throw error;
+        const failure = error as NodeJS.ErrnoException & { killed?: boolean; signal?: string; stderr?: string };
+        if (failure.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+          throw new KanbanError("unavailable", "Hermes Kanban list exceeded the output size limit. Review the board locally before refreshing.");
+        }
+        if (failure.code === "ENOENT") throw new KanbanError("unavailable", "Hermes executable was not found. Check the configured installation before refreshing the board.");
+        if (failure.killed || performance.now() >= deadline) throw new KanbanError("unavailable", "Hermes Kanban list timed out. Refresh the board when Hermes is responsive.");
+        const refusal = typeof failure.stderr === "string" && /\b(?:refus(?:ed|al)|denied|unauthori[sz]ed|forbidden)\b/i.test(failure.stderr);
+        if (attempt === 0 && typeof failure.code === "number" && !refusal && !failure.signal) continue;
+        throw new KanbanError("unavailable", "Hermes Kanban list process failed. Check the Hermes profile and refresh the board.");
+      }
+      try { value = JSON.parse(stdout); } catch {
+        throw new KanbanError("unavailable", "Hermes returned an invalid Kanban list. Check the Hermes installation before refreshing the board.");
+      }
+      break;
+    }
     const parsed = z.array(nativeRowSchema).safeParse(value);
-    if (!parsed.success) throw new KanbanError("unavailable", "Hermes did not return a supported Kanban list.");
+    if (!parsed.success) throw new KanbanError("unavailable", "Hermes returned an invalid Kanban list. Check the Hermes installation before refreshing the board.");
     return parsed.data.map((row) => this.#task(row));
   }
 

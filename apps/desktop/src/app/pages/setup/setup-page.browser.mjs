@@ -182,6 +182,10 @@ function installFixture(options = {}) {
         case "open_setup_provider_page":
           openedPages.push(args.page);
           return null;
+        case "review_desktop_request": {
+          if (args.operation.kind === "list") return { items: [] };
+          throw new Error("Unconfigured desktop review");
+        }
         case "host_status":
           if (holdPreviousHealth) {
             holdPreviousHealth = false;
@@ -977,6 +981,64 @@ for (const environment of [
     await assertLayout(page);
   });
 }
+
+function reviewSetup(action) {
+  const request = { submissionId: "1b927590-9f8c-4368-8fe1-34df538b23f5", actor: "operator",
+    workspaceId: null, status: "pending", action, expiresAt: Date.now() + 600000 };
+  const ops = window.reviews = [];
+  const original = window.__TAURI_INTERNALS__.invoke;
+  window.catalogChecks = window.signInPolls = 0;
+  window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+    if (command === "review_desktop_request") {
+      const input = args.operation;
+      if (input.kind === "list") return { items: request.status === "pending" ? [request] : [] };
+      ops.push(input.kind === "finish" ? input.outcome : input.kind);
+      if (input.kind === "begin") request.status = "running";
+      if (input.kind === "finish") {
+        request.status = ["failed", "cancelled", "interrupted"].includes(input.outcome) ? input.outcome : "completed";
+        request.outcome = input.outcome;
+      }
+      return { ...request };
+    }
+    if (command === "setup_model_catalog") window.catalogChecks++;
+    if (command === "setup_codex_sign_in" && args.request.action === "status") {
+      if (++window.signInPolls === 1) throw { code: "unavailable", message: "Sign-in check interrupted." };
+      if (window.signInPolls === 2) throw Error("Transport interrupted");
+    }
+    return original(command, args);
+  };
+}
+
+async function startReview(t, action) {
+  const inventory = { ...onboardingInventory, hermesVersion: "0.23.5", hermesReady: true };
+  const page = await open(t, wide, action, "#/setup", {
+    initialize: `(${installFixture})(${JSON.stringify({ host: "ready", inventory })}); (${reviewSetup})(${JSON.stringify(action)})`,
+    workspaceConnected: false,
+  });
+  await page.locator("praxis-desktop-request").getByRole("button", { name: "Open Setup" }).click({ timeout: 5000 });
+  return page;
+}
+
+test("desktop request waits for Refresh models rather than a background provider read", async t => {
+  const page = await startReview(t, "setup_model_catalog");
+  await page.getByLabel("Provider for both profiles").selectOption("anthropic");
+  await page.waitForFunction(() => window.catalogChecks > 0, undefined, { timeout: 5000 });
+  assert.deepEqual(await page.evaluate(() => window.reviews), []);
+  await page.getByRole("button", { name: "Refresh models" }).click();
+  await page.waitForFunction(() => window.reviews.length === 2, undefined, { timeout: 5000 });
+  assert.deepEqual(await page.evaluate(() => window.reviews), ["begin", "live"]);
+});
+
+test("desktop request keeps a pending sign-in alive through two transient poll failures", async t => {
+  const page = await startReview(t, "setup_codex_sign_in");
+  await page.getByLabel("Provider for both profiles").selectOption("hermesCodex");
+  await page.getByRole("button", { name: "Sign in with ChatGPT", exact: true }).click({ timeout: 5000 });
+  await page.waitForFunction(() => window.signInPolls >= 3, undefined, { timeout: 12000 });
+  assert.deepEqual(await page.evaluate(() => window.reviews), ["begin"]);
+  await page.getByRole("button", { name: "Cancel sign-in", exact: true }).click();
+  await page.waitForFunction(() => window.reviews.length === 2, undefined, { timeout: 5000 });
+  assert.deepEqual(await page.evaluate(() => window.reviews), ["begin", "cancelled"]);
+});
 
 function focused(locator) {
   return locator.evaluate((node) => node === document.activeElement);
