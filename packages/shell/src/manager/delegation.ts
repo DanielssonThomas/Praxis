@@ -6,7 +6,7 @@ import { ApprovalError } from "@praxis/approvals";
 import type { ApprovalActivity } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { actionSchema, contractVersion, eventIdSchema, eventSchema, sessionIdSchema, taskIdSchema, workspaceIdSchema } from "@praxis/contracts";
-import type { EventId, Session, Task, WorkspaceId } from "@praxis/contracts";
+import type { EventId, Session, Task, TaskId, WorkspaceId } from "@praxis/contracts";
 import { attemptDetail, mcpAuthoritySchema, preparationFailureReason } from "@praxis/mcp";
 import { ManagerCollaborationError, OperationalStore, OperationalStoreError, WorkspaceRegistryError } from "@praxis/state";
 import type { CollaborationAttempt, CollaborationAttemptScope, CollaborationHandoff, CollaborationPlan, CollaborationRole, ManagedDelegation, ManagedWorkerResult, ManagedWorkflowAdoption, PreparedWorkerProfile } from "@praxis/state";
@@ -81,7 +81,7 @@ const requestAttempt = z.strictObject({
 });
 const input = z.union([
   operatorQuestions,
-  z.strictObject({ kind: z.literal("list"), workspaceId: workspaceIdSchema.optional() }),
+  z.strictObject({ kind: z.literal("list"), workspaceId: workspaceIdSchema.optional(), taskId: taskIdSchema.optional() }),
   z.strictObject({ kind: z.literal("telemetry"), workspaceId: workspaceIdSchema, requestId: eventIdSchema,
     runId: z.string().regex(/^[1-9]\d{0,15}$/).optional(), after: z.int().nonnegative(), limit: z.int().min(1).max(50) }),
   z.strictObject({ kind: z.literal("review_reporting"), workspaceId: workspaceIdSchema, requestId: eventIdSchema }),
@@ -489,8 +489,11 @@ function summarize(delegation: ManagedDelegation, store: OperationalStore, datab
     : native?.retention === "unverified" ? "unverified" : native?.native?.status ?? native?.dispatch ?? "pending_approval";
   const result = native?.result && native.native?.runId === native.result.runId && (stage === "done" || stage === "archived")
     ? native.result : undefined;
-  const preparationReason = native && activity?.state === "uncertain" ? preparationFailureReason(native) : undefined;
-  const detail = native && attemptDetail(native);
+  const unverifiedInstall = native?.projectReadiness?.status === "interrupted" && !native.projectReadiness.application &&
+    native.projectReadiness.phases.some(p => p.id === "install" && p.status === "failed") &&
+    (activity?.state !== "uncertain" || !activity.scope?.workerNotSubmitted);
+  const preparationReason = native && activity?.state === "uncertain" && !unverifiedInstall ? preparationFailureReason(native) : undefined;
+  const detail = native && !unverifiedInstall ? attemptDetail(native) : undefined;
   const approvalReason = preparationReason ?? (recovered ? "Hermes confirmed this task after the original dispatch response was lost."
     : activity && "reason" in activity ? activity.reason : undefined);
   return { requestId, title, taskId, sessionId, base, revision, branch: native?.branch ?? null, nativeId: native?.native?.taskId ?? null,
@@ -528,7 +531,8 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
     return resolve(current.database);
   };
   let active: { database: string; store: OperationalStore } | undefined;
-  function view(store: OperationalStore, database: string, approvals: Map<string, ApprovalActivity>, scope?: WorkspaceId, preferredPlan?: string) {
+  function view(store: OperationalStore, database: string, approvals: Map<string, ApprovalActivity>,
+    scope?: WorkspaceId, preferredPlan?: string, taskId?: TaskId) {
     const selected = scope ? store.workspaces.requireSelected(scope) : store.workspaces.snapshot().selected;
     if (!selected) return { workspaceId: null, checkouts: [], profile: null, requests: [], availability: "workspace_required" };
     const id = selected.id;
@@ -536,7 +540,7 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
       ({ repositoryId, checkoutId, alias, path }))).slice(0, 100);
     const savedProfile = store.managerDelegations.profile(id);
     const profile = displayProfile(savedProfile);
-    const requests = store.managerDelegations.forWorkspace(id, true)
+    const requests = (taskId ? store.managerDelegations.individualForTask(id, taskId) : store.managerDelegations.forWorkspace(id, true))
       .map((record) => summarize(record, store, database, workflows, approvals.get(record.requestId)));
     const qualified = workers && savedProfile && workers.matches(savedProfile);
     const issue = qualified ? reportingIssue(savedProfile, workers, store, id) : undefined;
@@ -776,7 +780,7 @@ export function managerDelegationRoutesFromEnv(dependencies: DelegationDependenc
         const approvals = new Map(entries?.map((item) => [item.requestId, item]));
         verify();
         const preferredPlan = planned?.id ?? ("planId" in data ? data.planId : undefined);
-        const current = view(store, database, approvals, workspaceId, preferredPlan);
+        const current = view(store, database, approvals, workspaceId, preferredPlan, data.kind === "list" ? data.taskId : undefined);
         sendView(response, { ...current, ...(profileOnly && { checkouts: [], requests: [], collaborations: [] }),
           ...(choices?.length && { workflows: choices }),
           ...(resumeRequestId && { resumeRequestId }),
