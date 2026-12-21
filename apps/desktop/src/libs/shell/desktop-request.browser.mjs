@@ -12,6 +12,8 @@ function initialize(input) {
   window.isTauri = true;
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" } },
+    transformCallback(callback) { window.progress = callback; return 1; },
+    unregisterCallback() { delete window.progress; },
     async invoke(command, args) {
       if (command === "host_status") return { stage: "ready", nodeVersion: "24.22.3", deviceOperator: true };
       if (typeof input === "object" && (command === input.unlock || command === input.read)) {
@@ -46,7 +48,7 @@ function initialize(input) {
         if (input.kind === "begin") request.status = "running";
         if (input.kind === "decline") request.status = "declined";
         if (input.kind === "finish") {
-          request.status = "completed";
+          request.status = input.outcome === "verification_failed" ? "failed" : "completed";
           request.outcome = window.wrongOutcome ? "linux" : input.outcome;
           if (window.dropReceipt) {
             window.dropReceipt = false;
@@ -54,6 +56,22 @@ function initialize(input) {
           }
         }
         return { ...request };
+      }
+      if ((command === "read_reports" || command === "unlock_reports") && action === "export_report") {
+        return { days: 30, preferences: { collectionEnabled: true, retentionDays: 90, visibleMetrics: ["tokens"],
+          allowExport: true, allowClearHistory: false }, buckets: [{ day: "2026-03-01", metrics: { tokens: 22 } }] };
+      }
+      if (command === "check_desktop_update") {
+        ops.push(command);
+        const installedVersion = "0.1.1-preview.8.1", executableSha256 = "1".repeat(64);
+        if (window.mode === "unsupported") return { state: "unsupported", target: null, installedVersion, executableSha256 };
+        return { installedVersion, executableSha256, state: "available",
+          target: { version: "0.1.1-preview.9.1", revision: "a".repeat(40), installerSha256: "2".repeat(64) } };
+      }
+      if (command === "update_desktop") {
+        ops.push({ kind: "install", expected: args.expected });
+        if (window.mode === "verification") throw { code: "denied", message: "private details" };
+        return { version: "0.1.1-preview.8.1" };
       }
       if (command === "hermes_recovery") {
         ops.push(args.approved ? "installed" : "checked");
@@ -70,6 +88,71 @@ function initialize(input) {
 }
 
 const mobile = { width: 390, height: 844 };
+test("a local report download requires a separate click and shares no report data", async t => {
+  const page = await open(t, mobile, "desktop-report-export", "#/overview", { initialize, initializeArg: "export_report" });
+  await page.locator("praxis-desktop-request").getByRole("button", { name: "Open Reports" }).click();
+  const button = page.getByRole("button", { name: "Export JSON" });
+  await button.waitFor();
+  assert.deepEqual(await page.evaluate(() => window.nativeOperations), []);
+  const download = page.waitForEvent("download");
+  await button.click();
+  const file = await download;
+  assert.equal(file.suggestedFilename(), "praxis-report.json");
+  await page.waitForFunction(() => window.nativeOperations.some(op => op.kind === "finish"));
+  const events = await page.evaluate(() => window.nativeOperations);
+  assert.deepEqual(events.map(x => x.kind), ["begin", "finish"]);
+  assert.equal(events.at(-1).outcome, "download_requested");
+  assert.doesNotMatch(JSON.stringify(events), /tokens|preferences|buckets|filename|praxis-report/);
+});
+
+test("an update requires a visible exact preview, a second click and a live request", async t => {
+  const page = await open(t, { width: 360, height: 620 }, "desktop-preview", "#/overview",
+    { initialize, initializeArg: "update_desktop" });
+  const panel = page.locator("praxis-desktop-request");
+  await panel.getByRole("button", { name: "Review update" }).click({ timeout: 5000 });
+  const confirm = panel.getByRole("button", { name: "Install 0.1.1-preview.9.1 and restart" });
+  await confirm.waitFor({ timeout: 3000 });
+  assert.deepEqual(await page.evaluate(() => window.nativeOperations), ["check_desktop_update"]);
+  const copy = await panel.innerText();
+  assert.match(copy, /0\.1\.1-preview\.8\.1/);
+  assert.match(copy, /a{40}/);
+  assert.match(copy, /2{64}/);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await capture(page, "update-consent-360");
+  await confirm.click();
+  await page.waitForFunction(() => window.nativeOperations.some(op => op.kind === "finish"), undefined, { timeout: 3000 });
+  const ops = await page.evaluate(() => window.nativeOperations);
+  assert.deepEqual(ops.map(op => op.kind ?? op), ["check_desktop_update", "begin", "install", "finish"]);
+  assert.deepEqual(ops[2].expected, ops[1].update.target);
+  assert.equal(ops.at(-1).outcome, "installer_started");
+  assert.doesNotMatch(await panel.innerText(), /up to date|successfully installed/i);
+});
+
+for (const mode of ["decline", "revoked", "inspect", "unsupported", "verification"]) {
+  test("desktop update " + mode + " never reports an unconfirmed installation", async t => {
+    const page = await open(t, mobile, "desktop-update-" + mode, "#/overview",
+      { initialize, initializeArg: mode === "inspect" ? "check_desktop_update" : "update_desktop" });
+    const panel = page.locator("praxis-desktop-request");
+    await page.evaluate(value => { window.mode = value; }, mode);
+    await panel.getByRole("button", { name: mode === "inspect" ? "Check for updates" : "Review update" }).click({ timeout: 3500 });
+    if (mode === "decline") {
+      await panel.getByText(/Install 0\.1/).waitFor({ timeout: 3000 });
+      await panel.getByRole("button", { name: "Decline request" }).click();
+    } else if (mode === "revoked" || mode === "verification") {
+      await page.evaluate(() => { window.refuseClaim = window.mode === "revoked"; });
+      await panel.getByText(/Install 0\.1/).click({ timeout: 3000 });
+    }
+    await page.waitForFunction(() => window.nativeOperations.some(op => op.kind ===
+      (window.mode === "decline" ? "decline" : window.mode === "revoked" ? "begin" : "finish")), undefined, { timeout: 3000 });
+    const ops = await page.evaluate(() => window.nativeOperations);
+    assert.equal(ops.filter(op => op.kind === "install").length, mode === "verification" ? 1 : 0);
+    if (mode === "inspect") assert.equal(ops.at(-1).outcome, "available");
+    if (mode === "unsupported") assert.equal(ops.at(-1).outcome, "unsupported");
+    if (mode === "verification") assert.equal(ops.at(-1).outcome, "verification_failed");
+    assert.doesNotMatch(await panel.innerText(), /private|successfully installed|up to date/i);
+  });
+}
+
 test("a manual desktop before operator unlock has no outage or misleading retry", async t => {
   const page = await open(t, { width: 360, height: 620 }, "desktop-locked", "#/overview",
     { initialize, initializeArg: "locked_queue" });

@@ -458,6 +458,9 @@ test("paired desktop review ties each local action and readback to a grant and c
   const native = input => f.store.desktopRequests.exchange({ ...data, workspaceId: f.workspaceId, ...input }, f.workspaceId, "operator", true);
   assert.equal((await read.send(submit)).status, 403);
   assert.equal((await a.send({ ...submit, action: "apply_setup" })).status, 403);
+  for (const action of ["check_desktop_update", "update_desktop", "export_report"]) {
+    assert.equal((await a.send({ ...submit, action })).status, 403);
+  }
   assert.equal((await a.send({ ...submit, workspaceId: "workspace_other" })).status, 403);
   assert.equal((await a.send({ ...submit, path: "private" })).status, 400);
   assert.equal((await a.send({ ...submit, operation: "begin", claimId: randomUUID() })).status, 400);
