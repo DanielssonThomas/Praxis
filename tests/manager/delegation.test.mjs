@@ -1179,6 +1179,32 @@ test("paired live questions release an undecided reply to the operator when the 
   assert.equal(sends(), 1);
 });
 
+test("paired live questions never retry an approved answer with a missing native receipt", async t => {
+  const { f, owner, reviewer, answer, page } = await pairedQuestion(t, 3);
+  let attempts = 0;
+  f.board.triageOwner.appendMessage = async (_admission, authorize) => {
+    authorize();
+    attempts++;
+    return { uncertain: "Reconcile the same operation before another admission." };
+  };
+  const { requestId } = await owner.send(answer);
+  const review = await reviewer.send({ kind: "inspect", requestId });
+  const approve = { kind: "decide", requestId, approvalId: review.approvalId, decision: "approve" };
+  const result = await reviewer.send(approve);
+  assert.notEqual(result.state, "resolved");
+  assert.equal(attempts, 1);
+  await owner.connect();
+  assert.equal((await owner.send({ kind: "follow", requestId })).delivery, "unresolved");
+  assert.equal((await owner.send(page)).questions[0].delivery, "unresolved");
+  assert.equal((await owner.send(answer)).requestId, requestId);
+  assert.equal((await owner.send({ ...answer, submissionId: randomUUID() })).status, 409);
+  assert.equal((await reviewer.send(approve)).status, 409);
+  assert.equal((await f.admin({ ...owner.input, grant: null })).status, 200);
+  const replacement = { ...answer, workspaceId: f.workspaceId, submissionId: randomUUID() };
+  assert.equal((await f.request(replacement)).status, 409);
+  assert.equal(attempts, 1);
+});
+
 test("paired live questions keep a delivered reply reserved after losing access", async t => {
   const { f, owner, reviewer, answer, sends } = await pairedQuestion(t);
   const { requestId } = await owner.send(answer);
