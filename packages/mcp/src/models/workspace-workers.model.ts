@@ -6,15 +6,21 @@ export type Worktree = WorkerWorktreeRecord;
 
 export type Board = { home: string; slug: string; identity: string };
 
+type NativeStage = "triage" | "todo" | "ready" | "running" | "scheduled" | "blocked" | "review" | "done" | "archived" | "unknown";
+
 export type WorkspaceWorkerSummary = Pick<Worktree, "dispatch" | "retention"> & {
   requestId: EventId;
-  stage: Worktree["dispatch"] | "preparing" | "prepared" | "never_submitted";
+  stage: NativeStage | Worktree["dispatch"] | "preparing" | "prepared" | "never_submitted";
   taskId: TaskId;
   sessionId: SessionId;
   name: ReturnType<OperationalStore["workerName"]>;
   ticket: ReturnType<OperationalStore["linkedTaskIssue"]>;
   cardId: string | undefined;
-  nativeAvailability?: "unavailable";
+  nativeAvailability: "observed" | "unavailable";
+  runId?: string;
+  observedAt?: string;
+  verification?: NonNullable<Worktree["result"]>["status"];
+  nextAction?: string;
 };
 
 export type WorkspaceWorkerAction = Pick<Worktree, "preparation" | "dispatch"> & {
@@ -31,7 +37,7 @@ export type WorkspaceWorkerRuntime = {
   board: string;
   provenance: "observed";
   observedAt: string;
-  status: string;
+  status: NativeStage;
   runId: string | undefined;
   history: NonNullable<NativeWorktreeObservation["attempts"]>;
   blocker: WorkspaceWorkerBlocker | undefined;

@@ -15,7 +15,7 @@ export class ActivityCardMolecule {
   readonly inspectRequested = output<string>();
   readonly reviewRequested = output<HTMLButtonElement>();
 
-  protected readonly title = computed(() => activityActionLabel(this.card().action.kind));
+  protected readonly title = computed(() => activityActionLabel(this.card().action.kind, this.card()));
   protected readonly operation = computed(() => activityOperation(this.card()));
   private readonly reviewButton = viewChild.required("reviewButton", { read: ElementRef<HTMLButtonElement> });
 

@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { initializeMcpClients, McpClients } from "./mcp-clients.js";
+export type { McpClient, McpClientAudit, McpClientGrant, McpClientNote, McpPermission } from "./mcp-clients.js";
 export { fenceIdleManagedMcpOperations } from "./managed-mcp-upgrade.js";
 import { DailyPlanReservations, initializeDailyPlanReservations } from './daily-plan-reservations.js';
 import { DailyPlanJournal, initializeDailyPlanJournal } from "./daily-plan-journal.js";
@@ -175,6 +177,15 @@ function initialize(database: DatabaseSync): void {
 export class OperationalStore {
   readonly #database: DatabaseSync;
   readonly management: ManagementQueue;
+  #mcpClients?: McpClients;
+  get mcpClients(): McpClients {
+    if (!this.#mcpClients) {
+      const workspaces = this.workspaces;
+      this.#transaction(() => initializeMcpClients(this.#database));
+      this.#mcpClients = new McpClients(this.#database, fn => this.#transaction(fn), id => workspaces.requireSelected(id));
+    }
+    return this.#mcpClients;
+  }
   #dailyPlanReservations?: DailyPlanReservations;
   #dailyPlanJournal?: DailyPlanJournal;
   get dailyPlanJournal(): DailyPlanJournal {

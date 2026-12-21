@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 
 const CHECK_INTERVAL: Duration = Duration::from_millis(80);
 const STARTUP_LIMIT: Duration = Duration::from_secs(8);
+// Two bounded owner proofs, a replacement probe and ordinary host initialization.
+const UPGRADE_LIMIT: Duration = Duration::from_secs(45);
+const UPGRADE_NOTICE: &str = "Praxis is restoring a verified managed MCP service.\n";
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 const READINESS_PREFIX: &str = "Praxis at http://127.0.0.1:";
 
@@ -84,11 +87,12 @@ fn launch(root: &Path, setup_data: &Path, publish: &impl Fn(LaunchStatus)) -> Op
     }
 }
 
-type Readiness = Result<SocketAddrV4, HostFailureCause>;
+type Readiness = Result<Option<SocketAddrV4>, HostFailureCause>;
 
 struct OwnedHost {
     child: Child,
     started: Instant,
+    startup_limit: Duration,
     readiness: Option<Receiver<Readiness>>,
 }
 
@@ -144,18 +148,26 @@ impl OwnedHost {
                 let Some(output) = output else { return };
                 let mut output = BufReader::new(output);
                 let mut line = String::new();
-                let parsed = output
-                    .by_ref()
-                    .take(128)
-                    .read_line(&mut line)
-                    .ok()
-                    .and_then(|_| parse_readiness(&line));
-                let _ = send.send(parsed.ok_or(HostFailureCause::Readiness));
+                let mut read = || {
+                    line.clear();
+                    output.by_ref().take(128).read_line(&mut line).ok()?;
+                    Some(line.clone())
+                };
+                let first = read();
+                let address = if first.as_deref() == Some(UPGRADE_NOTICE) {
+                    let _ = send.send(Ok(None));
+                    read()
+                } else {
+                    first
+                };
+                let parsed = address.as_deref().and_then(parse_readiness);
+                let _ = send.send(parsed.map(Some).ok_or(HostFailureCause::Readiness));
                 let _ = io::copy(&mut output, &mut io::sink());
             });
         let owned = Self {
             child,
             started: Instant::now(),
+            startup_limit: STARTUP_LIMIT,
             readiness: Some(receive),
         };
         if reader.is_err() {
@@ -179,11 +191,15 @@ impl OwnedHost {
             return Ok(None);
         };
         match readiness.try_recv() {
-            Ok(Ok(address)) => {
+            Ok(Ok(None)) => {
+                self.startup_limit = UPGRADE_LIMIT;
+                Ok(None)
+            }
+            Ok(Ok(Some(address))) => {
                 self.readiness = None;
                 Ok(Some(address))
             }
-            Err(TryRecvError::Empty) if self.started.elapsed() < STARTUP_LIMIT => Ok(None),
+            Err(TryRecvError::Empty) if self.started.elapsed() < self.startup_limit => Ok(None),
             Err(TryRecvError::Empty) => Err(HostFailureCause::Timeout),
             // EOF can precede process termination. Keep polling for the real exit status.
             Ok(Err(_)) | Err(TryRecvError::Disconnected)
@@ -288,6 +304,7 @@ mod tests {
         let mut owned = OwnedHost {
             child,
             started: Instant::now(),
+            startup_limit: STARTUP_LIMIT,
             readiness: if ready { None } else { Some(receive) },
         };
         let message = owned.check().expect_err("exit must be reported");
@@ -313,6 +330,26 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn a_verified_upgrade_can_signal_progress_before_the_real_address() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "echo 'Praxis is restoring a verified managed MCP service.'; echo 'Praxis at http://127.0.0.1:1234/'; read -r reply"]);
+        let mut host = OwnedHost::start_child(&mut command).unwrap();
+        let address = loop {
+            match host.check() {
+                Ok(Some(address)) => break Some(address),
+                Ok(None) if host.started.elapsed() < Duration::from_secs(2) => {
+                    thread::sleep(CHECK_INTERVAL)
+                }
+                _ => break None,
+            }
+        };
+        assert_eq!(host.startup_limit, UPGRADE_LIMIT);
+        host.stop();
+        assert_eq!(address, Some(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 1234)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn an_owned_child_without_a_readiness_reply_times_out() {
         let child = Command::new("sh")
             .args(["-c", "read -r reply"])
@@ -323,6 +360,7 @@ mod tests {
         let mut owned = OwnedHost {
             child,
             started: Instant::now() - STARTUP_LIMIT,
+            startup_limit: STARTUP_LIMIT,
             readiness: Some(receive),
         };
         let result = owned.check();

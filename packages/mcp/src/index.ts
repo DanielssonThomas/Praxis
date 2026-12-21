@@ -424,7 +424,7 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
       return workspaceId ? { workspaceId, questions: questionAccess(workspaceId) } : { selectionRequired: true };
     }));
     mcp.registerTool("list_workspace_workers", {
-      description: "Find approved workers newest request first. Check admissions for approvals without a confirmed reservation. Compare request IDs, never infer a verdict from completion. Keep the same view and continue with nextOffset even after an empty page.",
+      description: "Find approved workers newest first. Check admissions for approvals without reservations. Use observed stage and runId for native status. Dispatch is a receipt. Check unknown or missing evidence with inspect_workspace_worker. Verification does not imply review approval. Keep the same view and continue with nextOffset even after an empty page.",
       inputSchema: z.strictObject({ offset: z.int().nonnegative().optional(), view: z.enum(["active", "history"]).default("active") }),
       annotations: { readOnlyHint: true },
     }, ({ offset, view }) => answer(() => {

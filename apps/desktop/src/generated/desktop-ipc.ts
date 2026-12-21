@@ -127,6 +127,7 @@ export type ActivityCard_Deserialize = {
 	actorId: string,
 	action: ActivityAction,
 	targetName?: string | null,
+	delegationRuntime?: ActivityDelegationRuntime | null,
 	heldTicket?: ActivityHeldTicketReview_Deserialize | null,
 	questionReview?: ActivityQuestionReview_Deserialize | null,
 	scope?: ActivityBoundScope_Deserialize | null,
@@ -140,6 +141,7 @@ export type ActivityCard_Serialize = {
 	actorId: string,
 	action: ActivityAction,
 	targetName?: string,
+	delegationRuntime?: ActivityDelegationRuntime,
 	heldTicket?: ActivityHeldTicketReview_Serialize,
 	questionReview?: ActivityQuestionReview_Serialize,
 	scope?: ActivityBoundScope_Serialize,
@@ -153,6 +155,8 @@ export type ActivityDailyPlanReview = {
 	ceiling: string,
 	resources: string[],
 };
+
+export type ActivityDelegationRuntime = "codex" | "hermes";
 
 export type ActivityEstimate = {
 	currency: string,
@@ -954,6 +958,7 @@ export type HostStatus_Deserialize = {
 	stage: HostStage,
 	nodeVersion?: string | null,
 	managerConnection?: ManagerConnection | null,
+	managerRecovery?: ManagerRecovery | null,
 	deviceOperator?: boolean | null,
 	workspaceEnrollmentPending?: boolean | null,
 	retryAfterMs?: number | null,
@@ -963,6 +968,7 @@ export type HostStatus_Serialize = {
 	stage: HostStage,
 	nodeVersion: string | null,
 	managerConnection?: ManagerConnection,
+	managerRecovery?: ManagerRecovery,
 	deviceOperator?: boolean,
 	workspaceEnrollmentPending?: boolean,
 	retryAfterMs?: number,
@@ -2010,6 +2016,8 @@ export type ManagerPreferences_Serialize = {
 	profile: string,
 	model: string | null,
 };
+
+export type ManagerRecovery = "previous" | "unverified" | "reopen" | "repair" | "pending";
 
 export type ManagerResource = ManagerResource_Serialize | ManagerResource_Deserialize;
 

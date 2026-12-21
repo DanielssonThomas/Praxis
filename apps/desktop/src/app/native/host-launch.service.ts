@@ -3,6 +3,13 @@ import { DOCUMENT } from "@angular/common";
 import { DesktopBridge, type ManagerConnection } from "./desktop-bridge.service";
 
 const HEALTH_CHECK_INTERVAL_MS = 3_000;
+const recoveryMessage = {
+  previous: "An earlier Manager service is still running. Let active jobs finish, then close and reopen Praxis.",
+  unverified: "Praxis could not verify the Manager service. Check System health before restarting. Leave other processes running.",
+  reopen: "The Manager service did not start. Close and reopen Praxis. If it still fails, check System health.",
+  repair: "The Manager service files could not be verified. Check the Praxis installation before trying again.",
+  pending: "A Manager or dispatcher change is pending. Finish the reviewed change before reconnecting.",
+};
 
 @Injectable({ providedIn: "root" })
 export class HostLaunchService {
@@ -12,6 +19,7 @@ export class HostLaunchService {
   readonly status = signal<string | null>("Starting the local Praxis host.");
   readonly runtimeVersion = signal<string | null>(null);
   readonly managerConnection = signal<ManagerConnection | null>(this.native ? null : "unconfigured");
+  readonly managerRecovery = signal<string | null>(null);
   readonly deviceOperator = signal(false);
   readonly workspaceEnrollmentPending = signal(false);
   readonly canRetry = signal(false);
@@ -60,6 +68,7 @@ export class HostLaunchService {
   confirmSetupConnection(): void {
     this.statusRevision += 1;
     this.status.set(null);
+    this.managerRecovery.set(null);
     this.managerConnection.set("connected");
   }
 
@@ -85,6 +94,9 @@ export class HostLaunchService {
       const starting = result.data.stage === "starting";
       this.status.set(starting ? "Starting the local Praxis host." : null);
       this.runtimeVersion.set(result.data.nodeVersion);
+      const recovery = result.data.managerRecovery;
+      this.managerRecovery.set(!starting && result.data.managerConnection === "unavailable" && recovery
+        ? recoveryMessage[recovery] : null);
       this.deviceOperator.set(result.data.deviceOperator === true);
       if (!starting) {
         this.workspaceEnrollmentPending.set(result.data.workspaceEnrollmentPending === true);
@@ -105,6 +117,7 @@ export class HostLaunchService {
   }
 
   private reportFailure(message: string): void {
+    this.managerRecovery.set(null);
     this.status.set(message);
     this.runtimeVersion.set(null);
     this.managerConnection.set("unavailable");
