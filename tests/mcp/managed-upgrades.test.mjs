@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
+import { registerHooks } from "node:module";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createConnection } from "node:net";
@@ -75,6 +76,84 @@ test("desktop restoration refuses current Manager readiness from a legacy MCP li
   assert.ok(restored, "The fixture must reach the normal desktop restoration path.");
   assert.equal(await restored.ready(), false, "A legacy server name cannot attest the loaded managed package.");
   assert.equal(await readFile(authorityPath, "utf8"), authority);
+  assert.equal(restored.managerRecovery?.(), "unverified");
+});
+
+test("desktop recovery releases the operational writer before returning to the HTTP host", async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-mcp-barrier-")));
+  const previous = { ...process.env };
+  const clean = () => {
+    for (const key of Object.keys(process.env)) if (key.startsWith("PRAXIS_")) delete process.env[key];
+  };
+  clean();
+  t.after(async () => {
+    clean();
+    Object.assign(process.env, previous);
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const settings = defaultSettings();
+  settings.policy.axiomEnabled = false;
+  process.env.PRAXIS_CONFIG_FILE = join(root, "settings.json");
+  await writeFile(process.env.PRAXIS_CONFIG_FILE, JSON.stringify(settings));
+  await mkdir(managerHome(root));
+  await writeFile(join(managerHome(root), "config.yaml"), "kanban:\n  auto_decompose: false\n");
+  const state = { ...await newConnection(process.execPath, "praxis-manager", false),
+    prepared: true, installWorker: false, managerModelReady: true };
+  let gatewayProbes = 0;
+  state.manager.port = await listen(t, (_request, response) => {
+    gatewayProbes++;
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+      platform: "hermes-agent", auth: { type: "bearer", required: true }, features: { run_submission: true },
+    }));
+  });
+  await writeFile(join(root, "connection.json"), JSON.stringify(state));
+  await writeAuthority(root, state);
+  const path = join(root, "operations.sqlite");
+  new OperationalStore(path).close();
+  const actual = pathToFileURL(resolve("scripts/desktop/setup-mcp.mjs")).href;
+  const fixture = `
+    import { DatabaseSync } from 'node:sqlite';
+    import { join } from 'node:path';
+    export * from ${JSON.stringify(actual)};
+    export const managedMcpPackage = async () => ({ build: "a".repeat(64) });
+    let attempts = 0;
+    export const observeManagedMcp = async () => attempts > 1 ? { state: "current" } : { state: "stale", evidence: { pid: 123 } };
+    export async function withManagedMcpStartup(home) {
+      const writer = new DatabaseSync(join(home, "operations.sqlite"));
+      try {
+        writer.exec('BEGIN IMMEDIATE');
+        await new Promise(resolve => setTimeout(resolve, 200));
+        return ++attempts > 1;
+      } finally { writer.close(); }
+    }
+  `;
+  const source = pathToFileURL(resolve("scripts/desktop/setup-runtime.mjs")).href + "?writer-test";
+  const hook = registerHooks({ resolve(specifier, context, next) {
+    if (context.parentURL === source && specifier === "./setup-mcp.mjs") {
+      return { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(fixture) };
+    }
+    return next(specifier, context);
+  } });
+  let restore;
+  try { ({ restoreDesktopConnection: restore } = await import(source)); }
+  finally { hook.deregister(); }
+  let upgrades = 0;
+  const restored = await restore(root, undefined, () => upgrades++);
+  const writer = new DatabaseSync(path, { timeout: 0 });
+  try {
+    assert.doesNotThrow(() => writer.exec("BEGIN IMMEDIATE"), "The host observed a live service retirement fence.");
+    assert.equal(upgrades, 1);
+    assert.equal(await restored.ready(), false);
+    assert.equal(restored.managerRecovery(), "previous");
+    assert.equal(gatewayProbes, 0);
+  } finally { writer.close(); }
+  clean();
+  process.env.PRAXIS_CONFIG_FILE = join(root, "settings.json");
+  const recovered = await restore(root, undefined, () => upgrades++);
+  assert.equal(upgrades, 2);
+  assert.equal(await recovered.ready(), true);
+  assert.equal(recovered.managerRecovery(), undefined);
+  await until(() => gatewayProbes > 0, "Restoration skipped the Manager gateway after the verified replacement.", 2_000);
 });
 
 async function packagedEntry(t, directory, firstBuild) {

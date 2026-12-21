@@ -45,6 +45,7 @@ const desktopConnection: {
   workspaceManager?: ManagerWorkspaceAccess;
   activation?: ManagedManagerActivation & { publishedSharedSuccessor?: ProveSharedManagerReview };
   ready(): Promise<boolean>;
+  managerRecovery(): "previous" | "unverified" | "reopen" | "repair" | "pending" | undefined;
   readManagerContext(sessionId: string): Promise<unknown>;
   readManagerSkills(): Promise<unknown>;
   renderManagerSkill: RenderManagerSkill;
@@ -54,7 +55,8 @@ const desktopConnection: {
   reviewedWorkerRuntime?(): ReviewedWorkerRuntime | null | undefined;
 } | undefined = desktopLaunch && process.env.PRAXIS_MANAGED_HOME
   ? await import(new URL("../../setup/desktop/setup-runtime.mjs", import.meta.url).href)
-    .then(({ restoreDesktopConnection }) => restoreDesktopConnection(process.env.PRAXIS_MANAGED_HOME, mirrorChanges))
+    .then(({ restoreDesktopConnection }) => restoreDesktopConnection(process.env.PRAXIS_MANAGED_HOME, mirrorChanges,
+      () => console.log("Praxis is restoring a verified managed MCP service.")))
     .catch(() => undefined)
   : undefined;
 const port = Number(process.env.PRAXIS_PORT ?? 3210);
@@ -203,8 +205,9 @@ const assets = new Map([
 ]);
 
 async function managerStatus() {
-  const connection = await managerForeground.connection();
-  return connection === "connected" && desktopConnection && !await desktopConnection.ready() ? "unavailable" : connection;
+  // Service ownership can change even while the named Manager gateway is offline.
+  const [connection, ready] = await Promise.all([managerForeground.connection(), desktopConnection?.ready()]);
+  return connection === "connected" && ready === false ? "unavailable" : connection;
 }
 
 const systemHealth = desktopLaunch && desktopSystemHealth({
@@ -235,6 +238,7 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
       "Cache-Control": "no-store",
     }).end(JSON.stringify({
       protocolVersion: 1, nodeVersion: process.versions.node, managerConnection,
+      ...(managerConnection === "unavailable" && { managerRecovery: desktopConnection?.managerRecovery() }),
       ...(desktopConnection ? { deviceOperator: true } : {}),
       ...(enrollment === undefined ? {} : { workspaceEnrollmentPending: enrollment }),
     }));
