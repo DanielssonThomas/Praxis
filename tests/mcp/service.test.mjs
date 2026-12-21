@@ -411,6 +411,35 @@ test("the selected Manager can inspect a live managed question without owning th
   assert.equal((await call(reporter, "report_worker", { ...input, submissionId: "event_no_longer_active" })).isError, true);
 });
 
+test("typed worker review requires a current managed result and cannot contradict the first verdict", async t => {
+  const credential = "managed-review-only-reservation-fixture";
+  const requestId = "event_prepared_verdict";
+  const proof = { workspaceId: "workspace_review", requestId, workerId: "worker_typed_verdict",
+    boardIdentity: "a".repeat(64), card: "t_1122aabb", run: 42, claim: "b".repeat(64) };
+  let live = true;
+  const { connect, store, database } = await fixture(t, undefined, { managedReporting: true,
+    managedQuestions: { bind: () => live ? proof : undefined } });
+  assert.ok(store.workerWorktrees.reserve({ schemaVersion: 1, id: proof.workerId, requestId,
+    taskId: otherTask.id, sessionId: otherSession.id, path: join(dirname(database), "review"), preparation: "ready", dispatch: "unsubmitted" }));
+  assert.ok(store.workerWorktrees.reserveReporting(requestId, "fixture", digest(credential)));
+  store.workerWorktrees.advance(store.workerWorktrees.find(proof.workerId), { dispatch: "queued" });
+  const reporter = await connect(credential), unrelated = await connect(observerToken);
+  const input = { ...report({ sessionId: otherSession.id, phase: "result", submissionId: "event_review", message: "Worker result." }),
+    reviewVerdict: "request_changes" };
+  const submit = (changes = {}) => call(reporter, "report_worker", { ...input, ...changes });
+  for (const changes of [{ phase: "progress" }, { phase: "question" }, { reviewVerdict: "merge" },
+    { reviewScope: proof }, { sessionId: session.id }]) assert.ok((await submit(changes)).isError);
+  assert.ok((await call(unrelated, "report_worker", input)).isError);
+  const result = (await submit()).structuredContent;
+  assert.equal(result?.write, "inserted");
+  assert.equal(result.event.details.reviewVerdict, "request_changes");
+  assert.deepEqual(result.event.details.reviewScope, proof);
+  assert.equal((await submit()).structuredContent.write, "duplicate");
+  assert.ok((await submit({ submissionId: "event_different", reviewVerdict: "approve" })).isError);
+  live = false;
+  assert.ok((await submit({ submissionId: "event_stale" })).isError);
+});
+
 test("read-only clients page recorded worker reports for the exact granted attempt", async (t) => {
   const sessionOnlyToken = "fixture-session-only-token-long-enough";
   const { connect, store, database } = await fixture(t, undefined, { additionalGrants: [{

@@ -54,6 +54,23 @@ test("only a confirmed preparation deadline is reported without changing ownersh
   assert.equal(preparationFailure(ready).code, undefined);
 });
 
+test("a tool interruption cannot imply a timeout without matching retained evidence", async () => {
+  const detail = "The preparation tool timed out. Its process family is unverified. The checkout and temporary files were retained.";
+  const ready = { status: "interrupted", detail, phases: [{ id: "install", status: "failed", detail }] };
+  const record = { dispatch: "unsubmitted", preparation: "interrupted", projectReadiness: ready };
+  assert.match(preparationFailureReason(record), /not been submitted.*install.*timed out.*unverified.*check.*fresh checkout/i);
+  assert.equal(preparationFailure(ready).code, undefined);
+  ready.phases[0].id = "browser";
+  assert.match(preparationFailureReason(record), /browser.*timed out/i);
+  ready.phases[0].detail += " private";
+  assert.doesNotMatch(preparationFailureReason(record), /timed out|private/i);
+  ready.detail = ready.phases[0].detail;
+  assert.doesNotMatch(preparationFailureReason(record), /timed out|private/i);
+  ready.detail = ready.phases[0].detail = detail;
+  record.native = { runId: "7" };
+  assert.equal(preparationFailureReason(record), undefined);
+});
+
 test("verification checks the parent budget before sending verify", async () => {
   const commands = [];
   const exhausted = new Error("parent exhausted");

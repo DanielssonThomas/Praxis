@@ -61,14 +61,14 @@ export async function qualifiedWorkerBrowsers(checkout: string, browsers: string
 }
 
 export async function prepareBrowsers(checkout: string, workspaceCache: string, browsers: string[],
-  environment: NodeJS.ProcessEnv, authorize: () => Promise<void>, budget: (maximum: number) => number, headlessChromium = false) {
+  environment: NodeJS.ProcessEnv, authorize: () => Promise<void>, budget: (maximum?: number) => number, headlessChromium = false) {
   const plan = await browserPlan(checkout, browsers, headlessChromium);
   if (!plan) return false;
   const { cli, key, included } = plan;
   return withDownloadStore(workspaceCache, key, async (downloads) => {
     const env = { ...environment, PLAYWRIGHT_BROWSERS_PATH: downloads, PLAYWRIGHT_SKIP_BROWSER_GC: "1" };
     await authorize();
-    if (!(await runTool(cli, ["install", ...(headlessChromium ? ["--only-shell"] : []), ...included], checkout, env, budget(85_000))).ok) return false;
+    if (!(await runTool(cli, ["install", ...(headlessChromium ? ["--only-shell"] : []), ...included], checkout, env, budget())).ok) return false;
     await authorize();
     if (!(await runTool("-e", [launch, join(dirname(cli), "index.js"), ...included], checkout, env, budget(18_000))).ok) return false;
     // Playwright's link receipts contain the location of the local client package.
@@ -80,6 +80,7 @@ export async function prepareBrowsers(checkout: string, workspaceCache: string, 
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     await cp(downloads, target, { recursive: true, force: false, errorOnExist: true });
     await writeFile(join(target, browserReceipt), key, { flag: "wx" });
+    budget();
     return true;
   }, { publish: (completed) => completed, waitMs: budget(45_000) });
 }

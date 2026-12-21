@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { EventId, WorkspaceId } from "@praxis/contracts";
+import type { EventId, TaskId, WorkspaceId } from "@praxis/contracts";
 import type { PreparedWorkerProfile, ManagedDelegation } from "./models/manager-delegations.model.js";
 export type {
   PreparedWorkerProfile,
@@ -44,6 +44,14 @@ export class ManagerDelegations {
   request(requestId: EventId): ManagedDelegation | undefined {
     const row = this.database.prepare("SELECT payload FROM manager_delegation WHERE request_id = ?").get(requestId);
     if (row) return JSON.parse(String(row.payload)) as ManagedDelegation;
+  }
+
+  individualForTask(workspaceId: WorkspaceId, taskId: TaskId): ManagedDelegation[] {
+    const row = this.database.prepare(`SELECT payload FROM manager_delegation
+      WHERE task_id=? AND workspace_id=? AND json_extract(payload,'$.collaboration') IS NULL
+        AND workspace_id=json_extract(payload,'$.workspaceId') AND task_id=json_extract(payload,'$.taskId')
+        AND request_id=json_extract(payload,'$.requestId')`).get(taskId, workspaceId);
+    return row ? [JSON.parse(String(row.payload)) as ManagedDelegation] : [];
   }
 
   forWorkspace(workspaceId: WorkspaceId, individualOnly = false): ManagedDelegation[] {

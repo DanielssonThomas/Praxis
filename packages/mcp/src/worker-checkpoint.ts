@@ -18,6 +18,7 @@ function anchor(path: string) {
   plain(path); const s = lstatSync(path,{bigint:true}); assert(s.ino);
   return hash([s.dev,s.ino,s.birthtimeNs].join('/'));
 }
+export { anchor as workerDirectoryAnchor };
 function bytes(path: string, limit: number) {
   const s = lstatSync(path,{bigint:true}); assert(s.isFile() && s.nlink === 1n && s.size <= BigInt(limit));
   const fd = openSync(path,'r');

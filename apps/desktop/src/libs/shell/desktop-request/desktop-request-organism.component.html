@@ -4,14 +4,27 @@
     <div>
       <span class="context">MCP request · {{ request.actor === "operator" ? "Local operator" : request.actor }} · {{ request.submissionId.slice(0, 8) }}</span>
       <strong>{{ copy[0] }}</strong>
-      <p>{{ copy[1] }}</p>
-      @if (review.selection()) {
-        <p role="status">{{ accessNote() ?? (copy[4] ? "Already " + copy[4] + "? Check current access to confirm." : "Waiting for your action here. You can still decline.") }}</p>
+      @if (inspection(); as current) {
+        @if (current.target; as target) {
+          <p>Installed {{ current.installedVersion }}. Update to {{ target.version }} and restart Praxis?</p>
+          <p>Save your work first. The desktop checks the signature and installer before starting.</p>
+          <p>Source revision <code>{{ target.revision }}</code></p>
+          <p>Installer SHA-256 <code>{{ target.installerSha256 }}</code></p>
+        }
+      } @else {
+        <p>{{ copy[1] }}</p>
+        @if (checkingUpdate()) {
+          <p role="status">Checking the installed build and preview…</p>
+        } @else if (review.selection()) {
+          <p role="status">{{ accessNote() ?? (copy[4] ? "Already " + copy[4] + "? Check current access to confirm." : "Waiting for your action here. You can still decline.") }}</p>
+        }
       }
     </div>
     <div class="buttons">
-      @if (!copy[4] || !destinationOpen()) {
-        <button type="button" class="primary" [disabled]="disabled() || review.busy()" (click)="reviewRequest()">{{ copy[2] }}</button>
+      @if (inspection()?.target; as target) {
+        <button type="button" class="primary" [disabled]="disabled() || review.busy()" (click)="install()">Install {{ target.version }} and restart</button>
+      } @else if (!copy[4] || !destinationOpen()) {
+        <button type="button" class="primary" [disabled]="disabled() || review.busy() || checkingUpdate()" (click)="reviewRequest()">{{ copy[2] }}</button>
       }
       @if (review.selection() && copy[4]) {
         <button type="button" [disabled]="disabled() || review.busy() || checking()" (click)="checkAccess()">Check current access</button>
@@ -23,10 +36,19 @@
     </div>
   </aside>
 }
-@if (review.message(); as notice) {
+@if (review.message() || review.previous()) {
   <div class="notice">
-    <span role="status">{{ notice }}</span>
+    <span role="status" aria-atomic="true">
+      @if (review.previous(); as previous) {
+        <strong>{{ info[previous.action][0] }} · {{ previous.submissionId.slice(0, 8) }}</strong>
+      }
+      {{ review.message() || "Waiting for the desktop result…" }}
+    </span>
     <button type="button" (click)="review.refresh(true)">{{ review.queueOffline() ? "Retry request check" : "Refresh" }}</button>
-    <button type="button" (click)="review.dismiss()">Dismiss</button>
+    @if (review.previous() && review.pending().length) {
+      <button type="button" [disabled]="review.busy() || disabled()" (click)="$event.detail < 2 && review.reviewNext()">Review next request</button>
+    } @else {
+      <button type="button" [disabled]="review.busy()" (click)="review.dismiss()">Dismiss</button>
+    }
   </div>
 }

@@ -8,6 +8,17 @@ async function config(file) {
   return JSON.parse(await readFile(new URL(file, directory), "utf8"));
 }
 
+test("the main window has both desktop update permissions", async () => {
+  const [capability, manifest] = await Promise.all([
+    config("capabilities/main.json"), readFile(new URL("build.rs", directory), "utf8"),
+  ]);
+  assert.deepEqual(capability.windows, ["main"]);
+  for (const command of ["check_desktop_update", "update_desktop"]) {
+    assert.ok(capability.permissions.includes("allow-" + command.replaceAll("_", "-")));
+    assert.ok(manifest.includes('"' + command + '"'));
+  }
+});
+
 test("only macOS opts into system window decorations", async () => {
   const [base, macos, windows] = await Promise.all([
     config("tauri.conf.json"),

@@ -65,12 +65,14 @@ export function operator(port, token, send = fetch, revalidate) {
         if (method === 'GET') {
           if (!attempt && response?.ok !== false && revalidate && ['workspaces', 'desktop/status'].includes(route) &&
               await revalidate().catch(() => false)) continue;
+          if (route === 'manager/turn')
+            throw new Failure('Manager history read failed. Reconnect to Praxis Desktop and reopen Manager without resending your last message.');
           throw new Failure(route + ' read failed. Reconnect to Praxis Desktop and check the selected workspace.');
         }
         if (route === 'activity/decision')
           throw new Failure('Decision outcome unconfirmed. Use activity/inspect with the original requestId. Do not send a second decision.');
         if (route === 'manager/turn' && body?.turnId && !body.intent) {
-          throw new Failure('Manager response unavailable. Use manager_turn_status with the original turn ID before retrying. Outcome unconfirmed.');
+          throw new Failure('Manager response unavailable. Use manager_turn_status with the original turn ID. Do not resubmit the prompt.');
         }
         throw new Failure(route + ' unavailable. Inspect current state before retrying. Outcome unconfirmed.');
       }
@@ -156,6 +158,10 @@ function healthCheck({ id, state, checkedAt, observedAt }) {
     if (id === 'repositories') return { ...check, evidence: 'More than 24 checkouts exceed the inspection limit.',
       nextAction: 'Review the registered repository and checkout selected for this assignment.' };
   }
+  if (state === 'unavailable' && ['workers', 'repositories', 'worktrees', 'approvals'].includes(id)) {
+    return { ...check, evidence: 'Praxis could not confirm availability for this workspace.',
+      nextAction: 'Check the selected workspace and refresh state before changing any settings.' };
+  }
   if (state === 'unavailable' && id === 'manager') return { ...check,
     evidence: 'The host could not confirm Manager connectivity during this check.',
     nextAction: 'Recheck the Manager connection and inspect existing turns before retrying.' };
@@ -205,7 +211,9 @@ async function snapshot(request) {
 async function follow(request, args) {
   const workspaceId = (await request('workspaces')).selected?.id ?? null;
   const warnings = [];
-  const manager = await request('manager/delegation', { kind: 'list' }).catch(e => { warnings.push(reason(e)); });
+  const manager = await request('manager/delegation', { kind: 'list',
+    ...(args.taskId && workspaceId && { workspaceId, taskId: args.taskId }),
+  }).catch(e => { warnings.push(reason(e)); });
   if (manager && manager.workspaceId !== workspaceId) throw new Failure('Workspace changed during Manager read.');
   const attempts = manager?.requests ?? [];
   if (!manager?.requests) warnings.push('Manager attempts unavailable. Terminal results may be missing.');
@@ -276,7 +284,7 @@ async function follow(request, args) {
       selected.push({ ...receipt(item), source: 'manager', taskId: item.taskId, sessionId: item.sessionId,
         status: item.stage, reason: item.attemptDetail?.slice(0, 900) ?? item.approvalReason?.slice(0, 360) ?? item.result?.detail?.slice(0, 360) });
     }
-    if (!selected.length) warnings.push('Task absent from Overview and recent Manager attempts. Check Activity.');
+    if (!selected.length) warnings.push('Task absent from Overview and individual Manager attempts. Check Activity.');
   }
   return { workspaceId, observedAt: new Date().toISOString(), status: warnings.length ? 'degraded' : 'observed',
     warnings: [...new Set(warnings)], sourceHealth, board: totals, workers: page(selected, args.offset, args.limit),
@@ -403,7 +411,8 @@ export function createServer(require, open = connectDesktop) {
   const localKey = randomBytes(32);
   register('desktop_request', 'Request desktop access, a local choice, a native check or setup. Inspect or cancel the same request. Supply the selected workspace (null before selection), action and one stable UUID. Keep files, sign-in and choices on the desktop. Navigation or host closure alone cannot confirm completion.',
     { workspaceId: workspaceId.nullable(), submissionId: z.uuid(), kind: z.enum(['request', 'status', 'cancel']),
-      action: z.enum(['host_diagnostics', 'export_system_health', 'retry_host', 'setup_environment', 'inspect_setup',
+      action: z.enum(['host_diagnostics', 'export_system_health', 'export_report', 'check_desktop_update', 'update_desktop',
+        'retry_host', 'setup_environment', 'inspect_setup',
         'pick_hermes_worker_destination', 'hermes_recovery', 'apply_setup', 'setup_model_catalog',
         'test_setup_connection', 'setup_codex_sign_in', 'open_setup_provider_page',
         'unlock_manager', 'lock_manager', 'unlock_overview', 'lock_overview',
@@ -438,7 +447,9 @@ export function createServer(require, open = connectDesktop) {
       overviewView: z.enum(['active', 'attention', 'history']).optional(), ...pagination }, true, async (request, args) => {
       if (args.overviewView && args.view !== 'overview') throw new Failure('Choose Overview to filter sessions.');
       const filter = args.overviewView ? '&view=' + args.overviewView : '';
-      const result = await request(args.view === 'overview' ? 'overview?page=' + args.page + filter : args.view);
+      const path = args.view === 'kanban' ? 'kanban?offset=' + args.offset + '&limit=' + args.limit
+        : args.view === 'overview' ? 'overview?page=' + args.page + filter : args.view;
+      const result = await request(path);
       return page(result, args.offset, args.limit);
     });
   register('operations', 'Read recent Activity operations, optionally filtered by operation ID.',
@@ -452,11 +463,19 @@ export function createServer(require, open = connectDesktop) {
       if (result?.turnId !== args.turnId || !result.status) throw new Failure('No matching Manager turn receipt. Check the original workspace and turn ID.');
       return result;
     });
-  register('workers', 'Refresh the 30 latest individual prepared worker results. Returns workspace, profile, checkouts, request IDs, stages and verification. Filter by exact taskId.',
+  register('workers', 'Refresh the 30 latest individual worker results or look up one exact taskId across the selected workspace. Returns workspace, profile, checkouts, request IDs, stages and verification.',
     { ...pagination, taskId: z.string().optional() }, true, async (request, args) => {
-      const result = await request('manager/delegation', { kind: 'list' });
-      result.coverage = 'Latest 30 individual attempts. A missing match does not prove a task is absent.';
-      if (args.taskId) result.requests = result.requests.filter(r => r.taskId === args.taskId);
+      const workspaceId = args.taskId ? (await request('workspaces')).selected?.id ?? null : undefined;
+      const result = await request('manager/delegation', { kind: 'list',
+        ...(args.taskId && workspaceId && { workspaceId, taskId: args.taskId }),
+      });
+      if (args.taskId) {
+        if (result.workspaceId !== workspaceId) throw new Failure('Workspace changed during Manager read.');
+        await check(request, workspaceId);
+        result.requests = result.requests.filter(r => r.taskId === args.taskId);
+      }
+      result.coverage = args.taskId ? 'Exact individual task in the selected workspace. Check Activity for other work.'
+        : 'Latest 30 individual attempts. Supply taskId to inspect an older individual attempt.';
       return page(result, args.offset, args.limit);
     });
   async function check(request, expected) {

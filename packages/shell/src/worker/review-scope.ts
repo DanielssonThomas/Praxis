@@ -23,12 +23,7 @@ export type {
 
 export const workerReviewDigest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-export function workerReviewBoardIdentity(path: string) {
-  try {
-    const file = lstatSync(path, { bigint: true });
-    if (file.isFile() && file.nlink === 1n) return workerReviewDigest([file.dev, file.ino, file.birthtimeNs].map(String));
-  } catch { /* Missing or replaced board cannot match the reviewed identity. */ }
-}
+export { workerReviewBoardIdentity } from "@praxis/hermes-runtime";
 
 export function currentPairedReview(store: OperationalStore, workspace: WorkspaceId, client: PairedReviewClient) {
   const { id, version, delegationId } = client;
@@ -37,6 +32,7 @@ export function currentPairedReview(store: OperationalStore, workspace: Workspac
     store.mcpClients.origin(workspace, delegationId) === id && store.mcpClients.permitted(workspace, id, version, "read") &&
     store.mcpClients.permitted(workspace, id, version, "execute");
 }
+
 
 export function selectedWorkerReview<T extends Scope & { manager?: WorkerReviewManager; client?: PairedReviewClient }>(store: OperationalStore, board: HermesKanban,
   request: Request, actor: Request["actorId"], action: "task.stop" | "task.message", saved?: T) {
@@ -55,9 +51,11 @@ export function selectedWorkerReview<T extends Scope & { manager?: WorkerReviewM
     if (adoption?.intakeKey === record.adoption.intakeKey && record.adoption.card === saved.card) return { saved, record };
     return;
   }
-  // A standalone delegation has no intake record. Only a scoped question can initiate a reply.
-  if (action !== "task.message" || !("questionId" in saved) || !saved.questionId) return;
+  // Standalone work has no intake record. Bind it to the original delegation and session.
+  if (action === "task.stop" ? !saved.client : !("questionId" in saved) || !saved.questionId) return;
   const managed = store.managerDelegations.request(record.requestId);
+  if (saved.client && (managed?.clientRequest?.id !== saved.client.id || managed.clientRequest.version !== saved.client.version ||
+      store.mcpClients.origin(saved.workspaceId, record.requestId) !== saved.client.id)) return;
   if (managed && !managed.heldCard && managed.workspaceId === saved.workspaceId && managed.taskId === record.taskId &&
       managed.sessionId === record.sessionId && managed.repositoryId === record.source.repositoryId &&
       managed.checkoutId === record.source.checkoutId) return { saved, record };

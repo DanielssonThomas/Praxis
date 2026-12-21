@@ -14,6 +14,7 @@ import { CodexDelegationError, codexDelegationFromEnv } from "./codex-delegation
 import { hermesWorktreesFromEnv } from "./hermes-worktrees.js";
 import type { ReadHeldJiraAdmission } from "./models/hermes-worktrees.model.js";
 import { managerForegroundFromEnv } from "./manager/foreground.js";
+import type { ReadHermesTurnReceipt } from "@praxis/hermes-runtime";
 import { ManagerBriefing } from "./manager/briefing.js";
 import { dispatcherTransferRoutes } from "./manager/dispatcher-transfer.js";
 import type { DesktopDispatcherTransfer } from "./manager/models/dispatcher-transfer.model.js";
@@ -49,6 +50,7 @@ const desktopConnection: {
   readManagerContext(sessionId: string): Promise<unknown>;
   readManagerSkills(): Promise<unknown>;
   readManagerWorkerCatalog?: ReadManagerWorkerCatalog;
+  readManagerTurnReceipt?: ReadHermesTurnReceipt;
   renderManagerSkill: RenderManagerSkill;
   workers?: WorkerProfileAuthority;
   jiraAdmission?: ReadHeldJiraAdmission;
@@ -143,6 +145,7 @@ const dispatcherTransfer = dispatcherTransferRoutes(process.env.PRAXIS_OPERATOR_
 const managerDelegation = managerDelegationRoutesFromEnv({
   inspect: activity?.inspect, decide: activity?.decide,
   reportingBoard: hermesWorktrees?.reportingBoard,
+  pairedStop: hermesWorktrees && ((input, paired) => hermesWorktrees.requestPairedStop(input, paired)),
   questions: hermesWorktrees && ((input, verify, paired) => hermesWorktrees.operatorQuestions(input, verify, paired)),
   telemetry: hermesWorktrees && ((...args) => hermesWorktrees.telemetry(...args)),
   workers: desktopConnection?.workers,
@@ -193,7 +196,7 @@ const managerForeground = managerForegroundFromEnv(
     },
     preview: async () => hermesWorktrees?.dailyDispatchPreview(),
     review: overview?.briefingReview,
-  }), desktopConnection?.readManagerWorkerCatalog,
+  }), desktopConnection?.readManagerWorkerCatalog, desktopConnection?.readManagerTurnReceipt,
 );
 const reports = await reportsRoutesFromEnv(config);
 const projectKnowledge = projectKnowledgeRoutesFromEnv();
@@ -214,10 +217,18 @@ const assets = new Map([
   }],
 ]);
 
+async function managerHealth() {
+  const result = await managerForeground.connection(async () => desktopConnection?.ready());
+  if (result === "unconfigured") return { managerConnection: result } as const;
+  // A concurrent observation may have found a changed owner while the selected profile was rechecked.
+  const recovery = desktopConnection?.managerRecovery();
+  if (recovery) return { managerConnection: "unavailable", managerRecovery: recovery } as const;
+  if (result === "connected") return { managerConnection: result } as const;
+  return { managerConnection: "unavailable", managerRecovery: result } as const;
+}
+
 async function managerStatus() {
-  // Service ownership can change even while the named Manager gateway is offline.
-  const [connection, ready] = await Promise.all([managerForeground.connection(), desktopConnection?.ready()]);
-  return connection === "connected" && ready === false ? "unavailable" : connection;
+  return (await managerHealth()).managerConnection;
 }
 
 const systemHealth = desktopLaunch && desktopSystemHealth({
@@ -237,8 +248,8 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
       response.writeHead(405, { Allow: "GET" }).end();
       return;
     }
-    const [managerConnection, enrollment] = await Promise.all([
-      managerStatus(),
+    const [health, enrollment] = await Promise.all([
+      managerHealth(),
       desktopConnection?.enrollWorkspace
         ? workspaces?.desktopEnrollmentPending().catch(() => true) ?? true
         : undefined,
@@ -247,8 +258,7 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
     }).end(JSON.stringify({
-      protocolVersion: 1, nodeVersion: process.versions.node, managerConnection,
-      ...(managerConnection === "unavailable" && { managerRecovery: desktopConnection?.managerRecovery() }),
+      protocolVersion: 1, nodeVersion: process.versions.node, ...health,
       ...(desktopConnection ? { deviceOperator: true } : {}),
       ...(enrollment === undefined ? {} : { workspaceEnrollmentPending: enrollment }),
     }));
