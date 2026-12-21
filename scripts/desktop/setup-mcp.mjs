@@ -95,21 +95,33 @@ export async function readManagedWorkerCatalog({ endpoint, credential, observe, 
   const unavailable = () => workerCatalog({
     description: "Could not verify the current Praxis service. Check System health, reconnect and refresh /tools after the current turn.",
   });
-  let client;
+  const denied = () => workerCatalog({
+    description: "Worker access was denied. Ask the operator to check this Manager's permissions for the selected workspace, then refresh /tools.",
+  });
+  const invalid = () => workerCatalog({
+    description: "The service returned an invalid worker access response. Check the installed version in System health.",
+  });
+  let client, owner, deadline, responseStatus;
+  async function sameOwner() {
+    const current = currentOwner(await observe());
+    return current && owner && current.build === owner.build && current.instance === owner.instance && current.pid === owner.pid;
+  }
   try {
     if (!credential || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/mcp$/.test(endpoint)) return unavailable();
     const url = new URL(endpoint);
-    const owner = currentOwner(await observe());
+    owner = currentOwner(await observe());
     if (!owner) return unavailable();
 
-    const deadline = AbortSignal.timeout(2500);
+    deadline = AbortSignal.timeout(2500);
     client = new Client({ name: "praxis-manager-catalog", version: "1" });
     const transport = new StreamableHTTPClientTransport(url, {
       requestInit: { headers: { authorization: `Bearer ${credential}` } },
-      fetch: (target, options) => {
+      fetch: async (target, options) => {
         if (String(target) !== endpoint) throw new Error("Unexpected catalog endpoint.");
         const signal = options?.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
-        return fetch(target, { ...options, signal, redirect: "error" });
+        const response = await fetch(target, { ...options, signal, redirect: "error" });
+        if (options?.method === "POST") responseStatus = response.status;
+        return response;
       },
       reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 0, maxReconnectionDelay: 0, reconnectionDelayGrowFactor: 1 },
     });
@@ -122,27 +134,38 @@ export async function readManagedWorkerCatalog({ endpoint, credential, observe, 
       : undefined;
     await client.close();
     client = undefined;
-    const latest = currentOwner(await observe());
-    if (!latest || latest.build !== owner.build || latest.instance !== owner.instance || latest.pid !== owner.pid) return unavailable();
+    if (!await sameOwner()) return unavailable();
     if (!discovery) return workerCatalog({
       description: "Worker tools are not registered for this Manager. Check the named profile in Setup, then reconnect and refresh /tools.",
     });
     if (!result) return workerCatalog({
       description: "This service cannot report workspace access. Check the installed version in System health, then refresh /tools.",
     });
-    if (result.isError) return unavailable();
+    if (result.isError) {
+      if (result.structuredContent?.code === "forbidden") return denied();
+      return workerCatalog({ description: "Worker access is unavailable. Check System health and refresh /tools." });
+    }
     const access = result.structuredContent;
     if (access?.selectionRequired) return workerCatalog({ description: "Select a workspace, then run /tools again." });
-    if (!access?.workspaceId || !access.questions?.access) return unavailable();
+    if (typeof access?.workspaceId !== "string" || !access.workspaceId ||
+        !["read_only", "request_review", "not_granted", "unavailable"].includes(access.questions?.access)) return invalid();
     if (access.workspaceId !== workspaceId) {
       const description = "The selected workspace changed. Check the selection and run /tools again.";
       return workerCatalog({ description }, { description });
     }
     return workerCatalog({ available: true,
-      description: "The service offers list_workspace_workers and inspect_workspace_worker. Access in this session is unconfirmed. After the current turn, ask Manager to find those tools by name and check the latest request. Keep the conversation open.",
+      description: "The service offers list_workspace_workers and inspect_workspace_worker. Access in this session is unconfirmed. If Hermes reports a pre_tool_call timeout, wait for the pending check. Ask Manager to run these reads one at a time, starting with inspect_workspace_worker_access. Keep this conversation open.",
     }, questionEntry(access.questions.access, names));
-  } catch {
-    return unavailable();
+  } catch (error) {
+    if (!owner || !await sameOwner().catch(() => false)) return unavailable();
+    if (responseStatus === 401 || responseStatus === 403) return denied();
+    if (deadline?.aborted) return workerCatalog({
+      description: "The worker access check timed out. Wait for the current turn to finish, then refresh /tools. Check workers one at a time.",
+    });
+    if (error?.code === -32602 || error?.code === -32601) return invalid();
+    return workerCatalog({
+      description: "The worker tool connection failed. Check System health, then refresh /tools. Keep the current conversation open.",
+    });
   } finally {
     await client?.close().catch(() => undefined);
   }
