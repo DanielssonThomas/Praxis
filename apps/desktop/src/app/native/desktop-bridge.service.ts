@@ -203,6 +203,7 @@ export class DesktopBridge {
   readonly saveDisplayTheme = commands.saveDisplayTheme;
   readonly workspaceRepositoryDiscovery = commands.workspaceRepositoryDiscovery;
   readonly workspaceProjectKnowledge = commands.workspaceProjectKnowledge;
+  readonly reviewMcpClients = commands.reviewMcpClients;
   readonly readWorkspaceRegistry = commands.readWorkspaceRegistry;
   readonly unlockWorkspaceRegistry = (input: Parameters<typeof commands.unlockWorkspaceRegistry>[0]) =>
     this.review.run("unlock_workspace_registry", () => commands.unlockWorkspaceRegistry(input),

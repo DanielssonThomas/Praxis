@@ -1,0 +1,98 @@
+@if (owner.visible()) {
+  @let client = owner.selected();
+  <dialog #dialog aria-labelledby="access-heading" (cancel)="close($event)" (keydown.escape)="$event.stopPropagation()">
+    <header>
+      <p class="workspace">MCP connections · {{ owner.workspace() || "Workspace access" }}</p>
+      <h1 #title id="access-heading" tabindex="-1">{{ client ? 'Permissions for ' + client.name : 'Manage connections' }}</h1>
+    </header>
+    @if (client) {
+      @let pending = client.status === 'pending';
+      <div class="content" tabindex="0" role="region" aria-label="Connection details">
+        @if (pending) {
+          <p>Compare the code with the client that requested access. Anyone can choose a client name.</p>
+          <div class="verify">
+            <code>{{ client.code }}</code>
+            <label><input type="checkbox" #match [checked]="matches()" (change)="matches.set(match.checked)"> The pairing code matches</label>
+          </div>
+        } @else {
+          <p>{{ state(client) }} · {{ client.used }} of {{ client.maxRequests }} requests used.</p>
+          <p>Saved permissions — {{ describe(client.permissions) }}</p>
+        }
+        <details><summary>Client and workspace IDs</summary><code>{{ client.id }}</code><code>{{ client.workspaceId }}</code></details>
+        <p><strong>Requested</strong> · {{ describe(client.requested) }}</p>
+        <div class="choices">
+          <h2>Choose access</h2>
+          <button type="button" praxisButton (click)="fullControl()" [disabled]="owner.saving()">Full control</button>
+        </div>
+        <p>Full control selects all four permissions for this workspace. The client cannot approve its own work.</p>
+        <fieldset [disabled]="owner.saving()">
+          <legend>Custom permissions</legend>
+          @for (permission of permissions; track permission.key) {
+            <div class="permission">
+              <label>
+                <input type="checkbox" #option [checked]="checks().includes(permission.key)"
+                  [attr.aria-describedby]="'explain-' + permission.key" (change)="toggle(permission.key, option.checked)">
+                {{ permission.name }}
+              </label>
+              <p [id]="'explain-' + permission.key">{{ permission.help }}</p>
+            </div>
+          }
+          <div class="limits">
+            <label>Access expires
+              <select #expiry [value]="duration()" (change)="duration.set(+expiry.value)">
+                @for (period of durations; track period.minutes) {
+                  <option [value]="period.minutes">In {{ period.label }}</option>
+                }
+              </select>
+            </label>
+            <label>Request limit
+              <input #quota type="number" min="1" max="1000" step="1" required
+                [value]="limit()" (input)="limit.set(quota.valueAsNumber)" [attr.aria-invalid]="validLimit() ? null : 'true'">
+            </label>
+          </div>
+        </fieldset>
+        @if (!validLimit()) { <p role="alert">Enter a whole number from 1 to 1,000.</p> }
+        @if (!pending) {
+          <p>Saving resets the allowance and expiration. Requests under the previous permissions lose access. Revocation is permanent for this identity.</p>
+        }
+      </div>
+      <footer>
+        <p aria-live="polite">
+          @if (!checks().length) { Select at least one permission. }
+          @else if (validLimit()) {
+            <strong>{{ describe(checks()) }}</strong> · {{ limit() }} {{ limit() === 1 ? 'request' : 'requests' }} · {{ period() }}
+          } @else { Check the request limit. }
+        </p>
+        <div class="buttons">
+          <button type="button" praxisButton (click)="close()" [disabled]="owner.saving()">{{ pending ? 'Later' : 'Cancel' }}</button>
+          <button type="button" praxisButton (click)="owner.update(client, null)" [disabled]="owner.saving()">
+            {{ pending ? 'Decline request' : 'Revoke access' }}
+          </button>
+          <button type="button" praxisButton class="primary" [disabled]="!valid()" (click)="save(client)">
+            {{ pending ? 'Grant access' : 'Save changes' }}
+          </button>
+        </div>
+      </footer>
+    } @else {
+      <div class="content">
+        @if (owner.message()) { <p role="status">{{ owner.message() }}</p> }
+        @for (entry of owner.clients(); track entry.id) {
+          <section>
+            <h2>{{ entry.name }}</h2>
+            <p>{{ state(entry) }} · {{ describe(entry.permissions) }}</p>
+            <p>Pairing code <code>{{ entry.code }}</code></p>
+            @if (entry.status !== 'revoked') {
+              <button type="button" praxisButton (click)="owner.review(entry)">Review {{ entry.name }}</button>
+            }
+          </section>
+        } @empty {
+          @if (!owner.message()) { <p>{{ owner.workspace() ? 'No clients have connected yet.' : 'Checking connections…' }}</p> }
+        }
+      </div>
+      <footer class="buttons">
+        <button type="button" praxisButton (click)="owner.refresh(false)">Refresh connections</button>
+        <button type="button" praxisButton (click)="close()">Close</button>
+      </footer>
+    }
+  </dialog>
+}

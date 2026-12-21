@@ -10,6 +10,7 @@ import { DesktopBridge } from "../../app/native/desktop-bridge.service";
 import { DesktopThemeService } from "../ui/theme";
 import { CommandBarMolecule } from "./command-bar/command-bar-molecule.component";
 import { MANAGER_COMMANDS } from "./manager-commands";
+import { ClientAccessOrganism } from "./client-access/client-access-organism.component";
 import { DesktopRequestOrganism } from "./desktop-request/desktop-request-organism.component";
 import { DesktopPresentationService } from "./desktop-presentation.service";
 import { HostLaunchMolecule } from "./host-launch/host-launch-molecule.component";
@@ -20,7 +21,7 @@ import { WorkspaceAccessService } from "./workspace-access.service";
 
 @Component({
   selector: "praxis-shell",
-  imports: [RouterOutlet, ActivityPanelOrganism, CommandBarMolecule, DailyPlanOrganism, DesktopRequestOrganism,
+  imports: [RouterOutlet, ClientAccessOrganism, ActivityPanelOrganism, CommandBarMolecule, DailyPlanOrganism, DesktopRequestOrganism,
     HostLaunchMolecule, SetupGuideOrganism, ShellMenuOrganism, WorkspaceEnrollmentOrganism],
   templateUrl: "./shell-template.component.html",
   styleUrl: "./shell-template.component.css",

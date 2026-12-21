@@ -18,5 +18,11 @@
 }
 <praxis-setup [connectionSettings]="true" />
 <praxis-workspace-preferences (selectedWorkspaceChange)="selectedWorkspace.set($event)" />
+<section class="appearance client-settings" aria-labelledby="connections-heading">
+  <h2 id="connections-heading">MCP connections</h2>
+  <p>Review access for assistants in the selected workspace. Compare pairing codes before granting permissions.</p>
+  <button type="button" praxisButton (click)="clients.open()">Manage MCP connections</button>
+  @if (clients.receipt()) { <p role="status">{{ clients.receipt() }}</p> }
+</section>
 <praxis-provider-investigation [selectedWorkspace]="selectedWorkspace()" />
 <praxis-jira-investigation [selectedWorkspace]="selectedWorkspace()" />

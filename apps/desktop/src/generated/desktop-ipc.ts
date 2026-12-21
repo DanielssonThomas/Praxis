@@ -54,6 +54,7 @@ export const commands = {
 	decideActivity: (request: DecideActivityRequest, options?: InvokeOptions) => typedError<ActivityCard_Serialize, WorkflowError>(__TAURI_INVOKE("decide_activity", { request }, options)),
 	exchangeDesktopPresentation: (operation: PresentationOperation, options?: InvokeOptions) => typedError<PresentationState_Serialize, WorkflowError>(__TAURI_INVOKE("exchange_desktop_presentation", { operation }, options)),
 	reviewDesktopRequest: (operation: DesktopRequestReview_Deserialize, options?: InvokeOptions) => typedError<DesktopRequestResponse_Serialize, WorkflowError>(__TAURI_INVOKE("review_desktop_request", { operation }, options)),
+	reviewMcpClients: (operation: McpClientReview_Deserialize, options?: InvokeOptions) => typedError<McpClientResponse_Serialize, WorkflowError>(__TAURI_INVOKE("review_mcp_clients", { operation }, options)),
 	unlockReports: (request: ReportUnlock, options?: InvokeOptions) => typedError<ReportResult_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_reports", { request }, options)),
 	lockReports: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_reports", undefined, options),
 	readReports: (days: number, options?: InvokeOptions) => typedError<ReportResult_Serialize, WorkflowError>(__TAURI_INVOKE("read_reports", { days }, options)),
@@ -2126,6 +2127,60 @@ export type ManualSession_Serialize = {
 	page: number,
 	draftKey?: string,
 };
+
+export type McpClient = {
+	id: string,
+	workspaceId: string,
+	code: string,
+	name: string,
+	version: number,
+	status: McpClientStatus,
+	requested: McpPermission[],
+	permissions: McpPermission[],
+	expiresAt: number | null,
+	maxRequests: number,
+	used: number,
+};
+
+export type McpClientAudit = McpClientAudit_Serialize | McpClientAudit_Deserialize;
+
+export type McpClientAudit_Deserialize = {
+	time: number | null,
+	clientId: string,
+	version: number,
+	event: string,
+	requestId?: string | null,
+};
+
+export type McpClientAudit_Serialize = {
+	time: number | null,
+	clientId: string,
+	version: number,
+	event: string,
+	requestId: string | null,
+};
+
+export type McpClientGrant = {
+	permissions: McpPermission[],
+	expiresAt: number | null,
+	maxRequests: number,
+};
+
+export type McpClientResponse = McpClientResponse_Serialize | McpClientResponse_Deserialize;
+
+export type McpClientResponse_Deserialize = ({ clients: McpClient[]; audit: McpClientAudit_Deserialize[] }) & { client?: never } | ({ client: McpClient }) & { audit?: never; clients?: never };
+
+export type McpClientResponse_Serialize = ({ clients: McpClient[]; audit: McpClientAudit_Serialize[] }) & { client?: never } | ({ client: McpClient }) & { audit?: never; clients?: never };
+
+export type McpClientReview = McpClientReview_Serialize | McpClientReview_Deserialize;
+
+export type McpClientReview_Deserialize = { kind: "list"; workspaceId: string } | { kind: "update"; workspaceId: string; clientId: string; version: number; grant: McpClientGrant | null };
+
+export type McpClientReview_Serialize = { kind: "list"; workspaceId: string } | { kind: "update"; workspaceId: string; clientId: string; version: number; grant: McpClientGrant | null };
+
+export type McpClientStatus = "pending" | "granted" | "revoked";
+
+export type McpPermission = "read" | "execute" | "approve" | "admin";
 
 export type MemoryPreferences = {
 	enabled: boolean,
