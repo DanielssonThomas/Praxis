@@ -13,4 +13,7 @@ export type ManagerWorkspaceAccess = {
   board: Parameters<typeof inspectWorkspaceWorker>[1];
 };
 
+export type ReadManagerWorkerCatalog = (workspaceId: string | null) =>
+  ReturnType<import("@praxis/hermes-runtime").HermesRuntime["readCatalog"]>;
+
 export type ReadManagerResources = (references: ManagerReference[]) => Promise<ManagerResource[]>;

@@ -928,6 +928,74 @@ test("a standalone approved worker can receive exactly one reviewed answer to it
   assert.equal(sends, 1);
 });
 
+test("worker discovery checks selected question grants without reading a worker or dispatching a reply", async t => {
+  const f = await fixture(t, { workspaceDiscovery: true });
+  const { readManagedWorkerCatalog } = await import("../../scripts/desktop/setup-mcp.mjs");
+  const observe = async () => ({ state: "current", evidence: { build: "a".repeat(64), instance: "b".repeat(64), pid: 3 } });
+  let calls = 0;
+  const fail = async () => { calls++; throw new Error("Not a read-only discovery operation"); };
+  for (const mode of ["missing_owner", "read_only", "request_review", "other_workspace"]) {
+    const workspaceId = mode === "other_workspace" ? "workspace_elsewhere" : f.workspaceId;
+    const grants = [{ ...f.currentGrants()[0], ...(mode === "read_only"
+      ? { presentation: [{ workspaceId, targets: ["worker_question"] }] }
+      : { workerControl: [{ workspaceId, actions: ["message"] }] }) }];
+    const server = createPraxisMcpServer({ store: f.store, grants, loadGrants: () => grants,
+      workspaceManager: f.discoveryPrincipal, managedBoard: f.managedBoard,
+      workspaceBoard: { ...f.managedBoard, identity: f.managedKanban.PRAXIS_KANBAN_WORKTREE_IDENTITY },
+      ownerHandoff: { binding: "c".repeat(64), secret: "d".repeat(64) },
+      managedQuestions: mode === "missing_owner" ? undefined : { readScope: fail }, requestPreparedWorkerReview: fail });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const endpoint = "http://127.0.0.1:" + server.address().port + "/mcp";
+      const [, questions] = await readManagedWorkerCatalog({ endpoint, credential: discoveryToken, observe, workspaceId: f.workspaceId });
+      if (mode === "request_review") {
+        const stale = await readManagedWorkerCatalog({ endpoint, credential: discoveryToken, observe, workspaceId: "workspace_changed" });
+        assert.ok(stale.every(entry => !entry.available));
+        assert.match(stale[1].description, /workspace.*\/tools/i);
+      }
+      assert.equal(questions.available, mode === "read_only" || mode === "request_review", mode);
+      assert.match(questions.description, { missing_owner: /owner/i, read_only: /read.only/i,
+        request_review: /request_prepared_worker_review/, other_workspace: /not granted/i }[mode]);
+    } finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
+  }
+  assert.equal(calls, 0);
+});
+
+test("worker discovery checks a real scoped MCP owner without reading jobs, resetting the Manager, or granting questions", async t => {
+  const f = await fixture(t, { workspaceDiscovery: true });
+  const manager = new Client({ name: "worker-access-check", version: "1" });
+  t.after(() => manager.close());
+  await manager.connect(new StreamableHTTPClientTransport(new URL(f.mcpUrl), {
+    requestInit: { headers: { authorization: `Bearer ${discoveryToken}` } },
+  }));
+  const name = "inspect_workspace_worker_access";
+  assert.ok((await manager.listTools()).tools.some(tool => tool.name === name));
+  const state = (await manager.callTool({ name, arguments: {} })).structuredContent;
+  assert.equal(state.workspaceId, f.workspaceId);
+  assert.equal(state.questions.access, "not_granted");
+  assert.doesNotMatch(JSON.stringify(state), /taskId|sessionId|token|Bearer/);
+  const { readManagedWorkerCatalog } = await import("../../scripts/desktop/setup-mcp.mjs");
+  const owner = { state: "current", evidence: { build: "a".repeat(64), instance: "b".repeat(64), pid: 3 } };
+  const discover = (observe, credential = discoveryToken) => readManagedWorkerCatalog({ endpoint: f.mcpUrl, credential, observe, workspaceId: f.workspaceId });
+  const tools = await discover(async () => owner);
+  assert.deepEqual(tools.map(item => [item.name, item.available]), [
+    ["Praxis worker discovery", true], ["Praxis worker questions", false],
+  ]);
+  assert.match(tools[0].description, /list_workspace_workers.*inspect_workspace_worker/);
+  assert.match(tools[0].description, /session.*unconfirmed|does not confirm.*session/i);
+  assert.match(tools[1].description, /not granted.*Activity/i);
+  let observations = 0;
+  const replaced = await discover(async () => ++observations === 1 ? owner :
+    { ...owner, evidence: { ...owner.evidence, instance: "c".repeat(64) } });
+  assert.equal(replaced[0].available, false);
+  assert.match(replaced[0].description, /reconnect|refresh/i);
+  assert.equal(f.board.submissions.length, 0);
+});
+
 test("the Manager discovers exact approved workers without inheriting their reporting grants", { timeout: 30_000 }, async (t) => {
   const f = await fixture(t, { workspaceDiscovery: true });
   await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
@@ -962,6 +1030,12 @@ test("the Manager discovers exact approved workers without inheriting their repo
   const list = async () => (await call(manager, "list_workspace_workers", {})).structuredContent;
   assert.ok((await manager.listTools()).tools.some(({ name }) => name === "list_workspace_workers"));
   assert.ok(!(await reporter.listTools()).tools.some(({ name }) => name === "list_workspace_workers"));
+  assert.ok(!(await reporter.listTools()).tools.some(({ name }) => name === "inspect_workspace_worker_access"));
+  const { readManagedWorkerCatalog } = await import("../../scripts/desktop/setup-mcp.mjs");
+  const reporterCatalog = await readManagedWorkerCatalog({ endpoint: f.mcpUrl, credential: f.tokenFor(f.profile.name),
+    observe: async () => ({ state: "current", evidence: { build: "a".repeat(64), instance: "b".repeat(64), pid: 3 } }) });
+  assert.equal(reporterCatalog[0].available, false);
+  assert.match(reporterCatalog[0].description, /not registered/i);
   const row = (await list()).workers[0];
   assert.ok(row, "The configured runtime owner and the retained worker must use the same board binding.");
   assert.deepEqual([row.taskId, row.sessionId, row.cardId], [created.taskId, created.sessionId, record.native.taskId]);

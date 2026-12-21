@@ -24,7 +24,7 @@ import { hermesEnvironment } from "../hermes/profile-setup.mjs";
 import { installedWorkerReporting, profileConnectionReceipt, readLocalFile, workerProfile, writeLocalFile } from "./setup-profiles.mjs";
 import { ownsSharedCodexProfile, sharedCodexProfileDirectory } from "./setup-shared-codex.mjs";
 import { managedManagerActivation } from "./manager-activation.mjs";
-import { managedMcpPackage, observeManagedMcp, recoverIdleManagedMcp, waitForManagedMcp, withManagedMcpStartup } from "./setup-mcp.mjs";
+import { managedMcpPackage, observeManagedMcp, readManagedWorkerCatalog, recoverIdleManagedMcp, waitForManagedMcp, withManagedMcpStartup } from "./setup-mcp.mjs";
 
 const managerPrincipal = "principal_praxis_manager";
 const workerPrincipal = "principal_praxis_worker";
@@ -516,6 +516,17 @@ export async function restoreDesktopConnection(root, mirrorChanges, onUpgrade) {
     workspaceManager: { principalId: managerPrincipal, board: { home: kanban.PRAXIS_KANBAN_HERMES_HOME,
       slug: kanban.PRAXIS_KANBAN_BOARD, identity: kanban.PRAXIS_KANBAN_WORKTREE_IDENTITY } },
     activation,
+    async readManagerWorkerCatalog(workspaceId) {
+      const current = activation ? await readConnection(root).catch(() => undefined) : state;
+      return readManagedWorkerCatalog({
+        workspaceId, endpoint: current && mcpEndpoint(current), credential: current?.manager.mcp,
+        observe: async () => {
+          if (!current || activation?.pending() ||
+              JSON.stringify(await readConnection(root)) !== JSON.stringify(current)) return { state: "blocked" };
+          return observeMcp(current);
+        },
+      });
+    },
     ready: async () => {
       if (activation?.pending()) return false;
       const current = activation ? await readConnection(root) : state;
