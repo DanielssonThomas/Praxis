@@ -23,7 +23,7 @@ export type WorkspaceInitReceipt = {
 };
 
 export type ManagerTurn =
-  | { kind: "busy" | "stale" }
+  | { kind: "busy" | "stale" | "unconfirmed" }
   | { kind: "ready"; assignment?: HermesAssignment; skillPrompt?: string; handover?: ResetHandover };
 
 export type BriefingActivityScope = { workspaceId: WorkspaceId; anchor: string };

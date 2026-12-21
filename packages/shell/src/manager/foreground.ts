@@ -7,7 +7,7 @@ import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { workspaceIdSchema } from "@praxis/contracts";
 import type { Session } from "@praxis/contracts";
 import { HermesRuntime, HermesRuntimeError } from "@praxis/hermes-runtime";
-import type { HermesAssignment, HermesOutputCursor } from "@praxis/hermes-runtime";
+import type { HermesAssignment, HermesOutputCursor, ReadHermesTurnReceipt } from "@praxis/hermes-runtime";
 import { readSettings } from "@praxis/settings";
 import { z } from "zod";
 import { ManagerConversation, confirmedManagerTurn } from "./conversation.js";
@@ -26,6 +26,7 @@ import type { ReadManagerResetScope } from "./models/reset.model.js";
 import type { ReadManagerContext, ManagedManagerActivation } from "./models/foreground.model.js";
 export type { ManagedManagerActivation } from "./models/foreground.model.js";
 
+const unresolvedSubmission = "Native admission is unconfirmed. Use manager_turn_status with this turn ID to check again. Do not resubmit the prompt.";
 const route = "/api/manager/turn";
 const resetRoute = "/api/manager/reset";
 const briefingRoute = "/api/manager/briefing";
@@ -145,6 +146,7 @@ export function managerForegroundFromEnv(
   readResetWorkspace?: ReadManagerResetScope, activation?: ManagedManagerActivation,
   briefing?: ManagerBriefing,
   readWorkerCatalog?: ReadManagerWorkerCatalog,
+  readTurnReceipt?: ReadHermesTurnReceipt,
 ) {
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
   const apiKey = process.env.PRAXIS_HERMES_API_KEY;
@@ -411,21 +413,42 @@ export function managerForegroundFromEnv(
     try {
       session = conversation.current();
       const body = await readOperatorJson(request);
-      const inspection = inspectSchema.safeParse(body);
-      if (inspection.success) {
-        const scope = await resetScope(profile);
-        const generation = conversation.resetGeneration(scope.binding, session.id);
-        const { turnId } = inspection.data;
+      const reconcile = async (turnId: string, generation: string, verifyScope: () => void) => {
         const verify = () => {
-          scope.verify();
+          verifyScope();
           const expected = request.headers[managerGenerationHeader];
           if (expected !== undefined && expected !== generation) throw new ManagerResetScopeError();
           const receipt = conversation.inspectTurn(session.id, turnId, generation);
           if (!receipt) throw new ManagerResetScopeError();
           return receipt;
         };
+        const receipt = verify();
+        const recovered = readTurnReceipt && !receipt.assignment && !receipt.settled
+          ? await runtime.recoverTurn(session, turnId, receipt, readTurnReceipt).catch(() => undefined) : undefined;
+        if (recovered) {
+          const context = await briefing?.capture(profile).catch(() => undefined);
+          let activity;
+          try {
+            context?.scope.verify();
+            activity = context?.scope;
+          } catch { /* Do not update briefing activity without its original workspace. */ }
+          const current = verify();
+          if (!current.assignment && !current.settled && current.fingerprint === receipt.fingerprint &&
+              current.promptDigest === receipt.promptDigest) {
+            conversation.recordRun(turnId, recovered.assignment, activity, Date.now(), generation);
+          }
+        }
+        return { verify, recovered };
+      };
+      const inspection = inspectSchema.safeParse(body);
+      if (inspection.success) {
+        const scope = await resetScope(profile);
+        const generation = conversation.resetGeneration(scope.binding, session.id);
+        const { turnId } = inspection.data;
+        const { verify, recovered } = await reconcile(turnId, generation, () => scope.verify());
         const { assignment: recorded, settled } = verify();
-        const snapshot = recorded && await runtime.inspectAssignment(recorded).catch(() => undefined);
+        const snapshot = recorded && (recovered && recovered.assignment.runId === recorded.runId
+          ? recovered.snapshot : await runtime.inspectAssignment(recorded).catch(() => undefined));
         if (verify().assignment?.runId !== recorded?.runId) throw new ManagerResetScopeError();
         const status = recorded ? snapshot?.status ?? "unavailable" : settled ? "refused" : "unconfirmed";
         const terminal = snapshot && confirmedManagerTurn(snapshot.status);
@@ -434,7 +457,7 @@ export function managerForegroundFromEnv(
         const text = output?.availability === "available" ? splitManagerReferences(output.text).text : undefined;
         const nextAction = terminal ? "Review the final Manager result before starting another turn."
           : status === "refused" ? "Check the Manager connection and use a new turn ID."
-          : status === "unconfirmed" ? "Native admission is unconfirmed. Reconcile this turn before sending another prompt."
+          : status === "unconfirmed" ? unresolvedSubmission
           : "Inspect this turn again with its original turn ID. Do not resubmit the prompt.";
         response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" })
           .end(JSON.stringify({ turnId, runId: recorded?.runId, status, nextAction,
@@ -481,14 +504,27 @@ export function managerForegroundFromEnv(
         } catch { return; }
       };
       handoverScope?.verify();
-      let turn = conversation.beginTurn(session.id, turnId, prompt, briefingContext?.scope, generation);
+      const requireReceipt = Boolean(readTurnReceipt);
+      let turn = conversation.beginTurn(session.id, turnId, prompt, briefingContext?.scope, generation, requireReceipt);
       if (turn.kind === "busy" && await settlePending(runtime, conversation)) {
         handoverScope?.verify();
-        turn = conversation.beginTurn(session.id, turnId, prompt, verifiedBriefingActivity(), generation);
+        turn = conversation.beginTurn(session.id, turnId, prompt, verifiedBriefingActivity(), generation, requireReceipt);
       }
       if (turn.kind === "busy") {
         sendError(response, 423, "Wait for the current Manager turn to settle.");
         return true;
+      }
+      if (turn.kind === "unconfirmed") {
+        // A desktop reconnect carries the original message. Resolve its receipt without
+        // asking the gateway to run that message again.
+        const existing = handoverScope && generation &&
+          await reconcile(turnId, generation, () => handoverScope.verify());
+        const recorded = existing && existing.verify().assignment;
+        if (!recorded) {
+          sendError(response, 503, unresolvedSubmission, "uncertain");
+          return true;
+        }
+        turn = { kind: "ready", assignment: recorded };
       }
       if (turn.kind !== "ready") {
         sendError(response, 409, "This turn does not belong to the current Manager conversation and prompt.");
@@ -503,11 +539,12 @@ export function managerForegroundFromEnv(
           const handover = turn.handover;
           if (handover && handoverScope?.binding !== handover.binding) throw new ManagerResetScopeError();
           const input = handover ? nativePrompt + handoverText(handover.handover) : nativePrompt;
-          assignment = await runtime.submitTurn(session, input, turnId, () => {
+          assignment = await runtime.submitTurn(session, input, turnId, fingerprint => {
             handoverScope?.verify();
             if (handover) {
               if (!conversation.claimHandoverSend(session.id, turnId)) throw new ManagerHandoverUncertainError();
             }
+            if (requireReceipt && generation) conversation.stageSubmission(session.id, turnId, generation, fingerprint);
             submissionAttempted = true;
           });
         } catch (error) {
@@ -520,9 +557,13 @@ export function managerForegroundFromEnv(
             sendError(response, 409, "Hermes refused this turn. Check the Manager connection and send again.");
             return true;
           }
+          if (submissionAttempted) {
+            sendError(response, 503, unresolvedSubmission, "uncertain");
+            return true;
+          }
           throw error;
         }
-        conversation.recordRun(turnId, assignment, verifiedBriefingActivity());
+        conversation.recordRun(turnId, assignment, verifiedBriefingActivity(), Date.now(), generation);
       }
       if (input.data.returnAfterAcceptance) {
         handoverScope?.verify();
