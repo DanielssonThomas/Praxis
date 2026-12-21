@@ -162,6 +162,26 @@ test("Activity shows the exact message and distinguishes queueing from delivery"
   assert.deepEqual(await decisions(page), [{ requestId, approvalId, decision: "approve" }]);
 });
 
+test("an uncertain receipt distinguishes confirmed pre-dispatch failure from missing evidence", async t => {
+  const page = await openActivity(t, { width: 360, height: 620 }, "activity-before-dispatch");
+  const card = pending();
+  const phase = { state: "uncertain", reason: "The claim cannot be retried." };
+  const attemptDetail = "The approved worker has not been submitted to Hermes. Check the listener and request a new approval.";
+  const scope = { workspace: "workspace_fixture", repository: "repository_fixture", checkout: "checkout_fixture",
+    base: "main", revision: "a".repeat(40), profile: "reviewed-worker",
+    provider: "custom", model: "fixture-model", ownedPaths: ["src/index.ts"], attemptDetail };
+  const request = { ...card, action: { ...card.action, kind: "task.delegate" }, phase };
+  await setFeed(page, { ...request, scope: { ...scope, workerNotSubmitted: true } });
+  await unlock(page);
+  await inbox(page).getByText(/Check the listener/).first().waitFor({ timeout: 5000 });
+  assert.match(await inbox(page).innerText(), /No worker started/);
+  await capture(page, "activity-before-dispatch-360");
+  await setFeed(page, { ...request, scope: { ...scope, attemptDetail: "Worker submission outcome unknown. Check the original request." } });
+  await inbox(page).getByText("Execution unverified", { exact: true }).first().waitFor({ timeout: 5000 });
+  assert.doesNotMatch(await inbox(page).innerText(), /No worker started/);
+  assert.deepEqual(await decisions(page), []);
+});
+
 test("the latest worker blocker accompanies the original admission in Activity", async (t) => {
   const page = await openActivity(t, { width: 390, height: 700 }, "activity-worker-blocker");
   const attemptDetail = "Worker run 95 blocked. Cause unknown. Review the assigned steps before retrying.";

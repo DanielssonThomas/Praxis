@@ -246,6 +246,79 @@ test("background accounting yields between bounded board reads and retries missi
   assert.equal(f.board.submissions.length, 0);
 });
 
+test("dispatch proof excludes unknown submission, cleanup and interrupted application checks", async () => {
+  const { confirmedPreDispatchFailure, preparationFailureReason, confirmedStartupTimeout } = await import("@praxis/mcp");
+  const application = { stage: "pre_assignment", status: "failed", cleanup: "closed",
+    detail: "The application listener changed after its native owner was verified." };
+  const readiness = { status: "failed", application };
+  const record = { dispatch: "unsubmitted", preparation: "interrupted", projectReadiness: readiness };
+  assert.match(preparationFailureReason(record), /listener.*could not be confirmed.*new approval/i);
+  assert.doesNotMatch(preparationFailureReason(record), /listener changed|timed out/i);
+  assert.equal(confirmedStartupTimeout(readiness), false);
+  assert.equal(confirmedPreDispatchFailure(record), true);
+  for (const change of [{ dispatch: "uncertain" }, { dispatch: "submitted" }, { preparation: "preparing" },
+    { native: {} }, { result: {} }, { adoption: {} }, { projectReadiness: undefined },
+    { projectReadiness: { ...readiness, status: "interrupted" } },
+    ...[{ stage: "post_work" }, { status: "interrupted" }, { cleanup: "unverified" }, { cleanup: undefined }]
+      .map(delta => ({ projectReadiness: { ...readiness, application: { ...application, ...delta } } }))]) {
+    assert.equal(confirmedPreDispatchFailure({ ...record, ...change }), false);
+  }
+  application.detail += " private exception";
+  assert.doesNotMatch(preparationFailureReason(record), /private|listener changed/);
+});
+
+test("Activity explains a closed pre-dispatch failure without changing the claim or replaying it", { timeout: 30_000 }, async t => {
+  const f = await fixture(t, { workspaceDiscovery: true });
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  const fault = new DatabaseSync(f.database);
+  try {
+    fault.exec("CREATE TRIGGER stop_fixture_preparation BEFORE UPDATE ON worker_worktree " +
+      "WHEN json_extract(NEW.payload,'$.staged') IS NOT NULL BEGIN SELECT RAISE(ABORT,'fixture stop'); END");
+    assert.equal((await approveFixtureRequest(f, requestId)).state, "uncertain");
+  } finally {
+    fault.exec("DROP TRIGGER stop_fixture_preparation");
+    fault.close();
+  }
+  const original = await f.approvals.inspect(requestId);
+  assert.equal(original.scope.workerNotSubmitted, undefined);
+  const record = () => f.store.workerWorktrees.findRequest(requestId);
+  const application = { stage: "pre_assignment", status: "failed", cleanup: "unverified",
+    detail: "The application listener changed after its native owner was verified." };
+  const set = () => assert.ok(f.store.workerWorktrees.advance(record(), { preparation: "interrupted",
+    projectReadiness: { mode: "on_demand", status: "failed", phases: [], application, detail: "private details" } }));
+  set();
+  const unsafe = await f.approvals.inspect(requestId);
+  assert.equal(unsafe.scope.workerNotSubmitted, undefined);
+  assert.equal(unsafe.reason, original.reason);
+  application.cleanup = "closed";
+  set();
+  const prior = record();
+  const events = f.store.eventsFor(original.action.id);
+  const exact = await f.approvals.inspect(requestId);
+  assert.equal(exact.state, "uncertain");
+  assert.equal(exact.scope.workerNotSubmitted, true);
+  assert.match(exact.reason, /not been submitted.*listener.*new approval/i);
+  assert.doesNotMatch(exact.reason, /private|listener changed/);
+  const page = await f.request({ kind: "list", workspaceId: f.workspaceId });
+  assert.equal(page.body.requests.find(r => r.requestId === requestId).attemptDetail, exact.scope.attemptDetail);
+  assert.equal(exact.reason, exact.scope.attemptDetail);
+  assert.deepEqual(f.store.eventsFor(original.action.id), events);
+  assert.deepEqual(record(), prior);
+  assert.equal(f.board.submissions.length, 0);
+  const board = f.board.worktreeBoard;
+  f.board.worktreeBoard = "different-owner";
+  const foreign = await f.approvals.inspect(requestId);
+  assert.equal(foreign.scope.workerNotSubmitted, undefined);
+  assert.equal(foreign.reason, original.reason);
+  f.board.worktreeBoard = board;
+  const fresh = await f.request({ ...f.payload, submissionId: randomUUID() });
+  assert.notEqual(fresh.body.created.requestId, requestId);
+  assert.equal((await f.approvals.inspect(fresh.body.created.requestId)).state, "attention");
+  assert.equal((await f.approvals.inspect(requestId)).scope.workerNotSubmitted, true);
+  assert.equal(f.board.submissions.length, 0);
+});
+
 test("preparation diagnostics require proof of no submission and protect uncertain cleanup", async () => {
   const { preparationFailureReason } = await import("@praxis/mcp");
   const application = { stage: "pre_assignment", status: "failed", cleanup: "unverified",

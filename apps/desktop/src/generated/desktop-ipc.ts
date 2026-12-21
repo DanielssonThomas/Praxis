@@ -103,6 +103,7 @@ export type ActivityBoundScope_Deserialize = {
 	model: string,
 	ownedPaths: string[],
 	attemptDetail?: string | null,
+	workerNotSubmitted?: boolean | null,
 };
 
 export type ActivityBoundScope_Serialize = {
@@ -116,6 +117,7 @@ export type ActivityBoundScope_Serialize = {
 	model: string,
 	ownedPaths: string[],
 	attemptDetail?: string,
+	workerNotSubmitted?: boolean,
 };
 
 export type ActivityCard = ActivityCard_Serialize | ActivityCard_Deserialize;

@@ -243,6 +243,8 @@ pub(crate) struct ActivityBoundScope {
     owned_paths: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     attempt_detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    worker_not_submitted: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize, Type)]

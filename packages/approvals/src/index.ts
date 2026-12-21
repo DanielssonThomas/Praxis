@@ -486,7 +486,11 @@ export class ApprovalService {
     const managed = isPreparedTaskAction(request) && this.#store.managerDelegations.request(record?.requestId ?? request.requestId);
     const held = managed && managed.heldCard;
     const confirmed = held && this.#store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId);
-    return { ...observed, ...this.#taskDelegation?.managedForDisplay?.(request), ...(targetName !== undefined && { targetName }),
+    const display = this.#taskDelegation?.managedForDisplay?.(request);
+    // Keep the original settlement and claim immutable. Only the exact closed preflight can explain this receipt.
+    const failure = observed.state === "uncertain" && request.action.kind === "task.delegate" &&
+      display?.scope.workerNotSubmitted && display.scope.attemptDetail;
+    return { ...observed, ...display, ...(failure && { reason: failure }), ...(targetName !== undefined && { targetName }),
       ...(message && question?.kind === "worker.question" && question.subject.kind === "session" &&
         question.subject.id === record?.sessionId && question.details?.type === "worker_report" && {
         questionReview: { nativeId: message.card, runId: String(message.run), question: question.details.message,
