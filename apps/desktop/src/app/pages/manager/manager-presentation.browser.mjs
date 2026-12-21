@@ -87,6 +87,37 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
     }));
     await log.getByText("I found the task.").waitFor();
     await progress.waitFor({ state: "hidden" });
+    assert.equal(await log.getAttribute("aria-busy"), "true");
+    const composer = page.getByRole("form", { name: "Command bar" });
+    const working = composer.getByText("Manager is still replying. Wait to send your next message.");
+    await working.waitFor();
+    const draft = "Check that task again.";
+    await field.fill(draft);
+    await field.press("Enter");
+    await composer.getByText("Message not sent. Your draft is still here.").waitFor();
+    assert.equal(await field.inputValue(), draft);
+    assert.deepEqual(await page.evaluate(() => window.managerFixture.requests().map(x => x.prompt)), ["Inspect the fixture task."]);
+    await capture(page, `manager-busy-${viewport.width}`);
+    const box = await working.boundingBox();
+    assert.ok(box && box.x >= 0 && box.x + box.width <= viewport.width && box.y + box.height <= viewport.height);
+    await page.evaluate(() => {
+      window.managerFixture.emit({
+        kind: "snapshot", snapshot: { status: "completed", output: { availability: "available", text: "I found the task." } },
+        usage: { metering: "unknown", reason: "fixture" }, actions: [],
+      });
+      window.managerFixture.finish();
+    });
+    await working.waitFor({ state: "hidden" });
+    assert.equal(await log.getAttribute("aria-busy"), "false");
+    assert.equal(await field.inputValue(), draft);
+    await field.press("Enter");
+    await page.waitForFunction(() => window.managerFixture.requests().length === 2);
+    assert.deepEqual(await page.evaluate(() => window.managerFixture.requests().map(x => x.prompt)), ["Inspect the fixture task.", draft]);
+    assert.equal(await field.inputValue(), "");
+    await page.evaluate(() => window.managerFixture.disconnect());
+    await page.getByRole("button", { name: "Reconnect", exact: true }).waitFor();
+    assert.equal(await log.getAttribute("aria-busy"), "false");
+    await working.waitFor({ state: "hidden" });
   });
 
   test(`composer context opens and reports capacity at ${size}`, async (t) => {

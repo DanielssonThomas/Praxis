@@ -96,7 +96,10 @@ for (const state of ["fresh", "disconnected", "offline"]) {
     const page = await open(t, desktop, `system-health-${state}`, "", {
       workspaceConnected: false, initialize: installHealthFixture, initializeArg: state,
     });
-    if (state === "offline") await page.getByText("Checking workspace access…", { exact: true }).waitFor();
+    if (state === "offline") {
+      await page.getByText("Workspace access is paused. Retry the local host or open Setup to check requirements.",
+        { exact: true }).waitFor();
+    }
     else await page.getByRole("heading", { level: 1, name: "Setup" }).waitFor();
     assert.equal(await page.getByRole("button", { name: "Menu", exact: true }).count(), 0);
     await page.getByRole("link", { name: "System health", exact: true }).click();

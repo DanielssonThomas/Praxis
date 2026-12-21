@@ -41,6 +41,7 @@ export const commands = {
 	unlockOverview: (token: string, options?: InvokeOptions) => typedError<OverviewProjection_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_overview", { token }, options)),
 	lockOverview: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_overview", undefined, options),
 	readOverview: (request: OverviewPageRequest_Deserialize | null, options?: InvokeOptions) => typedError<OverviewProjection_Serialize, WorkflowError>(__TAURI_INVOKE("read_overview", { request }, options)),
+	changeOverviewPreference: (request: OverviewPreference, options?: InvokeOptions) => typedError<OverviewPreferenceReceipt, WorkflowError>(__TAURI_INVOKE("change_overview_preference", { request }, options)),
 	readDailyPlan: (fromManager: boolean, options?: InvokeOptions) => typedError<DailyPlanView_Serialize, WorkflowError>(__TAURI_INVOKE("read_daily_plan", { fromManager }, options)),
 	requestDailyDispatch: (fromManager: boolean, request: DailyDispatchRequest, options?: InvokeOptions) => typedError<DailyDispatchReceipt, WorkflowError>(__TAURI_INVOKE("request_daily_dispatch", { fromManager, request }, options)),
 	controlSession: (request: SessionControlRequest, options?: InvokeOptions) => typedError<SessionControl_Serialize, WorkflowError>(__TAURI_INVOKE("control_session", { request }, options)),
@@ -52,6 +53,7 @@ export const commands = {
 	inspectActivity: (request: InspectActivityRequest, options?: InvokeOptions) => typedError<ActivityCard_Serialize, WorkflowError>(__TAURI_INVOKE("inspect_activity", { request }, options)),
 	decideActivity: (request: DecideActivityRequest, options?: InvokeOptions) => typedError<ActivityCard_Serialize, WorkflowError>(__TAURI_INVOKE("decide_activity", { request }, options)),
 	exchangeDesktopPresentation: (operation: PresentationOperation, options?: InvokeOptions) => typedError<PresentationState_Serialize, WorkflowError>(__TAURI_INVOKE("exchange_desktop_presentation", { operation }, options)),
+	reviewDesktopRequest: (operation: DesktopRequestReview_Deserialize, options?: InvokeOptions) => typedError<DesktopRequestResponse_Serialize, WorkflowError>(__TAURI_INVOKE("review_desktop_request", { operation }, options)),
 	unlockReports: (request: ReportUnlock, options?: InvokeOptions) => typedError<ReportResult_Serialize, WorkflowError>(__TAURI_INVOKE("unlock_reports", { request }, options)),
 	lockReports: (options?: InvokeOptions) => __TAURI_INVOKE<void>("lock_reports", undefined, options),
 	readReports: (days: number, options?: InvokeOptions) => typedError<ReportResult_Serialize, WorkflowError>(__TAURI_INVOKE("read_reports", { days }, options)),
@@ -639,9 +641,49 @@ export type DelegationWorkflowSkill = {
 	digest: string,
 };
 
+export type DesktopAction = "host_diagnostics" | "export_system_health" | "retry_host" | "setup_environment" | "inspect_setup" | "pick_hermes_worker_destination" | "hermes_recovery" | "apply_setup" | "setup_model_catalog" | "test_setup_connection" | "setup_codex_sign_in" | "open_setup_provider_page";
+
 export type DesktopChannel = "development" | "preview" | "release";
 
 export type DesktopOs = "windows" | "linux" | "macos" | "other";
+
+export type DesktopRequestReceipt = DesktopRequestReceipt_Serialize | DesktopRequestReceipt_Deserialize;
+
+export type DesktopRequestReceipt_Deserialize = {
+	submissionId: string,
+	workspaceId?: string | null,
+	action: DesktopAction,
+	actor: string,
+	createdAt: number | null,
+	expiresAt: number | null,
+	status: string,
+	outcome?: string | null,
+	nextAction: string,
+};
+
+export type DesktopRequestReceipt_Serialize = {
+	submissionId: string,
+	workspaceId: string | null,
+	action: DesktopAction,
+	actor: string,
+	createdAt: number | null,
+	expiresAt: number | null,
+	status: string,
+	outcome: string | null,
+	nextAction: string,
+};
+
+export type DesktopRequestResponse = DesktopRequestResponse_Serialize | DesktopRequestResponse_Deserialize;
+
+export type DesktopRequestResponse_Deserialize = { items: DesktopRequestReceipt_Deserialize[] } | DesktopRequestReceipt_Deserialize;
+
+export type DesktopRequestResponse_Serialize = { items: DesktopRequestReceipt_Serialize[] } | DesktopRequestReceipt_Serialize;
+
+export type DesktopRequestReview = DesktopRequestReview_Serialize | DesktopRequestReview_Deserialize;
+
+export type DesktopRequestReview_Deserialize = { kind: "list" } | { kind: "decline"; submissionId: string; workspaceId?: string | null; action: DesktopAction } | { kind: "begin"; submissionId: string; workspaceId?: string | null; action: DesktopAction; claimId: string } | { kind: "finish"; submissionId: string; workspaceId?: string | null; action: DesktopAction; claimId: string; outcome: string };
+
+export type DesktopRequestReview_Serialize = { kind: "list" } | { kind: "decline"; submissionId: string; workspaceId: string | null; action: DesktopAction } | { kind: "begin"; submissionId: string; workspaceId: string | null; action: DesktopAction; claimId: string } | { kind: "finish"; submissionId: string; workspaceId: string | null; action: DesktopAction; claimId: string; outcome: string };
 
 export type DesktopUpdateProgress = { kind: "downloading"; version: string } | { kind: "installing"; version: string };
 
@@ -2194,6 +2236,8 @@ export type OverviewPane = OverviewPane_Serialize | OverviewPane_Deserialize;
 
 export type OverviewPane_Deserialize = {
 	reason?: string | null,
+	preference?: OverviewPreference | null,
+	replacement?: OverviewReplacement | null,
 	task: TaskSummary,
 	session: SessionSummary,
 	sessionName?: string | null,
@@ -2208,6 +2252,8 @@ export type OverviewPane_Deserialize = {
 
 export type OverviewPane_Serialize = {
 	reason?: string,
+	preference?: OverviewPreference,
+	replacement?: OverviewReplacement,
 	task: TaskSummary,
 	session: SessionSummary,
 	sessionName?: string,
@@ -2218,6 +2264,18 @@ export type OverviewPane_Serialize = {
 	worktree?: OverviewWorktree_Serialize,
 	control: SessionControl_Serialize,
 	usageNotice: string | null,
+};
+
+export type OverviewPreference = {
+	workspaceId: string,
+	requestId: string,
+	revision: number,
+	evidence: string,
+	dismissed: boolean,
+};
+
+export type OverviewPreferenceReceipt = {
+	changed: boolean,
 };
 
 export type OverviewProjection = OverviewProjection_Serialize | OverviewProjection_Deserialize;
@@ -2236,6 +2294,12 @@ export type OverviewProjection_Serialize = {
 	page: OverviewPage,
 	counts?: OverviewCounts,
 	sources?: OverviewSources,
+};
+
+export type OverviewReplacement = {
+	sessionId: string,
+	runId: string,
+	page: number,
 };
 
 export type OverviewRuntime = OverviewRuntime_Serialize | OverviewRuntime_Deserialize;

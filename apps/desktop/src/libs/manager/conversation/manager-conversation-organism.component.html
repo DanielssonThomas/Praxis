@@ -1,4 +1,4 @@
-<ol role="log" aria-label="Manager conversation" tabindex="0">
+<ol role="log" aria-label="Manager conversation" [attr.aria-busy]="manager.active()" tabindex="0">
   @for (group of manager.conversationGroups(); track group.kind) {
     @if (group.kind === "workspace" && (group.history.length || group.turns.length)) {
       <li class="conversation-heading"><h2>Workspace /init</h2></li>

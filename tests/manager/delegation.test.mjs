@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { ApprovalService } from "@praxis/approvals";
+import { ApprovalService, recordedAttemptActivity } from "@praxis/approvals";
 import { investigationContext, investigationSource } from "@praxis/contracts";
 import { GitHubIssueProvider, HermesKanban } from "@praxis/kanban";
 import { digestArchiveAdmission, digestReviewedMessage, inspectNativeWorktree } from "@praxis/hermes-runtime";
@@ -1381,6 +1381,31 @@ test("invalid delegation scope explains the field without persisting or consumin
   } finally { db.close(); }
 });
 
+test("ordinary delegation identifies bounded invalid items without side effects", { timeout: 30_000 }, async (t) => {
+  const f = await fixture(t);
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  for (const length of [421, 424]) {
+    const response = await f.request({ ...f.payload, acceptance: ["valid", "private-fixture-" + "x".repeat(length - 16)] });
+    assert.equal(response.status, 400);
+    assert.match(response.body.error, /acceptance (?:item|criterion) 2\b/i);
+    assert.match(response.body.error, /420/);
+    assert.doesNotMatch(response.body.error, /private-fixture/);
+    assert.deepEqual(await f.approvals.list(), []);
+    assert.equal(f.store.eventsOfKind("action.requested").length, 0);
+    assert.equal(f.board.submissions.length, 0);
+    assert.equal(f.store.workerWorktrees.findRequest("event_" + hash(JSON.stringify([f.workspaceId, f.payload.submissionId]))), undefined);
+  }
+  const nested = await f.request({ ...f.payload, workflow: { findingKey: "private-fixture", revision: 1, skillDigest: "a".repeat(64) } });
+  assert.equal(nested.status, 400);
+  assert.match(nested.body.error, /workflow.*findingKey/i);
+  assert.doesNotMatch(nested.body.error, /private-fixture/);
+  assert.deepEqual(await f.approvals.list(), []);
+  const corrected = await f.request({ ...f.payload, acceptance: ["x".repeat(420)] });
+  assert.equal(corrected.status, 200, JSON.stringify(corrected.body));
+  assert.equal((await f.approvals.list()).length, 1);
+  assert.equal(f.board.submissions.length, 0);
+});
+
 test("Manager collaboration defaults off and admits only explicitly scoped plans", { timeout: 15_000 }, async (t) => {
   const f = await fixture(t);
   assert.equal((await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name })).status, 200);
@@ -1425,6 +1450,38 @@ async function approveFixtureRequest(f, requestId) {
   const review = await f.approvals.inspect(requestId);
   return f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
 }
+
+test("Overview preference rechecks a reviewed block without mutating native work or active approval", async t => {
+  const f = await fixture(t);
+  const { workspaceId, board } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
+  board.observed = { taskId: "t_abcdef01", runId: "78", status: "blocked", outcome: "failed",
+    workerSettled: true, release: false, summary: "Stopped with a prior failure." };
+  const view = new OverviewService({ store: f.store, runtime: {}, loadGrants: f.currentGrants,
+    loadWorktrees: () => f.runtime.list(), loadActivity: () => f.approvals.list(), controls: {},
+    preferenceActivity: recordedAttemptActivity,
+    observeAttempt: (...args) => f.runtime.observeAttempt(...args) });
+  const attention = () => view.list(1, "attention");
+  assert.equal((await attention()).panes[0].preference, undefined);
+  const lifecycle = f.store.workerWorktrees;
+  const stored = lifecycle.findRequest(requestId);
+  assert.ok(lifecycle.releaseReviewedReporting(stored, f.profile.identity, "78", "a".repeat(64)));
+  const [pane] = (await attention()).panes;
+  assert.equal(pane.preference?.requestId, requestId);
+  const change = { ...pane.preference, dismissed: true };
+  const before = lifecycle.findRequest(requestId);
+  board.observed.activeRunId = "79";
+  assert.equal(await view.changeAttempt(change), false);
+  delete board.observed.activeRunId;
+  assert.equal(await view.changeAttempt(change), true);
+  assert.deepEqual(lifecycle.findRequest(requestId), before);
+  assert.equal(board.submissions.length, 1);
+  assert.equal((await view.list(1, "history")).panes[0].preference.dismissed, true);
+  board.observed = { ...board.observed, status: "running", activeRunId: "79", workerSettled: false };
+  assert.equal((await view.list(1, "active")).panes[0].preference, undefined);
+});
 
 test("profile switching waits only for the approved checkout being prepared in this workspace", async t => {
   const f = await fixture(t);
@@ -3945,6 +4002,9 @@ async function recheckFixture(t, cleanup = "closed") {
   });
 }
 const closures = new Map();
+// Preserve the production budget and future non-fixture exports for the intercepted module.
+export * from "../../packages/shell/dist/worker-application/index.js";
+
 export async function verifyWorkerApplication({ workerId, authorize, progress, sourceIdentity, stage }) {
   const receipt = { stage, sourceIdentity, cleanup: closures.get(workerId), durationMs: 25010 };
   try { await authorize(); }
