@@ -9,8 +9,100 @@ import { test } from "node:test";
 import { OperationalStore } from "@praxis/state";
 import { WorkerBrowserBinaries } from "../../packages/shell/dist/worker-application/browser-binaries.js";
 import { awaitWorkerReadiness } from "../../packages/shell/dist/worker-application/index.js";
+import * as application from "../../packages/shell/dist/worker-application/index.js";
 import { preparationFailure } from "../../packages/shell/dist/hermes-worktrees.js";
 import { preparationFailureReason } from "@praxis/mcp";
+import { PreparationDeadlineExceeded } from "../../packages/shell/dist/project-preparation/project.js";
+
+test("the parent can expire while waiting for a verification receipt or listener", async t => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const budget = cap => {
+    if (now >= 10) throw new PreparationDeadlineExceeded();
+    return Math.min(10 - now, cap);
+  };
+  await assert.rejects(application.awaitWorkerVerification({ async send(request) {
+    if (request.command === "verify") return { state: "verifying" };
+    now = 20;
+    return { state: "verified" };
+  } }, budget, () => {}), PreparationDeadlineExceeded);
+  now = 0;
+  await assert.rejects(awaitWorkerReadiness({ async send() {
+    now = 20;
+    return { state: "waiting" };
+  } }, "http://127.0.0.1:8000", "/", budget, () => {}), PreparationDeadlineExceeded);
+});
+
+test("only a confirmed preparation deadline is reported without changing ownership or leaking raw detail", async () => {
+  const { confirmedStartupTimeout } = await import("@praxis/mcp");
+  const detail = new PreparationDeadlineExceeded().message;
+  const application = { stage: "pre_assignment", status: "failed", detail, cleanup: "closed" };
+  const ready = { status: "failed", phases: [{ id: "install", status: "completed", detail: "private step" }], application };
+  const record = { dispatch: "unsubmitted", preparation: "interrupted", projectReadiness: ready };
+  assert.match(preparationFailureReason(record), /not been submitted.*preparation reached its deadline.*install.*fresh checkout/i);
+  assert.doesNotMatch(preparationFailureReason(record), /private|startup timed out/i);
+  assert.equal(confirmedStartupTimeout(ready), false);
+  assert.equal(preparationFailure(ready).code, "invalidated");
+  assert.match(preparationFailure(ready).message, /preparation reached its deadline/i);
+  assert.equal(preparationFailure({ status: "failed", detail }).code, "invalidated");
+  application.cleanup = "unverified";
+  assert.match(preparationFailureReason(record), /cleanup is unverified/i);
+  assert.equal(preparationFailure(ready).code, undefined);
+  application.cleanup = "closed";
+  application.detail += " private";
+  assert.doesNotMatch(preparationFailureReason(record), /deadline|private/i);
+  assert.equal(preparationFailure(ready).code, undefined);
+});
+
+test("verification checks the parent budget before sending verify", async () => {
+  const commands = [];
+  const exhausted = new Error("parent exhausted");
+  await assert.rejects(application.awaitWorkerVerification({ async send(request) {
+    commands.push(request.command);
+    return { state: "verifying" };
+  } }, () => { throw exhausted; }, () => {}), error => error === exhausted);
+  assert.deepEqual(commands, []);
+});
+
+test("verification rejects a receipt arriving after its own deadline", async t => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const commands = [];
+  await assert.rejects(application.awaitWorkerVerification({ async send(request) {
+    commands.push(request.command);
+    if (request.command === "verify") return { state: "verifying" };
+    now = 101;
+    return { state: "verified" };
+  } }, () => 100, () => {}), { message: "The declared verification script ran out of time." });
+  assert.deepEqual(commands, ["verify", "observe"]);
+});
+
+test("deadline cleanup releases browsers only with confirmed closure and preserves an unverified lease", async () => {
+  for (const acknowledged of [true, false]) {
+    const calls = [];
+    const owner = { async close() { calls.push("close"); return acknowledged; } };
+    const applications = {
+      closureConfirmed(lease, closed) { calls.push(["confirm", lease, closed]); return closed; },
+      settle(lease, closed) { calls.push(["settle", lease, closed]); return closed; },
+    };
+    const binaries = { async release() { calls.push("release"); } };
+    assert.equal(await application.settleWorkerApplication(owner, applications, "lease", true, binaries), acknowledged);
+    assert.deepEqual(calls, ["close", ["confirm", "lease", acknowledged],
+      ...(acknowledged ? ["release"] : []), ["settle", "lease", acknowledged]]);
+  }
+});
+
+test("verification preserves native failures and rejects a late launch acknowledgement", async t => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  await assert.rejects(application.awaitWorkerVerification({ async send() {
+    return { state: "failed", reason: "listener_changed" };
+  } }, () => 100, () => {}), { message: "The application listener changed after its native owner was verified. Check which process restarted it." });
+  await assert.rejects(application.awaitWorkerVerification({ async send() {
+    now = 100;
+    return { state: "verifying" };
+  } }, () => 100, () => {}), { message: "The declared verification script ran out of time." });
+});
 
 test("startup diagnostics retain the timed-out phase only with confirmed cleanup and no dispatch", () => {
   for (const [detail, phase] of [
@@ -105,6 +197,49 @@ test("launch, early build exit and HTTP exit remain distinct without revealing p
     application.detail = detail;
     application.cleanup = "unverified";
     assert.ok(!preparationFailure(projectReadiness).message.includes(detail));
+  }
+});
+
+test("ownership failures preserve the exact observation without exposing endpoints or retrying", async t => {
+  const probe = t.mock.method(globalThis, "fetch", async () => ({ ok: true }));
+  for (const [reason, match] of [
+    ["listener_missing", /no longer listening.*startup|no longer present.*start/i],
+    ["listener_outside_job", /outside.*job.*review/i],
+    ["listener_conflict", /multiple|address.*conflict/i],
+    ["listener_changed", /listener changed.*process/i],
+    ["listener_unverified", /could not verify.*owner.*check/i],
+    ["application_state_unverified", /could not confirm.*running/i],
+    ["bind_conflict", /already in use/i],
+  ]) {
+    let calls = 0;
+    const owner = { async send() { calls++; return { state: "failed", reason, diagnostic: "private-canary" }; } };
+    let detail;
+    await assert.rejects(awaitWorkerReadiness(owner, "http://127.0.0.1:8080", "/", n => n, () => {}), error => {
+      detail = error.message;
+      assert.match(detail, match);
+      assert.doesNotMatch(detail, /private-canary|127\.0\.0\.1|8080|timed out/i);
+      return true;
+    });
+    assert.equal(calls, 1);
+    const application = { stage: "pre_assignment", status: "failed", cleanup: "closed", detail };
+    const projectReadiness = { status: "failed", application };
+    const record = { dispatch: "unsubmitted", preparation: "interrupted", projectReadiness };
+    assert.ok(preparationFailureReason(record).includes(detail));
+    assert.ok(preparationFailure(projectReadiness).message.includes(detail));
+    application.detail += " private-canary";
+    assert.doesNotMatch(preparationFailureReason(record), /private-canary/);
+    application.detail = detail;
+    application.cleanup = "unverified";
+    assert.ok(!preparationFailure(projectReadiness).message.includes(detail));
+  }
+  assert.equal(probe.mock.callCount(), 0);
+});
+
+test("unknown owner diagnostics use the same safe fallback for inherited names", async () => {
+  for (const reason of ["private-canary", "constructor", "__proto__"]) {
+    const owner = { async send() { return { state: "failed", reason }; } };
+    await assert.rejects(awaitWorkerReadiness(owner, "http://127.0.0.1:8080", "/", n => n, () => {}),
+      { message: "The managed application owner could not verify the requested operation." });
   }
 });
 

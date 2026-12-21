@@ -113,6 +113,28 @@ async function fixture(t, tool) {
   return { base, workspace, cache, checkout, count: () => downloads, npmrc, lockName, lock, projectManifest };
 }
 
+test("an exhausted preparation budget is typed, bounded and cleans preparation scratch", { timeout: 25_000 }, async t => {
+  const { workspace, cache, checkout, projectManifest } = await fixture(t, "npm");
+  const manifest = { ...projectManifest, scripts: { ...projectManifest.scripts, start: "node start.cjs" },
+    praxisPreparation: { ...projectManifest.praxisPreparation, application: { start: "start" } } };
+  const path = await checkout("deadline-worker", undefined, JSON.stringify(manifest));
+  let exhausted = false;
+  const actualNow = performance.now.bind(performance);
+  t.mock.method(performance, "now", () => exhausted ? actualNow() + 221_000 : actualNow());
+  let caught;
+  const result = await prepareProject({ checkout: path, workspace, revision, mode: "compatible_downloads",
+    runApplication: async (_check, budget) => {
+      try { budget(60_000); } catch (error) { caught = error; throw error; }
+    },
+  }, async () => {}, state => {
+    if (state.phases.some(phase => phase.id === "browser" && phase.status === "skipped")) exhausted = true;
+  });
+  assert.equal(caught?.constructor.name, "PreparationDeadlineExceeded");
+  assert.equal(result.status, "failed");
+  assert.equal(result.detail, "The project preparation reached its deadline.");
+  assert.ok(!(await readdir(cache)).some(name => name.startsWith("prepare-env-")));
+});
+
 test("successful approved npm preparation can retain the private inventory of its new dependency root", { timeout: 25_000 }, async (t) => {
   const { workspace, checkout, lockName, lock } = await fixture(t, "npm");
   const path = await checkout("owned-npm-worker");

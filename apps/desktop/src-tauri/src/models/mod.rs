@@ -1,5 +1,6 @@
 pub(crate) mod activity;
 pub(crate) mod desktop_presentation;
+pub(crate) mod desktop_request;
 pub(crate) mod dispatcher_transfer;
 pub(crate) mod host_diagnostics;
 pub(crate) mod host_status;
@@ -11,6 +12,7 @@ pub(crate) mod manager_briefing;
 pub(crate) mod manager_delegation;
 pub(crate) mod manager_workflow;
 pub(crate) mod overview;
+pub(crate) mod overview_preference;
 pub(crate) mod presentation;
 pub(crate) mod project_knowledge;
 pub(crate) mod provider_investigation;

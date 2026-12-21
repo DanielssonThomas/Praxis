@@ -417,6 +417,9 @@ test("the permanent composer sends multiline text and retains native status and 
   });
   await page.getByText("Starting the local Praxis host.", { exact: true }).waitFor();
   await page.getByText("The local Praxis host is offline.").waitFor();
+  await page.getByText(/workspace access is paused.*retry the local host/i).waitFor();
+  assert.equal(await page.getByText("Checking workspace access…", { exact: true }).count(), 0);
+  await page.getByRole("button", { name: "Open Setup", exact: true }).waitFor();
   await page.getByText("Last local host failure").click();
   await page.getByText("Host exited with code 37.").waitFor();
   await page.getByText(/Manager, task updates and reports require/).waitFor();

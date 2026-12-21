@@ -117,23 +117,30 @@ function invalidDelegationInput(body: unknown): string {
   const worker = path[0] === "workers" && typeof path[1] === "number" ? path[1] + 1 : undefined;
   const field = worker ? path[2] : path[0];
   const prefix = worker ? "Worker " + worker + ". " : "";
+  const index = typeof path[worker ? 3 : 1] === "number" ? Number(path[worker ? 3 : 1]) + 1 : undefined;
   switch (field) {
     case "ownedPaths":
       if (issue?.code === "too_big" || issue?.code === "too_small") {
         if (issue.origin === "array") return prefix + "Supply between 1 and " + (worker ? 6 : 24) + " entries in ownedPaths.";
       }
-      return prefix + "Enter distinct repository-relative paths in ownedPaths. Use forward slashes with no trailing slash, .git, dot or parent segments. Limit each path to 250 characters.";
+      return prefix + (index ? `Check ownedPaths item ${index}. ` : "") + "Enter distinct repository-relative paths in ownedPaths. Use forward slashes with no trailing slash, .git, dot or parent segments. Limit each path to 250 characters.";
     case "base":
       return "Set base to a full Git ref such as refs/heads/main or a full commit hash from the registered checkout.";
     case "objective": return prefix + "Enter a single-line objective of 1 to 450 characters.";
     case "workspaceId": return "Select a workspace and supply its workspaceId.";
     case "checkoutId": case "repositoryId": return "Choose a registered repositoryId and checkoutId from this workspace.";
     case "submissionId": return "Supply a UUID as submissionId and reuse it for the same request.";
-    case "acceptance": return "Enter 1 to 12 acceptance criteria, each on one line of up to 420 characters.";
+    case "acceptance": return (index ? `Check acceptance item ${index}. ` : "") + "Enter 1 to 12 acceptance criteria, each on one line of 1 to 420 characters.";
     case "workers": return "Supply 2 to 4 workers with a name, objective and separate allowed paths.";
     case "coordinator": case "name": return prefix + "Enter a single-line name of 1 to 70 characters.";
     case "dependencies": case "uncertainties":
-      return "Supply dependencies and uncertainties as lists of up to 8 entries, each at most 270 characters.";
+      return (index ? `Check ${field} item ${index}. ` : "") + "Supply dependencies and uncertainties as lists of up to 8 entries, each on one line of 1 to 270 characters.";
+    case "workflow":
+      if (path[1] === "findingKey") return "Check workflow.findingKey: use a current workflow selection.";
+      if (path[1] === "revision") return "Check workflow.revision: use the positive revision from the current workflow selection.";
+      if (path[1] === "skillDigest") return "Check workflow.skillDigest: use the 64-character digest from the current workflow selection.";
+      return "Check workflow: use the exact current workflow selection or omit it.";
+    case "heldTicket": return "Check heldTicket: use the board and nativeId from the current held ticket selection or omit it.";
     case "requiresTerminalGit": return "Use true or false for requiresTerminalGit, or omit it for file-only work.";
     default: return "Check the fields for this delegation. Remove unsupported fields and use the exact operation schema.";
   }

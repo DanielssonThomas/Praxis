@@ -111,14 +111,26 @@ export const startupTimeouts = {
 
 export const startupFailures = {
   launch: "The declared worker application could not start.",
+  bind: "The selected loopback port is already in use. Praxis left the other listener alone.",
+  missing: "The verified application is no longer listening. Check its startup and process lifetime.",
+  outside: "The listener is now outside the worker job. Review the application process tree before retrying.",
+  conflict: "Multiple listeners or an address conflict prevent confirming the local endpoint. Check the bind address.",
+  changed: "The application listener changed after its native owner was verified. Check which process restarted it.",
+  ownership: "Praxis could not verify the application listener's native owner. Check local process access.",
+  liveness: "Praxis could not confirm whether the application is running. Check local process access.",
   build: "The application exited before opening a listener. Check its build and start script.",
   http: "The application exited during the HTTP readiness check.",
 } as const;
 
+export const preparationDeadlineMessage = "The project preparation reached its deadline.";
+
 export function startupFailureDetail(readiness: Worktree["projectReadiness"]): string | undefined {
   const app = readiness?.application;
+  if (!app && readiness?.status === "failed" && readiness.detail === preparationDeadlineMessage)
+    return preparationDeadlineMessage;
   if (readiness?.status !== "failed" || app?.stage !== "pre_assignment" || app.status !== "failed" ||
       app.cleanup !== "closed") return;
+  if (app.detail === preparationDeadlineMessage) return preparationDeadlineMessage;
   if (app.detail === "The exact worker application did not become ready in time.") {
     return "The worker application did not become ready in time.";
   }
@@ -127,7 +139,7 @@ export function startupFailureDetail(readiness: Worktree["projectReadiness"]): s
 
 export function confirmedStartupTimeout(readiness: Worktree["projectReadiness"]): boolean {
   const detail = startupFailureDetail(readiness);
-  return detail !== undefined && !Object.values(startupFailures).some(message => message === detail);
+  return detail !== undefined && detail !== preparationDeadlineMessage && !Object.values(startupFailures).some(message => message === detail);
 }
 
 // Project retained evidence without replaying arbitrary diagnostics or changing the approval ledger.
@@ -150,11 +162,14 @@ export function preparationFailureReason(record: Worktree): string | undefined {
   const app = readiness.application;
   if (app && app.stage !== "pre_assignment") return;
   const failure = startupFailureDetail(readiness);
-  if (failure) return prefix + (confirmedStartupTimeout(readiness) ? " Application startup timed out. " : " ") +
-    failure + " Check startup and request a fresh checkout.";
   const phases = readiness.phases?.filter(p => ["downloads", "install", "lifecycle", "browser", "verification"].includes(p.id));
   const phase = phases?.reverse().find(p => p.status === "failed" || p.status === "running");
   const progress = phases?.find(p => p.status === "completed");
+  if (failure === preparationDeadlineMessage) return prefix + " " + failure +
+    (progress ? " Last completed step was " + progress.id + "." : " No completed step is confirmed.") +
+    " Check available capacity before requesting a fresh checkout.";
+  if (failure) return prefix + (confirmedStartupTimeout(readiness) ? " Application startup timed out. " : " ") +
+    failure + " Check startup and request a fresh checkout.";
   return prefix + (readiness.status === "failed" ? " Project preparation failed." : " Project preparation was interrupted.") +
     (phase ? " Check the " + phase.id + " step." : " The step and cause are unknown.") +
     (progress ? " Last completed step was " + progress.id + "." : " No completed step is confirmed.") +

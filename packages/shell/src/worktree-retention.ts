@@ -80,7 +80,11 @@ export class SettledWorktreeRetention {
       options.requireScope?.();
       if (this.closing || (detached && this.npmWork)) return state;
       const claimed = lifecycle.advance(state, { retention: "removing", ownerPid: process.pid });
-      if (!claimed) return lifecycle.find(record.id) ?? state;
+      if (!claimed) {
+        // A competing revision or lease won. Never reuse this inspection on a later refresh.
+        if (cleanBrowsers) this.checkedBrowserCleanup.delete(record.id + ":" + observed.runId);
+        return lifecycle.find(record.id) ?? state;
+      }
       state = claimed;
       const complete = async () => {
         const browser = detached ? await this.browserCleanup(record, observed) : cleanBrowsers;

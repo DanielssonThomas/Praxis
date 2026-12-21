@@ -1,5 +1,6 @@
 pub(crate) mod activity;
 mod desktop_presentation;
+mod desktop_request;
 pub(crate) mod host;
 pub(crate) mod jira_investigation;
 mod kanban;
@@ -54,6 +55,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             overview::unlock_overview,
             overview::lock_overview,
             overview::read_overview,
+            overview::change_overview_preference,
             overview::read_daily_plan,
             overview::request_daily_dispatch,
             overview::control_session,
@@ -65,6 +67,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             activity::inspect_activity,
             activity::decide_activity,
             desktop_presentation::exchange_desktop_presentation,
+            desktop_request::review_desktop_request,
             reports::unlock_reports,
             reports::lock_reports,
             reports::read_reports,
