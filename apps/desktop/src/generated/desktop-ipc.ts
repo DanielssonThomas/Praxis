@@ -954,6 +954,7 @@ export type HostStatus_Deserialize = {
 	stage: HostStage,
 	nodeVersion?: string | null,
 	managerConnection?: ManagerConnection | null,
+	managerRecovery?: ManagerRecovery | null,
 	deviceOperator?: boolean | null,
 	workspaceEnrollmentPending?: boolean | null,
 	retryAfterMs?: number | null,
@@ -963,6 +964,7 @@ export type HostStatus_Serialize = {
 	stage: HostStage,
 	nodeVersion: string | null,
 	managerConnection?: ManagerConnection,
+	managerRecovery?: ManagerRecovery,
 	deviceOperator?: boolean,
 	workspaceEnrollmentPending?: boolean,
 	retryAfterMs?: number,
@@ -2010,6 +2012,8 @@ export type ManagerPreferences_Serialize = {
 	profile: string,
 	model: string | null,
 };
+
+export type ManagerRecovery = "previous" | "unverified" | "reopen" | "repair" | "pending";
 
 export type ManagerResource = ManagerResource_Serialize | ManagerResource_Deserialize;
 
