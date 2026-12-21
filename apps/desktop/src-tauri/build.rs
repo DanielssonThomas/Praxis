@@ -48,6 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "decide_activity",
         "exchange_desktop_presentation",
         "review_desktop_request",
+        "review_mcp_clients",
         "unlock_reports",
         "lock_reports",
         "read_reports",

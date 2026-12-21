@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -273,4 +273,71 @@ test("packaged Reports charts operational values, scopes export, and clears hist
   await customizeReports(app);
   assert.equal(await app.execute("return document.querySelector('[name=retentionDays]').value"), "7");
   await capture(app, "reports-cleared-reopened.png");
+});
+
+test("packaged Settings reviews an isolated MCP pairing and revokes it after restart", { timeout: 90_000 }, async t => {
+  const { open, close, database, token, downloads, settings } = await fixture(t, "praxis-manager");
+  await saveSettings(settings, defaultSettings());
+  const id = "workspace_" + randomUUID();
+  const request = { name: "Desktop pairing", root: join(downloads, "Workspace"), kind: "personal", mode: "existing" };
+  await mkdir(join(request.root, "praxis", "worktrees"), { recursive: true });
+  const seed = new OperationalStore(database);
+  let planner, reviewer;
+  try {
+    seed.workspaces.register(seed.workspaces.beginPreparation(request), {
+      ...request, id, schemaVersion: 1, onboarding: { discovery: "ready", managerInit: "skipped" },
+    });
+    planner = seed.mcpClients.pair(id, randomBytes(32).toString("hex"), "Planner", ["read"]);
+    const pending = seed.mcpClients.pair(id, randomBytes(32).toString("hex"), "Reviewer", ["read", "approve"]);
+    reviewer = seed.mcpClients.update(id, pending.id, pending.version,
+      { permissions: pending.requested, maxRequests: 2, expiresAt: Date.now() + 300_000 });
+  } finally {
+    seed.close();
+  }
+  async function unlocked() {
+    const app = await open();
+    await navigate(app, "Settings");
+    await assertNarrow(app);
+    await (await app.element('[aria-controls="workspace-preferences"]')).type(enter);
+    const form = 'form[aria-label="Open workspace preferences"]';
+    await setInput(app, form + " input[name=operatorToken]", token);
+    await (await app.element(form + " button[type=submit]")).type(enter);
+    await eventually(() => app.execute("return !!document.querySelector('#workspace-preferences select')"),
+      "Workspace selection did not load after unlock.");
+    return app;
+  }
+  let app = await unlocked();
+  const dialog = "praxis-client-access dialog[open]";
+  await app.waitForText(dialog + " h1", "Permissions for Planner");
+  assert.equal(await app.execute("return document.querySelector(arguments[0]).textContent", dialog + " .verify code"), planner.code);
+  await (await app.element(dialog + " .verify input")).click();
+  await (await app.element(dialog + " .permission input")).click();
+  await app.waitForText(dialog + " footer p", /Read.*1 request/);
+  await capture(app, "client-access-review.png");
+  await (await app.element(dialog + " footer button.primary")).type(enter);
+  await app.waitForText(".client-settings [role=status]", "Planner permissions saved.");
+  await close();
+
+  app = await unlocked();
+  await (await app.element(".client-settings button")).type(enter);
+  await app.waitForText(dialog + " h1", "Manage connections");
+  await (await app.element(dialog + " section button")).type(enter);
+  await app.waitForText(dialog + " h1", "Permissions for Planner");
+  await app.waitForText(dialog + " footer p", /Read.*1 request/);
+  const revoke = dialog + " footer .buttons button:nth-child(2)";
+  await app.waitForText(revoke, "Revoke access");
+  await (await app.element(revoke)).type(enter);
+  await app.waitForText(".client-settings [role=status]", "Planner access revoked.");
+  await close();
+  const check = new OperationalStore(database);
+  try {
+    const clients = check.mcpClients.list(id);
+    assert.equal(clients.find(c => c.id === planner.id).status, "revoked");
+    assert.deepEqual(clients.find(c => c.id === reviewer.id), reviewer);
+    const audit = check.mcpClients.audit(id);
+    assert.deepEqual(audit.filter(event => event.clientId === planner.id).map(event => event.event), ["revoke", "grant", "pair"]);
+    assert.doesNotMatch(JSON.stringify(audit), /Planner|Reviewer|token|digest/i);
+  } finally {
+    check.close();
+  }
 });

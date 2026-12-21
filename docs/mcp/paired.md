@@ -22,6 +22,12 @@ $adapter = Join-Path $directory 'praxis-client.mjs'
 5. The local operator can list requests using `operate` with operation `mcp/clients`, the current outer workspace and input `{kind: "list", workspaceId}`. Match the code and exact client ID. Use `{kind: "update", workspaceId, clientId, version, grant}` to grant, edit or revoke. A grant contains `permissions`, `expiresAt` in UTC epoch milliseconds up to 30 days ahead and `maxRequests` from 1 through 1,000. Use `grant: null` to revoke permanently. Read the updated version before further edits.
 6. Reconnect to confirm the effective permissions and expiry. Changes to requested scopes return the connection to pending. Changing the owner's grant resets its request allowance and invalidates outstanding work on the old version. Use a fresh profile after revocation.
 
+## Review a connection in Praxis
+
+Open the selected workspace. For manual access, open **Settings**, choose **Manage workspaces** and unlock the workspace first. New requests open a separate permission review. If the review is deferred, open **Settings → Manage MCP connections** and choose the client. Check the pairing code against the client and expand the IDs to confirm the workspace. A client chooses its own name.
+
+Select individual permissions or use **Full control** to select all four. Confirm the code, request allowance and expiration before choosing **Grant access**. **Later** leaves a request pending without permission. **Decline request** permanently refuses that identity. Use the same page to inspect, edit or revoke a grant. Updating a grant resets the allowance and expiration.
+
 ## Choose permissions
 
 | Permission | Available operations |

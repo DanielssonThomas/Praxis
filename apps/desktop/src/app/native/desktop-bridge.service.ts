@@ -164,6 +164,7 @@ export class DesktopBridge {
   readonly saveDisplayTheme = commands.saveDisplayTheme;
   readonly workspaceRepositoryDiscovery = commands.workspaceRepositoryDiscovery;
   readonly workspaceProjectKnowledge = commands.workspaceProjectKnowledge;
+  readonly reviewMcpClients = commands.reviewMcpClients;
   readonly readWorkspaceRegistry = commands.readWorkspaceRegistry;
   readonly unlockWorkspaceRegistry = commands.unlockWorkspaceRegistry;
   readonly createWorkspace = commands.createWorkspace;
