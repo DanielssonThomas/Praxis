@@ -1,6 +1,6 @@
 # Ask the desktop owner to perform a local action
 
-The local operator can call `desktop_request` from the Praxis Windows stdio adapter. Use this tool for Setup and recovery. Signing in, changing configuration, opening a provider page and choosing a file require local review. A request never takes focus or sends a password, folder, model list, URL or file to the caller.
+The local operator can call `desktop_request` from the Praxis Windows stdio adapter. Use this tool for Setup, recovery, desktop access and local choices. Signing in, changing configuration, opening a provider page and choosing a file require local review. A request never takes focus or sends a password, folder, model list, URL or file to the caller.
 
 ## Submit once
 
@@ -40,3 +40,18 @@ A completed exchange only confirms the supplied outcome. For example, `needs_set
 | `test_setup_connection` | Test the connection locally | Connected, needs credential, needs sign-in or unavailable |
 | `setup_codex_sign_in` | Complete sign-in in Setup | Signed in, needs sign-in or cancelled |
 | `open_setup_provider_page` | Choose a supported provider link | Opened |
+| `unlock_manager`, `lock_manager`, `unlock_overview`, `lock_overview` | Select the request, then use the corresponding Manager or Overview control | Unlocked or locked |
+| `unlock_activity`, `lock_activity`, `kanban_unlock`, `kanban_lock`, `unlock_reports`, `lock_reports` | Use the corresponding control in Activity, Kanban or Reports | Unlocked or locked |
+| `unlock_workspace_registry`, `unlock_provider_investigation`, `unlock_jira_investigation` | In Settings, expand Workspaces, GitHub investigation or Jira investigation and use the local access control | Unlocked |
+| `kanban_open_issue` | Choose a card and open one of its existing linked issues in your browser | Opened |
+| `pick_workspace_root` | Choose a folder locally. This request does not create or change a workspace. | Selected or cancelled |
+| `exchange_desktop_presentation` | Check the current desktop's presentation connection without opening or acknowledging an offer | Checked |
+| `observe_read` | Read the local preparation preference and record a new Activity attempt. Existing retries are preserved. | Recorded |
+
+### Review access on this computer
+
+Use the selected workspace for access requests. Before selection, only Setup, recovery and folder selection are available. Accepting a request to unlock a view can use existing device access automatically. When a credential is required, enter it only in Praxis. The requesting client cannot supply an unlock value or receive the session.
+
+If the view already has the requested access, choose **Check current access**. A confirmed match returns `already_open` or `already_locked`. If it does not match, use the local control or decline the request. You can always lock a view locally, even if a review was withdrawn or the host disconnected.
+
+A presentation check does not grant presentation access. Use the existing scoped presentation tools for a specific offer. Only the desktop can open or dismiss it. After a restart, inspect the original receipt and confirm the current state before repeating an action.

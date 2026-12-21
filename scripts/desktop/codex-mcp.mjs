@@ -413,11 +413,16 @@ export function createServer(require, open = connectDesktop) {
   const pagination = { offset: z.int().nonnegative().default(0), limit: z.int().min(1).max(50).default(10) };
   const workspaceId = z.string().min(1);
   const localKey = randomBytes(32);
-  register('desktop_request', 'Request local desktop review or inspect or cancel it. Supply the selected workspace (null before selection), action and one stable UUID. Keep files, sign-in and choices on the desktop. Navigation or host closure alone cannot confirm completion.',
+  register('desktop_request', 'Request desktop access, a local choice, a native check or setup. Inspect or cancel the same request. Supply the selected workspace (null before selection), action and one stable UUID. Keep files, sign-in and choices on the desktop. Navigation or host closure alone cannot confirm completion.',
     { workspaceId: workspaceId.nullable(), submissionId: z.uuid(), kind: z.enum(['request', 'status', 'cancel']),
       action: z.enum(['host_diagnostics', 'export_system_health', 'retry_host', 'setup_environment', 'inspect_setup',
         'pick_hermes_worker_destination', 'hermes_recovery', 'apply_setup', 'setup_model_catalog',
-        'test_setup_connection', 'setup_codex_sign_in', 'open_setup_provider_page']) },
+        'test_setup_connection', 'setup_codex_sign_in', 'open_setup_provider_page',
+        'unlock_manager', 'lock_manager', 'unlock_overview', 'lock_overview',
+        'unlock_activity', 'lock_activity', 'kanban_unlock', 'kanban_lock',
+        'unlock_reports', 'lock_reports', 'unlock_workspace_registry',
+        'unlock_provider_investigation', 'unlock_jira_investigation', 'kanban_open_issue',
+        'pick_workspace_root', 'exchange_desktop_presentation', 'observe_read']) },
     false, async (request, args) => {
       await check(request, args.workspaceId);
       return request('desktop/requests', args);

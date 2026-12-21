@@ -6,11 +6,16 @@
       <strong>{{ copy[0] }}</strong>
       <p>{{ copy[1] }}</p>
       @if (review.selection()) {
-        <p role="status">Waiting for your action here. You can still decline.</p>
+        <p role="status">{{ accessNote() ?? (copy[4] ? "Already " + copy[4] + "? Check current access to confirm." : "Waiting for your action here. You can still decline.") }}</p>
       }
     </div>
     <div class="buttons">
-      <button type="button" class="primary" [disabled]="disabled() || review.busy()" (click)="reviewRequest()">{{ copy[2] }}</button>
+      @if (!copy[4] || !destinationOpen()) {
+        <button type="button" class="primary" [disabled]="disabled() || review.busy()" (click)="reviewRequest()">{{ copy[2] }}</button>
+      }
+      @if (review.selection() && copy[4]) {
+        <button type="button" [disabled]="disabled() || review.busy() || checking()" (click)="checkAccess()">Check current access</button>
+      }
       @if (request.action === "hermes_recovery") {
         <button type="button" [disabled]="disabled() || review.busy()" (click)="reviewRequest(true)">Open System health</button>
       }

@@ -2,7 +2,27 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { workspaceIdSchema } from "@praxis/contracts";
 
+const accessOutcomes = {
+  unlock_manager: ["unlocked", "already_open"],
+  lock_manager: ["locked", "already_locked"],
+  unlock_overview: ["unlocked", "already_open"],
+  lock_overview: ["locked", "already_locked"],
+  unlock_activity: ["unlocked", "already_open"],
+  lock_activity: ["locked", "already_locked"],
+  kanban_unlock: ["unlocked", "already_open"],
+  kanban_lock: ["locked", "already_locked"],
+  unlock_reports: ["unlocked", "already_open"],
+  lock_reports: ["locked", "already_locked"],
+  unlock_workspace_registry: ["unlocked", "already_open"],
+  unlock_provider_investigation: ["unlocked", "already_open"],
+  unlock_jira_investigation: ["unlocked", "already_open"],
+  kanban_open_issue: ["opened"],
+  pick_workspace_root: ["selected"],
+  exchange_desktop_presentation: ["checked"],
+  observe_read: ["recorded"],
+};
 const outcomes: Record<string, string[]> = {
+  ...accessOutcomes,
   host_diagnostics: ["none", "startup_problem", "runtime_problem"],
   export_system_health: ["saved"],
   retry_host: ["ready"],
@@ -89,6 +109,8 @@ export class DesktopRequests {
         .map(row => read(row.id, row.payload)).filter(row => row.status === "pending" || row.status === "running");
       if (data.kind === "list") return { kind: "ok", value: { items: pending().map(publicReceipt) } };
       if (data.workspaceId !== workspaceId) return { kind: "conflict" };
+      if (!workspaceId && Object.hasOwn(accessOutcomes, data.action) && data.action !== "pick_workspace_root")
+        return { kind: "conflict" };
       const previous = this.db.prepare("SELECT payload,workspace FROM desktop_request WHERE id=?").get(data.submissionId);
       if (previous && previous.workspace !== scope) return { kind: "conflict" };
       let row = previous && read(data.submissionId, previous.payload);

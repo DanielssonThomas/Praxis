@@ -13,7 +13,16 @@ function initialize(action) {
     metadata: { currentWindow: { label: "main" } },
     async invoke(command, args) {
       if (command === "host_status") return { stage: "ready", nodeVersion: "24.22.3", deviceOperator: true };
-      if (command === "read_overview") return { page: { number: 1, count: 1 }, panes: [],
+      if (command === "observe_read" && action === "observe_read") {
+        ops.push(args.observation);
+        return request.workspaceId;
+      }
+      if (command === "read_settings" && action === "observe_read") return { manager: { model: "private" } };
+      if (command === "lock_overview" && action === "lock_overview") {
+        ops.push("locked");
+        return;
+      }
+      if (command === "read_overview" || (command === "unlock_overview" && action === "lock_overview")) return { page: { number: 1, count: 1 }, panes: [],
         association: { available: true, reason: null }, counts: { active: 0, history: 0, attention: 0 } };
       if (command === "review_desktop_request") {
         const input = args.operation;
@@ -66,6 +75,41 @@ test("an unavailable desktop queue is visible, distinct from Overview refresh an
   await retry.click();
   await notice.getByText(/unavailable/i).waitFor({ state: "hidden" });
   assert.deepEqual(await page.evaluate(() => window.nativeOperations), []);
+});
+
+test("a desktop request cannot replay the operator's prior Activity read or consume its retry", async t => {
+  const page = await open(t, mobile, "desktop-read", "#/overview", { initialize, initializeArg: "observe_read" });
+  const key = "praxis.read-retry.preparation_preference";
+  const prior = { operationId: "operation_preparation_preference_previous", attempt: 2, workspaceId: "workspace_example" };
+  await page.evaluate(({ key, prior }) => localStorage.setItem(key, JSON.stringify(prior)), { key, prior });
+  await page.getByRole("button", { name: "Check recording", exact: true }).click();
+  await page.waitForFunction(() => window.nativeOperations.some(op => op.kind === "finish"));
+  const events = await page.evaluate(() => window.nativeOperations);
+  assert.deepEqual(events.map(x => x.kind ?? x.phase), ["begin", "begin", "success", "finish"]);
+  assert.equal(events.at(-1).outcome, "recorded");
+  assert.notEqual(events[1].operationId, prior.operationId);
+  assert.equal(events[1].attempt, 1);
+  assert.equal(events[1].operationId, events[2].operationId);
+  assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), key), prior);
+  assert.doesNotMatch(JSON.stringify(events), /private/);
+});
+
+test("opening Overview for a lock only reports the operator's actual lock", async t => {
+  const page = await open(t, { width: 360, height: 620 }, "desktop-lock", "#/overview",
+    { initialize, initializeArg: "lock_overview" });
+  const notice = page.locator("praxis-desktop-request");
+  await notice.getByRole("button", { name: "Open Overview", exact: true }).click();
+  await notice.getByText(/Already locked/).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.nativeOperations), []);
+  await notice.getByRole("button", { name: "Check current access" }).click();
+  await notice.getByText(/still open/i).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.nativeOperations), []);
+  await capture(page, "desktop-access-lock-360");
+  await page.getByRole("button", { name: "Lock overview", exact: true }).click();
+  await page.waitForFunction(() => window.nativeOperations.some(op => op.kind === "finish"));
+  const events = await page.evaluate(() => window.nativeOperations);
+  assert.deepEqual(events.map(x => x.kind ?? x), ["locked", "begin", "finish"]);
+  assert.equal(events.at(-1).outcome, "locked");
 });
 
 test("the desktop waits for local review and returns only the native environment category", async t => {

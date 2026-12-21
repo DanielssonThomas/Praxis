@@ -145,13 +145,26 @@ export class DesktopReview {
     try {
       const disposition = await this.record(receipt);
       this.message.set(disposition === "expired" ? expiredClaim :
-        outcome === "interrupted" ? "Sign-in could not be confirmed. Review the original attempt in Setup." :
+        outcome === "interrupted" ? (claim.action === "setup_codex_sign_in"
+          ? "Sign-in could not be confirmed. Review the original attempt in Setup."
+          : "The action could not be confirmed. Check its desktop view before trying again.") :
         outcome === "failed" ? "The action failed. Check its desktop view." :
         outcome === "cancelled" ? "Action cancelled." : "The desktop result was recorded.");
     } catch {
       this.unconfirmed.set(claim.submissionId, receipt);
       this.message.set("Result unconfirmed. Reconnect and refresh to send only the receipt.");
     } finally { this.busy.set(false); }
+  }
+
+  // A local lock belongs to the operator. Reporting it must never delay or veto it.
+  async localLock(action: DesktopAction, execute: () => Promise<void>): Promise<void> {
+    const item = this.selection();
+    if (!item || item.action !== action || this.busy()) return execute();
+    const completion = execute().then(() => ({ ok: true as const }), error => ({ ok: false as const, error }));
+    const claim = await this.begin(item).catch(() => undefined);
+    const result = await completion;
+    if (claim) await this.finish(claim, result.ok ? "locked" : "failed");
+    if (!result.ok) throw result.error;
   }
 
   async run<T>(action: DesktopAction, execute: () => Promise<T>, result: (value: T) => string | Promise<string>): Promise<T> {
