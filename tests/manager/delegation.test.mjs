@@ -248,6 +248,52 @@ test("background accounting yields between bounded board reads and retries missi
   assert.equal(f.board.submissions.length, 0);
 });
 
+for (const view of ["Overview", "Workers"]) test(view + " history yields to a pending host check and respects an intervening change", async t => {
+  const f = await fixture(t);
+  const workspaceId = f.workspaceId;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const { body: { created } } = await f.request(f.payload);
+  const saved = f.store.managerDelegations.request(created.requestId);
+  const request = f.store.getEvent(created.requestId);
+  const count = 22;
+  const ids = [];
+  for (let i = 0; i < count; i++) {
+    const key = hash("observed history " + i);
+    const taskId = "task_" + key, requestId = "event_" + key, sessionId = "session_" + key;
+    const target = { kind: "task", id: taskId };
+    f.store.recordTask({ schemaVersion: 1, id: taskId, title: "History " + i });
+    f.store.appendEvent({ ...request, id: requestId, subject: target, details: { ...request.details,
+      action: { ...request.details.action, id: "action_" + key, target } } });
+    f.store.managerDelegations.insert({ ...saved, requestId, taskId, sessionId });
+    const id = "worker_" + key;
+    ids.push(id);
+    assert.ok(f.store.workerWorktrees.reserve({ id, requestId, sessionId, taskId,
+      source: { workspaceId, revision: saved.revision }, preparation: "ready", dispatch: "queued", retention: "retained",
+      board: f.board.worktreeBoard, path: join(f.repository, id), assignee: f.profile.name,
+      native: { taskId: "t_" + key.slice(0, 8), status: "ready" } }));
+  }
+  const calls = [];
+  let during;
+  const changed = ids[Math.floor(count / 2)];
+  f.board.observePreparedWorktree = async scope => {
+    calls.push(scope.key);
+    if (calls.length === 1) setImmediate(() => {
+      during = calls.length;
+      const before = f.store.workerWorktrees.find(changed);
+      assert.ok(f.store.workerWorktrees.advance(before, { retention: "removed" }));
+    });
+    return;
+  };
+  if (view === "Overview") await f.runtime.list();
+  else await f.runtime.refreshManaged(workspaceId);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(during > 0 && during <= 8, "give the host a turn within eight records");
+  assert.ok(!calls.includes(changed));
+  assert.equal(new Set(calls).size, count - 1);
+  assert.equal(f.store.workerWorktrees.find(changed).record.retention, "removed");
+  assert.equal(f.board.submissions.length, 0);
+});
+
 test("dispatch proof excludes unknown submission, cleanup and interrupted application checks", async () => {
   const { confirmedPreDispatchFailure, preparationFailureReason, confirmedStartupTimeout } = await import("@praxis/mcp");
   const application = { stage: "pre_assignment", status: "failed", cleanup: "closed",

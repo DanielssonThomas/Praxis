@@ -1502,7 +1502,14 @@ export class HermesWorktreeService implements TaskDelegation {
       ...collaborations.plans(workspaceId, preferredPlan).flatMap(({ id }) =>
         collaborations.attempts(id).map(({ requestId }) => requestId)),
     ]);
+    let index = 0;
     for (const requestId of requests) {
+      if (index && index % 8 === 0) {
+        await yieldToHost();
+        await this.grants();
+        if (this.closing) throw new Error("The worker history is closing.");
+      }
+      index++;
       requireScope();
       const current = this.lifecycle.findRequest(requestId);
       const request = delegationRequest(this.store, requestId);
@@ -1701,9 +1708,18 @@ export class HermesWorktreeService implements TaskDelegation {
   }
 
   private async observe() {
-    const grants = await this.grants();
+    let grants = await this.grants();
     const rows = [];
-    for (const initial of this.lifecycle.list()) {
+    // The board uses synchronous SQLite reads, even behind its async API.
+    // Yield between groups and re-read any later allocation before acting.
+    for (const [index, snapshot] of this.lifecycle.list().entries()) {
+      if (index && index % 8 === 0) {
+        await yieldToHost();
+        grants = await this.grants();
+        if (this.closing) throw new Error("The worker history is closing.");
+      }
+      const initial = index < 8 ? snapshot : this.lifecycle.find(snapshot.record.id);
+      if (!initial || initial.record.requestId !== snapshot.record.requestId) continue;
       const prior = initial.record;
       const request = this.store.getEvent(prior.requestId);
       if (request?.details?.type !== "action_request") continue;

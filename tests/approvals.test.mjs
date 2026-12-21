@@ -89,6 +89,57 @@ function fixture(t, settings = {}) {
   return { calls, database, directory, grants, open, request, service, time };
 }
 
+test("large Activity reads let the Manager verify the current service before its ownership check expires", async t => {
+  const { observeManagedMcp } = await import("../scripts/desktop/setup-mcp.mjs");
+  const { managerMcpBuildProof } = await import("@praxis/mcp");
+  const expected = { build: "3".repeat(64), instance: "4".repeat(64), pid: process.pid };
+  const key = "5".repeat(64);
+  const binding = "fixture";
+  const server = createServer((request, response) => {
+    const challenge = request.headers["x-praxis-owner-challenge"];
+    response.writeHead(204, {
+      "x-praxis-managed-build": expected.build,
+      "x-praxis-managed-instance": expected.instance,
+      "x-praxis-managed-pid": String(expected.pid),
+      "x-praxis-managed-proof": managerMcpBuildProof(binding, key, challenge, expected),
+    }).end();
+  });
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  t.after(() => server.close());
+  const observe = () => observeManagedMcp({ endpoint: "http://127.0.0.1:" + server.address().port + "/mcp",
+    credential: "fixture", binding, key, expected });
+  assert.equal((await observe()).state, "current");
+  // Model synchronous per-request display checks. The history as a whole
+  // takes longer than the 900 ms owner deadline, even with no network delay.
+  const gate = new Int32Array(new SharedArrayBuffer(4));
+  const f = fixture(t, { taskDelegation: { managedForDisplay() { Atomics.wait(gate, 0, 0, 12); } } });
+  const ids = Array.from({ length: 90 }, (_, i) => f.request("busy_" + i).id);
+  const [owner, items] = await Promise.all([observe(), f.service().list()]);
+  assert.equal(owner.state, "current");
+  assert.deepEqual(items.map(item => item.requestId), ids);
+  assert.deepEqual(f.calls, []);
+});
+
+test("large Activity reads recheck visibility for earlier pages before returning the result", async t => {
+  let allowed = true;
+  let observed = 0;
+  let countWhenSwitched;
+  const f = fixture(t, { taskDelegation: {
+    localVisibility: () => allowed,
+    managedForDisplay() {
+      if (++observed === 1) setImmediate(() => {
+        countWhenSwitched = observed;
+        allowed = false;
+      });
+    },
+  } });
+  for (let i = 0; i < 80; i++) f.request("switched_" + i);
+  const rows = await f.service().list();
+  assert.ok(countWhenSwitched > 0 && countWhenSwitched < 80);
+  assert.equal(rows.length, 0);
+  assert.deepEqual(f.calls, []);
+});
+
 function decision(activity, value = "approve") {
   return { requestId: activity.requestId, approvalId: activity.approval.id, decision: value };
 }
