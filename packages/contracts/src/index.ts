@@ -219,6 +219,7 @@ const actionLifecycleSchema = z.discriminatedUnion("stage", [
 export type ActionLifecycle = z.infer<typeof actionLifecycleSchema>;
 
 export const workerReportPhaseSchema = z.enum(["progress", "result", "blocked", "question"]);
+export const workerReviewVerdictSchema = z.enum(["approve", "request_changes"]);
 export const workerReportMessageSchema = nonblankText.max(8_192);
 const githubWorkReference = z.strictObject({
   provider: z.literal("github"),
@@ -295,6 +296,8 @@ const eventDetailsSchema = z.discriminatedUnion("type", [
     actorId: principalIdSchema,
     message: workerReportMessageSchema,
     questionScope: workerQuestionScopeSchema.optional(),
+    reviewVerdict: workerReviewVerdictSchema.optional(),
+    reviewScope: workerQuestionScopeSchema.optional(),
     acknowledgesReply: eventIdSchema.optional(),
     acknowledgementScope: workerQuestionScopeSchema.optional(),
   }),
@@ -359,6 +362,10 @@ export const eventSchema = z.strictObject({
 }).superRefine(({ kind, subject, details }, context) => {
   if (details?.type === "worker_report" && (subject.kind !== "session" || !workerReportKind.safeParse(kind).success)) {
     context.addIssue({ code: "custom", path: ["details"], message: "Worker report details require a worker event and a session subject" });
+  }
+  if (details?.type === "worker_report" && (details.reviewScope || details.reviewVerdict) &&
+      (kind !== "worker.result" || !details.reviewScope || !details.reviewVerdict)) {
+    context.addIssue({ code: "custom", path: ["details"], message: "A review requires a result with a verdict and an exact run scope." });
   }
   if (details?.type === "worker_report" &&
       ((details.questionScope && kind !== "worker.question") || (details.acknowledgesReply && kind !== "worker.progress") ||

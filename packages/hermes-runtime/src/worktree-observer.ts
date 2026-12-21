@@ -3,6 +3,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
+import type { WorkerQuestionScope } from "@praxis/contracts";
 import { differentWindowsProcessBirth } from "./windows-process-identity.js";
 import type {
   NativeWorktreeScope,
@@ -44,6 +45,25 @@ export type NativeWorktreeObservation = {
   blockedQuestion?: NativeBlockedQuestion;
   collaboration?: z.infer<typeof collaborationShape>;
 };
+// Keep proof private to the native observation. It must not be copied into a status or a transcript.
+const reviewProofs = new WeakMap<NativeWorktreeObservation, { path: string; claim: string; boardIdentity: string }>();
+
+export function workerReviewBoardIdentity(path: string) {
+  try {
+    const file = lstatSync(path, { bigint: true });
+    if (file.isFile() && file.nlink === 1n) {
+      return createHash("sha256").update(JSON.stringify([file.dev, file.ino, file.birthtimeNs].map(String))).digest("hex");
+    }
+  } catch { /* Missing or replaced board cannot match the reviewed identity. */ }
+}
+
+export function matchesSettledReview(observation: NativeWorktreeObservation, scope: WorkerQuestionScope) {
+  const proof = reviewProofs.get(observation);
+  return Boolean(proof && proof.claim === scope.claim && proof.boardIdentity === scope.boardIdentity &&
+    scope.card === observation.taskId && String(scope.run) === observation.runId &&
+    workerReviewBoardIdentity(proof.path) === scope.boardIdentity);
+}
+
 const handoffItems = z.array(z.string().trim().min(1).max(350).refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value))).max(8).optional();
 const collaborationShape = z.strictObject({ facts: handoffItems, decisions: handoffItems, messages: handoffItems, evidence: handoffItems });
 const collaborationMetadata = z.object({ praxisCollaboration: collaborationShape });
@@ -139,7 +159,8 @@ function boundWorkerSettled(attempt: z.infer<typeof runShape>, events: z.infer<t
     !mayBeAlive(launcher.data.pid, launcher.data.started_at, deadline);
 }
 
-function readNativeWorktree(database: DatabaseSync, boardPath: string, scope: NativeWorktreeScope, columns: Set<unknown>, deadline: number): NativeWorktreeObservation | undefined {
+function readNativeWorktree(database: DatabaseSync, boardPath: string, scope: NativeWorktreeScope, columns: Set<unknown>,
+  deadline: number, boardIdentity?: string): NativeWorktreeObservation | undefined {
   const taskFields = "id,status,assignee,workspace_kind,workspace_path,current_run_id,claim_lock,claim_expires,worker_pid";
   const tasks = z.array(taskShape).parse(scope.adoption
     ? database.prepare(`SELECT ${taskFields} FROM tasks WHERE id=? AND idempotency_key=? AND branch_name=?
@@ -240,6 +261,10 @@ function readNativeWorktree(database: DatabaseSync, boardPath: string, scope: Na
     if (question) observation.blockedQuestion = question;
   }
   if (observation.workerSettled && observation.outcome === "completed") {
+    if (boardIdentity && latest.claim_lock && ["completed", "done"].includes(latest.status) &&
+        ["done", "archived"].includes(task.status)) {
+      reviewProofs.set(observation, { path: boardPath, boardIdentity, claim: createHash("sha256").update(latest.claim_lock).digest("hex") });
+    }
     const metadata = collaborationMetadata.safeParse(parseEvent(latest.metadata));
     if (metadata.success) observation.collaboration = metadata.data.praxisCollaboration;
   }
@@ -255,6 +280,7 @@ export function inspectNativeWorktrees(home: string, board: string, scopes: read
     for (let parent = dirname(path); parent !== home; parent = dirname(parent)) {
       if (dirname(parent) === parent || !lstatSync(parent).isDirectory()) return observed;
     }
+    const boardIdentity = workerReviewBoardIdentity(path);
     const database = new DatabaseSync(path, { readOnly: true, timeout: 500 });
     try {
       database.exec("BEGIN");
@@ -262,8 +288,9 @@ export function inspectNativeWorktrees(home: string, board: string, scopes: read
       const deadline = performance.now() + 500;
       for (const scope of scopes) {
         if (performance.now() >= deadline) break;
-        const entry = readNativeWorktree(database, path, scope, columns, deadline);
-        if (entry) observed.set(scope.key, entry.attempts ? { ...entry, board } : entry);
+        const entry = readNativeWorktree(database, path, scope, columns, deadline, boardIdentity);
+        if (entry?.attempts) entry.board = board;
+        if (entry) observed.set(scope.key, entry);
       }
     } finally { database.close(); }
   } catch { /* An unread or stale card cannot prove settlement. */ }

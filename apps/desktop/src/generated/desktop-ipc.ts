@@ -84,7 +84,8 @@ export const commands = {
 	decideJiraInvestigation: (decision: JiraDecision_Deserialize, connection: JiraConnection | null, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("decide_jira_investigation", { decision, connection }, options)),
 	revokeJiraInvestigation: (revocation: InvestigationRevoke, connection: JiraConnection | null, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("revoke_jira_investigation", { revocation, connection }, options)),
 	runJiraInvestigation: (run: JiraRun, connection: JiraConnection | null, options?: InvokeOptions) => typedError<JiraInvestigation_Serialize, WorkflowError>(__TAURI_INVOKE("run_jira_investigation", { run, connection }, options)),
-	updateDesktop: (progress: Channel<DesktopUpdateProgress>, options?: InvokeOptions) => typedError<DesktopUpdateResult, WorkflowError>(__TAURI_INVOKE("update_desktop", { progress }, options)),
+	checkDesktopUpdate: (options?: InvokeOptions) => typedError<DesktopUpdateInspection_Serialize, WorkflowError>(__TAURI_INVOKE("check_desktop_update", undefined, options)),
+	updateDesktop: (progress: Channel<DesktopUpdateProgress>, expected: DesktopUpdateTarget | null, options?: InvokeOptions) => typedError<DesktopUpdateResult, WorkflowError>(__TAURI_INVOKE("update_desktop", { progress, expected }, options)),
 };
 
 /* Types */
@@ -644,7 +645,7 @@ export type DelegationWorkflowSkill = {
 	digest: string,
 };
 
-export type DesktopAction = "host_diagnostics" | "export_system_health" | "retry_host" | "setup_environment" | "inspect_setup" | "pick_hermes_worker_destination" | "hermes_recovery" | "apply_setup" | "setup_model_catalog" | "test_setup_connection" | "setup_codex_sign_in" | "open_setup_provider_page" | "unlock_manager" | "lock_manager" | "unlock_overview" | "lock_overview" | "unlock_activity" | "lock_activity" | "kanban_unlock" | "kanban_lock" | "unlock_reports" | "lock_reports" | "unlock_workspace_registry" | "unlock_provider_investigation" | "unlock_jira_investigation" | "kanban_open_issue" | "pick_workspace_root" | "exchange_desktop_presentation" | "observe_read";
+export type DesktopAction = "host_diagnostics" | "export_system_health" | "export_report" | "check_desktop_update" | "update_desktop" | "retry_host" | "setup_environment" | "inspect_setup" | "pick_hermes_worker_destination" | "hermes_recovery" | "apply_setup" | "setup_model_catalog" | "test_setup_connection" | "setup_codex_sign_in" | "open_setup_provider_page" | "unlock_manager" | "lock_manager" | "unlock_overview" | "lock_overview" | "unlock_activity" | "lock_activity" | "kanban_unlock" | "kanban_lock" | "unlock_reports" | "lock_reports" | "unlock_workspace_registry" | "unlock_provider_investigation" | "unlock_jira_investigation" | "kanban_open_issue" | "pick_workspace_root" | "exchange_desktop_presentation" | "observe_read";
 
 export type DesktopChannel = "development" | "preview" | "release";
 
@@ -661,6 +662,7 @@ export type DesktopRequestReceipt_Deserialize = {
 	expiresAt: number | null,
 	status: string,
 	outcome?: string | null,
+	update?: DesktopUpdateInspection_Deserialize | null,
 	nextAction: string,
 };
 
@@ -673,6 +675,7 @@ export type DesktopRequestReceipt_Serialize = {
 	expiresAt: number | null,
 	status: string,
 	outcome: string | null,
+	update: DesktopUpdateInspection_Serialize | null,
 	nextAction: string,
 };
 
@@ -684,14 +687,38 @@ export type DesktopRequestResponse_Serialize = { items: DesktopRequestReceipt_Se
 
 export type DesktopRequestReview = DesktopRequestReview_Serialize | DesktopRequestReview_Deserialize;
 
-export type DesktopRequestReview_Deserialize = { kind: "list" } | { kind: "decline"; submissionId: string; workspaceId?: string | null; action: DesktopAction } | { kind: "begin"; submissionId: string; workspaceId?: string | null; action: DesktopAction; claimId: string } | { kind: "finish"; submissionId: string; workspaceId?: string | null; action: DesktopAction; claimId: string; outcome: string };
+export type DesktopRequestReview_Deserialize = { kind: "list" } | { kind: "decline"; submissionId: string; workspaceId?: string | null; action: DesktopAction } | { kind: "begin"; submissionId: string; workspaceId?: string | null; action: DesktopAction; claimId: string; update?: DesktopUpdateInspection_Deserialize | null } | { kind: "finish"; submissionId: string; workspaceId?: string | null; action: DesktopAction; claimId: string; outcome: string };
 
-export type DesktopRequestReview_Serialize = { kind: "list" } | { kind: "decline"; submissionId: string; workspaceId: string | null; action: DesktopAction } | { kind: "begin"; submissionId: string; workspaceId: string | null; action: DesktopAction; claimId: string } | { kind: "finish"; submissionId: string; workspaceId: string | null; action: DesktopAction; claimId: string; outcome: string };
+export type DesktopRequestReview_Serialize = { kind: "list" } | { kind: "decline"; submissionId: string; workspaceId: string | null; action: DesktopAction } | { kind: "begin"; submissionId: string; workspaceId: string | null; action: DesktopAction; claimId: string; update?: DesktopUpdateInspection_Serialize } | { kind: "finish"; submissionId: string; workspaceId: string | null; action: DesktopAction; claimId: string; outcome: string };
+
+export type DesktopUpdateInspection = DesktopUpdateInspection_Serialize | DesktopUpdateInspection_Deserialize;
+
+export type DesktopUpdateInspection_Deserialize = {
+	installedVersion: string,
+	executableSha256: string,
+	state: DesktopUpdateState,
+	target?: DesktopUpdateTarget | null,
+};
+
+export type DesktopUpdateInspection_Serialize = {
+	installedVersion: string,
+	executableSha256: string,
+	state: DesktopUpdateState,
+	target: DesktopUpdateTarget | null,
+};
 
 export type DesktopUpdateProgress = { kind: "downloading"; version: string } | { kind: "installing"; version: string };
 
 export type DesktopUpdateResult = {
 	version: string,
+};
+
+export type DesktopUpdateState = "current" | "available" | "unsupported" | "unavailable";
+
+export type DesktopUpdateTarget = {
+	version: string,
+	revision: string,
+	installerSha256: string,
 };
 
 export type DiscoveryCancellation = {

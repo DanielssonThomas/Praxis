@@ -24,7 +24,7 @@ function estimateSection(heading: string, forecast: TicketForecast, comparison: 
 }
 
 /** Only consume candidate IDs admitted by the same selected workspace on this board. */
-export const readTicketEstimate = (caps?: Settings['budgets']): EstimateReader => (store, identity, bound, comparableCards, attribution) => {
+export const readTicketEstimate = (caps?: Settings['budgets']): EstimateReader => (store, identity, bound, comparableCards, attribution, comparisons) => {
   const service = new TicketForecastService(store.ticketForecasts);
   const history = service.history(identity);
   let latest = history.at(-1)!;
@@ -34,10 +34,18 @@ export const readTicketEstimate = (caps?: Settings['budgets']): EstimateReader =
     for (const cardId of comparableCards()) {
       if (cardId === identity.cardId) continue;
       const candidate = {...identity, cardId};
-      const historical = service.history(candidate).at(-1);
+      const entry = comparisons?.get(cardId) ?? { forecast: service.history(candidate).at(-1) };
+      comparisons?.set(cardId, entry);
+      const historical = entry.forecast;
       const source = historical?.dimensions;
       if (!source || source.repository !== dimensions.repository || source.ticketClass !== dimensions.ticketClass ||
           source.model !== dimensions.model || source.executor !== dimensions.executor) continue;
+      // Comparisons only live for one authorized board response. Keep each card's own report fresh.
+      if (entry.sample !== undefined) {
+        if (entry.sample) samples.push(entry.sample);
+        continue;
+      }
+      entry.sample = null;
       const {actual, attempts} = projectCompletionActuals(store, candidate);
       if (!attempts.length || attempts.some(a => !a.endedAt || a.runtime !== source.executor ||
           (historical?.dimensionBasis === 'workspace_profile' ? a.model !== source.model : a.model && a.model !== source.model))) continue;
@@ -46,7 +54,10 @@ export const readTicketEstimate = (caps?: Settings['budgets']): EstimateReader =
         const metric = actual[key];
         if (metric.covered === metric.attempts && metric.observed !== null) sample[key] = metric.observed;
       }
-      if (sample.elapsedMinutes !== undefined) samples.push(sample);
+      if (sample.elapsedMinutes !== undefined) {
+        entry.sample = sample;
+        samples.push(sample);
+      }
     }
     if (samples.length) {
       const cost = latest.cost;

@@ -79,6 +79,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "decide_jira_investigation",
         "revoke_jira_investigation",
         "run_jira_investigation",
+        "check_desktop_update",
         "update_desktop",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))?;
