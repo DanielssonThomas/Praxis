@@ -15,15 +15,39 @@ export class DesktopReview {
   readonly selection = signal<Receipt | null>(null);
   readonly busy = signal(false);
   readonly message = signal("");
+  readonly previous = signal<Pick<Receipt, "submissionId" | "action" | "workspaceId"> | null>(null);
+  private remember(item: Pick<Receipt, "submissionId" | "action" | "workspaceId">) {
+    const { submissionId, action, workspaceId } = item;
+    this.previous.set({ submissionId, action, workspaceId });
+  }
+
+  private clearPrevious() {
+    if (this.previous()) {
+      this.previous.set(null);
+      this.message.set("");
+    }
+  }
   private sequence = 0;
   private dismissedOutage = false;
 
   queueOffline() { return this.message() === queueUnavailable; }
 
   dismiss() {
+    if (this.busy()) return;
+    this.previous.set(null);
     this.dismissedOutage = this.queueOffline() || this.message() === queueDenied;
     this.message.set("");
   }
+
+  async reviewNext() {
+    const previous = this.previous();
+    if (!previous || this.busy() || !this.pending().length) return;
+    const generation = this.sequence + 1;
+    await this.refresh();
+    if (generation !== this.sequence || this.previous() !== previous || !this.pending().length) return;
+    this.dismiss();
+  }
+
   private readonly unconfirmed = new Map<string, Finish>();
   private signInDeadline = 0;
   private signIn?: { claim: Claim; attempt: number };
@@ -69,6 +93,7 @@ export class DesktopReview {
       if (generation !== this.sequence) return;
       if (result.status === "error" && (result.error.code === "locked" || result.error.code === "denied")) {
         const lost = this.pending().length > 0;
+        this.clearPrevious();
         this.selection.set(null);
         this.pending.set([]);
         if (this.unconfirmed.size) {
@@ -85,14 +110,18 @@ export class DesktopReview {
       this.dismissedOutage = false;
       if (this.queueOffline() || this.message() === queueLocked || this.message() === queueDenied) this.message.set("");
       const items = result.data.items.filter(row => row.status === "pending");
+      const shown = this.selection() ?? this.pending()[0];
+      const previous = this.previous();
+      if (previous && items[0] && items[0].workspaceId !== previous.workspaceId) this.clearPrevious();
       this.pending.set(items);
-      const selected = this.selection();
-      if (selected && !items.some(row => same(row, selected))) {
+      if (!this.previous() && shown && !items.some(row => same(row, shown))) {
         this.selection.set(null);
+        if (items[0]?.workspaceId === shown.workspaceId) this.remember(shown);
         this.message.set("The request is no longer pending. Review the current workspace.");
       }
     } catch {
       if (generation !== this.sequence) return;
+      this.clearPrevious();
       this.selection.set(null);
       this.pending.set([]);
       if (this.unconfirmed.size) {
@@ -102,14 +131,15 @@ export class DesktopReview {
   }
 
   arm(item: Receipt) {
-    if (this.busy() || this.unconfirmed.has(item.submissionId) || this.signIn || !this.pending().some(row => same(row, item))) return false;
+    if (this.previous() || this.busy() || this.unconfirmed.has(item.submissionId) || this.signIn ||
+        !this.pending().some(row => same(row, item))) return false;
     this.message.set("");
     this.selection.set(item);
     return true;
   }
 
   async decline(item: Receipt) {
-    if (this.busy()) return;
+    if (this.previous() || this.busy() || !this.pending().some(row => same(row, item))) return;
     this.busy.set(true);
     this.sequence++;
     try {
@@ -119,6 +149,7 @@ export class DesktopReview {
         throw new Error();
       this.selection.set(null);
       this.pending.update(rows => rows.filter(row => !same(row, item)));
+      this.remember(item);
       this.message.set("Request declined.");
     } catch { this.message.set("Decline unconfirmed. Refresh the request before continuing."); }
     finally { this.busy.set(false); }
@@ -135,6 +166,7 @@ export class DesktopReview {
         throw new Error();
       this.pending.update(rows => rows.filter(row => !same(row, item)));
       this.selection.set(null);
+      this.remember(item);
       if (action === "setup_codex_sign_in") this.signInDeadline = result.data.expiresAt ?? 0;
       return claim;
     } catch {
