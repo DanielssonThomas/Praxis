@@ -48,6 +48,16 @@ pub(crate) enum HostStage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub(crate) enum ManagerRecovery {
+    Previous,
+    Unverified,
+    Reopen,
+    Repair,
+    Pending,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum ManagerConnection {
     Unconfigured,
     Unavailable,
@@ -61,6 +71,8 @@ pub(crate) struct HostStatus {
     node_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     manager_connection: Option<ManagerConnection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) manager_recovery: Option<ManagerRecovery>,
     #[serde(skip_serializing_if = "Option::is_none")]
     device_operator: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -79,6 +91,7 @@ impl HostStatus {
             stage: HostStage::Starting,
             node_version: None,
             manager_connection: None,
+            manager_recovery: None,
             device_operator: None,
             workspace_enrollment_pending: None,
             retry_after_ms: Some(250),
@@ -95,6 +108,7 @@ impl HostStatus {
             stage: HostStage::Ready,
             node_version: Some(node_version),
             manager_connection: Some(manager_connection),
+            manager_recovery: None,
             device_operator,
             workspace_enrollment_pending,
             retry_after_ms: None,

@@ -24,7 +24,7 @@ import { hermesEnvironment } from "../hermes/profile-setup.mjs";
 import { installedWorkerReporting, profileConnectionReceipt, readLocalFile, workerProfile, writeLocalFile } from "./setup-profiles.mjs";
 import { ownsSharedCodexProfile, sharedCodexProfileDirectory } from "./setup-shared-codex.mjs";
 import { managedManagerActivation } from "./manager-activation.mjs";
-import { managedMcpPackage, observeManagedMcp, recoverIdleManagedMcp, waitForManagedMcp, withManagedMcpStartup } from "./setup-mcp.mjs";
+import { managedMcpPackage, observeManagedMcp, readManagedWorkerCatalog, recoverIdleManagedMcp, waitForManagedMcp, withManagedMcpStartup } from "./setup-mcp.mjs";
 
 const managerPrincipal = "principal_praxis_manager";
 const workerPrincipal = "principal_praxis_worker";
@@ -366,7 +366,7 @@ export async function sharedWorkerReviewOwner(root, state, executable, boardIden
   return { prove: activation.publishedSharedSuccessor, runtime: () => reviewedDispatcherRuntime(dispatcher) };
 }
 
-export async function restoreDesktopConnection(root, mirrorChanges) {
+export async function restoreDesktopConnection(root, mirrorChanges, onUpgrade) {
   if (externalWorkspace() || await readLocalFile(profileConnectionReceipt(root))) return;
   const state = await readConnection(root);
   if (!state?.prepared || !state.managerModelReady) return;
@@ -436,13 +436,20 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
       },
     });
   }
-  // These detached services can serve ongoing Hermes work after the window closes.
-  void (async () => {
-    const current = firstObservation.state === "current" || mcpPackage && await withManagedMcpStartup(root, async () => {
+  // Retirement holds the operational writer while the native owner is verified. Do not
+  // open the host's synchronous stores until that writer is released, even on failure.
+  const upgrading = Boolean(mcpPackage) && ["legacy", "stale"].includes(firstObservation.state);
+  let serviceState = firstObservation.state;
+  let starting = true;
+  async function restoreService() {
+    if (firstObservation.state === "current") return true;
+    if (!mcpPackage || firstObservation.state === "blocked") return false;
+    return withManagedMcpStartup(root, async () => {
       const peer = await observeMcp();
       if (peer.state === "current") return true;
       if (!await verifiedStartup()) return false;
-      if (peer.state !== "absent" && !await recoverPreviousMcp(peer)) return false;
+      if (peer.state !== "absent" && (!upgrading || JSON.stringify(peer) !== JSON.stringify(firstObservation) ||
+          !await recoverPreviousMcp(peer))) return false;
       if ((await observeMcp()).state !== "absent" || !await verifiedStartup()) return false;
       launch(process.execPath, guarded ? [mcpPackage.entry, "--qualify-workers"] : [mcpPackage.entry], {
         ...hermesEnvironment(managerHome(root)), ...environment, PRAXIS_MANAGED_MCP_KEY: operatorDigest,
@@ -450,7 +457,13 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
       });
       return waitForManagedMcp(observeMcp);
     });
-    if (!current) return;
+  }
+  if (upgrading) onUpgrade?.();
+  const serviceStartup = restoreService().catch(() => false).finally(() => { starting = false; });
+  if (upgrading) await serviceStartup;
+  // These detached services can serve ongoing Hermes work after the window closes.
+  void (async () => {
+    if (!await serviceStartup) return;
     if (activating || desktopDispatcherPlacement(root, state).pending) return;
     const home = (profile, dedicated) => sharedCodex ? sharedCodexProfileDirectory(state, profile) : dedicated;
     const kanbanHome = managerHome(root);
@@ -503,10 +516,30 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
     workspaceManager: { principalId: managerPrincipal, board: { home: kanban.PRAXIS_KANBAN_HERMES_HOME,
       slug: kanban.PRAXIS_KANBAN_BOARD, identity: kanban.PRAXIS_KANBAN_WORKTREE_IDENTITY } },
     activation,
+    async readManagerWorkerCatalog(workspaceId) {
+      const current = activation ? await readConnection(root).catch(() => undefined) : state;
+      return readManagedWorkerCatalog({
+        workspaceId, endpoint: current && mcpEndpoint(current), credential: current?.manager.mcp,
+        observe: async () => {
+          if (!current || activation?.pending() ||
+              JSON.stringify(await readConnection(root)) !== JSON.stringify(current)) return { state: "blocked" };
+          return observeMcp(current);
+        },
+      });
+    },
     ready: async () => {
       if (activation?.pending()) return false;
       const current = activation ? await readConnection(root) : state;
-      return current ? (await observeMcp(current)).state === "current" : false;
+      serviceState = current ? (await observeMcp(current)).state : "blocked";
+      return serviceState === "current";
+    },
+    managerRecovery() {
+      if (activation?.pending() || desktopDispatcherPlacement(root, state).pending) return "pending";
+      if (serviceState === "current" || starting) return;
+      if (serviceState === "blocked") return "unverified";
+      if (!mcpPackage) return "repair";
+      if (serviceState === "absent") return "reopen";
+      return "previous";
     },
     async jiraAdmission(binding, expected) {
       const result = await readHeldJiraAdmission(root, binding, expected);

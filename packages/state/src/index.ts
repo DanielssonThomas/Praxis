@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { initializeMcpClients, McpClients } from "./mcp-clients.js";
+export type { McpClient, McpClientAudit, McpClientGrant, McpClientNote, McpPermission } from "./mcp-clients.js";
 export { fenceIdleManagedMcpOperations } from "./managed-mcp-upgrade.js";
 import { DailyPlanReservations, initializeDailyPlanReservations } from './daily-plan-reservations.js';
 import { DailyPlanJournal, initializeDailyPlanJournal } from "./daily-plan-journal.js";
@@ -102,6 +104,7 @@ const controlStateSchema = z.discriminatedUnion("mode", [
   z.strictObject({ mode: z.literal("automated_write"), revision: z.uuid(), actionId: actionIdSchema }),
   z.strictObject({
     mode: z.literal("manual"), revision: z.uuid(), assignmentDigest: digest,
+    draftRevision: z.uuid().optional(),
     pending: z.strictObject({
       afterMessageId: z.int().nonnegative(),
       textDigest: digest,
@@ -175,6 +178,15 @@ function initialize(database: DatabaseSync): void {
 export class OperationalStore {
   readonly #database: DatabaseSync;
   readonly management: ManagementQueue;
+  #mcpClients?: McpClients;
+  get mcpClients(): McpClients {
+    if (!this.#mcpClients) {
+      const workspaces = this.workspaces;
+      this.#transaction(() => initializeMcpClients(this.#database));
+      this.#mcpClients = new McpClients(this.#database, fn => this.#transaction(fn), id => workspaces.requireSelected(id));
+    }
+    return this.#mcpClients;
+  }
   #dailyPlanReservations?: DailyPlanReservations;
   #dailyPlanJournal?: DailyPlanJournal;
   get dailyPlanJournal(): DailyPlanJournal {
@@ -220,7 +232,7 @@ export class OperationalStore {
   #desktopRequests?: DesktopRequests;
 
   get desktopRequests(): DesktopRequests {
-    return this.#desktopRequests ??= new DesktopRequests(this.#database, fn => this.#transaction(fn));
+    return this.#desktopRequests ??= new DesktopRequests(this.#database, fn => this.#transaction(fn), this.mcpClients);
   }
 
   get desktopPresentation(): DesktopPresentation {

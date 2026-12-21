@@ -31,6 +31,15 @@
 }
 <p role="status">{{ overview.status() }}</p>
 @if (overview.notice()) { <p role="status">{{ overview.notice() }}</p> }
+@if (overview.controlNotice()) { <p role="status">{{ overview.controlNotice() }}</p> }
+@for (item of overview.manual(); track item.sessionId) {
+  <div class="manual">
+    <p role="status">Manual control in Needs attention · page {{ item.page }} · {{ item.sessionId }}</p>
+    <button praxisButton type="button" [id]="'open-manual-' + item.sessionId"
+      [disabled]="overview.paging()" (click)="openManual(item.sessionId)"
+      [attr.aria-label]="'Open manual session ' + item.sessionId">Open manual session</button>
+  </div>
+}
 @if (projection) {
   @if (overview.unavailable()) {
     <p>

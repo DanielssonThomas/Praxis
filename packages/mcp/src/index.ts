@@ -404,16 +404,34 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     return plan;
   }));
   if (!managed && workspaceBoard && grant.principalId === workspaceManager) {
+    const questionAccess = (workspaceId: WorkspaceId) => {
+      const canReply = canRequestWorkerReview(grant.workerControl, workspaceId, "message");
+      const canRead = canReply || grant.presentation?.some(scope =>
+        scope.workspaceId === workspaceId && scope.targets.includes("worker_question"));
+      return !canRead ? { access: "not_granted",
+        nextAction: "Ask the operator to review the workspace workerControl message grant or worker_question presentation access." }
+        : !managerQuestions ? { access: "unavailable", nextAction: "Reconnect the active Manager to the worker question owner." }
+        : { access: canReply && requestPreparedWorkerReview ? "request_review" : "read_only",
+          nextAction: "Use list_worker_reports with the workspaceId and sessionId for the active run. Continue with nextBefore." };
+    };
+    mcp.registerTool("inspect_workspace_worker_access", {
+      description: "Check worker tool access in the selected workspace. Does not read jobs, list questions or grant access.",
+      inputSchema: z.strictObject({}),
+      annotations: { readOnlyHint: true },
+    }, () => answer(() => {
+      const workspaceId = store.workspaces.snapshot().selected?.id;
+      authorize();
+      return workspaceId ? { workspaceId, questions: questionAccess(workspaceId) } : { selectionRequired: true };
+    }));
     mcp.registerTool("list_workspace_workers", {
-      description: "Find approved workers newest request first. Check admissions for approvals without a confirmed reservation. Compare request IDs, never infer a verdict from completion. Keep the same view and continue with nextOffset even after an empty page.",
+      description: "Find approved workers newest first. Check admissions for approvals without reservations. Use observed stage and runId for native status. Dispatch is a receipt. Check unknown or missing evidence with inspect_workspace_worker. Verification does not imply review approval. Keep the same view and continue with nextOffset even after an empty page.",
       inputSchema: z.strictObject({ offset: z.int().nonnegative().optional(), view: z.enum(["active", "history"]).default("active") }),
       annotations: { readOnlyHint: true },
     }, ({ offset, view }) => answer(() => {
       const page = listWorkspaceWorkers(store, workspaceBoard, offset, view);
       const { workspaceId } = page;
-      const allowed = workspaceId && managerQuestions && (
-        canRequestWorkerReview(grant.workerControl, workspaceId, "message") ||
-        grant.presentation?.some(scope => scope.workspaceId === workspaceId && scope.targets.includes("worker_question")));
+      const access = workspaceId && questionAccess(workspaceId).access;
+      const allowed = access === "read_only" || access === "request_review";
       authorize();
       return { ...page, questionAccess: allowed
         ? { availability: "check_session", action: "Use list_worker_reports with workspaceId and sessionId for each active worker." }
@@ -427,15 +445,7 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
       const worker = inspectWorkspaceWorker(store, workspaceBoard, sessionId);
       authorize();
       if (!worker) throw new ToolError("forbidden", "The worker is outside the current workspace scope.");
-      const canReply = canRequestWorkerReview(grant.workerControl, worker.workspaceId, "message");
-      const canRead = canReply || grant.presentation?.some(scope =>
-        scope.workspaceId === worker.workspaceId && scope.targets.includes("worker_question"));
-      const questions = !canRead ? { access: "not_granted",
-        nextAction: "Ask the operator to review the workspace workerControl message grant or worker_question presentation access." }
-        : !managerQuestions ? { access: "unavailable", nextAction: "Reconnect the active Manager to the worker question owner." }
-        : { access: canReply && requestPreparedWorkerReview ? "request_review" : "read_only",
-          nextAction: "Use list_worker_reports with the workspaceId and sessionId for the active run. Continue with nextBefore." };
-      return { worker, questions };
+      return { worker, questions: questionAccess(worker.workspaceId) };
     }));
   }
   if (managed && managedBoard) mcp.registerTool('capture_checkpoint', {

@@ -77,6 +77,24 @@ class HeldJiraRefusal extends ApprovalError {
 
 const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 class ScopeChanged extends ApprovalError {}
+class PlanRefusal extends ScopeChanged {
+  constructor(message: string) { super("invalidated", message); }
+}
+
+// Revalidation never forwards a subprocess error or a local path to Activity.
+const planRecovery = {
+  "repository revision": "Check the Git reference in the selected checkout",
+  "worktree folder": "Check access to the workspace folder",
+  "worker profile": "Check the selected worker in Manager",
+  "board support for prepared workers": "Check the Hermes installation and Kanban access",
+} as const;
+const planUnavailable = (source: keyof typeof planRecovery) =>
+  new PlanRefusal(`Praxis could not verify the ${source}. ${planRecovery[source]} before making a new request.`);
+
+async function planCheck<T>(source: keyof typeof planRecovery, read: () => Promise<T>) {
+  try { return await read(); }
+  catch { throw planUnavailable(source); }
+}
 const invalidated = () => new ScopeChanged("invalidated", "The approved Hermes worktree scope changed. A new request is required.");
 export function preparationFailure(readiness: NonNullable<Allocation["projectReadiness"]>): Error {
   const detail = startupFailureDetail(readiness);
@@ -84,7 +102,7 @@ export function preparationFailure(readiness: NonNullable<Allocation["projectRea
   return new Error("The declared project preparation failed.");
 }
 function refuseChangedPlan(error: unknown): never {
-  throw error instanceof HeldJiraRefusal ? error : invalidated();
+  throw error instanceof HeldJiraRefusal || error instanceof PlanRefusal ? error : invalidated();
 }
 const uncertain = () => new Error("The transferred Hermes task could not be verified. See Overview for its retained worktree.");
 const archiveActor = "principal_praxis_local_archive";
@@ -391,6 +409,8 @@ export class HermesWorktreeService implements TaskDelegation {
     if (held && held.board === this.board.intakeBoard) {
       const current = this.store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId);
       if (current?.intakeKey !== held.intakeKey) return;
+      if (managed.clientRequest && fingerprint({ title: current.original.title, body: ticketIntakeBody(current.original) })
+          !== managed.clientRequest.originalDigest) return;
       if (current.original.source?.provider !== "jira") return held.jira ? undefined : current.original;
       const binding = this.heldJiraBinding(managed.workspaceId, held, current, insideClaim, proof);
       if (held.jira && binding && this.matchesJiraReceipt(binding, held.jira)) return current.original;
@@ -941,6 +961,14 @@ export class HermesWorktreeService implements TaskDelegation {
     return this.admittedScope(request, taskId, enrollment, grants, settings, this.managed(request) !== undefined);
   }
 
+  async hermesSessionForDisplay(request: Request) {
+    // Keep Activity reads local. Do not start a plan, contact Jira, or qualify
+    // workers just to classify the currently enrolled destination.
+    if (request.action.kind !== "task.delegate" || request.action.target.kind !== "task") return;
+    try { return this.finalAdmission(request, request.action.target.id).session.id; }
+    catch { return undefined; }
+  }
+
   private async plan(request: Request) {
     const admission = await this.admit(request);
     const prior = this.lifecycle.findRequest(request.requestId)?.record;
@@ -948,14 +976,26 @@ export class HermesWorktreeService implements TaskDelegation {
     const { enrollment, task, session, identity, workspaceRoot } = admission;
     const { workspaceId, repositoryId, checkoutId, base } = enrollment;
     const [revision, worktreeRoot, supported] = await Promise.all([
-      resolveWorkerBase(identity, base), workerRootFor(workspaceRoot), admission.managed?.heldCard
+      planCheck("repository revision", () => resolveWorkerBase(identity, base)),
+      planCheck("worktree folder", () => workerRootFor(workspaceRoot)),
+      planCheck("board support for prepared workers", () => admission.managed?.heldCard
         ? this.board.triageOwner.preparedCapability().then(({ available }) => available)
-        : this.board.supportsPreparedWorktrees(),
+        : this.board.supportsPreparedWorktrees()),
     ]);
-    const qualified = admission.managed && await this.workers?.qualify(enrollment.assignee);
-    if (!supported || (admission.managed && (admission.managed.revision !== revision ||
-        qualified?.identity !== admission.managed.profile.identity ||
-        (admission.managed.collaboration || admission.managed.requiresTerminalGit) && !qualified.terminalGit))) throw invalidated();
+    if (!supported) throw planUnavailable("board support for prepared workers");
+    if (admission.managed) {
+      if (admission.managed.revision !== revision) {
+        throw new PlanRefusal("The repository revision changed. Review the current revision before making a new request.");
+      }
+      const qualified = await planCheck("worker profile", async () => this.workers?.qualify(enrollment.assignee));
+      if (!qualified) throw planUnavailable("worker profile");
+      if (qualified.identity !== admission.managed.profile.identity) {
+        throw new PlanRefusal("The worker profile changed. Review the selected worker before making a new request.");
+      }
+      if ((admission.managed.collaboration || admission.managed.requiresTerminalGit) && !qualified.terminalGit) {
+        throw new PlanRefusal("Choose a worker with local terminal and Git access before making a new request.");
+      }
+    }
     if (admission.managed?.collaboration?.integration) await this.verifyCollaborationInputs(admission.managed);
     const source = {
       workspaceId, repositoryId, checkoutId, ...identity, base, revision,
@@ -989,11 +1029,17 @@ export class HermesWorktreeService implements TaskDelegation {
       return;
     }
     try { return (await this.plan(request)).scopeDigest; } catch (error) {
-      if (error instanceof HeldJiraRefusal) return { refusal: error.message };
+      if (error instanceof HeldJiraRefusal || error instanceof PlanRefusal) return { refusal: error.message };
     }
   }
 
   private approval(request: Request, scopeDigest: string) {
+    const managed = this.store.managerDelegations.request(request.requestId);
+    const origin = managed?.clientRequest;
+    if (managed && origin && (!this.store.mcpClients.permitted(managed.workspaceId, origin.id, origin.version, "execute") ||
+        this.store.mcpClients.origin(managed.workspaceId, request.requestId) !== origin.id)) {
+      throw new ApprovalError("invalidated", "The requesting client grant changed. Review access before requesting work again.");
+    }
     const status = taskApprovalStatus(this.store, request.requestId, scopeDigest);
     if (status === "expired") throw new ApprovalError("expired", "The approval expired during preparation before dispatch. Request a new approval.");
     if (!status) throw invalidated();
@@ -1027,7 +1073,8 @@ export class HermesWorktreeService implements TaskDelegation {
     return false;
   }
 
-  async execute(request: Request, expected: string): Promise<RuntimeSessionSnapshot> {
+  async execute(request: Request, expected: string, authorize?: () => void): Promise<RuntimeSessionSnapshot> {
+    authorize?.();
     if (request.action.kind === "task.resume") return this.resumes.execute(request, expected);
     if (request.action.kind === "task.stop") return this.stops.execute(request, expected);
     if (request.action.kind === "task.message") return this.messages.execute(request, expected);
@@ -1055,14 +1102,14 @@ export class HermesWorktreeService implements TaskDelegation {
     const managed = this.managed(request);
     // Only the live admission depends on the default. A restart, rejection or finished
     // dispatch must never leave a persisted lock on the next parallel assignment.
-    if (!managed || managed.dailyPlan?.version === 2) return this.dispatchApproved(request, expected);
+    if (!managed || managed.dailyPlan?.version === 2) return this.dispatchApproved(request, expected, authorize);
     const active = { workspaceId: managed.workspaceId, identity: managed.profile.identity };
     this.admitting.add(active);
-    try { return await this.dispatchApproved(request, expected); }
+    try { return await this.dispatchApproved(request, expected, authorize); }
     finally { this.admitting.delete(active); }
   }
 
-  private async dispatchApproved(request: Request, expected: string): Promise<RuntimeSessionSnapshot> {
+  private async dispatchApproved(request: Request, expected: string, authorize?: () => void): Promise<RuntimeSessionSnapshot> {
     const recorded = this.reconcileDailyDispatch(request, expected);
     if (recorded) {
       await this.grants();
@@ -1090,6 +1137,7 @@ export class HermesWorktreeService implements TaskDelegation {
       if (!this.authorizesLocal(request)) throw invalidated();
       return snapshot(prior, observed);
     }
+    authorize?.();
     this.approval(request, expected);
     try {
       const reserved = collaborative ? this.store.reserveCollaborativeWorktree(record, () => {
@@ -1117,6 +1165,7 @@ export class HermesWorktreeService implements TaskDelegation {
       state = allocated;
       const reauthorize = async () => {
         const admitted = await this.admit(request).catch(() => { throw invalidated(); });
+        authorize?.();
         if (fingerprint(admitted) !== fingerprint(plan.admission)) throw invalidated();
         this.approval(request, expected);
       };
@@ -1186,6 +1235,7 @@ export class HermesWorktreeService implements TaskDelegation {
       let importProof: HeldJiraImportProof | undefined;
       let reportingFailure: ApprovalError | undefined;
       const authorizeClaim = () => {
+        authorize?.();
         try { confirmReporting?.(); } catch {
           reportingFailure = new ReportingAdmissionError("invalidated", "The reporting credential or grant changed. Verify the worker connector and request approval again.");
           throw reportingFailure;
@@ -1200,7 +1250,8 @@ export class HermesWorktreeService implements TaskDelegation {
           return requireDailyPlanBinding(this.store, this.database, this.board, plan.admission.managed);
         }
       };
-      const brief = [
+      // Paired reviewers authorize the complete brief. Keep preparation diagnostics and local paths out of it.
+      const brief = plan.admission.managed?.clientRequest ? plan.enrollment.brief : [
         plan.enrollment.brief, "Approved source revision: " + record.source.revision,
         ...(plan.admission.managed ? [
           "Prepared branch: " + record.branch,

@@ -4,6 +4,8 @@ Praxis MCP is a local Streamable HTTP interface for inspecting operational state
 
 See the [application operation inventory](operations.md) for existing entry points and tracked capability gaps.
 
+For assistants and reviewers use [individually paired clients](paired.md). Each receives an independent, expiring workspace grant.
+
 ## Codex operator connection on Windows
 
 The optional [stdio adapter](../../scripts/desktop/codex-mcp.mjs) connects Codex to the running installed Praxis Desktop host. It uses the installed MCP SDK and the same loopback operations as the desktop. It is separate from the scoped Hermes reporting server described below. It does not expose a network listener, automate the desktop, or read the operational database.
@@ -17,6 +19,7 @@ $directory = Join-Path $env:LOCALAPPDATA 'PraxisCodexMcp'
 New-Item -ItemType Directory -Path $directory -ErrorAction Stop
 $adapter = Join-Path $directory 'codex-mcp.mjs'
 Copy-Item -LiteralPath 'scripts/desktop/codex-mcp.mjs' -Destination $adapter
+Copy-Item -LiteralPath 'scripts/desktop/desktop-discovery.mjs' -Destination $directory
 '{"client":"codex","authority":"full"}' | Set-Content -Encoding ascii (Join-Path $directory 'operator.json')
 codex mcp add praxis -- (Get-Command node.exe).Source $adapter
 ```
@@ -80,7 +83,8 @@ For native inspection, set `PRAXIS_HERMES_ORIGIN` and `PRAXIS_HERMES_API_KEY` in
 | --- | --- |
 | `inspect_task` | Read a canonical task in the principal's task scope. |
 | `inspect_worker` | Read a scoped worker session and its native runtime snapshot when available. |
-| `list_workspace_workers` | Managed Manager only. Discover `active` prepared sessions by default. Choose `view: "history"` for retired sessions. Continue with `offset` set to `nextOffset` and the same view, including after an empty page. |
+| `inspect_workspace_worker_access` | Managed Manager only. Check the selected workspace and worker question permissions without reading a job, sending a reply or changing permissions. |
+| `list_workspace_workers` | Managed Manager only. Discover `active` prepared sessions by default. Choose `view: "history"` for retired sessions. Check `nativeAvailability` before reporting a live `stage` or `runId`. The `dispatch` receipt can still say queued after a run starts or blocks. Inspect each unknown session. A matching `verification` applies to that completed run only and gives no review verdict. Continue with `offset` set to `nextOffset` and the same view, including after an empty page. |
 | `inspect_workspace_worker` | Managed Manager only. Use a session ID from discovery to read its assignment, approval, preparation, allowed paths and workspace-relative work location. Returns the exact observed Hermes card and current run when verified. |
 | `inspect_workspace_health` | Configured Manager only. Read explicitly granted checks from the selected workspace’s last System Health observation. |
 | `request_prepared_worker_review` | Managed Manager only. Request operator Activity review for an explicitly granted `message` or `stop` on an exact active prepared run. Returns a pending request ID. |
@@ -91,6 +95,8 @@ For native inspection, set `PRAXIS_HERMES_ORIGIN` and `PRAXIS_HERMES_API_KEY` in
 | `read_desktop_presentation` | Read the bounded receipt for an exact desktop presentation request from this principal. |
 
 Each operational write carries a caller-generated `submissionId` using the event ID format. Retry with the same identifier, timestamp and data to reuse the original record. The server derives the durable identity from the authenticated principal. Reusing the identifier with different content produces a conflict. The caller supplies `occurredAt` as reported event time. Approval enforcement and expiry require their own server-owned time.
+
+After a reconnect, run `/tools` in Manager. The Praxis entries check the current desktop service for the selected workspace. Run the command again when you switch workspaces. A registered tool may still need discovery in the current conversation. Let the active reply finish, then ask Manager to find `list_workspace_workers` and `inspect_workspace_worker` by name and check the latest approved request. Keep the conversation open. If the check fails, use System health and review pending questions in Activity. A missing question grant leaves the answer status unknown.
 
 Manager discovery uses the desktop-configured Manager principal and the selected workspace's approved worktree enrollment. The task and session IDs match Overview worker panes. Use the session ID when issue labels repeat. A live read includes `observedAt`, bounded native attempt history, and verified blocker details when available. A cached receipt carries the recorded card status with no current run or fresh timestamp. After an owner or package change, the configured Hermes board must freshly confirm the exact card, checkout, receiver, and prepared key or adoption receipt. Each page reports how many of its approved earlier attempts could not be verified. The Manager tools provide read-only access. The existing per-session worker reporting grant and Activity approvals still govern writes.
 

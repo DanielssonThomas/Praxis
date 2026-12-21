@@ -1,8 +1,29 @@
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
+import type { McpClients } from "./mcp-clients.js";
 import { workspaceIdSchema } from "@praxis/contracts";
 
+const accessOutcomes = {
+  unlock_manager: ["unlocked", "already_open"],
+  lock_manager: ["locked", "already_locked"],
+  unlock_overview: ["unlocked", "already_open"],
+  lock_overview: ["locked", "already_locked"],
+  unlock_activity: ["unlocked", "already_open"],
+  lock_activity: ["locked", "already_locked"],
+  kanban_unlock: ["unlocked", "already_open"],
+  kanban_lock: ["locked", "already_locked"],
+  unlock_reports: ["unlocked", "already_open"],
+  lock_reports: ["locked", "already_locked"],
+  unlock_workspace_registry: ["unlocked", "already_open"],
+  unlock_provider_investigation: ["unlocked", "already_open"],
+  unlock_jira_investigation: ["unlocked", "already_open"],
+  kanban_open_issue: ["opened"],
+  pick_workspace_root: ["selected"],
+  exchange_desktop_presentation: ["checked"],
+  observe_read: ["recorded"],
+};
 const outcomes: Record<string, string[]> = {
+  ...accessOutcomes,
   host_diagnostics: ["none", "startup_problem", "runtime_problem"],
   export_system_health: ["saved"],
   export_report: ["download_requested"],
@@ -57,10 +78,12 @@ const guidance = {
   failed: "Review the failure in the desktop before requesting another attempt.",
 };
 const stored = z.strictObject({
+  grantVersion: z.int().positive().optional(),
   ...common, actor: z.union([z.literal("operator"), z.uuid()]), createdAt: z.int().nonnegative(),
   expiresAt: z.int().nonnegative(), status: z.enum(Object.keys(guidance) as (keyof typeof guidance)[]),
   claimId: z.uuid().optional(), outcome: z.string().optional(), update: inspection.optional(),
 }).refine(row => {
+  if ((row.actor !== "operator") !== (row.grantVersion !== undefined)) return false;
   if (row.createdAt > row.expiresAt || !!row.update !== (!!row.claimId && needsInspection(row.action))) return false;
   if (!row.claimId) return row.outcome === undefined && ["pending", "declined", "cancelled", "expired"].includes(row.status);
   if (row.outcome === undefined) return row.status === "running" || row.status === "interrupted";
@@ -70,7 +93,7 @@ const stored = z.strictObject({
   return ["failed", "cancelled", "interrupted"].includes(row.status) && row.outcome === row.status;
 });
 type Row = z.infer<typeof stored>;
-type Update = { kind: "ok"; value: object } | { kind: "invalid" | "conflict" | "full" };
+type Update = { kind: "ok"; value: object } | { kind: "invalid" | "conflict" | "full" | "denied" | "quota" };
 function publicReceipt({ workspaceId, action, actor, submissionId, status, outcome, createdAt, expiresAt, update }: Row) {
   let nextAction = guidance[status];
   if (action === "update_desktop") {
@@ -86,13 +109,25 @@ function publicReceipt({ workspaceId, action, actor, submissionId, status, outco
 }
 
 export class DesktopRequests {
-  constructor(private readonly db: DatabaseSync, private readonly transaction: <T>(fn: () => T) => T) {
+  constructor(private readonly db: DatabaseSync, private readonly transaction: <T>(fn: () => T) => T,
+    private readonly clients: McpClients) {
     db.exec(`CREATE TABLE IF NOT EXISTS desktop_request (
       id TEXT PRIMARY KEY, workspace TEXT NOT NULL, updated INTEGER NOT NULL, payload TEXT NOT NULL
     ) STRICT`);
   }
 
-  exchange(input: unknown, workspaceId: Row["workspaceId"], actor: string, fromDesktop: boolean): Update {
+  private permitted(workspace: Row["workspaceId"], actor: string, version: number | undefined, action: string) {
+    if (actor === "operator") return version === undefined;
+    if (!workspace || !version) return false;
+    const clients = this.clients;
+    return clients.permitted(workspace, actor, version, "read") &&
+      clients.permitted(workspace, actor, version, "execute") &&
+      (Object.hasOwn(accessOutcomes, action) || clients.permitted(workspace, actor, version, "admin"));
+  }
+
+  exchange(input: unknown, workspaceId: Row["workspaceId"], actor: string, fromDesktop: boolean,
+    grantVersion?: number): Update {
+    if (fromDesktop && actor !== "operator") return { kind: "denied" };
     const parsed = (fromDesktop ? native : external).safeParse(input);
     if (!parsed.success) return { kind: "invalid" };
     const data = parsed.data;
@@ -108,6 +143,11 @@ export class DesktopRequests {
       const read = (id: unknown, payload: unknown): Row => {
         const row = stored.parse(JSON.parse(String(payload)));
         if (row.submissionId !== id || row.workspaceId !== workspaceId) throw new Error("Invalid desktop request scope.");
+        if ((row.status === "pending" || row.status === "running") &&
+            !this.permitted(workspaceId, row.actor, row.grantVersion, row.action)) {
+          row.status = row.status === "pending" ? "cancelled" : "interrupted";
+          save(row);
+        }
         if (row.expiresAt <= now && (row.status === "pending" || row.status === "running")) {
           row.status = row.status === "pending" ? "expired" : "interrupted";
           save(row);
@@ -119,17 +159,22 @@ export class DesktopRequests {
         .map(row => read(row.id, row.payload)).filter(row => row.status === "pending" || row.status === "running");
       if (data.kind === "list") return { kind: "ok", value: { items: pending().map(publicReceipt) } };
       if (data.workspaceId !== workspaceId) return { kind: "conflict" };
+      if (!fromDesktop && !this.permitted(workspaceId, actor, grantVersion, data.action)) return { kind: "denied" };
+      if (!workspaceId && Object.hasOwn(accessOutcomes, data.action) && data.action !== "pick_workspace_root")
+        return { kind: "conflict" };
       const previous = this.db.prepare("SELECT payload,workspace FROM desktop_request WHERE id=?").get(data.submissionId);
       if (previous && previous.workspace !== scope) return { kind: "conflict" };
       let row = previous && read(data.submissionId, previous.payload);
       if (!row) {
         if (data.kind !== "request") return { kind: "conflict" };
         if (pending().length >= 24) return { kind: "full" };
-        row = { submissionId: data.submissionId, workspaceId, actor, action: data.action,
+        if (actor !== "operator" && (!workspaceId || !grantVersion ||
+          !this.clients.consumeDesktopRequest(workspaceId, actor, grantVersion))) return { kind: "quota" };
+        row = { submissionId: data.submissionId, workspaceId, actor, action: data.action, grantVersion,
           createdAt: now, expiresAt: now + 15 * 60_000, status: "pending" };
         save(row);
       }
-      if (data.action !== row.action || workspaceId !== row.workspaceId || (!fromDesktop && row.actor !== actor))
+      if (data.action !== row.action || workspaceId !== row.workspaceId || (!fromDesktop && (row.actor !== actor || row.grantVersion !== grantVersion)))
         return { kind: "conflict" };
       if (data.kind === "begin") {
         if (row.status !== "pending") return { kind: "conflict" };

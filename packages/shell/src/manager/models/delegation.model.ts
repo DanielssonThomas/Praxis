@@ -26,6 +26,8 @@ export type DelegationDependencies = {
   workflows?: ManagerWorkflow;
   refresh?(workspaceId: WorkspaceId, preferredPlan?: string): Promise<void>;
   activity?(): Promise<ApprovalActivity[]>;
+  inspect?(requestId: EventId): Promise<ApprovalActivity>;
+  decide?(input: unknown, authorize: () => void): Promise<ApprovalActivity>;
   retryVerification?(requestId: ManagedDelegation["requestId"], workspaceId: WorkspaceId, runId: string): Promise<void>;
   requestResume?(input: BeginResume, verify: () => void): Promise<EventId>;
   reviewHeldTicket?(workspaceId: WorkspaceId, ticket: HeldTicketSelection): Promise<HeldTicketReview | undefined>;

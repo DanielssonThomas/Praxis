@@ -36,7 +36,7 @@ import { mirrorChanges } from "./jira/investigation.js";
 import { verifyJiraMcpIntake } from "./jira/mcp-import.js";
 import type { LoadJiraMcpImport } from "./jira/models/mcp-import.model.js";
 
-import type { ManagerWorkspaceAccess } from "./manager/models/resources.model.js";
+import type { ManagerWorkspaceAccess, ReadManagerWorkerCatalog } from "./manager/models/resources.model.js";
 import type { ProveSharedManagerReview } from "./worker/models/review-scope.model.js";
 
 const desktopLaunch = process.env.PRAXIS_DESKTOP_HOST === "1";
@@ -45,8 +45,10 @@ const desktopConnection: {
   workspaceManager?: ManagerWorkspaceAccess;
   activation?: ManagedManagerActivation & { publishedSharedSuccessor?: ProveSharedManagerReview };
   ready(): Promise<boolean>;
+  managerRecovery(): "previous" | "unverified" | "reopen" | "repair" | "pending" | undefined;
   readManagerContext(sessionId: string): Promise<unknown>;
   readManagerSkills(): Promise<unknown>;
+  readManagerWorkerCatalog?: ReadManagerWorkerCatalog;
   renderManagerSkill: RenderManagerSkill;
   workers?: WorkerProfileAuthority;
   jiraAdmission?: ReadHeldJiraAdmission;
@@ -54,7 +56,8 @@ const desktopConnection: {
   reviewedWorkerRuntime?(): ReviewedWorkerRuntime | null | undefined;
 } | undefined = desktopLaunch && process.env.PRAXIS_MANAGED_HOME
   ? await import(new URL("../../setup/desktop/setup-runtime.mjs", import.meta.url).href)
-    .then(({ restoreDesktopConnection }) => restoreDesktopConnection(process.env.PRAXIS_MANAGED_HOME, mirrorChanges))
+    .then(({ restoreDesktopConnection }) => restoreDesktopConnection(process.env.PRAXIS_MANAGED_HOME, mirrorChanges,
+      () => console.log("Praxis is restoring a verified managed MCP service.")))
     .catch(() => undefined)
   : undefined;
 const port = Number(process.env.PRAXIS_PORT ?? 3210);
@@ -88,7 +91,14 @@ const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
   reconcileReviewedMessage: (request) => hermesWorktrees?.reconcileReviewedMessage(request),
   reconcileDailyDispatch: (request) => hermesWorktrees?.reconcileDailyDispatch(request),
   managedForDisplay: (request) => hermesWorktrees?.managedForDisplay(request),
-  async sessionForDisplay(request) {
+  async hermesSessionForDisplay(request) {
+    try {
+      if (hermesWorktrees && await enrolledRuntime(request) === hermesWorktrees) {
+        return await hermesWorktrees.hermesSessionForDisplay(request);
+      }
+    } catch { return undefined; }
+  },
+  async codexSessionForDisplay(request) {
     try {
       if (codex && await enrolledRuntime(request) === codex) return await codex.sessionForDisplay(request);
     } catch { return undefined; }
@@ -98,11 +108,12 @@ const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
       return (await enrolledRuntime(request))?.preview(request);
     } catch { return undefined; }
   },
-  async execute(request, scopeDigest) {
+  async execute(request, scopeDigest, authorize) {
     try {
       const runtime = await enrolledRuntime(request);
       if (!runtime) throw new ApprovalError("invalidated", "The configured task runtime changed.");
-      return await runtime.execute(request, scopeDigest);
+      authorize?.();
+      return await runtime.execute(request, scopeDigest, authorize);
     } catch (error) {
       if (error instanceof CodexDelegationError && error.code === "invalidated") {
         throw new ApprovalError("invalidated", error.message);
@@ -130,6 +141,7 @@ const workspaces = workspaceRoutesFromEnv(desktopConnection?.activation?.publish
 const dispatcherTransfer = dispatcherTransferRoutes(process.env.PRAXIS_OPERATOR_TOKEN_DIGEST,
   workspaces?.resetScope, desktopConnection?.dispatcherTransfer);
 const managerDelegation = managerDelegationRoutesFromEnv({
+  inspect: activity?.inspect, decide: activity?.decide,
   reportingBoard: hermesWorktrees?.reportingBoard,
   questions: hermesWorktrees && ((input, verify) => hermesWorktrees.operatorQuestions(input, verify)),
   telemetry: hermesWorktrees && ((...args) => hermesWorktrees.telemetry(...args)),
@@ -181,7 +193,7 @@ const managerForeground = managerForegroundFromEnv(
     },
     preview: async () => hermesWorktrees?.dailyDispatchPreview(),
     review: overview?.briefingReview,
-  }),
+  }), desktopConnection?.readManagerWorkerCatalog,
 );
 const reports = await reportsRoutesFromEnv(config);
 const projectKnowledge = projectKnowledgeRoutesFromEnv();
@@ -203,8 +215,9 @@ const assets = new Map([
 ]);
 
 async function managerStatus() {
-  const connection = await managerForeground.connection();
-  return connection === "connected" && desktopConnection && !await desktopConnection.ready() ? "unavailable" : connection;
+  // Service ownership can change even while the named Manager gateway is offline.
+  const [connection, ready] = await Promise.all([managerForeground.connection(), desktopConnection?.ready()]);
+  return connection === "connected" && ready === false ? "unavailable" : connection;
 }
 
 const systemHealth = desktopLaunch && desktopSystemHealth({
@@ -235,6 +248,7 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
       "Cache-Control": "no-store",
     }).end(JSON.stringify({
       protocolVersion: 1, nodeVersion: process.versions.node, managerConnection,
+      ...(managerConnection === "unavailable" && { managerRecovery: desktopConnection?.managerRecovery() }),
       ...(desktopConnection ? { deviceOperator: true } : {}),
       ...(enrollment === undefined ? {} : { workspaceEnrollmentPending: enrollment }),
     }));

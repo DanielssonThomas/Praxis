@@ -30,4 +30,5 @@ export interface Entry {
   run: CodexRun;
   workspace: string;
   closed: Promise<void>;
+  cleanup: { state: "pending" | "complete" | "failed" };
 }

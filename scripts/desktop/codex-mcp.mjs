@@ -7,6 +7,8 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { discoveryScript } from './desktop-discovery.mjs';
+export { discoveryScript };
 
 const reads = [
   'desktop/status', 'desktop/system-health', 'workspaces', 'workspaces/storage',
@@ -16,6 +18,7 @@ const reads = [
   'provider-investigation/jira',
 ];
 const writes = [
+  'mcp/clients',
   'activity/inspect', 'activity/decision', 'manager/delegation', 'manager/turn', 'manager/reset',
   'manager/replace', 'manager/briefing/confirm', 'manager/workflow', 'manager/dispatcher-transfer',
   'overview/control', 'overview/preference', 'overview/daily-plan/dispatch', 'settings', 'settings/theme',
@@ -92,27 +95,6 @@ export function operator(port, token, send = fetch, revalidate) {
   };
 }
 
-// Resolve the live application and its bundled child together. Never accept a client-supplied address.
-export const discoveryScript = String.raw`
-$ErrorActionPreference='Stop'
-$root = [Environment]::GetFolderPath('LocalApplicationData')
-# The worker application guardian uses the same binary as Desktop during verification.
-$app = @(Get-CimInstance Win32_Process -Filter "Name='praxis-desktop.exe'" | Where-Object {
-  $_.ExecutablePath -eq (Join-Path $root 'Praxis\praxis-desktop.exe') -and
-    $_.CommandLine -notmatch '^\s*(?:"[^"]+"|\S+)\s+"?--praxis-worker-application"?\s*$'
-})
-if (!$app.Count) {exit 21}
-if ($app.Count -ne 1) {exit 22}
-$children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app[0].ProcessId)" | Where-Object {
-  $_.ExecutablePath -and [IO.Path]::GetDirectoryName($_.ExecutablePath) -eq (Join-Path $root 'app.praxis.desktop\runtime') -and $_.Name -match '^node-[0-9a-f]{64}\.exe$'
-})
-if ($children.Count -ne 1) {exit 23}
-$ports = @(& "$env:SystemRoot\System32\netstat.exe" -ano -p tcp | ForEach-Object {
-  if ($_ -match '^\s*TCP\s+127\.0\.0\.1:(\d+)\s+0\.0\.0\.0:0\s+\S+\s+(\d+)\s*$' -and [int]$Matches[2] -eq $children[0].ProcessId) { $Matches[1] }
-})
-if ($ports.Count -ne 1) {exit 24}
-$ports[0]
-`;
 
 const runDiscovery = () => promisify(execFile)(
     join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
@@ -413,12 +395,17 @@ export function createServer(require, open = connectDesktop) {
   const pagination = { offset: z.int().nonnegative().default(0), limit: z.int().min(1).max(50).default(10) };
   const workspaceId = z.string().min(1);
   const localKey = randomBytes(32);
-  register('desktop_request', 'Request local desktop review or inspect or cancel it. Supply the selected workspace (null before selection), action and one stable UUID. Keep files, sign-in and choices on the desktop. Navigation or host closure alone cannot confirm completion.',
+  register('desktop_request', 'Request desktop access, a local choice, a native check or setup. Inspect or cancel the same request. Supply the selected workspace (null before selection), action and one stable UUID. Keep files, sign-in and choices on the desktop. Navigation or host closure alone cannot confirm completion.',
     { workspaceId: workspaceId.nullable(), submissionId: z.uuid(), kind: z.enum(['request', 'status', 'cancel']),
       action: z.enum(['host_diagnostics', 'export_system_health', 'export_report', 'check_desktop_update', 'update_desktop',
         'retry_host', 'setup_environment', 'inspect_setup',
         'pick_hermes_worker_destination', 'hermes_recovery', 'apply_setup', 'setup_model_catalog',
-        'test_setup_connection', 'setup_codex_sign_in', 'open_setup_provider_page']) },
+        'test_setup_connection', 'setup_codex_sign_in', 'open_setup_provider_page',
+        'unlock_manager', 'lock_manager', 'unlock_overview', 'lock_overview',
+        'unlock_activity', 'lock_activity', 'kanban_unlock', 'kanban_lock',
+        'unlock_reports', 'lock_reports', 'unlock_workspace_registry',
+        'unlock_provider_investigation', 'unlock_jira_investigation', 'kanban_open_issue',
+        'pick_workspace_root', 'exchange_desktop_presentation', 'observe_read']) },
     false, async (request, args) => {
       await check(request, args.workspaceId);
       return request('desktop/requests', args);

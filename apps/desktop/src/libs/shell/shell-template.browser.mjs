@@ -269,6 +269,26 @@ test("the ready host avoids rapid checks and refreshes as soon as the window ret
   await page.waitForFunction((count) => window.windowFixture.checks > count, first, { timeout: 1_000 });
 });
 
+test("a verified older Manager service explains the safe next step until recovery", async t => {
+  const page = await open(t, { width: 390, height: 760 }, "manager-recovery", "", {
+    workspaceConnected: false,
+    initialize: () => {
+      window.isTauri = true;
+      window.__TAURI_INTERNALS__ = { async invoke(command) {
+        if (command === "host_status") return { stage: "ready", nodeVersion: "24.22.3", deviceOperator: true,
+          managerConnection: window.recovered ? "connected" : "unavailable", managerRecovery: "previous", retryAfterMs: 100 };
+        if (command === "host_diagnostics") return null;
+        throw { code: "unavailable", message: "Unavailable" };
+      } };
+    },
+  });
+  const hint = page.getByText("An earlier Manager service is still running. Let active jobs finish, then close and reopen Praxis.");
+  await hint.waitFor();
+  await page.getByRole("button", { name: "Open Setup" }).waitFor();
+  await page.evaluate(() => { window.recovered = true; });
+  await hint.waitFor({ state: "hidden" });
+});
+
 function installSyntheticDesktop() {
   window.isTauri = true;
   window.shellTestPrompts = [];
@@ -382,7 +402,8 @@ test("the composer suggests available Hermes skills without a skills panel", asy
       skills: [{ name: "user-disabled", description: "Disabled skill", available: false },
         { name: "tools", description: "Shadowed skill", available: true }],
       tools: [{ name: "kanban", description: "Native Kanban", available: true },
-        { name: "browser", description: "Browser automation", available: false }],
+        { name: "browser", description: "Browser automation", available: false },
+        { name: "Praxis worker discovery", description: "Use list_workspace_workers.", available: true }],
     },
   });
   await unlockManager(page);
@@ -404,7 +425,9 @@ test("the composer suggests available Hermes skills without a skills panel", asy
   await command(page, "/tools");
   const tools = page.getByRole("region", { name: "Hermes toolsets" });
   await tools.getByText("kanban", { exact: true }).waitFor();
-  await tools.getByText("Unavailable in this session", { exact: true }).waitFor();
+  assert.match(await tools.textContent(), /current conversation.*\/tools.*workspace/i);
+  await tools.getByText("Unavailable", { exact: true }).waitFor();
+  await tools.getByText("Use list_workspace_workers.", { exact: true }).waitFor();
   await page.locator("#manager-context-toggle").click();
   await page.getByRole("link", { name: "Manager operations" }).click();
   await page.getByRole("button", { name: "Lock manager" }).click();

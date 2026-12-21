@@ -14,7 +14,26 @@ import { OperationalStore } from '@praxis/state';
 import { createServer as operatorServer, operator } from '../../scripts/desktop/codex-mcp.mjs';
 
 const workspaceId = 'workspace_native_review';
-const actions = ["host_diagnostics","export_system_health","check_desktop_update","update_desktop","export_report","retry_host","setup_environment","inspect_setup","pick_hermes_worker_destination","hermes_recovery","apply_setup","setup_model_catalog","test_setup_connection","setup_codex_sign_in","open_setup_provider_page"];
+const accessActions = {
+  unlock_manager: 'unlocked',
+  lock_manager: 'locked',
+  unlock_overview: 'unlocked',
+  lock_overview: 'locked',
+  unlock_activity: 'unlocked',
+  lock_activity: 'locked',
+  kanban_unlock: 'unlocked',
+  kanban_lock: 'locked',
+  unlock_reports: 'unlocked',
+  lock_reports: 'locked',
+  unlock_workspace_registry: 'unlocked',
+  unlock_provider_investigation: 'unlocked',
+  unlock_jira_investigation: 'unlocked',
+  kanban_open_issue: 'opened',
+  pick_workspace_root: 'selected',
+  exchange_desktop_presentation: 'checked',
+  observe_read: 'recorded',
+};
+const actions = [...Object.keys(accessActions),"host_diagnostics","export_system_health","check_desktop_update","update_desktop","export_report","retry_host","setup_environment","inspect_setup","pick_hermes_worker_destination","hermes_recovery","apply_setup","setup_model_catalog","test_setup_connection","setup_codex_sign_in","open_setup_provider_page"];
 const selected = { workspaceId, action: 'inspect_setup', submissionId: randomUUID() };
 
 async function fixture(t) {
@@ -62,6 +81,53 @@ test('operator discovers every reviewed setup action even while the desktop host
   assert.equal(result.isError, true);
   assert.match(result.content[0].text, /System health|Setup/);
   assert.doesNotMatch(result.content[0].text, /private data/);
+});
+
+test('a late cancellation or queue failure can never suppress or repeat a local lock', async t => {
+  const { f, review, status } = await localReview(t, 'lock_overview');
+  await f.send({ ...selected, kind: 'cancel', action: 'lock_overview' });
+  let calls = 0;
+  await review.localLock('lock_overview', async () => { calls++; });
+  assert.equal(calls, 1);
+  assert.equal((await status()).status, 'cancelled');
+  assert.match(review.message(), /refresh/i);
+  const started = await localReview(t, 'lock_activity');
+  await started.review.localLock('lock_activity', async () => { calls++; });
+  assert.equal(calls, 2);
+  assert.equal((await started.status()).outcome, 'locked');
+  const failed = await localReview(t, 'lock_reports');
+  await assert.rejects(failed.review.localLock('lock_reports', async () => { calls++; throw Error('local failure'); }));
+  assert.equal(calls, 3);
+  assert.equal((await failed.status()).status, 'failed');
+});
+
+test('desktop handoffs bind one scope, never exchange private arguments and record only the named outcome', async t => {
+  const f = await fixture(t);
+  for (const [action, outcome] of Object.entries(accessActions)) {
+    const key = { workspaceId, action, submissionId: randomUUID() };
+    const input = { ...key, kind: 'request' };
+    for (const extra of [{ credential: 'private' }, { directory: '/private' }, { url: 'https://example.test' }]) {
+      await assert.rejects(f.send({ ...input, ...extra }), /400/);
+    }
+    const pending = await f.send(input);
+    assert.equal(pending.status, 'pending');
+    f.restart();
+    assert.deepEqual(await f.send(input), pending);
+    const claim = { ...key, claimId: randomUUID() };
+    assert.equal((await f.owner({ ...claim, kind: 'begin' })).status, 'running');
+    await assert.rejects(f.owner({ ...claim, kind: 'finish', outcome: '/private' }), /400/);
+    const receipt = await f.owner({ ...claim, kind: 'finish', outcome });
+    assert.equal(receipt.status, 'completed');
+    assert.equal(receipt.outcome, outcome);
+    assert.doesNotMatch(JSON.stringify(receipt), /private|claimId|directory|credential/);
+    assert.deepEqual(await f.send({ ...key, kind: 'status' }), receipt);
+    const next = { ...key, submissionId: randomUUID() };
+    await f.send({ ...next, kind: 'request' });
+    assert.equal((await f.send({ ...next, kind: 'cancel' })).status, 'cancelled');
+    await assert.rejects(f.owner({ ...next, kind: 'begin', claimId: randomUUID() }), /409/);
+  }
+  f.select(null);
+  await assert.rejects(f.send({ ...selected, kind: 'request', workspaceId: null, action: 'lock_manager' }), /409/);
 });
 
 test('native review survives disconnect and a restarted store without running a request twice', async t => {
@@ -241,6 +307,39 @@ test('a late sign-in error cannot overwrite a confirmed result', async t => {
   await check;
   assert.equal((await status()).outcome, 'signed_in');
   assert.match(review.message(), /recorded/i);
+});
+
+test('a locked desktop review is quiet before unlock and explains lost access without showing stale requests', async () => {
+  const { DesktopReview } = await import('../../apps/desktop/src/app/native/desktop-review.ts');
+  const lock = { status: 'error', error: { code: 'locked', message: 'private details' } };
+  const open = { status: 'ok', data: { items: [{ ...selected, status: 'pending' }] } };
+  let reply = lock;
+  const review = new DesktopReview(async () => reply);
+  await review.refresh();
+  assert.equal(review.message(), '');
+  await review.refresh(true);
+  assert.match(review.message(), /Settings.*Manage workspaces/i);
+  assert.doesNotMatch(review.message(), /System health|private/);
+  reply = open;
+  await review.refresh();
+  assert.equal(review.message(), '');
+  assert.equal(review.arm(review.pending()[0]), true);
+  reply = lock;
+  await review.refresh();
+  assert.equal(review.pending().length, 0);
+  assert.equal(review.selection(), null);
+  assert.match(review.message(), /Settings.*Manage workspaces/i);
+  review.dismiss();
+  await review.refresh();
+  assert.equal(review.message(), '');
+  reply = { status: 'error', error: { code: 'denied', message: 'private details' } };
+  await review.refresh();
+  assert.match(review.message(), /access|permission/i);
+  assert.doesNotMatch(review.message(), /private|System health/i);
+  reply = open;
+  await review.refresh();
+  assert.equal(review.message(), '');
+  assert.equal(review.pending().length, 1);
 });
 
 test('a failed first desktop list is visible and the guidance clears on recovery', async () => {

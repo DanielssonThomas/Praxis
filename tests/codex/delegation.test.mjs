@@ -81,7 +81,7 @@ test("direct Codex approval names the exactly enrolled session and retains the s
   const service = new ApprovalService({
     store, loadGrants: async () => grants, runtime: {},
     taskDelegation: {
-      sessionForDisplay: (request) => codex.sessionForDisplay?.(request),
+      codexSessionForDisplay: (request) => codex.sessionForDisplay?.(request),
       async preview(request) {
         const sessionId = await codex.sessionForDisplay?.(request);
         if (sessionId) return { scopeDigest, sessionId };
@@ -93,16 +93,19 @@ test("direct Codex approval names the exactly enrolled session and retains the s
   const review = await service.inspect(requestId);
   assert.equal(review.state, "attention");
   assert.equal(review.targetName, sessionName);
+  assert.equal(review.delegationRuntime, "codex");
   assert.deepEqual(review.action.target, action.target);
   assert.equal(await codex.sessionForDisplay({ requestId, action, actorId: "principal_unrelated" }), undefined);
   await enroll(alternateId);
   const [pending] = await service.list();
   assert.equal(pending.state, "attention");
   assert.equal(pending.targetName, sessionName, "an existing approval retains its evaluated session after re-enrollment");
+  assert.equal(pending.delegationRuntime, undefined, "a different current session cannot attest the original worker");
   assert.equal(pending.approval.id, review.approval.id);
   await enroll(sessionId);
   const settled = await service.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
   assert.equal(settled.native.sessionId, sessionId);
+  assert.equal((await service.inspect(requestId)).delegationRuntime, "codex");
   await enroll(alternateId);
   const [reopened] = await service.list();
   assert.equal(reopened.targetName, sessionName);

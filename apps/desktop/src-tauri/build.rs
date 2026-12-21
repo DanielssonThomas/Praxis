@@ -47,6 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "inspect_activity",
         "decide_activity",
         "exchange_desktop_presentation",
+        "review_desktop_request",
         "unlock_reports",
         "lock_reports",
         "read_reports",

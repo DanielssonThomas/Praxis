@@ -27,7 +27,15 @@ export class ActivityReviewMolecule {
   private readonly dialog = viewChild.required<ElementRef<HTMLDialogElement>>("dialog");
   private readonly closeButton = viewChild.required("closeButton", { read: ElementRef<HTMLButtonElement> });
 
-  protected readonly title = computed(() => activityActionLabel(this.reviewed().action.kind));
+  protected readonly title = computed(() => {
+    const reviewed = this.reviewed();
+    const latest = this.latest();
+    if (reviewed.action.kind !== "task.delegate") return activityActionLabel(reviewed.action.kind, reviewed);
+    const same = latest?.requestId === reviewed.requestId && latest?.actorId === reviewed.actorId &&
+      latest?.action.kind === reviewed.action.kind && latest.action.target.id === reviewed.action.target.id &&
+      latest.delegationRuntime === reviewed.delegationRuntime && JSON.stringify(latest.scope) === JSON.stringify(reviewed.scope);
+    return activityActionLabel(reviewed.action.kind, same ? reviewed : { ...reviewed, delegationRuntime: undefined });
+  });
   protected readonly operation = computed<OperationStatus>(() => {
     const card = this.latest();
     return card ? activityOperation(card) : { label: "Request unavailable", severity: "warning" };
