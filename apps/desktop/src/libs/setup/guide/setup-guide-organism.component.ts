@@ -76,8 +76,11 @@ export class SetupGuideOrganism {
         .map(({ id, role }) => ({ id, role, name, status: "skipped" as const, message: null, authorization: null }))));
     return [...results, ...skipped];
   });
-  protected readonly importNeedsRetry = computed(() => this.importResults().some(({ status }) =>
-    status === "failed" || status === "conflict" || status === "partial"));
+  protected readonly importProblems = computed(() => this.importResults().filter(({ status }) =>
+    status === "failed" || status === "conflict" || status === "partial").length);
+  protected readonly importNeedsRetry = computed(() => this.importProblems() > 0);
+  protected readonly pendingAuthorizations = computed(() => this.importResults().filter(({ status, authorization }) =>
+    (status === "applied" || status === "unchanged") && (authorization === "oauth" || authorization === "credentials")).length);
   protected readonly importStatus = {
     applied: "Imported", unchanged: "Already present", conflict: "Conflict",
     failed: "Could not import", partial: "Partially imported", skipped: "Skipped",
