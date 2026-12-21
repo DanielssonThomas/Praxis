@@ -427,7 +427,9 @@ export function createServer(require, open = connectDesktop) {
       overviewView: z.enum(['active', 'attention', 'history']).optional(), ...pagination }, true, async (request, args) => {
       if (args.overviewView && args.view !== 'overview') throw new Failure('Choose Overview to filter sessions.');
       const filter = args.overviewView ? '&view=' + args.overviewView : '';
-      const result = await request(args.view === 'overview' ? 'overview?page=' + args.page + filter : args.view);
+      const path = args.view === 'kanban' ? 'kanban?offset=' + args.offset + '&limit=' + args.limit
+        : args.view === 'overview' ? 'overview?page=' + args.page + filter : args.view;
+      const result = await request(path);
       return page(result, args.offset, args.limit);
     });
   register('operations', 'Read recent Activity operations, optionally filtered by operation ID.',

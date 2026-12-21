@@ -1,4 +1,6 @@
 import { readFile } from "node:fs/promises";
+import { setImmediate } from "node:timers/promises";
+import type { ForecastSample, TicketForecast } from "@praxis/contracts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { z } from "zod";
@@ -42,10 +44,30 @@ function send(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
   response.end(JSON.stringify(value));
 }
+type Comparison = { forecast: TicketForecast | undefined; sample?: ForecastSample | null };
 export type EstimateReader = (store: OperationalStore, identity: { board: string; cardId: string }, bound: boolean,
-  comparableCards: () => string[], attribution?: ReturnType<typeof nativeDimensions>) => EstimateSection[];
+  comparableCards: () => string[], attribution?: ReturnType<typeof nativeDimensions>,
+  comparisons?: Map<string, Comparison>) => EstimateSection[];
 
-function nativeDimensions(store: OperationalStore, reader: BoardKeys, cardId: string, selected: WorkspaceId) {
+function managedCards(store: OperationalStore, board: string, selected?: WorkspaceId) {
+  type Record = ReturnType<typeof store.workerWorktrees.list>[number]["record"];
+  let byCard: Map<string, Record | null> | undefined;
+  return (cardId: string) => {
+    if (!byCard) {
+      byCard = new Map();
+      for (const { record } of store.workerWorktrees.list()) {
+        if (record.board !== board || record.source.workspaceId !== selected || !record.native) continue;
+        const id = record.native.taskId;
+        // Ambiguous ownership cannot supply planning assumptions.
+        byCard.set(id, byCard.has(id) ? null : record);
+      }
+    }
+    return byCard.get(cardId);
+  };
+}
+
+function nativeDimensions(store: OperationalStore, reader: BoardKeys, cardId: string, selected: WorkspaceId,
+  lookup: ReturnType<typeof managedCards>) {
   const intake = store.ticketIntake.confirmedSource(reader.intakeBoard, cardId, selected);
   if (intake) {
     const profile = store.managerDelegations.profile(selected);
@@ -55,10 +77,9 @@ function nativeDimensions(store: OperationalStore, reader: BoardKeys, cardId: st
     return {dimensionBasis:'workspace_profile' as const, dimensions:{repository, ticketClass:intake.source?.provider ?? 'manual',
       executor:'hermes', model:profile.model}, basis:'Confirmed intake; repository from source or sole workspace registration. Selected Hermes profile is a planning assumption.'};
   }
-  const records = store.workerWorktrees.list().map(r => r.record).filter(r => r.board === reader.worktreeBoard &&
-    r.native?.taskId === cardId && r.source.workspaceId === selected);
-  if (records.length !== 1) return;
-  const record = records[0], delegation = store.managerDelegations.request(record.requestId);
+  const record = lookup(cardId);
+  if (!record) return;
+  const delegation = store.managerDelegations.request(record.requestId);
   if (!delegation || delegation.workspaceId !== selected || delegation.repositoryId !== record.source.repositoryId ||
       delegation.taskId !== record.taskId || delegation.sessionId !== record.sessionId) return;
   return {dimensionBasis:'managed_delegation' as const, dimensions:{repository:delegation.repositoryId, ticketClass:'managed-worktree',
@@ -67,11 +88,17 @@ function nativeDimensions(store: OperationalStore, reader: BoardKeys, cardId: st
 
 export function enrollNativeForecast(store: OperationalStore, reader: BoardKeys, cardId: string, selected?: WorkspaceId) {
   const ownership = store.ticketIntake.forecastScope(reader.intakeBoard, reader.worktreeBoard, cardId, selected);
+  return enrollForecast(store, reader, cardId, selected, ownership);
+}
+
+function enrollForecast(store: OperationalStore, reader: BoardKeys, cardId: string,
+  selected: WorkspaceId | undefined, ownership: "unbound" | "selected" | "outside",
+  lookup = managedCards(store, reader.worktreeBoard, selected)) {
   if (ownership === 'outside') return;
   const identity = { board: reader.forecastBoard, cardId }, bound = ownership === 'selected';
   store.ticketForecasts.enqueue(identity);
   const prior = store.ticketForecasts.history(identity).at(-1);
-  const attribution = !prior?.dimensions && bound && selected ? nativeDimensions(store, reader, cardId, selected) : undefined;
+  const attribution = !prior?.dimensions && bound && selected ? nativeDimensions(store, reader, cardId, selected, lookup) : undefined;
   if (!prior || (attribution && !prior.operatorEdit)) {
     store.ticketForecasts.appendRevision({schemaVersion:1,identity,dimensions:null,ranges:{},comparableCount:0,
       confidence:'provisional', basis:bound ? 'No comparable measurements or supplied baseline.' : 'Workspace unbound; no supplied baseline.',
@@ -120,9 +147,76 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
 
   const enroll = (cardId: string, selected?: WorkspaceId) => enrollNativeForecast(store,reader,cardId,selected);
 
+  type Page = { offset: number; limit: number };
+  const pageFor = (path: string): Page | undefined => {
+    if (path === endpoint) return;
+    const match = /^offset=(\d{1,16})&limit=(\d{1,2})$/.exec(path.slice(endpoint.length + 1));
+    if (!match || !Number.isSafeInteger(Number(match[1])) || Number(match[2]) < 1 || Number(match[2]) > 50) {
+      throw new KanbanError("invalid_input", "Use a nonnegative offset and a limit from 1 to 50.");
+    }
+    return { offset: Number(match[1]), limit: Number(match[2]) };
+  };
+
+  async function checkBoard(revision: string) {
+    if (!await operatorScopeAvailable() || revision !== store.workspaces.selectionRevision()) {
+      throw new KanbanError("unauthorized", "The workspace or board access changed. Review the current selection and refresh.");
+    }
+  }
+
+  async function readBoard(revision: string, page?: Page) {
+    const view = await board.list();
+    const readEstimate = await estimateReader?.();
+    await checkBoard(revision);
+    const selected = store.workspaces.snapshot().selected?.id;
+    const execution = selected ? await ticketExecution?.(selected, view.tasks) : undefined;
+    await checkBoard(revision);
+    const tasks = execution?.tasks ?? view.tasks;
+    const from = page?.offset ?? 0;
+    const until = Math.min(tasks.length, from + (page?.limit ?? tasks.length));
+    const visible = tasks.slice(from, until);
+    // Forecasts compare against this board's completed cards, including those outside the page.
+    const candidates = tasks.filter(task => task.status === "done" || task.status === "archived");
+    const keys = new Set(visible.map(task => task.nativeId));
+    if (visible.length) for (const task of candidates) keys.add(task.nativeId);
+    const owners = store.ticketIntake.forecastScopes(reader.intakeBoard, reader.worktreeBoard, [...keys], selected);
+    const scoped = new Map<string, ReturnType<typeof enrollForecast>>();
+    const lookup = managedCards(store, reader.worktreeBoard, selected);
+    let slice = performance.now();
+    const yieldToHost = async () => {
+      await setImmediate();
+      await checkBoard(revision);
+      slice = performance.now();
+    };
+    for (const [id, owner] of owners) {
+      if (performance.now() - slice > 20) await yieldToHost();
+      scoped.set(id, enrollForecast(store, reader, id, selected, owner, lookup));
+    }
+    const completed = candidates.filter(t => scoped.get(t.nativeId)?.bound).map(t => t.nativeId);
+    const comparisons = new Map<string, Comparison>();
+    const items = [];
+    for (const task of visible) {
+      if (performance.now() - slice > 20) await yieldToHost();
+      const entry = scoped.get(task.nativeId);
+      const currentExecution = execution?.views.get(task.nativeId);
+      const displayed = { ...task, ...(currentExecution && { execution: currentExecution }) };
+      if (!entry || !readEstimate) { items.push(displayed); continue; }
+      const estimate = readEstimate(store, entry.identity, entry.bound, () => completed, entry.attribution, comparisons);
+      const current = entry.bound && selected && task.status !== "archived" ? store.ticketForecasts.history(entry.identity).at(-1) : undefined;
+      items.push({ ...displayed, estimate, ...(current?.comparableCount === 0 && {
+        forecastEdit: { workspaceId: selected, board: entry.identity.board, expectedRevision: current.revision },
+      }) });
+    }
+    const firstTicket = selected && intake.firstTicket(selected);
+    return { ...view, selectedWorkspaceId: selected, ...(firstTicket && { firstTicket }),
+      tasks: page ? { offset: from, items, total: tasks.length, next: until < tasks.length ? until : null } : items };
+  }
+
+  // A concurrent refresh for the same view shares the work. Never retain a completed snapshot.
+  const loading = new Map<string, ReturnType<typeof readBoard>>();
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
     const path = request.url ?? "";
-    if (path !== endpoint && path !== forecastEndpoint && path !== linkEndpoint && path !== intakeEndpoint &&
+    const boardPath = path === endpoint || path.startsWith(endpoint + "?");
+    if (!boardPath && path !== forecastEndpoint && path !== linkEndpoint && path !== intakeEndpoint &&
         path !== previewEndpoint && path !== recoveryEndpoint && path !== executionEndpoint) return false;
     const denied = guard(request);
     if (denied !== undefined) {
@@ -131,29 +225,20 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
     }
 
     try {
+      const revision = boardPath ? store.workspaces.selectionRevision() : "";
       if (!await operatorScopeAvailable()) {
         send(response, 403, { error: "The configured local operator scope is unavailable for this board." });
-      } else if (path === endpoint && request.method === "GET") {
-        const view = await board.list();
-        const readEstimate = await estimateReader?.();
-        const selected = store.workspaces.snapshot().selected?.id;
-        const execution = selected ? await ticketExecution?.(selected, view.tasks) : undefined;
-        const tasks = execution?.tasks ?? view.tasks;
-        const scoped = tasks.map(task => enroll(task.nativeId, selected));
-        const completed = tasks.filter((task,i) => (task.status === 'done' || task.status === 'archived') && scoped[i]?.bound).map(task => task.nativeId);
-        const selectedWorkspaceId = store.workspaces.snapshot().selected?.id;
-        const firstTicket = selectedWorkspaceId && intake.firstTicket(selectedWorkspaceId);
-        send(response, 200, { ...view, selectedWorkspaceId, ...(firstTicket && { firstTicket }), tasks: tasks.map((task,i) => {
-          const entry = scoped[i];
-          const currentExecution = execution?.views.get(task.nativeId);
-          const displayed = { ...task, ...(currentExecution && { execution: currentExecution }) };
-          if (!entry || !readEstimate) return displayed;
-          const estimate = readEstimate(store, entry.identity, entry.bound, () => completed, entry.attribution);
-          const current = entry.bound && selected && task.status !== "archived" ? store.ticketForecasts.history(entry.identity).at(-1) : undefined;
-          return { ...displayed, estimate, ...(current?.comparableCount === 0 && {
-            forecastEdit: { workspaceId: selected, board: entry.identity.board, expectedRevision: current.revision },
-          }) };
-        }) });
+      } else if (boardPath && request.method === "GET") {
+        const page = pageFor(path);
+        const key = JSON.stringify([revision, page]);
+        let current = loading.get(key);
+        if (!current) {
+          current = readBoard(revision, page).finally(() => loading.delete(key));
+          loading.set(key, current);
+        }
+        const data = await current;
+        await checkBoard(revision);
+        send(response, 200, data);
       } else if (path === forecastEndpoint && request.method === "POST") {
         const input = operatorForecastEditSchema.safeParse(await readOperatorJson(request));
         if (!input.success) throw new KanbanError("invalid_input", "Provide ordered minutes and whole token ranges with a basis.");
@@ -192,7 +277,7 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
       } else if (path === linkEndpoint && request.method === "POST") {
         send(response, 200, await board.linkIssue(await readOperatorJson(request)));
       } else {
-        response.setHeader("Allow", path === endpoint ? "GET" : "POST");
+        response.setHeader("Allow", boardPath ? "GET" : "POST");
         send(response, 405, { error: "This Kanban route does not support that method." });
       }
     } catch (error) {
