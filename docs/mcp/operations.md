@@ -8,6 +8,8 @@ This inventory uses [Praxis c6d436d5](https://github.com/DanielssonThomas/Praxis
 
 For a task that runs tests or commits changes, set `requiresTerminalGit` to `true` in `delegate`. In Manager, select **Require a local terminal and Git**. Omit the option for file-only work. A refusal requires choosing a qualified profile. Changing a requirement changes the reviewed scope and needs a new submission ID after a request has been recorded.
 
+If a review is invalidated before a worker appears, inspect the original Activity decision and the same request in `workers`. A failed check means Praxis could not verify a prerequisite. Confirm the selected checkout and Git reference, prepared-worker support in Kanban, or the named profile as indicated. If a revision or profile changed, review the new value. Never reuse an invalidated approval. Check for an existing native assignment before submitting a fresh request and obtain a new decision.
+
 The Windows stdio adapter exposes the following tools under one full local operator grant. Entries prefixed with `read` name the view on the read tool. Entries prefixed with `write` name an operation on the operate tool, including POST requests that only inspect state. Review the current scope for every operation. A refusal requires correcting the stated cause. After a lost reply, check the owning service before sending a new request.
 
 | Area | Tool or route | Owner, review, evidence and recovery |
@@ -15,6 +17,7 @@ The Windows stdio adapter exposes the following tools under one full local opera
 | Setup and recovery | `operator:desktop_request`, `host:desktop/requests`, `host:desktop/requests/native` | Request, check or cancel one action. Only the local desktop can claim and return its result. See [desktop review](desktop-requests.md). |
 | Host and health | `read:desktop/status`, `read:desktop/system-health`, `operator:state` | Desktop host and System Health return a workspace snapshot, recent decisions and per-source states. Recheck unverified or stale sources after reconnect. |
 | MCP connections | `native:review_mcp_clients`, `write:mcp/clients`, `host:mcp/client` | The owner reviews requested permissions, selected workspace, expiry and budget. Each paired adapter uses a separate identity. Reconnect to inspect before repeating a submission. See [client setup](paired.md). |
+| Paired ticket lookup | `paired:held_tickets` | Read and Execute allow listing held tickets in the granted workspace. Confirm the exact board and native card before delegating. Jira admission and independent approval still apply. |
 | Paired assistant | `paired:connect`, `paired:discover`, `paired:delegate`, `paired:follow` | Connect grants no permissions. Read the selected workspace and worker details before requesting work. Follow the same request after a disconnect. |
 | Paired review | `paired:inspect`, `paired:decide`, `paired:audit` | Inspect the Activity request and decide once from a different authorized identity. Check the original decision if its receipt is lost. Admin grants access to the redacted client audit. |
 | Application views | `operator:read`, `operator:operate` | Check the selected workspace before an action. Pass a named view or action from this table. Read all pages. Treat an unreadable response as an unknown outcome. |

@@ -85,6 +85,17 @@ function prepare(t, beforeInspect, loadCodex, controlMode = () => "read_only", l
 
 const sessionIds = (projection) => projection.panes.map(({ session }) => session.id);
 
+test("manual controls expose the exact Needs attention page without another session output", async t => {
+  const { overview, assignments, register } = prepare(t, () => "running", undefined, () => "manual");
+  const view = await overview.list(1, "active");
+  assert.deepEqual(view.panes, []);
+  assert.equal(view.counts.attention, 11);
+  assert.deepEqual(view.manual, assignments.map(({ sessionId }, index) => ({ sessionId, page: index < 10 ? 1 : 2 })));
+  assert.deepEqual(sessionIds(await overview.list(2, "attention")), [assignments[10].sessionId]);
+  register(assignments.slice(1));
+  assert.equal((await overview.list(1, "history")).manual.at(-1).page, 1);
+});
+
 test("Overview view filters before paging and reports all view counts", async (t) => {
   const { overview, assignments } = prepare(t, runId =>
     runId === "run_page_1" ? "failed" : "running");

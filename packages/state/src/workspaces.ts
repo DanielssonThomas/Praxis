@@ -32,6 +32,10 @@ export function initializeWorkspaces(database: DatabaseSync): void {
       singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
       workspace_id TEXT NOT NULL REFERENCES workspace_registry(id)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS workspace_selection_revision (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      revision TEXT NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS workspace_preparation (
       singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
       token TEXT NOT NULL,
@@ -256,7 +260,20 @@ export class WorkspaceRegistry {
     return decode(row);
   }
 
+  selectionRevision(): string {
+    const row = this.database.prepare("SELECT revision FROM workspace_selection_revision WHERE singleton = 1").get();
+    return String(row?.revision ?? "initial");
+  }
+
   private writeSelection(id: WorkspaceId): void {
+    // All selection writes share this transaction. A switch away and back between
+    // Overview reads must still invalidate a guidance draft held by another host.
+    const current = this.database.prepare("SELECT workspace_id FROM workspace_selection WHERE singleton = 1").get();
+    if (current?.workspace_id === id) return;
+    this.database.prepare(`
+      INSERT INTO workspace_selection_revision (singleton, revision) VALUES (1, ?)
+      ON CONFLICT (singleton) DO UPDATE SET revision = excluded.revision
+    `).run(randomUUID());
     this.database.prepare(`
       INSERT INTO workspace_selection (singleton, workspace_id) VALUES (1, ?)
       ON CONFLICT (singleton) DO UPDATE SET workspace_id = excluded.workspace_id

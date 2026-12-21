@@ -10,7 +10,9 @@
   <form [id]="'guidance-' + sessionId()" (submit)="send($event, guidance)">
     <label>
       Manual guidance
-      <textarea #guidance required maxlength="1000" rows="2"></textarea>
+      <textarea #guidance required maxlength="1000" rows="2" [readOnly]="busy()"
+        [value]="overview.guidance(sessionId(), control().draftKey)"
+        (input)="overview.editGuidance(sessionId(), control().draftKey, guidance.value)"></textarea>
     </label>
   </form>
 }
