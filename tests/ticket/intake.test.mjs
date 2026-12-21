@@ -15,6 +15,54 @@ import { OperationalStore } from '@praxis/state';
 import { investigationContext } from '@praxis/contracts';
 
 const temp = () => mkdtempSync(join(tmpdir(), 'intake-'));
+test('batched ownership forecasts match individual forecasts across receipt and worktree owners', t => {
+  const dir = temp();
+  const path = join(dir, 'state.db');
+  const store = new OperationalStore(path);
+  const intake = store.ticketIntake;
+  const db = new DatabaseSync(path);
+  t.after(() => { db.close(); store.close(); rmSync(dir, {recursive:true, force:true}); });
+  // These rows exercise ownership only; forecasting must not need to parse intake payloads.
+  db.exec('PRAGMA foreign_keys=OFF');
+  const receipt = db.prepare('INSERT INTO ticket_intakes(id,workspace,board,payload,native_id,confirmed) VALUES(?,?,?,?,?,?)');
+  const addReceipt = (id, workspace, card, confirmed = 1, board = 'intake') =>
+    receipt.run(id, workspace, board, 'not an intake payload', card, confirmed);
+  addReceipt('r1', 'workspace_selected', 'selected');
+  addReceipt('r2', 'workspace_selected', 'unconfirmed', 0);
+  addReceipt('r3', 'workspace_other', 'other');
+  addReceipt('r4', 'workspace_selected', 'mixed');
+  addReceipt('r5', 'workspace_other', 'mixed');
+  addReceipt('r6', 'workspace_selected', 'wrong-board', 1, 'another-intake');
+
+  const cards = ['selected', 'unbound', 'unconfirmed', 'other', 'mixed', 'wrong-board'];
+  const check = (ids, selected, expected) => {
+    const individual = new Map(ids.map(id => [id, intake.forecastScope('intake', 'worktrees', id, selected)]));
+    assert.deepEqual(individual, new Map(expected));
+    const batch = intake.forecastScopes('intake', 'worktrees', ids, selected);
+    assert.ok(batch instanceof Map);
+    assert.deepEqual(batch, individual);
+  };
+  const initial = [['selected', 'selected'], ['unbound', 'unbound'], ['unconfirmed', 'outside'],
+    ['other', 'outside'], ['mixed', 'outside'], ['wrong-board', 'unbound']];
+  check(cards, 'workspace_selected', initial);
+  check(cards, undefined, initial.map(([id, status]) => [id, status === 'selected' ? 'outside' : status]));
+  check([], 'workspace_selected', []);
+  check(['selected', 'selected', 'unbound'], 'workspace_selected', [['selected', 'selected'], ['unbound', 'unbound']]);
+
+  // Managed worktree storage may be initialized lazily, or add another owner to a receipt.
+  db.exec(`CREATE TABLE IF NOT EXISTS worker_worktree (id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE,
+    task_id TEXT NOT NULL, session_id TEXT NOT NULL UNIQUE, path TEXT NOT NULL UNIQUE,
+    revision INTEGER NOT NULL DEFAULT 1, payload TEXT NOT NULL) STRICT`);
+  const worktree = db.prepare('INSERT INTO worker_worktree(id,request_id,task_id,session_id,path,payload) VALUES(?,?,?,?,?,?)');
+  const addWorktree = (id, card, workspace, board = 'worktrees') => worktree.run(id, id, card, id, id,
+    JSON.stringify({board, native:{taskId:card}, source:{workspaceId:workspace}}));
+  addWorktree('w1', 'managed', 'workspace_selected');
+  addWorktree('w2', 'selected', 'workspace_other');
+  addWorktree('w3', 'wrong-board', 'workspace_selected', 'another-worktree');
+  check([...cards, 'managed'], 'workspace_selected', [['selected', 'outside'], ...initial.slice(1), ['managed', 'selected']]);
+  check([...cards, 'managed'], undefined, [['selected', 'outside'], ...initial.slice(1), ['managed', 'outside']]);
+});
+
 test('guided intake retains one original receipt after a lost response and restart', async t => {
   const dir = temp();
   const path = join(dir, 'state.db');
