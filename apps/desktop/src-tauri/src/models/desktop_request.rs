@@ -72,11 +72,20 @@ pub(crate) enum DesktopRequestReview {
 
 #[derive(Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DesktopRequester {
+    name: String,
+    reference: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DesktopRequestReceipt {
     submission_id: String,
     workspace_id: Option<String>,
     action: DesktopAction,
     actor: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    requester: Option<DesktopRequester>,
     created_at: f64,
     expires_at: f64,
     status: String,

@@ -448,6 +448,53 @@ async function pairedAccess(f) {
   return { ...f, access, admin, pair };
 }
 
+test("only native desktop review names each current paired requester without exposing access data", async t => {
+  const f = await pairedFixture(t);
+  const permissions = ["read", "execute"];
+  const a = await f.pair("Local operator", permissions);
+  const b = await f.pair("Local operator", permissions);
+  const c = await f.pair("Work agent", permissions);
+  const external = { action: "pick_workspace_root", kind: "desktop_request", operation: "request" };
+  const submit = { ...external, submissionId: randomUUID() };
+  const first = await a.send(submit);
+  assert.equal(first.status, 200);
+  assert.equal((await b.send({ ...external, submissionId: randomUUID() })).status, 200);
+  assert.equal((await c.send({ ...external, submissionId: randomUUID() })).status, 200);
+  const exchange = (input, workspace = f.workspaceId, desktop = true) =>
+    f.store.desktopRequests.exchange(input, workspace, "operator", desktop);
+  const list = (workspace = f.workspaceId) => exchange({ kind: "list" }, workspace).value.items;
+  assert.equal(exchange({ kind: "list" }, f.workspaceId, false).kind, "invalid");
+  assert.deepEqual(list("workspace_other"), []);
+  const local = { action: "pick_workspace_root", submissionId: randomUUID(), workspaceId: f.workspaceId, kind: "request" };
+  assert.equal(exchange(local, f.workspaceId, false).kind, "ok");
+  const items = list();
+  assert.equal(items.length, 4);
+  assert.equal(items.find(row => row.actor === "operator").requester, undefined);
+  for (const { client } of [a, b, c]) {
+    const row = items.find(row => row.actor === client.id);
+    assert.deepEqual(row.requester, { name: client.name, reference: client.id.slice(0, 8) });
+    assert.ok(!JSON.stringify(items).includes(JSON.stringify(client.code)));
+  }
+  assert.doesNotMatch(JSON.stringify(items), /grantVersion|claimId|permissions|requested|secret|digest/);
+  const status = await a.send({ ...submit, operation: "status" });
+  assert.deepEqual(status, first);
+  assert.doesNotMatch(JSON.stringify(status), /requester|Local operator|Work agent/);
+  assert.ok(!JSON.stringify(status).includes(b.client.id));
+  assert.equal((await f.admin({ ...a.input, grant: null })).status, 200);
+  assert.equal((await f.admin(b.input)).status, 200);
+  assert.deepEqual(list().map(row => row.actor).sort(), ["operator", c.client.id].sort());
+
+  // A second test-only identity shares the same eight-character prefix.
+  const other = await f.pair("Work agent", permissions);
+  const collided = c.client.id.slice(0, 8) + other.client.id.slice(8);
+  const db = new DatabaseSync(f.database);
+  try { db.prepare("UPDATE mcp_clients SET id=? WHERE id=?").run(collided, other.client.id); }
+  finally { db.close(); }
+  assert.equal(list().find(row => row.actor === c.client.id).requester.reference, c.client.id);
+  assert.equal((await other.send({ ...external, submissionId: randomUUID() })).status, 200);
+  assert.equal(list().find(row => row.actor === collided).requester.reference, collided);
+});
+
 test("paired desktop review ties each local action and readback to a grant and charges only a fresh request", async t => {
   const f = await pairedFixture(t);
   const a = await f.pair("Planner", ["read", "execute"]);
