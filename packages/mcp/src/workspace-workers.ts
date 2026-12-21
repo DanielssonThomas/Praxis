@@ -257,12 +257,49 @@ export function settledBlock(live: NativeWorktreeObservation): NonNullable<Workt
     ...(endedAt && { endedAt }) };
 }
 
+// Read only the bounded readiness vocabulary. Project scripts and native tools can put
+// arbitrary data in detail fields. A phase describes preparation and never proves dispatch.
+function preparingDetail(record: Worktree): string {
+  const prefix = "Preparing the approved checkout. No submission yet. ";
+  const unknown = "Current step unconfirmed. Wait and refresh the original request.";
+  const readiness = record.projectReadiness;
+  if (record.retention !== "active" || readiness?.status !== "preparing" ||
+      !Array.isArray(readiness.phases)) return prefix + unknown;
+  const labels = {
+    downloads: "download check", install: "dependency installation", lifecycle: "install scripts",
+    browser: "browser check", verification: "application check",
+  };
+  const phases = readiness.phases;
+  if (phases.length > 5 || phases.some(p => !p || !Object.hasOwn(labels, p.id) ||
+      !["running", "waiting", "completed", "skipped", "unavailable"].includes(p.status)) ||
+      new Set(phases.map(p => p.id)).size !== phases.length) return prefix + unknown;
+  const last = phases.filter(p => p.status === "completed").at(-1);
+  const progress = last ? " Last completed step was " + labels[last.id] + "." : "";
+  const active = phases.filter(p => p.status === "running" || p.status === "waiting");
+  const current = active.at(-1);
+  // The download store stays open throughout dependency installation.
+  if (!current || (active.length > 1 && !(active.length === 2 && active[0].id === "downloads" &&
+      active[0].status === "running" && current.id === "install"))) return prefix + unknown + progress;
+  const app = readiness.application;
+  let step;
+  if (current.id === "verification" && app?.stage === "pre_assignment") {
+    if (current.status === "waiting" && app.status === "waiting_capacity") step = "Waiting for an application slot.";
+    if (current.status === "running" && app.status === "starting") step = "Starting the application.";
+    if (current.status === "running" && app.status === "verifying") step = "Checking the application.";
+  } else if (current.status === "running" && !app) {
+    if (current.id === "downloads") step = "Checking the download cache.";
+    if (current.id === "install") step = "Installing project dependencies.";
+    if (current.id === "browser") step = "Checking the project browsers.";
+  }
+  return prefix + (step ? step + " Wait for preparation to finish." : unknown) + progress;
+}
+
 export function attemptDetail(record: Worktree): string | undefined {
   const { dispatch, preparation, native } = record;
   if (dispatch === "uncertain") return "Worker submission outcome unknown. Refresh the original request before authorizing another attempt.";
   if (dispatch === "submitting") return "Submission is in progress. Wait for confirmation before retrying.";
   if (dispatch === "unsubmitted" && !native && !record.adoption && !record.result) {
-    if (preparation === "preparing") return "Preparing the approved checkout. No submission yet. Wait for preparation to finish.";
+    if (preparation === "preparing") return preparingDetail(record);
     if (preparation === "ready") return "Checkout prepared. Wait for worker admission before retrying.";
     return preparationFailureReason(record);
   }
@@ -301,11 +338,14 @@ function summary(store: OperationalStore, scope: WorkerScope, observed?: Workspa
   const verification = exact?.runId && (exact.status === "done" || exact.status === "archived") &&
       record.result?.runId === exact.runId
     ? record.result.status : undefined;
+  const preparation = stage === "preparing" ? preparingDetail(record)
+    : stage === "never_submitted" ? preparationFailureReason(record) : undefined;
   return { requestId: record.requestId, stage, taskId: task.id, sessionId: session.id, name: store.workerName(task, session),
     ticket: store.linkedTaskIssue(task.id), cardId, dispatch: record.dispatch, retention: record.retention,
     ...(exact ? { nativeAvailability: "observed", observedAt: exact.observedAt, runId: exact.runId, verification }
       : { nativeAvailability: "unavailable",
-        nextAction: "Use inspect_workspace_worker with this sessionId. A dispatch receipt does not prove a live run." }) };
+        nextAction: preparation ? preparation + " Use inspect_workspace_worker with this sessionId to refresh."
+          : "Use inspect_workspace_worker with this sessionId. A dispatch receipt does not prove a live run." }) };
 }
 
 function observe(board: Board, { record, cardId }: WorkerScope) {

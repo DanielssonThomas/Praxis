@@ -633,6 +633,53 @@ test("Manager discovery pages enrollments newest first without the operator's 30
   assert.equal(f.store.managerDelegations.forWorkspace(f.workspaceId).length, 30);
 });
 
+test("preparing checkout reports only the latest supported phase, never native text", async () => {
+  const { attemptDetail } = await import("@praxis/mcp");
+  const phase = (id, status = "running") => ({ id, status, detail: "private token /private" });
+  const progress = (phases, application, changes = {}) => attemptDetail({
+    dispatch: "unsubmitted", preparation: "preparing", retention: "active",
+    projectReadiness: { status: "preparing", detail: "private token /private", phases,
+      application: application && { stage: "pre_assignment", ...application } },
+    ...changes,
+  });
+  const downloads = phase("downloads");
+  const installed = phase("install", "completed");
+  const browser = phase("browser", "completed");
+  const works = [
+    [[downloads], undefined, /checking.*download/i],
+    [[downloads, phase("install")], undefined, /installing.*dependencies/i],
+    [[installed, phase("downloads", "completed"), phase("browser")], undefined, /checking.*browser/i],
+    [[installed, browser, phase("verification", "waiting")], { status: "waiting_capacity" }, /waiting.*application.*slot/i],
+    [[browser, phase("verification")], { status: "starting" }, /starting.*application/i],
+    [[browser, phase("verification")], { status: "verifying" }, /checking.*application/i],
+  ];
+  for (const [phases, application, match] of works) {
+    const message = progress(phases, application);
+    assert.match(message, match);
+    assert.match(message, /no submission yet/i);
+    assert.match(message, /wait/i);
+    assert.doesNotMatch(message, /private|token|retry|resubmit/i);
+    if (phases.includes(browser)) assert.match(message, /last completed.*browser/i);
+  }
+  for (const text of [
+    progress([]),
+    progress([installed, phase("unknown")]),
+    progress([phase("install"), phase("browser")]),
+    progress([phase("browser"), phase("browser")]),
+    progress([phase("verification")], { status: "passed" }),
+    progress([phase("verification")], { status: "starting", stage: "post_work" }),
+    progress([phase("browser")], { status: "verifying" }),
+    progress([phase("browser")], undefined, { retention: "unverified" }),
+    progress([], undefined, { projectReadiness: { status: "failed", phases: [phase("install")] } }),
+  ]) {
+    assert.match(text, /step.*unconfirmed.*wait.*refresh/i);
+    assert.doesNotMatch(text, /starting|checking|installing|private|retry|resubmit/i);
+  }
+  assert.match(progress([installed]), /last completed.*install/i);
+  assert.match(progress([downloads], undefined, { dispatch: "uncertain" }), /submission.*unknown/i);
+  assert.doesNotMatch(progress([downloads], undefined, { preparation: "interrupted" }), /checking.*download/i);
+});
+
 test("attempt diagnostics distinguish active preparation, submission uncertainty and missing native evidence", async () => {
   const { attemptDetail } = await import("@praxis/mcp");
   assert.match(attemptDetail({ dispatch: "unsubmitted", preparation: "preparing" }), /prepar.*wait/i);
@@ -2011,6 +2058,8 @@ test("the Manager discovers exact approved workers without inheriting their repo
           [unsubmitted[1].sessionId, unsubmitted[0].sessionId, created.sessionId]);
         assert.deepEqual(active.requestOrder, [unsubmitted[1].requestId, unsubmitted[0].requestId, created.requestId]);
         assert.equal(active.workers[1].stage, "never_submitted");
+        assert.match(active.workers[1].nextAction, /not been submitted.*timed out.*inspect_workspace_worker/i);
+        assert.doesNotMatch(active.workers[1].nextAction, /private/);
         assert.deepEqual(await roster("history"), []);
         for (const { sessionId } of unsubmitted) {
           const pane = overviewPanes.find(({ session }) => session.id === sessionId);
