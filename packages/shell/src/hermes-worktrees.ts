@@ -393,6 +393,8 @@ export class HermesWorktreeService implements TaskDelegation {
     if (held && held.board === this.board.intakeBoard) {
       const current = this.store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId);
       if (current?.intakeKey !== held.intakeKey) return;
+      if (managed.clientRequest && fingerprint({ title: current.original.title, body: ticketIntakeBody(current.original) })
+          !== managed.clientRequest.originalDigest) return;
       if (current.original.source?.provider !== "jira") return held.jira ? undefined : current.original;
       const binding = this.heldJiraBinding(managed.workspaceId, held, current, insideClaim, proof);
       if (held.jira && binding && this.matchesJiraReceipt(binding, held.jira)) return current.original;
@@ -943,6 +945,14 @@ export class HermesWorktreeService implements TaskDelegation {
     return this.admittedScope(request, taskId, enrollment, grants, settings, this.managed(request) !== undefined);
   }
 
+  async hermesSessionForDisplay(request: Request) {
+    // Keep Activity reads local. Do not start a plan, contact Jira, or qualify
+    // workers just to classify the currently enrolled destination.
+    if (request.action.kind !== "task.delegate" || request.action.target.kind !== "task") return;
+    try { return this.finalAdmission(request, request.action.target.id).session.id; }
+    catch { return undefined; }
+  }
+
   private async plan(request: Request) {
     const admission = await this.admit(request);
     const prior = this.lifecycle.findRequest(request.requestId)?.record;
@@ -996,6 +1006,12 @@ export class HermesWorktreeService implements TaskDelegation {
   }
 
   private approval(request: Request, scopeDigest: string) {
+    const managed = this.store.managerDelegations.request(request.requestId);
+    const origin = managed?.clientRequest;
+    if (managed && origin && (!this.store.mcpClients.permitted(managed.workspaceId, origin.id, origin.version, "execute") ||
+        this.store.mcpClients.origin(managed.workspaceId, request.requestId) !== origin.id)) {
+      throw new ApprovalError("invalidated", "The requesting client grant changed. Review access before requesting work again.");
+    }
     const status = taskApprovalStatus(this.store, request.requestId, scopeDigest);
     if (status === "expired") throw new ApprovalError("expired", "The approval expired during preparation before dispatch. Request a new approval.");
     if (!status) throw invalidated();
@@ -1029,7 +1045,8 @@ export class HermesWorktreeService implements TaskDelegation {
     return false;
   }
 
-  async execute(request: Request, expected: string): Promise<RuntimeSessionSnapshot> {
+  async execute(request: Request, expected: string, authorize?: () => void): Promise<RuntimeSessionSnapshot> {
+    authorize?.();
     if (request.action.kind === "task.resume") return this.resumes.execute(request, expected);
     if (request.action.kind === "task.stop") return this.stops.execute(request, expected);
     if (request.action.kind === "task.message") return this.messages.execute(request, expected);
@@ -1057,14 +1074,14 @@ export class HermesWorktreeService implements TaskDelegation {
     const managed = this.managed(request);
     // Only the live admission depends on the default. A restart, rejection or finished
     // dispatch must never leave a persisted lock on the next parallel assignment.
-    if (!managed || managed.dailyPlan?.version === 2) return this.dispatchApproved(request, expected);
+    if (!managed || managed.dailyPlan?.version === 2) return this.dispatchApproved(request, expected, authorize);
     const active = { workspaceId: managed.workspaceId, identity: managed.profile.identity };
     this.admitting.add(active);
-    try { return await this.dispatchApproved(request, expected); }
+    try { return await this.dispatchApproved(request, expected, authorize); }
     finally { this.admitting.delete(active); }
   }
 
-  private async dispatchApproved(request: Request, expected: string): Promise<RuntimeSessionSnapshot> {
+  private async dispatchApproved(request: Request, expected: string, authorize?: () => void): Promise<RuntimeSessionSnapshot> {
     const recorded = this.reconcileDailyDispatch(request, expected);
     if (recorded) {
       await this.grants();
@@ -1092,6 +1109,7 @@ export class HermesWorktreeService implements TaskDelegation {
       if (!this.authorizesLocal(request)) throw invalidated();
       return snapshot(prior, observed);
     }
+    authorize?.();
     this.approval(request, expected);
     try {
       const reserved = collaborative ? this.store.reserveCollaborativeWorktree(record, () => {
@@ -1119,6 +1137,7 @@ export class HermesWorktreeService implements TaskDelegation {
       state = allocated;
       const reauthorize = async () => {
         const admitted = await this.admit(request).catch(() => { throw invalidated(); });
+        authorize?.();
         if (fingerprint(admitted) !== fingerprint(plan.admission)) throw invalidated();
         this.approval(request, expected);
       };
@@ -1188,6 +1207,7 @@ export class HermesWorktreeService implements TaskDelegation {
       let importProof: HeldJiraImportProof | undefined;
       let reportingFailure: ApprovalError | undefined;
       const authorizeClaim = () => {
+        authorize?.();
         try { confirmReporting?.(); } catch {
           reportingFailure = new ReportingAdmissionError("invalidated", "The reporting credential or grant changed. Verify the worker connector and request approval again.");
           throw reportingFailure;
@@ -1202,7 +1222,8 @@ export class HermesWorktreeService implements TaskDelegation {
           return requireDailyPlanBinding(this.store, this.database, this.board, plan.admission.managed);
         }
       };
-      const brief = [
+      // Paired reviewers authorize the complete brief. Keep preparation diagnostics and local paths out of it.
+      const brief = plan.admission.managed?.clientRequest ? plan.enrollment.brief : [
         plan.enrollment.brief, "Approved source revision: " + record.source.revision,
         ...(plan.admission.managed ? [
           "Prepared branch: " + record.branch,

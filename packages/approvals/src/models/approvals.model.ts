@@ -29,6 +29,8 @@ export interface TaskDelegation {
   authorizesLocal?(request: ActionRequest): boolean;
   localVisibility?(request: ActionRequest): boolean | undefined;
   sessionForDisplay?(request: ActionRequest): Promise<SessionId | undefined>;
+  codexSessionForDisplay?(request: ActionRequest): Promise<SessionId | undefined>;
+  hermesSessionForDisplay?(request: ActionRequest): Promise<SessionId | undefined>;
   reconcilePreparedAction?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
   reconcileReviewedArchive?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
   reconcileReviewedStop?(request: ActionRequest): Promise<RuntimeSessionSnapshot | { refusal: string } | undefined>;
@@ -36,7 +38,7 @@ export interface TaskDelegation {
   reconcileDailyDispatch?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
   managedForDisplay?(request: ActionRequest): ManagedActivityScope | undefined;
   preview(request: ActionRequest): Promise<string | DelegationScope | { refusal: string } | undefined>;
-  execute(request: ActionRequest, scopeDigest: string): Promise<RuntimeSessionSnapshot>;
+  execute(request: ActionRequest, scopeDigest: string, authorize?: () => void): Promise<RuntimeSessionSnapshot>;
 }
 
 export type ActivityTicket = { nativeId: string; estimate?: { currency: string; low: number; high: number; revision: number } };
@@ -57,6 +59,7 @@ export type ResumeReview = {
 };
 
 export type ApprovalActivity = ActionRequest & { targetName?: string; resumeReview?: ResumeReview;
+  delegationRuntime?: "codex" | "hermes";
   questionReview?: { nativeId: string; runId: string; text: string; question: string; acknowledgedRunId?: string };
   heldTicket?: {
   nativeId: string; title: string; refName: string; revision: string; allowedPaths: string[];
