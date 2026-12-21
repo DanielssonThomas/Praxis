@@ -41,7 +41,7 @@ const hash = (value) => createHash("sha256").update(value).digest("hex");
 const discoveryToken = "workspace-manager-discovery-fixture";
 
 async function fixture(t, { service = HermesWorktreeService, legacy = false, protectedWorkflow = false, application = false, workspaceChecks = false,
-  reporting = true, liveReader = true, jiraAdmission, heldJiraProof, workspaceDiscovery = false, managedQuestions = false } = {}) {
+  routes = managerDelegationRoutesFromEnv, reporting = true, liveReader = true, jiraAdmission, heldJiraProof, workspaceDiscovery = false, managedQuestions = false } = {}) {
   // Leave room for the nested Windows prepared worktree under the isolated runner.
   const root = await realpath(await mkdtemp(join(tmpdir(), "pm-")));
   const database = join(root, "operations.sqlite");
@@ -123,7 +123,7 @@ async function fixture(t, { service = HermesWorktreeService, legacy = false, pro
   }) : undefined;
   const runtime = new service(legacy ? enrollment : undefined, authority, database, digest, board,
     legacy ? undefined : workers, workflows, jiraAdmission, proveShared, heldJiraProof);
-  const manager = managerDelegationRoutesFromEnv({ workers, workflows, reportingBoard: runtime.reportingBoard,
+  const manager = routes({ workers, workflows, reportingBoard: runtime.reportingBoard,
     refresh: (workspaceId, planId) => runtime.refreshManaged(workspaceId, planId),
     inspect: id => approvals.inspect(id), decide: (input, verify) => approvals.decide(input, verify),
     changingActiveProfile: (workspaceId, identity) => runtime.changingActiveProfile(workspaceId, identity),
@@ -2636,6 +2636,57 @@ test("the final resume admission refuses a retained edit made after the approval
   assert.equal(f.calls.length, 0);
   assert.equal(f.board.observed.status, "triage");
   assert.equal(await readFile(join(f.worker.path, "marker.txt"), "utf8"), "Edited after Activity claimed approval\n");
+});
+
+async function interruptedBase(t, failures) {
+  const { workerBaseProbe } = await import("./worker-base.fixture.mjs");
+  const probe = await workerBaseProbe(failures);
+  const f = await fixture(t, { routes: probe.routes });
+  const workspaceId = f.workspaceId;
+  assert.equal((await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name })).status, 200);
+  assert.equal((await f.request({ kind: "select_collaboration", workspaceId, enabled: true, capacity: 2 })).status, 200);
+  return { f, probe };
+}
+
+for (const plan of [false, true]) test("bounded Git base checks distinguish an unavailable " + (plan ? "plan" : "assignment") + " from a missing ref", async t => {
+  const { f, probe } = await interruptedBase(t, [1, 2]);
+  const input = plan ? collaborationPlan(f) : f.payload;
+  const failed = await f.request(input);
+  assert.equal(failed.status, 503);
+  assert.equal(failed.body.code, "git_check_unavailable");
+  assert.match(failed.body.error, /Git.*interrupted.*no.*(review|plan).*refresh/i);
+  assert.doesNotMatch(JSON.stringify(failed.body), /private|diagnostic|command|SIGTERM/);
+  assert.deepEqual(probe.timeouts, [10000, 10000]);
+  const missing = await f.request({ ...input, base: "refs/heads/not-present" });
+  assert.equal(missing.status, 409);
+  assert.match(missing.body.error, /local Git ref/i);
+  assert.equal(probe.timeouts.length, 3, "missing refs get only one read");
+  const current = (await f.request({ kind: "list", workspaceId: f.workspaceId })).body;
+  assert.deepEqual(current.requests, []);
+  assert.deepEqual(current.collaborations, []);
+  assert.equal(f.board.submissions.length, 0);
+});
+
+for (const fail of [1, 2]) test("bounded Git base checks recover one interruption on read " + fail + " without repeating creation", async t => {
+  const { f, probe } = await interruptedBase(t, [fail]);
+  const { status, body } = await f.request(f.payload);
+  assert.equal(status, 200);
+  assert.ok(body.created.requestId);
+  assert.deepEqual(probe.timeouts, [10000, 10000, 10000]);
+  const list = (await f.request({ kind: "list", workspaceId: f.workspaceId })).body;
+  assert.equal(list.requests.length, 1);
+  assert.equal(list.requests[0].requestId, body.created.requestId);
+  assert.equal(f.board.submissions.length, 0);
+});
+
+test("bounded Git base checks refuse a workspace switch before recovery", async t => {
+  const { f, probe } = await interruptedBase(t, [1]);
+  probe.onFailure = async () => { await f.addWorkspace("Replacement"); };
+  const failed = await f.request(f.payload);
+  assert.equal(failed.status, 409);
+  assert.equal(failed.body.created, undefined);
+  assert.deepEqual(probe.timeouts, [10000]);
+  assert.equal(f.board.submissions.length, 0);
 });
 
 function collaborationPlan(f) {
