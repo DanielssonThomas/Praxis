@@ -215,9 +215,12 @@ const assets = new Map([
 
 async function managerHealth() {
   const result = await managerForeground.connection(async () => desktopConnection?.ready());
-  if (result === "connected" || result === "unconfigured") return { managerConnection: result } as const;
-  const managerRecovery = desktopConnection?.managerRecovery() ?? result;
-  return { managerConnection: "unavailable", managerRecovery } as const;
+  if (result === "unconfigured") return { managerConnection: result } as const;
+  // A concurrent observation may have found a changed owner while the selected profile was rechecked.
+  const recovery = desktopConnection?.managerRecovery();
+  if (recovery) return { managerConnection: "unavailable", managerRecovery: recovery } as const;
+  if (result === "connected") return { managerConnection: result } as const;
+  return { managerConnection: "unavailable", managerRecovery: result } as const;
 }
 
 async function managerStatus() {

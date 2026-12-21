@@ -15,8 +15,14 @@ async function probe(runtime: HermesRuntime, current: () => Promise<boolean>): P
       return submission.available && inspection.available ? "connected" : "capabilities";
     } catch (error) {
       // Only a dropped or timed-out GET may be repeated. Never replay a native refusal.
-      const refused = error instanceof HermesRuntimeError && error.code === "unavailable";
-      if (!signal.aborted && !(refused && error.cause)) return refused ? "probe" : "capabilities";
+      const unavailable = error instanceof HermesRuntimeError && error.code === "unavailable";
+      // Fetch rejects an interrupted body with TypeError. A complete malformed JSON
+      // response is a SyntaxError, and a schema mismatch has no transport cause.
+      const droppedBody = error instanceof HermesRuntimeError && error.code === "invalid_response"
+        && error.cause instanceof TypeError;
+      if (!signal.aborted && !(unavailable && error.cause) && !droppedBody) {
+        return unavailable ? "probe" : "capabilities";
+      }
       if (attempt === 0 && !await current()) return "unverified";
     }
   }

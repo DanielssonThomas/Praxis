@@ -70,6 +70,13 @@ async function probeFixture(t, respond, desktop) {
     const result = await respond(++calls);
     if (result === "drop") return response.destroy();
     if (result === "stall") return;
+    if (result === "partial") {
+      response.writeHead(200, { "Content-Type": "application/json", "Content-Length": "256" });
+      response.write('{"platform":');
+      await delay(50);
+      return response.destroy();
+    }
+    if (result === "malformed") return response.writeHead(200).end('{"platform":');
     response.setHeader("Connection", "close");
     response.writeHead(result, { "Content-Type": "application/json" }).end(JSON.stringify({
       platform: "hermes-agent", auth: { type: "bearer", required: true },
@@ -106,6 +113,26 @@ test("Manager status recovers a dropped capability read once and never caches he
   assert.deepEqual(await f.read(), ["unavailable", "capabilities"]);
   assert.equal(f.calls(), 5);
   assert.deepEqual(await f.read(), ["connected", undefined]);
+});
+
+test("Manager status retries an interrupted JSON body but never a complete malformed response", async t => {
+  const values = ["partial", 200, "malformed", 200];
+  const f = await probeFixture(t, () => values.shift());
+  assert.deepEqual(await f.read(), ["connected", undefined]);
+  assert.equal(f.calls(), 2);
+  assert.deepEqual(await f.read(), ["unavailable", "capabilities"]);
+  assert.equal(f.calls(), 3);
+});
+
+test("Manager status does not report connected over a newer service ownership warning", async t => {
+  const desktop = `
+    export async function restoreDesktopConnection() {
+      return { async ready() { return true; }, managerRecovery() { return "previous"; } };
+    }
+  `;
+  const f = await probeFixture(t, () => 200, desktop);
+  assert.deepEqual(await f.read(), ["unavailable", "previous"]);
+  assert.equal(f.calls(), 1);
 });
 
 test("Manager status bounds a slow probe inside the native timeout and keeps concurrent reads independent", async t => {
