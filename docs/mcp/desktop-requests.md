@@ -2,6 +2,8 @@
 
 The local operator can call `desktop_request` from the Praxis Windows stdio adapter. Use this tool for Setup and recovery. Signing in, changing configuration, opening a provider page and choosing a file require local review. A request never takes focus or sends a password, folder, model list, URL or file to the caller.
 
+On a desktop with manual operator access, open **Settings**, choose **Manage workspaces**, enter your operator credential and select **Open workspace preferences**. Pending requests appear on the next check while the window is visible. A locked session hides pending requests. If access changes while a request is visible, restore access and select **Refresh**. Use **Retry request check** for a connection failure.
+
 ## Submit once
 
 Run `state` to confirm the workspace. Use its exact ID, or `null` if no workspace is selected. Generate one UUID for the action. Keep the three identifiers unchanged for the entire request.

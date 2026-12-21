@@ -180,6 +180,39 @@ test('a late sign-in error cannot overwrite a confirmed result', async t => {
   assert.match(review.message(), /recorded/i);
 });
 
+test('a locked desktop review is quiet before unlock and explains lost access without showing stale requests', async () => {
+  const { DesktopReview } = await import('../../apps/desktop/src/app/native/desktop-review.ts');
+  const lock = { status: 'error', error: { code: 'locked', message: 'private details' } };
+  const open = { status: 'ok', data: { items: [{ ...selected, status: 'pending' }] } };
+  let reply = lock;
+  const review = new DesktopReview(async () => reply);
+  await review.refresh();
+  assert.equal(review.message(), '');
+  await review.refresh(true);
+  assert.match(review.message(), /Settings.*Manage workspaces/i);
+  assert.doesNotMatch(review.message(), /System health|private/);
+  reply = open;
+  await review.refresh();
+  assert.equal(review.message(), '');
+  assert.equal(review.arm(review.pending()[0]), true);
+  reply = lock;
+  await review.refresh();
+  assert.equal(review.pending().length, 0);
+  assert.equal(review.selection(), null);
+  assert.match(review.message(), /Settings.*Manage workspaces/i);
+  review.dismiss();
+  await review.refresh();
+  assert.equal(review.message(), '');
+  reply = { status: 'error', error: { code: 'denied', message: 'private details' } };
+  await review.refresh();
+  assert.match(review.message(), /access|permission/i);
+  assert.doesNotMatch(review.message(), /private|System health/i);
+  reply = open;
+  await review.refresh();
+  assert.equal(review.message(), '');
+  assert.equal(review.pending().length, 1);
+});
+
 test('a failed first desktop list is visible and the guidance clears on recovery', async () => {
   const { DesktopReview } = await import('../../apps/desktop/src/app/native/desktop-review.ts');
   let reply = { status: 'error', error: { code: 'unavailable', message: 'private details' } };
