@@ -1302,12 +1302,71 @@ test("Setup shows import results, separate authorization and retry after local s
   await dialog.getByText("A skill with this name already exists. Review the local copy and retry.").waitFor();
   await dialog.getByRole("listitem").filter({ hasText: /unchecked.*Skipped/ }).waitFor();
   await dialog.getByRole("button", { name: "Go to workspace" }).waitFor();
+  const summary = dialog.locator("[data-severity=warning]");
+  await summary.getByText("Manager and worker connected", { exact: true }).waitFor();
+  assert.match(await dialog.innerText(), /1 import needs review.*1 connection needs authorization/i);
+  assert.doesNotMatch(await dialog.innerText(), /success/i);
   await capture(page, "setup-import-results");
   await page.setViewportSize(narrow);
   assert.equal(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth), true);
+  for (const action of ["Go to workspace", "Back to Setup"]) {
+    assert.ok(await dialog.getByRole("button", { name: action }).evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      return rect.top >= 0 && rect.bottom <= innerHeight && button.contains(document.elementFromPoint(
+        rect.x + rect.width * 0.5, rect.y + rect.height * 0.5));
+    }), action + " is visible and reachable without moving the results");
+  }
+  assert.equal(await page.evaluate(() => window.setupFixture.setupCount), 1);
   await capture(page, "setup-import-results-narrow");
-  await dialog.getByRole("button", { name: "Back to Setup" }).click();
+  const details = dialog.getByRole("region", { name: "Agent import results" });
+  await dialog.getByRole("button", { name: "Go to workspace" }).focus();
+  await page.keyboard.press("Shift+Tab");
+  assert.ok(await focused(details));
+  await page.keyboard.press("End");
+  await page.waitForFunction(() => {
+    const results = document.querySelector("dialog .setup-import-results");
+    const last = results.querySelector("li:last-child").getBoundingClientRect();
+    return last.bottom <= results.parentElement.getBoundingClientRect().bottom;
+  });
+  await page.keyboard.press("Tab");
+  assert.ok(await focused(dialog.getByRole("button", { name: "Go to workspace" })));
+  await page.keyboard.press("Tab");
+  assert.ok(await dialog.getByRole("button", { name: "Back to Setup" }).evaluate(b => b === document.activeElement));
+  await page.keyboard.press("Enter");
   await page.getByRole("heading", { name: "Agent import results" }).waitFor();
   await page.getByRole("button", { name: "Retry import" }).click();
   await page.waitForFunction(() => window.setupFixture.setupCount === 2);
 });
+
+for (const [scenario, results, summary, retry] of [
+  ["skips", [["applied"], ["skipped"], ["unchanged"]], /Success/, false],
+  ["authorization", [["applied", "oauth"], ["unchanged", "credentials"]], /2 connections need authorization/, false],
+  ["retry", [["partial"], ["failed", "oauth"]], /2 imports need review/, true],
+]) {
+  test("Setup shows import results for " + scenario + " without repeating setup", async (t) => {
+    const items = results.map(([status, authorization], index) => ({
+      id: "server-" + index, name: "server-" + index, kind: "mcp", status, role: "manager",
+      authorization: authorization ?? null, message: null,
+    }));
+    const page = await open(t, narrow, "setup-import-" + scenario, "#/setup", {
+      initialize: installFixture, workspaceConnected: false, initializeArg: {
+        inventory: { ...onboardingInventory, hermesVersion: "0.23.5", hermesReady: true },
+        host: "ready", importReceipt: { id: "import-results", items },
+      },
+    });
+    await page.getByRole("button", { name: "Approve and set up" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("heading", { name: "Agent import results" }).waitFor();
+    assert.match(await dialog.innerText(), summary);
+    assert.equal(await dialog.getByRole("button", { name: "Back to Setup" }).count(), Number(retry));
+    if (scenario === "authorization") {
+      await dialog.getByText(/Add credentials for this server/).waitFor();
+      assert.doesNotMatch(await dialog.innerText(), /Success|needs review/i);
+    } else {
+      assert.doesNotMatch(await dialog.innerText(), /authorization|mcp login/i);
+    }
+    await dialog.getByRole("button", { name: "Go to workspace" }).press("Enter");
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await page.evaluate(() => window.setupFixture.setupCount), 1);
+  });
+}

@@ -15,6 +15,17 @@ async function connect(t, request) {
   return (name, args = {}) => client.callTool({ name, arguments: args });
 }
 
+test('Kanban request pages are bounded at the host and preserve the board total', async t => {
+  const calls = [];
+  const call = await connect(t, async path => {
+    calls.push(path);
+    return { selectedWorkspaceId: 'w', tasks: { total: 197, offset: 112, items: [{ nativeId: 'n' }], next: 120 } };
+  });
+  const reply = await call('read', { view: 'kanban', offset: 112, limit: 8 });
+  assert.equal(JSON.parse(reply.content[0].text).tasks.total, 197);
+  assert.deepEqual(calls, ['kanban?offset=112&limit=8']);
+});
+
 test('reservation guidance follows only the matching profile and changes with current readiness', async t => {
   const view = { workspaceId: 'w', availability: 'profile_required', requests: [], profile: { name: 'worker' },
     profileIssue: 'reporting_reserved', reporting: { requestId: 'event_r', reason: 'reporting_reserved', nextAction: 'private' } };

@@ -1,0 +1,163 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { desktopBrowserSuite } from "../../../libs/shell/desktop-browser-fixture.mjs";
+
+const { open, capture } = desktopBrowserSuite();
+const narrow = { width: 360, height: 620 };
+const wide = { width: 1280, height: 800 };
+
+function installClients({ existing = false, conflict = false } = {}) {
+  const workspaceId = "workspace_12345678-9abc-4def-8123-456789abcdef";
+  const first = { workspaceId, name: "Planner", code: "914dcde1", id: "00000000-0000-4000-8000-000000000001",
+    requested: ["execute", "read"], status: "pending", permissions: [], expiresAt: 0, used: 0, maxRequests: 0, version: 1 };
+  const clients = [{ ...first, ...(existing && { status: "granted", version: 2, permissions: ["read"],
+    expiresAt: Date.now() + 3600000, maxRequests: 3, used: 1 }) },
+    { ...first, id: "00000000-0000-4000-8000-000000000002", name: "Reviewer", code: "5678abcd", requested: ["approve", "read"],
+      version: 3, status: "granted", permissions: ["approve", "read"], expiresAt: Date.now() + 1000000, maxRequests: 5 }];
+  const decisions = [];
+  const selected = { id: workspaceId, name: "Praxis test", root: "/private/example", rootStatus: "ready",
+    kind: "software", mode: "standard", locations: {}, onboarding: { discovery: "waiting", managerInit: "unavailable" } };
+  window.state = { clients, decisions, selected, conflict, unavailable: false };
+  window.isTauri = true;
+  window.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: "main" } },
+    async invoke(command, args) {
+      switch (command) {
+        case "host_status": return { stage: "ready", nodeVersion: "24.22.3", managerConnection: "connected", deviceOperator: true };
+        case "read_workspace_registry":
+        case "unlock_workspace_registry":
+          return structuredClone({ defaultRoot: "", selected, workspaces: [selected] });
+        case "plugin:window|is_maximized": return false;
+        case "review_desktop_request": return { items: [] };
+        case "review_mcp_clients": {
+          const op = args.operation;
+          if (window.state.unavailable) throw { code: "unavailable", message: "/private/failure" };
+          if (op.workspaceId !== selected.id) throw { code: "denied", message: "workspace" };
+          if (op.kind === "list") return structuredClone({ clients, audit: [] });
+          if (op.kind !== "update") throw new Error("unexpected operation");
+          decisions.push(structuredClone(op));
+          const client = clients.find(item => item.id === op.clientId);
+          if (window.state.conflict || op.version !== client.version) {
+            client.version += 1;
+            window.state.conflict = false;
+            throw { code: "conflict", message: "changed" };
+          }
+          Object.assign(client, op.grant ?? { permissions: [], expiresAt: 0, maxRequests: 0 },
+            { used: 0, status: op.grant ? "granted" : "revoked", version: op.version + 1 });
+          return { client: structuredClone(client) };
+        }
+        default: throw { code: "unavailable", message: "No fixture" };
+      }
+    },
+  };
+}
+
+async function start(t, viewport, label, options) {
+  return open(t, viewport, label, "#/settings", { initialize: installClients, initializeArg: options });
+}
+
+for (const viewport of [narrow, wide]) {
+  test("MCP pairing opens one distinct review with no default grant at " + viewport.width, async t => {
+    const page = await start(t, viewport, "mcp-pair-" + viewport.width);
+    const dialog = page.getByRole("dialog", { name: /Permissions for Planner/ });
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /914dcde1/);
+    assert.match(await dialog.innerText(), /Praxis test/);
+    assert.doesNotMatch(await dialog.innerText(), /private|Reviewer/);
+    assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    assert.equal(await dialog.getByRole("checkbox", { checked: true }).count(), 0);
+    const grant = dialog.getByRole("button", { name: "Grant access" });
+    assert.ok(await grant.isDisabled());
+    await capture(page, "client-review-" + viewport.width);
+    await dialog.getByRole("button", { name: "Full control", exact: true }).press("Enter");
+    await dialog.getByRole("checkbox", { checked: true }).nth(3).waitFor();
+    for (const name of ["Read", "Execute", "Approve", "Admin"]) {
+      assert.ok(await dialog.getByRole("checkbox", { name, exact: true }).isChecked());
+    }
+    assert.ok(await grant.isDisabled());
+    await dialog.getByRole("checkbox", { name: /pairing code matches/i }).check();
+    await dialog.getByRole("checkbox", { name: "Admin", exact: true }).uncheck();
+    await dialog.getByRole("checkbox", { name: "Approve", exact: true }).uncheck();
+    await dialog.getByLabel("Request limit").fill("0");
+    await dialog.getByRole("alert").waitFor();
+    assert.ok(await grant.isDisabled());
+    await dialog.getByLabel("Request limit").fill("4");
+    await dialog.getByLabel("Access expires").selectOption("60");
+    await dialog.getByText(/4 requests.*1 hour/i).waitFor();
+    await capture(page, "client-limits-" + viewport.width);
+    await grant.press("Enter");
+    await page.waitForFunction(() => window.state.decisions.length === 1);
+    const state = await page.evaluate(() => window.state);
+    const [item] = state.decisions;
+    assert.equal(item.version, 1);
+    assert.equal(item.clientId, state.clients[0].id);
+    assert.equal(item.workspaceId, state.selected.id);
+    assert.deepEqual(item.grant.permissions.sort(), ["execute", "read"]);
+    assert.equal(item.grant.maxRequests, 4);
+    assert.ok(Math.abs(item.grant.expiresAt - Date.now() - 3600000) < 15000);
+    assert.equal(state.clients[1].version, 3);
+    await dialog.waitFor({ state: "hidden" });
+  });
+}
+
+test("cancel leaves no grant and the operator can edit and revoke another client", async t => {
+  const page = await start(t, narrow, "mcp-cancel");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Decline request" }).click();
+  await page.waitForFunction(() => window.state.clients[0].status === "revoked");
+  await page.getByRole("button", { name: "Manage MCP connections" }).click();
+  await dialog.getByRole("button", { name: "Review Reviewer" }).click();
+  await dialog.getByRole("checkbox", { name: "Approve", exact: true }).uncheck();
+  await dialog.getByRole("button", { name: "Save changes" }).click();
+  await page.waitForFunction(() => window.state.clients[1].version === 4);
+  await page.getByRole("button", { name: "Manage MCP connections" }).click();
+  await dialog.getByRole("button", { name: "Review Reviewer" }).click();
+  await dialog.getByRole("button", { name: "Revoke access" }).click();
+  await page.waitForFunction(() => window.state.clients[1].status === "revoked");
+  assert.deepEqual(await page.evaluate(() => window.state.decisions.map(d => d.grant?.permissions ?? null)), [null, ["read"], null]);
+});
+
+test("reconnect stays quiet and a stale grant requires a fresh review", async t => {
+  const page = await start(t, wide, "mcp-stale", { existing: true, conflict: true });
+  await page.getByRole("button", { name: "Manage MCP connections" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Review Planner" }).click();
+  await dialog.getByRole("button", { name: "Full control", exact: true }).click();
+  await dialog.getByRole("button", { name: "Save changes" }).click();
+  await dialog.getByText(/changed.*review again/i).waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "Save changes" }).count(), 0);
+  assert.equal(await page.evaluate(() => window.state.decisions.length), 1);
+  await page.evaluate(() => { window.state.unavailable = true; });
+  await dialog.getByRole("button", { name: "Refresh connections" }).click();
+  await dialog.getByText(/cannot verify/i).waitFor();
+  assert.doesNotMatch(await dialog.innerText(), /private|914dcde1/);
+  assert.equal(await page.evaluate(() => window.state.decisions.length), 1);
+});
+
+test("dismissing a request never grants it and a changed scope opens a fresh review", async t => {
+  const page = await start(t, narrow, "mcp-scopes");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Full control", exact: true }).click();
+  await dialog.getByRole("checkbox", { name: /pairing code matches/i }).check();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await page.evaluate(() => {
+    Object.assign(window.state.clients[0], { version: 2, requested: ["admin"] });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await dialog.getByText(/Requested.*Admin/i).waitFor();
+  assert.equal(await dialog.getByRole("checkbox", { checked: true }).count(), 0);
+  assert.ok(await dialog.getByRole("button", { name: "Grant access" }).isDisabled());
+  assert.equal(await page.evaluate(() => window.state.decisions.length), 0);
+  await dialog.getByRole("button", { name: "Later" }).click();
+  await page.getByRole("button", { name: "Manage MCP connections" }).click();
+  await dialog.getByRole("button", { name: "Review Planner" }).click();
+  assert.equal(await dialog.getByRole("checkbox", { checked: true }).count(), 0);
+  await page.evaluate(() => {
+    window.state.selected.id = "workspace_new";
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await dialog.getByText(/cannot verify|changed.*review again/i).waitFor();
+  assert.doesNotMatch(await dialog.innerText(), /Planner|914dcde1/);
+  assert.equal(await page.evaluate(() => window.state.decisions.length), 0);
+});

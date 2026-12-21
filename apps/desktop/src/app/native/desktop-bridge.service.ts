@@ -203,6 +203,7 @@ export class DesktopBridge {
   readonly saveDisplayTheme = commands.saveDisplayTheme;
   readonly workspaceRepositoryDiscovery = commands.workspaceRepositoryDiscovery;
   readonly workspaceProjectKnowledge = commands.workspaceProjectKnowledge;
+  readonly reviewMcpClients = commands.reviewMcpClients;
   readonly readWorkspaceRegistry = commands.readWorkspaceRegistry;
   readonly unlockWorkspaceRegistry = (input: Parameters<typeof commands.unlockWorkspaceRegistry>[0]) =>
     this.review.run("unlock_workspace_registry", () => commands.unlockWorkspaceRegistry(input),
@@ -273,9 +274,12 @@ export class DesktopBridge {
     return commands.managerTurn(request, output);
   }
 
-  updateDesktop(onProgress: (progress: DesktopUpdateProgress) => void) {
+  readonly checkDesktopUpdate = commands.checkDesktopUpdate;
+
+  updateDesktop(onProgress: (progress: DesktopUpdateProgress) => void,
+    expected: Parameters<typeof commands.updateDesktop>[1] = null) {
     const progress = new Channel<DesktopUpdateProgress>();
     progress.onmessage = onProgress;
-    return commands.updateDesktop(progress);
+    return commands.updateDesktop(progress, expected);
   }
 }

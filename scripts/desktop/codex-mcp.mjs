@@ -405,7 +405,8 @@ export function createServer(require, open = connectDesktop) {
   const localKey = randomBytes(32);
   register('desktop_request', 'Request desktop access, a local choice, a native check or setup. Inspect or cancel the same request. Supply the selected workspace (null before selection), action and one stable UUID. Keep files, sign-in and choices on the desktop. Navigation or host closure alone cannot confirm completion.',
     { workspaceId: workspaceId.nullable(), submissionId: z.uuid(), kind: z.enum(['request', 'status', 'cancel']),
-      action: z.enum(['host_diagnostics', 'export_system_health', 'retry_host', 'setup_environment', 'inspect_setup',
+      action: z.enum(['host_diagnostics', 'export_system_health', 'export_report', 'check_desktop_update', 'update_desktop',
+        'retry_host', 'setup_environment', 'inspect_setup',
         'pick_hermes_worker_destination', 'hermes_recovery', 'apply_setup', 'setup_model_catalog',
         'test_setup_connection', 'setup_codex_sign_in', 'open_setup_provider_page',
         'unlock_manager', 'lock_manager', 'unlock_overview', 'lock_overview',
@@ -440,7 +441,9 @@ export function createServer(require, open = connectDesktop) {
       overviewView: z.enum(['active', 'attention', 'history']).optional(), ...pagination }, true, async (request, args) => {
       if (args.overviewView && args.view !== 'overview') throw new Failure('Choose Overview to filter sessions.');
       const filter = args.overviewView ? '&view=' + args.overviewView : '';
-      const result = await request(args.view === 'overview' ? 'overview?page=' + args.page + filter : args.view);
+      const path = args.view === 'kanban' ? 'kanban?offset=' + args.offset + '&limit=' + args.limit
+        : args.view === 'overview' ? 'overview?page=' + args.page + filter : args.view;
+      const result = await request(path);
       return page(result, args.offset, args.limit);
     });
   register('operations', 'Read recent Activity operations, optionally filtered by operation ID.',
