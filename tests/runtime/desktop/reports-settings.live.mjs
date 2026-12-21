@@ -311,7 +311,14 @@ test("packaged Settings reviews an isolated MCP pairing and revokes it after res
   await app.waitForText(dialog + " h1", "Permissions for Planner");
   assert.equal(await app.execute("return document.querySelector(arguments[0]).textContent", dialog + " .verify code"), planner.code);
   await (await app.element(dialog + " .verify input")).click();
-  await (await app.element(dialog + " .permission input")).click();
+  const read = dialog + " .permission input";
+  await app.execute("document.querySelector(arguments[0]).scrollIntoView({block:'center'})", read);
+  await eventually(() => app.execute(`
+    const input = document.querySelector(arguments[0]);
+    const box = input.getBoundingClientRect();
+    return input === document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+  `, read), "The narrow review must scroll the selected permission clear of the footer.");
+  await (await app.element(read)).click();
   await app.waitForText(dialog + " footer p", /Read.*1 request/);
   await capture(app, "client-access-review.png");
   await (await app.element(dialog + " footer button.primary")).type(enter);
