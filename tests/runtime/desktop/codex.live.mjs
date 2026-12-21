@@ -56,7 +56,7 @@ async function enrollment(directory, item, { initial, delivered, marker }) {
     writeFile(join(root, target), initial), writeFile(join(root, guard), verification), writeFile(join(root, "README.md"), readme),
   ]);
   git(root, "init", "--quiet");
-  git(root, "add", "..");
+  git(root, "add", "--", target, guard, "README.md");
   git(root, "-c", "user.name=Praxis Fixture", "-c", "user.email=praxis-fixture@example.invalid", "commit", "--quiet", "-m", "Enrolled source");
   const brief = {
     id: item.task.id, policy, ownedPaths: [target],
@@ -81,7 +81,7 @@ async function enrollment(directory, item, { initial, delivered, marker }) {
 }
 
 async function bundledReview(host, environment, token, ...args) {
-  const child = spawn(join(host, "bin/node"), [join(host, "app/dist/codex-delegation-runner.js"), ...args], {
+  const child = spawn(join(host, "bin/node"), [join(host, "app/dist/codex-delegation/runner.js"), ...args], {
     cwd: host, env: { PATH: process.env.PATH, HOME: process.env.HOME, ...environment },
     stdio: ["pipe", "pipe", "ignore"], signal: AbortSignal.timeout(20_000),
   });
@@ -114,16 +114,20 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
   let desktop;
   let mcp;
   let provider;
-  t.after(async () => {
-    provider?.finish();
-    await desktop?.close();
-    if (mcp?.listening) {
-      mcp.closeAllConnections();
-      await new Promise((resolve) => mcp.close(resolve));
-    }
-    store.close();
-    await rm(directory, { recursive: true, force: true });
+  let gateway;
+  const cleanup = new AsyncDisposableStack();
+  t.after(() => cleanup.disposeAsync());
+  cleanup.defer(() => rm(directory, { recursive: true, force: true }));
+  cleanup.defer(() => store.close());
+  cleanup.defer(async () => {
+    if (!mcp?.listening) return;
+    const closed = new Promise((resolve, reject) => mcp.close(error => error ? reject(error) : resolve()));
+    mcp.closeAllConnections();
+    await closed;
   });
+  cleanup.defer(() => gateway?.stop());
+  cleanup.defer(() => desktop?.close());
+  cleanup.defer(() => provider?.finish());
   const installed = desktopPackageRoot(packagePath, directory);
   const host = join(installed, "usr/lib/Praxis/host");
   const release = execFileSync(program, ["--version"], { encoding: "utf8" }).trim();
@@ -168,7 +172,7 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
   const replayPrompt = "Repeat the original allowed fixture request.";
   const prompts = new Map(assignments.map((item) => [item.prompt, item]));
   if (!account) prompts.set(replayPrompt, accepted);
-  const gateway = await startNamedHermesFixture(t, profile, (body) => {
+  gateway = await startNamedHermesFixture(t, profile, (body) => {
     if (!body.tools?.length) return reply("Fixture auxiliary response.");
     const index = body.messages.findLastIndex(({ role }) => role === "user");
     const prompt = body.messages[index]?.content;
@@ -209,7 +213,7 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
   const open = async () => {
     desktop = await startDesktop(join(installed, "usr/bin/praxis-desktop"), { environment });
     assert.equal((await desktop.handles()).length, 1);
-    await desktop.waitForText("praxis-host-launch [role=status]", "Local Praxis host ready.");
+    await desktop.waitForManagerEntry();
   };
   const click = async (selector) => (await desktop.element(selector)).click();
   const shows = (selector, text) => eventually(() => desktop.execute(
@@ -217,8 +221,17 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
   ), "Expected visible fixture content was absent at " + selector);
   const unlock = async (form) => {
     const selector = 'form[aria-label="' + form + '"]';
-    await (await desktop.element(selector + " input[type=password]")).type(operator);
-    await click(selector + " button[type=submit]");
+    await eventually(() => desktop.execute(
+      "const field = document.querySelector(arguments[0] + ' input[type=password]');" +
+      "if (!field || field.disabled) return false; const r = field.getBoundingClientRect();" +
+      "return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === field;", selector,
+    ), "The operator input was not reachable.");
+    const field = await desktop.element(selector + " input[type=password]");
+    await field.click();
+    await field.clear();
+    await field.type(operator + enter);
+    await eventually(() => desktop.execute("return !document.querySelector(arguments[0]);", selector),
+      "The operator form did not accept the selected credential.");
   };
   const command = async (value) => {
     const field = await desktop.element('[aria-label="Command"]');
@@ -230,7 +243,8 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
     await command(prompt);
     await shows('[role="log"]', expected);
     await eventually(() => desktop.execute(
-      "return document.querySelector('praxis-manager .connection [role=status]')?.textContent.trim() === '';",
+      "return document.querySelector('[role=log]')?.getAttribute('aria-busy') === 'false' && " +
+      "document.querySelector('praxis-manager .connection [role=status]')?.textContent.trim() === '';",
     ), "The visible Manager turn did not settle.");
     return store.eventsOfKind("action.requested").find(({ details }) => details?.type === "action_request"
       && details.action.kind === "task.delegate" && details.action.target.id === item.task.id);
@@ -244,6 +258,11 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
   const openReview = async (item, intent, needsUnlock = false) => {
     assert.equal(intent?.details.actorId, grant.principalId);
     await click(toggle);
+    await eventually(() => desktop.execute(
+      "const panel = document.querySelector('praxis-activity-panel.open');" +
+      "const box = panel?.getBoundingClientRect(); return !!box && box.width > 0 && " +
+      "!panel.getAnimations().some(animation => animation.playState === 'running');",
+    ), "Activity did not finish opening.");
     if (needsUnlock) await unlock("Unlock activity");
     const card = cardFor(intent);
     await click(card + ' [data-action="inspect"]');
@@ -310,7 +329,7 @@ test("packaged Manager approves one bounded Codex edit and restores its verified
   const output = pane + ' pre[aria-label="Session output"]';
   const status = (value) => eventually(() => desktop.execute(
     "return !!document.querySelector(arguments[0] + ' [data-status=' + arguments[1] + ']');", pane, value,
-  ), "The native Overview did not observe " + value + "..", account ? 115_000 : 20_000);
+  ), "The native Overview did not observe " + value + ".", account ? 115_000 : 20_000);
   await openOverview(true);
   if (provider) {
     await status("running");

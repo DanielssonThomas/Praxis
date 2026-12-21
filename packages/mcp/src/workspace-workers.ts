@@ -56,7 +56,7 @@ function awaitingReservation(store: OperationalStore, workspaceId: WorkspaceId, 
     reason: "Approved. Checkout reservation is unconfirmed. Refresh this request before deciding whether to retry." };
 }
 
-function workerScope(store: OperationalStore, workspaceId: WorkspaceId, board: Board, record: Worktree) {
+function workerScope(store: OperationalStore, workspaceId: WorkspaceId, board: Pick<Board, "identity">, record: Worktree) {
   if (record.source?.workspaceId !== workspaceId || !/^[0-9a-f]{64}$/.test(record.board)) return;
   const { taskId, sessionId, requestId, source } = record;
   const prepared = store.workerWorktrees.preparedSession(sessionId, taskId);
@@ -143,6 +143,20 @@ export function confirmedStartupTimeout(readiness: Worktree["projectReadiness"])
   return detail !== undefined && detail !== preparationDeadlineMessage && !Object.values(startupFailures).some(message => message === detail);
 }
 
+export function confirmedPreDispatchFailure(record: Worktree): boolean {
+  const readiness = record.projectReadiness;
+  const app = readiness?.application;
+  return record.dispatch === "unsubmitted" && !record.native && !record.adoption && !record.result &&
+    record.preparation === "interrupted" && readiness?.status === "failed" &&
+    app?.stage === "pre_assignment" && app.status === "failed" && app.cleanup === "closed";
+}
+
+export function verifiedPreDispatchFailure(store: OperationalStore, workspaceId: WorkspaceId, identity: string, record: Worktree) {
+  if (!confirmedPreDispatchFailure(record)) return false;
+  const scope = workerScope(store, workspaceId, { identity }, record);
+  return scope?.currentOwner === true && scope.approvalState === "uncertain";
+}
+
 // Project retained evidence without replaying arbitrary diagnostics or changing the approval ledger.
 export function preparationFailureReason(record: Worktree): string | undefined {
   const readiness = record.projectReadiness;
@@ -162,6 +176,11 @@ export function preparationFailureReason(record: Worktree): string | undefined {
   }
   const app = readiness.application;
   if (app && app.stage !== "pre_assignment") return;
+  // Older Windows builds used one diagnostic for several missing, replaced or conflicting listeners.
+  if (confirmedPreDispatchFailure(record) &&
+      app?.detail === "The application listener changed after its native owner was verified.") {
+    return prefix + " The application listener could not be confirmed. Cleanup finished. Check startup and request a fresh checkout with a new approval.";
+  }
   const failure = startupFailureDetail(readiness);
   const phases = readiness.phases?.filter(p => ["downloads", "install", "lifecycle", "browser", "verification"].includes(p.id));
   const phase = phases?.reverse().find(p => p.status === "failed" || p.status === "running");
@@ -176,7 +195,8 @@ export function preparationFailureReason(record: Worktree): string | undefined {
     (progress ? " Last completed step was " + progress.id + "." : " No completed step is confirmed.") +
     " Check available capacity before requesting a fresh checkout.";
   if (failure) return prefix + (confirmedStartupTimeout(readiness) ? " Application startup timed out. " : " ") +
-    failure + " Check startup and request a fresh checkout.";
+    failure + " Check startup and request a fresh checkout." +
+    (confirmedPreDispatchFailure(record) ? " This requires a new approval." : "");
   return prefix + (readiness.status === "failed" ? " Project preparation failed." : " Project preparation was interrupted.") +
     (phase ? " Check the " + phase.id + " step." : " The step and cause are unknown.") +
     (progress ? " Last completed step was " + progress.id + "." : " No completed step is confirmed.") +

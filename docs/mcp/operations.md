@@ -45,6 +45,8 @@ For `delegate`, use the registered checkout's full ref or commit hash for `base`
 
 For `manager/delegation`, inspect `list`, `read_profile` and `telemetry` before changing anything. Use `select_profile` and `select_collaboration` for future work. A standalone `create` can require terminal and Git. A team plan uses `create_collaboration`, `request_collaboration_attempt` and `record_collaboration_entry`. A supported hold can use `request_resume` with reviewed guidance. A settled run may offer `retry_verification`. Review the original run before using `review_reporting` and `settle_reporting` to release only its reporting reservation.
 
+An `uncertain` Activity claim cannot be replayed. For a prepared delegation, `scope.workerNotSubmitted: true` means the exact workspace and approved checkout still match, the pre-assignment application check failed and its cleanup closed before any worker was submitted. Activity shows **No worker started**. Follow `scope.attemptDetail`, fix the prerequisite and request a new approval for a fresh checkout. If the flag is absent, inspect the original request, telemetry and any native run before deciding. Never infer absence of a worker from silence or a missing receipt.
+
 Three host paths have separate handling. Activity exposes `host:activity/operations` through the operations and events tools. The desktop reports its own observations to `host:activity/observe-read` and exchanges pending presentation requests at `host:desktop/presentation`. For those two paths see PAX-146. A scoped client can check an offer's receipt without taking over the desktop exchange.
 
 ### Scoped service
