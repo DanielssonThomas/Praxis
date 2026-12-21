@@ -36,7 +36,7 @@ export interface TaskDelegation {
   reconcileDailyDispatch?(request: ActionRequest): RuntimeSessionSnapshot | undefined;
   managedForDisplay?(request: ActionRequest): ManagedActivityScope | undefined;
   preview(request: ActionRequest): Promise<string | DelegationScope | { refusal: string } | undefined>;
-  execute(request: ActionRequest, scopeDigest: string): Promise<RuntimeSessionSnapshot>;
+  execute(request: ActionRequest, scopeDigest: string, authorize?: () => void): Promise<RuntimeSessionSnapshot>;
 }
 
 export type ActivityTicket = { nativeId: string; estimate?: { currency: string; low: number; high: number; revision: number } };

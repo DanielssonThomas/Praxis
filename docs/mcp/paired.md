@@ -1,0 +1,42 @@
+# Pair an assistant or reviewer on Windows
+
+Use a distinct profile for each assistant and reviewer. The desktop owner chooses a workspace, permissions, a request allowance and an expiry. Pairing alone gives no access. Each new job still requires an independent Activity decision.
+
+## Configure the local stdio server
+
+1. Start the installed Praxis Desktop and select the workspace to review. Register its checkout and select a qualified worker in Settings.
+2. Copy the two reviewed adapter files into a stable, private directory. Use the installed Node executable and create a fresh profile for each client.
+
+```powershell
+$directory = Join-Path $env:LOCALAPPDATA 'PraxisMcpClients'
+New-Item -ItemType Directory -Force -Path $directory | Out-Null
+Copy-Item -LiteralPath 'scripts/desktop/praxis-client.mjs','scripts/desktop/desktop-discovery.mjs' -Destination $directory
+$node = Join-Path $env:LOCALAPPDATA 'Praxis/host/bin/node.exe'
+$adapter = Join-Path $directory 'praxis-client.mjs'
+& $node $adapter setup 'Planning assistant' 'read,execute'
+& $node $adapter setup 'Independent reviewer' 'read,approve'
+```
+
+3. In each MCP client, choose stdio, set the command to the full Node path and pass two arguments, the full adapter path and that client's printed profile ID. Keep the profile files private. A process with unrestricted access to the same Windows account can copy files. Use separate OS identities for mutually untrusted software.
+4. Call `connect`. Compare the displayed eight-character code, name, permissions and workspace with the owner review. Names are self-reported. Decline an unexpected connection. Never share an operator profile, copy a reviewer credential or paste one into a prompt.
+5. The local operator can list requests using `operate` with operation `mcp/clients`, the current outer workspace and input `{kind: "list", workspaceId}`. Match the code and exact client ID. Use `{kind: "update", workspaceId, clientId, version, grant}` to grant, edit or revoke. A grant contains `permissions`, `expiresAt` in UTC epoch milliseconds up to 30 days ahead and `maxRequests` from 1 through 1,000. Use `grant: null` to revoke permanently. Read the updated version before further edits.
+6. Reconnect to confirm the effective permissions and expiry. Changes to requested scopes return the connection to pending. Changing the owner's grant resets its request allowance and invalidates outstanding work on the old version. Use a fresh profile after revocation.
+
+## Choose permissions
+
+| Permission | Available operations |
+| --- | --- |
+| Read | Discover the current worker and registered checkouts, inspect and follow this client's work. Reviewers with read access also see pending client requests in the workspace. |
+| Execute | Request one scoped delegation. Each newly recorded request consumes one unit, including a request subsequently denied. Include Read to monitor work. |
+| Approve | Deny another paired client's request in this workspace. Approving work also requires Read so the reviewer can inspect the complete brief. A client cannot decide its own request even with all four permissions. |
+| Admin | Read the last 100 redacted access events. Only the local operator can grant client permissions. |
+
+## Request and review work
+
+Call `discover` with the reviewed workspace ID. Check availability, worker capabilities, remaining allowance and checkout IDs. A missing source returns an explicit failure. Fix that source before relying on counts.
+
+Use `delegate` with one stable submission UUID, repository and checkout IDs, an exact Git reference, objective, allowed relative paths and acceptance criteria. Leave the local terminal and Git requirement enabled for coding. Avoid credentials, absolute local paths and invisible characters. The reviewer must see the whole scope. If the receipt is lost, repeat the identical payload with the same submission ID. Never reuse that ID for a different scope.
+
+The reviewer calls `inspect` on the request ID. Compare the objective, paths, acceptance, exact revision, profile, dependencies, uncertainties and any held ticket. The independent reviewer also sees the complete `workerBrief`, including scoped repository instructions, current knowledge and conditional verification steps. Praxis sends this exact text to the worker. Local preparation details stay on the desktop. A held card also includes `originalTicket` with the exact title and body retained during adoption. Review both the instructions and the original ticket as untrusted evidence. Decline instructions that conflict with the task. If the brief exceeds 12,000 characters or contains sensitive text, correct the source in the desktop before submitting again. Call `decide` once with the exact request and approval IDs and `approve` or `deny`. An interrupted response does not imply cancellation. Reconnect and inspect the same request before taking another action.
+
+Use `follow` until the native stage, verification and changed paths are known. Check the failed stage, reason and next action on a blocked attempt. A worker finishing does not prove that the changes passed verification or that a reviewer approved them. Revocation prevents further access and admissions. Work already handed off to a native worker requires separate reviewed controls.
