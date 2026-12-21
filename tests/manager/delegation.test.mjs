@@ -1381,6 +1381,31 @@ test("invalid delegation scope explains the field without persisting or consumin
   } finally { db.close(); }
 });
 
+test("ordinary delegation identifies bounded invalid items without side effects", { timeout: 30_000 }, async (t) => {
+  const f = await fixture(t);
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  for (const length of [421, 424]) {
+    const response = await f.request({ ...f.payload, acceptance: ["valid", "private-fixture-" + "x".repeat(length - 16)] });
+    assert.equal(response.status, 400);
+    assert.match(response.body.error, /acceptance (?:item|criterion) 2\b/i);
+    assert.match(response.body.error, /420/);
+    assert.doesNotMatch(response.body.error, /private-fixture/);
+    assert.deepEqual(await f.approvals.list(), []);
+    assert.equal(f.store.eventsOfKind("action.requested").length, 0);
+    assert.equal(f.board.submissions.length, 0);
+    assert.equal(f.store.workerWorktrees.findRequest("event_" + hash(JSON.stringify([f.workspaceId, f.payload.submissionId]))), undefined);
+  }
+  const nested = await f.request({ ...f.payload, workflow: { findingKey: "private-fixture", revision: 1, skillDigest: "a".repeat(64) } });
+  assert.equal(nested.status, 400);
+  assert.match(nested.body.error, /workflow.*findingKey/i);
+  assert.doesNotMatch(nested.body.error, /private-fixture/);
+  assert.deepEqual(await f.approvals.list(), []);
+  const corrected = await f.request({ ...f.payload, acceptance: ["x".repeat(420)] });
+  assert.equal(corrected.status, 200, JSON.stringify(corrected.body));
+  assert.equal((await f.approvals.list()).length, 1);
+  assert.equal(f.board.submissions.length, 0);
+});
+
 test("Manager collaboration defaults off and admits only explicitly scoped plans", { timeout: 15_000 }, async (t) => {
   const f = await fixture(t);
   assert.equal((await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name })).status, 200);
@@ -3920,6 +3945,9 @@ async function recheckFixture(t, cleanup = "closed") {
   });
 }
 const closures = new Map();
+// Preserve the production budget and future non-fixture exports for the intercepted module.
+export * from "../../packages/shell/dist/worker-application/index.js";
+
 export async function verifyWorkerApplication({ workerId, authorize, progress, sourceIdentity, stage }) {
   const receipt = { stage, sourceIdentity, cleanup: closures.get(workerId), durationMs: 25010 };
   try { await authorize(); }
