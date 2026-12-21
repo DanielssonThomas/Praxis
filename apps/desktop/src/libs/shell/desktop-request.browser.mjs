@@ -17,6 +17,10 @@ function initialize(action) {
         association: { available: true, reason: null }, counts: { active: 0, history: 0, attention: 0 } };
       if (command === "review_desktop_request") {
         const input = args.operation;
+        if (input.kind === "list" && action === "locked_queue") {
+          window.lockedList = true;
+          throw { code: "locked", message: "private details" };
+        }
         if (input.kind === "list" && action === "queue_unavailable") {
           if (window.failedList) return { items: [] };
           window.failedList = true;
@@ -52,6 +56,16 @@ function initialize(action) {
 }
 
 const mobile = { width: 390, height: 844 };
+test("a manual desktop before operator unlock has no outage or misleading retry", async t => {
+  const page = await open(t, { width: 360, height: 620 }, "desktop-locked", "#/overview",
+    { initialize, initializeArg: "locked_queue" });
+  await page.waitForFunction(() => window.lockedList);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const banner = page.locator("praxis-desktop-request");
+  assert.doesNotMatch(await banner.innerText(), /unavailable|health|private|retry/i);
+  assert.equal(await banner.getByRole("button").count(), 0);
+});
+
 test("an unavailable desktop queue is visible, distinct from Overview refresh and safe to retry", async t => {
   const page = await open(t, { width: 360, height: 620 }, "desktop-unavailable", "#/overview",
     { initialize, initializeArg: "queue_unavailable" });

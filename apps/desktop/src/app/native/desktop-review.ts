@@ -5,6 +5,8 @@ const same = (a: Receipt, b: Claim | Receipt) => a.submissionId === b.submission
   a.action === b.action && a.workspaceId === b.workspaceId;
 
 const recoveryUnavailable = "Sign-in status unavailable. Check the original attempt in Setup, then choose Refresh.";
+const queueLocked = "Desktop requests are locked. In Settings, choose Manage workspaces and open workspace preferences. Then refresh.";
+const queueDenied = "Desktop request access was refused. Check operator access in Settings under Manage workspaces, then retry.";
 const queueUnavailable = "Desktop requests unavailable. Try again or open System health if this continues.";
 const expiredClaim = "The desktop request expired. Check the original action in the desktop before doing anything again.";
 
@@ -19,7 +21,7 @@ export class DesktopReview {
   queueOffline() { return this.message() === queueUnavailable; }
 
   dismiss() {
-    this.dismissedOutage = this.queueOffline();
+    this.dismissedOutage = this.queueOffline() || this.message() === queueDenied;
     this.message.set("");
   }
   private readonly unconfirmed = new Map<string, Finish>();
@@ -65,9 +67,23 @@ export class DesktopReview {
       }
       const result = await this.invoke({ kind: "list" });
       if (generation !== this.sequence) return;
+      if (result.status === "error" && (result.error.code === "locked" || result.error.code === "denied")) {
+        const lost = this.pending().length > 0;
+        this.selection.set(null);
+        this.pending.set([]);
+        if (this.unconfirmed.size) {
+          this.message.set("Result unconfirmed. Restore workspace access in Settings, then refresh to send only the receipt.");
+        } else if (result.error.code === "locked") {
+          // A manual session starts locked. Never treat normal first use as a host outage.
+          if (lost || recover) this.message.set(queueLocked);
+          else if (this.queueOffline() || this.message() === queueDenied) this.message.set("");
+          this.dismissedOutage = false;
+        } else if (!this.dismissedOutage || recover || lost) this.message.set(queueDenied);
+        return;
+      }
       if (result.status !== "ok" || !("items" in result.data)) throw new Error();
       this.dismissedOutage = false;
-      if (this.queueOffline()) this.message.set("");
+      if (this.queueOffline() || this.message() === queueLocked || this.message() === queueDenied) this.message.set("");
       const items = result.data.items.filter(row => row.status === "pending");
       this.pending.set(items);
       const selected = this.selection();
@@ -77,13 +93,11 @@ export class DesktopReview {
       }
     } catch {
       if (generation !== this.sequence) return;
+      this.selection.set(null);
+      this.pending.set([]);
       if (this.unconfirmed.size) {
         this.message.set("Result unconfirmed. Reconnect and refresh to send only the receipt.");
-      } else {
-        if (!this.dismissedOutage || recover) this.message.set(queueUnavailable);
-        this.selection.set(null);
-        this.pending.set([]);
-      }
+      } else if (!this.dismissedOutage || recover) this.message.set(queueUnavailable);
     }
   }
 
