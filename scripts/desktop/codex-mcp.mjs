@@ -65,6 +65,8 @@ export function operator(port, token, send = fetch, revalidate) {
         if (method === 'GET') {
           if (!attempt && response?.ok !== false && revalidate && ['workspaces', 'desktop/status'].includes(route) &&
               await revalidate().catch(() => false)) continue;
+          if (route === 'manager/turn')
+            throw new Failure('Manager history read failed. Reconnect to Praxis Desktop and reopen Manager without resending your last message.');
           throw new Failure(route + ' read failed. Reconnect to Praxis Desktop and check the selected workspace.');
         }
         if (route === 'activity/decision')
