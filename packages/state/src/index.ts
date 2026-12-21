@@ -104,6 +104,7 @@ const controlStateSchema = z.discriminatedUnion("mode", [
   z.strictObject({ mode: z.literal("automated_write"), revision: z.uuid(), actionId: actionIdSchema }),
   z.strictObject({
     mode: z.literal("manual"), revision: z.uuid(), assignmentDigest: digest,
+    draftRevision: z.uuid().optional(),
     pending: z.strictObject({
       afterMessageId: z.int().nonnegative(),
       textDigest: digest,
