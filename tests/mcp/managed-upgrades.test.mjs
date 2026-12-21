@@ -588,6 +588,40 @@ test("the maintenance handoff fences ended Worker history for an exact native ow
   } }), true);
   assert.deepEqual(other.prepare("SELECT id,payload FROM operational_records ORDER BY sequence").all(), history);
 
+  // A checkout failure may leave only the original reservation. Never infer that a
+  // directory belongs to Praxis. The retired service still requires exact native absence.
+  const replace = other.prepare("UPDATE worker_worktree SET payload=? WHERE id=?");
+  const { staged, ...unstaged } = uncertainWorker;
+  assert.ok(staged);
+  const checkUnstaged = async (item, expected) => {
+    replace.run(JSON.stringify(item), uncertainKey);
+    let received = false;
+    assert.equal(await fenceIdleManagedMcpOperations(path, { board, proveAndRetire(candidates) {
+      received = true;
+      assert.deepEqual(candidates[0], { kind: "pre-submit", key: uncertainKey, path: uncertainWorker.path,
+        branch: uncertainWorker.branch, assignee: uncertainWorker.assignee, ownerPid: uncertainWorker.ownerPid });
+      assert.equal(candidates.length, 2);
+      return false;
+    } }), false, "the native owner can always refuse");
+    assert.equal(received, expected, "only an exact pre-staging interruption can reach native verification");
+  };
+  await checkUnstaged(unstaged, true);
+  await checkUnstaged({ ...unstaged, admissionFailure: "checkout" }, true);
+  for (const change of [{ staged: null }, { staged: { rootAnchor: "partial" } }, { native: previousRun },
+    { projectReadiness: { status: "failed" } }, { admissionFailure: "reporting" }, { preparedBrief: "late" },
+    { adoption: {} }, { result: {} }, { resumeReview: {} }, { mergedRelease: {} }, { dispatch: "submitting" },
+    { preparation: "preparing" }, { retention: "active" }, { ownerPid: 0 }, { branch: "praxis/worker/other" },
+    { path: secondSource.worktreeRoot }, { scopeDigest: "b".repeat(64) }]) {
+    await checkUnstaged({ ...unstaged, ...change }, false);
+  }
+  replace.run(JSON.stringify(uncertainWorker), uncertainKey);
+  const { staged: former, ...withoutStaging } = worker;
+  assert.ok(former);
+  replace.run(JSON.stringify(withoutStaging), id);
+  assert.equal(await fenceIdleManagedMcpOperations(path, { board, proveAndRetire: () => assert.fail("Unstaged native work") }), false);
+  replace.run(JSON.stringify(worker), id);
+  assert.deepEqual(other.prepare("SELECT id,payload FROM operational_records ORDER BY sequence").all(), history);
+
   const reopened = new OperationalStore(path);
   try {
     const approvals = new ApprovalService({ store: reopened, loadGrants: async () => [], runtime: {},
