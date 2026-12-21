@@ -202,13 +202,15 @@ export async function recoverIdleManagedMcp({ root, state, python, releaseRoot, 
   if (process.platform !== "win32" || !["legacy", "stale"].includes(observed.state)) return false;
   const helper = fileURLToPath(new URL("../hermes/managed-mcp-owner.py", import.meta.url));
   const invoke = async (operation, expected, operations, independentlyOwnedCards) => {
+    const input = JSON.stringify({ operation, expected, operations, independentlyOwnedCards,
+      operationCount: operations?.length ?? 0, node: process.execPath, port: state.mcpPort, board, environment, key });
+    if (Buffer.byteLength(input) > 4 * 1024 * 1024) return false;
     const processCall = run(python, ["-I", "-B", helper], { windowsHide: true, timeout: 14_000, maxBuffer: 8_192,
       env: { ...hermesEnvironment(state.sharedCodexHome ?? board.boardHome), HERMES_KANBAN_HOME: board.boardHome,
         ...(releaseRoot && { HERMES_INSTALL_ROOT: releaseRoot }) },
     });
     processCall.child.stdin.on("error", () => {});
-    processCall.child.stdin.end(JSON.stringify({ operation, expected, operations, independentlyOwnedCards,
-      node: process.execPath, port: state.mcpPort, board, environment, key }));
+    processCall.child.stdin.end(input);
     return JSON.parse((await processCall).stdout);
   };
   try {

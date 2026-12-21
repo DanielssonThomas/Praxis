@@ -145,6 +145,7 @@ const dispatcherTransfer = dispatcherTransferRoutes(process.env.PRAXIS_OPERATOR_
 const managerDelegation = managerDelegationRoutesFromEnv({
   inspect: activity?.inspect, decide: activity?.decide,
   reportingBoard: hermesWorktrees?.reportingBoard,
+  pairedStop: hermesWorktrees && ((input, paired) => hermesWorktrees.requestPairedStop(input, paired)),
   questions: hermesWorktrees && ((input, verify) => hermesWorktrees.operatorQuestions(input, verify)),
   telemetry: hermesWorktrees && ((...args) => hermesWorktrees.telemetry(...args)),
   workers: desktopConnection?.workers,

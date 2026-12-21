@@ -60,6 +60,7 @@ export type WorkerStopRequest = {
   board: string; boardIdentity: string; scopeDigest: string;
   manager?: WorkerReviewManager;
   operatorDelegation?: EventId;
+  client?: { id: string; version: number; delegationId: EventId };
   admission: { operation: string; digest: string; scope: {
     approval: string; board: string; card: string; claim: string; epoch: number; generation: number; identity: string; run: number;
   } };

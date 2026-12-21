@@ -49,6 +49,12 @@ The adapter returns snapshots and bounded history. Short-lived changes can be mi
 To revoke access, set `authority` to `disabled` in the adapter's `operator.json` or remove that file. This stops subsequent calls. Already admitted operations may finish. Use `codex mcp remove praxis` to remove the registration.
 
 
+## When Windows reports an earlier Manager service
+
+Check Activity for active jobs and let them finish. Close and reopen Praxis when the machine is idle. During an update Praxis checks the complete set of unresolved approvals and earlier worker records against their native owners. A busy service, changed owner, missing evidence or a history that cannot be verified within the time and size limits leaves the previous service running.
+
+If the message persists, keep the original requests and checkouts. Open System health and record the installed version, time and status for the integration owner. Leave the processes and journals intact. A disconnected window cannot confirm that a worker stopped.
+
 ## Start the local service
 
 After building, run `npm run mcp` with `PRAXIS_MCP_CONFIG_FILE` set to a user-owned authority file. The default endpoint is `http://127.0.0.1:3211/mcp`. Set `PRAXIS_MCP_PORT` to change the loopback port.
@@ -85,7 +91,7 @@ For native inspection, set `PRAXIS_HERMES_ORIGIN` and `PRAXIS_HERMES_API_KEY` in
 | `inspect_worker` | Read a scoped worker session and its native runtime snapshot when available. |
 | `inspect_workspace_worker_access` | Managed Manager only. Check the selected workspace and worker question permissions without reading a job, sending a reply or changing permissions. |
 | `list_workspace_workers` | Managed Manager only. Discover `active` prepared sessions by default. Choose `view: "history"` for retired sessions. Check `nativeAvailability` before reporting a live `stage` or `runId`. The `dispatch` receipt can still say queued after a run starts or blocks. Inspect each unknown session. A matching `verification` applies to that completed run only and gives no review verdict. Continue with `offset` set to `nextOffset` and the same view, including after an empty page. |
-| `inspect_workspace_worker` | Managed Manager only. Use a session ID from discovery to read its assignment, approval, preparation, allowed paths and workspace-relative work location. Returns the exact observed Hermes card and current run when verified. |
+| `inspect_workspace_worker` | Managed Manager only. Use a session ID from discovery to read its assignment, approval, preparation, allowed paths and workspace-relative work location. Returns the exact observed Hermes card and current run when verified. To check a standalone local review invalidated before approval, provide the exact `workspaceId` and `requestId` together without a session ID. The receipt confirms no dispatch and directs you to Activity. It does not expose pending work or authorize a retry. |
 | `inspect_workspace_health` | Configured Manager only. Read explicitly granted checks from the selected workspace’s last System Health observation. |
 | `request_prepared_worker_review` | Managed Manager only. Request operator Activity review for an explicitly granted `message` or `stop` on an exact active prepared run. Returns a pending request ID. |
 | `report_worker` | Record progress, a question, a result or a blocker for a session with `canReport`. The active worker can explicitly acknowledge a reviewed answer. On review assignments, it can record one advisory `reviewVerdict` with its result. |
