@@ -454,7 +454,12 @@ test("worker discovery checks selected question grants without reading a worker 
     await once(server, "listening");
     try {
       const endpoint = "http://127.0.0.1:" + server.address().port + "/mcp";
-      const [, questions] = await readManagedWorkerCatalog({ endpoint, credential: discoveryToken, observe });
+      const [, questions] = await readManagedWorkerCatalog({ endpoint, credential: discoveryToken, observe, workspaceId: f.workspaceId });
+      if (mode === "request_review") {
+        const stale = await readManagedWorkerCatalog({ endpoint, credential: discoveryToken, observe, workspaceId: "workspace_changed" });
+        assert.ok(stale.every(entry => !entry.available));
+        assert.match(stale[1].description, /workspace.*\/tools/i);
+      }
       assert.equal(questions.available, mode === "read_only" || mode === "request_review", mode);
       assert.match(questions.description, { missing_owner: /owner/i, read_only: /read.only/i,
         request_review: /request_prepared_worker_review/, other_workspace: /not granted/i }[mode]);
@@ -481,7 +486,7 @@ test("worker discovery checks a real scoped MCP owner without reading jobs, rese
   assert.doesNotMatch(JSON.stringify(state), /taskId|sessionId|token|Bearer/);
   const { readManagedWorkerCatalog } = await import("../../scripts/desktop/setup-mcp.mjs");
   const owner = { state: "current", evidence: { build: "a".repeat(64), instance: "b".repeat(64), pid: 3 } };
-  const discover = (observe, credential = discoveryToken) => readManagedWorkerCatalog({ endpoint: f.mcpUrl, credential, observe });
+  const discover = (observe, credential = discoveryToken) => readManagedWorkerCatalog({ endpoint: f.mcpUrl, credential, observe, workspaceId: f.workspaceId });
   const tools = await discover(async () => owner);
   assert.deepEqual(tools.map(item => [item.name, item.available]), [
     ["Praxis worker discovery", true], ["Praxis worker questions", false],

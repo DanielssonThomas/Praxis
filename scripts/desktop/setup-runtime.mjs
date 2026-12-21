@@ -503,10 +503,10 @@ export async function restoreDesktopConnection(root, mirrorChanges) {
     workspaceManager: { principalId: managerPrincipal, board: { home: kanban.PRAXIS_KANBAN_HERMES_HOME,
       slug: kanban.PRAXIS_KANBAN_BOARD, identity: kanban.PRAXIS_KANBAN_WORKTREE_IDENTITY } },
     activation,
-    async readManagerWorkerCatalog() {
+    async readManagerWorkerCatalog(workspaceId) {
       const current = activation ? await readConnection(root).catch(() => undefined) : state;
       return readManagedWorkerCatalog({
-        endpoint: current && mcpEndpoint(current), credential: current?.manager.mcp,
+        workspaceId, endpoint: current && mcpEndpoint(current), credential: current?.manager.mcp,
         observe: async () => {
           if (!current || activation?.pending() ||
               JSON.stringify(await readConnection(root)) !== JSON.stringify(current)) return { state: "blocked" };

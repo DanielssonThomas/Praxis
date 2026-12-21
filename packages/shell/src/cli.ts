@@ -35,7 +35,7 @@ import { mirrorChanges } from "./jira/investigation.js";
 import { verifyJiraMcpIntake } from "./jira/mcp-import.js";
 import type { LoadJiraMcpImport } from "./jira/models/mcp-import.model.js";
 
-import type { ManagerWorkspaceAccess } from "./manager/models/resources.model.js";
+import type { ManagerWorkspaceAccess, ReadManagerWorkerCatalog } from "./manager/models/resources.model.js";
 import type { ProveSharedManagerReview } from "./worker/models/review-scope.model.js";
 
 const desktopLaunch = process.env.PRAXIS_DESKTOP_HOST === "1";
@@ -46,7 +46,7 @@ const desktopConnection: {
   ready(): Promise<boolean>;
   readManagerContext(sessionId: string): Promise<unknown>;
   readManagerSkills(): Promise<unknown>;
-  readManagerWorkerCatalog?: Parameters<typeof managerForegroundFromEnv>[9];
+  readManagerWorkerCatalog?: ReadManagerWorkerCatalog;
   renderManagerSkill: RenderManagerSkill;
   workers?: WorkerProfileAuthority;
   jiraAdmission?: ReadHeldJiraAdmission;

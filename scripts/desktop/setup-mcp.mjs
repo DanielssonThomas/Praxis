@@ -91,7 +91,7 @@ function questionEntry(access, names) {
   return { description: "The question owner is unavailable. Check Activity and reconnect the Manager before trying again." };
 }
 
-export async function readManagedWorkerCatalog({ endpoint, credential, observe }) {
+export async function readManagedWorkerCatalog({ endpoint, credential, observe, workspaceId }) {
   const unavailable = () => workerCatalog({
     description: "Could not verify the current Praxis service. Check System health, reconnect and refresh /tools after the current turn.",
   });
@@ -132,6 +132,10 @@ export async function readManagedWorkerCatalog({ endpoint, credential, observe }
     const access = result.structuredContent;
     if (access?.selectionRequired) return workerCatalog({ description: "Select a workspace, then run /tools again." });
     if (!access?.workspaceId || !access.questions?.access) return unavailable();
+    if (access.workspaceId !== workspaceId) {
+      const description = "The selected workspace changed. Check the selection and run /tools again.";
+      return workerCatalog({ description }, { description });
+    }
     return workerCatalog({ available: true,
       description: "The service offers list_workspace_workers and inspect_workspace_worker. Access in this session is unconfirmed. After the current turn, ask Manager to find those tools by name and check the latest request. Keep the conversation open.",
     }, questionEntry(access.questions.access, names));

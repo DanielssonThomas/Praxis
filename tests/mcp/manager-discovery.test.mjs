@@ -56,12 +56,23 @@ test("Manager tools include scoped discovery separately from the native toolsets
     await rm(root, { force: true, recursive: true });
   });
   let checks = 0;
-  const read = async () => {
+  let workspaceId = "workspace_original";
+  const scope = async () => {
+    const captured = workspaceId;
+    return { binding: "fixture", handover: { workspaceId: captured },
+      verify: () => { if (workspaceId !== captured) throw new Error("workspace changed"); } };
+  };
+  const read = async (expected) => {
+    assert.equal(expected, "workspace_original");
     checks++;
+    if (checks === 2) {
+      workspaceId = "workspace_other";
+      return [{ name: "Praxis worker questions", available: true, description: "Previous grant" }];
+    }
     return [{ name: "Praxis worker discovery", available: false, description: "Reconnect and refresh." }];
   };
   const manager = managerForegroundFromEnv(settings, undefined, undefined, undefined, undefined, undefined,
-    undefined, undefined, undefined, read);
+    scope, undefined, undefined, read);
   const host = await listen(t, (req, res) => manager.serve(req, res));
   const tools = credential => fetch(host + "/api/manager/catalog/tools", {
     headers: { authorization: "Bearer " + credential, origin: host },
@@ -76,4 +87,9 @@ test("Manager tools include scoped discovery separately from the native toolsets
   ]);
   assert.equal(checks, 1);
   assert.deepEqual(seen, [["GET", "/p/praxis-manager/v1/toolsets"]]);
+  const switched = await tools(operator);
+  assert.equal(switched.status, 200);
+  const items = await switched.json();
+  assert.ok(items.some(item => item.name === "Praxis worker questions" && !item.available && /workspace.*\/tools/i.test(item.description)));
+  assert.doesNotMatch(JSON.stringify(items), /Previous grant/);
 });
