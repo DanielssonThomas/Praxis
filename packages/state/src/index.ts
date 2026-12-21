@@ -7,6 +7,7 @@ export type { DailyDecisionObservation, DailyPlanRevision } from "./models/daily
 export { planResourceScope, planResourceConflict } from './daily-plan-reservations.js';
 export type { PlanResourceScope, ReservationRequest } from './daily-plan-reservations.js';
 import { ActivityOperations, initializeActivityOperations } from "./activity-operations.js";
+import { DesktopRequests } from "./desktop-requests.js";
 import { DesktopPresentation, initializeDesktopPresentation } from "./desktop-presentation.js";
 export { desktopPresentationSchema, desktopTargetSchema } from "./desktop-presentation.js";
 export type { DesktopPresentationRequest } from "./desktop-presentation.js";
@@ -216,6 +217,11 @@ export class OperationalStore {
 
   #activityOperations?: ActivityOperations;
   #desktopPresentation?: DesktopPresentation;
+  #desktopRequests?: DesktopRequests;
+
+  get desktopRequests(): DesktopRequests {
+    return this.#desktopRequests ??= new DesktopRequests(this.#database, fn => this.#transaction(fn));
+  }
 
   get desktopPresentation(): DesktopPresentation {
     if (!this.#desktopPresentation) {

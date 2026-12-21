@@ -52,6 +52,10 @@ function installFixture({ initial, readOnly, pages }) {
     async invoke(command, args) {
       const fixture = window.overviewFixture;
       switch (command) {
+        case "review_desktop_request": {
+          if (args.operation.kind === "list") return { items: [] };
+          throw new Error("Unconfigured desktop review");
+        }
         case "host_status": return { stage: "ready", nodeVersion: "24.22.3" };
         case "read_overview": {
           const page = args?.request?.page ?? 1;

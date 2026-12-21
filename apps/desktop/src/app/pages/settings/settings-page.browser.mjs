@@ -21,6 +21,10 @@ function installSettingsFixture() {
   window.__TAURI_INTERNALS__ = {
     async invoke(command, args) {
       switch (command) {
+        case "review_desktop_request": {
+          if (args.operation.kind === "list") return { items: [] };
+          throw new Error("Unconfigured desktop review");
+        }
         case "host_status": return { stage: "ready", nodeVersion: "24.22.3" };
         case "read_settings": return structuredClone(window.settingsFixture);
         case "save_display_theme":

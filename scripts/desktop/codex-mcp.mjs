@@ -404,13 +404,24 @@ export function createServer(require, open = connectDesktop) {
           if (text.length > 96000) throw new Failure('Result exceeds delivery limit. Reduce the page size or inspect the operation before retrying.');
           return { content: [{ type: 'text', text }] };
         } catch (e) {
-          return { isError: true, content: [{ type: 'text', text: reason(e) }] };
+          const guidance = name === 'desktop_request'
+            ? ' Use System health in Praxis Desktop if the host is offline. Reconnect and check the same submission ID.' : '';
+          return { isError: true, content: [{ type: 'text', text: reason(e) + guidance }] };
         }
       });
   }
   const pagination = { offset: z.int().nonnegative().default(0), limit: z.int().min(1).max(50).default(10) };
   const workspaceId = z.string().min(1);
   const localKey = randomBytes(32);
+  register('desktop_request', 'Request local desktop review or inspect or cancel it. Supply the selected workspace (null before selection), action and one stable UUID. Keep files, sign-in and choices on the desktop. Navigation or host closure alone cannot confirm completion.',
+    { workspaceId: workspaceId.nullable(), submissionId: z.uuid(), kind: z.enum(['request', 'status', 'cancel']),
+      action: z.enum(['host_diagnostics', 'export_system_health', 'retry_host', 'setup_environment', 'inspect_setup',
+        'pick_hermes_worker_destination', 'hermes_recovery', 'apply_setup', 'setup_model_catalog',
+        'test_setup_connection', 'setup_codex_sign_in', 'open_setup_provider_page']) },
+    false, async (request, args) => {
+      await check(request, args.workspaceId);
+      return request('desktop/requests', args);
+    });
   register('events', 'Resume ordered Activity history or one prepared worker request. Drain more before polling. Check gaps, status and snapshot.',
     { workspaceId, source: z.literal('host').optional(), requestId: z.string().min(1).optional(), runId: z.string().regex(/^[1-9]\d{0,15}$/).optional(),
       operationId: z.string().min(1).optional(), cursor: z.string().max(512).optional(),

@@ -1,0 +1,265 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { OperationalStore } from '@praxis/state';
+import { createServer as operatorServer, operator } from '../../scripts/desktop/codex-mcp.mjs';
+
+const workspaceId = 'workspace_native_review';
+const actions = ["host_diagnostics","export_system_health","retry_host","setup_environment","inspect_setup","pick_hermes_worker_destination","hermes_recovery","apply_setup","setup_model_catalog","test_setup_connection","setup_codex_sign_in","open_setup_provider_page"];
+const selected = { workspaceId, action: 'inspect_setup', submissionId: randomUUID() };
+
+async function fixture(t) {
+  const { desktopRequestRoutes } = await import('../../packages/shell/dist/desktop-requests.js');
+  const root = mkdtempSync(join(tmpdir(), 'praxis-review-'));
+  const file = join(root, 'test.db');
+  let store = new OperationalStore(file);
+  const token = randomUUID();
+  const digest = createHash('sha256').update(token).digest('hex');
+  let selection = workspaceId, revoked = false;
+  const route = desktopRequestRoutes({ async nativeScope() {
+    return { store, workspaceId: selection, verify() { if (revoked) throw Error('private data'); } };
+  } }, digest);
+  const server = createServer(async (req, res) => {
+    if (req.url === '/api/workspaces') return res.end(JSON.stringify({ selected: selection ? { id: selection } : null }));
+    if (!await route(req, res)) { res.writeHead(404); res.end(); }
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); store.close(); rmSync(root, { force: true, recursive: true }); });
+  const port = server.address().port;
+  const request = operator(port, token);
+  const send = input => request('desktop/requests', input);
+  const owner = input => request('desktop/requests/native', input);
+  return { send, owner, request, port, file,
+    select(value) { selection = value; }, revoke() { revoked = true; },
+    restart() { store.close(); store = new OperationalStore(file); } };
+}
+
+async function pair(t, open) {
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const server = operatorServer(createRequire(import.meta.url), open);
+  const client = new Client({ name: 'desktop-test', version: '1' });
+  await server.connect(b);
+  await client.connect(a);
+  t.after(() => client.close());
+  return client;
+}
+
+test('operator discovers every reviewed setup action even while the desktop host is offline', async t => {
+  const client = await pair(t, async () => { throw Error('private data'); });
+  const tool = (await client.listTools()).tools.find(x => x.name === 'desktop_request');
+  assert.ok(tool);
+  assert.deepEqual(tool.inputSchema.properties.action.enum.sort(), [...actions].sort());
+  const result = await client.callTool({ name: tool.name, arguments: { kind: 'request', ...selected } });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /System health|Setup/);
+  assert.doesNotMatch(result.content[0].text, /private data/);
+});
+
+test('native review survives disconnect and a restarted store without running a request twice', async t => {
+  const f = await fixture(t);
+  const client = await pair(t, async () => f.request);
+  const call = async args => {
+    const reply = await client.callTool({ name: 'desktop_request', arguments: args });
+    assert.ok(!reply.isError, reply.content[0].text);
+    return JSON.parse(reply.content[0].text);
+  };
+  const submit = { ...selected, kind: 'request' };
+  const receipt = await call(submit);
+  assert.equal(receipt.status, 'pending');
+  assert.match(receipt.nextAction, /review/i);
+  assert.deepEqual(await call(submit), receipt);
+  await assert.rejects(f.send({ ...submit, action: 'apply_setup' }), /409/);
+  await assert.rejects(f.send({ ...submit, kind: 'begin' }), /400/);
+  assert.equal((await f.owner({ kind: 'list' })).items.length, 1);
+  const claim = { kind: 'begin', ...selected, claimId: randomUUID() };
+  assert.equal((await f.owner(claim)).status, 'running');
+  await assert.rejects(f.owner({ ...claim, claimId: randomUUID() }), /409/);
+  await assert.rejects(f.send({ ...selected, kind: 'cancel' }), /409/);
+  f.restart();
+  const status = await call({ ...selected, kind: 'status' });
+  assert.equal(status.status, 'running');
+  assert.ok(!JSON.stringify(status).includes(claim.claimId));
+  const result = { ...claim, kind: 'finish', outcome: 'ready' };
+  await assert.rejects(f.owner({ ...result, claimId: randomUUID() }), /409/);
+  await assert.rejects(f.owner({ ...result, outcome: 'saved' }), /400/);
+  await assert.rejects(f.owner({ ...result, path: 'private' }), /400/);
+  const finished = await f.owner(result);
+  assert.equal(finished.status, 'completed');
+  assert.equal(finished.outcome, 'ready');
+  assert.deepEqual(await f.owner(result), finished);
+  assert.deepEqual(await call(submit), finished);
+  await assert.rejects(f.owner(claim), /409/);
+  assert.deepEqual((await f.owner({ kind: 'list' })).items, []);
+});
+
+async function localReview(t, action, recover) {
+  const { DesktopReview } = await import('../../apps/desktop/src/app/native/desktop-review.ts');
+  const f = await fixture(t);
+  const target = { ...selected, action };
+  const ops = [];
+  const review = new DesktopReview(async input => {
+    ops.push(input.kind);
+    return { status: 'ok', data: await f.owner(input) };
+  }, recover);
+  await f.send({ ...target, kind: 'request' });
+  await review.refresh();
+  assert.ok(review.arm(review.pending()[0]));
+  const status = () => f.send({ ...target, kind: 'status' });
+  return { f, review, status, ops };
+}
+
+const codexResult = (stage, attempt = 7) => ({ status: 'ok', data: { stage, attempt } });
+for (const [mode, attempt, outcome] of [
+  ['setup', 7, 'signed_in'], ['changed', 8, 'interrupted'], ['idle', null, 'interrupted'], ['visible', 7, 'signed_in'],
+]) {
+  test('desktop review recovers only its own Codex attempt on ' + mode, async t => {
+    const recover = async () => codexResult(mode === 'idle' ? 'idle' : 'complete', attempt);
+    const { review, status, ops } = await localReview(t, 'setup_codex_sign_in', recover);
+    await review.codex({ action: 'start' }, async () => codexResult('pending'));
+    assert.equal((await status()).status, 'running');
+    if (mode === 'visible') await review.refresh();
+    else await review.codex({ action: 'recover' }, recover);
+    assert.equal(review.busy(), false);
+    assert.equal((await status()).outcome, outcome);
+    assert.equal(ops.filter(op => op === 'finish').length, 1);
+    await review.codex({ action: 'recover' }, recover);
+    assert.equal(ops.filter(op => op === 'finish').length, 1);
+  });
+}
+
+test('a typed sign-in recovery error gives a safe path back to the original attempt', async t => {
+  let recovery = async () => ({ status: 'error', error: { code: 'unavailable', message: 'private diagnosis' } });
+  const { review, status, ops } = await localReview(t, 'setup_codex_sign_in', () => recovery());
+  await review.codex({ action: 'start' }, async () => codexResult('pending'));
+  await review.refresh();
+  assert.match(review.message(), /unavailable.*Setup.*Refresh/i);
+  assert.doesNotMatch(review.message(), /private|failed/);
+  assert.equal((await status()).status, 'running');
+  assert.equal(review.busy(), true);
+  recovery = async () => codexResult('pending');
+  await review.refresh(true);
+  assert.doesNotMatch(review.message(), /unavailable/i);
+  recovery = async () => codexResult('complete');
+  await review.refresh(true);
+  assert.equal(review.busy(), false);
+  assert.equal((await status()).outcome, 'signed_in');
+  assert.equal(ops.filter(op => op === 'finish').length, 1);
+});
+
+test('a persistent sign-in failure releases the review after its deadline', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { review, status, ops } = await localReview(t, 'setup_codex_sign_in', async () => ({ status: 'error' }));
+  await review.codex({ action: 'start' }, async () => codexResult('pending'));
+  now += 31 * 60_000;
+  await review.refresh();
+  assert.equal(review.busy(), false);
+  assert.match(review.message(), /expired/i);
+  assert.equal((await status()).status, 'interrupted');
+  assert.equal(ops.filter(op => op === 'begin').length, 1);
+});
+
+test('a late sign-in error cannot overwrite a confirmed result', async t => {
+  const deferred = Promise.withResolvers();
+  const { review, status } = await localReview(t, 'setup_codex_sign_in', () => deferred.promise);
+  await review.codex({ action: 'start' }, async () => codexResult('pending'));
+  const check = review.refresh();
+  await review.codex({ action: 'status', attempt: 7 }, async () => codexResult('complete'));
+  deferred.reject(new Error('private'));
+  await check;
+  assert.equal((await status()).outcome, 'signed_in');
+  assert.match(review.message(), /recorded/i);
+});
+
+test('a failed first desktop list is visible and the guidance clears on recovery', async () => {
+  const { DesktopReview } = await import('../../apps/desktop/src/app/native/desktop-review.ts');
+  let reply = { status: 'error', error: { code: 'unavailable', message: 'private details' } };
+  const review = new DesktopReview(async () => reply);
+  await review.refresh();
+  assert.match(review.message(), /unavailable.*try again/i);
+  assert.doesNotMatch(review.message(), /private/);
+  review.dismiss();
+  await review.refresh();
+  assert.equal(review.message(), '');
+  await review.refresh(true);
+  assert.match(review.message(), /unavailable/i);
+  reply = { status: 'ok', data: { items: [] } };
+  await review.refresh(true);
+  assert.equal(review.message(), '');
+});
+
+test('desktop review stops offering receipt replay after the actual claim expires', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { review, status, ops } = await localReview(t, 'export_system_health');
+  let executions = 0;
+  await review.run('export_system_health', async () => { executions++; now += 31 * 60_000; }, () => 'saved');
+  const expired = await status();
+  assert.equal(expired.status, 'interrupted');
+  assert.equal(expired.outcome, undefined);
+  assert.match(review.message(), /expired/i);
+  assert.doesNotMatch(review.message(), /recorded|refresh to send/i);
+  await review.refresh(true);
+  assert.equal(ops.filter(op => op === 'finish').length, 1);
+  assert.equal(executions, 1);
+});
+
+test('malformed or mismatched stored receipts cannot expose private outcomes or a different request', async t => {
+  const f = await fixture(t);
+  await f.send({ ...selected, kind: 'request' });
+  const db = new DatabaseSync(f.file);
+  try {
+    const row = JSON.parse(db.prepare('SELECT payload FROM desktop_request WHERE id=?').get(selected.submissionId).payload);
+    for (const change of [{ submissionId: randomUUID() }, { actor: 'private' }, { workspaceId: 'workspace_other' },
+      { status: 'private' }, { outcome: 'private' }, { status: 'completed', outcome: 'saved' },
+      { status: 'running' }, { status: 'pending', claimId: randomUUID() }]) {
+      db.prepare('UPDATE desktop_request SET payload=? WHERE id=?').run(JSON.stringify({ ...row, ...change }), selected.submissionId);
+      const safe = error => /503/.test(error.message) && !/private/.test(error.message);
+      await assert.rejects(f.send({ ...selected, kind: 'status' }), safe);
+      if (['pending', 'running'].includes(change.status ?? row.status))
+        await assert.rejects(f.owner({ kind: 'list' }), safe);
+    }
+  } finally { db.close(); }
+});
+
+test('scope, cancellation and expiry remain conservative when an operator or native response is lost', async t => {
+  const f = await fixture(t);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const submit = { ...selected, kind: 'request' };
+  await assert.rejects(operator(f.port, randomUUID())('desktop/requests', submit), /401/);
+  await assert.rejects(f.send({ ...submit, credential: 'private' }), /400/);
+  await assert.rejects(f.send({ ...submit, workspaceId: 'workspace_other' }), /409/);
+  for (const action of actions) {
+    const request = { ...submit, action, submissionId: randomUUID() };
+    assert.equal((await f.send(request)).status, 'pending');
+    assert.equal((await f.send({ ...request, kind: 'cancel' })).status, 'cancelled');
+    await assert.rejects(f.owner({ ...request, kind: 'begin', claimId: randomUUID() }), /409/);
+  }
+  await f.send(submit);
+  f.select('workspace_other');
+  assert.deepEqual((await f.owner({ kind: 'list' })).items, []);
+  await assert.rejects(f.owner({ ...selected, kind: 'decline' }), /409/);
+  f.select(workspaceId);
+  assert.equal((await f.owner({ ...selected, kind: 'decline' })).status, 'declined');
+  const a = { ...submit, submissionId: randomUUID() }, b = { ...submit, submissionId: randomUUID() };
+  await f.send(a);
+  await f.send(b);
+  await f.owner({ ...a, kind: 'begin', claimId: randomUUID() });
+  now += 3_600_000;
+  assert.equal((await f.send({ ...a, kind: 'status' })).status, 'interrupted');
+  assert.equal((await f.send({ ...b, kind: 'status' })).status, 'expired');
+  f.select(null);
+  assert.equal((await f.send({ ...submit, submissionId: randomUUID(), workspaceId: null })).status, 'pending');
+  f.revoke();
+  await assert.rejects(f.send({ ...submit, workspaceId: null }), error => /503/.test(error.message) && !/private/.test(error.message));
+});

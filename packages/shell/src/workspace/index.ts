@@ -521,6 +521,16 @@ export function workspaceRoutesFromEnv(proveShared?: ProveSharedManagerReview) {
         verifySelection();
       });
     },
+    async nativeScope() {
+      const registry = await loadRegistry();
+      const workspaceId = registry.snapshot().selected?.id ?? null;
+      if (!active) throw new WorkspaceRequestError(503, "Workspace authority unavailable.");
+      return { store: active.store, workspaceId, verify() {
+        currentAuthority();
+        if ((registry.snapshot().selected?.id ?? null) !== workspaceId)
+          throw new WorkspaceRequestError(409, "Check the selected workspace.");
+      } };
+    },
     async presentationScope() {
       const { handover, binding, verify } = await resetScope();
       if (!handover || !active) return;
