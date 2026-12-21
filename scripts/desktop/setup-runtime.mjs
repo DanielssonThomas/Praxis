@@ -24,6 +24,7 @@ import { hermesEnvironment } from "../hermes/profile-setup.mjs";
 import { installedWorkerReporting, profileConnectionReceipt, readLocalFile, workerProfile, writeLocalFile } from "./setup-profiles.mjs";
 import { ownsSharedCodexProfile, sharedCodexProfileDirectory } from "./setup-shared-codex.mjs";
 import { managedManagerActivation } from "./manager-activation.mjs";
+import { readNativeTurn } from "./setup-manager-receipt.mjs";
 import { managedMcpPackage, observeManagedMcp, readManagedWorkerCatalog, recoverIdleManagedMcp, waitForManagedMcp, withManagedMcpStartup } from "./setup-mcp.mjs";
 
 const managerPrincipal = "principal_praxis_manager";
@@ -516,6 +517,17 @@ export async function restoreDesktopConnection(root, mirrorChanges, onUpgrade) {
     workspaceManager: { principalId: managerPrincipal, board: { home: kanban.PRAXIS_KANBAN_HERMES_HOME,
       slug: kanban.PRAXIS_KANBAN_BOARD, identity: kanban.PRAXIS_KANBAN_WORKTREE_IDENTITY } },
     activation,
+    async readManagerTurnReceipt(query) {
+      const current = await readConnection(root);
+      if (!current?.prepared || !current.managerModelReady || activation?.pending() ||
+          current.managerProfile !== query.profile || managerOrigin(current) !== managerOrigin(state) ||
+          current.sharedCodexHome !== state.sharedCodexHome ||
+          current.manager.gateway !== (activation?.apiKey() ?? state.manager.gateway) ||
+          (sharedCodex && !await ownsSharedCodexProfile(current, query.profile))) return;
+      const home = sharedCodex ? managerProfileHome(root, current) : managerHome(root);
+      const runId = readNativeTurn(home, query, current.manager.gateway, sharedCodex);
+      if (runId && !activation?.pending() && JSON.stringify(await readConnection(root)) === JSON.stringify(current)) return runId;
+    },
     async readManagerWorkerCatalog(workspaceId) {
       const current = activation ? await readConnection(root).catch(() => undefined) : state;
       return readManagedWorkerCatalog({

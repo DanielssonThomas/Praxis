@@ -414,8 +414,9 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
         : { access: canReply && requestPreparedWorkerReview ? "request_review" : "read_only",
           nextAction: "Use list_worker_reports with the workspaceId and sessionId for the active run. Continue with nextBefore." };
     };
+    const readGuidance = " Run worker reads one at a time. If pre_tool_call times out, wait for the check to finish before retrying only the read. Keep permissions unchanged.";
     mcp.registerTool("inspect_workspace_worker_access", {
-      description: "Check worker tool access in the selected workspace. Does not read jobs, list questions or grant access.",
+      description: "Check worker tool access in the selected workspace. Does not read jobs, list questions or grant access." + readGuidance,
       inputSchema: z.strictObject({}),
       annotations: { readOnlyHint: true },
     }, () => answer(() => {
@@ -424,7 +425,7 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
       return workspaceId ? { workspaceId, questions: questionAccess(workspaceId) } : { selectionRequired: true };
     }));
     mcp.registerTool("list_workspace_workers", {
-      description: "Find approved workers newest first. Check admissions for approvals without reservations. Use observed stage and runId for native status. Dispatch is a receipt. Check unknown or missing evidence with inspect_workspace_worker. Verification does not imply review approval. Keep the same view and continue with nextOffset even after an empty page.",
+      description: "Find approved workers newest first. Check admissions for approvals without reservations. Use observed stage and runId for native status. Dispatch is a receipt. Use inspect_workspace_worker for missing evidence and check currentAction.testOutcome for worker-reported checks. Verification alone confirms neither tests nor approval. Keep the same view and continue with nextOffset even after an empty page." + readGuidance,
       inputSchema: z.strictObject({ offset: z.int().nonnegative().optional(), view: z.enum(["active", "history"]).default("active") }),
       annotations: { readOnlyHint: true },
     }, ({ offset, view }) => answer(() => {
@@ -438,7 +439,7 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
         : { availability: "unavailable", reason: "No active question access. Pending questions are unknown. Check the operator's Activity view." } };
     }));
     mcp.registerTool("inspect_workspace_worker", {
-      description: "Read one worker by sessionId from list_workspace_workers. Check currentAction.reviewVerdict for the reported advisory outcome. Check currentAction.testOutcome for worker-reported checks. Application verification is independent of tests and approval.",
+      description: "Read one worker by sessionId from list_workspace_workers. Check currentAction.reviewVerdict for the reported advisory outcome. Passing verification alone cannot establish approval." + readGuidance,
       inputSchema: z.strictObject({ sessionId: sessionIdSchema }),
       annotations: { readOnlyHint: true },
     }, ({ sessionId }) => answer(() => {

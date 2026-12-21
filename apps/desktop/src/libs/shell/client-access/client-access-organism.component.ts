@@ -17,10 +17,10 @@ export class ClientAccessOrganism {
   private readonly dialog = viewChild<ElementRef<HTMLDialogElement>>("dialog");
   private readonly title = viewChild<ElementRef<HTMLHeadingElement>>("title");
   protected readonly permissions = [
-    { key: "read", name: "Read", help: "View worker availability, repositories and this client's work." },
-    { key: "execute", name: "Execute", help: "Request work. Each new request counts, even when denied." },
+    { key: "read", name: "Read", help: "View available workers and repositories. Inspect and follow this client's work." },
+    { key: "execute", name: "Execute", help: "Request work. With Read, request desktop actions for review. Each new request counts, even if declined." },
     { key: "approve", name: "Approve", help: "Deny other clients' requests. Add Read to inspect and approve them." },
-    { key: "admin", name: "Admin", help: "Read the workspace access log. Only the local operator can grant permissions." },
+    { key: "admin", name: "Admin", help: "Read the access log. With Read and Execute, request Setup, exports and updates. Only the local operator can grant access." },
   ] as const;
   protected readonly checks = signal<McpPermission[]>([]);
   protected readonly matches = signal(false);

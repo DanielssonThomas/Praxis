@@ -29,10 +29,11 @@ import type {
   Capability,
   HermesCapabilities,
   HermesOutputCursor,
+  ReadHermesTurnReceipt,
   RunInspection,
   RuntimeErrorCode,
 } from "./models/hermes-runtime.model.js";
-export type { HermesCapabilities, HermesOutputCursor } from "./models/hermes-runtime.model.js";
+export type { HermesCapabilities, HermesOutputCursor, ReadHermesTurnReceipt } from "./models/hermes-runtime.model.js";
 
 export function hermesEnvironment(home: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
@@ -139,6 +140,17 @@ function nativeSessionFor(taskId: string, sessionId: string, profile?: string): 
   return `praxis-${identity.digest("hex")}`;
 }
 
+function turnKey(nativeSession: string, turnId: string): string {
+  return `praxis-turn-${createHash("sha256").update(nativeSession).update("\0").update(turnId).digest("hex")}`;
+}
+
+// Hermes fingerprints the sorted, compact request body plus the optional gateway session key.
+function turnFingerprint(nativeSession: string, input: string): string {
+  return createHash("sha256").update(JSON.stringify({
+    body: { input, session_id: nativeSession }, gateway_session_key: "",
+  })).digest("hex");
+}
+
 function nativeFeature(features: Record<string, unknown>, name: string): Capability {
   return features[name] === true
     ? { available: true }
@@ -235,24 +247,23 @@ export class HermesRuntime {
   }
 
   async submitTurn(
-    sessionValue: unknown, promptValue: unknown, turnIdValue: unknown, beforeSend?: () => void,
+    sessionValue: unknown, promptValue: unknown, turnIdValue: unknown, beforeSend?: (fingerprint: string) => void,
   ): Promise<HermesAssignment> {
     const turnId = parse(turnIdSchema, turnIdValue, "invalid_input", "Supply a valid Praxis turn identity.");
     return this.#submitAssignment(sessionValue, promptValue, turnId, beforeSend);
   }
 
   async #submitAssignment(
-    sessionValue: unknown, promptValue: unknown, turnId?: string, beforeSend?: () => void,
+    sessionValue: unknown, promptValue: unknown, turnId?: string, beforeSend?: (fingerprint: string) => void,
   ): Promise<HermesAssignment> {
     const session = parse(sessionSchema, sessionValue, "invalid_input", "Supply a valid Praxis session.");
     const prompt = parse(promptSchema, promptValue, "invalid_input", "Supply a nonblank assignment prompt.");
     requireCapability((await this.capabilities()).submission);
 
     const nativeSession = nativeSessionFor(session.taskId, session.id, turnId === undefined ? undefined : this.#profile);
-    const idempotencyKey = turnId === undefined ? nativeSession
-      : `praxis-turn-${createHash("sha256").update(nativeSession).update("\0").update(turnId).digest("hex")}`;
-    // Callers can distinguish preparation failures from an unresolved submission receipt.
-    beforeSend?.();
+    const idempotencyKey = turnId === undefined ? nativeSession : turnKey(nativeSession, turnId);
+    // Persist only the fingerprint of the final rendered request before it can leave the host.
+    beforeSend?.(turnFingerprint(nativeSession, prompt));
     const receipt = await this.#request("/v1/runs", {
       method: "POST",
       headers: { "Idempotency-Key": idempotencyKey },
@@ -260,6 +271,40 @@ export class HermesRuntime {
     });
     const { run_id } = parse(creationSchema, receipt, "invalid_response", "Hermes did not return a native run ID.");
     return { schemaVersion: contractVersion, taskId: session.taskId, sessionId: session.id, runId: run_id };
+  }
+
+  async recoverTurn(
+    sessionValue: unknown, turnIdValue: unknown, proof: { promptDigest: string; fingerprint?: string },
+    read: ReadHermesTurnReceipt,
+  ) {
+    const session = parse(sessionSchema, sessionValue, "invalid_input", "Supply a valid Praxis session.");
+    const turnId = parse(turnIdSchema, turnIdValue, "invalid_input", "Supply a valid Praxis turn identity.");
+    const profile = this.#profile;
+    if (!profile) return;
+    const signal = AbortSignal.timeout(6_000);
+    const credential = this.#apiKey();
+    const nativeSession = nativeSessionFor(session.taskId, session.id, profile);
+    let fingerprint = proof.fingerprint;
+    if (!fingerprint) {
+      // Older ordinary turns retained only the input digest. History can reconstruct that
+      // fingerprint, but never proves admission or identifies a run by itself.
+      const rows = await this.#readTranscript(nativeSession, 24, 0, signal);
+      const prompt = rows.find(row => row.role === "user" && typeof row.content === "string" &&
+        createHash("sha256").update(row.content).digest("hex") === proof.promptDigest)?.content;
+      if (typeof prompt !== "string") return;
+      fingerprint = turnFingerprint(nativeSession, prompt);
+    }
+    const query = { profile, nativeSession, idempotencyKey: turnKey(nativeSession, turnId), fingerprint };
+    const run = runId.safeParse(await read(query));
+    if (!run.success) return;
+    const assignment: HermesAssignment = {
+      schemaVersion: contractVersion, taskId: session.taskId, sessionId: session.id, runId: run.data,
+    };
+    requireCapability((await this.capabilities(signal)).inspection);
+    const inspection = await this.#readRun(assignment, signal);
+    if (inspection.nativeSessionId !== nativeSession || (await read(query)) !== run.data ||
+        signal.aborted || this.#apiKey() !== credential) return;
+    return { assignment, snapshot: inspection.snapshot };
   }
 
   async inspectAssignment(value: unknown): Promise<RuntimeSessionSnapshot> {
@@ -421,8 +466,8 @@ export class HermesRuntime {
     return data;
   }
 
-  async #readRun(assignment: HermesAssignment): Promise<RunInspection & { nativeSessionId: string }> {
-    const value = await this.#request(`/v1/runs/${assignment.runId}`);
+  async #readRun(assignment: HermesAssignment, signal?: AbortSignal): Promise<RunInspection & { nativeSessionId: string }> {
+    const value = await this.#request(`/v1/runs/${assignment.runId}`, { signal });
     const receipt = parse(receiptSchema, value, "invalid_response", "Hermes returned an invalid run receipt.");
     const legacySession = nativeSessionFor(assignment.taskId, assignment.sessionId);
     const scopedSession = this.#profile === undefined ? legacySession

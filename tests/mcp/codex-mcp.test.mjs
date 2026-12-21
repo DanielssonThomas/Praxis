@@ -57,6 +57,33 @@ test('reservation guidance follows only the matching profile and changes with cu
   assert.ok((await call('state')).isError);
 });
 
+test('operator health cannot infer missing configuration from a failed workspace check', async t => {
+  let state = 'unavailable';
+  const ids = ['workers', 'repositories', 'approvals', 'worktrees'];
+  const call = await connect(t, async path => {
+    if (path === 'manager/delegation') return { workspaceId: 'w', availability: 'ready', requests: [] };
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'activity/operations') return { workspaceId: 'w', operations: [] };
+    if (path === 'activity') return [];
+    if (path === 'desktop/system-health') return { checks: ids.map(id => ({
+      id, state, checkedAt: 123, detail: 'private-diagnostic', nextAction: 'private-setup',
+    })) };
+    return {};
+  });
+  const read = async () => JSON.parse((await call('state')).content[0].text);
+  const result = await read();
+  assert.equal(result.checks.length, 4);
+  for (const check of result.checks) {
+    assert.equal(check.state, 'unavailable');
+    assert.match(check.evidence, /could not confirm/i);
+    assert.match(check.nextAction, /workspace.*refresh/i);
+  }
+  assert.doesNotMatch(JSON.stringify(result), /private|unconfigured/);
+  for (state of ['unconfigured', 'ready']) {
+    assert.deepEqual((await read()).checks, ids.map(id => ({ id, state, checkedAt: 123 })));
+  }
+});
+
 test('Overview can request one view before paging without hiding work from existing clients', async t => {
   const paths = [];
   const call = await connect(t, async path => {
@@ -355,7 +382,7 @@ test('a dropped Manager stream explains exact status recovery without leaking th
     throw new Error('transport failed');
   });
   await assert.rejects(request('manager/turn', { prompt: 'private prompt', turnId: 'original' }), error => {
-    assert.match(error.message, /manager_turn_status.*original turn ID/);
+    assert.match(error.message, /manager_turn_status.*original turn ID.*do not resubmit/i);
     assert.doesNotMatch(error.message, /private/);
     return true;
   });

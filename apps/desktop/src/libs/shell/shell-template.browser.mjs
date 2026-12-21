@@ -604,22 +604,35 @@ test("the closing menu leaves navigation role queries while it is still painted"
   const menu = page.getByRole("button", { name: "Menu", exact: true });
   const nav = page.getByRole("navigation", { name: "Main navigation", exact: true });
   await menu.press("Enter");
-  await nav.evaluate((node) => Promise.all(node.parentElement.getAnimations().map(({ finished }) => finished)));
-  await menu.press("Escape");
-  await page.locator("#main-navigation").locator("..").and(page.locator("[inert]")).waitFor({ state: "attached" });
-  const closing = await page.locator("#main-navigation").evaluate((node) => {
+  await nav.evaluate(async (node) => {
     const slot = node.parentElement;
-    for (const transition of slot.getAnimations()) {
-      transition.pause();
-      transition.currentTime = 50;
-    }
-    return {
-      inert: slot.inert,
-      visible: getComputedStyle(slot).visibility === "visible" && Number(getComputedStyle(slot).opacity) > 0,
-    };
+    await Promise.all(slot.getAnimations().map(({ finished }) => finished));
+    // Freeze the real transition when Angular marks the closing menu inert.
+    // A round trip to the test process can outlast the entire animation.
+    const observer = new MutationObserver(() => {
+      if (!slot.inert) return;
+      observer.disconnect();
+      for (const transition of slot.getAnimations()) {
+        transition.pause();
+        transition.currentTime = 50;
+      }
+    });
+    observer.observe(slot, { attributes: true, attributeFilter: ["inert"] });
   });
-  assert.deepEqual(closing, { inert: true, visible: true });
+  await menu.press("Escape");
+  const slot = page.locator("#main-navigation").locator("..").and(page.locator("[inert]"));
+  const closing = await slot.evaluate((element) => ({
+    inert: element.inert,
+    visible: getComputedStyle(element).visibility === "visible" && Number(getComputedStyle(element).opacity) > 0,
+    paused: element.getAnimations().some(animation => animation.playState === "paused"),
+  }));
+  assert.deepEqual(closing, { inert: true, visible: true, paused: true });
   assert.equal(await nav.count(), 0, "a painted closing link cannot be located for keyboard navigation");
+  await slot.evaluate(element => Promise.all(element.getAnimations().map(animation => {
+    animation.play();
+    return animation.finished;
+  })));
+  await slot.waitFor({ state: "hidden" });
 });
 
 test("keyboard navigation announces the destination once while retaining focus", async (t) => {

@@ -5,7 +5,7 @@ import { DesktopBridge } from "../../native/desktop-bridge.service";
 import { HostLaunchService } from "../../native/host-launch.service";
 import { ButtonAtom } from "../../../libs/ui/button";
 
-import { features, states, unverified, type Health } from "../../../libs/system-health";
+import { features, states, unverified, workspaceCheckUnavailable, type Health } from "../../../libs/system-health";
 import type { HermesRecoveryStatus } from "../../../generated/desktop-ipc";
 
 @Component({
@@ -24,7 +24,10 @@ export class SystemHealthPage {
   protected readonly recovery = signal<HermesRecoveryStatus>("unavailable");
   protected readonly recoveryBusy = signal(false);
   protected readonly rows = computed(() => this.snapshot()?.checks.map(check => ({
-    ...check, ...features[check.id], ...(check.state === "unverified" && unverified[check.id]), status: states[check.state],
+    ...check, ...features[check.id], ...(check.state === "unverified" && unverified[check.id]),
+    ...(check.state === "unavailable" && ["workers", "repositories", "worktrees", "approvals"].includes(check.id)
+      && workspaceCheckUnavailable),
+    status: states[check.state],
   })) ?? []);
   protected readonly available = this.desktop.available;
   protected readonly canRetry = this.host.canRetry;

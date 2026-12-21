@@ -91,7 +91,7 @@ try {
       "setup-downloads.mjs", "setup-guided-worker.mjs", "setup-hermes.mjs", "setup-import.mjs",
       "setup-manager-profile.mjs", "setup-mcp.mjs", "setup-models.mjs", "setup-policy.mjs",
       "setup-profiles.mjs", "setup-providers.mjs", "setup-recovery.mjs", "setup-runtime-destination.mjs",
-      "setup-runtime.mjs", "setup-shared-codex.mjs", "setup.mjs",
+      "setup-manager-receipt.mjs", "setup-runtime.mjs", "setup-shared-codex.mjs", "setup.mjs",
     ],
   };
   for (const [group, files] of Object.entries(setupFiles)) {

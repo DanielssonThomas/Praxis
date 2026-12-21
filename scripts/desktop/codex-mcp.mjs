@@ -70,7 +70,7 @@ export function operator(port, token, send = fetch, revalidate) {
         if (route === 'activity/decision')
           throw new Failure('Decision outcome unconfirmed. Use activity/inspect with the original requestId. Do not send a second decision.');
         if (route === 'manager/turn' && body?.turnId && !body.intent) {
-          throw new Failure('Manager response unavailable. Use manager_turn_status with the original turn ID before retrying. Outcome unconfirmed.');
+          throw new Failure('Manager response unavailable. Use manager_turn_status with the original turn ID. Do not resubmit the prompt.');
         }
         throw new Failure(route + ' unavailable. Inspect current state before retrying. Outcome unconfirmed.');
       }
@@ -155,6 +155,10 @@ function healthCheck({ id, state, checkedAt, observedAt }) {
       nextAction: 'Use workers to check the preparation result for the exact checkout.' };
     if (id === 'repositories') return { ...check, evidence: 'More than 24 checkouts exceed the inspection limit.',
       nextAction: 'Review the registered repository and checkout selected for this assignment.' };
+  }
+  if (state === 'unavailable' && ['workers', 'repositories', 'worktrees', 'approvals'].includes(id)) {
+    return { ...check, evidence: 'Praxis could not confirm availability for this workspace.',
+      nextAction: 'Check the selected workspace and refresh state before changing any settings.' };
   }
   if (state === 'unavailable' && id === 'manager') return { ...check,
     evidence: 'The host could not confirm Manager connectivity during this check.',

@@ -69,6 +69,18 @@ for (const viewport of [narrow, wide]) {
     const grant = dialog.getByRole("button", { name: "Grant access" });
     assert.ok(await grant.isDisabled());
     await capture(page, "client-review-" + viewport.width);
+    const description = async name => {
+      const field = dialog.getByRole("checkbox", { name, exact: true });
+      const id = await field.getAttribute("aria-describedby");
+      return dialog.locator("#" + id).innerText();
+    };
+    assert.match(await description("Execute"), /with Read.*desktop.*review/i);
+    assert.match(await description("Approve"), /other clients.*Read.*approve/i);
+    const admin = await description("Admin");
+    assert.match(admin, /Read and Execute.*Setup.*export.*update/i);
+    assert.match(admin, /only.*operator.*grant/i);
+    assert.match(await dialog.innerText(), /desktop owner.*decides/i);
+    assert.equal(await page.evaluate(() => window.state.decisions.length), 0);
     await dialog.getByRole("button", { name: "Full control", exact: true }).press("Enter");
     await dialog.getByRole("checkbox", { checked: true }).nth(3).waitFor();
     for (const name of ["Read", "Execute", "Approve", "Admin"]) {
@@ -78,6 +90,10 @@ for (const viewport of [narrow, wide]) {
     await dialog.getByRole("checkbox", { name: /pairing code matches/i }).check();
     await dialog.getByRole("checkbox", { name: "Admin", exact: true }).uncheck();
     await dialog.getByRole("checkbox", { name: "Approve", exact: true }).uncheck();
+    await dialog.getByRole("checkbox", { name: "Admin", exact: true }).focus();
+    await capture(page, "client-authority-" + viewport.width);
+    assert.equal(await page.evaluate(() => window.state.decisions.length), 0);
+    assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth), true);
     await dialog.getByLabel("Request limit").fill("0");
     await dialog.getByRole("alert").waitFor();
     assert.ok(await grant.isDisabled());

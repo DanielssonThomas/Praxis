@@ -14,6 +14,7 @@ import { CodexDelegationError, codexDelegationFromEnv } from "./codex-delegation
 import { hermesWorktreesFromEnv } from "./hermes-worktrees.js";
 import type { ReadHeldJiraAdmission } from "./models/hermes-worktrees.model.js";
 import { managerForegroundFromEnv } from "./manager/foreground.js";
+import type { ReadHermesTurnReceipt } from "@praxis/hermes-runtime";
 import { ManagerBriefing } from "./manager/briefing.js";
 import { dispatcherTransferRoutes } from "./manager/dispatcher-transfer.js";
 import type { DesktopDispatcherTransfer } from "./manager/models/dispatcher-transfer.model.js";
@@ -49,6 +50,7 @@ const desktopConnection: {
   readManagerContext(sessionId: string): Promise<unknown>;
   readManagerSkills(): Promise<unknown>;
   readManagerWorkerCatalog?: ReadManagerWorkerCatalog;
+  readManagerTurnReceipt?: ReadHermesTurnReceipt;
   renderManagerSkill: RenderManagerSkill;
   workers?: WorkerProfileAuthority;
   jiraAdmission?: ReadHeldJiraAdmission;
@@ -193,7 +195,7 @@ const managerForeground = managerForegroundFromEnv(
     },
     preview: async () => hermesWorktrees?.dailyDispatchPreview(),
     review: overview?.briefingReview,
-  }), desktopConnection?.readManagerWorkerCatalog,
+  }), desktopConnection?.readManagerWorkerCatalog, desktopConnection?.readManagerTurnReceipt,
 );
 const reports = await reportsRoutesFromEnv(config);
 const projectKnowledge = projectKnowledgeRoutesFromEnv();
