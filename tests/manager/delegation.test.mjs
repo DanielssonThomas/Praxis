@@ -1057,6 +1057,35 @@ test("paired live questions bind the exact worker and use one separately reviewe
   assert.doesNotMatch(JSON.stringify(audit), /isolated fixture/);
 });
 
+test("paired live questions release an undecided reply to the operator when the client loses access", async t => {
+  const { f, owner, reviewer, answer, sends } = await pairedQuestion(t);
+  const { requestId } = await owner.send(answer);
+  const pending = await reviewer.send({ kind: "inspect", requestId });
+  assert.equal(pending.state, "attention");
+  const operator = { ...answer, workspaceId: f.workspaceId, submissionId: randomUUID(), message: "Use the operator fixture." };
+  assert.equal((await f.request(operator)).status, 409);
+  assert.equal((await f.admin({ ...owner.input, grant: null })).status, 200);
+  const replacement = await f.request(operator);
+  assert.equal(replacement.status, 200);
+  assert.notEqual(replacement.body.requestId, requestId);
+  await assert.rejects(f.approvals.decide({ requestId, approvalId: pending.approvalId, decision: "approve" }));
+  assert.equal(sends(), 0);
+  assert.equal((await approveFixtureRequest(f, replacement.body.requestId)).state, "resolved");
+  assert.equal(sends(), 1);
+});
+
+test("paired live questions keep a delivered reply reserved after losing access", async t => {
+  const { f, owner, reviewer, answer, sends } = await pairedQuestion(t);
+  const { requestId } = await owner.send(answer);
+  const pending = await reviewer.send({ kind: "inspect", requestId });
+  const result = await reviewer.send({ kind: "decide", requestId, approvalId: pending.approvalId, decision: "approve" });
+  assert.equal(result.delivery, "queued");
+  assert.equal((await f.admin({ ...owner.input, grant: null })).status, 200);
+  const operator = { ...answer, workspaceId: f.workspaceId, submissionId: randomUUID(), message: "Duplicate reply." };
+  assert.equal((await f.request(operator)).status, 409);
+  assert.equal(sends(), 1);
+});
+
 test("paired live questions fence changes to the applicant grant and isolate denied answers", async t => {
   const { f, owner, reviewer, answer, page, sends } = await pairedQuestion(t, 3);
   const first = await owner.send(answer);

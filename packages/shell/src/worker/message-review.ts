@@ -110,7 +110,9 @@ export class WorkerMessageReview {
     const decision = decisions[0]?.value;
     if (decisions.length === 1 && decision?.scopeDigest === prior.scopeDigest &&
         (decision.kind === "deny" || decision.kind === "expired" || decision.kind === "invalidated")) return true;
-    return decisions.length === 0 && prior.manager !== undefined && !this.managerCurrent?.current(prior.manager, prior.workspaceId, "message");
+    if (decisions.length !== 0) return false;
+    if (prior.client) return !currentPairedReview(this.store, prior.workspaceId, prior.client);
+    return prior.manager !== undefined && !this.managerCurrent?.current(prior.manager, prior.workspaceId, "message");
   }
 
   private verify(request: Request, expected?: string) {
