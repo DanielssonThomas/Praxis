@@ -4167,6 +4167,11 @@ test("the approved held-card dispatch retains its exact adoption when the native
       assert.equal(capability.mock.callCount(), 0, "an unrelated running worker must not trigger the native owner");
       const activity = t.mock.fn(async () => f.approvals.list());
       const cards = [standalone, activeTicket];
+      const counts = await resumed.retainedTicketExecution(workspaceId, cards, activity, "counts");
+      assert.deepEqual(counts.tasks, cards);
+      assert.equal(counts.views.size, 0);
+      assert.equal(capability.mock.callCount(), 0);
+      assert.equal(activity.mock.callCount(), 0);
       const firstPage = await resumed.retainedTicketExecution(workspaceId, cards, activity, { offset: 0, limit: 1 });
       assert.equal(firstPage.tasks.length, 2);
       assert.equal(firstPage.views.size, 0);

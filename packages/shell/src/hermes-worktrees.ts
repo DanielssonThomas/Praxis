@@ -567,12 +567,13 @@ export class HermesWorktreeService implements TaskDelegation {
   }
 
   async retainedTicketExecution(workspaceId: Allocation["source"]["workspaceId"], live: KanbanTask[],
-    activity: ApprovalActivity[] | (() => Promise<ApprovalActivity[]>), page?: { offset: number; limit: number }) {
+    activity: ApprovalActivity[] | (() => Promise<ApprovalActivity[]>), page?: "counts" | { offset: number; limit: number }) {
     const tasks = [...live];
     if (this.store.workspaces.snapshot().selected?.id !== workspaceId) return { tasks, views: new Map<string, object>() };
     const board = this.board.intakeBoard;
     const requireScope = () => { this.store.workspaces.requireSelected(workspaceId); };
-    const visible = (cards: KanbanTask[]) => page ? cards.slice(page.offset, page.offset + page.limit) : cards;
+    const visible = (cards: KanbanTask[]) => page === "counts" ? [] :
+      page ? cards.slice(page.offset, page.offset + page.limit) : cards;
     for (const { nativeId, status } of visible(live)) {
       if (status !== "done" && status !== "triage" && status !== "archived") continue;
       const confirmed = this.store.ticketIntake.confirmedAdoption(board, nativeId, workspaceId);
