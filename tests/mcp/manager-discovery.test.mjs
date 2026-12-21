@@ -36,8 +36,10 @@ test("Manager tools include scoped discovery separately from the native toolsets
   const config = defaultSettings();
   await writeFile(settings, JSON.stringify({ ...config, manager: { ...config.manager, profile: "praxis-manager" } }));
   const seen = [];
+  let owner = "original";
   const gateway = await listen(t, (request, response) => {
     seen.push([request.method, request.url]);
+    if (seen.length === 3) owner = "replacement";
     const entry = name => ({ name, enabled: true, configured: true, description: "native" });
     response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
       data: [entry("hermes-cli"), entry("Praxis worker discovery")],
@@ -65,6 +67,7 @@ test("Manager tools include scoped discovery separately from the native toolsets
   const read = async (expected) => {
     assert.equal(expected, "workspace_original");
     checks++;
+    if (checks === 3) return [{ name: "Praxis worker questions", available: owner === "original", description: owner }];
     if (checks === 2) {
       workspaceId = "workspace_other";
       return [{ name: "Praxis worker questions", available: true, description: "Previous grant" }];
@@ -92,4 +95,9 @@ test("Manager tools include scoped discovery separately from the native toolsets
   const items = await switched.json();
   assert.ok(items.some(item => item.name === "Praxis worker questions" && !item.available && /workspace.*\/tools/i.test(item.description)));
   assert.doesNotMatch(JSON.stringify(items), /Previous grant/);
+  workspaceId = "workspace_original";
+  // During the next native catalog read, the previous owner retires before Hermes responds.
+  const afterReplacement = await tools(operator);
+  const questionEntry = (await afterReplacement.json()).find(item => item.name === "Praxis worker questions");
+  assert.deepEqual(questionEntry, { name: "Praxis worker questions", available: false, description: "replacement" });
 });

@@ -120,6 +120,8 @@ export async function readManagedWorkerCatalog({ endpoint, credential, observe, 
     const result = discovery && names.has("inspect_workspace_worker_access")
       ? await client.callTool({ name: "inspect_workspace_worker_access", arguments: {} }, undefined, { signal: deadline })
       : undefined;
+    await client.close();
+    client = undefined;
     const latest = currentOwner(await observe());
     if (!latest || latest.build !== owner.build || latest.instance !== owner.instance || latest.pid !== owner.pid) return unavailable();
     if (!discovery) return workerCatalog({

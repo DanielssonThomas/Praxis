@@ -242,14 +242,14 @@ export function managerForegroundFromEnv(
       try {
         const probe = catalogKind === "tools" && readWorkerCatalog;
         const scope = probe && await readResetWorkspace?.().catch(() => undefined);
-        const [native, observed] = await Promise.all([
-          runtime.readCatalog(catalogKind, readManagedSkills),
-          probe && scope ? probe(scope.handover?.workspaceId ?? null) : [],
-        ]);
-        let workers = observed;
+        // Hermes can outlive a service replacement. Check the owner after the native read.
+        const native = await runtime.readCatalog(catalogKind, readManagedSkills);
+        let workers: typeof native = [];
         if (probe) {
           try {
             if (!scope) throw new Error("Missing workspace scope.");
+            scope.verify();
+            workers = await probe(scope.handover?.workspaceId ?? null);
             scope.verify();
           } catch {
             workers = ["Praxis worker discovery", "Praxis worker questions"].map(name => ({
