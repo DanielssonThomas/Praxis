@@ -6,6 +6,7 @@ pub(crate) mod jira_investigation;
 mod kanban;
 pub(crate) mod manager;
 mod manager_briefing;
+mod mcp_clients;
 pub(crate) mod overview;
 mod provider_investigation;
 mod reports;
@@ -68,6 +69,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             activity::decide_activity,
             desktop_presentation::exchange_desktop_presentation,
             desktop_request::review_desktop_request,
+            mcp_clients::review_mcp_clients,
             reports::unlock_reports,
             reports::lock_reports,
             reports::read_reports,
@@ -97,6 +99,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             jira_investigation::decide_jira_investigation,
             jira_investigation::revoke_jira_investigation,
             jira_investigation::run_jira_investigation,
+            update::check_desktop_update,
             update::update_desktop,
         ])
         .error_handling(ErrorHandlingMode::Result)

@@ -4,7 +4,7 @@ The local operator can call `desktop_request` from the Praxis Windows stdio adap
 
 ## Paired clients
 
-Call `connect` and use the exact granted workspace. Read and Execute let you request a local access change, a folder choice, a linked issue, a presentation check or a read observation. Setup and maintenance also require Admin. The desktop owner decides each request. No client can begin or finish it. A paired response wraps the receipt in `receipt`.
+Call `connect` and use the exact granted workspace. Read and Execute let you request a local access change, a folder choice, a linked issue, a presentation check or a read observation. Setup, report export, update checks and installation also require Admin. The desktop owner decides each request. No client can begin or finish it. A paired response wraps the receipt in `receipt`.
 
 One new request consumes one unit from the grant. An identical submission, a status check and cancellation do not consume additional units. Use the same identity and UUID to inspect the outcome after reconnecting. A different identity or a changed grant cannot read that receipt. Pending requests lapse if the grant changes, expires or is revoked before local review.
 
@@ -30,6 +30,14 @@ Run `state` to confirm the workspace. Use its exact ID, or `null` if no workspac
 
 If the host is offline, open **System health** in the installed app and choose **Retry local host** when available. Start the app first if it is closed. Reconnect and check the same request. If the initial request never reached the host, submitting the identical input and ID returns any existing receipt. A closed host cannot confirm an update, export or restart.
 
+## Update and restart
+
+Use `check_desktop_update` for a read-only check. The desktop owner chooses **Check for updates**. The receipt includes the installed version and SHA-256 of the current executable. A signed Windows x64 preview can also return the available version, source revision and installer SHA-256. A development build can report `unsupported`. A failed feed check reports `unavailable`.
+
+Use a separate `update_desktop` request for installation. Choose **Review update**, compare the version, revision and installer SHA-256, save your work and choose **Install … and restart** or **Decline request**. The client cannot choose a feed, file or command. The desktop checks that the preview still matches, verifies the signature and signed version, and compares the installer bytes with the reviewed digest. Stop if verification fails.
+
+After a restart, reconnect to the rediscovered host. Inspect the original request with `status`, then send a new `check_desktop_update` request with a fresh UUID. Even `installer_started` or a disconnected host leaves the installation unconfirmed. Compare the observed installed version with the reviewed target and the executable hash with the expected executable for that build. The installer and installed executable have different hashes. Never retry installation based on a missing response.
+
 ## Actions and outcomes
 
 A completed exchange only confirms the supplied outcome. For example, `needs_setup` means the inspection succeeded and local work remains. Errors use `failed`, `cancelled` or `interrupted` without private details.
@@ -40,6 +48,9 @@ A completed exchange only confirms the supplied outcome. For example, `needs_set
 | `retry_host` | Retry a failed host | Ready only after reading fresh host status |
 | `setup_environment` | Check environment | Operating system |
 | `inspect_setup` | Check setup | Ready or needs setup |
+| `check_desktop_update` | Check installed build and available preview | Current, available, unsupported or unavailable |
+| `update_desktop` | Review build and explicitly confirm restart | Installer started, current, unsupported, unavailable or verification failed |
+| `export_report` | In Reports, choose the range and **Export JSON** if allowed | Download requested. Confirm the save locally |
 | `export_system_health` | Run health checks and choose the export file | Saved or cancelled |
 | `hermes_recovery` | Select **Check recovery** for status only, or **Open System health** and choose **Install recovery upgrade** there | Available, unavailable or ready |
 | `pick_hermes_worker_destination` | Choose a destination | Selected or cancelled |

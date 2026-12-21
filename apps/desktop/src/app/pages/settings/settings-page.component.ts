@@ -1,5 +1,6 @@
 import { Component, effect, inject, signal, untracked } from "@angular/core";
 import type { PortableSettings } from "../../../generated/desktop-ipc";
+import { ClientPermissions } from "../../native/client-permissions.service";
 import { DesktopBridge } from "../../native/desktop-bridge.service";
 import { HostLaunchService } from "../../native/host-launch.service";
 import { DesktopThemeService } from "../../../libs/ui/theme";
@@ -9,16 +10,18 @@ import {
   ProviderInvestigationOrganism,
   WorkspacePreferencesOrganism,
 } from "../../../libs/settings";
+import { ButtonAtom } from "../../../libs/ui/button";
 import { SetupGuideOrganism } from "../../../libs/setup";
 
 @Component({
   selector: "praxis-settings",
-  imports: [SettingsFormOrganism, WorkspacePreferencesOrganism, ProviderInvestigationOrganism, JiraInvestigationOrganism, SetupGuideOrganism],
+  imports: [ButtonAtom, SettingsFormOrganism, WorkspacePreferencesOrganism, ProviderInvestigationOrganism, JiraInvestigationOrganism, SetupGuideOrganism],
   templateUrl: "./settings-page.component.html",
   styleUrl: "./settings-page.component.css",
 })
 export class SettingsPage {
   private readonly bridge = inject(DesktopBridge);
+  protected readonly clients = inject(ClientPermissions);
   private readonly host = inject(HostLaunchService);
   protected readonly settings = signal<PortableSettings | null>(null);
   protected readonly busy = signal(false);

@@ -32,7 +32,7 @@
 </ng-template>
 <ng-template #agentImportResults>
   @if (importResults().length) {
-    <section class="setup-import-results" aria-labelledby="setup-import-results">
+    <section class="setup-import-results" aria-labelledby="setup-import-results" [attr.tabindex]="operation() ? 0 : null">
       <h2 id="setup-import-results">Agent import results</h2>
       <ul>
         @for (item of importResults(); track item.id) {
@@ -59,7 +59,8 @@
   </button>
 </ng-template>
 @if (operation(); as currentOperation) {
-  <praxis-setup-operation [operation]="currentOperation" [importNeedsRetry]="importNeedsRetry()"
+  <praxis-setup-operation [operation]="currentOperation" [importProblems]="importProblems()"
+    [pendingAuthorizations]="pendingAuthorizations()"
     (dismissed)="dismissSetupResult()" (workspaceRequested)="openWorkspace()">
     <ng-container [ngTemplateOutlet]="agentImportResults" />
   </praxis-setup-operation>

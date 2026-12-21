@@ -103,9 +103,10 @@ export function clientServer(require, profile, send = clientTransport(profile)) 
     { ...tracked, runId: z.string().regex(/^[1-9][0-9]{0,15}$/).refine(run => Number.isSafeInteger(Number(run))),
       submissionId: z.uuid() }, false);
   register('follow', 'Check the original assignment or review. A stop request only proves exit when its outcome is confirmed.', tracked, true);
-  register('desktop_request', 'Request local desktop review or check or cancel your own request. Read and execute required. Setup and maintenance also require admin. The owner chooses locally. Reconnect using status and the original UUID.',
+  register('desktop_request', 'Request local desktop review or check or cancel your own request. Read and execute required. Setup, report export, update checks and maintenance also require admin. The owner chooses locally. Reconnect using status and the original UUID.',
     { ...selected, submissionId: z.uuid(), kind: z.enum(['request', 'status', 'cancel']),
-      action: z.enum(['host_diagnostics', 'export_system_health', 'retry_host', 'setup_environment', 'inspect_setup',
+      action: z.enum(['host_diagnostics', 'export_system_health', 'export_report', 'check_desktop_update', 'update_desktop',
+        'retry_host', 'setup_environment', 'inspect_setup',
         'pick_hermes_worker_destination', 'hermes_recovery', 'apply_setup', 'setup_model_catalog',
         'test_setup_connection', 'setup_codex_sign_in', 'open_setup_provider_page',
         'unlock_manager', 'lock_manager', 'unlock_overview', 'lock_overview',

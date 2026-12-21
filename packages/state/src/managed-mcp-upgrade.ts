@@ -74,7 +74,19 @@ function readEvent(row: Record<string, unknown> | undefined): Event | undefined 
   if (event.id === row.id && event.subject.id === row.subject_id) return event;
 }
 
-function scopedWorker(database: DatabaseSync, row: WorkerRow, { board, intakeBoard }: Handoff): WorkerWorktreeRecord | undefined {
+// An interruption in worktree creation leaves the original reservation without
+// staging anchors. Only the approved, settled pre-submit path may present it to
+// the native owner for a dead-PID and zero-matching-card check. No path is used
+// here as proof of checkout ownership or authority to clean up the directory.
+function interruptedReservation(worker: WorkerWorktreeRecord) {
+  const cause: unknown = worker.admissionFailure;
+  return worker.staged === undefined && worker.dispatch === "unsubmitted" && worker.preparation === "interrupted" &&
+    worker.retention === "unverified" && worker.projectReadiness === undefined && worker.preparedBrief === undefined &&
+    worker.adoption === undefined && worker.native === undefined && worker.result === undefined &&
+    worker.resumeReview === undefined && worker.mergedRelease === undefined && (cause === undefined || cause === "checkout");
+}
+
+function scopedWorker(database: DatabaseSync, row: WorkerRow, { board, intakeBoard }: Handoff, preSubmit = false): WorkerWorktreeRecord | undefined {
   const worker = JSON.parse(row.payload) as WorkerWorktreeRecord;
   const { source } = worker;
   if (worker.schemaVersion !== 1 || worker.id !== `worker_${hash([row.request_id, row.session_id])}` || worker.id !== row.id ||
@@ -83,7 +95,8 @@ function scopedWorker(database: DatabaseSync, row: WorkerRow, { board, intakeBoa
       source.worktreeRoot !== join(source.workspaceRoot, "praxis", "worktrees") ||
       worker.branch !== `praxis/worker/${worker.id.slice(7)}` || worker.board !== board ||
       !isAbsolute(source.workspaceRoot) || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(worker.assignee) ||
-      !digest.test(worker.scopeDigest) || !worker.staged?.rootAnchor || !worker.staged.gitAnchor ||
+      !digest.test(worker.scopeDigest) || (!(worker.staged?.rootAnchor && worker.staged.gitAnchor) &&
+        !(preSubmit && interruptedReservation(worker))) ||
       !["active", "review", "unpublished", "modified", "unverified"].includes(worker.retention)) return;
   if (!database.prepare(`SELECT 1 FROM workspace_checkout c JOIN workspace_registry w ON w.id=c.workspace_id
     WHERE c.workspace_id=? AND c.repository_id=? AND c.id=? AND c.path=? AND c.repository_anchor=?
@@ -105,7 +118,7 @@ function scopedWorker(database: DatabaseSync, row: WorkerRow, { board, intakeBoa
         adoption.operation !== worker.id || !digest.test(adoption.digest) || adoption.approval !== worker.scopeDigest ||
         adoption.card !== held.card || adoption.card !== worker.native?.taskId || adoption.intakeKey !== held.intakeKey ||
         !/^intake_[a-f0-9-]{36}$/.test(adoption.intakeKey) || adoption.branch !== worker.branch ||
-        !/^[a-f0-9]{16}:[a-f0-9]{32}$/.test(adoption.checkoutIdentity) || adoption.checkoutIdentity !== worker.staged.ownerIdentity) return;
+        !/^[a-f0-9]{16}:[a-f0-9]{32}$/.test(adoption.checkoutIdentity) || adoption.checkoutIdentity !== worker.staged?.ownerIdentity) return;
     const receipts = database.prepare(`SELECT id,workspace,confirmed,json_extract(payload,'$.workspaceId') AS source_workspace
       FROM ticket_intakes WHERE board=? AND native_id=? LIMIT 2`).all(intakeBoard, adoption.card);
     if (receipts.length !== 1 || receipts[0].id !== adoption.intakeKey || receipts[0].workspace !== source.workspaceId ||
@@ -141,7 +154,7 @@ function preSubmitCandidate(database: DatabaseSync, row: Record<string, unknown>
       settlement?.type !== "action_lifecycle" || settlement.transition.stage !== "settlement" ||
       settlement.transition.value.outcome !== "uncertain") return;
   const workerRow = database.prepare("SELECT * FROM worker_worktree WHERE request_id=?").get(decision.requestId) as WorkerRow | undefined;
-  const worker = workerRow && scopedWorker(database, workerRow, handoff);
+  const worker = workerRow && scopedWorker(database, workerRow, handoff, true);
   if (!worker || worker.taskId !== request.details.action.target.id ||
       (evaluation.transition.value.sessionId !== undefined && evaluation.transition.value.sessionId !== worker.sessionId) ||
       worker.scopeDigest !== decision.transition.value.scopeDigest || worker.dispatch !== "unsubmitted" ||

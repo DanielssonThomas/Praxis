@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { join, relative, sep } from "node:path";
 import type { EventId, SessionId, TaskId, WorkspaceId } from "@praxis/contracts";
-import { inspectNativeWorktrees } from "@praxis/hermes-runtime";
+import { inspectNativeWorktrees, matchesSettledReview } from "@praxis/hermes-runtime";
 import type { NativeWorktreeObservation } from "@praxis/hermes-runtime";
 import { workerDispatchScope } from "@praxis/state";
 import type { OperationalStore } from "@praxis/state";
@@ -17,6 +17,29 @@ export const cardStatus = z.enum(["triage", "todo", "ready", "running", "schedul
 
 function fingerprint(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+export function reportedWorkerReview(store: OperationalStore, record: Worktree,
+  live?: NativeWorktreeObservation): WorkspaceWorkerAction["reviewVerdict"] {
+  const unknown = { availability: "unavailable" } as const;
+  if (!live?.workerSettled || !live.runId || !["done", "archived"].includes(live.status) ||
+      live.outcome !== "completed" || record.native?.taskId !== live.taskId ||
+      record.native.runId !== live.runId || record.dispatch !== "settled" || record.retention === "unverified") return unknown;
+  const reports = store.workerReviewsFor(record.sessionId, Number(live.runId));
+  const report = reports[0];
+  const details = report?.details;
+  if (reports.length !== 1 || report?.subject.kind !== "session" || report.subject.id !== record.sessionId ||
+      details?.type !== "worker_report" || !details.reviewVerdict || !details.reviewScope) return unknown;
+  const proof = details.reviewScope;
+  const managed = store.managerDelegations.request(record.requestId);
+  if (!managed || managed.workspaceId !== store.workspaces.snapshot().selected?.id ||
+      managed.sessionId !== record.sessionId || managed.taskId !== record.taskId ||
+      managed.workspaceId !== record.source.workspaceId || managed.profile.name !== record.assignee ||
+      managed.repositoryId !== record.source.repositoryId || managed.checkoutId !== record.source.checkoutId ||
+      details.actorId !== "principal_managed_" + managed.profile.identity ||
+      proof.workspaceId !== managed.workspaceId || proof.requestId !== record.requestId ||
+      proof.workerId !== record.id || !matchesSettledReview(live, proof)) return unknown;
+  return { availability: "reported", verdict: details.reviewVerdict, runId: live.runId };
 }
 
 function recordedApproval(store: OperationalStore, requestId: EventId, taskId: TaskId) {
@@ -372,6 +395,7 @@ export function inspectWorkspaceWorker(store: OperationalStore, board: Board, se
   const observed = runtime(board, current, live);
   const overview = summary(store, current, observed);
   currentAction.verification = overview.verification;
+  currentAction.reviewVerdict = reportedWorkerReview(store, record, live);
   return { ...overview, workspaceId: selected.id, workload: store.workerWorktrees.workload(record, live),
     assignment: { requestId: record.requestId, approvalId, approvalState, approvalRecordedAt,
       ownerBinding: current.currentOwner ? "current" : "previous_verified",

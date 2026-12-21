@@ -9,6 +9,7 @@ pub(crate) mod kanban;
 pub(crate) mod local_host;
 pub(crate) mod manager;
 pub(crate) mod manager_briefing;
+pub(crate) mod mcp_clients;
 pub(crate) mod overview;
 pub(crate) mod project_knowledge;
 pub(crate) mod provider_investigation;

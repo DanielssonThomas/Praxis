@@ -122,15 +122,32 @@ export class TicketIntakeLedger {
 
   /** Resolve ownership only; do not read another workspace's intake payload. */
   forecastScope(intakeBoard: string, worktreeBoard: string, cardId: string, selected: string | undefined) {
-    const receipts = this.db.prepare('SELECT workspace, confirmed FROM ticket_intakes WHERE board=? AND native_id=?').all(intakeBoard, cardId);
-    if (receipts.some(r => r.confirmed !== 1)) return 'outside';
-    // Managed worktree storage is initialized lazily and older intake databases may not contain it.
-    const managed = this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='worker_worktree'").get()
-      ? this.db.prepare(`SELECT json_extract(payload,'$.source.workspaceId') AS workspace FROM worker_worktree
-        WHERE json_extract(payload,'$.board')=? AND json_extract(payload,'$.native.taskId')=?`).all(worktreeBoard, cardId) : [];
-    const owners = new Set([...receipts, ...managed].map(row => row.workspace));
-    if (!owners.size) return 'unbound';
-    return selected && owners.size === 1 && owners.has(selected) ? 'selected' : 'outside';
+    return this.forecastScopes(intakeBoard, worktreeBoard, [cardId], selected).get(cardId)!;
+  }
+
+  /** Match only the requested keys. Project ownership facts without materializing task payloads. */
+  forecastScopes(intakeBoard: string, worktreeBoard: string, cardIds: string[], selected: string | undefined) {
+    const scopes = new Map<string, "unbound" | "selected" | "outside">();
+    for (const id of cardIds) scopes.set(id, "unbound");
+    if (!scopes.size) return scopes;
+    const keys = JSON.stringify([...scopes.keys()]);
+    const observe = (id: string, owned: boolean) => {
+      if (scopes.has(id) && scopes.get(id) !== "outside") scopes.set(id, owned ? "selected" : "outside");
+    };
+    for (const row of this.db.prepare(`SELECT native_id, workspace, confirmed FROM ticket_intakes
+      WHERE board=? AND native_id IN (SELECT value FROM json_each(?))`).iterate(intakeBoard, keys)) {
+      observe(String(row.native_id), row.confirmed === 1 && !!selected && row.workspace === selected);
+    }
+    // Older stores may not have initialized managed worktrees.
+    if (this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='worker_worktree'").get()) {
+      for (const row of this.db.prepare(`SELECT json_extract(payload,'$.native.taskId') AS card,
+          json_extract(payload,'$.source.workspaceId') AS workspace FROM worker_worktree
+          WHERE json_extract(payload,'$.board')=?
+          AND json_extract(payload,'$.native.taskId') IN (SELECT value FROM json_each(?))`).iterate(worktreeBoard, keys)) {
+        observe(String(row.card), !!selected && row.workspace === selected);
+      }
+    }
+    return scopes;
   }
 
   reserve(board: string, request: TicketIntakeRequest, proof?: JiraImportProof) {
