@@ -113,6 +113,52 @@ async function fixture(t, tool) {
   return { base, workspace, cache, checkout, count: () => downloads, npmrc, lockName, lock, projectManifest };
 }
 
+test("a slow install can use the remaining parent budget instead of stopping at 95 seconds", { timeout: 25_000 }, async t => {
+  const { workspace, checkout } = await fixture(t, "npm");
+  const path = await checkout("slow-worker");
+  const deadline = AbortSignal.timeout.bind(AbortSignal);
+  let installing = false;
+  const limits = [];
+  t.mock.method(AbortSignal, "timeout", ms => {
+    if (installing) limits.push(ms);
+    return deadline(ms);
+  });
+  const result = await prepareProject({ checkout: path, workspace, revision, mode: "compatible_downloads" },
+    async () => {}, state => { installing = state.phases.some(p => p.id === "install" && p.status === "running"); });
+  assert.equal(result.status, "prepared");
+  assert.ok(limits.some(ms => ms > 95_000 && ms <= 220_000), "The installation uses the remaining preparation time.");
+});
+
+test("an expired installation never completes preparation or publishes its cache", { timeout: 25_000 }, async t => {
+  const { workspace, checkout, cache } = await fixture(t, "npm");
+  const path = await checkout("expired-worker");
+  const now = performance.now.bind(performance);
+  let expired = false;
+  t.mock.method(performance, "now", () => now() + (expired ? 221_000 : 0));
+  const result = await prepareProject({ checkout: path, workspace, revision, mode: "compatible_downloads" },
+    async () => {}, state => { if (state.phases.some(p => p.id === "install" && p.status === "completed")) expired = true; });
+  assert.equal(result.status, "failed");
+  assert.equal(result.detail, "The project preparation reached its deadline.");
+  const entries = await readdir(join(cache, "project-preparation-v1"), { recursive: true });
+  assert.equal(entries.some(item => item.endsWith("receipt.json")), false);
+});
+
+test("tool budget expiration retains unverified scratch and identifies the interrupted phase", { timeout: 25_000 }, async t => {
+  const { workspace, checkout, cache } = await fixture(t, "npm");
+  const path = await checkout("stopped-worker");
+  const deadline = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, "timeout", () => deadline(1));
+  const result = await prepareProject({ checkout: path, workspace, revision, mode: "compatible_downloads" },
+    async () => {}, () => {});
+  assert.equal(result.status, "interrupted");
+  assert.match(result.detail, /timed out.*process family.*unverified/i);
+  assert.ok(result.phases.some(p => p.id === "install" && p.status === "failed"));
+  assert.ok((await readdir(cache)).some(name => name.startsWith("prepare-env-")));
+  const entries = await readdir(join(cache, "project-preparation-v1"), { recursive: true });
+  assert.ok(entries.some(item => item.endsWith("interrupted.json")));
+  assert.equal(entries.some(item => item.endsWith("receipt.json")), false);
+});
+
 test("an exhausted preparation budget is typed, bounded and cleans preparation scratch", { timeout: 25_000 }, async t => {
   const { workspace, cache, checkout, projectManifest } = await fixture(t, "npm");
   const manifest = { ...projectManifest, scripts: { ...projectManifest.scripts, start: "node start.cjs" },
@@ -464,7 +510,7 @@ test("a timed-out cache tool retains its private staging and never publishes it"
   await assert.rejects(withDownloadStore(cache, key, async (downloads) => {
     await writeFile(join(downloads, "partial"), "retain for ownership verification");
     return runTool("-e", ["setInterval(() => {}, 1000)"], base, {}, 150);
-  }), /process family/);
+  }), error => error.constructor.name === "PreparationToolTimeout" && /process family/i.test(error.message));
   const ownership = join(cache, "project-preparation-v1");
   const staged = (await readdir(ownership)).find((name) => name.startsWith("private-"));
   assert.ok(staged);

@@ -69,11 +69,16 @@ export class ManagerConversation {
         JOIN foreground_turn_scopes s ON s.profile=t.profile AND s.turn_id=t.turn_id
         WHERE t.profile=? AND t.session_id=? AND t.turn_id=? AND s.generation=?`)
         .get(this.profile, sessionId, turnId, generation) as TurnRow | undefined;
-      if (row) return { assignment: assignmentFor(row), settled: Boolean(row.settled) };
+      if (!row) return;
+      const fingerprint = db.prepare("SELECT fingerprint FROM foreground_submissions WHERE profile=? AND turn_id=?")
+        .get(this.profile, turnId)?.fingerprint as string | undefined;
+      return { assignment: assignmentFor(row), settled: Boolean(row.settled), promptDigest: row.prompt_digest, fingerprint };
     });
   }
 
-  beginTurn(sessionId: string, turnId: string, prompt: string, briefing?: BriefingActivityScope, generation?: string): ManagerTurn {
+  beginTurn(
+    sessionId: string, turnId: string, prompt: string, briefing?: BriefingActivityScope, generation?: string, requireReceipt = false,
+  ): ManagerTurn {
     const digest = createHash("sha256").update(prompt).digest("hex");
     return this.write((db) => {
       if (this.pendingReplacement(db)) return { kind: "busy" };
@@ -88,6 +93,10 @@ export class ManagerConversation {
         const assignment = assignmentFor(known);
         if (assignment) return { kind: "ready", assignment };
         if (known.settled) return { kind: "stale" };
+        // A dropped foreground response is not proof that the original POST failed. Workspace
+        // initialization has its own replay contract and does not carry a foreground generation.
+        if (requireReceipt || db.prepare("SELECT 1 FROM foreground_submissions WHERE profile=? AND turn_id=?")
+            .get(this.profile, turnId)) return { kind: "unconfirmed" };
         // Count each attempt before it can start so a refusal can release only its own reservation.
         db.prepare("UPDATE foreground_turns SET unanswered_attempts = unanswered_attempts + 1 WHERE profile = ? AND turn_id = ?")
           .run(this.profile, turnId);
@@ -139,11 +148,28 @@ export class ManagerConversation {
     });
   }
 
-  recordRun(turnId: string, assignment: HermesAssignment, briefing?: BriefingActivityScope, now = Date.now()): void {
+  stageSubmission(sessionId: string, turnId: string, generation: string, fingerprint: string): void {
+    this.write(db => {
+      if (this.sessionId(db) !== sessionId || this.pendingReplacement(db) ||
+          !/^[a-f0-9]{64}$/.test(fingerprint)) throw new Error("Cannot verify the Manager submission.");
+      const inserted = db.prepare(`INSERT INTO foreground_submissions (profile, turn_id, fingerprint)
+        SELECT t.profile, t.turn_id, ? FROM foreground_turns t
+        JOIN foreground_turn_scopes s ON s.profile=t.profile AND s.turn_id=t.turn_id
+        WHERE t.profile=? AND t.session_id=? AND t.turn_id=? AND s.generation=?
+          AND t.run_id IS NULL AND t.settled=0`).run(fingerprint, this.profile, sessionId, turnId, generation);
+      if (inserted.changes !== 1) throw new Error("This Manager turn cannot be submitted.");
+    });
+  }
+
+  recordRun(turnId: string, assignment: HermesAssignment, briefing?: BriefingActivityScope, now = Date.now(), generation?: string): void {
     this.write((db) => {
-      const updated = db.prepare(
-        "UPDATE foreground_turns SET run_id = ? WHERE profile = ? AND turn_id = ? AND session_id = ?",
-      ).run(assignment.runId, this.profile, turnId, assignment.sessionId);
+      if (assignment.taskId !== taskId || this.sessionId(db) !== assignment.sessionId || this.pendingReplacement(db)) return;
+      if (generation !== undefined && !db.prepare(
+        "SELECT 1 FROM foreground_turn_scopes WHERE profile=? AND turn_id=? AND generation=?",
+      ).get(this.profile, turnId, generation)) return;
+      const updated = db.prepare(`UPDATE foreground_turns SET run_id = ?
+        WHERE profile = ? AND turn_id = ? AND session_id = ? AND settled=0 AND run_id IS NULL`)
+        .run(assignment.runId, this.profile, turnId, assignment.sessionId);
       if (!updated.changes) return;
       this.dropSkillPrompt(db, turnId);
       if (briefing) db.prepare(`
@@ -392,6 +418,7 @@ export class ManagerConversation {
 
   private dropSkillPrompt(db: DatabaseSync, turnId: string): void {
     db.prepare("DELETE FROM foreground_skill_prompts WHERE profile = ? AND turn_id = ?").run(this.profile, turnId);
+    db.prepare("DELETE FROM foreground_submissions WHERE profile = ? AND turn_id = ?").run(this.profile, turnId);
   }
 
   private dropBriefingTurn(db: DatabaseSync, turnId: string): void {
@@ -442,6 +469,10 @@ export class ManagerConversation {
             profile TEXT NOT NULL, turn_id TEXT NOT NULL, generation TEXT NOT NULL,
             PRIMARY KEY (profile, turn_id)
           ) STRICT;
+        CREATE TABLE IF NOT EXISTS foreground_submissions (
+          profile TEXT NOT NULL, turn_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+          PRIMARY KEY (profile, turn_id)
+        ) STRICT;
         CREATE TABLE IF NOT EXISTS foreground_skill_prompts (
           profile TEXT NOT NULL,
           turn_id TEXT NOT NULL,

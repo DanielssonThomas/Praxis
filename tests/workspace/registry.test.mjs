@@ -118,7 +118,7 @@ test("native desktop status admits an established existing checkout while first-
     registerHooks({
       resolve(specifier, context, next) {
         if (!specifier.endsWith("/setup/desktop/setup-runtime.mjs")) return next(specifier, context);
-        const source = "export const restoreDesktopConnection = () => ({ enrollWorkspace: true, ready: async () => true, renderManagerSkill: async () => null });";
+        const source = "export const restoreDesktopConnection = () => ({ enrollWorkspace: true, ready: async () => true, managerRecovery: () => undefined, renderManagerSkill: async () => null });";
         return { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(source) };
       },
     });

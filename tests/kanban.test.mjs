@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -61,6 +62,7 @@ test("list failures are isolated, bounded and redacted without replaying writes"
     if (board === 'invalid') return console.log('fixture secret invalid json');
     if (board === 'schema') return console.log('{}');
     if (board === 'large') return process.stdout.write("x".repeat(4 * 1024 * 1024 + 128));
+    if (board === 'unresponsive') return setTimeout(() => process.exit(1), 20000);
     if (board === 'budget') {
       return setTimeout(() => { console.error('fixture secret'); process.exit(1); }, count === 1 ? 5000 : 10000);
     }
@@ -100,9 +102,46 @@ test("list failures are isolated, bounded and redacted without replaying writes"
   await assert.rejects(reader("write").inspect(nativeId));
   assert.equal(await count("write", "create"), 1);
   assert.equal(await count("write", "show"), 1);
+  // Model the Windows interval between requesting termination and releasing the working directory.
+  const kill = ChildProcess.prototype.kill;
+  let closed = false;
+  let released;
+  let unresponsive;
+  t.mock.method(ChildProcess.prototype, "kill", function (signal) {
+    if (signal === "SIGKILL" && this.spawnargs[0] === process.execPath &&
+        this.spawnargs.slice(1).join(" ") === "kanban --board unresponsive list --json") {
+      unresponsive = this;
+      return false;
+    }
+    if (signal !== "SIGKILL" || this.spawnargs[0] !== process.execPath ||
+        this.spawnargs.slice(1).join(" ") !== "kanban --board budget list --json") {
+      return kill.call(this, signal);
+    }
+    released = once(this, "close").then(() => { closed = true; });
+    setTimeout(() => kill.call(this, signal), 100);
+    return true;
+  });
   const start = performance.now();
-  await safeFailure(reader("budget").list(), /timed out/i);
-  assert.ok(performance.now() - start < 9500, "retry must share the eight-second budget");
+  try {
+    const checks = await Promise.allSettled([
+      safeFailure(reader("budget").list(), /timed out/i).then(() => {
+        assert.ok(released, "the slow child was signalled");
+        assert.ok(closed, "the list reservation must cover the exiting child");
+      }),
+      safeFailure(reader("unresponsive").list(), /check that the process has stopped/i),
+    ]);
+    for (const result of checks) if (result.status === "rejected") throw result.reason;
+    assert.ok(unresponsive, "an unconfirmed termination has bounded cleanup");
+    assert.ok(performance.now() - start < 9500, "retry must share the eight-second budget");
+    assert.equal(await count("unresponsive"), 1);
+  } finally {
+    if (unresponsive && unresponsive.exitCode === null && unresponsive.signalCode === null) {
+      const close = once(unresponsive, "close");
+      kill.call(unresponsive, "SIGKILL");
+      await close;
+    }
+    await released;
+  }
   assert.equal(await count("budget"), 2);
 });
 

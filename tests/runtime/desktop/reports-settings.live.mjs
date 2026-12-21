@@ -136,10 +136,14 @@ test("packaged Settings edits an existing portable file, rejects invalid setting
 
   await setInput(app, "[name=managerProfile]", "INVALID PROFILE");
   await (await app.element(`${portableForm} button[type=submit]`)).click();
-  await app.waitForText(`${portableForm} [role=status]`, /settings.*(valid|check)|Check.*settings/i);
+  await app.waitForText(`${portableForm} [role=status]`, "Check Hermes manager profile.");
   assert.equal((await readSettings(settings)).manager.profile, "existing-manager");
   assert.doesNotMatch(await readFile(settings, "utf8"), /INVALID PROFILE|operatorToken|apiKey/);
-  await app.execute("document.querySelector(arguments[0]).scrollIntoView({block:'nearest'})", `${portableForm} [role=status]`);
+  assert.equal(await app.execute(`
+    const input = document.activeElement;
+    return input?.name === 'managerProfile' && input.getAttribute('aria-invalid') === 'true'
+      && document.getElementById(input.getAttribute('aria-describedby'))?.textContent.includes('lowercase');
+  `), true, "The editor focuses the invalid field and explains the correction.");
   await capture(app, "settings-validation-narrow.png");
 
   await close();

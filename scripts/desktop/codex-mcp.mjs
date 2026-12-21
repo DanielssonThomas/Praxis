@@ -70,7 +70,7 @@ export function operator(port, token, send = fetch, revalidate) {
         if (route === 'activity/decision')
           throw new Failure('Decision outcome unconfirmed. Use activity/inspect with the original requestId. Do not send a second decision.');
         if (route === 'manager/turn' && body?.turnId && !body.intent) {
-          throw new Failure('Manager response unavailable. Use manager_turn_status with the original turn ID before retrying. Outcome unconfirmed.');
+          throw new Failure('Manager response unavailable. Use manager_turn_status with the original turn ID. Do not resubmit the prompt.');
         }
         throw new Failure(route + ' unavailable. Inspect current state before retrying. Outcome unconfirmed.');
       }
@@ -205,7 +205,9 @@ async function snapshot(request) {
 async function follow(request, args) {
   const workspaceId = (await request('workspaces')).selected?.id ?? null;
   const warnings = [];
-  const manager = await request('manager/delegation', { kind: 'list' }).catch(e => { warnings.push(reason(e)); });
+  const manager = await request('manager/delegation', { kind: 'list',
+    ...(args.taskId && workspaceId && { workspaceId, taskId: args.taskId }),
+  }).catch(e => { warnings.push(reason(e)); });
   if (manager && manager.workspaceId !== workspaceId) throw new Failure('Workspace changed during Manager read.');
   const attempts = manager?.requests ?? [];
   if (!manager?.requests) warnings.push('Manager attempts unavailable. Terminal results may be missing.');
@@ -276,7 +278,7 @@ async function follow(request, args) {
       selected.push({ ...receipt(item), source: 'manager', taskId: item.taskId, sessionId: item.sessionId,
         status: item.stage, reason: item.attemptDetail?.slice(0, 900) ?? item.approvalReason?.slice(0, 360) ?? item.result?.detail?.slice(0, 360) });
     }
-    if (!selected.length) warnings.push('Task absent from Overview and recent Manager attempts. Check Activity.');
+    if (!selected.length) warnings.push('Task absent from Overview and individual Manager attempts. Check Activity.');
   }
   return { workspaceId, observedAt: new Date().toISOString(), status: warnings.length ? 'degraded' : 'observed',
     warnings: [...new Set(warnings)], sourceHealth, board: totals, workers: page(selected, args.offset, args.limit),
@@ -455,11 +457,19 @@ export function createServer(require, open = connectDesktop) {
       if (result?.turnId !== args.turnId || !result.status) throw new Failure('No matching Manager turn receipt. Check the original workspace and turn ID.');
       return result;
     });
-  register('workers', 'Refresh the 30 latest individual prepared worker results. Returns workspace, profile, checkouts, request IDs, stages and verification. Filter by exact taskId.',
+  register('workers', 'Refresh the 30 latest individual worker results or look up one exact taskId across the selected workspace. Returns workspace, profile, checkouts, request IDs, stages and verification.',
     { ...pagination, taskId: z.string().optional() }, true, async (request, args) => {
-      const result = await request('manager/delegation', { kind: 'list' });
-      result.coverage = 'Latest 30 individual attempts. A missing match does not prove a task is absent.';
-      if (args.taskId) result.requests = result.requests.filter(r => r.taskId === args.taskId);
+      const workspaceId = args.taskId ? (await request('workspaces')).selected?.id ?? null : undefined;
+      const result = await request('manager/delegation', { kind: 'list',
+        ...(args.taskId && workspaceId && { workspaceId, taskId: args.taskId }),
+      });
+      if (args.taskId) {
+        if (result.workspaceId !== workspaceId) throw new Failure('Workspace changed during Manager read.');
+        await check(request, workspaceId);
+        result.requests = result.requests.filter(r => r.taskId === args.taskId);
+      }
+      result.coverage = args.taskId ? 'Exact individual task in the selected workspace. Check Activity for other work.'
+        : 'Latest 30 individual attempts. Supply taskId to inspect an older individual attempt.';
       return page(result, args.offset, args.limit);
     });
   async function check(request, expected) {

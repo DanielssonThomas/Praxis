@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { link, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,195 @@ import { ManagerConversation } from "../../packages/shell/dist/manager/conversat
 import { startShell, stopProcess } from "../runtime/hermes/fixture.mjs";
 
 const digest = (value) => createHash("sha256").update(value).digest("hex");
+
+test("old receipts need an exact user input and two matching native lookups", async t => {
+  const { HermesRuntime } = await import("@praxis/hermes-runtime");
+  const runtime = new HermesRuntime({ origin: "http://127.0.0.1:33777/p/praxis-manager", apiKey: "local-fixture" });
+  const session = { schemaVersion: 1, id: "session_manager_fixture", taskId: "task_foreground_manager" };
+  const id = await runtime.readTurnSession(session, async value => value);
+  const proof = { promptDigest: digest("Old input") };
+  let lookup = 0, mode = "missing";
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(options.method ?? "GET", "GET");
+    const path = new URL(url).pathname;
+    if (path.endsWith("/messages")) return Response.json({ session_id: id,
+      pagination: { offset: 0, limit: 24, order: "latest", returned: 2 },
+      data: [{ id: 1, role: "assistant", content: "Old input" },
+        { id: 2, role: "user", content: mode === "missing" ? "Old input." : "Old input" }] });
+    if (path.endsWith("/capabilities")) return Response.json({ platform: "hermes-agent",
+      auth: { type: "bearer", required: true }, features: { run_status: true } });
+    assert.ok(path.endsWith("/v1/runs/run_legacy"));
+    return Response.json({ run_id: "run_legacy", session_id: id, status: "completed", output: "Old result" });
+  });
+  const recover = () => runtime.recoverTurn(session, "legacy-1", proof, async query => {
+    assert.equal(query.fingerprint, digest(JSON.stringify({ body: { input: "Old input", session_id: id }, gateway_session_key: "" })));
+    assert.equal(query.idempotencyKey, "praxis-turn-" + digest(id + "\0legacy-1"));
+    lookup++;
+    if (mode === "lost") return;
+    if (mode === "replaced" && lookup === 2) return "run_other";
+    return "run_legacy";
+  });
+  assert.equal(await recover(), undefined);
+  assert.equal(lookup, 0);
+  mode = "lost";
+  assert.equal(await recover(), undefined, "a transcript is not evidence of admission");
+  mode = "replaced";
+  lookup = 0;
+  assert.equal(await recover(), undefined);
+  assert.equal(lookup, 2);
+  mode = "verified";
+  const recovered = await recover();
+  assert.equal(recovered.assignment.runId, "run_legacy");
+  assert.equal(recovered.snapshot.status, "completed");
+});
+
+test("the local Manager receipt lookup requires one matching profile, request, session and run", async t => {
+  const { readNativeTurn } = await import("../../scripts/desktop/setup-manager-receipt.mjs");
+  const home = await realpath(await mkdtemp(join(tmpdir(), "praxis-receipt-")));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const gateway = randomBytes(32).toString("base64url");
+  const query = { profile: "praxis-manager", nativeSession: "praxis-" + digest("session"),
+    idempotencyKey: "praxis-turn-" + digest("key"), fingerprint: digest("request") };
+  const lookup = (change = {}, dedicated = true) => readNativeTurn(home, { ...query, ...change }, gateway, dedicated);
+  assert.equal(lookup(), undefined);
+  const source = join(home, "runs_idempotency.db");
+  const db = new DatabaseSync(source);
+  const run = "run_confirmed";
+  try {
+    db.exec("CREATE TABLE run_idempotency (scope TEXT, idempotency_key TEXT, fingerprint TEXT, run_id TEXT, status_json TEXT)");
+    const add = (profile, runId = run, session = query.nativeSession, owner = runId) =>
+      db.prepare("INSERT INTO run_idempotency VALUES (?,?,?,?,?)")
+        .run(digest(profile + "\0" + gateway), query.idempotencyKey, query.fingerprint, runId,
+          JSON.stringify({ run_id: owner, session_id: session, output: "fixture-private" }));
+    add("foreign");
+    assert.equal(lookup(), undefined);
+    add("default");
+    assert.equal(lookup(), run);
+    assert.equal(lookup({}, false), undefined);
+    assert.equal(lookup({ nativeSession: "praxis-" + digest("other") }), undefined);
+    assert.equal(lookup({ idempotencyKey: "praxis-turn-" + digest("other") }), undefined);
+    assert.equal(lookup({ fingerprint: digest("other") }), undefined);
+    assert.equal(readNativeTurn(home, query, "different-local-gateway", true), undefined);
+    add("praxis-manager", "run_named");
+    assert.equal(lookup({}, false), "run_named");
+    add("default", "run_conflict");
+    assert.equal(lookup(), undefined);
+    db.exec("DELETE FROM run_idempotency");
+    add("default", run, query.nativeSession, "run_different");
+    assert.equal(lookup(), undefined);
+    db.exec("UPDATE run_idempotency SET status_json='invalid'");
+    assert.equal(lookup(), undefined);
+    db.exec("DELETE FROM run_idempotency");
+    add("default");
+    assert.equal(lookup(), run);
+  } finally { db.close(); }
+  await link(source, join(home, "also-linked"));
+  assert.equal(lookup(), undefined);
+});
+
+for (const surface of ["desktop", "operator"]) test("a lost Manager receipt requires exact native admission after a restart on " + surface, async t => {
+  const { managerForegroundFromEnv } = await import("../../packages/shell/dist/manager/foreground.js");
+  const directory = await mkdtemp(join(tmpdir(), "praxis-admission-"));
+  const file = join(directory, "settings.json");
+  const turn = { prompt: "Check progress …", turnId: "unanswered", returnAfterAcceptance: true };
+  const operator = randomBytes(32).toString("base64url");
+  const profile = "praxis-manager";
+  const runId = "run_received";
+  let posts = 0, proof, mode = "missing", workspace = "one";
+  const native = createServer(async (req, res) => {
+    const json = (data, status = 200) => res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(data));
+    if (req.url.endsWith("/v1/capabilities")) return json({
+      platform: "hermes-agent", auth: { type: "bearer", required: true },
+      features: { run_submission: true, run_status: true },
+    });
+    if (req.method === "POST") {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      posts++;
+      if (posts > 1) return json({ run_id: "run_next" }, 202);
+      proof = { profile, nativeSession: body.session_id, idempotencyKey: req.headers["idempotency-key"],
+        fingerprint: digest(JSON.stringify({ body, gateway_session_key: "" })) };
+      return json({}, 202);
+    }
+    if (req.url.endsWith("/v1/runs/" + runId)) {
+      if (mode === "offline") return json({}, 503);
+      if (mode === "changed") workspace = "two";
+      return json({ run_id: mode === "different" ? "run_other" : runId,
+        session_id: mode === "foreign" ? "other" : proof.nativeSession, status: "completed", output: "Verified." });
+    }
+    return json({}, 404);
+  });
+  const shell = createServer((req, res) => host.serve(req, res));
+  t.after(async () => {
+    for (const server of [shell, native]) {
+      server.closeAllConnections();
+      if (server.listening) await new Promise(resolve => server.close(resolve));
+    }
+    await rm(directory, { recursive: true, force: true });
+  });
+  for (const server of [native, shell]) {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+  }
+  const open = () => {
+    const environment = { PRAXIS_OPERATOR_TOKEN_DIGEST: digest(operator), PRAXIS_HERMES_API_KEY: "local-fixture",
+      PRAXIS_HERMES_ORIGIN: "http://127.0.0.1:" + native.address().port + "/p/" + profile };
+    const prior = Object.entries(environment).map(([name]) => [name, process.env[name]]);
+    try {
+      Object.assign(process.env, environment);
+      return managerForegroundFromEnv(file, undefined, undefined, undefined, undefined, undefined, async () => {
+        const binding = workspace;
+        return { binding, verify() { if (workspace !== binding) throw Error("changed"); } };
+      }, undefined, undefined, undefined, async (query) => {
+        if (mode === "missing") return;
+        if (mode === "error") throw Error("private diagnostic");
+        assert.deepEqual(query, proof);
+        return runId;
+      });
+    } finally {
+      for (const [name, value] of prior) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  };
+  let host = open();
+  const origin = "http://127.0.0.1:" + shell.address().port;
+  const post = body => fetch(origin + "/api/manager/turn", { method: "POST",
+    headers: { Origin: origin, Authorization: "Bearer " + operator, "Content-Type": "application/json" },
+    body: JSON.stringify(body) });
+  const inspect = () => post({ kind: "inspect_turn", turnId: turn.turnId });
+  assert.equal((await post(turn)).status, 503);
+  assert.equal(posts, 1);
+  host = open();
+  for (mode of ["missing", "error", "offline", "different", "foreign"]) {
+    const result = await (await inspect()).json();
+    assert.equal(result.status, "unconfirmed");
+    assert.doesNotMatch(JSON.stringify(result), /private|run_received|session_foreground|Check progress/);
+  }
+  assert.equal((await post(turn)).status, 503);
+  assert.equal(posts, 1, "an ambiguous managed turn may only be inspected");
+  mode = "changed";
+  assert.equal((await inspect()).status, 409);
+  assert.equal((await inspect()).status, 409);
+  workspace = "one";
+  mode = "missing";
+  assert.equal((await (await inspect()).json()).status, "unconfirmed");
+  mode = "current";
+  if (surface === "desktop") {
+    const reconnected = await post({ turnId: turn.turnId, prompt: turn.prompt });
+    assert.equal(reconnected.status, 200);
+    assert.match(await reconnected.text(), /Verified/);
+    assert.equal(posts, 1, "desktop reconnect observes the original run");
+  }
+  const result = await (await inspect()).json();
+  assert.equal(result.status, "completed");
+  assert.equal(result.runId, runId);
+  assert.equal(result.output.text, "Verified.");
+  assert.equal((await (await inspect()).json()).runId, runId);
+  assert.equal((await (await post(turn)).json()).runId, runId);
+  assert.equal(posts, 1);
+  assert.equal((await post({ ...turn, turnId: "next" })).status, 202);
+  assert.equal(posts, 2);
+});
 
 test("an unacknowledged skill run retains the same Hermes input after a restart", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "praxis-manager-skill-"));
@@ -314,11 +503,18 @@ test("the local manager route authenticates the operator and durably resets only
 
   const ambiguous = { ...turn, turnId: "uncertain-receipt" };
   nativeSubmission = "ambiguous";
-  assert.equal((await submit(ambiguous)).status, 503);
-  assert.equal((await (await inspectTurn(ambiguous)).json()).status, "unconfirmed");
+  const before = submissions.length;
+  const lost = await submit(ambiguous);
+  assert.equal(lost.status, 503);
+  assert.match((await lost.json()).error, /manager_turn_status.*do not resubmit/i);
+  const missing = await (await inspectTurn(ambiguous)).json();
+  assert.equal(missing.status, "unconfirmed");
+  assert.match(missing.nextAction, /check.*again.*do not resubmit/i);
   assert.equal((await reset()).status, 409);
+  assert.equal((await submit({ ...turn, turnId: "competing" })).status, 423);
   nativeSubmission = "refused";
-  assert.equal((await submit(ambiguous)).status, 503, "A failed retry cannot clear a previously uncertain receipt.");
+  assert.equal((await submit(ambiguous)).status, 503, "a refusal cannot cancel an earlier uncertain receipt");
+  assert.equal(submissions.length, before + 1);
   assert.equal((await reset()).status, 409);
 
   assert.equal(await readFile(authority, "utf8"), grantedState);

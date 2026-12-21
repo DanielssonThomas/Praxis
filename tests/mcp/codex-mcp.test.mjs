@@ -355,7 +355,7 @@ test('a dropped Manager stream explains exact status recovery without leaking th
     throw new Error('transport failed');
   });
   await assert.rejects(request('manager/turn', { prompt: 'private prompt', turnId: 'original' }), error => {
-    assert.match(error.message, /manager_turn_status.*original turn ID/);
+    assert.match(error.message, /manager_turn_status.*original turn ID.*do not resubmit/i);
     assert.doesNotMatch(error.message, /private/);
     return true;
   });
@@ -587,6 +587,32 @@ test('desktop discovery distinguishes missing app, host, listener and timeout wi
       throw Object.assign(new Error('private crash output'), failure);
     }), error => expected.test(error.message) && !error.message.includes('private crash'));
   }
+});
+
+test('targeted follow and workers retain an exact attempt beyond the latest thirty', async t => {
+  const receipt = { requestId: 'earlier', taskId: 'task_old', sessionId: 'session_old', stage: 'uncertain',
+    attemptDetail: 'No worker started. Verify startup and request a new approval.' };
+  const call = await connect(t, async (path, body) => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'manager/delegation') {
+      const match = body.kind === 'list' && body.taskId === receipt.taskId && body.workspaceId === 'w';
+      return { workspaceId: 'w', requests: match ? [receipt] : [] };
+    }
+    if (path === 'kanban') return { selectedWorkspaceId: 'w', tasks: [] };
+    if (path === 'overview?page=1') return { page: { number: 1, count: 1 }, panes: [{
+      task: { id: receipt.taskId }, session: { id: receipt.sessionId }, runtime: { snapshot: { status: 'unknown' } },
+      worktree: { projectReadiness: { status: 'interrupted', detail: 'Old generic detail.' } }
+    }] };
+    throw Error('unexpected');
+  });
+  const read = async (tool, args) => JSON.parse((await call(tool, args)).content[0].text);
+  const target = { taskId: receipt.taskId };
+  const [worker] = (await read('follow', target)).workers.items;
+  assert.equal(worker.requestId, receipt.requestId);
+  assert.equal(worker.sessionId, receipt.sessionId);
+  assert.equal(worker.reason, receipt.attemptDetail);
+  assert.deepEqual((await read('workers', target)).requests.items, [receipt]);
+  assert.deepEqual((await read('workers', {})).requests.items, []);
 });
 
 test('follow retains preparation failure and verification after the pane disappears', async t => {
