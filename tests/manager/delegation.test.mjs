@@ -472,24 +472,35 @@ test("paired live stop requires independent review and a confirmed receipt even 
 });
 
 test("paired live stop covers an adopted ticket and yields an unapproved review to the owner after revocation", async t => {
-  const { f, owner, record, prepare, stops } = await pairedStop(t, 2, true);
+  const { f, owner, reviewer, record, prepare, stops } = await pairedStop(t, 2, true);
   assert.equal(record.adoption.card, record.native.taskId);
   const decision = await prepare();
   assert.equal(f.runtime.stops.runForReview(record, "41"), undefined);
   assert.equal((await f.admin({ ...owner.input, grant: null })).status, 200);
   assert.equal(f.runtime.stops.runForReview(record, "41"), "41");
+  assert.equal((await reviewer.send({ kind: "follow", requestId: decision.requestId })).status, 403);
   await assert.rejects(f.approvals.decide({ requestId: decision.requestId, approvalId: decision.approvalId, decision: "approve" }));
   assert.equal(stops(), 0);
 });
 
 test("paired live stop keeps a sent request reserved when a client loses access", async t => {
-  const { f, owner, reviewer, record, prepare, stops } = await pairedStop(t, 2, true);
+  const { f, owner, reviewer, record, prepare, stops, settle } = await pairedStop(t, 2, true);
   const decision = await prepare();
   await reviewer.send(decision);
   assert.equal(stops(), 1);
   assert.equal((await f.admin({ ...owner.input, grant: null })).status, 200);
   assert.equal(f.runtime.stops.runForReview(record, "41"), undefined);
-  assert.equal((await owner.send({ kind: "follow", requestId: decision.requestId })).status, 403);
+  const follow = { kind: "follow", requestId: decision.requestId };
+  assert.equal((await owner.send(follow)).status, 403);
+  assert.equal((await reviewer.send(follow)).outcome, "stopping");
+  assert.equal((await reviewer.send(decision)).status, 403);
+  settle("confirmed");
+  await reviewer.connect();
+  const receipt = await reviewer.send(follow);
+  assert.equal(receipt.outcome, "confirmed");
+  assert.equal(receipt.retained, true);
+  assert.equal(receipt.approvalId, undefined);
+  assert.equal((await owner.send(follow)).status, 403);
   assert.equal(stops(), 1);
 });
 

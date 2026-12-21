@@ -330,13 +330,20 @@ export async function clientAccess(request: IncomingMessage, { store, dependenci
       const managed = store.managerDelegations.request(applicant.delegationId);
       const current = () => {
         verify("read");
-        if (origin !== applicant.id || !currentPairedReview(store, workspaceId, applicant)) throw denied();
+        if (origin !== applicant.id || managed?.clientRequest?.id !== origin ||
+            managed.clientRequest.version !== applicant.version || managed.workspaceId !== workspaceId) throw denied();
+        if (currentPairedReview(store, workspaceId, applicant)) return true;
+        // An independent reviewer can reconcile a sent stop, never authorize one for a revoked client.
+        if (id === origin || data.kind === "decide") throw denied();
+        verify("approve");
+        return false;
       };
       current();
       if (!managed || stop.workspaceId !== workspaceId || !deps.inspect) throw stale();
       const present = (review: ApprovalActivity) => {
-        current();
+        const active = current();
         const saved = store.workerWorktrees.stopRequest(stop.requestId);
+        if (!active && !saved?.outcome && review.state !== "uncertain" && review.state !== "resolved") throw denied();
         const record = store.workerWorktrees.find(stop.workerId)?.record;
         if (!saved || saved.scopeDigest !== stop.scopeDigest || !record || record.requestId !== applicant.delegationId ||
             record.sessionId !== managed.sessionId || record.taskId !== managed.taskId || record.native?.taskId !== stop.card ||
