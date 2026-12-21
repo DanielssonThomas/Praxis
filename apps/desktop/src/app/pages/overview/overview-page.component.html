@@ -9,9 +9,28 @@
     <nav class="paging" aria-label="Overview pages">
       <button praxisButton type="button" data-page-step="previous" [attr.aria-disabled]="!overview.canStep(-1)"
         (click)="overview.step(-1)">Previous</button>
-      <span aria-live="polite">Page {{ projection.page.number }} {{ overview.unavailable() ? "· partial results" : "of " + projection.page.count }}</span>
+      <span aria-live="polite">
+        @if (overview.loadingPage(); as target) {
+          Loading page {{ target }}…
+        } @else {
+          Page {{ projection.page.number }} {{ overview.unavailable() ? "· partial results" : "of " + projection.page.count }}
+        }
+      </span>
       <button praxisButton type="button" data-page-step="next" [attr.aria-disabled]="!overview.canStep(1)"
         (click)="overview.step(1)">Next</button>
+      @if (overview.showJump()) {
+        <form (submit)="jump($event)">
+          <label for="overview-page">Go to page</label>
+          <input #destination id="overview-page" type="text" inputmode="numeric" autocomplete="off"
+            [readOnly]="!overview.canJump()" [value]="pageNumber()"
+            (input)="pageNumber.set(destination.value); invalidPage.set(false)"
+            [attr.aria-invalid]="invalidPage()" [attr.aria-describedby]="invalidPage() ? 'page-error' : null" />
+          <button praxisButton type="submit" [attr.aria-disabled]="!overview.canJump()">Go</button>
+        </form>
+        @if (invalidPage()) {
+          <span id="page-error" role="alert">Enter a page from 1 to {{ projection.page.count }}.</span>
+        }
+      }
     </nav>
   }
 </header>

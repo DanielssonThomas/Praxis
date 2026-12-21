@@ -36,7 +36,8 @@ export class OverviewService {
   readonly saving = signal(false);
   readonly unlocked = signal(false);
   readonly unlocking = signal(false);
-  readonly paging = signal(false);
+  readonly loadingPage = signal<number | null>(null);
+  readonly paging = computed(() => this.loadingPage() !== null);
   readonly canUnlock = signal(this.native.available);
   readonly status = signal(this.native.available ? "Connecting to Overview…" : "The desktop worker connection is unavailable.");
 
@@ -58,7 +59,7 @@ export class OverviewService {
     // render a cached draft on re-entry before a fresh authorized projection.
     if (!visible && this.drafts().size) {
       ++this.revision;
-      this.paging.set(false);
+      this.loadingPage.set(null);
       this.expanded.set(null);
       this.projection.set(null);
     }
@@ -109,6 +110,19 @@ export class OverviewService {
     }
   }
 
+  readonly showJump = computed(() => (this.projection()?.page.count ?? 0) > 2 && !this.unavailable());
+  readonly canJump = computed(() => this.showJump() && this.unlocked() && !this.unlocking() &&
+    !this.paging() && !this.operations() && this.access.canRead("overview"));
+
+  validPage(number: number): boolean {
+    return Number.isSafeInteger(number) && number >= 1 && number <= (this.projection()?.page.count ?? 0);
+  }
+
+  async goToPage(number: number): Promise<void> {
+    if (!this.canJump() || !this.validPage(number) || number === this.projection()?.page.number) return;
+    await this.navigate(number, this.view());
+  }
+
   canStep(delta: -1 | 1): boolean {
     const page = this.projection()?.page;
     if (!page || this.unlocking() || this.paging() || this.operations() > 0) return false;
@@ -130,12 +144,12 @@ export class OverviewService {
   private async navigate(page: number, view: OverviewView): Promise<void> {
     this.notice.set("");
     const revision = ++this.revision;
-    this.paging.set(true);
+    this.loadingPage.set(page);
     this.expanded.set(null);
     try {
       await this.read(page, revision, view);
     } finally {
-      if (revision === this.revision) this.paging.set(false);
+      if (revision === this.revision) this.loadingPage.set(null);
     }
   }
 
@@ -290,6 +304,6 @@ export class OverviewService {
     this.unlocked.set(false);
     this.projection.set(null);
     this.expanded.set(null);
-    this.paging.set(false);
+    this.loadingPage.set(null);
   }
 }
