@@ -52,6 +52,6 @@ A completed exchange only confirms the supplied outcome. For example, `needs_set
 
 Use the selected workspace for access requests. Before selection, only Setup, recovery and folder selection are available. Accepting a request to unlock a view can use existing device access automatically. When a credential is required, enter it only in Praxis. The requesting client cannot supply an unlock value or receive the session.
 
-If the view already has the requested access, choose **Check current access**. A confirmed match returns `already_open` or `already_locked`. If it does not match, use the local control or decline the request. You can always lock a view locally, even if a review was withdrawn or the host disconnected.
+Opening a lock request never automatically unlocks the selected view. If the view already has the requested access, choose **Check current access**. A confirmed match returns `already_open` or `already_locked`. If it does not match, use the local control or decline the request. You can always lock a view locally, even if a review was withdrawn or the host disconnected.
 
 A presentation check does not grant presentation access. Use the existing scoped presentation tools for a specific offer. Only the desktop can open or dismiss it. After a restart, inspect the original receipt and confirm the current state before repeating an action.
