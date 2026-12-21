@@ -278,6 +278,7 @@ export class OverviewService {
       const workspaceChanged = managed && store.workspaces.snapshot().selected?.id !== selectedWorkspace;
       const counts: Record<OverviewView, number> = { active: 0, attention: 0, history: 0 };
       const filtered: OverviewPane[] = [];
+      const manual: NonNullable<OverviewProjection["manual"]> = [];
       // A reconciled Activity view may report success before a durable settlement.
       // Keep outstanding live actions visible, and use the same recorded evidence as the write.
       let recorded: ApprovalActivity[] | undefined;
@@ -322,6 +323,10 @@ export class OverviewService {
           }
         }
         counts[classification.view]++;
+        if (pane.control.mode === "manual") {
+          manual.push({ sessionId: pane.session.id, page: Math.ceil(counts.attention / paneLimit),
+            ...(pane.control.draftKey && { draftKey: pane.control.draftKey }) });
+        }
         if (classification.view === view) filtered.push({ ...pane, reason: classification.reason });
       });
       if (view === "history") {
@@ -330,7 +335,7 @@ export class OverviewService {
       }
       const count = Math.max(1, Math.ceil(filtered.length / paneLimit));
       const number = Math.min(requestedPage, count);
-      return { panes: filtered.slice((number - 1) * paneLimit, number * paneLimit), association, page: { number, count }, counts,
+      return { panes: filtered.slice((number - 1) * paneLimit, number * paneLimit), association, page: { number, count }, counts, manual,
         sources: { codex: codexSource.availability, worktrees: workspaceChanged ? "unavailable" : worktreeSource.availability,
           observedAt: new Date().toISOString() } };
     }
