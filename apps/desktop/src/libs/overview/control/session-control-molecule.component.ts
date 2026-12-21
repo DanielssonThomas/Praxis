@@ -12,7 +12,7 @@ import { OverviewService } from "../overview.service";
 export class SessionControlMolecule {
   readonly sessionId = input.required<string>();
   readonly control = input.required<SessionControl>();
-  private readonly overview = inject(OverviewService);
+  protected readonly overview = inject(OverviewService);
   protected readonly busy = signal(false);
   protected readonly feedback = signal("");
   protected readonly mode = computed(() => {
@@ -34,7 +34,9 @@ export class SessionControlMolecule {
   protected async send(event: SubmitEvent, field: HTMLTextAreaElement): Promise<void> {
     event.preventDefault();
     const text = field.value.trim();
-    if (text && await this.operate({ operation: "guide", sessionId: this.sessionId(), text })) field.value = "";
+    const draftKey = this.control().draftKey;
+    if (text && await this.operate({ operation: "guide", sessionId: this.sessionId(), text,
+      ...(draftKey && { draftKey }) })) field.value = "";
   }
 
   private async operate(request: SessionControlRequest): Promise<boolean> {
@@ -52,7 +54,7 @@ export class SessionControlMolecule {
           ? "Control returned. Hermes delivered the guidance at a tool boundary."
           : result.data.guidance === "recorded"
             ? "Control returned. Hermes recorded the guidance in the transcript." : "Control returned.");
-      } else this.feedback.set("");
+      } else this.feedback.set("Continue in Needs attention after refresh. Send guidance or return control.");
       return true;
     } catch {
       this.feedback.set("The session control request failed.");

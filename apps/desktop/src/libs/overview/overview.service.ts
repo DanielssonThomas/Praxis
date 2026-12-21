@@ -11,7 +11,13 @@ export class OverviewService {
   private revision = 0;
   private reading = false;
   private readonly operations = signal(0);
+  private readonly drafts = signal(new Map<string, { key: string; text: string }>());
+  readonly controlNotice = signal("");
   readonly projection = signal<OverviewProjection | null>(null);
+  readonly manual = computed(() => {
+    const data = this.projection();
+    return data?.manual?.filter(item => !data.panes.some(pane => pane.session.id === item.sessionId)) ?? [];
+  });
   readonly view = signal<OverviewView>("active");
   readonly views = [
     { id: "active", label: "Active", empty: "No active sessions." },
@@ -48,6 +54,14 @@ export class OverviewService {
 
   visit(visible: boolean): void {
     this.visible.set(visible);
+    // A different workspace may be selected while the page is absent. Do not
+    // render a cached draft on re-entry before a fresh authorized projection.
+    if (!visible && this.drafts().size) {
+      ++this.revision;
+      this.paging.set(false);
+      this.expanded.set(null);
+      this.projection.set(null);
+    }
   }
 
   async unlock(token: string): Promise<void> {
@@ -130,6 +144,34 @@ export class OverviewService {
     this.expanded.update((current) => current === id ? null : id);
   }
 
+  guidance(id: string, key?: string | null): string {
+    const draft = this.drafts().get(id);
+    return key && draft?.key === key ? draft.text : "";
+  }
+
+  editGuidance(id: string, key: string | null | undefined, text: string): void {
+    if (!key || !this.projection()?.panes.some(p => p.session.id === id && p.control.canGuide && p.control.draftKey === key)) return;
+    const drafts = new Map(this.drafts());
+    if (text) drafts.set(id, { key, text });
+    else drafts.delete(id);
+    this.drafts.set(drafts);
+  }
+
+  async openManual(id: string): Promise<boolean> {
+    const location = this.manual().find(item => item.sessionId === id);
+    if (!location || this.unlocking() || this.paging() || this.operations()) return false;
+    await this.navigate(location.page, "attention");
+    if (!this.unlocked() || this.paging()) return false;
+    const exact = this.projection()?.panes.find(p => p.session.id === id && p.control.mode === "manual");
+    if (!exact) {
+      this.controlNotice.set("The manual session moved or is no longer available. Check Needs attention again.");
+      return false;
+    }
+    this.controlNotice.set("");
+    this.expanded.set(id);
+    return true;
+  }
+
   async openReplacement(target: NonNullable<OverviewPane["replacement"]>): Promise<void> {
     if (!this.access.canRead("overview") || this.view() !== "history" || this.paging() || this.operations()) return;
     await this.navigate(target.page, "history");
@@ -180,6 +222,13 @@ export class OverviewService {
     try {
       const result = await this.native.controlSession(request);
       if (result.status === "ok" && revision === this.revision) {
+        this.controlNotice.set(request.operation === "return"
+          ? "Control returned. Check Active for running sessions or History for finished sessions." : "");
+        if (request.operation !== "takeover") {
+          const drafts = new Map(this.drafts());
+          drafts.delete(request.sessionId);
+          this.drafts.set(drafts);
+        }
         this.projection.update((projection) => projection && ({
           ...projection,
           panes: projection.panes.map((pane) => pane.session.id === request.sessionId
@@ -208,6 +257,11 @@ export class OverviewService {
     this.unlocked.set(true);
     this.access.recordOverviewAuthorization(true);
     this.view.set(view);
+    const drafts = this.drafts();
+    if (drafts.size) {
+      const current = new Map(projection.manual?.map(item => [item.sessionId, item.draftKey]));
+      this.drafts.set(new Map([...drafts].filter(([id, draft]) => current.get(id) === draft.key)));
+    }
     this.projection.set(projection);
     if (!projection.panes.some((pane) => pane.session.id === this.expanded())) this.expanded.set(null);
     this.status.set(this.unavailable() || projection.panes.length ? "" : [
@@ -229,6 +283,8 @@ export class OverviewService {
   }
 
   private clearProjection(): void {
+    this.drafts.set(new Map());
+    this.controlNotice.set("");
     this.notice.set("");
     this.view.set("active");
     this.unlocked.set(false);
