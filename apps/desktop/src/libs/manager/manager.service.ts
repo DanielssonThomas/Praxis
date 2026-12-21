@@ -71,7 +71,8 @@ export class ManagerService {
   private readonly usage = signal<UsageMeasurement | null>(null);
   private readonly context = signal<ManagerContext | null>(null);
   readonly composerContext = computed(() => this.unlocked()
-    ? { context: this.context(), usage: this.usage(), skillFailure: this.skillFailure(), skillOperation: this.skillOperation() }
+    ? { context: this.context(), usage: this.usage(), skillFailure: this.skillFailure(), skillOperation: this.skillOperation(),
+        replying: this.active() && this.pending() !== null }
     : null);
   readonly progress = signal<ManagerProgress | null>(null);
   readonly status = signal(this.supported ? "" : "The desktop Manager connection is unavailable.");
@@ -272,7 +273,7 @@ export class ManagerService {
     if (this.resetting) return "Wait for the Manager reset to finish.";
     if (!this.supported) return "The desktop Manager connection is unavailable.";
     if (!this.unlocked()) return "Open Manager before sending.";
-    if (this.pending()) return this.active() ? "Wait for the current turn." : "Reconnect to continue the current turn.";
+    if (this.pending()) return this.active() ? "Message not sent. Your draft is still here." : "Reconnect to continue the current turn.";
     const text = ticketIntent(prompt);
     if (text !== undefined) {
       const workspace = this.verifiedWorkspaceId();
