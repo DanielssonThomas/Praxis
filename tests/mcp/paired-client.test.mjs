@@ -104,6 +104,31 @@ test('paired delegation can discover and correct invalid scope before contacting
   assert.equal(calls.length, 1);
 });
 
+test('paired live question tools bind pagination and answer to one worker run', async t => {
+  const { clientServer } = await paired();
+  const calls = [];
+  const client = await connect(t, clientServer(require, { credential: randomUUID() }, async input => {
+    calls.push(input);
+    return { questions: [] };
+  }));
+  const names = (await client.listTools()).tools.map(x => x.name);
+  assert.ok(names.includes('questions') && names.includes('request_answer'));
+  const target = { workspaceId, requestId: 'event_123', runId: '41' };
+  const page = { ...target, limit: 3, before: 'event_before' };
+  const answer = { ...target, submissionId: randomUUID(), questionId: 'event_456', message: 'Continue.' };
+  const call = (name, args) => client.callTool({ name, arguments: args });
+  for (const change of [{ runId: '0' }, { limit: 21 }, { before: 'wrong' }]) {
+    assert.ok((await call('questions', { ...page, ...change })).isError);
+  }
+  for (const change of [{ questionId: 'wrong' }, { runId: 'wrong' }, { message: ' ' }, { message: ' Changed' }, { actor: 'operator' }]) {
+    assert.ok((await call('request_answer', { ...answer, ...change })).isError);
+  }
+  assert.equal(calls.length, 0);
+  assert.ok(!(await call('questions', page)).isError);
+  assert.ok(!(await call('request_answer', answer)).isError);
+  assert.deepEqual(calls, [{ kind: 'questions', ...page }, { kind: 'request_answer', ...answer }]);
+});
+
 test('paired held ticket discovery validates pagination and forwards only the selected workspace and page', async t => {
   const { clientServer } = await paired();
   const calls = [];

@@ -129,7 +129,7 @@ async function fixture(t, { service = HermesWorktreeService, legacy = false, pro
     changingActiveProfile: (workspaceId, identity) => runtime.changingActiveProfile(workspaceId, identity),
     activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId),
     requestResume: (input, verify) => runtime.requestResume(input, verify),
-    questions: (input, verify) => runtime.operatorQuestions(input, verify),
+    questions: (input, verify, paired) => runtime.operatorQuestions(input, verify, paired),
     reviewHeldTicket: (workspaceId, selection) => runtime.reviewHeldTicket(workspaceId, selection) });
   const approvals = new ApprovalService({ store, loadGrants: async () => grants, runtime: {}, taskDelegation: runtime });
   const server = createServer(async (request, response) => {
@@ -887,14 +887,22 @@ test("paired clients explain unsupported workers and refuse data loss without an
   assert.equal(f.board.submissions.length, 0);
 });
 
-test("a standalone approved worker can receive exactly one reviewed answer to its own live question", async t => {
-  const f = await fixture(t);
+async function liveQuestions(t, paired = false, allowance = 2) {
+  const f = await pairedFixture(t);
   const { workspaceId, board } = f;
   board.intakeBoard = "a".repeat(64);
-  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
-  const { body: { created } } = await f.request(f.payload);
-  const { requestId, sessionId } = created;
-  assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
+  const owner = paired && await f.pair("Assistant", ["read", "execute", "approve"], allowance);
+  const reviewer = paired && await f.pair("Reviewer", ["read", "approve"]);
+  let requestId;
+  if (owner) {
+    requestId = (await owner.send(f.payload)).requestId;
+    const review = await reviewer.send({ kind: "inspect", requestId });
+    assert.equal((await reviewer.send({ kind: "decide", requestId, approvalId: review.approvalId, decision: "approve" })).state, "resolved");
+  } else {
+    requestId = (await f.request(f.payload)).body.created.requestId;
+    assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
+  }
+  const sessionId = f.store.managerDelegations.request(requestId).sessionId;
   const { record } = f.store.workerWorktrees.findRequest(requestId);
   assert.equal(record.adoption, undefined);
   const card = record.native.taskId;
@@ -926,6 +934,12 @@ test("a standalone approved worker can receive exactly one reviewed answer to it
   const report = async args => (await client.callTool({ name: "report_worker", arguments: {
     sessionId, occurredAt: new Date().toISOString(), submissionId: "event_" + randomUUID(), ...args,
   } })).structuredContent;
+  return { f, owner, reviewer, requestId, sessionId, workspaceId, board, card, record, file, report,
+    sends: () => sends, setClaim: value => { claim = value; } };
+}
+
+test("a standalone approved worker can receive exactly one reviewed answer to its own live question", async t => {
+  const { f, workspaceId, requestId, card, report, sends, setClaim } = await liveQuestions(t);
   const { event } = await report({ phase: "question", message: "Proceed with the fixture?" });
   const target = { workspaceId, requestId, runId: "41" };
   const read = async () => (await f.request({ ...target, kind: "questions" })).body.questions;
@@ -936,7 +950,7 @@ test("a standalone approved worker can receive exactly one reviewed answer to it
   assert.equal((await read())[0].reviewRequestId, reply.body.requestId);
   assert.equal((await read())[0].delivery, "unresolved");
   assert.equal((await f.request({ ...input, submissionId: randomUUID() })).status, 409);
-  assert.equal(sends, 0);
+  assert.equal(sends(), 0);
   const review = await f.approvals.inspect(reply.body.requestId);
   assert.equal(review.heldTicket, undefined);
   assert.equal(review.questionReview.nativeId, card);
@@ -961,12 +975,12 @@ test("a standalone approved worker can receive exactly one reviewed answer to it
   assert.equal(older.questions[0].delivery, "worker_acknowledged");
   const pending = await f.request({ ...input, questionId: second.event.id, submissionId: randomUUID() });
   const pendingReview = await f.approvals.inspect(pending.body.requestId);
-  claim = "f".repeat(64);
+  setClaim("f".repeat(64));
   await assert.rejects(f.approvals.decide({ requestId: pendingReview.requestId,
     approvalId: pendingReview.approval.id, decision: "approve" }), { code: "invalidated" });
   assert.deepEqual(await read(), []);
   assert.equal((await f.request(input)).status, 409);
-  claim = "e".repeat(64);
+  setClaim("e".repeat(64));
   const replace = () => f.request({ ...input, questionId: second.event.id, submissionId: randomUUID() });
   const fresh = await replace();
   assert.equal(fresh.status, 200, "a known invalidation before dispatch permits a new review");
@@ -981,7 +995,128 @@ test("a standalone approved worker can receive exactly one reviewed answer to it
   assert.equal((await f.approvals.inspect(afterExpiry.body.requestId)).state, "attention");
   await assert.rejects(f.approvals.decide({ requestId: freshReview.requestId,
     approvalId: freshReview.approval.id, decision: "approve" }), { code: "expired" });
-  assert.equal(sends, 1);
+  assert.equal(sends(), 1);
+});
+
+async function pairedQuestion(t, allowance) {
+  const live = await liveQuestions(t, true, allowance);
+  const { event } = await live.report({ phase: "question", message: "Use the fixture?" });
+  const target = { requestId: live.requestId, runId: "41" };
+  const page = { ...target, kind: "questions" };
+  const answer = { ...target, kind: "request_answer", submissionId: randomUUID(),
+    questionId: event.id, message: "Use the isolated fixture." };
+  return { ...live, event, page, answer };
+}
+
+test("paired live questions bind the exact worker and use one separately reviewed answer", async t => {
+  const { f, owner, reviewer, requestId, page, answer, report, sends, event } = await pairedQuestion(t);
+  const other = await f.pair("Other", ["read", "execute"]);
+  assert.equal((await other.send(page)).status, 403);
+  assert.equal((await reviewer.send(page)).status, 403);
+  assert.equal((await owner.send({ ...page, workspaceId: "workspace_other" })).status, 403);
+  assert.equal((await owner.send({ ...page, runId: "42" })).status, 409);
+  const questions = await owner.send(page);
+  assert.equal(questions.status, 200);
+  assert.equal(questions.questions[0].text, "Use the fixture?");
+  assert.equal(questions.questions[0].questionId, event.id);
+  assert.equal((await owner.send({ ...answer, message: "Use C:/private/data" })).status, 400);
+  assert.equal((await other.send(answer)).status, 403);
+  const receipt = await owner.send(answer);
+  assert.equal(receipt.status, 200);
+  const reviewId = receipt.requestId;
+  assert.notEqual(reviewId, requestId);
+  assert.equal((await owner.send(answer)).requestId, reviewId);
+  assert.equal((await owner.send({ ...answer, message: "Changed answer." })).status, 409);
+  assert.equal((await owner.connect()).client.used, 2);
+  assert.equal((await owner.send(page)).questions[0].reviewRequestId, reviewId);
+  assert.equal((await other.send({ kind: "inspect", requestId: reviewId })).status, 403);
+  const review = await reviewer.send({ kind: "inspect", requestId: reviewId });
+  assert.equal(review.state, "attention");
+  assert.equal(review.requestedBy, owner.client.id);
+  assert.equal(review.delegationId, requestId);
+  assert.equal(review.runId, "41");
+  assert.equal(review.questionId, event.id);
+  assert.equal(review.question, "Use the fixture?");
+  assert.ok(review.text.includes(answer.message));
+  assert.ok((await reviewer.send({ kind: "discover" })).requests.some(r => r.requestId === reviewId));
+  const decide = { kind: "decide", requestId: reviewId, approvalId: review.approvalId, decision: "approve" };
+  assert.equal((await owner.send(decide)).code, "independent_review");
+  assert.equal((await reviewer.send({ ...decide, approvalId: "approval_not_this" })).status, 409);
+  assert.equal(sends(), 0);
+  assert.equal((await reviewer.send(decide)).state, "resolved");
+  await owner.connect();
+  assert.equal((await owner.send({ kind: "follow", requestId: reviewId })).delivery, "queued");
+  assert.equal((await reviewer.send(decide)).status, 409);
+  assert.equal(sends(), 1);
+  await report({ phase: "progress", message: "Read.", replyId: reviewId });
+  assert.equal((await owner.send({ kind: "follow", requestId: reviewId })).delivery, "worker_acknowledged");
+  assert.equal((await owner.send(page)).questions[0].delivery, "worker_acknowledged");
+  assert.equal(f.board.submissions.length, 1);
+  const { audit } = await f.admin({ kind: "list" });
+  assert.equal(audit.filter(a => a.event === "bind" && a.requestId === reviewId).length, 1);
+  assert.doesNotMatch(JSON.stringify(audit), /isolated fixture/);
+});
+
+test("paired live questions fence changes to the applicant grant and isolate denied answers", async t => {
+  const { f, owner, reviewer, answer, page, sends } = await pairedQuestion(t, 3);
+  const first = await owner.send(answer);
+  const requestId = first.requestId;
+  const review = await reviewer.send({ kind: "inspect", requestId });
+  assert.equal((await reviewer.send({ kind: "decide", requestId, approvalId: review.approvalId, decision: "deny" })).state, "denied");
+  assert.equal((await owner.send({ kind: "follow", requestId })).delivery, "unresolved");
+  const second = await owner.send({ ...answer, submissionId: randomUUID(), message: "Use a different fixture." });
+  assert.equal(second.state, "review_requested");
+  assert.notEqual(second.requestId, requestId);
+  const pending = await reviewer.send({ kind: "inspect", requestId: second.requestId });
+  assert.equal(pending.state, "attention");
+  assert.equal((await f.admin(owner.input)).status, 200);
+  assert.equal((await owner.send(page)).status, 403);
+  assert.equal((await reviewer.send({ kind: "decide", requestId: second.requestId,
+    approvalId: pending.approvalId, decision: "approve" })).status, 403);
+  assert.equal(sends(), 0);
+});
+
+for (const mode of ["applicant", "reviewer"]) test("paired live questions recheck " + mode + " at the final send", async t => {
+  const { f, owner, reviewer, answer, sends } = await pairedQuestion(t);
+  const { requestId } = await owner.send(answer);
+  const review = await reviewer.send({ kind: "inspect", requestId });
+  assert.equal(review.state, "attention");
+  const deliver = f.board.triageOwner.appendMessage;
+  let entered = false;
+  f.board.triageOwner.appendMessage = async (...args) => {
+    entered = true;
+    const grant = mode === "reviewer" ? reviewer : owner;
+    assert.equal((await f.admin({ ...grant.input, grant: null })).status, 200);
+    return deliver(...args);
+  };
+  const decision = await reviewer.send({ kind: "decide", requestId, approvalId: review.approvalId, decision: "approve" });
+  assert.ok(entered);
+  assert.equal(sends(), 0);
+  assert.ok(decision.status >= 400 || decision.state === "invalidated");
+});
+
+for (const mode of ["revoke", "claim", "quota", "private"]) test("paired live questions refuse " + mode, async t => {
+  const { f, owner, reviewer, answer, sends, setClaim, report, page } = await pairedQuestion(t, mode === "quota" ? 1 : 2);
+  if (mode === "private") {
+    const { event } = await report({ phase: "question", message: "Use C:/private/file?" });
+    const data = await owner.send(page);
+    assert.ok(data.status >= 400);
+    assert.ok((await owner.send({ ...answer, questionId: event.id })).status >= 400);
+    assert.doesNotMatch(JSON.stringify(data), /private\/file/);
+  } else if (mode === "quota") {
+    assert.equal((await owner.send(answer)).status, 429);
+    assert.equal(f.store.workerWorktrees.latestQuestionReply(answer.questionId), undefined);
+  } else {
+    const { requestId } = await owner.send(answer);
+    const review = await reviewer.send({ kind: "inspect", requestId });
+    assert.equal(review.state, "attention");
+    if (mode === "revoke") await f.admin({ ...owner.input, grant: null });
+    else setClaim("f".repeat(64));
+    const decision = { requestId, approvalId: review.approvalId, decision: "approve" };
+    assert.ok((await reviewer.send({ ...decision, kind: "decide" })).status >= 400);
+    await assert.rejects(f.approvals.decide(decision));
+  }
+  assert.equal(sends(), 0);
 });
 
 test("worker discovery checks selected question grants without reading a worker or dispatching a reply", async t => {

@@ -1,12 +1,15 @@
 import type { TaskDelegation } from "@praxis/approvals";
 import type { WorkspaceId } from "@praxis/contracts";
-import type { WorkerReviewManager, WorkerStopRequest } from "@praxis/state";
+import type { WorkerReviewManager, WorkerStopRequest, WorkerMessageRequest } from "@praxis/state";
 
 export type Request = Parameters<TaskDelegation["preview"]>[0];
 
 export type Scope = Pick<WorkerStopRequest, "workspaceId" | "workerId" | "board" | "card">;
 
 export type ManagerReviewSubmission = { manager: WorkerReviewManager; authorize: () => void };
+
+export type PairedReviewClient = NonNullable<WorkerMessageRequest["client"]>;
+export type PairedReviewSubmission = { client: PairedReviewClient; checkAllowance: () => void };
 
 export type ReviewKind = "message" | "stop" | "question" | "storage";
 

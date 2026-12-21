@@ -619,7 +619,8 @@ export class HermesWorktreeService implements TaskDelegation {
       { stop: stop?.available === true, message: message?.available === true }) };
   }
 
-  async operatorQuestions(input: import("./worker/questions.js").OperatorQuestions, verify: () => void) {
+  async operatorQuestions(input: import("./worker/questions.js").OperatorQuestions, verify: () => void,
+    paired?: import("./worker/models/review-scope.model.js").PairedReviewSubmission) {
     verify();
     if (input.kind === "questions") return this.questions.operatorPage(input);
     const lookup = () => {
@@ -632,7 +633,7 @@ export class HermesWorktreeService implements TaskDelegation {
     };
     const record = lookup();
     if (!record) return;
-    const review = await this.messages.request(record, input.submissionId, input.runId, input.message, lookup, undefined, input.questionId);
+    const review = await this.messages.request(record, input.submissionId, input.runId, input.message, lookup, undefined, input.questionId, paired);
     return { status: "review_requested" as const, requestId: review.requestId,
       nextAction: "Inspect this request in Activity. Review the exact question, answer and active run before deciding." };
   }
@@ -1077,7 +1078,7 @@ export class HermesWorktreeService implements TaskDelegation {
     authorize?.();
     if (request.action.kind === "task.resume") return this.resumes.execute(request, expected);
     if (request.action.kind === "task.stop") return this.stops.execute(request, expected);
-    if (request.action.kind === "task.message") return this.messages.execute(request, expected);
+    if (request.action.kind === "task.message") return this.messages.execute(request, expected, authorize);
     if (request.action.kind === "task.archive") {
       const current = this.archiveBinding(request);
       if (!current || current.archive.scopeDigest !== expected) throw invalidated();
