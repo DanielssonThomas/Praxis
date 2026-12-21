@@ -176,6 +176,14 @@ You can select a current reviewed workflow from the same workspace. Praxis recor
 
 Use **Refresh task results** in Manager. Praxis checks that the exact native owner has settled before inspecting the recorded worktree. On Windows x64, a qualified application check shows its own verification URL, artifacts and cleanup receipt. **Retry verification** checks the same retained run after an interruption or a failure with confirmed resource closure.
 
+If the result says the checkout needs prepared browsers, the application check stopped before launch. **Retry verification** only rechecks the saved run. It does not install dependencies, download browsers or start a worker.
+
+1. Check the original task, native run and source revision in Manager. Keep this checkout and its tracked files unchanged.
+2. Have the operator prepare the locked dependencies and declared Playwright browsers in that same checkout. Use the project's approved package manager and the Praxis preparation process for its worker-local browser copy. A global browser or a copy from another worker cannot establish that receipt.
+3. After preparation succeeds, choose **Retry verification** on the original result. Confirm that the run ID stays the same and review the new application and cleanup status.
+
+For future assignments, select **Reuse compatible downloads with the same package manager** before approval to run preparation automatically. Changing this setting leaves existing checkouts unchanged.
+
 Archive the completed task in Hermes after reviewing its result, then refresh Manager. Praxis evaluates checkout cleanup after observing archive and release for the exact run. Modified, unpublished or unverified work stays available.
 
 For a committed result, review the merge in the destination repository and make its exact commit and destination ref available in the registered local repository. Open the archived ticket in Kanban, select **Release the merged checkout**, and confirm the full merge SHA and destination ref for that exact run. Praxis verifies that the two-parent merge includes the verified Worker commit as its second parent, preserves a complete Worker HEAD history, and is still present on the specified destination. A squash, rebase, altered checkout, incomplete history, or unconfirmed merge leaves the checkout retained. The ticket keeps its verification, archive and checkout release receipts.

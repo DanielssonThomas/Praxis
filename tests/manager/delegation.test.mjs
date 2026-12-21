@@ -5720,11 +5720,20 @@ test("native done needs exact owner settlement and preserves dirty approved work
   ]) {
     const state = f.store.workerWorktrees.findRequest(requestId);
     assert.ok(f.store.workerWorktrees.advance(state, { result: { ...settled.result, application } }));
-    assert.equal((await f.request({ kind: "list", workspaceId: f.workspaceId })).body.requests[0].result.retryAvailable, false);
+    const refused = (await f.request({ kind: "list", workspaceId: f.workspaceId })).body.requests[0].result;
+    assert.equal(refused.retryAvailable, false);
+    assert.doesNotMatch(refused.detail, /prepare.*browsers.*retry verification/i);
     assert.equal((await f.request(retry)).status, 409);
   }
-  assert.ok(f.store.workerWorktrees.advance(f.store.workerWorktrees.findRequest(requestId), { result: { ...settled.result, application: browserFailure } }));
-  assert.equal((await f.request({ kind: "list", workspaceId: f.workspaceId })).body.requests[0].result.retryAvailable, true);
+  assert.ok(f.store.workerWorktrees.advance(f.store.workerWorktrees.findRequest(requestId), {
+    result: { ...settled.result, detail: browserFailure.detail, application: browserFailure },
+  }));
+  const unavailable = (await f.request({ kind: "list", workspaceId: f.workspaceId })).body.requests[0].result;
+  assert.equal(unavailable.retryAvailable, true);
+  assert.match(unavailable.detail, /on demand.*prepare.*dependencies.*browsers.*same checkout.*retry verification/i);
+  assert.match(unavailable.detail, /does not install.*start.*worker/i);
+  assert.equal(unavailable.application.detail, browserFailure.detail, "preserve the original prelaunch receipt");
+  assert.doesNotMatch(unavailable.detail, /marker.txt|[a-f0-9]{64}/);
   assert.equal((await f.request({ ...retry, runId: "12" })).status, 409);
   const otherWorkspace = await f.addWorkspace("Wrong retry workspace");
   assert.equal((await f.request({ ...retry, workspaceId: otherWorkspace })).status, 409);

@@ -489,6 +489,14 @@ function summarize(delegation: ManagedDelegation, store: OperationalStore, datab
     : native?.retention === "unverified" ? "unverified" : native?.native?.status ?? native?.dispatch ?? "pending_approval";
   const result = native?.result && native.native?.runId === native.result.runId && (stage === "done" || stage === "archived")
     ? native.result : undefined;
+  const retryAvailable = canRetryVerification(result) && native?.retention !== "removed" && native?.retention !== "removing";
+  const browserHelp = retryAvailable && result?.status === "review_required" &&
+    result.application?.status === "unavailable" && result.application.detail === missingPreparedBrowsers &&
+    result.detail === missingPreparedBrowsers
+    ? (native?.projectReadiness?.mode === "on_demand" ? "Project setup was on demand. " : "") +
+      "Prepare the locked dependencies and compatible Playwright browsers in this same checkout first. " +
+      "Then choose Retry verification for this run. Retry does not install dependencies or start another worker."
+    : undefined;
   const interruptedInstall = native?.projectReadiness?.status === "interrupted" && !native.projectReadiness.application &&
     native.projectReadiness.phases.some(p => p.id === "install" && p.status === "failed");
   const unverifiedPreparation = (native?.admissionFailure === "checkout" || interruptedInstall) &&
@@ -507,7 +515,7 @@ function summarize(delegation: ManagedDelegation, store: OperationalStore, datab
     ...(!released && (stage === "triage" || stage === "blocked") && native?.resumeReview && native.native?.runId === native.resumeReview.runId &&
       { resumeReview: native.resumeReview }),
     ...(result && { result: {
-      ...result, retryAvailable: canRetryVerification(result) && native?.retention !== "removed" && native?.retention !== "removing",
+      ...result, retryAvailable, ...(browserHelp && { detail: browserHelp }),
     } }),
     ...(approvalReason && { approvalReason }),
     ...(workflow && { workflow: { ...workflow, explicitSelectors: currentWorkflow ? workflow.explicitSelectors : [],
