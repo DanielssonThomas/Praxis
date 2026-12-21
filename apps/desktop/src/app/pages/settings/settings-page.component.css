@@ -18,3 +18,4 @@ header p { margin: 0.3rem 0 0; }
 }
 .appearance p { margin: 0; }
 .appearance p:empty { display: none; }
+.client-settings { margin-block: 1.25rem; justify-items: start; }

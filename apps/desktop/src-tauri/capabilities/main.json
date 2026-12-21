@@ -18,6 +18,7 @@
     "allow-inspect-activity", "allow-decide-activity",
     "allow-observe-read",
     "allow-exchange-desktop-presentation", "allow-review-desktop-request",
+    "allow-review-mcp-clients",
     "allow-kanban-list", "allow-kanban-unlock", "allow-kanban-lock",
     "allow-kanban-link-issue", "allow-kanban-open-issue",
     "allow-kanban-import-preview", "allow-kanban-intake", "allow-kanban-save-forecast",
