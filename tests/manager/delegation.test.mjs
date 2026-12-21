@@ -747,6 +747,53 @@ test("paired clients explain unsupported workers and refuse data loss without an
   assert.equal(f.board.submissions.length, 0);
 });
 
+test("paired in-flight follow denies a revoked grant without affecting another client", { timeout: 30_000 }, async t => {
+  const f = await pairedFixture(t);
+  const alice = await f.pair("Planner", ["read", "execute"]);
+  const bob = await f.pair("Reviewer", ["read", "approve"]);
+  const { requestId } = await alice.send(f.payload);
+  const { approvalId } = await bob.send({ kind: "inspect", requestId });
+  assert.equal((await bob.send({ kind: "decide", requestId, approvalId, decision: "approve" })).state, "resolved");
+  f.board.observed = { taskId: "t_abcdef01", status: "blocked", outcome: "failed", runId: "81",
+    workerSettled: true, release: false, summary: "Verification requires input." };
+  const follow = { kind: "follow", requestId };
+  const before = await bob.send(follow);
+  assert.equal(before.status, 200);
+  assert.equal(before.stage, "blocked");
+
+  let entered, release;
+  const paused = new Promise(resolve => { entered = resolve; });
+  const latch = new Promise(resolve => { release = resolve; });
+  const refresh = f.runtime.refreshManaged.bind(f.runtime);
+  f.runtime.refreshManaged = async (...args) => {
+    const result = await refresh(...args);
+    entered();
+    await latch;
+    return result;
+  };
+  const pending = alice.send(follow);
+  try {
+    await paused;
+    const revoked = await f.admin({ ...alice.input, grant: null });
+    assert.equal(revoked.status, 200);
+    assert.equal(revoked.client.status, "revoked");
+  } finally {
+    release();
+  }
+  const denied = await pending;
+  assert.equal(denied.status, 403);
+  assert.doesNotMatch(JSON.stringify(denied), /Verification requires input|t_abcdef01|marker\.txt/);
+  for (const key of ["stage", "worker", "workerBrief", "scope", "sessionId", "requestId"]) {
+    assert.equal(denied[key], undefined);
+  }
+  const stillAllowed = await bob.send(follow);
+  assert.equal(stillAllowed.status, 200);
+  assert.equal(stillAllowed.stage, "blocked");
+  assert.match(stillAllowed.reason, /input/);
+  const { audit } = await f.admin({ kind: "list" });
+  assert.doesNotMatch(JSON.stringify(audit), /Planner|Reviewer|Fixture|marker|bearer|digest|credential|token/i);
+});
+
 test("a standalone approved worker can receive exactly one reviewed answer to its own live question", async t => {
   const f = await fixture(t);
   const { workspaceId, board } = f;
