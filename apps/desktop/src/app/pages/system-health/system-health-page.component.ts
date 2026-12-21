@@ -5,7 +5,7 @@ import { DesktopBridge } from "../../native/desktop-bridge.service";
 import { HostLaunchService } from "../../native/host-launch.service";
 import { ButtonAtom } from "../../../libs/ui/button";
 
-import { features, states, unverified, workspaceCheckUnavailable, type Health } from "../../../libs/system-health";
+import { boardCheckUnavailable, features, states, unverified, workspaceCheckUnavailable, type Health } from "../../../libs/system-health";
 import type { HermesRecoveryStatus } from "../../../generated/desktop-ipc";
 
 @Component({
@@ -23,12 +23,19 @@ export class SystemHealthPage {
   protected readonly result = signal("");
   protected readonly recovery = signal<HermesRecoveryStatus>("unavailable");
   protected readonly recoveryBusy = signal(false);
-  protected readonly rows = computed(() => this.snapshot()?.checks.map(check => ({
-    ...check, ...features[check.id], ...(check.state === "unverified" && unverified[check.id]),
-    ...(check.state === "unavailable" && ["workers", "repositories", "worktrees", "approvals"].includes(check.id)
-      && workspaceCheckUnavailable),
-    status: states[check.state],
-  })) ?? []);
+  protected readonly rows = computed(() => {
+    const checks = this.snapshot()?.checks ?? [];
+    const boards = checks.filter(check => check.id === "board");
+    const boardReady = boards.length === 1 && boards[0].state === "ready";
+    return checks.map(check => ({
+      ...check, ...features[check.id], ...(check.state === "unverified" && unverified[check.id]),
+      ...(check.state === "unavailable" && ["workers", "repositories", "worktrees", "approvals"].includes(check.id)
+        && workspaceCheckUnavailable),
+      ...(check.id === "worktrees" && !boardReady && ["unverified", "unavailable"].includes(check.state)
+        && boardCheckUnavailable),
+      status: states[check.state],
+    }));
+  });
   protected readonly available = this.desktop.available;
   protected readonly canRetry = this.host.canRetry;
   protected readonly time = signal(Math.floor(Date.now() / 1000));

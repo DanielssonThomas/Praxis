@@ -20,6 +20,11 @@ export const unverified: Partial<Record<Check["id"], { impact: string; action: s
     action: "Review the repository and checkout selected for the assignment in Manager." },
 };
 
+export const boardCheckUnavailable = {
+  impact: "Praxis could not confirm Kanban board access or worktree creation.",
+  action: "Check the selected workspace and Kanban board, then choose Run checks.",
+};
+
 export const workspaceCheckUnavailable = {
   impact: "Praxis could not confirm availability for this workspace.",
   action: "Check the selected workspace and choose Run checks before changing settings.",
