@@ -97,6 +97,7 @@ pub(crate) fn registry() -> Builder<Wry> {
             jira_investigation::decide_jira_investigation,
             jira_investigation::revoke_jira_investigation,
             jira_investigation::run_jira_investigation,
+            update::check_desktop_update,
             update::update_desktop,
         ])
         .error_handling(ErrorHandlingMode::Result)

@@ -14,7 +14,7 @@ import { OperationalStore } from '@praxis/state';
 import { createServer as operatorServer, operator } from '../../scripts/desktop/codex-mcp.mjs';
 
 const workspaceId = 'workspace_native_review';
-const actions = ["host_diagnostics","export_system_health","retry_host","setup_environment","inspect_setup","pick_hermes_worker_destination","hermes_recovery","apply_setup","setup_model_catalog","test_setup_connection","setup_codex_sign_in","open_setup_provider_page"];
+const actions = ["host_diagnostics","export_system_health","check_desktop_update","update_desktop","export_report","retry_host","setup_environment","inspect_setup","pick_hermes_worker_destination","hermes_recovery","apply_setup","setup_model_catalog","test_setup_connection","setup_codex_sign_in","open_setup_provider_page"];
 const selected = { workspaceId, action: 'inspect_setup', submissionId: randomUUID() };
 
 async function fixture(t) {
@@ -99,6 +99,69 @@ test('native review survives disconnect and a restarted store without running a 
   assert.deepEqual(await call(submit), finished);
   await assert.rejects(f.owner(claim), /409/);
   assert.deepEqual((await f.owner({ kind: 'list' })).items, []);
+});
+
+const preview = { installedVersion: "0.1.1-preview.8.1", executableSha256: "1".repeat(64), state: "available",
+  target: { version: "0.1.1-preview.9.1", revision: "a".repeat(40), installerSha256: "2".repeat(64) } };
+
+test('only the desktop can pin an exact update for consent, with fresh checks required across disconnects', async t => {
+  const f = await fixture(t);
+  const target = { ...selected, action: 'update_desktop' };
+  const submit = { ...target, kind: 'request' };
+  const status = () => f.send({ ...target, kind: 'status' });
+  await assert.rejects(f.send({ ...submit, update: preview }), /400/);
+  assert.match((await f.send(submit)).nextAction, /install.*desktop/i);
+  const claim = { kind: 'begin', ...target, claimId: randomUUID() };
+  for (const update of [undefined, { ...preview, url: 'private' }, { ...preview, state: 'current' },
+    { ...preview, target: { ...preview.target, revision: 'private' } },
+    { ...preview, target: { ...preview.target, installerSha256: 'xyz' } }]) {
+    await assert.rejects(f.owner({ ...claim, update }), /400/);
+  }
+  assert.deepEqual((await f.owner({ ...claim, update: preview })).update, preview);
+  f.restart();
+  const running = await status();
+  assert.equal(running.status, 'running');
+  assert.match(running.nextAction, /check_desktop_update/);
+  assert.deepEqual(running.update, preview);
+  await assert.rejects(f.owner({ ...claim, update: preview }), /409/);
+  for (const outcome of ['installed', 'current', 'saved']) {
+    await assert.rejects(f.owner({ ...claim, kind: 'finish', outcome }), /400/);
+  }
+  const attempt = { ...claim, kind: 'finish', outcome: 'installer_started' };
+  const started = await f.owner(attempt);
+  assert.equal(started.outcome, 'installer_started');
+  assert.match(started.nextAction, /check_desktop_update/);
+  assert.deepEqual(await f.owner(attempt), started);
+  f.restart();
+  assert.deepEqual(await f.send(submit), started);
+  const check = { ...target, submissionId: randomUUID(), action: 'check_desktop_update' };
+  const fresh = { installedVersion: preview.target.version, executableSha256: '9'.repeat(64), state: 'current', target: null };
+  await f.send({ ...check, kind: 'request' });
+  const read = { ...check, claimId: randomUUID() };
+  await f.owner({ ...read, kind: 'begin', update: fresh });
+  await assert.rejects(f.owner({ ...read, kind: 'finish', outcome: 'available' }), /400/);
+  const observed = await f.owner({ ...read, kind: 'finish', outcome: 'current' });
+  assert.deepEqual(observed.update, fresh);
+  assert.notDeepEqual(observed.update, (await status()).update);
+});
+
+test('a verification refusal, an expired update and a report download cannot claim completion of an install or save', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const f = await fixture(t);
+  for (const mode of ['verification_failed', 'expired', 'download_requested']) {
+    const report = mode === 'download_requested';
+    const target = { ...selected, submissionId: randomUUID(), action: report ? 'export_report' : 'update_desktop' };
+    const claim = { ...target, claimId: randomUUID() };
+    await f.send({ ...target, kind: 'request' });
+    await f.owner({ ...claim, kind: 'begin', ...(!report && { update: preview }) });
+    if (mode === 'expired') now += 31 * 60_000;
+    if (report) await assert.rejects(f.owner({ ...claim, kind: 'finish', outcome: 'saved' }), /400/);
+    const result = await f.owner({ ...claim, kind: 'finish', outcome: mode === 'expired' ? 'installer_started' : mode });
+    assert.equal(result.status, report ? 'completed' : mode === 'expired' ? 'interrupted' : 'failed');
+    assert.match(result.nextAction, report ? /download/i : /check_desktop_update|verification/i);
+    assert.doesNotMatch(JSON.stringify(result), /private|installed successfully/);
+  }
 });
 
 async function localReview(t, action, recover) {
@@ -243,7 +306,8 @@ test('scope, cancellation and expiry remain conservative when an operator or nat
     const request = { ...submit, action, submissionId: randomUUID() };
     assert.equal((await f.send(request)).status, 'pending');
     assert.equal((await f.send({ ...request, kind: 'cancel' })).status, 'cancelled');
-    await assert.rejects(f.owner({ ...request, kind: 'begin', claimId: randomUUID() }), /409/);
+    const review = action.endsWith('desktop_update') || action === 'update_desktop' ? { update: preview } : {};
+    await assert.rejects(f.owner({ ...request, kind: 'begin', claimId: randomUUID(), ...review }), /409/);
   }
   await f.send(submit);
   f.select('workspace_other');

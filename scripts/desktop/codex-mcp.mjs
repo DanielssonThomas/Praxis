@@ -415,7 +415,8 @@ export function createServer(require, open = connectDesktop) {
   const localKey = randomBytes(32);
   register('desktop_request', 'Request local desktop review or inspect or cancel it. Supply the selected workspace (null before selection), action and one stable UUID. Keep files, sign-in and choices on the desktop. Navigation or host closure alone cannot confirm completion.',
     { workspaceId: workspaceId.nullable(), submissionId: z.uuid(), kind: z.enum(['request', 'status', 'cancel']),
-      action: z.enum(['host_diagnostics', 'export_system_health', 'retry_host', 'setup_environment', 'inspect_setup',
+      action: z.enum(['host_diagnostics', 'export_system_health', 'export_report', 'check_desktop_update', 'update_desktop',
+        'retry_host', 'setup_environment', 'inspect_setup',
         'pick_hermes_worker_destination', 'hermes_recovery', 'apply_setup', 'setup_model_catalog',
         'test_setup_connection', 'setup_codex_sign_in', 'open_setup_provider_page']) },
     false, async (request, args) => {

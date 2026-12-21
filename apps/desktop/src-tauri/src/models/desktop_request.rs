@@ -1,3 +1,4 @@
+use crate::models::update::DesktopUpdateInspection;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -6,6 +7,9 @@ use specta::Type;
 pub(crate) enum DesktopAction {
     HostDiagnostics,
     ExportSystemHealth,
+    ExportReport,
+    CheckDesktopUpdate,
+    UpdateDesktop,
     RetryHost,
     SetupEnvironment,
     InspectSetup,
@@ -37,6 +41,8 @@ pub(crate) enum DesktopRequestReview {
         workspace_id: Option<String>,
         action: DesktopAction,
         claim_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        update: Option<DesktopUpdateInspection>,
     },
     Finish {
         submission_id: String,
@@ -58,6 +64,7 @@ pub(crate) struct DesktopRequestReceipt {
     expires_at: f64,
     status: String,
     outcome: Option<String>,
+    update: Option<DesktopUpdateInspection>,
     next_action: String,
 }
 
