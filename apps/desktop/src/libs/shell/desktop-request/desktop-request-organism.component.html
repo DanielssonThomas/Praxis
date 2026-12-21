@@ -40,6 +40,9 @@
   <div class="notice">
     <span role="status">{{ notice }}</span>
     <button type="button" (click)="review.refresh(true)">{{ review.queueOffline() ? "Retry request check" : "Refresh" }}</button>
+    @if (showHealth()) {
+      <button type="button" [disabled]="disabled() || review.busy()" (click)="openHealth()">Open System health</button>
+    }
     <button type="button" (click)="review.dismiss()">Dismiss</button>
   </div>
 }

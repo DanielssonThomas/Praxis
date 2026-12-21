@@ -7,7 +7,7 @@ const same = (a: Receipt, b: Claim | Receipt) => a.submissionId === b.submission
 const recoveryUnavailable = "Sign-in status unavailable. Check the original attempt in Setup, then choose Refresh.";
 const queueLocked = "Desktop requests are locked. In Settings, choose Manage workspaces and open workspace preferences. Then refresh.";
 const queueDenied = "Desktop request access was refused. Check operator access in Settings under Manage workspaces, then retry.";
-const queueUnavailable = "Desktop requests unavailable. Try again or open System health if this continues.";
+const queueUnavailable = "Pending request list unavailable. Retry checks the list without running any requests.";
 const expiredClaim = "The desktop request expired. Check the original action in the desktop before doing anything again.";
 
 export class DesktopReview {

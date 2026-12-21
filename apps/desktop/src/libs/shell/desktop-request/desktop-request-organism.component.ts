@@ -57,6 +57,11 @@ export class DesktopRequestOrganism {
   protected readonly item = computed(() => this.review.selection() ?? this.review.pending()[0]);
   protected readonly info = instructions;
   readonly disabled = input(false);
+  protected readonly showHealth = computed(() => this.review.queueOffline() && this.navigation.view().id !== "health");
+
+  protected openHealth() {
+    if (this.showHealth() && !this.disabled() && !this.review.busy()) void this.navigation.navigate("health");
+  }
 
   constructor() {
     if (!this.desktop.available) return;
