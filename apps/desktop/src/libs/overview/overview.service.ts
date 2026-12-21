@@ -9,6 +9,8 @@ export class OverviewService {
   private readonly access = inject(WorkspaceOperatorService);
   private readonly visible = signal(false);
   private revision = 0;
+  private navigation?: { page: number; view: OverviewView; verify: () => Promise<boolean> };
+  private pageAccess?: () => Promise<boolean>;
   private reading = false;
   private readonly operations = signal(0);
   private readonly drafts = signal(new Map<string, { key: string; text: string }>());
@@ -44,19 +46,32 @@ export class OverviewService {
     this.access.connect("overview", {
       read: () => this.refresh(),
       unlock: () => this.unlocked() ? this.refresh() : this.unlock(""),
-      disconnect: () => {
+      disconnect: hostFailed => {
+        // A poll can discover the interruption just after the requested page arrived.
+        const loaded = this.projection();
+        if (!this.navigation && loaded && this.pageAccess && this.visible() && !this.operations()) {
+          this.navigation = { page: loaded.page.number, view: this.view(), verify: this.pageAccess };
+        }
         ++this.revision;
+        this.unlocking.set(false);
         this.clearProjection();
-        this.status.set("The desktop worker connection is unavailable.");
+        this.canUnlock.set(true);
+        this.status.set(hostFailed
+          ? "Praxis lost the local host connection. Check System health before reopening Overview."
+          : "Praxis could not confirm automatic Overview access. Check System health or use an operator token.");
       },
     }, this.visible);
   }
 
   visit(visible: boolean): void {
     this.visible.set(visible);
+    if (!visible && this.access.managedReady()) {
+      this.navigation = undefined;
+      this.pageAccess = undefined;
+    }
     // A different workspace may be selected while the page is absent. Do not
     // render a cached draft on re-entry before a fresh authorized projection.
-    if (!visible && this.drafts().size) {
+    if (!visible && (this.drafts().size || this.paging())) {
       ++this.revision;
       this.paging.set(false);
       this.expanded.set(null);
@@ -67,22 +82,30 @@ export class OverviewService {
   async unlock(token: string): Promise<void> {
     if (this.unlocking()) return;
     this.unlocking.set(true);
+    if (token) this.navigation = undefined;
     this.access.beginUnlock("overview", token);
     const revision = ++this.revision;
     try {
       const result = await this.native.unlockOverview(token);
       if (revision !== this.revision) return;
       if (result.status === "error") this.failure(result.error);
-      else if (this.access.acceptUnlock("overview", token)) this.accept(result.data, "active");
+      else if (this.access.acceptUnlock("overview", token)) {
+        if (this.navigation) await this.recoverNavigation(revision);
+        else this.accept(result.data, "active");
+      }
     } catch {
       if (revision === this.revision) this.failure(undefined);
     } finally {
-      this.unlocking.set(false);
+      if (revision === this.revision) {
+        this.navigation = undefined;
+        this.unlocking.set(false);
+      }
     }
   }
 
   async lock(): Promise<void> {
     if (this.unlocking()) return;
+    this.navigation = undefined;
     this.access.lock("overview");
     this.unlocking.set(true);
     ++this.revision;
@@ -130,12 +153,17 @@ export class OverviewService {
   private async navigate(page: number, view: OverviewView): Promise<void> {
     this.notice.set("");
     const revision = ++this.revision;
+    const verify = this.access.captureOverviewWorkspace();
+    this.navigation = verify ? { page, view, verify } : undefined;
     this.paging.set(true);
     this.expanded.set(null);
     try {
       await this.read(page, revision, view);
     } finally {
-      if (revision === this.revision) this.paging.set(false);
+      if (revision === this.revision) {
+        this.navigation = undefined;
+        this.paging.set(false);
+      }
     }
   }
 
@@ -241,21 +269,52 @@ export class OverviewService {
     }
   }
 
-  private async read(page: number, revision: number, view = this.view()): Promise<void> {
-    try {
-      const result = await this.native.readOverview(page, view);
-      if (revision !== this.revision || !this.access.canRead("overview")) return;
-      if (result.status === "error") this.failure(result.error);
-      else this.accept(result.data, view);
-    } catch {
-      if (revision === this.revision) this.failure(undefined);
+  private async recoverNavigation(revision: number): Promise<void> {
+    const target = this.navigation;
+    if (!target || revision !== this.revision) return;
+    // Consume this request once. Never retain a projection, draft, control or
+    // write for replay. Only a new, authorized read can restore the page.
+    this.navigation = undefined;
+    this.clearProjection();
+    this.canUnlock.set(false);
+    this.status.set("Checking the selected workspace before reloading Overview…");
+    const verified = async () => {
+      const current = await target.verify();
+      if (revision !== this.revision || !this.visible()) return false;
+      if (!current) {
+        this.canUnlock.set(true);
+        this.status.set("Praxis could not verify the same workspace. Check the selection in Setup, then reopen Overview.");
+      }
+      return current;
+    };
+    if (!await verified() || revision !== this.revision) return;
+    const result = await this.native.readOverview(target.page, target.view).catch(() => undefined);
+    if (revision !== this.revision) return;
+    if (result?.status === "error" && result.error.code !== "unavailable") {
+      this.canUnlock.set(true);
+      this.failure(result.error);
+      return;
     }
+    if (!await verified() || revision !== this.revision) return;
+    this.canUnlock.set(true);
+    if (result?.status === "ok") this.accept(result.data, target.view);
+    else this.status.set("Praxis could not load this Overview page after trying again. Open System health to check the connection.");
+  }
+
+  private async read(page: number, revision: number, view = this.view()): Promise<void> {
+    const result = await this.native.readOverview(page, view).catch(() => undefined);
+    if (revision !== this.revision || !this.access.canRead("overview")) return;
+    if (result?.status === "ok") this.accept(result.data, view);
+    else if (this.navigation && (!result || result.error.code === "unavailable")) await this.recoverNavigation(revision);
+    else this.failure(result?.error);
   }
 
   private accept(projection: OverviewProjection, view: OverviewView): void {
     if (this.projection()?.page.number !== projection.page.number) this.expanded.set(null);
+    this.canUnlock.set(true);
     this.unlocked.set(true);
     this.access.recordOverviewAuthorization(true);
+    this.pageAccess = this.access.captureOverviewWorkspace();
     this.view.set(view);
     const drafts = this.drafts();
     if (drafts.size) {
@@ -283,6 +342,7 @@ export class OverviewService {
   }
 
   private clearProjection(): void {
+    this.pageAccess = undefined;
     this.drafts.set(new Map());
     this.controlNotice.set("");
     this.notice.set("");
