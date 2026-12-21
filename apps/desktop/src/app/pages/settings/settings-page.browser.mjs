@@ -33,7 +33,8 @@ function installSettingsFixture() {
           return args.theme;
         case "save_settings": {
           const settings = args.settings;
-          if (settings.manager.profile === "INVALID PROFILE") {
+          window.saveAttempts = (window.saveAttempts ?? 0) + 1;
+          if (window.rejectSave || settings.manager.profile === "INVALID PROFILE") {
             throw { code: "invalid_input", message: "Check the portable settings values." };
           }
           window.settingsFixture = structuredClone(settings);
@@ -366,11 +367,60 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
 
     await profile.fill("INVALID PROFILE");
     await save.press("Enter");
-    await status.getByText("Check the portable settings values.").waitFor();
+    await status.getByText("Check Hermes manager profile.").waitFor();
     assert.equal(await status.evaluate(inWorkspace), true);
+    assert.equal(await profile.evaluate(inWorkspace), true);
+    assert.equal(await profile.evaluate(node => node === document.activeElement), true);
+    assert.equal(await profile.getAttribute("aria-invalid"), "true");
+    assert.equal(await form.getByRole("textbox", { name: "Hermes manager profile", exact: true }).count(), 1);
+    const help = form.locator("#settings-correction");
+    assert.equal(await profile.getAttribute("aria-describedby"), "settings-correction");
+    assert.match(await help.innerText(), /lowercase.*hyphen/i);
     assert.equal(await profile.inputValue(), "INVALID PROFILE");
     assert.equal(await page.evaluate(() => window.settingsFixture.manager.profile), "portable-manager");
+    assert.equal(await page.evaluate(() => window.saveAttempts), 1);
     await capture(page, "settings-invalid-" + viewport.width);
+    await profile.fill("still invalid");
+    await form.locator("[name=managerProfile][aria-invalid=true]").waitFor();
+    assert.match(await help.innerText(), /lowercase/);
+    await profile.fill("valid-again");
+    await help.waitFor({ state: "hidden" });
+    for (const [name, invalid, correction, pattern] of [
+      ["profiles", "profile_ok, one..two", "one, two", /lowercase/i],
+      ["profiles", Array(21).fill("a").join(","), "one, two", /20/],
+      ["managerModel", "invalid value", "valid:model", /model/i],
+      ["workerModel", "/invalid", "worker/model", /model/i],
+      ["maxTaskTokens", "1.5", "12", /whole number/i],
+      ["maxTaskTokens", "0", "12", /whole number/i],
+      ["maxTaskUsd", "-2", "0.5", /zero/i],
+    ]) {
+      const field = form.locator("[name=" + name + "]");
+      await field.fill(invalid);
+      await save.press("Enter");
+      await form.locator("[name=" + name + "][aria-invalid=true]").waitFor();
+      assert.equal(await field.evaluate(node => node === document.activeElement), true);
+      assert.equal(await field.evaluate(inWorkspace), true);
+      assert.match(await help.innerText(), pattern);
+      assert.equal(await page.evaluate(() => window.saveAttempts), 1);
+      if (name === "maxTaskTokens") {
+        await field.fill("-1");
+        await form.locator("[name=maxTaskTokens][aria-invalid=true]").waitFor();
+        assert.match(await help.innerText(), /whole number/);
+      }
+      await field.fill(correction);
+      await help.waitFor({ state: "hidden" });
+    }
+    await save.press("Enter");
+    await status.getByText("Settings saved.").waitFor();
+    assert.equal(await page.evaluate(() => window.saveAttempts), 2);
+    assert.equal(await page.evaluate(() => window.settingsFixture.manager.profile), "valid-again");
+    assert.deepEqual(await page.evaluate(() => window.settingsFixture.budgets), { maxTaskTokens: 12, maxTaskUsd: 0.5 });
+    await page.evaluate(() => { window.rejectSave = true; });
+    await profile.fill("unsupported-build");
+    await save.press("Enter");
+    await status.getByText("Check the portable settings values.").waitFor();
+    assert.equal(await profile.inputValue(), "unsupported-build");
+    assert.equal(await page.evaluate(() => window.settingsFixture.manager.profile), "valid-again");
   });
 }
 

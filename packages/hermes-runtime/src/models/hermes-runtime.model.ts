@@ -3,6 +3,10 @@ import type { RunActions } from "../run-actions.js";
 
 export type Capability = { available: true } | { available: false; reason: string };
 
+export type ReadHermesTurnReceipt = (query: {
+  profile: string; nativeSession: string; idempotencyKey: string; fingerprint: string;
+}) => Promise<string | undefined>;
+
 export interface HermesCapabilities {
   submission: Capability;
   inspection: Capability;

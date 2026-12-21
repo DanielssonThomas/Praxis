@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { setImmediate as yieldToHost } from "node:timers/promises";
 import {
   approvalIdSchema,
   approvalSchema,
@@ -138,11 +139,19 @@ export class ApprovalService {
 
   async list(): Promise<ApprovalActivity[]> {
     const grants = await this.#grants();
-    const requests = await Promise.all(this.#store.eventsOfKind("action.requested")
-      .filter((event) => event.details?.type === "action_request")
-      .map(readRequest)
-      .filter((request) => this.#visible(request))
-      .map((request) => this.#present(request, this.#activity(request, grants))));
+    const events = this.#store.eventsOfKind("action.requested");
+    const requests: ApprovalActivity[] = [];
+    // Display and visibility checks can both run synchronous database reads.
+    // Yield to the host between groups so a pending Manager probe can finish.
+    const batchSize = 8;
+    for (let offset = 0; offset < events.length; offset += batchSize) {
+      if (offset > 0) await yieldToHost();
+      const batch = events.slice(offset, offset + batchSize)
+        .filter(event => event.details?.type === "action_request")
+        .map(readRequest)
+        .filter(request => this.#visible(request));
+      requests.push(...await Promise.all(batch.map(request => this.#present(request, this.#activity(request, grants)))));
+    }
     const escalations: ApprovalActivity[] = this.#store.eventsOfKind("management.escalated").flatMap(({ id, details }) =>
       details?.type === "management_escalation" ? [{
         requestId: id, actorId: details.actorId, action: details.action, state: "escalated", reason: details.reason,

@@ -1,24 +1,42 @@
-<form aria-label="Portable settings" (submit)="submit($event)" novalidate>
+<form aria-label="Portable settings" (submit)="submit($event)" (input)="edit($event)" novalidate>
   <div class="settings-panels">
     <fieldset [disabled]="busy()">
       <legend>Policy</legend>
       <label class="check"><input type="checkbox" name="axiomEnabled" [checked]="settings().policy.axiomEnabled"> Enable Axiom</label>
-      <label class="field">
-        Axiom profiles
-        <input type="text" name="profiles" [value]="settings().policy.profiles.join(', ')" placeholder="Comma-separated profile names">
-      </label>
+      <div class="field">
+        <label for="setting-profiles">Axiom profiles</label>
+        <input id="setting-profiles" type="text" name="profiles"
+          [attr.aria-invalid]="correction()?.name === 'profiles' ? 'true' : null"
+          [attr.aria-describedby]="correction()?.name === 'profiles' ? 'settings-correction' : null"
+          [value]="settings().policy.profiles.join(', ')" placeholder="Comma-separated profile names">
+        @if (correction()?.name === 'profiles') {
+          <span id="settings-correction">{{ correction()?.help }}</span>
+        }
+      </div>
     </fieldset>
     <fieldset [disabled]="busy()">
       <legend>Manager and worker</legend>
       <div class="paired-fields">
-        <label class="field">
-          Hermes manager profile
-          <input type="text" name="managerProfile" required maxlength="80" [value]="settings().manager.profile">
-        </label>
-        <label class="field">
-          Manager model
-          <input type="text" name="managerModel" maxlength="120" [value]="settings().manager.model ?? ''" placeholder="Runtime default">
-        </label>
+        <div class="field">
+          <label for="setting-managerProfile">Hermes manager profile</label>
+          <input id="setting-managerProfile" type="text" name="managerProfile"
+            [attr.aria-invalid]="correction()?.name === 'managerProfile' ? 'true' : null"
+            [attr.aria-describedby]="correction()?.name === 'managerProfile' ? 'settings-correction' : null"
+            required maxlength="80" [value]="settings().manager.profile">
+          @if (correction()?.name === 'managerProfile') {
+            <span id="settings-correction">{{ correction()?.help }}</span>
+          }
+        </div>
+        <div class="field">
+          <label for="setting-managerModel">Manager model</label>
+          <input id="setting-managerModel" type="text" name="managerModel"
+            [attr.aria-invalid]="correction()?.name === 'managerModel' ? 'true' : null"
+            [attr.aria-describedby]="correction()?.name === 'managerModel' ? 'settings-correction' : null"
+            maxlength="120" [value]="settings().manager.model ?? ''" placeholder="Runtime default">
+          @if (correction()?.name === 'managerModel') {
+            <span id="settings-correction">{{ correction()?.help }}</span>
+          }
+        </div>
         <label class="field">
           Worker runtime
           <select name="workerRuntime" [value]="settings().worker.runtime">
@@ -27,23 +45,41 @@
             <option value="hermes">Hermes</option>
           </select>
         </label>
-        <label class="field">
-          Worker model
-          <input type="text" name="workerModel" maxlength="120" [value]="settings().worker.model ?? ''" placeholder="Runtime default">
-        </label>
+        <div class="field">
+          <label for="setting-workerModel">Worker model</label>
+          <input id="setting-workerModel" type="text" name="workerModel"
+            [attr.aria-invalid]="correction()?.name === 'workerModel' ? 'true' : null"
+            [attr.aria-describedby]="correction()?.name === 'workerModel' ? 'settings-correction' : null"
+            maxlength="120" [value]="settings().worker.model ?? ''" placeholder="Runtime default">
+          @if (correction()?.name === 'workerModel') {
+            <span id="settings-correction">{{ correction()?.help }}</span>
+          }
+        </div>
       </div>
     </fieldset>
     <fieldset [disabled]="busy()">
       <legend>Task budgets</legend>
       <div class="paired-fields">
-        <label class="field">
-          Maximum task tokens
-          <input type="number" name="maxTaskTokens" min="1" step="1" [value]="settings().budgets.maxTaskTokens ?? ''" placeholder="No cap">
-        </label>
-        <label class="field">
-          Maximum task cost in USD
-          <input type="number" name="maxTaskUsd" min="0" step="any" [value]="settings().budgets.maxTaskUsd ?? ''" placeholder="No cap">
-        </label>
+        <div class="field">
+          <label for="setting-maxTaskTokens">Maximum task tokens</label>
+          <input id="setting-maxTaskTokens" type="number" name="maxTaskTokens"
+            [attr.aria-invalid]="correction()?.name === 'maxTaskTokens' ? 'true' : null"
+            [attr.aria-describedby]="correction()?.name === 'maxTaskTokens' ? 'settings-correction' : null"
+            min="1" step="1" [value]="settings().budgets.maxTaskTokens ?? ''" placeholder="No cap">
+          @if (correction()?.name === 'maxTaskTokens') {
+            <span id="settings-correction">{{ correction()?.help }}</span>
+          }
+        </div>
+        <div class="field">
+          <label for="setting-maxTaskUsd">Maximum task cost in USD</label>
+          <input id="setting-maxTaskUsd" type="number" name="maxTaskUsd"
+            [attr.aria-invalid]="correction()?.name === 'maxTaskUsd' ? 'true' : null"
+            [attr.aria-describedby]="correction()?.name === 'maxTaskUsd' ? 'settings-correction' : null"
+            min="0" step="any" [value]="settings().budgets.maxTaskUsd ?? ''" placeholder="No cap">
+          @if (correction()?.name === 'maxTaskUsd') {
+            <span id="settings-correction">{{ correction()?.help }}</span>
+          }
+        </div>
       </div>
     </fieldset>
     <fieldset class="toggle-panel" [disabled]="busy()">
@@ -56,7 +92,13 @@
     </fieldset>
   </div>
   <div class="save-bar">
-    <p role="status">{{ feedback() }}</p>
+    <p role="status">
+      @if (correction(); as issue) {
+        <strong>Check {{ issue.label }}.</strong>
+      } @else if (!edited()) {
+        {{ feedback() }}
+      }
+    </p>
     <button praxisButton type="submit" [disabled]="busy()">Save settings</button>
   </div>
 </form>
