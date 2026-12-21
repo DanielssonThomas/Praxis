@@ -156,6 +156,10 @@ function healthCheck({ id, state, checkedAt, observedAt }) {
     if (id === 'repositories') return { ...check, evidence: 'More than 24 checkouts exceed the inspection limit.',
       nextAction: 'Review the registered repository and checkout selected for this assignment.' };
   }
+  if (state === 'unavailable' && ['workers', 'repositories', 'worktrees', 'approvals'].includes(id)) {
+    return { ...check, evidence: 'Praxis could not confirm availability for this workspace.',
+      nextAction: 'Check the selected workspace and refresh state before changing any settings.' };
+  }
   if (state === 'unavailable' && id === 'manager') return { ...check,
     evidence: 'The host could not confirm Manager connectivity during this check.',
     nextAction: 'Recheck the Manager connection and inspect existing turns before retrying.' };
