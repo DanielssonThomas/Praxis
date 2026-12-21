@@ -23,6 +23,8 @@ const ownerInput = z.discriminatedUnion("kind", [
 ]);
 const accessInput = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("pair"), name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,63}$/), requested: permissions }),
+  z.strictObject({ kind: z.literal("desktop_request"), ...selected, operation: z.enum(["request", "status", "cancel"]),
+    action: z.string().min(1).max(64), submissionId: z.uuid() }),
   z.strictObject({ kind: z.enum(["discover", "audit"]), ...selected }),
   z.strictObject({ kind: z.literal("held_tickets"), ...selected, offset: z.int().min(0).max(1_000_000).default(0),
     limit: z.int().min(1).max(25).default(10) }),
@@ -263,6 +265,20 @@ export async function clientAccess(request: IncomingMessage, { store, dependenci
     }
     if (!parsed.success || parsed.data.kind === "pair") throw bad();
     const data = parsed.data;
+    if (data.kind === "desktop_request") {
+      verify("read");
+      verify("execute");
+      const { operation: kind, action, submissionId } = data;
+      const result = store.desktopRequests.exchange({ kind, workspaceId, action, submissionId }, workspaceId, id, false, version);
+      if (result.kind === "denied") throw denied();
+      if (result.kind === "invalid") throw bad();
+      if (result.kind === "full" || result.kind === "quota")
+        throw new ClientAccessError(429, "limit", "review", "No more desktop requests can be opened.",
+          "Check the remaining grant and pending desktop requests before trying a new submission.");
+      if (result.kind !== "ok") throw stale();
+      verify("read");
+      return { receipt: result.value };
+    }
     if (data.kind === "audit") { verify("admin"); return { audit: clients.audit(workspaceId) }; }
     if (data.kind === "held_tickets") {
       const current = () => { verify("read"); verify("execute"); };

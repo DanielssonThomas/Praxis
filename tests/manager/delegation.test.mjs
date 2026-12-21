@@ -375,6 +375,62 @@ async function pairedAccess(f) {
   return { ...f, access, admin, pair };
 }
 
+test("paired desktop review ties each local action and readback to a grant and charges only a fresh request", async t => {
+  const f = await pairedFixture(t);
+  const a = await f.pair("Planner", ["read", "execute"]);
+  const b = await f.pair("Independent", ["read", "execute", "admin"]);
+  const read = await f.pair("Observer", ["read"]);
+  const data = { submissionId: randomUUID(), action: "pick_workspace_root" };
+  const submit = { ...data, kind: "desktop_request", operation: "request" };
+  const native = input => f.store.desktopRequests.exchange({ ...data, workspaceId: f.workspaceId, ...input }, f.workspaceId, "operator", true);
+  assert.equal((await read.send(submit)).status, 403);
+  assert.equal((await a.send({ ...submit, action: "apply_setup" })).status, 403);
+  assert.equal((await a.send({ ...submit, workspaceId: "workspace_other" })).status, 403);
+  assert.equal((await a.send({ ...submit, path: "private" })).status, 400);
+  assert.equal((await a.send({ ...submit, operation: "begin", claimId: randomUUID() })).status, 400);
+  const receipt = await a.send(submit);
+  assert.equal(receipt.status, 200);
+  assert.equal(receipt.receipt.actor, a.client.id);
+  assert.equal(receipt.receipt.status, "pending");
+  assert.deepEqual(await a.send(submit), receipt);
+  assert.equal((await a.send({ ...submit, submissionId: randomUUID() })).status, 429);
+  assert.equal((await b.send({ ...submit, operation: "status" })).status, 409);
+  assert.equal((await b.send({ ...submit, operation: "cancel" })).status, 409);
+  const claim = { kind: "begin", claimId: randomUUID() };
+  assert.equal(native(claim).value.status, "running");
+  assert.equal((await a.send({ ...submit, operation: "cancel" })).status, 409);
+  assert.equal(native({ ...claim, kind: "finish", outcome: "selected" }).value.status, "completed");
+  const result = await a.send({ ...submit, operation: "status" });
+  assert.equal(result.receipt.outcome, "selected");
+  assert.doesNotMatch(JSON.stringify(result), /private|claimId|grantVersion/);
+  assert.equal((await a.connect()).client.used, 1);
+  const audit = (await f.admin({ kind: "list" })).audit.filter(row => row.event === "desktop_request");
+  assert.equal(audit.length, 1);
+  assert.equal(audit[0].clientId, a.client.id);
+  assert.ok(!JSON.stringify(audit).includes(data.submissionId));
+});
+
+test("paired desktop review cannot survive revocation, changed grants or expiry before the owner acts", async t => {
+  const f = await pairedFixture(t);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  for (const mode of ["withdraw", "revoke", "edit", "expire"]) {
+    const a = await f.pair("Desktop " + mode, ["read", "execute", "admin"]);
+    const data = { submissionId: randomUUID(), action: "apply_setup" };
+    const submit = { ...data, kind: "desktop_request", operation: "request" };
+    const owner = input => f.store.desktopRequests.exchange(input, f.workspaceId, "operator", true);
+    assert.equal((await a.send(submit)).status, 200);
+    if (mode === "withdraw") assert.equal((await a.send({ ...submit, operation: "cancel" })).receipt.status, "cancelled");
+    if (mode === "revoke") assert.equal((await f.admin({ ...a.input, grant: null })).status, 200);
+    if (mode === "edit") assert.equal((await f.admin(a.input)).status, 200);
+    if (mode === "expire") now += 301_000;
+    const claim = { ...data, workspaceId: f.workspaceId, kind: "begin", claimId: randomUUID() };
+    assert.equal(owner(claim).kind, "conflict");
+    assert.deepEqual(owner({ kind: "list" }).value.items, []);
+    if (mode !== "withdraw") assert.equal((await a.send({ ...submit, operation: "status" })).status, mode === "edit" ? 409 : 403);
+  }
+});
+
 async function heldClientFixture(t, requirements) {
   const f = await pairedFixture(t);
   const title = "Independent review of the original held task";

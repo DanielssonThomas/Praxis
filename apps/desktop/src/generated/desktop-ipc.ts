@@ -641,7 +641,7 @@ export type DelegationWorkflowSkill = {
 	digest: string,
 };
 
-export type DesktopAction = "host_diagnostics" | "export_system_health" | "retry_host" | "setup_environment" | "inspect_setup" | "pick_hermes_worker_destination" | "hermes_recovery" | "apply_setup" | "setup_model_catalog" | "test_setup_connection" | "setup_codex_sign_in" | "open_setup_provider_page";
+export type DesktopAction = "host_diagnostics" | "export_system_health" | "retry_host" | "setup_environment" | "inspect_setup" | "pick_hermes_worker_destination" | "hermes_recovery" | "apply_setup" | "setup_model_catalog" | "test_setup_connection" | "setup_codex_sign_in" | "open_setup_provider_page" | "unlock_manager" | "lock_manager" | "unlock_overview" | "lock_overview" | "unlock_activity" | "lock_activity" | "kanban_unlock" | "kanban_lock" | "unlock_reports" | "lock_reports" | "unlock_workspace_registry" | "unlock_provider_investigation" | "unlock_jira_investigation" | "kanban_open_issue" | "pick_workspace_root" | "exchange_desktop_presentation" | "observe_read";
 
 export type DesktopChannel = "development" | "preview" | "release";
 

@@ -232,7 +232,7 @@ export class OperationalStore {
   #desktopRequests?: DesktopRequests;
 
   get desktopRequests(): DesktopRequests {
-    return this.#desktopRequests ??= new DesktopRequests(this.#database, fn => this.#transaction(fn));
+    return this.#desktopRequests ??= new DesktopRequests(this.#database, fn => this.#transaction(fn), this.mcpClients);
   }
 
   get desktopPresentation(): DesktopPresentation {

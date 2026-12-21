@@ -27,7 +27,9 @@ export class WorkspaceOperatorService {
         const access = this.scopes.get(scope);
         if (failed || (access === "managed" && !managed)) operations.disconnect(failed);
         else if (opened && ready && access !== "locked") {
-          if (managed && access !== "manual") operations.unlock();
+          // Opening a lock review may inspect existing access, never acquire a new session.
+          const lock = scope === "kanban" ? "kanban_lock" : `lock_${scope}`;
+          if (managed && access !== "manual" && this.desktop.review.selection()?.action !== lock) operations.unlock();
           else operations.read();
         }
       });
