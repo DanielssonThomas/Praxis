@@ -49,6 +49,12 @@ The adapter returns snapshots and bounded history. Short-lived changes can be mi
 To revoke access, set `authority` to `disabled` in the adapter's `operator.json` or remove that file. This stops subsequent calls. Already admitted operations may finish. Use `codex mcp remove praxis` to remove the registration.
 
 
+## When Windows reports an earlier Manager service
+
+Check Activity for active jobs and let them finish. Close and reopen Praxis when the machine is idle. During an update Praxis checks the complete set of unresolved approvals and earlier worker records against their native owners. A busy service, changed owner, missing evidence or a history that cannot be verified within the time and size limits leaves the previous service running.
+
+If the message persists, keep the original requests and checkouts. Open System health and record the installed version, time and status for the integration owner. Leave the processes and journals intact. A disconnected window cannot confirm that a worker stopped.
+
 ## Start the local service
 
 After building, run `npm run mcp` with `PRAXIS_MCP_CONFIG_FILE` set to a user-owned authority file. The default endpoint is `http://127.0.0.1:3211/mcp`. Set `PRAXIS_MCP_PORT` to change the loopback port.
