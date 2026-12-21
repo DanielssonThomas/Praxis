@@ -22,6 +22,10 @@ export function installManagerFixture({
     unregisterCallback(id) { callbacks.delete(id); },
     async invoke(command, args) {
       switch (command) {
+        case "review_desktop_request": {
+          if (args.operation.kind === "list") return { items: [] };
+          throw new Error("Unconfigured desktop review");
+        }
         case "host_status": return { stage: "ready", nodeVersion: "24.22.3", managerConnection: "connected", deviceOperator };
         case "unlock_manager":
           if (setupRequired) throw { code: "setup_required", message: "Configure the local operator and named Hermes manager." };

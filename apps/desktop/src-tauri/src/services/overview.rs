@@ -1,6 +1,6 @@
 use crate::models::overview::{
     DailyDispatchReceipt, DailyDispatchRequest, DailyPlanView, OverviewPageRequest,
-    OverviewProjection, OverviewView,
+    OverviewPreference, OverviewPreferenceReceipt, OverviewProjection, OverviewView,
 };
 use crate::models::workflow_error::{WorkflowError, WorkflowErrorCode};
 use crate::services::host_http::{HostClient, read_json, transport_error};
@@ -81,6 +81,34 @@ pub(crate) async fn request_daily_dispatch(
         _ => Err(WorkflowError::new(
             WorkflowErrorCode::Unavailable,
             "The Daily plan request is unavailable. Reopen Activity before trying again.",
+        )),
+    }
+}
+
+pub(crate) async fn change_preference(
+    client: &HostClient,
+    host: &ManagedHost,
+    sessions: &OperatorSessions,
+    preference: &OverviewPreference,
+) -> Result<OverviewPreferenceReceipt, WorkflowError> {
+    let response = client
+        .request(host, Method::POST, "/api/overview/preference")?
+        .header(AUTHORIZATION, sessions.get(SCOPE).ok_or_else(denied)?)
+        .json(preference)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(transport_error)?;
+    match response.status() {
+        StatusCode::OK => Ok(read_json(response, 4096).await?),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(denied()),
+        StatusCode::CONFLICT => Err(WorkflowError::new(
+            WorkflowErrorCode::Conflict,
+            "This attempt changed or needs attention. Review the refreshed session.",
+        )),
+        _ => Err(WorkflowError::new(
+            WorkflowErrorCode::Unavailable,
+            "The display change could not be confirmed. Refresh Overview before trying again.",
         )),
     }
 }
