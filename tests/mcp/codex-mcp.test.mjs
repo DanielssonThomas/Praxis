@@ -347,6 +347,43 @@ test('delegate identifies the request rules for paths and Git refs before submis
   const tool = (await client.listTools()).tools.find(item => item.name === 'delegate');
   assert.match(tool.inputSchema.properties.ownedPaths.description, /trailing slash/i);
   assert.match(tool.inputSchema.properties.base.description, /refs\/heads/);
+  const fields = tool.inputSchema.properties;
+  for (const [field, length, count] of [['acceptance', 420, 12], ['ownedPaths', 250, 24],
+    ['dependencies', 270, 8], ['uncertainties', 270, 8]]) {
+    assert.equal(fields[field].items.maxLength, length);
+    assert.equal(fields[field].maxItems, count);
+  }
+  assert.match(fields.acceptance.description, /single.line/i);
+  assert.match(fields.acceptance.description, /420/);
+});
+
+test('delegate diagnoses each invalid item without disclosure or a workspace or Activity call', async t => {
+  const paths = [];
+  const call = await connect(t, async path => {
+    paths.push(path);
+    return path === 'workspaces' ? { selected: { id: 'w' } } : { created: { requestId: 'approved-later' } };
+  });
+  const base = { workspaceId: 'w', submissionId: crypto.randomUUID(), repositoryId: 'repo', checkoutId: 'checkout',
+    base: 'refs/heads/main', objective: 'Check the view', ownedPaths: ['tests'], acceptance: ['a'.repeat(420)] };
+  for (const [name, invalid, hint] of [
+    ['acceptance', ['ok', 'private-canary'.padEnd(421, 'x')], /420/],
+    ['acceptance', ['ok', 'private-canary'.padEnd(424, 'x')], /420/],
+    ['acceptance', ['ok', 'private-canary\nsecond'], /single.line/i],
+    ['ownedPaths', ['ok', 'private-canary/../folder'], /relative|segment/i],
+    ['dependencies', ['ok', 'private-canary'.padEnd(271, 'x')], /270/],
+    ['uncertainties', ['ok', 'private-canary'.padEnd(271, 'x')], /270/],
+  ]) {
+    const result = await call('delegate', { ...base, [name]: invalid });
+    assert.equal(result.isError, true);
+    const message = result.content[0].text;
+    assert.ok(message.includes(name));
+    assert.match(message, /\b1\b/); // SDK paths use zero-based indices.
+    assert.match(message, hint);
+    assert.doesNotMatch(message, /private-canary/);
+  }
+  assert.deepEqual(paths, []);
+  assert.ok(!(await call('delegate', base)).isError);
+  assert.deepEqual(paths, ['workspaces', 'manager/delegation']);
 });
 
 test('delegate preserves the exact submission and only requests approval', async t => {
@@ -441,6 +478,57 @@ test('Manager terminal failures cannot disappear behind paged progress snapshots
     '{"kind":"snapshot","snapshot":{"status":"running"}}\n{"kind":"error","message":"Output interrupted"}\n',
     { headers: { 'content-type': 'application/x-ndjson' } }));
   await assert.rejects(request('manager/turn', {}), /Output interrupted/);
+});
+
+test('a lost workspace or status GET rediscovers the same granted desktop once', async t => {
+  const { connectDesktop } = await import('../../scripts/desktop/codex-mcp.mjs');
+  for (const route of ['workspaces', 'desktop/status']) {
+    let calls = 0, discovery = 0, grants = 0;
+    const request = await connectDesktop(async () => { discovery++; return { stdout: '1234' }; },
+      async () => { grants++; return 'a'.repeat(43); }, async (url, options) => {
+        assert.equal(options.method, 'GET');
+        assert.equal(url, 'http://127.0.0.1:1234/api/' + route);
+        if (!calls++) return { async text() { throw new Error('private crash output'); } };
+        return Response.json({ selected: { id: 'moved' } });
+      });
+    if (route === 'workspaces') {
+      const call = await connect(t, request);
+      const result = await call('events', { workspaceId: 'original', requestId: 'r' });
+      assert.equal(result.isError, true);
+      assert.match(result.content[0].text, /workspace/i);
+    } else assert.equal((await request(route)).selected.id, 'moved');
+    assert.deepEqual([discovery, grants, calls], [2, 2, 2]);
+  }
+});
+
+test('read recovery fails closed on rotation, prolonged loss, revoked access, and explicit refusal', async () => {
+  const { connectDesktop } = await import('../../scripts/desktop/codex-mcp.mjs');
+  for (const kind of ['host', 'grant', 'revoked', 'twice', 'refused', 'lost refusal']) {
+    let discovery = 0, calls = 0;
+    const request = await connectDesktop(async () => ({ stdout: ++discovery === 2 && kind === 'host' ? '1235' : '1234' }),
+      async () => {
+        if (discovery === 2 && kind === 'revoked') throw Error('private path');
+        return (kind === 'grant' && discovery === 2 ? 'b' : 'a').repeat(43);
+      }, async () => {
+        calls++;
+        if (kind === 'refused') return Response.json({ error: 'Access denied' }, { status: 403 });
+        if (kind === 'lost refusal') return { ok: false, async text() { throw Error('private crash output'); } };
+        throw Error('private crash output');
+      });
+    await assert.rejects(request('workspaces'), error =>
+      (kind === 'refused' ? /403/ : /reconnect/i).test(error.message) &&
+      !/unconfirmed|private/i.test(error.message));
+    const refused = kind === 'refused' || kind === 'lost refusal';
+    assert.deepEqual([discovery, calls], [refused ? 1 : 2, kind === 'twice' ? 2 : 1]);
+  }
+});
+
+test('a lost decision is never resubmitted and unrelated reads never claim an uncertain write', async () => {
+  let calls = 0;
+  const request = operator(1234, 'private', async () => { calls++; throw Error('private detail'); });
+  await assert.rejects(request('activity/decision', { approvalId: 'a' }), /outcome unconfirmed.*activity\/inspect/i);
+  await assert.rejects(request('overview'), error => /read/i.test(error.message) && !/private|unconfirmed/i.test(error.message));
+  assert.equal(calls, 2);
 });
 
 test('desktop discovery distinguishes missing app, host, listener and timeout without exposing diagnostics', async () => {

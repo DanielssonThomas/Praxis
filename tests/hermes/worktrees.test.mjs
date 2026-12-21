@@ -785,7 +785,8 @@ test("Overview returns within budget while two hosts observe an archived npm ins
   } finally { outcomes.close(); }
 });
 
-for (const kind of ["duplicate", "leased", "interrupted", "changed", "extra", "redirected", "tracked", "unqualified"]) {
+for (const kind of ["duplicate", "leased", "interrupted", "changed", "extra", "redirected", "tracked", "unqualified",
+  "lost claim", "lost claim with edits", "lost claim without release"]) {
   test("archive reclaims only qualified browser downloads: " + kind, { timeout: 30_000 }, async (t) => {
     const { root, host, open, native, git, selected, boardDatabase, database } = await prepare(t, {
       projectPreparation: "on_demand", browserPreparation: true,
@@ -867,6 +868,43 @@ for (const kind of ["duplicate", "leased", "interrupted", "changed", "extra", "r
         const current = abandoned.workerWorktrees.list()[0];
         assert.ok(abandoned.workerWorktrees.advance(current, { retention: "removing", ownerPid: process.pid }));
       } finally { abandoned.close(); }
+    }
+    if (kind.startsWith("lost claim")) {
+      const { SettledWorktreeRetention } = await import("../../packages/shell/dist/worktree-retention.js");
+      const owner = new OperationalStore(database);
+      const competing = new OperationalStore(database);
+      try {
+        const [stale] = owner.workerWorktrees.list();
+        const current = competing.workerWorktrees.advance(stale, { retention: "review" });
+        assert.ok(current);
+        const observed = { ...current.record.native, status: "archived", outcome: "completed", runId: "1",
+          release: true, workerSettled: true };
+        let released = true, releaseChecks = 0;
+        const retention = new SettledWorktreeRetention(owner, database, {
+          observePreparedWorktree: async () => {
+            releaseChecks++;
+            return { ...observed, release: released };
+          },
+        });
+        const reconcile = entry => retention.apply(entry, observed, { managed: false });
+        const lost = await reconcile(stale);
+        assert.equal(lost.revision, current.revision, "the older observer must lose its removal claim");
+        assert.equal(releaseChecks, 0, "the losing observer must not start cleanup");
+        assert.deepEqual(await readFile(browserFile), original);
+        const edited = Buffer.from("Local changes");
+        if (kind === "lost claim with edits") await writeFile(browserFile, edited);
+        if (kind === "lost claim without release") released = false;
+        await reconcile(lost);
+        if (!released) assert.ok(releaseChecks > 0, "the fresh observer must recheck the native release");
+        if (kind === "lost claim") await assert.rejects(access(browsers), { code: "ENOENT" });
+        else assert.deepEqual(await readFile(browserFile), released ? edited : original);
+        assert.deepEqual(await readShared(), original);
+        assert.equal(await git(checkout, "rev-parse", "HEAD"), commit);
+        assert.equal(await readFile(join(checkout, "base.txt"), "utf8"), "Keep dirty source over the commit");
+        assert.equal(await readFile(join(dependencies, "local.txt"), "utf8"), "Keep installed dependencies");
+        await retention.close();
+      } finally { owner.close(); competing.close(); }
+      return;
     }
     const leaseId = "fixture-browser-lease";
     if (kind === "leased") {

@@ -1,7 +1,8 @@
 mod listener;
+mod ownership;
 mod process;
 
-use listener::{Binding, Listener};
+use ownership::Listener;
 use process::{Handle, launch, new_job, settle_job};
 use serde::{Deserialize, Serialize};
 use std::fs::OpenOptions;
@@ -114,7 +115,7 @@ fn name_allowed(value: &str) -> bool {
 }
 
 impl Session {
-    fn start(execution: Execution) -> io::Result<Self> {
+    fn start(execution: Execution) -> Result<Self, &'static str> {
         if execution.port < 1024
             || !execution.checkout.is_absolute()
             || !execution.checkout.is_dir()
@@ -125,16 +126,11 @@ impl Session {
             || !name_allowed(&execution.start_script)
             || !name_allowed(&execution.verify_script)
         {
-            return Err(io::Error::other("unsupported worker application inputs"));
+            return Err("application_start_failed");
         }
-        let job = new_job()?;
+        let job = new_job().map_err(|_| "application_start_failed")?;
         // Even a previously known loopback listener is foreign until this launch owns it.
-        if !matches!(listener::binding(&job, execution.port)?, Binding::Pending) {
-            return Err(io::Error::new(
-                io::ErrorKind::AddrInUse,
-                "worker port is occupied",
-            ));
-        }
+        ownership::vacant(listener::binding(&job, execution.port))?;
         let app = launch(
             &job,
             &execution.node,
@@ -142,7 +138,8 @@ impl Session {
             &execution.checkout,
             &execution.start_script,
             None,
-        )?;
+        )
+        .map_err(|_| "application_start_failed")?;
         Ok(Self {
             execution,
             job,
@@ -153,30 +150,13 @@ impl Session {
     }
 
     fn ownership(&mut self) -> Result<Option<Listener>, &'static str> {
-        match listener::binding(&self.job, self.execution.port)
-            .map_err(|_| "listener_unverified")?
-        {
-            Binding::Pending if self.listener.is_none() => {
-                match self.app.exit_code().map_err(|_| "application_stopped")? {
-                    None => Ok(None),
-                    Some(_) => Err("application_stopped"),
-                }
-            }
-            Binding::Owned(listener) if self.listener.is_none_or(|prior| prior == listener) => {
-                if self
-                    .app
-                    .exit_code()
-                    .map_err(|_| "application_stopped")?
-                    .is_some()
-                {
-                    return Err("application_stopped");
-                }
-                self.listener = Some(listener);
-                Ok(Some(listener))
-            }
-            Binding::Unowned if self.listener.is_none() => Err("bind_conflict"),
-            _ => Err("listener_changed"),
-        }
+        let confirmed = ownership::confirm(
+            self.listener,
+            listener::binding(&self.job, self.execution.port),
+            || self.app.exit_code(),
+        )?;
+        self.listener = confirmed;
+        Ok(confirmed)
     }
 
     fn handle(&mut self, request: Request) -> Result<Reply, &'static str> {
@@ -264,8 +244,7 @@ fn run() -> i32 {
                         session = Some(owned);
                         Ok(Reply::Started)
                     }
-                    Err(error) if error.kind() == io::ErrorKind::AddrInUse => Err("bind_conflict"),
-                    Err(_) => Err("application_start_failed"),
+                    Err(reason) => Err(reason),
                 }
             }
             request => session

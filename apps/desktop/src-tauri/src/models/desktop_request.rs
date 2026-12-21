@@ -1,0 +1,69 @@
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DesktopAction {
+    HostDiagnostics,
+    ExportSystemHealth,
+    RetryHost,
+    SetupEnvironment,
+    InspectSetup,
+    PickHermesWorkerDestination,
+    HermesRecovery,
+    ApplySetup,
+    SetupModelCatalog,
+    TestSetupConnection,
+    SetupCodexSignIn,
+    OpenSetupProviderPage,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(crate) enum DesktopRequestReview {
+    List,
+    Decline {
+        submission_id: String,
+        workspace_id: Option<String>,
+        action: DesktopAction,
+    },
+    Begin {
+        submission_id: String,
+        workspace_id: Option<String>,
+        action: DesktopAction,
+        claim_id: String,
+    },
+    Finish {
+        submission_id: String,
+        workspace_id: Option<String>,
+        action: DesktopAction,
+        claim_id: String,
+        outcome: String,
+    },
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DesktopRequestReceipt {
+    submission_id: String,
+    workspace_id: Option<String>,
+    action: DesktopAction,
+    actor: String,
+    created_at: f64,
+    expires_at: f64,
+    status: String,
+    outcome: Option<String>,
+    next_action: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(untagged)]
+pub(crate) enum DesktopRequestResponse {
+    Pending { items: Vec<DesktopRequestReceipt> },
+    Receipt(DesktopRequestReceipt),
+}
