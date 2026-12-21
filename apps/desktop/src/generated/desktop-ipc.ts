@@ -2017,7 +2017,7 @@ export type ManagerPreferences_Serialize = {
 	model: string | null,
 };
 
-export type ManagerRecovery = "previous" | "unverified" | "reopen" | "repair" | "pending";
+export type ManagerRecovery = "previous" | "unverified" | "reopen" | "repair" | "pending" | "probe" | "capabilities";
 
 export type ManagerResource = ManagerResource_Serialize | ManagerResource_Deserialize;
 

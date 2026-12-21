@@ -213,10 +213,15 @@ const assets = new Map([
   }],
 ]);
 
+async function managerHealth() {
+  const result = await managerForeground.connection(async () => desktopConnection?.ready());
+  if (result === "connected" || result === "unconfigured") return { managerConnection: result } as const;
+  const managerRecovery = desktopConnection?.managerRecovery() ?? result;
+  return { managerConnection: "unavailable", managerRecovery } as const;
+}
+
 async function managerStatus() {
-  // Service ownership can change even while the named Manager gateway is offline.
-  const [connection, ready] = await Promise.all([managerForeground.connection(), desktopConnection?.ready()]);
-  return connection === "connected" && ready === false ? "unavailable" : connection;
+  return (await managerHealth()).managerConnection;
 }
 
 const systemHealth = desktopLaunch && desktopSystemHealth({
@@ -236,8 +241,8 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
       response.writeHead(405, { Allow: "GET" }).end();
       return;
     }
-    const [managerConnection, enrollment] = await Promise.all([
-      managerStatus(),
+    const [health, enrollment] = await Promise.all([
+      managerHealth(),
       desktopConnection?.enrollWorkspace
         ? workspaces?.desktopEnrollmentPending().catch(() => true) ?? true
         : undefined,
@@ -246,8 +251,7 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
     }).end(JSON.stringify({
-      protocolVersion: 1, nodeVersion: process.versions.node, managerConnection,
-      ...(managerConnection === "unavailable" && { managerRecovery: desktopConnection?.managerRecovery() }),
+      protocolVersion: 1, nodeVersion: process.versions.node, ...health,
       ...(desktopConnection ? { deviceOperator: true } : {}),
       ...(enrollment === undefined ? {} : { workspaceEnrollmentPending: enrollment }),
     }));

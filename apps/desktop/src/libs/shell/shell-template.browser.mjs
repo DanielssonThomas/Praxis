@@ -289,6 +289,31 @@ test("a verified older Manager service explains the safe next step until recover
   await hint.waitFor({ state: "hidden" });
 });
 
+test("an inconclusive Manager probe explains the next step and clears on recovery", async t => {
+  const page = await open(t, { width: 360, height: 620 }, "manager-probe", "", {
+    workspaceConnected: false,
+    initialize: () => {
+      window.isTauri = true;
+      window.reason = "probe";
+      window.__TAURI_INTERNALS__ = { async invoke(command) {
+        if (command === "host_status") return { stage: "ready", nodeVersion: "24.22.3", deviceOperator: true,
+          managerConnection: window.reason ? "unavailable" : "connected", managerRecovery: window.reason, retryAfterMs: 100 };
+        if (command === "host_diagnostics") return null;
+        throw { code: "unavailable", message: "Unavailable" };
+      } };
+    },
+  });
+  const uncertain = page.getByText("Praxis could not reach Manager. It will check again. If this continues, open System health.");
+  await uncertain.waitFor({ timeout: 5000 });
+  await capture(page, "manager-probe-360");
+  await page.evaluate(() => { window.reason = "capabilities"; });
+  const unavailable = page.getByText("Praxis could not confirm Manager access and run controls. Check the Manager connection in Setup.");
+  await unavailable.waitFor({ timeout: 5000 });
+  assert.equal(await uncertain.isVisible(), false);
+  await page.evaluate(() => { window.reason = null; });
+  await unavailable.waitFor({ state: "hidden", timeout: 5000 });
+});
+
 function installSyntheticDesktop() {
   window.isTauri = true;
   window.shellTestPrompts = [];

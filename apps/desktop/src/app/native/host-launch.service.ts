@@ -9,6 +9,8 @@ const recoveryMessage = {
   reopen: "The Manager service did not start. Close and reopen Praxis. If it still fails, check System health.",
   repair: "The Manager service files could not be verified. Check the Praxis installation before trying again.",
   pending: "A Manager or dispatcher change is pending. Finish the reviewed change before reconnecting.",
+  probe: "Praxis could not reach Manager. It will check again. If this continues, open System health.",
+  capabilities: "Praxis could not confirm Manager access and run controls. Check the Manager connection in Setup.",
 };
 
 @Injectable({ providedIn: "root" })

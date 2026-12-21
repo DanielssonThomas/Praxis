@@ -10,6 +10,7 @@ import { HermesRuntime, HermesRuntimeError } from "@praxis/hermes-runtime";
 import type { HermesAssignment, HermesOutputCursor } from "@praxis/hermes-runtime";
 import { readSettings } from "@praxis/settings";
 import { z } from "zod";
+import { managerReadiness } from "./readiness.js";
 import { ManagerConversation, confirmedManagerTurn } from "./conversation.js";
 import type { WorkspaceInitReceipt } from "./models/conversation.model.js";
 import { briefingConfirmation, type ManagerBriefing } from "./briefing.js";
@@ -165,16 +166,8 @@ export function managerForegroundFromEnv(
     if (profile && profile !== "default" && pathname === `/p/${profile}`) return { runtime: gateway, profile };
   };
 
-  async function connection(): Promise<"unconfigured" | "unavailable" | "connected"> {
-    const selected = await selectedRuntime();
-    if (!selected) return "unconfigured";
-    try {
-      const { submission, inspection } = await selected.runtime.capabilities(AbortSignal.timeout(1_000));
-      return submission.available && inspection.available ? "connected" : "unavailable";
-    } catch {
-      return "unavailable";
-    }
-  }
+  const connection = (ownerReady: () => Promise<boolean | undefined>) =>
+    managerReadiness(selectedRuntime, activation?.apiKey, ownerReady);
   const readResources: ReadManagerResources = async (references) => {
     const settings = await readSettings(settingsFile).catch(() => undefined);
     if (!settings?.display.autoPresent) return [];
