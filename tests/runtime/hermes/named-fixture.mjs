@@ -29,6 +29,12 @@ export async function startNamedHermesFixture(t, profile, respond, { mcpOrigin, 
     PATH: process.env.PATH, HOME: home, HERMES_HOME: join(home, ".hermes"),
     HERMES_DISABLE_LAZY_INSTALLS: "1", HERMES_NO_SYSTEMD: "1", TERM: "dumb",
   };
+  // Hermes --version performs a passive network probe unless the disposable home opts out first.
+  await mkdir(env.HERMES_HOME, { recursive: true });
+  await writeFile(join(env.HERMES_HOME, "config.yaml"), [
+    "gateway:", "  multiplex_profiles: true", "updates:", "  check: false",
+    "kanban:", "  dispatch_in_gateway: false", "",
+  ].join("\n"));
   const version = await run(executable, ["--version"], { env, timeout: 10_000 });
   assert.match(version.stdout, /Hermes Agent v0\.23\.3\b/);
   const source = /^Install directory:\s*(.+)$/m.exec(version.stdout)?.[1];
@@ -36,11 +42,6 @@ export async function startNamedHermesFixture(t, profile, respond, { mcpOrigin, 
   assert.equal((await run("git", ["-C", source, "rev-parse", "HEAD"], { env })).stdout.trim(), pinned);
   t.diagnostic(version.stdout.split("\n").filter((line) => /^(Hermes Agent|Python:|OpenAI SDK:)/.test(line)).join("\n"));
 
-  await mkdir(env.HERMES_HOME, { recursive: true });
-  await writeFile(join(env.HERMES_HOME, "config.yaml"), [
-    "gateway:", "  multiplex_profiles: true", "updates:", "  check: false",
-    "kanban:", "  dispatch_in_gateway: false", "",
-  ].join("\n"));
   await run(executable, ["profile", "create", profile, "--no-credentials", "--no-alias", "--no-skills"], {
     env, timeout: 25_000,
   });
