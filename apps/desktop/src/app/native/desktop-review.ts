@@ -1,0 +1,211 @@
+import { signal } from "@angular/core";
+import type { DesktopAction, DesktopRequestReceipt_Serialize as Receipt, commands } from "../../generated/desktop-ipc";
+import type { Claim, Finish, ReadSignIn } from "./models/desktop-review.model";
+const same = (a: Receipt, b: Claim | Receipt) => a.submissionId === b.submissionId &&
+  a.action === b.action && a.workspaceId === b.workspaceId;
+
+const recoveryUnavailable = "Sign-in status unavailable. Check the original attempt in Setup, then choose Refresh.";
+const queueUnavailable = "Desktop requests unavailable. Try again or open System health if this continues.";
+const expiredClaim = "The desktop request expired. Check the original action in the desktop before doing anything again.";
+
+export class DesktopReview {
+  readonly pending = signal<Receipt[]>([]);
+  readonly selection = signal<Receipt | null>(null);
+  readonly busy = signal(false);
+  readonly message = signal("");
+  private sequence = 0;
+  private dismissedOutage = false;
+
+  queueOffline() { return this.message() === queueUnavailable; }
+
+  dismiss() {
+    this.dismissedOutage = this.queueOffline();
+    this.message.set("");
+  }
+  private readonly unconfirmed = new Map<string, Finish>();
+  private signInDeadline = 0;
+  private signIn?: { claim: Claim; attempt: number };
+
+  private readonly invoke: typeof commands.reviewDesktopRequest;
+
+  private readonly recoverSignIn?: ReadSignIn;
+
+  constructor(invoke: typeof commands.reviewDesktopRequest, recoverSignIn?: ReadSignIn) {
+    this.invoke = invoke;
+    this.recoverSignIn = recoverSignIn;
+  }
+
+  async refresh(recover = false) {
+    if (this.busy()) {
+      // The Setup component can be destroyed while the native sign-in keeps running.
+      const claim = this.signIn?.claim;
+      if (claim && this.signInDeadline <= Date.now()) {
+        this.signIn = undefined;
+        await this.finish(claim, "interrupted");
+      } else if (claim && this.recoverSignIn) {
+        try { await this.codex({ action: "recover" }, this.recoverSignIn); }
+        catch { if (this.signIn?.claim === claim) this.message.set(recoveryUnavailable); }
+      }
+      return;
+    }
+    const generation = ++this.sequence;
+    try {
+      if (recover && this.unconfirmed.size) {
+        let expired = false;
+        for (const [id, finish] of this.unconfirmed) {
+          try {
+            if (await this.record(finish) === "expired") expired = true;
+            this.unconfirmed.delete(id);
+          }
+          catch { /* Keep the same receipt. Never rerun the native operation. */ }
+          if (generation !== this.sequence) return;
+        }
+        this.message.set(expired ? expiredClaim : this.unconfirmed.size ? "Result unconfirmed. Verify the existing action in the desktop." :
+          "The desktop result was recorded.");
+      }
+      const result = await this.invoke({ kind: "list" });
+      if (generation !== this.sequence) return;
+      if (result.status !== "ok" || !("items" in result.data)) throw new Error();
+      this.dismissedOutage = false;
+      if (this.queueOffline()) this.message.set("");
+      const items = result.data.items.filter(row => row.status === "pending");
+      this.pending.set(items);
+      const selected = this.selection();
+      if (selected && !items.some(row => same(row, selected))) {
+        this.selection.set(null);
+        this.message.set("The request is no longer pending. Review the current workspace.");
+      }
+    } catch {
+      if (generation !== this.sequence) return;
+      if (this.unconfirmed.size) {
+        this.message.set("Result unconfirmed. Reconnect and refresh to send only the receipt.");
+      } else {
+        if (!this.dismissedOutage || recover) this.message.set(queueUnavailable);
+        this.selection.set(null);
+        this.pending.set([]);
+      }
+    }
+  }
+
+  arm(item: Receipt) {
+    if (this.busy() || this.unconfirmed.has(item.submissionId) || this.signIn || !this.pending().some(row => same(row, item))) return false;
+    this.message.set("");
+    this.selection.set(item);
+    return true;
+  }
+
+  async decline(item: Receipt) {
+    if (this.busy()) return;
+    this.busy.set(true);
+    this.sequence++;
+    try {
+      const { action, submissionId, workspaceId } = item;
+      const reply = await this.invoke({ kind: "decline", action, submissionId, workspaceId });
+      if (reply.status !== "ok" || "items" in reply.data || !same(reply.data, item) || reply.data.status !== "declined")
+        throw new Error();
+      this.selection.set(null);
+      this.pending.update(rows => rows.filter(row => !same(row, item)));
+      this.message.set("Request declined.");
+    } catch { this.message.set("Decline unconfirmed. Refresh the request before continuing."); }
+    finally { this.busy.set(false); }
+  }
+
+  private async begin(item: Receipt): Promise<Claim> {
+    this.busy.set(true);
+    this.sequence++;
+    const { workspaceId, action, submissionId } = item;
+    const claim = { workspaceId, action, submissionId, claimId: crypto.randomUUID() };
+    try {
+      const result = await this.invoke({ kind: "begin", ...claim });
+      if (result.status !== "ok" || "items" in result.data || !same(result.data, item) || result.data.status !== "running")
+        throw new Error();
+      this.pending.update(rows => rows.filter(row => !same(row, item)));
+      this.selection.set(null);
+      if (action === "setup_codex_sign_in") this.signInDeadline = result.data.expiresAt ?? 0;
+      return claim;
+    } catch {
+      this.busy.set(false);
+      this.selection.set(null);
+      this.message.set("Review could not be confirmed. Refresh the request before continuing.");
+      throw new Error("Desktop review was interrupted.");
+    }
+  }
+
+  private async record(receipt: Finish) {
+    const reply = await this.invoke(receipt);
+    const status = ["failed", "cancelled", "interrupted"].includes(receipt.outcome) ? receipt.outcome : "completed";
+    if (reply.status !== "ok" || "items" in reply.data || !same(reply.data, receipt)) throw new Error();
+    if (reply.data.status === "interrupted" && reply.data.outcome == null) return "expired";
+    if (reply.data.status !== status || reply.data.outcome !== receipt.outcome) throw new Error();
+    return "recorded";
+  }
+
+  private async finish(claim: Claim, outcome: string) {
+    const receipt: Finish = { kind: "finish", ...claim, outcome };
+    try {
+      const disposition = await this.record(receipt);
+      this.message.set(disposition === "expired" ? expiredClaim :
+        outcome === "interrupted" ? "Sign-in could not be confirmed. Review the original attempt in Setup." :
+        outcome === "failed" ? "The action failed. Check its desktop view." :
+        outcome === "cancelled" ? "Action cancelled." : "The desktop result was recorded.");
+    } catch {
+      this.unconfirmed.set(claim.submissionId, receipt);
+      this.message.set("Result unconfirmed. Reconnect and refresh to send only the receipt.");
+    } finally { this.busy.set(false); }
+  }
+
+  async run<T>(action: DesktopAction, execute: () => Promise<T>, result: (value: T) => string | Promise<string>): Promise<T> {
+    const item = this.selection();
+    if (!item || item.action !== action) return execute();
+    if (this.busy()) throw new Error("A desktop review is already in progress.");
+    const claim = await this.begin(item);
+    try {
+      const value = await execute();
+      await this.finish(claim, await result(value));
+      return value;
+    } catch (error) { await this.finish(claim, "failed"); throw error; }
+  }
+
+  async codex(request: Parameters<typeof commands.setupCodexSignIn>[0],
+    execute: () => ReturnType<typeof commands.setupCodexSignIn>) {
+    const item = this.selection();
+    const start = request.action === "start" || request.action === "repair";
+    const continuation = request.action === "status" || request.action === "cancel" || request.action === "recover";
+    let claim: Claim;
+    if (start && item?.action === "setup_codex_sign_in" && !this.busy()) claim = await this.begin(item);
+    else if (continuation && this.signIn && (request.action === "recover" || this.signIn.attempt === request.attempt))
+      claim = this.signIn.claim;
+    else return execute();
+    try {
+      const result = await execute();
+      // Setup keeps polling the original attempt if a status or cancel request was lost.
+      // A late response from an earlier poll cannot settle a newer sign-in.
+      if (continuation && this.signIn?.claim !== claim) return result;
+      if (continuation && result.status !== "ok") {
+        this.message.set(recoveryUnavailable);
+        return result;
+      }
+      if (continuation && this.message() === recoveryUnavailable) this.message.set("");
+      if (continuation && result.status === "ok" &&
+          (result.data.stage === "idle" || result.data.attempt !== this.signIn?.attempt)) {
+        this.signIn = undefined;
+        await this.finish(claim, "interrupted");
+        return result;
+      }
+      const stage = result.status === "ok" ? result.data.stage : "failed";
+      if (result.status === "ok" && (stage === "preparing" || stage === "pending") && result.data.attempt !== null) {
+        this.signIn = { claim, attempt: result.data.attempt };
+      } else {
+        this.signIn = undefined;
+        await this.finish(claim, stage === "complete" ? "signed_in" : stage === "cancelled" ? "cancelled" :
+          stage === "failed" ? "failed" : "needs_sign_in");
+      }
+      return result;
+    } catch (error) {
+      if (continuation) throw error;
+      this.signIn = undefined;
+      await this.finish(claim, "interrupted");
+      throw error;
+    }
+  }
+}

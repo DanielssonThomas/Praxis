@@ -478,6 +478,22 @@ test("a declared app never dispatches after postinstall modifies the approved tr
   } finally { store.close(); }
 });
 
+// The decision reaches this marker only after provisioning and verifying a real checkout.
+// Fail immediately if admission settles without ever entering the controlled handoff.
+async function waitForHandoff(t, marker, decision, phase) {
+  const started = performance.now();
+  let settled = false;
+  const done = () => { settled = true; };
+  decision.then(done, done);
+  await until(async () => {
+    try { await access(marker); return true; }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+    assert.ok(!settled, phase + " ended before reaching its controlled delay");
+    return false;
+  }, phase + " did not reach its controlled delay within 20 seconds", 20_000);
+  t.diagnostic(phase + " reached in " + Math.ceil(performance.now() - started) + " ms");
+}
+
 test("the final application handoff refuses source changes during asynchronous reauthorization", { timeout: 30_000 }, async (t) => {
   const { host, native, database, verificationStarted, verificationReleased } = await prepare(t, {
     projectPreparation: "compatible_downloads", applicationVerification: true, holdFinalAuthorization: true,
@@ -486,8 +502,7 @@ test("the final application handoff refuses source changes during asynchronous r
   const store = new OperationalStore(database);
   try {
     try {
-      await until(async () => { try { await access(verificationStarted); return true; } catch { return false; } },
-        "The final authorization did not reach its controlled delay.", 8_000);
+      await waitForHandoff(t, verificationStarted, executing, "Final authorization");
       const [{ record }] = store.workerWorktrees.list();
       await writeFile(join(record.path, "base.txt"), "changed during final authorization");
     } finally { await writeFile(verificationReleased, "release"); }
@@ -508,8 +523,7 @@ for (const changed of ["assignment", "application capacity"]) {
     });
     const executing = host.request("/api/activity/decision", await approval(host));
     try {
-      await until(async () => { try { await access(verificationStarted); return true; } catch { return false; } },
-        "The final source check did not reach its controlled delay.", 8_000);
+      await waitForHandoff(t, verificationStarted, executing, "Final source check for " + changed);
       if (changed === "assignment") {
         const current = JSON.parse(await readFile(enrollment, "utf8"));
         current.assignments[0].ownedPaths = ["replacement.txt"];
@@ -771,7 +785,8 @@ test("Overview returns within budget while two hosts observe an archived npm ins
   } finally { outcomes.close(); }
 });
 
-for (const kind of ["duplicate", "leased", "interrupted", "changed", "extra", "redirected", "tracked", "unqualified"]) {
+for (const kind of ["duplicate", "leased", "interrupted", "changed", "extra", "redirected", "tracked", "unqualified",
+  "lost claim", "lost claim with edits", "lost claim without release"]) {
   test("archive reclaims only qualified browser downloads: " + kind, { timeout: 30_000 }, async (t) => {
     const { root, host, open, native, git, selected, boardDatabase, database } = await prepare(t, {
       projectPreparation: "on_demand", browserPreparation: true,
@@ -838,17 +853,58 @@ for (const kind of ["duplicate", "leased", "interrupted", "changed", "extra", "r
       assert.equal((await stat(browserFile)).size, baselineBytes, "a live native worker retains its browsers");
     } finally { worker.kill(); await exited; }
 
-    publishNativeAttempt(boardDatabase, worker.pid, "done");
+    // The restarted host or another concurrent Git process can reuse the exited child's PID.
+    // Keep the live-child check above, then publish an unambiguously absent fixture identity.
+    const absentPid = 2_147_483_647;
+    assert.throws(() => process.kill(absentPid, 0), { code: "ESRCH" });
+    publishNativeAttempt(boardDatabase, absentPid, "done");
     await pane(host);
     assert.equal((await stat(browserFile)).size, baselineBytes, "finished work awaiting archive keeps its browsers");
-    publishNativeAttempt(boardDatabase, worker.pid);
+    publishNativeAttempt(boardDatabase, absentPid);
     await host.close();
     if (kind === "interrupted") {
       const abandoned = new OperationalStore(database);
       try {
         const current = abandoned.workerWorktrees.list()[0];
-        assert.ok(abandoned.workerWorktrees.advance(current, { retention: "removing", ownerPid: worker.pid }));
+        assert.ok(abandoned.workerWorktrees.advance(current, { retention: "removing", ownerPid: process.pid }));
       } finally { abandoned.close(); }
+    }
+    if (kind.startsWith("lost claim")) {
+      const { SettledWorktreeRetention } = await import("../../packages/shell/dist/worktree-retention.js");
+      const owner = new OperationalStore(database);
+      const competing = new OperationalStore(database);
+      try {
+        const [stale] = owner.workerWorktrees.list();
+        const current = competing.workerWorktrees.advance(stale, { retention: "review" });
+        assert.ok(current);
+        const observed = { ...current.record.native, status: "archived", outcome: "completed", runId: "1",
+          release: true, workerSettled: true };
+        let released = true, releaseChecks = 0;
+        const retention = new SettledWorktreeRetention(owner, database, {
+          observePreparedWorktree: async () => {
+            releaseChecks++;
+            return { ...observed, release: released };
+          },
+        });
+        const reconcile = entry => retention.apply(entry, observed, { managed: false });
+        const lost = await reconcile(stale);
+        assert.equal(lost.revision, current.revision, "the older observer must lose its removal claim");
+        assert.equal(releaseChecks, 0, "the losing observer must not start cleanup");
+        assert.deepEqual(await readFile(browserFile), original);
+        const edited = Buffer.from("Local changes");
+        if (kind === "lost claim with edits") await writeFile(browserFile, edited);
+        if (kind === "lost claim without release") released = false;
+        await reconcile(lost);
+        if (!released) assert.ok(releaseChecks > 0, "the fresh observer must recheck the native release");
+        if (kind === "lost claim") await assert.rejects(access(browsers), { code: "ENOENT" });
+        else assert.deepEqual(await readFile(browserFile), released ? edited : original);
+        assert.deepEqual(await readShared(), original);
+        assert.equal(await git(checkout, "rev-parse", "HEAD"), commit);
+        assert.equal(await readFile(join(checkout, "base.txt"), "utf8"), "Keep dirty source over the commit");
+        assert.equal(await readFile(join(dependencies, "local.txt"), "utf8"), "Keep installed dependencies");
+        await retention.close();
+      } finally { owner.close(); competing.close(); }
+      return;
     }
     const leaseId = "fixture-browser-lease";
     if (kind === "leased") {
@@ -860,9 +916,23 @@ for (const kind of ["duplicate", "leased", "interrupted", "changed", "extra", "r
         }, 1));
       } finally { current.close(); }
     }
-    const restarted = await open();
-    await pane(restarted);
-    if (kind === "interrupted") await pane(restarted);
+    let restarted = await open();
+    const first = await pane(restarted);
+    if (kind === "interrupted") {
+      assert.equal(first.worktree.retention, "removing", "a reachable owner must retain the claim");
+      assert.equal((await stat(browserFile)).size, baselineBytes);
+      await restarted.close();
+      const abandoned = new OperationalStore(database);
+      try {
+        const current = abandoned.workerWorktrees.list()[0];
+        assert.ok(abandoned.workerWorktrees.advance(current, { ownerPid: absentPid }));
+      } finally { abandoned.close(); }
+      restarted = await open();
+      const recovery = await pane(restarted);
+      assert.equal(recovery.worktree.retention, "unverified", "recover the abandoned claim before cleanup");
+      assert.equal((await stat(browserFile)).size, baselineBytes);
+      await pane(restarted);
+    }
     if (kind === "leased") {
       assert.equal((await stat(browserFile)).size, baselineBytes, "the archived worker still holds an application lease");
       const current = new OperationalStore(database);

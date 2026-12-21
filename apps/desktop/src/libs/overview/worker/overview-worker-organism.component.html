@@ -9,6 +9,11 @@
     @if (pane().reason; as reason) {
       <p class="reason">{{ reason }}</p>
     }
+    @if (pane().replacement; as replacement) {
+      <button praxisButton type="button" (click)="replacementOpened.emit(replacement)">
+        Open verified run {{ replacement.runId }}
+      </button>
+    }
   </header>
   <div class="terminal">
     @if (terminal().truncated) { <p class="output-notice">Earlier output omitted.</p> }
@@ -26,6 +31,15 @@
     </button>
   </footer>
   <div class="details" [id]="'details-' + pane().session.id" [hidden]="!expanded()">
+    @if (pane().preference; as preference) {
+      <section>
+        <h3>Display in Overview</h3>
+        <p>Only changes where this attempt appears. The worker, checkout and ticket stay as they are.</p>
+        <button praxisButton type="button" [disabled]="saving()" (click)="preferenceChanged.emit(preference)">
+          {{ preference.dismissed ? "Restore to Needs attention" : "Dismiss to History" }}
+        </button>
+      </section>
+    }
     <section>
       <h3>Session details</h3>
       <dl>

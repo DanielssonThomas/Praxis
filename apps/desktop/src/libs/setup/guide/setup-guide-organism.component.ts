@@ -431,7 +431,7 @@ export class SetupGuideOrganism {
     const option = this.providerOptions().find(({ kind }) => kind === value);
     if (this.inventory()?.provider === "ready") this.changingProvider.set(Boolean(option));
     this.setProvider(option);
-    if (this.providerOption()?.credentialDetected && (this.hostedProvider() || this.codexProvider())) void this.loadModels();
+    if (this.providerOption()?.credentialDetected && (this.hostedProvider() || this.codexProvider())) void this.loadModels(false);
   }
 
   private refreshProviderSelection(inventory: SetupInventory): boolean {
@@ -505,11 +505,11 @@ export class SetupGuideOrganism {
     this.syncRoleSelections();
   }
 
-  protected async loadModels(): Promise<void> {
+  protected async loadModels(explicit = true): Promise<void> {
     const attempt = this.begin("check");
     if (!attempt) return;
     try {
-      await this.loadCatalog(attempt);
+      await this.loadCatalog(attempt, explicit);
     } finally {
       this.end(attempt);
     }
@@ -547,14 +547,14 @@ export class SetupGuideOrganism {
     }
   }
 
-  private async loadCatalog(attempt: SetupAttempt): Promise<void> {
+  private async loadCatalog(attempt: SetupAttempt, explicit = false): Promise<void> {
     const provider = this.providerOption();
     if (!provider || this.catalogLoading() || (!provider.credentialDetected && !this.apiKey().trim())) return;
     const sequence = ++this.catalogSequence;
     this.catalogLoading.set(true);
     this.catalogProblem.set("");
     try {
-      const result = await this.bridge.setupModelCatalog({ kind: provider.kind, apiKey: this.apiKey().trim() || null });
+      const result = await this.bridge.setupModelCatalog({ kind: provider.kind, apiKey: this.apiKey().trim() || null }, explicit);
       if (sequence !== this.catalogSequence || !this.current(attempt)) return;
       if (result.status === "ok") {
         if (result.data.models.length && (result.data.live || !this.catalogModels())) {

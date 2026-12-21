@@ -14,6 +14,7 @@ import { attemptDetail, settledBlock, startupFailureDetail, mcpAuthoritySchema }
 import type { RequestPreparedWorkerReview } from "@praxis/mcp";
 import { observeWorkerScope, ReportingAdmissionError } from "./worker/scope.js";
 import { preparedView } from "./worker/overview.js";
+import { attemptObservation, type AttemptObservation, type AttemptPreference } from "./worker/overview-attempts.js";
 import { rejectRedirects } from "./git-layout.js";
 import { parseSettings, readSettings, settingsPath, type ProjectPreparationMode, type Settings } from "@praxis/settings";
 import { ManagerCollaborationError, OperationalStore, workerDispatchScope as scope, WorkspaceRegistryError } from "@praxis/state";
@@ -1408,6 +1409,18 @@ export class HermesWorktreeService implements TaskDelegation {
     return this.scanning ??= this.observe().finally(() => { this.scanning = undefined; });
   }
 
+  // Recheck the exact native claim without reconciliation, dispatch, or reporting changes.
+  async observeAttempt(workspaceId: AttemptPreference["workspaceId"], requestId: AttemptPreference["requestId"]):
+    Promise<AttemptObservation | undefined> {
+    const stored = this.lifecycle.findRequest(requestId);
+    if (!stored || stored.record.source.workspaceId !== workspaceId ||
+        this.store.workspaces.snapshot().selected?.id !== workspaceId) return;
+    const { record, revision } = stored;
+    const live = record.native ? await this.board.observePreparedWorktree(scope(record)) : undefined;
+    if (this.lifecycle.findRequest(requestId)?.revision !== revision) return;
+    return attemptObservation(requestId, live);
+  }
+
   requestResume(input: BeginResume, verify: () => void) {
     return this.resumes.request(input, verify);
   }
@@ -1542,7 +1555,9 @@ export class HermesWorktreeService implements TaskDelegation {
     const claim = this.lifecycle.advance(state, { result: started });
     if (!claim) return false;
     const record = claim.record;
+    let receipt: NonNullable<Allocation["result"]>["application"];
     const remember = (change: Partial<NonNullable<Allocation["result"]>>) => {
+      if (change.application) receipt = change.application;
       if (this.closing) return;
       const current = this.lifecycle.find(record.id);
       if (!current?.record.result || current.record.result.runId !== started.runId ||
@@ -1550,20 +1565,38 @@ export class HermesWorktreeService implements TaskDelegation {
       this.lifecycle.advance(current, { result: { ...current.record.result, ...change } });
     };
     const verify = async () => {
+      // Only report the proof currently being checked, never a provider's exception or raw path.
+      const applicationCheck = "The application owner or its verification inputs could not be confirmed.";
+      const sourceCheck = "The worker source could not be read.";
+      const unavailable = "The settled native attempt is unavailable.";
+      let proof = applicationCheck;
       const authorize = async () => {
+        proof = "The verification host is closing.";
         if (this.closing) throw invalidated();
+        proof = unavailable;
         const fresh = await this.board.observePreparedWorktree(scope(record));
-        if (fresh?.taskId !== native.taskId || fresh.runId !== started.runId ||
+        if (!fresh) throw invalidated();
+        proof = "The settled native attempt no longer matches the approved task, run or completion.";
+        if (fresh.taskId !== native.taskId || fresh.runId !== started.runId ||
             !fresh.workerSettled || fresh.outcome !== "completed" || fresh.status !== native.status) throw invalidated();
+        proof = "The selected workspace could not be confirmed.";
         if (retry) this.store.workspaces.requireSelected(managed.workspaceId);
+        proof = "Checkout authority could not be confirmed.";
         this.requireResultScope(record, managed);
-        if (managed.collaboration?.integration) await this.verifyCollaborationInputs(managed);
+        if (managed.collaboration?.integration) {
+          proof = "The reviewed collaboration inputs could not be confirmed.";
+          await this.verifyCollaborationInputs(managed);
+        }
+        proof = applicationCheck;
       };
       try {
         await authorize();
         const integration = managed.collaboration?.integration;
+        proof = sourceCheck;
         const source = await workerApplicationSource(record, "post_work", Boolean(integration));
+        proof = "The worker source no longer matches the original verification.";
         if (retry && latest?.sourceIdentity && latest.sourceIdentity !== source.fingerprint) throw invalidated();
+        proof = "The worker changes could not be confirmed against the approved paths.";
         let changedPaths: string[];
         if (integration) {
           const combined = await collaborationWorkerChanges(record, managed.ownedPaths, false);
@@ -1576,6 +1609,7 @@ export class HermesWorktreeService implements TaskDelegation {
           changedPaths = combined.changes.map(({ path }) => path);
         } else changedPaths = await workerChangedPaths(record, managed.ownedPaths);
         remember({ sourceIdentity: source.fingerprint, changedPaths });
+        proof = applicationCheck;
         const deadline = performance.now() + 120_000;
         const application = await verifyWorkerApplication({
           lifecycle: this.lifecycle, workerId: record.id, capacity: (await readSettings(settingsPath()).catch(() => undefined))?.workerApplicationCapacity ?? 2,
@@ -1583,18 +1617,29 @@ export class HermesWorktreeService implements TaskDelegation {
           budget: applicationBudget(deadline, "verification"),
           progress: (receipt) => remember({ application: receipt }),
         });
+        receipt = application;
         await authorize();
-        if ((await workerApplicationSource(record, "post_work")).fingerprint !== source.fingerprint) throw invalidated();
+        proof = sourceCheck;
+        const finalSource = await workerApplicationSource(record, "post_work");
+        proof = "The worker source no longer matches the original verification.";
+        if (finalSource.fingerprint !== source.fingerprint) throw invalidated();
         const verified = application.status === "passed";
         remember({
           status: verified ? "complete" : "review_required", application,
           detail: verified ? "The settled worker's approved changes passed owned application verification." : application.detail,
         });
       } catch (error) {
-        const detail = error instanceof UntrackedWorkerFilesError
+        const cleanup = receipt?.cleanup === "closed" ? " Application cleanup closed." : "";
+        const retryable = canRetryVerification({ ...started, status: "review_required", application: receipt });
+        const next = receipt?.cleanup === "unverified"
+          ? "Application cleanup is unverified. Confirm the application owner has stopped before proceeding."
+          : proof === unavailable && retryable
+            ? "Refresh the board, confirm the original attempt, then retry verification on the same run."
+            : "Review the original run and its approved checkout before continuing.";
+        const detail = error instanceof UntrackedWorkerFilesError && !receipt
           ? "Untracked files remain in the worker checkout. Commit approved source changes or move generated files to the workspace artifacts folder, then retry verification."
-          : "The exact settled source or its ownership could not be verified. The checkout was retained.";
-        remember({ status: "review_required", detail });
+          : proof + " The checkout was retained." + cleanup + " " + next;
+        remember({ status: "review_required", detail, ...(receipt && { application: receipt }) });
       }
     };
     this.verifying.set(record.id, verify().catch(() => {}).finally(() => { this.verifying.delete(record.id); }));
@@ -1643,7 +1688,8 @@ export class HermesWorktreeService implements TaskDelegation {
         !this.stops.runForReview(record, nativeReceipt.activeRunId));
       const overview = preparedView(record, nativeReceipt, { retired, stopped: Boolean(stopped), stopPending });
       rows.push({ taskId: record.taskId, sessionId: record.sessionId, snapshot: overviewSnapshot(record, nativeReceipt), retired,
-        overview, managedWorkspace: managed ? prior.source.workspaceId : undefined, worktree: {
+        overview, managedWorkspace: managed ? prior.source.workspaceId : undefined,
+        ...(managed && { attempt: attemptObservation(record.requestId, nativeReceipt) }), worktree: {
         preparation: record.preparation, retention: record.retention, revision: record.source.revision, branch: record.branch,
         projectReadiness: record.projectReadiness,
         ...(currentResult && { verification: { runId: currentResult.runId, status: currentResult.status, detail: currentResult.detail } }),
