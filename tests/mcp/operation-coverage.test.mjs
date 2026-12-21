@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createServer } from '../../scripts/desktop/codex-mcp.mjs';
+import { clientServer } from '../../scripts/desktop/praxis-client.mjs';
 
 const read = path => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 const names = (text, regex) => [...text.matchAll(regex)].map(match => match[1]);
@@ -27,32 +28,40 @@ function hostPaths() {
   return found;
 }
 
-async function registry(t) {
-  const native = read('apps/desktop/src-tauri/src/commands/mod.rs').split('collect_commands![')[1].split('])')[0];
-  const registered = names(native, /\b\w+::(\w+)\s*,/g);
-  const generated = names(read('apps/desktop/src/generated/desktop-ipc.ts'), /__TAURI_INVOKE(?:<[^\n]*?>)?\("([^"]+)"/g);
-  assert.deepEqual(registered.sort(), generated.sort(), 'check the desktop IPC registry and regenerate bindings');
+async function listTools(t, server) {
   const [a, b] = InMemoryTransport.createLinkedPair();
-  const server = createServer(createRequire(import.meta.url), async () => assert.fail('discovery must not make a host request'));
   const client = new Client({ name: 'praxis-inventory', version: '1' });
   await server.connect(b);
   await client.connect(a);
   t.after(() => client.close());
   const { tools, nextCursor } = await client.listTools();
   assert.equal(nextCursor, undefined, 'drain tool pages before evaluating coverage');
+  return tools;
+}
+
+async function registry(t) {
+  const native = read('apps/desktop/src-tauri/src/commands/mod.rs').split('collect_commands![')[1].split('])')[0];
+  const registered = names(native, /\b\w+::(\w+)\s*,/g);
+  const generated = names(read('apps/desktop/src/generated/desktop-ipc.ts'), /__TAURI_INVOKE(?:<[^\n]*?>)?\("([^"]+)"/g);
+  assert.deepEqual(registered.sort(), generated.sort(), 'check the desktop IPC registry and regenerate bindings');
+  const require = createRequire(import.meta.url);
+  const offline = async () => assert.fail('discovery must not make a host request');
+  const tools = await listTools(t, createServer(require, offline));
+  const paired = await listTools(t, clientServer(require, {}, offline));
   const choices = (name, field) => tools.find(tool => tool.name === name).inputSchema.properties[field].enum;
   return {
     native: registered,
     read: choices('read', 'view'),
     write: choices('operate', 'operation'),
     operator: tools.map(tool => tool.name),
+    paired: paired.map(tool => tool.name),
     scoped: globSync('packages/mcp/src/**/*.ts', { cwd: new URL('../../', import.meta.url) })
       .flatMap(path => names(read(path.replaceAll('\\', '/')), /\.registerTool\(\s*["']([^"']+)["']/g)),
   };
 }
 
 function unclassified(actual, document) {
-  const classified = new Set(names(document, /`((?:native|read|write|operator|scoped):[^`]+)`/g));
+  const classified = new Set(names(document, /`((?:native|read|write|operator|paired|scoped):[^`]+)`/g));
   return Object.entries(actual).flatMap(([kind, values]) => values
     .map(value => `${kind}:${value}`).filter(value => !classified.has(value)));
 }

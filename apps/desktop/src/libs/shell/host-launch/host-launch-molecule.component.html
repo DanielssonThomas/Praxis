@@ -6,6 +6,9 @@
     <button praxisButton type="button" [disabled]="host.retrying()" (click)="host.retry()">Retry local host</button>
   }
 }
+@if (host.managerRecovery(); as guidance) {
+  <p role="status">{{ guidance }}</p>
+}
 @if (failure(); as record) {
   <details>
     <summary>Last local host failure</summary>

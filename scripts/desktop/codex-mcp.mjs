@@ -7,6 +7,8 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { discoveryScript } from './desktop-discovery.mjs';
+export { discoveryScript };
 
 const reads = [
   'desktop/status', 'desktop/system-health', 'workspaces', 'workspaces/storage',
@@ -16,9 +18,10 @@ const reads = [
   'provider-investigation/jira',
 ];
 const writes = [
+  'mcp/clients',
   'activity/inspect', 'activity/decision', 'manager/delegation', 'manager/turn', 'manager/reset',
   'manager/replace', 'manager/briefing/confirm', 'manager/workflow', 'manager/dispatcher-transfer',
-  'overview/control', 'overview/daily-plan/dispatch', 'settings', 'settings/theme',
+  'overview/control', 'overview/preference', 'overview/daily-plan/dispatch', 'settings', 'settings/theme',
   'reports/preferences', 'reports/clear', 'project-knowledge/confirm', 'project-knowledge/read',
   'project-knowledge/refresh', 'workspaces/create', 'workspaces/select', 'workspaces/onboarding',
   'workspaces/storage', 'workspaces/storage/review', 'workspaces/discovery', 'workspaces/discovery/scan',
@@ -41,7 +44,7 @@ export function redact(value) {
   }));
 }
 
-export function operator(port, token, send = fetch) {
+export function operator(port, token, send = fetch, revalidate) {
   const origin = 'http://127.0.0.1:' + port;
   return async (path, body, options = {}) => {
     const method = body === undefined ? 'GET' : path === 'settings' ? 'PUT' : path === 'settings/theme' ? 'PATCH' : 'POST';
@@ -50,19 +53,27 @@ export function operator(port, token, send = fetch) {
     if (options.generation) headers['praxis-manager-generation'] = options.generation;
     if (options.idempotencyKey) headers['idempotency-key'] = options.idempotencyKey;
     let response, raw;
-    try {
-      response = await send(origin + '/api/' + route, {
-        method, headers, redirect: 'error', signal: AbortSignal.timeout(method === 'GET' ? 20000 : 240000),
-        body: JSON.stringify(body),
-      });
-      raw = (await response.text()).replaceAll(token, '[redacted]');
-    } catch {
-      if (route === 'activity/decision')
-        throw new Failure('Decision outcome unconfirmed. Use activity/inspect with the original requestId. Do not send a second decision.');
-      if (route === 'manager/turn' && body?.turnId && !body.intent) {
-        throw new Failure('Manager response unavailable. Use manager_turn_status with the original turn ID before retrying. Outcome unconfirmed.');
+    for (let attempt = 0; ; attempt++) {
+      try {
+        response = await send(origin + '/api/' + route, {
+          method, headers, redirect: 'error', signal: AbortSignal.timeout(method === 'GET' ? 20000 : 240000),
+          body: JSON.stringify(body),
+        });
+        raw = (await response.text()).replaceAll(token, '[redacted]');
+        break;
+      } catch {
+        if (method === 'GET') {
+          if (!attempt && response?.ok !== false && revalidate && ['workspaces', 'desktop/status'].includes(route) &&
+              await revalidate().catch(() => false)) continue;
+          throw new Failure(route + ' read failed. Reconnect to Praxis Desktop and check the selected workspace.');
+        }
+        if (route === 'activity/decision')
+          throw new Failure('Decision outcome unconfirmed. Use activity/inspect with the original requestId. Do not send a second decision.');
+        if (route === 'manager/turn' && body?.turnId && !body.intent) {
+          throw new Failure('Manager response unavailable. Use manager_turn_status with the original turn ID before retrying. Outcome unconfirmed.');
+        }
+        throw new Failure(route + ' unavailable. Inspect current state before retrying. Outcome unconfirmed.');
       }
-      throw new Failure(route + ' unavailable. Inspect current state before retrying. Outcome unconfirmed.');
     }
     const type = response.headers.get('content-type') ?? '';
     let data;
@@ -84,35 +95,13 @@ export function operator(port, token, send = fetch) {
   };
 }
 
-// Resolve the live application and its bundled child together. Never accept a client-supplied address.
-export const discoveryScript = String.raw`
-$ErrorActionPreference='Stop'
-$root = [Environment]::GetFolderPath('LocalApplicationData')
-# The worker application guardian uses the same binary as Desktop during verification.
-$app = @(Get-CimInstance Win32_Process -Filter "Name='praxis-desktop.exe'" | Where-Object {
-  $_.ExecutablePath -eq (Join-Path $root 'Praxis\praxis-desktop.exe') -and
-    $_.CommandLine -notmatch '^\s*(?:"[^"]+"|\S+)\s+"?--praxis-worker-application"?\s*$'
-})
-if (!$app.Count) {exit 21}
-if ($app.Count -ne 1) {exit 22}
-$children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app[0].ProcessId)" | Where-Object {
-  $_.ExecutablePath -and [IO.Path]::GetDirectoryName($_.ExecutablePath) -eq (Join-Path $root 'app.praxis.desktop\runtime') -and $_.Name -match '^node-[0-9a-f]{64}\.exe$'
-})
-if ($children.Count -ne 1) {exit 23}
-$ports = @(& "$env:SystemRoot\System32\netstat.exe" -ano -p tcp | ForEach-Object {
-  if ($_ -match '^\s*TCP\s+127\.0\.0\.1:(\d+)\s+0\.0\.0\.0:0\s+\S+\s+(\d+)\s*$' -and [int]$Matches[2] -eq $children[0].ProcessId) { $Matches[1] }
-})
-if ($ports.Count -ne 1) {exit 24}
-$ports[0]
-`;
 
 const runDiscovery = () => promisify(execFile)(
     join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
     ['-NoProfile', '-NonInteractive', '-Command', discoveryScript], { windowsHide: true, timeout: 10000 });
 
 const replayKeys = new WeakMap();
-export async function connectDesktop(run = runDiscovery) {
-  const root = process.env.LOCALAPPDATA;
+async function desktopPort(run) {
   const { stdout } = await run().catch(error => {
     if (error.killed) throw new Failure('Praxis host discovery timed out.');
     const messages = new Map([
@@ -125,14 +114,26 @@ export async function connectDesktop(run = runDiscovery) {
   });
   const port = Number(stdout.trim());
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Failure('No unique Praxis endpoint.');
+  return port;
+}
+
+async function loadOperator() {
+  const root = process.env.LOCALAPPDATA;
   const grant = await readFile(new URL('./operator.json', import.meta.url), 'utf8').then(JSON.parse)
     .catch(() => { throw new Failure('Codex operator grant is missing, unreadable or malformed.'); });
   if (grant?.authority !== 'full' || grant.client !== 'codex') throw new Failure('Operator access revoked.');
   const state = await readFile(join(root, 'app.praxis.desktop/setup/connection.json'), 'utf8').then(JSON.parse)
     .catch(() => { throw new Failure('Praxis Desktop connection settings are missing, unreadable or malformed.'); });
   if (!/^[\w-]{43}$/.test(state?.operatorToken ?? '')) throw new Failure('Praxis operator unavailable.');
-  const request = operator(port, state.operatorToken);
-  replayKeys.set(request, createHmac('sha256', state.operatorToken).update('praxis:codex:events:v1').digest());
+  return state.operatorToken;
+}
+
+export async function connectDesktop(run = runDiscovery, grantLoader = loadOperator, send = fetch) {
+  const port = await desktopPort(run);
+  const token = await grantLoader();
+  const request = operator(port, token, send,
+    async () => await desktopPort(run) === port && await grantLoader() === token);
+  replayKeys.set(request, createHmac('sha256', token).update('praxis:codex:events:v1').digest());
   return request;
 }
 
@@ -385,13 +386,24 @@ export function createServer(require, open = connectDesktop) {
           if (text.length > 96000) throw new Failure('Result exceeds delivery limit. Reduce the page size or inspect the operation before retrying.');
           return { content: [{ type: 'text', text }] };
         } catch (e) {
-          return { isError: true, content: [{ type: 'text', text: reason(e) }] };
+          const guidance = name === 'desktop_request'
+            ? ' Use System health in Praxis Desktop if the host is offline. Reconnect and check the same submission ID.' : '';
+          return { isError: true, content: [{ type: 'text', text: reason(e) + guidance }] };
         }
       });
   }
   const pagination = { offset: z.int().nonnegative().default(0), limit: z.int().min(1).max(50).default(10) };
   const workspaceId = z.string().min(1);
   const localKey = randomBytes(32);
+  register('desktop_request', 'Request local desktop review or inspect or cancel it. Supply the selected workspace (null before selection), action and one stable UUID. Keep files, sign-in and choices on the desktop. Navigation or host closure alone cannot confirm completion.',
+    { workspaceId: workspaceId.nullable(), submissionId: z.uuid(), kind: z.enum(['request', 'status', 'cancel']),
+      action: z.enum(['host_diagnostics', 'export_system_health', 'retry_host', 'setup_environment', 'inspect_setup',
+        'pick_hermes_worker_destination', 'hermes_recovery', 'apply_setup', 'setup_model_catalog',
+        'test_setup_connection', 'setup_codex_sign_in', 'open_setup_provider_page']) },
+    false, async (request, args) => {
+      await check(request, args.workspaceId);
+      return request('desktop/requests', args);
+    });
   register('events', 'Resume ordered Activity history or one prepared worker request. Drain more before polling. Check gaps, status and snapshot.',
     { workspaceId, source: z.literal('host').optional(), requestId: z.string().min(1).optional(), runId: z.string().regex(/^[1-9]\d{0,15}$/).optional(),
       operationId: z.string().min(1).optional(), cursor: z.string().max(512).optional(),
@@ -457,14 +469,22 @@ export function createServer(require, open = connectDesktop) {
       if (!result?.requestId) throw new Failure('Missing answer review receipt. Inspect Activity before retrying.');
       return result;
     });
+  const line = limit => z.string().trim().min(1).max(limit).refine(value => !/\p{Cc}|\p{Cf}/u.test(value),
+    'Use a single line without control or formatting characters.');
+  const ownedPath = z.string().min(1).max(250).refine(value =>
+    !/[\u0000-\u001f:\\]/.test(value) && value.split('/').every(part =>
+      part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git'),
+  'Use a repository-relative path with forward slashes and no empty, dot, parent or .git segments.');
+  const notes = z.array(line(270)).max(8).default([]).describe('Up to 8 single-line entries of 1 to 270 characters each.');
   register('delegate', 'Request one prepared worker in Activity. Use IDs from workers and a stable submission UUID. Reuse that UUID on recovery. This does not decide the approval.',
     { workspaceId, submissionId: z.uuid(), repositoryId: z.string(), checkoutId: z.string(),
       base: z.string().describe('Full Git ref such as refs/heads/main, or a full commit hash from the selected checkout.'),
-      objective: z.string().min(1).max(450), acceptance: z.array(z.string()).min(1).max(12),
+      objective: line(450).describe('One line of 1 to 450 characters.'),
+      acceptance: z.array(line(420)).min(1).max(12).describe('Supply 1 to 12 single-line criteria of 1 to 420 characters each.'),
       requiresTerminalGit: z.boolean().optional().describe('Set true for tests or commits. Praxis requires a qualified local terminal and Git before approval. Omit for file-only work.'),
-      ownedPaths: z.array(z.string()).min(1).max(24).describe('Distinct repository-relative files or directories. Use forward slashes, no trailing slash, no .git or parent segments.'),
-      dependencies: z.array(z.string()).default([]),
-      uncertainties: z.array(z.string()).default([]), heldTicket: z.strictObject({ board: z.string(), nativeId: z.string() }).optional() },
+      ownedPaths: z.array(ownedPath).min(1).max(24).refine(paths => new Set(paths).size === paths.length, 'Remove duplicate paths.')
+        .describe('1 to 24 distinct repository-relative files or directories, up to 250 characters each. Use forward slashes, no trailing slash, no .git or parent segments.'),
+      dependencies: notes, uncertainties: notes, heldTicket: z.strictObject({ board: z.string(), nativeId: z.string() }).optional() },
     false, async (request, args) => {
       await check(request, args.workspaceId);
       const result = await request('manager/delegation', { kind: 'create', ...args });

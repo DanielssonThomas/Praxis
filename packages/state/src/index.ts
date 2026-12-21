@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { initializeMcpClients, McpClients } from "./mcp-clients.js";
+export type { McpClient, McpClientAudit, McpClientGrant, McpClientNote, McpPermission } from "./mcp-clients.js";
 export { fenceIdleManagedMcpOperations } from "./managed-mcp-upgrade.js";
 import { DailyPlanReservations, initializeDailyPlanReservations } from './daily-plan-reservations.js';
 import { DailyPlanJournal, initializeDailyPlanJournal } from "./daily-plan-journal.js";
@@ -7,6 +9,7 @@ export type { DailyDecisionObservation, DailyPlanRevision } from "./models/daily
 export { planResourceScope, planResourceConflict } from './daily-plan-reservations.js';
 export type { PlanResourceScope, ReservationRequest } from './daily-plan-reservations.js';
 import { ActivityOperations, initializeActivityOperations } from "./activity-operations.js";
+import { DesktopRequests } from "./desktop-requests.js";
 import { DesktopPresentation, initializeDesktopPresentation } from "./desktop-presentation.js";
 export { desktopPresentationSchema, desktopTargetSchema } from "./desktop-presentation.js";
 export type { DesktopPresentationRequest } from "./desktop-presentation.js";
@@ -49,6 +52,7 @@ export { workerDispatchScope } from "./worker-worktrees.js";
 import { initializeProviderInvestigations, ProviderInvestigations, InvestigationStoreError } from "./provider-investigation.js";
 import { WorkspaceRelocationConflict } from "./workspace-relocations.js";
 import { initializeManagerDelegations, ManagerDelegations } from "./manager-delegations.js";
+import { initializeOverviewPreferences, OverviewPreferences } from "./overview-preferences.js";
 import { initializeManagerResumes, ManagerResumes } from "./manager-resumes.js";
 import type { ManagerResume } from "./models/manager-resumes.model.js";
 export type { ManagerResume } from "./models/manager-resumes.model.js";
@@ -173,6 +177,15 @@ function initialize(database: DatabaseSync): void {
 export class OperationalStore {
   readonly #database: DatabaseSync;
   readonly management: ManagementQueue;
+  #mcpClients?: McpClients;
+  get mcpClients(): McpClients {
+    if (!this.#mcpClients) {
+      const workspaces = this.workspaces;
+      this.#transaction(() => initializeMcpClients(this.#database));
+      this.#mcpClients = new McpClients(this.#database, fn => this.#transaction(fn), id => workspaces.requireSelected(id));
+    }
+    return this.#mcpClients;
+  }
   #dailyPlanReservations?: DailyPlanReservations;
   #dailyPlanJournal?: DailyPlanJournal;
   get dailyPlanJournal(): DailyPlanJournal {
@@ -193,6 +206,17 @@ export class OperationalStore {
   #workerWorktrees?: WorkerWorktrees;
   #providerInvestigations?: ProviderInvestigations;
   #managerDelegations?: ManagerDelegations;
+  #overviewPreferences?: OverviewPreferences;
+  get overviewPreferences(): OverviewPreferences {
+    if (!this.#overviewPreferences) {
+      const workspaces = this.workspaces;
+      void this.managerDelegations;
+      this.#transaction(() => initializeOverviewPreferences(this.#database));
+      this.#overviewPreferences = new OverviewPreferences(this.#database, fn => this.#transaction(fn),
+        id => workspaces.snapshot().selected?.id === id);
+    }
+    return this.#overviewPreferences;
+  }
   #managerResumes?: ManagerResumes;
   #managerCollaborations?: ManagerCollaborations;
   #ticketForecasts?: TicketForecasts;
@@ -204,6 +228,11 @@ export class OperationalStore {
 
   #activityOperations?: ActivityOperations;
   #desktopPresentation?: DesktopPresentation;
+  #desktopRequests?: DesktopRequests;
+
+  get desktopRequests(): DesktopRequests {
+    return this.#desktopRequests ??= new DesktopRequests(this.#database, fn => this.#transaction(fn));
+  }
 
   get desktopPresentation(): DesktopPresentation {
     if (!this.#desktopPresentation) {

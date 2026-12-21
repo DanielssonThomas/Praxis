@@ -106,6 +106,13 @@ pub(crate) struct OperationFeed {
     operations: Vec<OperationObservation>,
 }
 
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ActivityDelegationRuntime {
+    Codex,
+    Hermes,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ActivityRecord {
@@ -113,6 +120,7 @@ pub(crate) struct ActivityRecord {
     actor_id: String,
     action: ActivityAction,
     target_name: Option<String>,
+    delegation_runtime: Option<ActivityDelegationRuntime>,
     held_ticket: Option<ActivityHeldTicketReview>,
     question_review: Option<ActivityQuestionReview>,
     scope: Option<ActivityBoundScope>,
@@ -130,6 +138,8 @@ pub(crate) struct ActivityCard {
     action: ActivityAction,
     #[serde(skip_serializing_if = "Option::is_none")]
     target_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delegation_runtime: Option<ActivityDelegationRuntime>,
     #[serde(skip_serializing_if = "Option::is_none")]
     held_ticket: Option<ActivityHeldTicketReview>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -150,6 +160,7 @@ impl From<ActivityRecord> for ActivityCard {
             actor_id: record.actor_id,
             action: record.action,
             target_name: record.target_name,
+            delegation_runtime: record.delegation_runtime,
             held_ticket: record.held_ticket,
             question_review: record.question_review,
             scope: record.scope,

@@ -269,6 +269,26 @@ test("the ready host avoids rapid checks and refreshes as soon as the window ret
   await page.waitForFunction((count) => window.windowFixture.checks > count, first, { timeout: 1_000 });
 });
 
+test("a verified older Manager service explains the safe next step until recovery", async t => {
+  const page = await open(t, { width: 390, height: 760 }, "manager-recovery", "", {
+    workspaceConnected: false,
+    initialize: () => {
+      window.isTauri = true;
+      window.__TAURI_INTERNALS__ = { async invoke(command) {
+        if (command === "host_status") return { stage: "ready", nodeVersion: "24.22.3", deviceOperator: true,
+          managerConnection: window.recovered ? "connected" : "unavailable", managerRecovery: "previous", retryAfterMs: 100 };
+        if (command === "host_diagnostics") return null;
+        throw { code: "unavailable", message: "Unavailable" };
+      } };
+    },
+  });
+  const hint = page.getByText("An earlier Manager service is still running. Let active jobs finish, then close and reopen Praxis.");
+  await hint.waitFor();
+  await page.getByRole("button", { name: "Open Setup" }).waitFor();
+  await page.evaluate(() => { window.recovered = true; });
+  await hint.waitFor({ state: "hidden" });
+});
+
 function installSyntheticDesktop() {
   window.isTauri = true;
   window.shellTestPrompts = [];
@@ -417,6 +437,9 @@ test("the permanent composer sends multiline text and retains native status and 
   });
   await page.getByText("Starting the local Praxis host.", { exact: true }).waitFor();
   await page.getByText("The local Praxis host is offline.").waitFor();
+  await page.getByText(/workspace access is paused.*retry the local host/i).waitFor();
+  assert.equal(await page.getByText("Checking workspace access…", { exact: true }).count(), 0);
+  await page.getByRole("button", { name: "Open Setup", exact: true }).waitFor();
   await page.getByText("Last local host failure").click();
   await page.getByText("Host exited with code 37.").waitFor();
   await page.getByText(/Manager, task updates and reports require/).waitFor();

@@ -1,0 +1,270 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { OperationalStore } from "@praxis/state";
+import { OverviewService } from "../../packages/shell/dist/overview-server.js";
+
+const workspaceId = "workspace_attempts";
+const role = n => ({ planId: "collaboration_" + "a".repeat(64), roleId: "worker-1", number: n });
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), "praxis-overview-attempts-"));
+  const file = join(dir, "test.db");
+  let store = new OperationalStore(file);
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const root = join(dir, "root"); mkdirSync(root);
+  const input = { name: "test", root, kind: "personal", mode: "existing" };
+  store.workspaces.register(store.workspaces.beginPreparation(input), { ...input, schemaVersion: 1, id: workspaceId,
+    onboarding: { discovery: "waiting", managerInit: "waiting" } });
+  store.workspaces.select(workspaceId);
+  const rows = new Map(), activity = [];
+  let activityAvailable = true, activityLoads = 0, journal;
+  function add(id, collaboration, verified = false) {
+    const taskId = "task_test_" + id, sessionId = "session_test_" + id, requestId = "event_test_" + id;
+    const runId = String(id + 10);
+    store.recordTask({ schemaVersion: 1, id: taskId, title: "PAX-123 identical title" });
+    store.recordSession({ schemaVersion: 1, id: sessionId, taskId });
+    store.managerDelegations.insert({ requestId, workspaceId, taskId, sessionId, collaboration });
+    const native = { runId, taskId: "t_example" + id, status: verified ? "done" : "blocked", outcome: verified ? "completed" : "failed" };
+    const source = { workspaceId, repositoryId: "repository_test", checkoutId: "checkout_test", revision: "a".repeat(40) };
+    const result = verified ? { runId, status: "complete", sourceIdentity: "b".repeat(64),
+      application: { status: "passed", cleanup: "closed", stage: "post_work", sourceIdentity: "b".repeat(64) } } : undefined;
+    store.workerWorktrees.reserve({ id: "worker_" + id, requestId, taskId, sessionId, source, native, result, path: join(dir, String(id)),
+      dispatch: "settled", retention: "review", preparation: "ready" });
+    activity.push({ requestId, action: { target: { kind: "task", id: taskId } }, state: "resolved" });
+    const row = { taskId, sessionId, managedWorkspace: workspaceId, retired: verified, worktree: {},
+      attempt: { requestId, live: { ...native, workerSettled: true } },
+      overview: { view: verified ? "history" : "attention", reason: verified ? "Verified" : "Failed" },
+      snapshot: { schemaVersion: 1, taskId, sessionId, status: verified ? "completed" : "failed" } };
+    rows.set(requestId, row);
+    return row;
+  }
+  const service = () => new OverviewService({ store, runtime: {}, controls: {}, loadGrants: async () => [],
+    loadActivity: async () => {
+      if (!activityAvailable) throw new Error("Activity unavailable");
+      activityLoads++;
+      return structuredClone(activity);
+    }, preferenceActivity: () => activityAvailable ? structuredClone(journal ?? activity) : undefined, loadWorktrees: async () => [...rows.values()],
+    observeAttempt: async (_workspace, request) => rows.get(request)?.attempt });
+  let view = service();
+  return { add, activity, rows, get activityLoads() { return activityLoads; }, get view() { return view; }, get store() { return store; },
+    recorded(value) { journal = value; },
+    disconnectActivity() { activityAvailable = false; },
+    reopen() { store.close(); store = new OperationalStore(file); view = service(); } };
+}
+
+test("preference controls never offer a dismissal that only reconciled Activity permits", async t => {
+  const f = fixture(t);
+  f.add(1);
+  const attention = () => f.view.list(1, "attention");
+  const approved = (await attention()).panes[0].preference;
+  assert.ok(approved);
+  f.recorded([{ ...f.activity[0], state: "uncertain" }]);
+  assert.equal((await attention()).panes[0].preference, undefined);
+  assert.equal(await f.view.changeAttempt({ ...approved, dismissed: true }), false);
+  f.recorded([{ ...f.activity[0], native: { status: "stopping" } }]);
+  assert.equal((await attention()).panes[0].preference, undefined);
+  f.recorded([{ ...f.activity[0], state: "denied" }]);
+  const current = (await attention()).panes[0].preference;
+  assert.ok(current);
+  assert.equal(await f.view.changeAttempt({ ...current, dismissed: true }), true);
+  assert.equal((await f.view.list(1, "history")).panes[0].preference.dismissed, true);
+  f.activity[0].state = "attention";
+  assert.equal((await attention()).panes[0].preference, undefined);
+});
+
+test("recorded open work cannot be hidden by a reconciled replacement", async t => {
+  const f = fixture(t);
+  f.add(1, role(1));
+  f.add(2, role(2), true);
+  f.recorded([f.activity[0], { ...f.activity[1], state: "uncertain" }]);
+  const attention = await f.view.list(1, "attention");
+  assert.equal(attention.counts.attention, 2);
+  assert.equal(attention.counts.history, 0);
+});
+
+test("preference writes skip Activity reconciliation including unrelated approvals", async t => {
+  const f = fixture(t);
+  f.add(1);
+  const preference = (await f.view.list(1, "attention")).panes[0].preference;
+  const before = f.activityLoads;
+  assert.equal(await f.view.changeAttempt({ ...preference, dismissed: true }), true);
+  assert.equal(f.activityLoads, before, "the interactive Activity reader can expire and reconcile approvals");
+});
+
+test("preference writes recheck new Activity under the write lock", async t => {
+  const f = fixture(t), row = f.add(1);
+  const preference = (await f.view.list(1, "attention")).panes[0].preference;
+  let checks = 0;
+  const changed = await f.view.changeAttempt({ ...preference, dismissed: true }, () => {
+    if (++checks === 2) f.activity.push({ requestId: "event_late", state: "escalated",
+      action: { target: { kind: "session", id: row.sessionId } } });
+  });
+  assert.equal(checks, 2);
+  assert.equal(changed, false);
+  assert.equal(f.store.overviewPreferences.read(workspaceId, preference.requestId).revision, 0);
+});
+
+test("obsolete attempts persist in History, restore, reject stale writes and repage without touching workers", async t => {
+  const f = fixture(t);
+  for (let n = 0; n < 11; n++) f.add(n);
+  const before = f.store.workerWorktrees.list();
+  const first = await f.view.list(2, "attention");
+  const change = first.panes[0].preference;
+  assert.equal(change?.dismissed, false, "an independently settled failure must offer Dismiss");
+  assert.equal(change.revision, 0);
+  assert.equal(await f.view.changeAttempt({ ...change, dismissed: true }), true);
+  assert.equal(await f.view.changeAttempt({ ...change, dismissed: true }), false);
+  assert.equal(await f.view.changeAttempt({ ...change, workspaceId: "workspace_other", dismissed: true }), false);
+  f.reopen();
+  const page = await f.view.list(2, "attention");
+  assert.deepEqual(page.page, { number: 1, count: 1 });
+  assert.deepEqual(page.counts, { attention: 10, active: 0, history: 1 });
+  const [history] = (await f.view.list(1, "history")).panes;
+  assert.match(history.reason, /dismissed/i);
+  assert.equal(history.preference.revision, 1);
+  assert.ok(history.preference.dismissed);
+  assert.equal(await f.view.changeAttempt({ ...history.preference, dismissed: false }), true);
+  assert.equal((await f.view.list(2, "attention")).panes[0].preference.revision, 2);
+  assert.deepEqual(f.store.workerWorktrees.list(), before);
+});
+
+test("a confirmed interruption before dispatch is dismissible even when the approval receipt is uncertain", async t => {
+  const f = fixture(t), row = f.add(1);
+  const workers = f.store.workerWorktrees;
+  const before = workers.findRequest(row.attempt.requestId);
+  const state = workers.advance(before, { native: undefined, preparation: "interrupted", dispatch: "unsubmitted",
+    retention: "unverified", projectReadiness: { status: "failed", application: { cleanup: "closed" } } });
+  row.attempt.live = undefined;
+  row.snapshot.status = "unknown";
+  f.activity[0].state = "uncertain";
+  const read = async () => (await f.view.list(1, "attention")).panes[0].preference;
+  assert.equal((await read())?.dismissed, false);
+  workers.advance(state, { projectReadiness: { status: "failed", application: { cleanup: "unverified" } } });
+  assert.equal(await read(), undefined);
+});
+
+test("matching titles and unverified or unrelated role attempts never prove a replacement", async t => {
+  const f = fixture(t);
+  f.add(1, role(1));
+  f.add(2, { ...role(2), roleId: "worker-2" }, true);
+  f.add(3, { ...role(2), planId: "collaboration_" + "d".repeat(64) }, true);
+  f.add(4, role(2));
+  for (let i = 5; i < 13; i++) f.add(i, undefined, true);
+  assert.equal((await f.view.list(1, "attention")).counts.attention, 2);
+  const success = f.add(13, role(3), true);
+  const history = await f.view.list(1, "history");
+  assert.equal(history.counts.attention, 0, "a later verified same-role success should supersede the failures");
+  assert.equal(history.counts.history, 13);
+  assert.deepEqual(history.panes[0].replacement, { sessionId: success.sessionId, page: 2, runId: "23" });
+  assert.match(history.panes[0].reason, /verified.*23/i);
+  assert.equal(history.panes[0].preference, undefined);
+  success.attempt.live.workerSettled = false;
+  assert.equal((await f.view.list(1, "attention")).counts.attention, 2);
+});
+
+for (const scope of ["task", "session"]) {
+  test("Activity outage keeps new " + scope + " actions visible without reviving the original request", async t => {
+    const f = fixture(t);
+    const success = f.add(1, role(1), true);
+    const subject = { kind: scope, id: scope === "task" ? success.taskId : success.sessionId };
+    const request = (id, target, kind) => f.store.appendEvent({ schemaVersion: 1, id, subject: target,
+      kind: "action.requested", occurredAt: new Date().toISOString(), details: { type: "action_request",
+        actorId: "principal_example", action: { schemaVersion: 1, id: "action_" + id, target, kind } } });
+    request(success.attempt.requestId, { kind: "task", id: success.taskId }, "task.delegate");
+    f.disconnectActivity();
+    assert.equal((await f.view.list(1, "history")).counts.history, 1);
+    request("event_pending", subject, scope === "task" ? "task.delegate" : "session.stop");
+    const attention = await f.view.list(1, "attention");
+    assert.equal(attention.counts.attention, 1);
+    assert.match(attention.panes[0].reason, /Activity/i);
+    assert.equal(attention.panes[0].preference, undefined);
+  });
+}
+
+test("lost Activity reads leave native questions visible and prevent preference changes", async t => {
+  const f = fixture(t);
+  f.add(1, role(1));
+  const success = f.add(2, role(2), true);
+  success.attempt.live.blockedQuestion = true;
+  f.disconnectActivity();
+  const attention = await f.view.list(1, "attention");
+  assert.equal(attention.counts.attention, 2);
+  assert.match(attention.panes[1].reason, /question/i);
+  assert.ok(attention.panes.every(item => !item.preference));
+});
+
+for (const flag of ["blockedQuestion", "triageQuestionUncertain"]) {
+  test("a live " + flag + " overrides a completed worker and its replacement link", async t => {
+    const f = fixture(t);
+    f.add(1, role(1));
+    const success = f.add(2, role(2), true);
+    assert.equal((await f.view.list(1, "history")).counts.history, 2);
+    success.attempt.live[flag] = true;
+    const attention = await f.view.list(1, "attention");
+    assert.equal(attention.counts.attention, 2);
+    assert.match(attention.panes[1].reason, /question/i);
+    assert.equal(attention.panes[1].preference, undefined);
+    delete success.attempt.live[flag];
+    assert.equal((await f.view.list(1, "history")).counts.history, 2);
+  });
+}
+
+test("a fresh question stays actionable even while a verified checkout has a cleanup claim", async t => {
+  const f = fixture(t);
+  const success = f.add(1, role(1), true);
+  const entry = f.store.workerWorktrees.findRequest(success.attempt.requestId);
+  assert.ok(f.store.workerWorktrees.advance(entry, { retention: "removing", ownerPid: process.pid }));
+  f.store.appendEvent({ schemaVersion: 1, id: "event_late_question", kind: "worker.question",
+    subject: { kind: "session", id: success.sessionId }, occurredAt: new Date().toISOString(),
+    details: { type: "worker_report", actorId: "principal_example", message: "Which review should I use?" } });
+  const attention = await f.view.list(1, "attention");
+  assert.equal(attention.counts.attention, 1);
+  assert.match(attention.panes[0].reason, /question/i);
+  assert.equal(attention.panes[0].preference, undefined);
+});
+
+for (const kind of ["worker.question", "action.requested"]) {
+  test("a verified replacement with new " + kind + " evidence cannot hide either session", async t => {
+    const f = fixture(t);
+    f.add(1, role(1));
+    const success = f.add(2, role(2), true);
+    assert.equal((await f.view.list(1, "attention")).counts.history, 2);
+    const subject = { kind: "session", id: success.sessionId };
+    const actorId = "principal_example";
+    f.store.appendEvent({ schemaVersion: 1, id: "event_new_pending", kind, subject, occurredAt: new Date().toISOString(),
+      details: kind === "worker.question" ? { type: "worker_report", actorId, message: "Which review should I use?" } :
+        { type: "action_request", actorId, action: { schemaVersion: 1, id: "action_pending", target: subject, kind: "session.stop" } } });
+    const page = await f.view.list(1, "attention");
+    assert.equal(page.counts.attention, 2);
+    assert.match(page.panes[1].reason, /question|review/i);
+    assert.equal(page.panes[1].preference, undefined);
+  });
+}
+
+test("new evidence, controls or pending reviews defeat dismissal and invalidate the displayed action", async t => {
+  const f = fixture(t), row = f.add(1);
+  const attention = () => f.view.list(1, "attention");
+  const action = (await attention()).panes[0].preference;
+  assert.ok(action, "eligible failure missing from controls");
+  const dismiss = () => f.view.changeAttempt({ ...action, dismissed: true });
+  for (const change of [{ activeRunId: "12" }, { workerSettled: false }, { status: "triage" }, { status: "review" },
+    { runId: "21" }, { blockedQuestion: { reason: "Needs input" } }, { triageQuestionUncertain: true }]) {
+    const live = row.attempt.live;
+    row.attempt.live = { ...live, ...change };
+    assert.equal(await dismiss(), false);
+    assert.equal((await attention()).panes[0].preference, undefined);
+    row.attempt.live = live;
+  }
+  f.activity[0].state = "processing";
+  assert.equal(await dismiss(), false);
+  f.activity[0].state = "resolved";
+  assert.equal(await dismiss(), true);
+  f.activity.push({ requestId: "event_new_request", action: { target: { kind: "session", id: row.sessionId } }, state: "attention" });
+  assert.equal((await attention()).panes.length, 1);
+  f.activity.pop();
+  f.store.workerWorktrees.advance(f.store.workerWorktrees.findRequest(row.attempt.requestId), { retention: "modified" });
+  assert.equal((await attention()).panes.length, 1);
+  assert.equal(await dismiss(), false);
+});

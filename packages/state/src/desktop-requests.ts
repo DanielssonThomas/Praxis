@@ -1,0 +1,132 @@
+import type { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
+import { workspaceIdSchema } from "@praxis/contracts";
+
+const outcomes: Record<string, string[]> = {
+  host_diagnostics: ["none", "startup_problem", "runtime_problem"],
+  export_system_health: ["saved"],
+  retry_host: ["ready"],
+  setup_environment: ["windows", "macos", "linux"],
+  inspect_setup: ["ready", "needs_setup"],
+  pick_hermes_worker_destination: ["selected"],
+  hermes_recovery: ["ready", "available", "unavailable"],
+  apply_setup: ["applied", "needs_setup"],
+  setup_model_catalog: ["live", "cached"],
+  test_setup_connection: ["connected", "needs_credential", "needs_sign_in", "unavailable"],
+  setup_codex_sign_in: ["signed_in", "needs_sign_in"],
+  open_setup_provider_page: ["opened"],
+};
+const common = {
+  submissionId: z.uuid(), workspaceId: workspaceIdSchema.nullable(),
+  action: z.string().refine(value => Object.hasOwn(outcomes, value)),
+};
+const external = z.strictObject({ ...common, kind: z.enum(["request", "status", "cancel"]) });
+const native = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("list") }),
+  z.strictObject({ ...common, kind: z.literal("decline") }),
+  z.strictObject({ ...common, kind: z.literal("begin"), claimId: z.uuid() }),
+  z.strictObject({ ...common, kind: z.literal("finish"), claimId: z.uuid(), outcome: z.string() }),
+]);
+
+const guidance = {
+  pending: "Review this request in the selected Praxis desktop. Private choices and sign-in stay there.",
+  running: "Follow the same request. The desktop owner controls the action.",
+  completed: "Review the native outcome. Check the current state before further action.",
+  declined: "The desktop owner declined this request.",
+  cancelled: "The request was cancelled. No further action is scheduled.",
+  expired: "Review current state before requesting a fresh action.",
+  interrupted: "The desktop result is unconfirmed. Verify the local result before requesting anything again.",
+  failed: "Review the failure in the desktop before requesting another attempt.",
+};
+const stored = z.strictObject({
+  ...common, actor: z.union([z.literal("operator"), z.uuid()]), createdAt: z.int().nonnegative(),
+  expiresAt: z.int().nonnegative(), status: z.enum(Object.keys(guidance) as (keyof typeof guidance)[]),
+  claimId: z.uuid().optional(), outcome: z.string().optional(),
+}).refine(row => {
+  if (row.createdAt > row.expiresAt) return false;
+  if (!row.claimId) return row.outcome === undefined && ["pending", "declined", "cancelled", "expired"].includes(row.status);
+  if (row.outcome === undefined) return row.status === "running" || row.status === "interrupted";
+  if (row.status === "completed") return outcomes[row.action].includes(row.outcome);
+  return ["failed", "cancelled", "interrupted"].includes(row.status) && row.outcome === row.status;
+});
+type Row = z.infer<typeof stored>;
+type Update = { kind: "ok"; value: object } | { kind: "invalid" | "conflict" | "full" };
+function publicReceipt({ workspaceId, action, actor, submissionId, status, outcome, createdAt, expiresAt }: Row) {
+  return { workspaceId, actor, submissionId, action, status, createdAt, expiresAt,
+    ...(outcome && { outcome }), nextAction: guidance[status] };
+}
+
+export class DesktopRequests {
+  constructor(private readonly db: DatabaseSync, private readonly transaction: <T>(fn: () => T) => T) {
+    db.exec(`CREATE TABLE IF NOT EXISTS desktop_request (
+      id TEXT PRIMARY KEY, workspace TEXT NOT NULL, updated INTEGER NOT NULL, payload TEXT NOT NULL
+    ) STRICT`);
+  }
+
+  exchange(input: unknown, workspaceId: Row["workspaceId"], actor: string, fromDesktop: boolean): Update {
+    const parsed = (fromDesktop ? native : external).safeParse(input);
+    if (!parsed.success) return { kind: "invalid" };
+    const data = parsed.data;
+    if (data.kind === "finish" && !["cancelled", "failed", "interrupted", ...outcomes[data.action]].includes(data.outcome))
+      return { kind: "invalid" };
+    return this.transaction<Update>(() => {
+      const now = Date.now();
+      const scope = workspaceId ?? "";
+      const save = (row: Row) => this.db.prepare(`INSERT INTO desktop_request VALUES(?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET updated=excluded.updated, payload=excluded.payload`)
+        .run(row.submissionId, scope, now, JSON.stringify(stored.parse(row)));
+      const read = (id: unknown, payload: unknown): Row => {
+        const row = stored.parse(JSON.parse(String(payload)));
+        if (row.submissionId !== id || row.workspaceId !== workspaceId) throw new Error("Invalid desktop request scope.");
+        if (row.expiresAt <= now && (row.status === "pending" || row.status === "running")) {
+          row.status = row.status === "pending" ? "expired" : "interrupted";
+          save(row);
+        }
+        return row;
+      };
+      const pending = () => this.db.prepare(`SELECT id, payload FROM desktop_request WHERE workspace=?
+        AND json_extract(payload,'$.status') IN ('pending','running') ORDER BY updated,id LIMIT 26`).all(scope)
+        .map(row => read(row.id, row.payload)).filter(row => row.status === "pending" || row.status === "running");
+      if (data.kind === "list") return { kind: "ok", value: { items: pending().map(publicReceipt) } };
+      if (data.workspaceId !== workspaceId) return { kind: "conflict" };
+      const previous = this.db.prepare("SELECT payload,workspace FROM desktop_request WHERE id=?").get(data.submissionId);
+      if (previous && previous.workspace !== scope) return { kind: "conflict" };
+      let row = previous && read(data.submissionId, previous.payload);
+      if (!row) {
+        if (data.kind !== "request") return { kind: "conflict" };
+        if (pending().length >= 24) return { kind: "full" };
+        row = { submissionId: data.submissionId, workspaceId, actor, action: data.action,
+          createdAt: now, expiresAt: now + 15 * 60_000, status: "pending" };
+        save(row);
+      }
+      if (data.action !== row.action || workspaceId !== row.workspaceId || (!fromDesktop && row.actor !== actor))
+        return { kind: "conflict" };
+      if (data.kind === "begin") {
+        if (row.status !== "pending") return { kind: "conflict" };
+        row.status = "running";
+        row.claimId = data.claimId;
+        row.expiresAt = now + 30 * 60_000;
+        save(row);
+      }
+      if (data.kind === "cancel" || data.kind === "decline") {
+        if (row.status !== "pending") return { kind: "conflict" };
+        row.status = data.kind === "cancel" ? "cancelled" : "declined";
+        save(row);
+      }
+      if (data.kind === "finish") {
+        if (row.claimId !== data.claimId) return { kind: "conflict" };
+        // Acknowledge the expired claim without altering its unconfirmed terminal state.
+        if (row.status === "interrupted" && row.outcome === undefined)
+          return { kind: "ok", value: publicReceipt(row) };
+        if (row.status !== "running" && row.outcome !== data.outcome) return { kind: "conflict" };
+        if (row.status === "running") {
+          row.outcome = data.outcome;
+          row.status = data.outcome === "failed" || data.outcome === "cancelled" || data.outcome === "interrupted"
+            ? data.outcome : "completed";
+          save(row);
+        }
+      }
+      return { kind: "ok", value: publicReceipt(row) };
+    });
+  }
+}

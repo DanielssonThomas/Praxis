@@ -27,42 +27,61 @@ function category(error: unknown): NonNullable<HostGap["category"]> {
 export function hostEvents(store: OperationalStore, database: string) {
   const epoch = randomUUID();
   let ledger: HostGaps | undefined;
-  const pending: HostGap[] = [];
-  const overflow = new Map<string, number>();
+  const pending = new Map<string, { lost: number; gaps: HostGap[] }>();
   const open = () => ledger ??= new HostGaps(database);
   function close() {
     try { ledger?.close(); } catch { /* Reopen on the next read. */ }
     ledger = undefined;
   }
-  function flush() {
-    while (pending.length) {
-      open().record(pending[0]);
-      pending.shift();
+  let pendingRetry: ReturnType<typeof setTimeout> | undefined;
+  function flush(target?: HostGaps) {
+    for (const [workspace, { gaps, lost }] of pending) {
+      (target ?? open()).recordBatch(gaps, lost);
+      pending.delete(workspace);
+    }
+  }
+  function retryGaps(pause = 50) {
+    pendingRetry = undefined;
+    if (stopping || !pending.size) return;
+    try { flush(); } catch {
+      close();
+      pendingRetry = setTimeout(() => retryGaps(Math.min(5_000, pause * 2)), pause);
+      pendingRetry.unref();
+    }
+  }
+  function saveRemaining() {
+    try { flush(); } catch {
+      // The independent ledger can still be locked when the desktop must exit.
+      // Keep just the same bounded, validated batch for the next host to import.
+      try {
+        const fallback = new HostGaps(database + ".pending");
+        try { flush(fallback); } finally { fallback.close(); }
+      } catch { console.warn("Host gap evidence could not be persisted before shutdown."); }
     }
   }
   function missed(gap: HostGap) {
-    // Both stores may be unwritable. Never let diagnostics fail the original request.
-    if (pending.length >= 100) {
-      const dropped = pending.shift()!;
-      overflow.set(dropped.workspace, (overflow.get(dropped.workspace) ?? 0) + 1);
-    }
-    pending.push(gap);
-    try { flush(); } catch { close(); }
+    // Match the durable per-workspace window even when both writers are contended.
+    const first = !pending.size;
+    const batch = pending.get(gap.workspace) ?? { gaps: [], lost: 0 };
+    if (batch.gaps.length === 100) batch.gaps.shift();
+    batch.gaps.push(gap);
+    batch.lost++;
+    pending.set(gap.workspace, batch);
+    if (first && !pendingRetry) retryGaps();
   }
   function health(workspace: string) {
-    const dropped = (overflow.get(workspace) ?? 0) + (overflow.get("") ?? 0);
     try {
       flush();
       const scoped = open().read(workspace);
       const unscoped = open().read("").lost;
-      return { epoch, lost: scoped.lost + unscoped + dropped, gaps: scoped.gaps,
-        unscoped, truncated: scoped.lost > scoped.gaps.length || dropped > 0,
-        durability: dropped ? "unavailable" : "available" };
+      return { epoch, lost: scoped.lost + unscoped, gaps: scoped.gaps,
+        unscoped, truncated: scoped.lost > scoped.gaps.length, durability: "available" };
     } catch {
       close();
-      const gaps = pending.filter(g => g.workspace === workspace).reverse();
-      const unscoped = pending.filter(g => !g.workspace).length;
-      return { epoch, lost: gaps.length + unscoped + dropped, gaps, unscoped, truncated: true,
+      const scoped = pending.get(workspace);
+      const gaps = scoped?.gaps.slice().reverse() ?? [];
+      const unscoped = pending.get("")?.lost ?? 0;
+      return { epoch, lost: (scoped?.lost ?? 0) + unscoped, gaps, unscoped, truncated: true,
         durability: "unavailable" };
     }
   }
@@ -82,6 +101,60 @@ export function hostEvents(store: OperationalStore, database: string) {
     }
   }
 
+  type Observation = HostGap & { workspace: Parameters<typeof store.activityOperations.recordHostEvent>[0] };
+  // Capture the original workspace, time and outcome before releasing the HTTP callback.
+  // A single queue also prevents a later response or job from overtaking a contended start.
+  const queue: { event: Observation; until: number; done: () => void }[] = [];
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  function persist(event: Observation): boolean {
+    try {
+      store.withoutBusyWait(() => store.activityOperations.recordHostEvent(event.workspace, event.operationId,
+        event.epoch, event.service, event.method, event.outcome, event.httpStatus, event.at));
+      return true;
+    } catch (error) {
+      event.category = category(error);
+      return false;
+    }
+  }
+  function contended(event: Observation) {
+    return event.category === "busy" || event.category === "locked";
+  }
+  function resume(pause = 20) {
+    clearTimeout(retry);
+    retry = undefined;
+    while (queue.length) {
+      const { event, until, done } = queue[0];
+      if (!persist(event)) {
+        const remaining = until - performance.now();
+        if (!stopping && contended(event) && remaining > 0) {
+          retry = setTimeout(() => resume(Math.min(250, pause * 2)), Math.min(remaining, pause));
+          return;
+        }
+        missed(event);
+      }
+      queue.shift();
+      done();
+    }
+  }
+  function append(event: Observation): void | Promise<void> {
+    if (!queue.length) {
+      if (persist(event)) return;
+      if (stopping || !contended(event)) return missed(event);
+    } else {
+      event.category = queue[0].event.category;
+    }
+    if (queue.length >= 256) {
+      // A newer overflow marker must never be recorded ahead of an older queued one.
+      const oldest = queue.shift()!;
+      missed(oldest.event);
+      oldest.done();
+    }
+    return new Promise<void>(done => {
+      queue.push({ event, until: performance.now() + 8_000, done });
+      retry ??= setTimeout(() => resume(40), 20);
+    });
+  }
+
   async function background(service: Service) {
     const operationId = randomUUID();
     const identity = { operationId, epoch, service, method: "BACKGROUND" };
@@ -92,14 +165,8 @@ export function hostEvents(store: OperationalStore, database: string) {
     if (!workspace) return;
     const scope = workspace;
     async function record(outcome: HostGap["outcome"]) {
-      const at = new Date().toISOString();
-      try {
-        await attempt(() => store.activityOperations.recordHostEvent(scope, operationId, epoch,
-          identity.service, identity.method, outcome, undefined, at));
-      } catch (error) {
-        missed({ ...identity, workspace: scope, at, outcome, phase: outcome === "start" ? "begin" : "end",
-          category: category(error) });
-      }
+      await append({ ...identity, workspace: scope, at: new Date().toISOString(), outcome,
+        phase: outcome === "start" ? "begin" : "end" });
     }
     await record("start");
     return (outcome: "success" | "failure" | "interrupted") => record(outcome);
@@ -134,17 +201,29 @@ export function hostEvents(store: OperationalStore, database: string) {
   async function drain() {
     // Desktop allows two seconds to close. Stop waiting on locks and save gaps.
     stopping = true;
+    clearTimeout(pendingRetry);
     // The server can close before the final response close callbacks run.
     // Record the last confirmed state while the original store is still open.
     for (const finish of pendingResponses) finish();
+    resume();
     await Promise.allSettled(active.values());
+    const until = performance.now() + 250;
+    while (pending.size) {
+      try { flush(); }
+      catch (error) {
+        close();
+        if (!["busy", "locked"].includes(category(error)) || performance.now() >= until) break;
+        await delay(20);
+      }
+    }
+    if (pending.size) saveRemaining();
   }
 
   function begin(service: string, method: string) {
     const operationId = randomUUID();
     let workspace;
     try {
-      workspace = store.workspaces.snapshot().selected?.id;
+      workspace = store.withoutBusyWait(() => store.workspaces.snapshot().selected?.id);
     } catch (error) {
       missed({ category: category(error), workspace: "", operationId, epoch, service, method, phase: "scope", outcome: "unknown", at: new Date().toISOString() });
       return;
@@ -152,16 +231,8 @@ export function hostEvents(store: OperationalStore, database: string) {
     if (!workspace) return;
     const identity = { workspace, operationId, epoch, service, method };
     function record(outcome: HostGap["outcome"], httpStatus?: number) {
-      const at = new Date().toISOString();
-      const write = () => store.activityOperations.recordHostEvent(identity.workspace, operationId, epoch, service, method, outcome, httpStatus, at);
-      try {
-        if (stopping) store.withoutBusyWait(write);
-        else write();
-      }
-      catch (error) {
-        missed({ category: category(error), ...identity, at, outcome, phase: outcome === "start" ? "begin" : "end",
-          ...(httpStatus !== undefined && { httpStatus }) });
-      }
+      void append({ ...identity, at: new Date().toISOString(), outcome, phase: outcome === "start" ? "begin" : "end",
+        ...(httpStatus !== undefined && { httpStatus }) });
     }
     record("start");
     return record;
@@ -183,7 +254,15 @@ export function hostEvents(store: OperationalStore, database: string) {
     response.once("close", finish);
   }
   return { observe, runBackground, background, drain, health, close: () => {
-      try { flush(); } catch { console.warn("Host gap evidence could not be persisted before shutdown."); }
+      stopping = true;
+      clearTimeout(retry);
+      clearTimeout(pendingRetry);
+      // A caller closing without an asynchronous drain cannot guarantee another store write.
+      for (const { event, done } of queue.splice(0)) {
+        missed(event);
+        done();
+      }
+      saveRemaining();
       close();
     } };
 }

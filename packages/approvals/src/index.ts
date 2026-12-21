@@ -63,6 +63,49 @@ function readRequest(event: Event | undefined): ActionRequest {
   return { requestId: event.id, action, actorId };
 }
 
+function recordedStage<S extends Stage>(store: OperationalStore, request: ActionRequest, stage: S): StageValue<S> | undefined {
+  const event = store.getEvent(stageId(request.action, stage));
+  if (event === undefined) return;
+  const details = event.details;
+  if (details?.type !== "action_lifecycle" || details.requestId !== request.requestId
+    || details.actionId !== request.action.id || details.transition.stage !== stage) {
+    throw new Error("The activity journal does not match the exact request.");
+  }
+  return details.transition.value as StageValue<S>;
+}
+
+// A display preference may run under a store transaction. Read the recorded facts only.
+// Never expire a decision, reconcile native work or contact a provider on this path.
+export function recordedAttemptActivity(store: OperationalStore, targets: ReadonlySet<string>): ApprovalActivity[] {
+  const relevant = (action: Action) => targets.has(action.target.id);
+  const activity: ApprovalActivity[] = [];
+  for (const event of store.eventsOfKind("action.requested")) {
+    if (event.details?.type !== "action_request" || !relevant(event.details.action)) continue;
+    const request = readRequest(event);
+    const settlement = recordedStage(store, request, "settlement");
+    if (settlement?.outcome === "resolved") {
+      activity.push({ ...request, state: "resolved", native: settlement.native });
+    } else if (settlement) {
+      activity.push({ ...request, state: settlement.outcome, reason: settlement.reason });
+    } else {
+      const decision = recordedStage(store, request, "decision");
+      const evaluation = recordedStage(store, request, "evaluation");
+      if (decision?.kind === "deny") activity.push({ ...request, state: "denied" });
+      else if (decision?.kind === "expired" || decision?.kind === "invalidated")
+        activity.push({ ...request, state: decision.kind, reason: decision.reason });
+      else if (!decision && evaluation?.mode === "refused")
+        activity.push({ ...request, state: "refused", reason: evaluation.reason });
+      else if (decision) activity.push({ ...request, state: "uncertain", reason: "No recorded settlement." });
+      else activity.push({ ...request, state: "processing" });
+    }
+  }
+  for (const { id, details } of store.eventsOfKind("management.escalated")) {
+    if (details?.type === "management_escalation" && relevant(details.action))
+      activity.push({ requestId: id, actorId: details.actorId, action: details.action, state: "escalated", reason: details.reason });
+  }
+  return activity;
+}
+
 function isPreparedTaskAction({ action }: ActionRequest): boolean {
   return ["task.delegate", "task.archive", "task.resume", "task.stop", "task.message"].includes(action.kind) && action.target.kind === "task";
 }
@@ -141,7 +184,7 @@ export class ApprovalService {
     return activity;
   }
 
-  async decide(input: unknown): Promise<ApprovalActivity> {
+  async decide(input: unknown, authorize?: () => void): Promise<ApprovalActivity> {
     const parsed = decisionInput.safeParse(input);
     if (!parsed.success) throw new ApprovalError("invalid_input", "Supply an exact request, approval and decision.");
     const request = readRequest(this.#store.getEvent(parsed.data.requestId));
@@ -165,6 +208,7 @@ export class ApprovalService {
     const decision = { scopeDigest: review.scopeDigest, approvalId: review.approval.id };
     const grants = await this.#grants();
     this.#requireVisible(request);
+    authorize?.();
     if (parsed.data.decision === "deny") {
       try { this.#requireUnexpired(review); }
       catch (error) {
@@ -186,10 +230,10 @@ export class ApprovalService {
         // Race settlement too, so refusals and errors before admission reach the caller.
         let accept!: () => void;
         const accepted = new Promise<void>(resolve => { accept = resolve; });
-        const settled = this.#execute(request, review, { ...decision, kind: "approve" }, accept);
+        const settled = this.#execute(request, review, { ...decision, kind: "approve" }, authorize, accept);
         await Promise.race([settled, accepted]);
       } else {
-        await this.#execute(request, review, { ...decision, kind: "approve" });
+        await this.#execute(request, review, { ...decision, kind: "approve" }, authorize);
       }
     }
     const currentGrants = await this.#grants();
@@ -289,6 +333,9 @@ export class ApprovalService {
     this.#requireUnexpired(review);
     const scope = await this.#delegationScope(request, grants);
     if (scope && "refusal" in scope) throw new ApprovalError("invalidated", scope.refusal);
+    if (!scope && request.action.kind === "task.delegate") {
+      throw new ApprovalError("invalidated", "Praxis could not confirm the authorization and scope. Check current access before making a new request.");
+    }
     if (scope?.scopeDigest !== review.scopeDigest
       || (review.mode === "approval" && review.sessionId !== undefined && scope.sessionId !== review.sessionId)) {
       throw new ApprovalError("invalidated", "The approved task delegation scope changed. A new request is required.");
@@ -336,7 +383,8 @@ export class ApprovalService {
     }
   }
 
-  async #execute(request: ActionRequest, review: ActiveEvaluation, decision: ExecutionDecision, accept?: () => void): Promise<void> {
+  async #execute(request: ActionRequest, review: ActiveEvaluation, decision: ExecutionDecision,
+    authorize?: () => void, accept?: () => void): Promise<void> {
     const delegate = isPreparedTaskAction(request);
     const routine = request.action.kind === "session.inspect" && review.mode === "routine" && decision.kind === "routine";
     const approved = (request.action.kind === "session.stop" || delegate) && review.mode === "approval" && decision.kind === "approve"
@@ -344,6 +392,7 @@ export class ApprovalService {
     if (!routine && !approved) throw new ApprovalError("invalid_approval", "The decision does not authorize this exact action.");
     const { id: sessionId } = request.action.target;
     const revision = approved && !delegate ? randomUUID() : undefined;
+    authorize?.();
     this.#claim(request, decision, revision);
     this.#inFlight.add(request.action.id);
     let mayHaveDispatched = false;
@@ -352,7 +401,12 @@ export class ApprovalService {
       try {
         if (delegate && this.#taskDelegation !== undefined) {
           await this.#requireDelegation(request, review, await this.#grants());
-          const execution = this.#taskDelegation.execute(request, review.scopeDigest);
+          const confirm = authorize && (() => {
+            try { authorize(); }
+            catch { throw new ApprovalError("invalidated", "Client access changed before dispatch. Review the current grants."); }
+          });
+          confirm?.();
+          const execution = this.#taskDelegation.execute(request, review.scopeDigest, confirm);
           accept?.();
           const native = runtimeSessionSnapshotSchema.parse(await execution);
           if (native.taskId !== request.action.target.id || this.#store.getSession(native.sessionId)?.taskId !== native.taskId
@@ -409,7 +463,8 @@ export class ApprovalService {
       else {
         const evaluation = this.#readStage(request, "evaluation");
         if (evaluation?.mode === "approval") sessionId = evaluation.sessionId;
-        if (!evaluation) sessionId = await this.#taskDelegation?.sessionForDisplay?.(request);
+        if (!evaluation) sessionId = await (this.#taskDelegation?.codexSessionForDisplay?.(request) ??
+          this.#taskDelegation?.sessionForDisplay?.(request));
       }
       const session = sessionId && this.#store.getSession(sessionId);
       return this.#store.workerName(task, session?.taskId === task.id ? session : undefined);
@@ -486,7 +541,30 @@ export class ApprovalService {
     const managed = isPreparedTaskAction(request) && this.#store.managerDelegations.request(record?.requestId ?? request.requestId);
     const held = managed && managed.heldCard;
     const confirmed = held && this.#store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId);
-    return { ...observed, ...this.#taskDelegation?.managedForDisplay?.(request), ...(targetName !== undefined && { targetName }),
+    const display = this.#taskDelegation?.managedForDisplay?.(request);
+    let delegationRuntime: ApprovalActivity["delegationRuntime"];
+    if (request.action.kind === "task.delegate" && request.action.target.kind === "task") {
+      // An absent managed scope alone cannot identify Codex. Match both the reviewed
+      // session and the current authorized enrollment, including after a reconnect.
+      if (display?.scope && managed) {
+        const sessionId = managed.sessionId;
+        if (this.#store.getSession(sessionId)?.taskId === request.action.target.id &&
+            (observed.state === "resolved" ? observed.native.sessionId === sessionId :
+              (observed.state === "attention" || observed.state === "processing") &&
+              await this.#taskDelegation?.hermesSessionForDisplay?.(request).catch(() => undefined) === sessionId)) {
+          delegationRuntime = "hermes";
+        }
+      } else if (!display?.scope) {
+        const evaluation = this.#readStage(request, "evaluation");
+        const sessionId = evaluation?.mode === "approval" ? evaluation.sessionId : undefined;
+        if (sessionId && !managed && this.#store.getSession(sessionId)?.taskId === request.action.target.id &&
+            (observed.state !== "resolved" || observed.native.sessionId === sessionId) &&
+            await this.#taskDelegation?.codexSessionForDisplay?.(request).catch(() => undefined) === sessionId) {
+          delegationRuntime = "codex";
+        }
+      }
+    }
+    return { ...observed, ...display, ...(delegationRuntime && { delegationRuntime }), ...(targetName !== undefined && { targetName }),
       ...(message && question?.kind === "worker.question" && question.subject.kind === "session" &&
         question.subject.id === record?.sessionId && question.details?.type === "worker_report" && {
         questionReview: { nativeId: message.card, runId: String(message.run), question: question.details.message,
@@ -590,14 +668,7 @@ export class ApprovalService {
   }
 
   #readStage<S extends Stage>(request: ActionRequest, stage: S): StageValue<S> | undefined {
-    const event = this.#store.getEvent(stageId(request.action, stage));
-    if (event === undefined) return;
-    const details = event.details;
-    if (details?.type !== "action_lifecycle" || details.requestId !== request.requestId
-      || details.actionId !== request.action.id || details.transition.stage !== stage) {
-      throw new Error("The activity journal does not match the exact request.");
-    }
-    return details.transition.value as StageValue<S>;
+    return recordedStage(this.#store, request, stage);
   }
 
   #writeStage(request: ActionRequest, transition: ActionLifecycle) {

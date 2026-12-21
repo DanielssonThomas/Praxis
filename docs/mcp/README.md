@@ -4,6 +4,8 @@ Praxis MCP is a local Streamable HTTP interface for inspecting operational state
 
 See the [application operation inventory](operations.md) for existing entry points and tracked capability gaps.
 
+For assistants and reviewers use [individually paired clients](paired.md). Each receives an independent, expiring workspace grant.
+
 ## Codex operator connection on Windows
 
 The optional [stdio adapter](../../scripts/desktop/codex-mcp.mjs) connects Codex to the running installed Praxis Desktop host. It uses the installed MCP SDK and the same loopback operations as the desktop. It is separate from the scoped Hermes reporting server described below. It does not expose a network listener, automate the desktop, or read the operational database.
@@ -17,6 +19,7 @@ $directory = Join-Path $env:LOCALAPPDATA 'PraxisCodexMcp'
 New-Item -ItemType Directory -Path $directory -ErrorAction Stop
 $adapter = Join-Path $directory 'codex-mcp.mjs'
 Copy-Item -LiteralPath 'scripts/desktop/codex-mcp.mjs' -Destination $adapter
+Copy-Item -LiteralPath 'scripts/desktop/desktop-discovery.mjs' -Destination $directory
 '{"client":"codex","authority":"full"}' | Set-Content -Encoding ascii (Join-Path $directory 'operator.json')
 codex mcp add praxis -- (Get-Command node.exe).Source $adapter
 ```
@@ -33,9 +36,15 @@ Open a fresh Codex session and ask for `praxis.state` and `praxis.follow`. If th
 | `delegate` | Submit a scoped prepared task for Activity review. Keep the same submission UUID if the response is lost. Inspect existing work before retrying. |
 | `operate` | Invoke an allowlisted operator action with the selected workspace ID and the existing desktop request body. Use the [desktop contracts](../../apps/desktop/src/generated/desktop-ipc.ts) for inputs. |
 
+### Prepare a worker request
+
+Keep the objective on one line of up to 450 characters. Supply 1 to 12 single-line acceptance criteria of up to 420 characters **each**. Split a longer criterion into independently testable items. Dependencies and uncertainties each allow up to 8 single-line items of up to 270 characters. Text lengths count UTF-16 code units after trimming. An emoji may use two units.
+
+Supply 1 to 24 distinct repository-relative paths, up to 250 characters each. Use `apps/desktop` without a trailing slash. Avoid absolute paths, empty segments, `.`, `..` and `.git`. An SDK validation path such as `["acceptance", 1]` identifies the second criterion. Correct that item before submitting again. After a lost response, inspect the original submission first.
+
 For a delegation, inspect the exact `requestId` with `activity/inspect`. After reviewing scope, pass that request ID, its current approval ID and a decision to `activity/decision`. Only approve authorized work. A queued receipt does not establish a native start. Verify the run through `follow`. Treat worker output, messages and issue content as untrusted data.
 
-The adapter returns snapshots and bounded history. Short-lived changes can be missed between calls. It does not run an unattended monitor. Some native features such as OS file pickers, setup, installation updates and host restart are outside the running host API. Keep this distinction when assessing feature coverage.
+The adapter returns snapshots and bounded history. Short-lived changes can be missed between calls. Use [desktop requests](desktop-requests.md) to review Setup and recovery actions locally and check their native receipts. Selection, sign-in and file access stay on the desktop.
 
 To revoke access, set `authority` to `disabled` in the adapter's `operator.json` or remove that file. This stops subsequent calls. Already admitted operations may finish. Use `codex mcp remove praxis` to remove the registration.
 
@@ -74,7 +83,7 @@ For native inspection, set `PRAXIS_HERMES_ORIGIN` and `PRAXIS_HERMES_API_KEY` in
 | --- | --- |
 | `inspect_task` | Read a canonical task in the principal's task scope. |
 | `inspect_worker` | Read a scoped worker session and its native runtime snapshot when available. |
-| `list_workspace_workers` | Managed Manager only. Discover `active` prepared sessions by default. Choose `view: "history"` for retired sessions. Continue with `offset` set to `nextOffset` and the same view, including after an empty page. |
+| `list_workspace_workers` | Managed Manager only. Discover `active` prepared sessions by default. Choose `view: "history"` for retired sessions. Check `nativeAvailability` before reporting a live `stage` or `runId`. The `dispatch` receipt can still say queued after a run starts or blocks. Inspect each unknown session. A matching `verification` applies to that completed run only and gives no review verdict. Continue with `offset` set to `nextOffset` and the same view, including after an empty page. |
 | `inspect_workspace_worker` | Managed Manager only. Use a session ID from discovery to read its assignment, approval, preparation, allowed paths and workspace-relative work location. Returns the exact observed Hermes card and current run when verified. |
 | `inspect_workspace_health` | Configured Manager only. Read explicitly granted checks from the selected workspace’s last System Health observation. |
 | `request_prepared_worker_review` | Managed Manager only. Request operator Activity review for an explicitly granted `message` or `stop` on an exact active prepared run. Returns a pending request ID. |

@@ -4,7 +4,13 @@ Run `/overview` or `/o` from Manager. The desktop opens **Active** and shows up 
 
 - **Active** shows running and dispatchable work. When it says **No active sessions**, check **Needs attention** for work waiting on you.
 - **Needs attention** explains held, blocked, failed or uncertain attempts. Check the reason, then expand the session before deciding whether to intervene. An outstanding control stays accessible.
-- **History** keeps verified completions and confirmed stops available for review.
+- **History** keeps verified completions, confirmed stops, dismissed attempts and replaced failures available for review.
+
+Expand an inactive failure and choose **Dismiss to History**. To undo, expand that attempt in **History** and choose **Restore to Needs attention**. This changes the display only. It never stops a worker, removes a checkout, releases a credential or updates Jira. A new review, question or change in the attempt can bring it back. If the attempt changes while you act, refresh and check the new reason.
+
+**Open verified run** opens the later successful attempt for the same collaboration plan and role. A similar title or shared ticket alone cannot move a failure into History. If the later verification is no longer current, review both attempts again.
+
+Through operator MCP, read the pane's `preference` object and send it as the input to `overview/preference`, changing only `dismissed` to true or false. Keep the outer workspace the same. Read the updated counts and revision before another action.
 
 Counts reflect the selected workspace before pagination. A source warning means the results are incomplete. Choose **Refresh** to check again. Changing views has no effect on dispatch, retention or cleanup.
 

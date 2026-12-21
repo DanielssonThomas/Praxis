@@ -99,20 +99,58 @@ async function openActivity(t, viewport, observation) {
 
 test("Activity identifies delegated Codex work in review and after approval", async (t) => {
   const page = await openActivity(t, { width: 1120, height: 760 }, "activity-codex-delegation");
-  const card = { ...pending(), targetName: "Restore catalog search", action: {
+  const card = { ...pending(), delegationRuntime: "codex", targetName: "Restore catalog search", action: {
     kind: "task.delegate", target: { kind: "task", id: "task_fixture_codex" },
   } };
   await setFeed(page, card);
   await unlock(page);
   const review = inbox(page).getByRole("button", { name: "Review", exact: true });
   await review.waitFor();
-  assert.equal(await inbox(page).getByText("Delegate task", { exact: true }).count(), 1);
+  assert.equal(await inbox(page).getByText("Delegate task to Codex", { exact: true }).count(), 1);
   await review.click();
   const dialog = page.getByRole("dialog", { name: "Review request", exact: true });
   await dialog.getByText(card.targetName, { exact: true }).waitFor();
+  await dialog.getByText(/Delegate task to Codex/).first().waitFor();
   await dialog.getByRole("button", { name: "Approve once" }).click();
   await dialog.getByText("Codex reported the run as running.", { exact: true }).waitFor();
   assert.deepEqual(await decisions(page), [{ requestId, approvalId, decision: "approve" }]);
+});
+
+test("an open Activity approval stops naming a worker after its current authorization changes", async t => {
+  const page = await openActivity(t, { width: 390, height: 700 }, "activity-runtime-change");
+  const card = { ...pending(), delegationRuntime: "hermes", targetName: "Process updates", action: {
+    kind: "task.delegate", target: { kind: "task", id: "task_replaced" },
+  }, scope: { workspace: "workspace_fixture", repository: "repository_fixture", checkout: "checkout_fixture",
+    base: "main", revision: "a".repeat(40), profile: "reviewed-worker",
+    provider: "custom", model: "fixture-model", ownedPaths: ["src/index.ts"] } };
+  await setFeed(page, card);
+  await unlock(page);
+  await inbox(page).getByRole("button", { name: "Review", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Review request" });
+  await dialog.getByText(/Delegate task to Hermes/).first().waitFor();
+  await setFeed(page, { ...card, delegationRuntime: undefined });
+  await dialog.getByText(/Approval details changed/).waitFor({ timeout: 5000 });
+  assert.equal(await dialog.getByText(/Delegate task to Hermes/).count(), 0);
+  await dialog.getByText(/worker unconfirmed/).first().waitFor();
+  assert.ok(await dialog.getByRole("button", { name: "Approve once" }).isDisabled());
+  assert.deepEqual(await decisions(page), []);
+});
+
+test("Activity keeps an unconfirmed worker explicit until a managed target is known", async t => {
+  const page = await openActivity(t, { width: 390, height: 700 }, "activity-runtime");
+  const card = { ...pending(), targetName: "Process updates", action: {
+    kind: "task.delegate", target: { kind: "task", id: "task_unconfirmed" },
+  } };
+  await setFeed(page, card);
+  await unlock(page);
+  await inbox(page).getByText("Delegate task (worker unconfirmed)", { exact: true }).waitFor();
+  await inbox(page).getByRole("button", { name: "Review", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Review request" });
+  await dialog.getByText(/worker unconfirmed/).first().waitFor();
+  assert.equal(await dialog.getByText(/Codex|Hermes/).count(), 0);
+  await dialog.getByText("Confirm which worker will receive this task before approving.", { exact: true }).waitFor();
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  assert.deepEqual(await decisions(page), []);
 });
 
 test("Activity shows the standalone worker, question and reviewed answer through acknowledgement", async t => {
@@ -166,13 +204,14 @@ test("the latest worker blocker accompanies the original admission in Activity",
   const page = await openActivity(t, { width: 390, height: 700 }, "activity-worker-blocker");
   const attemptDetail = "Worker run 95 blocked. Cause unknown. Review the assigned steps before retrying.";
   const card = pending();
-  await setFeed(page, { ...card, action: { ...card.action, kind: "task.delegate" },
+  await setFeed(page, { ...card, delegationRuntime: "hermes", action: { ...card.action, kind: "task.delegate" },
     phase: { state: "resolved", native: { status: "queued" } },
     scope: { workspace: "workspace_fixture", repository: "repository_fixture", checkout: "checkout_fixture",
       base: "main", revision: "a".repeat(40), profile: "reviewed-worker",
       provider: "custom", model: "fixture-model", ownedPaths: ["src/index.ts"], attemptDetail } });
   await unlock(page);
   await inbox(page).getByText(/Worker run 95 blocked/).first().waitFor({ timeout: 5000 });
+  assert.equal(await inbox(page).getByText("Delegate task to Hermes", { exact: true }).count(), 1);
   assert.match(await inbox(page).innerText(), /original dispatch.*queued/i);
   assert.deepEqual(await decisions(page), []);
 });
