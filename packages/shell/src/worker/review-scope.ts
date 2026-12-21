@@ -22,12 +22,7 @@ export type {
 
 export const workerReviewDigest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-export function workerReviewBoardIdentity(path: string) {
-  try {
-    const file = lstatSync(path, { bigint: true });
-    if (file.isFile() && file.nlink === 1n) return workerReviewDigest([file.dev, file.ino, file.birthtimeNs].map(String));
-  } catch { /* Missing or replaced board cannot match the reviewed identity. */ }
-}
+export { workerReviewBoardIdentity } from "@praxis/hermes-runtime";
 
 export function selectedWorkerReview<T extends Scope & { manager?: WorkerReviewManager }>(store: OperationalStore, board: HermesKanban,
   request: Request, actor: Request["actorId"], action: "task.stop" | "task.message", saved?: T) {

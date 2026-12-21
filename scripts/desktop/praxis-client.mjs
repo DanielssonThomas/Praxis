@@ -100,9 +100,10 @@ export function clientServer(require, profile, send = clientTransport(profile)) 
   register('decide', 'Approve or deny after checking the exact request from a different client. Inspect after any lost response.',
     { ...tracked, approvalId: z.string().regex(/^approval_[\w.-]+$/), decision: z.enum(['approve', 'deny']) }, false);
   register('follow', 'Refresh the original request and check native stage, blockers, changes and verification.', tracked, true);
-  register('desktop_request', 'Request local desktop review or check or cancel your own request. Read and execute required. Setup and maintenance also require admin. The owner chooses locally. Reconnect using status and the original UUID.',
+  register('desktop_request', 'Request local desktop review or check or cancel your own request. Read and execute required. Setup, report export, update checks and maintenance also require admin. The owner chooses locally. Reconnect using status and the original UUID.',
     { ...selected, submissionId: z.uuid(), kind: z.enum(['request', 'status', 'cancel']),
-      action: z.enum(['host_diagnostics', 'export_system_health', 'retry_host', 'setup_environment', 'inspect_setup',
+      action: z.enum(['host_diagnostics', 'export_system_health', 'export_report', 'check_desktop_update', 'update_desktop',
+        'retry_host', 'setup_environment', 'inspect_setup',
         'pick_hermes_worker_destination', 'hermes_recovery', 'apply_setup', 'setup_model_catalog',
         'test_setup_connection', 'setup_codex_sign_in', 'open_setup_provider_page',
         'unlock_manager', 'lock_manager', 'unlock_overview', 'lock_overview',

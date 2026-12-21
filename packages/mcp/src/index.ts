@@ -7,7 +7,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { actionSchema, contractVersion, eventIdSchema, eventSchema, operationIdSchema, principalIdSchema, runtimeSessionSnapshotSchema, sessionIdSchema, taskIdSchema, workerReportMessageSchema, workerReportPhaseSchema, workerQuestionScopeSchema, workspaceIdSchema } from "@praxis/contracts";
+import { actionSchema, contractVersion, eventIdSchema, eventSchema, operationIdSchema, principalIdSchema, runtimeSessionSnapshotSchema, sessionIdSchema, taskIdSchema, workerReportMessageSchema, workerReportPhaseSchema, workerReviewVerdictSchema, workerQuestionScopeSchema, workspaceIdSchema } from "@praxis/contracts";
 import type { Action, Event, SessionId, TaskId, WorkerQuestionScope, WorkspaceId } from "@praxis/contracts";
 import { hermesAssignmentSchema, inspectNativeWorktree } from "@praxis/hermes-runtime";
 import { reportDaysSchema, reportMetrics } from "@praxis/settings";
@@ -94,7 +94,7 @@ const grantSchema = z.strictObject({
     "Granted memory projects must be unique",
   ).optional(),
 });
-export { attemptDetail, confirmedPreDispatchFailure, verifiedPreDispatchFailure, confirmedStartupTimeout, inspectWorkspaceWorker, preparationDeadlineMessage, preparationFailureReason, settledBlock, startupFailureDetail, startupFailures, startupTimeouts } from "./workspace-workers.js";
+export { reportedWorkerReview, attemptDetail, confirmedPreDispatchFailure, verifiedPreDispatchFailure, confirmedStartupTimeout, inspectWorkspaceWorker, preparationDeadlineMessage, preparationFailureReason, settledBlock, startupFailureDetail, startupFailures, startupTimeouts } from "./workspace-workers.js";
 export type McpGrant = z.infer<typeof grantSchema>;
 
 export function desktopPresentationQuestion(store: OperationalStore, input: DesktopPresentationRequest) {
@@ -438,7 +438,7 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
         : { availability: "unavailable", reason: "No active question access. Pending questions are unknown. Check the operator's Activity view." } };
     }));
     mcp.registerTool("inspect_workspace_worker", {
-      description: "Read the exact approved worker and its latest available Hermes observation. Use a sessionId from list_workspace_workers.",
+      description: "Read one worker by sessionId from list_workspace_workers. Check currentAction.reviewVerdict for the reported advisory outcome. Passing verification alone cannot establish approval.",
       inputSchema: z.strictObject({ sessionId: sessionIdSchema }),
       annotations: { readOnlyHint: true },
     }, ({ sessionId }) => answer(() => {
@@ -531,18 +531,23 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
 
   mcp.registerTool("report_worker", {
     description: "Record progress, a question, a result or a blocker for a worker session authorized to report. "
-      + "Use phase progress and the exact replyId from the reviewed note only after observing that answer.",
+      + "Use phase progress and the exact replyId from the reviewed note only after observing that answer. "
+      + "For a review assignment report one result with reviewVerdict approve or request_changes before completing the run. This is advisory.",
     inputSchema: z.strictObject({
       ...submission,
       sessionId: sessionIdSchema,
       phase: workerReportPhaseSchema,
+      reviewVerdict: workerReviewVerdictSchema.optional(),
       message: workerReportMessageSchema,
       replyId: eventIdSchema.optional(),
     }),
     annotations: { destructiveHint: false, idempotentHint: true },
-  }, ({ sessionId, phase, message, occurredAt, submissionId, replyId }) => answer(() => {
+  }, ({ sessionId, phase, message, occurredAt, submissionId, replyId, reviewVerdict }) => answer(() => {
     if (!permitSession(grant, sessionId).canReport) throw new ToolError("forbidden", "This principal cannot report for the session.");
     required(store.getSession(sessionId));
+    if (reviewVerdict && (!managedReporter || phase !== "result" || replyId)) {
+      throw new ToolError("forbidden", "Only the assigned worker can record a review with its result.");
+    }
     const unavailableQuestion = () => new ToolError("forbidden", "The exact active worker question or reviewed reply is unavailable.");
     if (replyId) {
       const acknowledgementScope = workerQuestionScopeSchema.safeParse(managedQuestions?.bind(grant, sessionId)).data;
@@ -560,15 +565,29 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
     const currentScope = () => workerQuestionScopeSchema.safeParse(managedQuestions?.bind(grant, sessionId)).data;
     const questionScope = activeQuestion ? currentScope() : undefined;
     if (activeQuestion && !questionScope) throw unavailableQuestion();
+    const reviewScope = reviewVerdict && currentScope();
+    if (reviewVerdict && !reviewScope) throw new ToolError("forbidden", "The active review assignment could not be verified.");
     const event = eventSchema.parse({
       schemaVersion: contractVersion,
       id: `event_${submissionDigest(grant, submissionId)}`,
       occurredAt,
       kind: `worker.${phase}`,
       subject: { kind: "session", id: sessionId },
-      details: { type: "worker_report", actorId: grant.principalId, message, ...(questionScope && { questionScope }) },
+      details: { type: "worker_report", actorId: grant.principalId, message, ...(questionScope && { questionScope }),
+        ...(reviewScope && { reviewScope, reviewVerdict }) },
     });
-    return { event, write: append(event, questionScope && (() => JSON.stringify(currentScope()) === JSON.stringify(questionScope))) };
+    const exact = questionScope ?? reviewScope;
+    const write = append(event, exact && (() => {
+      if (JSON.stringify(currentScope()) !== JSON.stringify(exact)) return false;
+      if (reviewScope) {
+        const prior = store.workerReviewsFor(sessionId, reviewScope.run);
+        if (prior.length && (prior.length !== 1 || prior[0]?.id !== event.id)) {
+          throw new ToolError("forbidden", "This run already has a reported review. Inspect the original result.");
+        }
+      }
+      return true;
+    }));
+    return { event, write };
   }));
 
   if (grant.sessions.length || managerQuestions && (grant.workerControl?.length || grant.presentation?.length)) mcp.registerTool("list_worker_reports", {

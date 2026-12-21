@@ -1,5 +1,5 @@
 import { signal } from "@angular/core";
-import type { DesktopAction, DesktopRequestReceipt_Serialize as Receipt, commands } from "../../generated/desktop-ipc";
+import type { DesktopUpdateInspection_Serialize as Inspection, DesktopAction, DesktopRequestReceipt_Serialize as Receipt, commands } from "../../generated/desktop-ipc";
 import type { Claim, Finish, ReadSignIn } from "./models/desktop-review.model";
 const same = (a: Receipt, b: Claim | Receipt) => a.submissionId === b.submissionId &&
   a.action === b.action && a.workspaceId === b.workspaceId;
@@ -124,13 +124,13 @@ export class DesktopReview {
     finally { this.busy.set(false); }
   }
 
-  private async begin(item: Receipt): Promise<Claim> {
+  private async begin(item: Receipt, update?: Inspection): Promise<Claim> {
     this.busy.set(true);
     this.sequence++;
     const { workspaceId, action, submissionId } = item;
     const claim = { workspaceId, action, submissionId, claimId: crypto.randomUUID() };
     try {
-      const result = await this.invoke({ kind: "begin", ...claim });
+      const result = await this.invoke({ kind: "begin", ...claim, ...(update && { update }) });
       if (result.status !== "ok" || "items" in result.data || !same(result.data, item) || result.data.status !== "running")
         throw new Error();
       this.pending.update(rows => rows.filter(row => !same(row, item)));
@@ -147,27 +147,53 @@ export class DesktopReview {
 
   private async record(receipt: Finish) {
     const reply = await this.invoke(receipt);
-    const status = ["failed", "cancelled", "interrupted"].includes(receipt.outcome) ? receipt.outcome : "completed";
+    const isUpdate = receipt.action === "update_desktop" || receipt.action === "check_desktop_update";
+    const status = isUpdate && ["verification_failed", "unavailable"].includes(receipt.outcome) ? "failed" :
+      ["failed", "cancelled", "interrupted"].includes(receipt.outcome) ? receipt.outcome : "completed";
     if (reply.status !== "ok" || "items" in reply.data || !same(reply.data, receipt)) throw new Error();
     if (reply.data.status === "interrupted" && reply.data.outcome == null) return "expired";
     if (reply.data.status !== status || reply.data.outcome !== receipt.outcome) throw new Error();
     return "recorded";
   }
 
-  private async finish(claim: Claim, outcome: string) {
+  private async finish(claim: Claim, outcome: string, success?: string) {
     const receipt: Finish = { kind: "finish", ...claim, outcome };
     try {
       const disposition = await this.record(receipt);
       this.message.set(disposition === "expired" ? expiredClaim :
+        outcome === "installer_started" ? "Installer started. After Praxis reopens, check the installed version." :
+        outcome === "verification_failed" ? "Update verification failed. Installation stopped. Check for updates again." :
+        outcome === "unavailable" && /desktop_update|update_desktop/.test(claim.action) ? "Could not check the preview. Reconnect and request another check." :
+        outcome === "interrupted" && claim.action === "update_desktop" ? "Installation unconfirmed. Reopen Praxis and check the installed version." :
         outcome === "interrupted" ? (claim.action === "setup_codex_sign_in"
           ? "Sign-in could not be confirmed. Review the original attempt in Setup."
           : "The action could not be confirmed. Check its desktop view before trying again.") :
         outcome === "failed" ? "The action failed. Check its desktop view." :
-        outcome === "cancelled" ? "Action cancelled." : "The desktop result was recorded.");
+        outcome === "cancelled" ? "Action cancelled." : success ?? "The desktop result was recorded.");
     } catch {
       this.unconfirmed.set(claim.submissionId, receipt);
       this.message.set("Result unconfirmed. Reconnect and refresh to send only the receipt.");
     } finally { this.busy.set(false); }
+  }
+
+  async update(item: Receipt, update: Inspection, execute: (target: NonNullable<Inspection["target"]>) =>
+    ReturnType<typeof commands.updateDesktop>) {
+    if (item !== this.selection() || this.busy() ||
+        (item.action !== "check_desktop_update" && item.action !== "update_desktop")) return;
+    const claim = await this.begin(item, update);
+    if (item.action === "check_desktop_update" || !update.target) {
+      const version = "Praxis " + update.installedVersion;
+      await this.finish(claim, update.state,
+        update.target ? version + " is installed. " + update.target.version + " is available." :
+        update.state === "current" ? version + " is up to date." :
+        version + " is installed. In-app updates require the Windows x64 preview.");
+      return;
+    }
+    try {
+      const result = await execute(update.target);
+      await this.finish(claim, result.status === "ok" ? "installer_started" :
+        result.error.code === "denied" ? "verification_failed" : "failed");
+    } catch { await this.finish(claim, "interrupted"); }
   }
 
   // A local lock belongs to the operator. Reporting it must never delay or veto it.

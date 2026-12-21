@@ -10,6 +10,7 @@ export class WorkspaceOperatorService {
   private readonly scopes = new Map<WorkspaceScope, ScopeAccess>();
   private readonly overviewAuthorization = signal(false);
   private workspaceCredentialAttempt = 0;
+  readonly workspaceAccessRevision = signal(0);
   readonly managedReady = computed(() => this.host.deviceOperator() && this.host.managerConnection() === "connected");
   readonly overviewAuthorizationVerified = this.overviewAuthorization.asReadonly();
 
@@ -68,7 +69,10 @@ export class WorkspaceOperatorService {
   }
 
   beginUnlock(scope: WorkspaceScope, credential: string): void {
-    if (scope === "workspaces" && credential !== "") this.workspaceCredentialAttempt += 1;
+    if (scope === "workspaces" && credential !== "") {
+      this.workspaceCredentialAttempt += 1;
+      this.workspaceAccessRevision.update(value => value + 1);
+    }
     // Keep reads from adopting a pending native device session if verification is lost.
     if (credential === "" && !this.scopes.has(scope)) this.scopes.set(scope, "managed");
   }
@@ -82,6 +86,7 @@ export class WorkspaceOperatorService {
 
   lock(scope: WorkspaceScope): void {
     this.scopes.set(scope, "locked");
+    if (scope === "workspaces") this.workspaceAccessRevision.update(value => value + 1);
     if (scope === "overview") this.overviewAuthorization.set(false);
   }
 
