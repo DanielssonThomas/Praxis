@@ -248,38 +248,6 @@ test("background accounting yields between bounded board reads and retries missi
   assert.equal(f.board.submissions.length, 0);
 });
 
-for (const path of ["Activity", "Workers", "decision", "unverified"]) {
-  test("changing the selected worker before a decision explains " + path + " invalidation without dispatch", async t => {
-    const f = await fixture(t);
-    const workspaceId = f.workspaceId;
-    const select = async profile => assert.equal((await f.request({ kind: "select_profile", workspaceId, profile })).status, 200);
-    await select(f.profile.name);
-    const { body: { created: { requestId } } } = await f.request(f.payload);
-    const open = await f.approvals.inspect(requestId);
-    assert.equal(open.state, "attention");
-    const decide = () => f.approvals.decide({ requestId, approvalId: open.approval.id, decision: "approve" });
-    const row = async () => (await f.request({ kind: "list", workspaceId })).body.requests.find(item => item.requestId === requestId);
-
-    await select(f.second.name);
-    if (path === "unverified") f.changeProfile();
-    if (path === "decision") await assert.rejects(decide(), { code: "invalidated" });
-    if (path === "Workers") assert.equal((await row()).stage, "invalidated");
-    const result = await f.approvals.inspect(requestId);
-    assert.equal(result.state, "invalidated");
-    if (path === "unverified") assert.doesNotMatch(result.reason, /selected worker/i);
-    else assert.match(result.reason, /selected worker changed.*review.*new request/i);
-    assert.doesNotMatch(result.reason, /fixture|worker_|identity|private/i);
-    if (path !== "unverified") await select(f.profile.name);
-    const saved = await row();
-    assert.equal(saved.stage, "invalidated");
-    assert.equal(saved.approvalReason, result.reason);
-    assert.equal(saved.nativeId, null);
-    await assert.rejects(decide(), { code: "invalidated", message: result.reason });
-    assert.equal(f.store.workerWorktrees.findRequest(requestId), undefined);
-    assert.equal(f.board.submissions.length, 0);
-  });
-}
-
 test("dispatch proof excludes unknown submission, cleanup and interrupted application checks", async () => {
   const { confirmedPreDispatchFailure, preparationFailureReason, confirmedStartupTimeout } = await import("@praxis/mcp");
   const application = { stage: "pre_assignment", status: "failed", cleanup: "closed",
@@ -2968,6 +2936,38 @@ test("explicit Git tasks refuse a file-only profile before approval and recheck 
   assert.equal(f.store.workerWorktrees.findRequest(id), undefined);
   assert.equal(f.board.submissions.length, 0);
 });
+
+for (const path of ["Activity", "Workers", "decision", "unverified"]) {
+  test("changing the selected worker before a decision explains " + path + " invalidation without dispatch", async t => {
+    const f = await fixture(t);
+    const workspaceId = f.workspaceId;
+    const select = async profile => assert.equal((await f.request({ kind: "select_profile", workspaceId, profile })).status, 200);
+    await select(f.profile.name);
+    const { body: { created: { requestId } } } = await f.request(f.payload);
+    const open = await f.approvals.inspect(requestId);
+    assert.equal(open.state, "attention");
+    const decide = () => f.approvals.decide({ requestId, approvalId: open.approval.id, decision: "approve" });
+    const row = async () => (await f.request({ kind: "list", workspaceId })).body.requests.find(item => item.requestId === requestId);
+
+    await select(f.second.name);
+    if (path === "unverified") f.changeProfile();
+    if (path === "decision") await assert.rejects(decide(), { code: "invalidated" });
+    if (path === "Workers") assert.equal((await row()).stage, "invalidated");
+    const result = await f.approvals.inspect(requestId);
+    assert.equal(result.state, "invalidated");
+    if (path === "unverified") assert.doesNotMatch(result.reason, /selected worker/i);
+    else assert.match(result.reason, /selected worker changed.*review.*new request/i);
+    assert.doesNotMatch(result.reason, /fixture|worker_|identity|private/i);
+    if (path !== "unverified") await select(f.profile.name);
+    const saved = await row();
+    assert.equal(saved.stage, "invalidated");
+    assert.equal(saved.approvalReason, result.reason);
+    assert.equal(saved.nativeId, null);
+    await assert.rejects(decide(), { code: "invalidated", message: result.reason });
+    assert.equal(f.store.workerWorktrees.findRequest(requestId), undefined);
+    assert.equal(f.board.submissions.length, 0);
+  });
+}
 
 for (const fault of ["board", "worker", "changed", "terminal", "authorization", "revision", "missing"]) {
   test("approval evidence distinguishes missing verification from changed scope: " + fault, async t => {
