@@ -90,7 +90,14 @@ const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
   reconcileReviewedMessage: (request) => hermesWorktrees?.reconcileReviewedMessage(request),
   reconcileDailyDispatch: (request) => hermesWorktrees?.reconcileDailyDispatch(request),
   managedForDisplay: (request) => hermesWorktrees?.managedForDisplay(request),
-  async sessionForDisplay(request) {
+  async hermesSessionForDisplay(request) {
+    try {
+      if (hermesWorktrees && await enrolledRuntime(request) === hermesWorktrees) {
+        return await hermesWorktrees.hermesSessionForDisplay(request);
+      }
+    } catch { return undefined; }
+  },
+  async codexSessionForDisplay(request) {
     try {
       if (codex && await enrolledRuntime(request) === codex) return await codex.sessionForDisplay(request);
     } catch { return undefined; }

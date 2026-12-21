@@ -460,7 +460,8 @@ export class ApprovalService {
       else {
         const evaluation = this.#readStage(request, "evaluation");
         if (evaluation?.mode === "approval") sessionId = evaluation.sessionId;
-        if (!evaluation) sessionId = await this.#taskDelegation?.sessionForDisplay?.(request);
+        if (!evaluation) sessionId = await (this.#taskDelegation?.codexSessionForDisplay?.(request) ??
+          this.#taskDelegation?.sessionForDisplay?.(request));
       }
       const session = sessionId && this.#store.getSession(sessionId);
       return this.#store.workerName(task, session?.taskId === task.id ? session : undefined);
@@ -537,7 +538,30 @@ export class ApprovalService {
     const managed = isPreparedTaskAction(request) && this.#store.managerDelegations.request(record?.requestId ?? request.requestId);
     const held = managed && managed.heldCard;
     const confirmed = held && this.#store.ticketIntake.confirmedAdoption(held.board, held.card, managed.workspaceId);
-    return { ...observed, ...this.#taskDelegation?.managedForDisplay?.(request), ...(targetName !== undefined && { targetName }),
+    const display = this.#taskDelegation?.managedForDisplay?.(request);
+    let delegationRuntime: ApprovalActivity["delegationRuntime"];
+    if (request.action.kind === "task.delegate" && request.action.target.kind === "task") {
+      // An absent managed scope alone cannot identify Codex. Match both the reviewed
+      // session and the current authorized enrollment, including after a reconnect.
+      if (display?.scope && managed) {
+        const sessionId = managed.sessionId;
+        if (this.#store.getSession(sessionId)?.taskId === request.action.target.id &&
+            (observed.state === "resolved" ? observed.native.sessionId === sessionId :
+              (observed.state === "attention" || observed.state === "processing") &&
+              await this.#taskDelegation?.hermesSessionForDisplay?.(request).catch(() => undefined) === sessionId)) {
+          delegationRuntime = "hermes";
+        }
+      } else if (!display?.scope) {
+        const evaluation = this.#readStage(request, "evaluation");
+        const sessionId = evaluation?.mode === "approval" ? evaluation.sessionId : undefined;
+        if (sessionId && !managed && this.#store.getSession(sessionId)?.taskId === request.action.target.id &&
+            (observed.state !== "resolved" || observed.native.sessionId === sessionId) &&
+            await this.#taskDelegation?.codexSessionForDisplay?.(request).catch(() => undefined) === sessionId) {
+          delegationRuntime = "codex";
+        }
+      }
+    }
+    return { ...observed, ...display, ...(delegationRuntime && { delegationRuntime }), ...(targetName !== undefined && { targetName }),
       ...(message && question?.kind === "worker.question" && question.subject.kind === "session" &&
         question.subject.id === record?.sessionId && question.details?.type === "worker_report" && {
         questionReview: { nativeId: message.card, runId: String(message.run), question: question.details.message,

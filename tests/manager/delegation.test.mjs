@@ -2287,6 +2287,31 @@ test("Manager readiness follows the selected reporter reservation without releas
   assert.equal((await select(f.second.name)).body.availability, "profile_required");
 });
 
+test("a prepared approval identifies Hermes only while its current enrollment and authority agree", async t => {
+  const f = await fixture(t);
+  await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
+  const result = await f.request(f.payload);
+  const id = result.body.created.requestId;
+  const review = await f.approvals.inspect(id);
+  assert.equal(review.state, "attention");
+  assert.equal(review.delegationRuntime, "hermes");
+  const conflict = new ApprovalService({ store: f.store, loadGrants: async () => f.currentGrants(),
+    runtime: {}, taskDelegation: {
+      managedForDisplay: request => f.runtime.managedForDisplay(request),
+      authorizesLocal: request => f.runtime.authorizesLocal(request),
+      localVisibility: request => f.runtime.localVisibility(request),
+      hermesSessionForDisplay: async () => undefined,
+      codexSessionForDisplay: async () => f.store.managerDelegations.request(id).sessionId,
+    } });
+  const ambiguous = await conflict.inspect(id);
+  assert.ok(ambiguous.scope);
+  assert.equal(ambiguous.delegationRuntime, undefined);
+  f.changeProfile();
+  const changed = (await f.approvals.list()).find(item => item.requestId === id);
+  assert.equal(changed.delegationRuntime, undefined);
+  assert.equal(f.board.submissions.length, 0);
+});
+
 test("explicit Git tasks refuse a file-only profile before approval and recheck before checkout", async t => {
   const f = await fixture(t);
   await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
