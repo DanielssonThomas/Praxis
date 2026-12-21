@@ -64,11 +64,13 @@
             <h2 id="manager-catalog-title">Hermes toolsets</h2>
             <button praxisButton type="button" (click)="manager.closeToolsets()">Close</button>
           </div>
+          <p>These checks show registered tools. Ask Manager to confirm access in the current conversation.
+            Run /tools again after changing workspace.</p>
           <ul>
             @for (entry of toolsets; track $index) {
               <li>
                 <strong>{{ entry.name }}</strong>
-                @if (!entry.available) { <span>Unavailable in this session</span> }
+                @if (!entry.available) { <span>Unavailable</span> }
                 @if (entry.description) { <p>{{ entry.description }}</p> }
               </li>
             } @empty {

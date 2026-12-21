@@ -17,7 +17,7 @@ import { briefingConfirmation, type ManagerBriefing } from "./briefing.js";
 import { ManagerInitError, ManagerOnboarding, workspaceInitSkill } from "./onboarding.js";
 import type { ManagerInitDependencies } from "./models/onboarding.model.js";
 import { splitManagerReferences, unavailableManagerResources } from "./resources.js";
-import type { ReadManagerResources } from "./models/resources.model.js";
+import type { ReadManagerResources, ReadManagerWorkerCatalog } from "./models/resources.model.js";
 import { parseManagerSkill, presentManagerPrompt, recordManagerSkillCommand } from "./skill-command.js";
 import type { RenderManagerSkill } from "./models/skill-command.model.js";
 import {
@@ -145,6 +145,7 @@ export function managerForegroundFromEnv(
   readManagedSkills?: () => Promise<unknown>, renderManagerSkill?: RenderManagerSkill, initDependencies?: ManagerInitDependencies,
   readResetWorkspace?: ReadManagerResetScope, activation?: ManagedManagerActivation,
   briefing?: ManagerBriefing,
+  readWorkerCatalog?: ReadManagerWorkerCatalog,
 ) {
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
   const apiKey = process.env.PRAXIS_HERMES_API_KEY;
@@ -232,7 +233,25 @@ export function managerForegroundFromEnv(
         return true;
       }
       try {
-        const catalog = await runtime.readCatalog(catalogKind, readManagedSkills);
+        const probe = catalogKind === "tools" && readWorkerCatalog;
+        const scope = probe && await readResetWorkspace?.().catch(() => undefined);
+        // Hermes can outlive a service replacement. Check the owner after the native read.
+        const native = await runtime.readCatalog(catalogKind, readManagedSkills);
+        let workers: typeof native = [];
+        if (probe) {
+          try {
+            if (!scope) throw new Error("Missing workspace scope.");
+            scope.verify();
+            workers = await probe(scope.handover?.workspaceId ?? null);
+            scope.verify();
+          } catch {
+            workers = ["Praxis worker discovery", "Praxis worker questions"].map(name => ({
+              name, available: false, description: "The workspace changed or is unavailable. Check the selection and run /tools again.",
+            }));
+          }
+        }
+        const reserved = new Set(workers.map(({ name }) => name.toLowerCase()));
+        const catalog = [...workers, ...native.filter(({ name }) => !reserved.has(name.trim().toLowerCase()))];
         response.writeHead(200, {
           "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
         }).end(JSON.stringify(catalog.filter(({ name }) => !isWorkspaceInitAlias(name))));

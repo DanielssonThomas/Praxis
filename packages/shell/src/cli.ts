@@ -36,7 +36,7 @@ import { mirrorChanges } from "./jira/investigation.js";
 import { verifyJiraMcpIntake } from "./jira/mcp-import.js";
 import type { LoadJiraMcpImport } from "./jira/models/mcp-import.model.js";
 
-import type { ManagerWorkspaceAccess } from "./manager/models/resources.model.js";
+import type { ManagerWorkspaceAccess, ReadManagerWorkerCatalog } from "./manager/models/resources.model.js";
 import type { ProveSharedManagerReview } from "./worker/models/review-scope.model.js";
 
 const desktopLaunch = process.env.PRAXIS_DESKTOP_HOST === "1";
@@ -48,6 +48,7 @@ const desktopConnection: {
   managerRecovery(): "previous" | "unverified" | "reopen" | "repair" | "pending" | undefined;
   readManagerContext(sessionId: string): Promise<unknown>;
   readManagerSkills(): Promise<unknown>;
+  readManagerWorkerCatalog?: ReadManagerWorkerCatalog;
   renderManagerSkill: RenderManagerSkill;
   workers?: WorkerProfileAuthority;
   jiraAdmission?: ReadHeldJiraAdmission;
@@ -192,7 +193,7 @@ const managerForeground = managerForegroundFromEnv(
     },
     preview: async () => hermesWorktrees?.dailyDispatchPreview(),
     review: overview?.briefingReview,
-  }),
+  }), desktopConnection?.readManagerWorkerCatalog,
 );
 const reports = await reportsRoutesFromEnv(config);
 const projectKnowledge = projectKnowledgeRoutesFromEnv();

@@ -234,6 +234,35 @@ test("Manager locally inspects classified workflow evidence, requests review, an
   await screenshot(page, "manager-workflow-review");
 });
 
+test("a reserved prepared worker offers a safe wait or a different profile at minimum width", async t => {
+  const workspaceId = "workspace_manager_fixture";
+  const page = await open(t, { width: 360, height: 620 }, "manager-busy", {
+    deviceOperator: true, workspaceInit: { workspaceId, state: "ready", canRefresh: true },
+    delegationResponses: { list: { workspaceId, availability: "profile_required", profileIssue: "reporting_reserved",
+      profile: { name: "worker", provider: "fixture", model: "fixture" }, workflows: [], checkouts: [], requests: [] } },
+  });
+  await page.locator("#manager-context-toggle").click();
+  await page.getByRole("link", { name: "Manager operations" }).click();
+  await page.getByRole("button", { name: "Delegate a task", exact: true }).click();
+  const notice = page.getByText("Another assignment has reserved this worker. Wait and refresh task results, or choose another qualified worker in Settings.");
+  await notice.waitFor();
+  await notice.scrollIntoViewIfNeeded();
+  assert.ok(await notice.evaluate(el => el.getBoundingClientRect().right <= innerWidth));
+  assert.equal(await page.locator("#manager-delegation form").count(), 0);
+  await screenshot(page, "worker-reserved-360");
+  await page.evaluate(() => {
+    const original = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      const value = await original(command, args);
+      if (command === "manager_delegation") return { ...value, profileIssue: "reporter_unavailable" };
+      return value;
+    };
+  });
+  await page.getByRole("button", { name: "Refresh task results" }).click();
+  await page.getByText("Praxis cannot confirm worker reporting. Check the worker connection in Settings and refresh task results.").waitFor();
+  assert.equal(await notice.count(), 0);
+});
+
 test("Manager shows shared severity and the next step for a prepared approval", async (t) => {
   const workspaceId = "workspace_manager_fixture";
   const request = { requestId: "event_prepared_review", title: "Keep one original task", stage: "pending_approval",

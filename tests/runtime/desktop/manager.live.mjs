@@ -52,7 +52,7 @@ test("packaged Manager reconnects real named Hermes output and Overview restores
   const workers = [
     task("desktop_worker", "Desktop fixture worker"),
     task("desktop_completed", "Completed fixture worker"),
-    ...Array.from({ length: 8 }, (_, index) => task("desktop_filler_" + index, "Registered paging fixture " + index)),
+    ...Array.from({ length: 9 }, (_, index) => task("desktop_filler_" + index, "Registered paging fixture " + index)),
     task("desktop_page_two", "Second-page fixture worker"),
   ].map((task) => ({
     task,
@@ -105,10 +105,14 @@ test("packaged Manager reconnects real named Hermes output and Overview restores
   const last = await runtime.createAssignment(pagedWorker.session, pagedWorker.task.title);
   await until(async () => (await runtime.inspectAssignment(last)).status === "completed", "Second-page worker never settled.");
   const active = await runtime.createAssignment(workers[0].session, workers[0].task.title);
-  // These disposable bindings occupy the rest of page one and have no backing Hermes run.
-  const fillers = workers.slice(2, -1).map(({ task, session }, index) => ({
-    schemaVersion: 1, taskId: task.id, sessionId: session.id, runId: "run_overview_fixture_" + index,
-  }));
+  // Native history contains only settled assignments. Unbacked bindings require attention.
+  const fillers = [];
+  for (const { task, session } of workers.slice(2, -1)) {
+    const assignment = await runtime.createAssignment(session, task.title);
+    await until(async () => (await runtime.inspectAssignment(assignment)).status === "completed",
+      "A native History fixture did not settle.");
+    fillers.push(assignment);
+  }
   const assignments = [active, completed, ...fillers, last];
   await until(async () => (await runtime.inspectAssignment(active)).status === "running", "Active worker never started.");
 
@@ -142,8 +146,7 @@ test("packaged Manager reconnects real named Hermes output and Overview restores
   const open = async () => {
     desktop = await startDesktop(binary, { environment });
     assert.equal((await desktop.handles()).length, 1);
-    await desktop.waitForText("h1", "Manager");
-    await desktop.waitForText("praxis-host-launch [role=status]", "Local Praxis host ready.");
+    await desktop.waitForManagerEntry();
     assert.equal(await desktop.execute("return getComputedStyle(document.querySelector('praxis-shell')).display"), "grid");
   };
   const command = async (value) => {
@@ -165,7 +168,7 @@ test("packaged Manager reconnects real named Hermes output and Overview restores
   );
 
   const waitForManagerIdle = () => eventually(() => desktop.execute(
-    'return document.querySelector(".connection [role=status]")?.textContent === ""',
+    'return document.querySelector("[role=log]")?.getAttribute("aria-busy") === "false" && document.querySelector(".connection [role=status]")?.textContent === ""',
   ), "The Manager turn did not settle.");
 
   await open();
@@ -184,6 +187,8 @@ test("packaged Manager reconnects real named Hermes output and Overview restores
   await command(firstPrompt);
   await eventually(() => containing('[role="log"] li', reply), "Manager did not stream native output.");
   assert.equal(managerCalls, 1);
+  await desktop.waitForText("#manager-reply-status", /Manager is still replying/);
+  assert.equal(await desktop.execute('return document.querySelector("[role=log]")?.getAttribute("aria-busy")'), "true");
   await command("/reset");
   await desktop.waitForText(feedback, "Wait for the current Manager turn to settle before resetting.");
 
@@ -192,12 +197,17 @@ test("packaged Manager reconnects real named Hermes output and Overview restores
   await unlock("Overview");
   await eventually(() => containing(".session-pane", workerText), "The live worker output was not displayed.");
   assert.equal((await runtime.inspectAssignment(assignments[0])).status, "running");
+  const live = `.session-pane[data-session-id="${workers[0].session.id}"]`;
+  await (await desktop.element(`${live} button[aria-expanded]`)).click();
+  const history = 'nav[aria-label="Session views"] button:last-child';
+  await desktop.waitForText(history, /History\s*11/);
+  await (await desktop.element(history)).click();
   await eventually(() => containing(".session-pane", longTail), "Bounded completed worker output was not displayed.");
   await eventually(() => containing(".session-pane", "Earlier output omitted."), "The replay window did not expose truncation.");
-  const live = `.session-pane[data-session-id="${workers[0].session.id}"]`;
   const finished = `.session-pane[data-session-id="${workers[1].session.id}"]`;
   assert.ok(await desktop.execute("return document.querySelector(arguments[0] + ' pre').textContent.length <= 16408", finished));
-  await (await desktop.element(`${live} button[aria-expanded]`)).click();
+  assert.equal(await visible(live), false);
+  assert.equal(await desktop.execute('return document.querySelectorAll(".session-pane button[aria-expanded=true]").length'), 0);
   await (await desktop.element(`${finished} button[aria-expanded]`)).click();
   assert.equal(await desktop.execute('return document.querySelectorAll(".session-pane button[aria-expanded=true]").length'), 1);
   await eventually(() => containing(finished, "Input tokens"), "Reported native usage was not shown.");
@@ -221,7 +231,7 @@ test("packaged Manager reconnects real named Hermes output and Overview restores
     await (await desktop.element(selector)).type(enter);
   };
   await desktop.waitForText(position, "Page 1 of 2");
-  assert.deepEqual(await displayedSessions(), workers.slice(0, 10).map(({ session }) => session.id));
+  assert.deepEqual(await displayedSessions(), workers.slice(1, 11).map(({ session }) => session.id));
   assert.equal(await disabled(previous), true);
   await desktop.resize(360, 620);
   await eventually(() => desktop.execute("return innerWidth >= 360 && innerWidth <= 390;"), "Overview did not reflow to a narrow window.");
@@ -239,7 +249,7 @@ test("packaged Manager reconnects real named Hermes output and Overview restores
   if (evidence) await desktop.screenshot(join(evidence, "overview-page-two-webkit.png"));
   await keyboardStep(previous);
   await desktop.waitForText(position, "Page 1 of 2");
-  assert.deepEqual(await displayedSessions(), workers.slice(0, 10).map(({ session }) => session.id));
+  assert.deepEqual(await displayedSessions(), workers.slice(1, 11).map(({ session }) => session.id));
   assert.equal(await disabled(previous), true);
   assert.equal(await desktop.execute("return document.activeElement.matches(arguments[0]);", previous), true);
   await desktop.resize(1120, 760);
@@ -294,12 +304,17 @@ test("packaged Manager reconnects real named Hermes output and Overview restores
   assert.ok(context.get(secondPrompt)?.includes(firstPrompt), "The earlier native turn was in context before reset.");
   assert.equal(await visible("[role=log]"), true);
   assert.equal(await visible(related), true);
-  assert.equal(await visible("praxis-manager-conversation .usage"), true);
+  const checkTurnUsage = async expected => {
+    await (await desktop.element("#manager-context-toggle")).click();
+    await desktop.waitForText("#manager-context-panel dd", expected);
+    await (await desktop.element("#manager-context-toggle")).click();
+  };
+  await checkTurnUsage(/\d+ input.*\d+ output/);
   await command("/reset");
   await desktop.waitForText(feedback, "Started a fresh Manager conversation.");
   assert.equal(await visible("[role=log]"), false);
   assert.equal(await visible(related), false);
-  assert.equal(await visible("praxis-manager-conversation .usage"), false);
+  await checkTurnUsage("No token counts reported");
   assert.ok((await runtime.readTurnHistory(previousSession)).some(({ text }) => text === firstPrompt),
     "Reset preserved the previous Hermes transcript.");
   assert.equal((await runtime.inspectAssignment(assignments[0])).status, "running");

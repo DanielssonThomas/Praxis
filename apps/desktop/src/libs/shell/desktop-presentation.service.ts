@@ -102,6 +102,17 @@ export class DesktopPresentationService {
     }
   }
 
+  async checkExchange() {
+    // Poll only. Opening, acknowledging or replacing an offer still belongs to the desktop.
+    return this.desktop.review.run("exchange_desktop_presentation", async () => {
+      const id = this.desktopId;
+      if (!id || !this.eligible(id)) return "failed";
+      const result = await this.exchange({ kind: "poll", desktopId: id });
+      if (!this.eligible(id)) return "interrupted";
+      return result?.accepted ? "checked" : "failed";
+    }, value => value);
+  }
+
   private async refresh(desktopId: string) {
     if (this.polling || this.busy || !this.eligible(desktopId)) return;
     this.polling = true;

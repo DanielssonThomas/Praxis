@@ -25,6 +25,25 @@ async function stopFixtureServices(root) {
   }
 }
 
+async function enrollWorkspace(desktop, directory) {
+  const section = 'section[aria-label="Workspace enrollment"]';
+  await desktop.waitForText(section + " h1", "Set up your workspace");
+  const form = section + ' form[aria-label="Create a workspace"]';
+  const name = await desktop.element(form + ' input[maxlength="100"]');
+  await name.clear();
+  await name.type("Local fixture");
+  const folder = await desktop.element(form + ' input[maxlength="2048"]');
+  await folder.clear();
+  await folder.type(join(directory, "fixture-workspace"));
+  await (await desktop.element(form + ' button[type="submit"]')).click();
+  const defer = section + " > button";
+  await desktop.waitForText(defer, "Defer discovery");
+  await eventually(() => desktop.execute("return document.querySelector(arguments[0])?.disabled === false", defer),
+    "Workspace enrollment did not release its discovery controls.");
+  await (await desktop.element(defer)).click();
+  await desktop.waitForManagerEntry();
+}
+
 test("Linux packaged approval provisions the verified Axiom policy for a native scoped read", { timeout: 100_000 }, async (t) => {
   const { PRAXIS_DESKTOP_DEB: deb, PRAXIS_HERMES_BIN: hermes } = process.env;
   assert.ok([deb, hermes].every((file) => file && isAbsolute(file)), "Set the packaged app and pinned Hermes paths.");
@@ -104,10 +123,16 @@ test("Linux packaged approval provisions the verified Axiom policy for a native 
   finally { store.close(); }
   authority.grants.find(({ principalId }) => principalId === "principal_praxis_manager").taskIds.push(task.id);
   await writeFile(authorityFile, JSON.stringify(authority));
-  const { manager, managerProfile } = JSON.parse(await readFile(join(root, "connection.json"), "utf8"));
+  const { readConnection, inspectManagedMcpStartup } = await import(join(host, "setup/desktop/setup-runtime.mjs"));
+  const connection = await readConnection(root);
+  const { manager, managerProfile } = connection;
   shell = spawn(node, [join(host, "app/dist/cli.js")], {
     env: { ...environment, PRAXIS_DESKTOP_HOST: "1", PRAXIS_PORT: "0" }, stdio: ["pipe", "ignore", "ignore"],
   });
+  await eventually(async () => {
+    assert.equal(shell.exitCode, null, "The packaged host exited before attesting the managed service.");
+    return await inspectManagedMcpStartup(root, connection) === "current";
+  }, "The packaged host could not attest its managed MCP service.", 15_000);
   const runtime = new HermesRuntime({
     origin: `http://127.0.0.1:${manager.port}/p/${managerProfile}`, apiKey: manager.gateway,
   });
@@ -222,6 +247,7 @@ test("packaged first run provisions a Manager and Worker with a reused model", {
   assert.equal(await readFile(join(source, "auth.json"), "utf8"), originalAuth);
   assert.equal(await desktop.execute("return document.querySelectorAll('input[type=password]').length"), 0);
   await (await desktop.element(complete)).click();
+  await enrollWorkspace(desktop, directory);
   await desktop.element("#manager-context-toggle");
   const command = await desktop.element('[aria-label="Command"]');
   await command.type("Confirm the approved connection." + enter);
@@ -350,7 +376,7 @@ test("packaged first run reuses the shared Hermes Codex sign-in for both roles",
   assert.equal(await desktop.execute("return document.getElementById('setup-model-Worker').value"), models[1]);
   await (await desktop.element(approval)).click();
   const dialog = "praxis-setup dialog[open]";
-  await desktop.waitForText(`${dialog} p`, /Hermes already has a profile named praxis-worker/);
+  await desktop.waitForText(`${dialog} #setup-result-problem`, /Hermes already has a profile named praxis-worker/);
   assert.equal(await readFile(occupied, "utf8"), "Existing Worker\n");
   await assert.rejects(access(join(root, "connection.json")), { code: "ENOENT" });
   await assert.rejects(access(manager), { code: "ENOENT" });
@@ -394,6 +420,7 @@ test("packaged first run reuses the shared Hermes Codex sign-in for both roles",
   await assert.rejects(managerKey.capabilities(), { code: "unauthorized" });
 
   await (await desktop.element(complete)).click();
+  await enrollWorkspace(desktop, directory);
   await desktop.element("#manager-context-toggle");
   await (await desktop.element('[aria-label="Command"]')).type(managerPrompt + enter);
   await eventually(() => desktop.execute("return document.querySelector('[role=log]')?.textContent.includes(arguments[0])", reply),

@@ -105,6 +105,7 @@ export type ActivityBoundScope_Deserialize = {
 	model: string,
 	ownedPaths: string[],
 	attemptDetail?: string | null,
+	workerNotSubmitted?: boolean | null,
 };
 
 export type ActivityBoundScope_Serialize = {
@@ -118,6 +119,7 @@ export type ActivityBoundScope_Serialize = {
 	model: string,
 	ownedPaths: string[],
 	attemptDetail?: string,
+	workerNotSubmitted?: boolean,
 };
 
 export type ActivityCard = ActivityCard_Serialize | ActivityCard_Deserialize;
@@ -641,7 +643,7 @@ export type DelegationWorkflowSkill = {
 	digest: string,
 };
 
-export type DesktopAction = "host_diagnostics" | "export_system_health" | "retry_host" | "setup_environment" | "inspect_setup" | "pick_hermes_worker_destination" | "hermes_recovery" | "apply_setup" | "setup_model_catalog" | "test_setup_connection" | "setup_codex_sign_in" | "open_setup_provider_page";
+export type DesktopAction = "host_diagnostics" | "export_system_health" | "retry_host" | "setup_environment" | "inspect_setup" | "pick_hermes_worker_destination" | "hermes_recovery" | "apply_setup" | "setup_model_catalog" | "test_setup_connection" | "setup_codex_sign_in" | "open_setup_provider_page" | "unlock_manager" | "lock_manager" | "unlock_overview" | "lock_overview" | "unlock_activity" | "lock_activity" | "kanban_unlock" | "kanban_lock" | "unlock_reports" | "lock_reports" | "unlock_workspace_registry" | "unlock_provider_investigation" | "unlock_jira_investigation" | "kanban_open_issue" | "pick_workspace_root" | "exchange_desktop_presentation" | "observe_read";
 
 export type DesktopChannel = "development" | "preview" | "release";
 
@@ -1953,6 +1955,7 @@ export type ManagerDelegationView = ManagerDelegationView_Serialize | ManagerDel
 export type ManagerDelegationView_Deserialize = {
 	workspaceId?: string | null,
 	availability: ManagerDelegationAvailability,
+	profileIssue?: ManagerProfileIssue | null,
 	checkouts: ManagerDelegationCheckout[],
 	profile?: PreparedWorkerProfile | null,
 	requests: ManagerDelegationReceipt_Deserialize[],
@@ -1966,6 +1969,7 @@ export type ManagerDelegationView_Deserialize = {
 export type ManagerDelegationView_Serialize = {
 	workspaceId: string | null,
 	availability: ManagerDelegationAvailability,
+	profileIssue?: ManagerProfileIssue,
 	checkouts: ManagerDelegationCheckout[],
 	profile: PreparedWorkerProfile | null,
 	requests: ManagerDelegationReceipt_Serialize[],
@@ -2016,6 +2020,8 @@ export type ManagerPreferences_Serialize = {
 	profile: string,
 	model: string | null,
 };
+
+export type ManagerProfileIssue = "reporting_reserved" | "reporter_unavailable";
 
 export type ManagerRecovery = "previous" | "unverified" | "reopen" | "repair" | "pending" | "probe" | "capabilities";
 

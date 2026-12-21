@@ -107,6 +107,13 @@ impl ManagerDelegationRequest {
 
 #[derive(Deserialize, Serialize, Type)]
 #[serde(rename_all = "snake_case")]
+pub(crate) enum ManagerProfileIssue {
+    ReportingReserved,
+    ReporterUnavailable,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum ManagerDelegationAvailability {
     WorkspaceRequired,
     RuntimeUnavailable,
@@ -120,6 +127,8 @@ pub(crate) enum ManagerDelegationAvailability {
 pub(crate) struct ManagerDelegationView {
     workspace_id: Option<String>,
     availability: ManagerDelegationAvailability,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile_issue: Option<ManagerProfileIssue>,
     checkouts: Vec<ManagerDelegationCheckout>,
     profile: Option<PreparedWorkerProfile>,
     requests: Vec<ManagerDelegationReceipt>,
