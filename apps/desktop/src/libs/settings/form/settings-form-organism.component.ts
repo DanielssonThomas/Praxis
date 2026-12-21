@@ -1,6 +1,41 @@
-import { Component, input, output } from "@angular/core";
+import { afterNextRender, Component, inject, Injector, input, output, signal } from "@angular/core";
 import type { PortableSettings, WorkerRuntime } from "../../../generated/desktop-ipc";
 import { ButtonAtom } from "../../ui/button";
+
+interface Correction { name: string; label: string; help: string }
+
+function firstProblem(form: HTMLFormElement, settings: PortableSettings): Correction | null {
+  const validProfile = (name: string) => name.length <= 80 && /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/.test(name);
+  const profileHelp = "Use up to 80 lowercase letters or digits. Separate words with a single dot, underscore or hyphen.";
+  const profiles = settings.policy.profiles;
+  if (profiles.length > 20 || !profiles.every(validProfile)) {
+    return { name: "profiles", label: "Axiom profiles", help: "List up to 20 names separated by commas. " + profileHelp };
+  }
+  if (!validProfile(settings.manager.profile)) {
+    return { name: "managerProfile", label: "Hermes manager profile", help: profileHelp };
+  }
+  for (const role of ["manager", "worker"] as const) {
+    const model = settings[role].model;
+    if (model && (model.length > 120 || !/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/.test(model))) {
+      return {
+        name: role + "Model", label: role === "manager" ? "Manager model" : "Worker model",
+        help: "Start the model name with a letter or digit. Use up to 120 letters, digits or . _ : / - without spaces.",
+      };
+    }
+  }
+  const badInput = (name: string) => {
+    const field = form.elements.namedItem(name);
+    return field instanceof HTMLInputElement && field.validity.badInput;
+  };
+  const { maxTaskTokens, maxTaskUsd } = settings.budgets;
+  if (badInput("maxTaskTokens") || (maxTaskTokens != null && (!Number.isSafeInteger(maxTaskTokens) || maxTaskTokens < 1))) {
+    return { name: "maxTaskTokens", label: "Maximum task tokens", help: "Enter a whole number above zero or leave blank for no cap." };
+  }
+  if (badInput("maxTaskUsd") || (maxTaskUsd != null && (!Number.isFinite(maxTaskUsd) || maxTaskUsd < 0))) {
+    return { name: "maxTaskUsd", label: "Maximum task cost in USD", help: "Enter zero or a positive amount, or leave blank for no cap." };
+  }
+  return null;
+}
 
 @Component({
   selector: "praxis-settings-form",
@@ -14,6 +49,17 @@ export class SettingsFormOrganism {
   readonly feedback = input("");
   readonly submitted = output<PortableSettings>();
 
+  private readonly injector = inject(Injector);
+  protected readonly correction = signal<Correction | null>(null);
+  protected readonly edited = signal(false);
+
+  protected edit(event: Event): void {
+    this.edited.set(true);
+    if (event.target instanceof HTMLInputElement && this.correction()?.name === event.target.name) {
+      this.correction.set(null);
+    }
+  }
+
   protected submit(event: SubmitEvent): void {
     event.preventDefault();
     const form = event.currentTarget;
@@ -22,7 +68,7 @@ export class SettingsFormOrganism {
     const read = (name: string) => String(fields.get(name) ?? "").trim();
     const numberOrNull = (name: string) => read(name) === "" ? null : Number(read(name));
     const { projectPreparation: _projectPreparation, workerApplicationCapacity: _workerApplicationCapacity, ...settings } = this.settings();
-    this.submitted.emit({
+    const proposed: PortableSettings = {
       ...settings,
       policy: {
         axiomEnabled: fields.has("axiomEnabled"),
@@ -40,6 +86,20 @@ export class SettingsFormOrganism {
       budgets: { maxTaskTokens: numberOrNull("maxTaskTokens"), maxTaskUsd: numberOrNull("maxTaskUsd") },
       memory: { enabled: fields.has("memoryEnabled") },
       display: { autoPresent: fields.has("autoPresent") },
-    });
+    };
+    const issue = firstProblem(form, proposed);
+    this.correction.set(issue);
+    if (issue) {
+      afterNextRender(() => {
+        const field = form.elements.namedItem(issue.name);
+        if (this.correction() === issue && field instanceof HTMLInputElement) {
+          field.focus({ preventScroll: true });
+          field.scrollIntoView({ block: "center" });
+        }
+      }, { injector: this.injector });
+      return;
+    }
+    this.edited.set(false);
+    this.submitted.emit(proposed);
   }
 }
