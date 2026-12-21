@@ -9,6 +9,7 @@ import type { CommitDailyPlanReview } from "../manager/models/delegation.model.j
 import type { SessionControlService } from "../session-control.js";
 import type { HermesWorktreeService } from "../hermes-worktrees.js";
 import type { SessionControlView } from "./session-control.model.js";
+import type { AttemptObservation, AttemptPreference } from "../worker/overview-attempts.js";
 
 export type PaneRuntime = { availability: "available"; snapshot: RuntimeSessionSnapshot; usage: Usage }
   | { availability: "unavailable"; reason: string };
@@ -31,6 +32,8 @@ export interface OverviewPane {
   worktree?: WorktreeRegistration["worktree"];
   usageNotice?: string;
   reason?: string;
+  preference?: AttemptPreference;
+  replacement?: { sessionId: Session["id"]; runId: string; page: number };
 }
 
 export interface OverviewProjection {
@@ -50,8 +53,11 @@ export interface OverviewOptions {
   runtime: Pick<HermesRuntime, "inspectLiveAssignment">;
   loadGrants: () => Promise<McpGrant[]>;
   loadActivity?: () => Promise<ApprovalActivity[]>;
+  preferenceActivity?: (store: OperationalStore, targets: ReadonlySet<string>) => ApprovalActivity[] | undefined;
   loadCodex?: LoadCodex;
   loadWorktrees?: LoadWorktrees;
+  observeAttempt?: (workspaceId: AttemptPreference["workspaceId"], requestId: AttemptPreference["requestId"]) =>
+    Promise<AttemptObservation | undefined>;
   managerPrincipal?: string;
   controls: SessionControlService;
 }

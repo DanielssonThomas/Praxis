@@ -1,0 +1,33 @@
+:host { display: contents; }
+aside, .notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .75rem;
+  padding: .875rem 1rem;
+  margin-block-end: 1rem;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: .75rem;
+  overflow-wrap: anywhere;
+}
+aside > div:first-child { flex: 1 1 20rem; min-inline-size: 0; }
+strong, .context { display: block; }
+.context { font-size: .8125rem; color: var(--muted); margin-block-end: .25rem; }
+p { font-size: .9375rem; line-height: 1.45; margin: .25rem 0 0; }
+.buttons { display: flex; flex-wrap: wrap; gap: .5rem; }
+button {
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  border: 1px solid var(--border);
+  border-radius: .5rem;
+  padding: .5rem .75rem;
+  min-block-size: 2.75rem;
+  cursor: pointer;
+}
+.primary { background: var(--text); color: var(--surface); }
+button:focus-visible { outline: 2px solid currentColor; outline-offset: .15rem; }
+button:disabled { opacity: .6; cursor: default; }
+.notice span { flex: 1 1 14rem; }

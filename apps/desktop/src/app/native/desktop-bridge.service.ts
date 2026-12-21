@@ -3,6 +3,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { Channel, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commands } from "../../generated/desktop-ipc";
+import { DesktopReview } from "./desktop-review";
 import type { OverviewView, ReadFeature, ReadPhase } from "../../generated/desktop-ipc";
 import type {
   DesktopUpdateProgress, ManagerFrame, ManagerTurnRequest, SetupCodexRequest, SetupProgress, SetupRequest,
@@ -84,17 +85,47 @@ export class DesktopBridge {
   readonly customChromeByDefault = this.available && !/\bMacintosh\b/.test(navigator.userAgent);
   readonly getVersion = getVersion;
   readonly hostStatus = commands.hostStatus;
-  readonly hostDiagnostics = commands.hostDiagnostics;
+  readonly review = new DesktopReview(commands.reviewDesktopRequest,
+    () => commands.setupCodexSignIn({ action: "recover" }, new Channel<SetupProgress>()));
+  readonly hostDiagnostics = () => this.review.run("host_diagnostics", () => commands.hostDiagnostics(),
+    result => result?.phase === "startup" ? "startup_problem" : result ? "runtime_problem" : "none");
   readonly inspectSystemHealth = commands.inspectSystemHealth;
-  readonly exportSystemHealth = commands.exportSystemHealth;
-  readonly retryHost = commands.retryHost;
-  readonly setupEnvironment = commands.setupEnvironment;
-  readonly inspectSetup = commands.inspectSetup;
-  readonly pickHermesWorkerDestination = commands.pickHermesWorkerDestination;
-  readonly hermesRecovery = commands.hermesRecovery;
-  readonly setupModelCatalog = commands.setupModelCatalog;
-  readonly testSetupConnection = commands.testSetupConnection;
-  readonly openSetupProviderPage = commands.openSetupProviderPage;
+  readonly exportSystemHealth = (checks: Parameters<typeof commands.exportSystemHealth>[0]) =>
+    this.review.run("export_system_health", () => commands.exportSystemHealth(checks),
+      value => value.status === "error" ? "failed" : value.data ? "saved" : "cancelled");
+  readonly retryHost = () => this.review.run("retry_host", () => commands.retryHost(), async result => {
+    if (result.status === "error") return "failed";
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const observed = await commands.hostStatus().catch(() => undefined);
+      if (observed?.status === "ok" && observed.data.stage === "ready") return "ready";
+      await new Promise(resolve => setTimeout(resolve, 750));
+    }
+    return "interrupted";
+  });
+  readonly setupEnvironment = () => this.review.run("setup_environment", () => commands.setupEnvironment(),
+    result => result.status === "ok" && result.data.os !== "other" ? result.data.os : "failed");
+  readonly inspectSetup = () => this.review.run("inspect_setup", () => commands.inspectSetup(),
+    result => result.status === "error" ? "failed" : result.data.hermesReady && result.data.managerReady &&
+      result.data.workerReady && result.data.localAccessReady && !result.data.problem ? "ready" : "needs_setup");
+  readonly pickHermesWorkerDestination = (archiveFor: string | null) =>
+    this.review.run("pick_hermes_worker_destination", () => commands.pickHermesWorkerDestination(archiveFor),
+      result => result.status === "error" ? "failed" : result.data ? "selected" : "cancelled");
+  readonly reviewHermesRecovery = () => this.review.run("hermes_recovery", () => commands.hermesRecovery(false),
+    result => result.status === "ok" ? result.data : "failed");
+  readonly hermesRecovery = (approved: boolean) => approved ?
+    this.review.run("hermes_recovery", () => commands.hermesRecovery(approved),
+      result => result.status === "ok" ? result.data : "failed") : commands.hermesRecovery(false);
+  readonly setupModelCatalog = (input: Parameters<typeof commands.setupModelCatalog>[0], explicit = false) =>
+    !explicit ? commands.setupModelCatalog(input) : this.review.run("setup_model_catalog", () => commands.setupModelCatalog(input),
+      result => result.status === "error" || !result.data.models.length ? "failed" : result.data.live ? "live" : "cached");
+  readonly testSetupConnection = (input: Parameters<typeof commands.testSetupConnection>[0]) =>
+    this.review.run("test_setup_connection", () => commands.testSetupConnection(input),
+      result => result.status === "error" ? "failed" : ({
+        usable: "connected", needsCredential: "needs_credential", needsSignIn: "needs_sign_in", unavailable: "unavailable",
+      })[result.data.status]);
+  readonly openSetupProviderPage = (page: Parameters<typeof commands.openSetupProviderPage>[0]) =>
+    this.review.run("open_setup_provider_page", () => commands.openSetupProviderPage(page),
+      result => result.status === "ok" ? "opened" : "failed");
   readonly unlockManager = commands.unlockManager;
   readonly managerWorkflow = commands.managerWorkflow;
   readonly managerDelegation = commands.managerDelegation;
@@ -107,6 +138,7 @@ export class DesktopBridge {
   readonly unlockOverview = commands.unlockOverview;
   readonly lockOverview = commands.lockOverview;
   readonly readOverview = (page: number, view: OverviewView) => commands.readOverview({ page, view });
+  readonly changeOverviewPreference = commands.changeOverviewPreference;
   readonly controlSession = commands.controlSession;
   readonly readDailyPlan = commands.readDailyPlan;
   readonly requestDailyDispatch = commands.requestDailyDispatch;
@@ -174,11 +206,12 @@ export class DesktopBridge {
   readonly clearReportHistory = commands.clearReportHistory;
 
   applySetup(request: SetupRequest, onProgress: (stage: SetupProgress) => void) {
-    return commands.applySetup(request, new Channel(onProgress));
+    return this.review.run("apply_setup", () => commands.applySetup(request, new Channel(onProgress)),
+      result => result.status === "error" ? "failed" : result.data.problem ? "needs_setup" : "applied");
   }
 
   setupCodexSignIn(request: SetupCodexRequest, onProgress?: (stage: SetupProgress) => void) {
-    return commands.setupCodexSignIn(request, new Channel(onProgress));
+    return this.review.codex(request, () => commands.setupCodexSignIn(request, new Channel(onProgress)));
   }
 
   managerTurn(request: ManagerTurnRequest, onFrame: (frame: ManagerFrame) => void) {

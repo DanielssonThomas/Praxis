@@ -1,4 +1,7 @@
 use crate::models::manager_delegation::{CollaborationAttemptPhase, ManagerDelegationResultStatus};
+pub(crate) use crate::models::overview_preference::{
+    OverviewPreference, OverviewPreferenceReceipt, OverviewReplacement,
+};
 use crate::models::presentation::{SessionSnapshot, SessionSummary, TaskSummary, UsageMeasurement};
 use crate::models::session_control::SessionControl;
 use crate::models::settings::ProjectPreparationMode;
@@ -182,6 +185,10 @@ pub(crate) struct OverviewPage {
 pub(crate) struct OverviewPane {
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preference: Option<OverviewPreference>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replacement: Option<OverviewReplacement>,
     task: TaskSummary,
     session: SessionSummary,
     #[serde(skip_serializing_if = "Option::is_none")]

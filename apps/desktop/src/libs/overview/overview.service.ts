@@ -1,6 +1,6 @@
 import { Injectable, computed, inject, signal } from "@angular/core";
 import { DesktopBridge } from "../../app/native/desktop-bridge.service";
-import type { OverviewProjection, OverviewView, SessionControlRequest, WorkflowError } from "../../app/native/desktop-bridge.service";
+import type { OverviewPane, OverviewProjection, OverviewView, SessionControlRequest, WorkflowError } from "../../app/native/desktop-bridge.service";
 import { WorkspaceOperatorService } from "../../app/native/workspace-operator.service";
 
 @Injectable({ providedIn: "root" })
@@ -22,7 +22,7 @@ export class OverviewService {
   readonly views = [
     { id: "active", label: "Active", empty: "No active sessions." },
     { id: "attention", label: "Needs attention", empty: "No sessions need attention." },
-    { id: "history", label: "History", empty: "No completed or stopped sessions yet." },
+    { id: "history", label: "History", empty: "No sessions in History yet." },
   ] as const;
   readonly unavailable = computed(() => {
     const sources = this.projection()?.sources;
@@ -32,6 +32,8 @@ export class OverviewService {
     ].filter(Boolean).join(" and ");
   });
   readonly expanded = signal<string | null>(null);
+  readonly notice = signal("");
+  readonly saving = signal(false);
   readonly unlocked = signal(false);
   readonly unlocking = signal(false);
   readonly paging = signal(false);
@@ -126,6 +128,7 @@ export class OverviewService {
   }
 
   private async navigate(page: number, view: OverviewView): Promise<void> {
+    this.notice.set("");
     const revision = ++this.revision;
     this.paging.set(true);
     this.expanded.set(null);
@@ -167,6 +170,43 @@ export class OverviewService {
     this.controlNotice.set("");
     this.expanded.set(id);
     return true;
+  }
+
+  async openReplacement(target: NonNullable<OverviewPane["replacement"]>): Promise<void> {
+    if (!this.access.canRead("overview") || this.view() !== "history" || this.paging() || this.operations()) return;
+    await this.navigate(target.page, "history");
+    if (!this.projection() || this.view() !== "history") return;
+    const pane = this.projection()?.panes.find(item => item.session.id === target.sessionId);
+    if (pane && pane.worktree?.verification?.runId === target.runId && pane.worktree.verification.status === "complete") {
+      this.expanded.set(target.sessionId);
+    } else this.notice.set("The replacement changed. Refresh History and check its current verification.");
+  }
+
+  async changePreference(preference: NonNullable<OverviewPane["preference"]>): Promise<void> {
+    if (!this.access.canRead("overview") || this.paging() || this.operations() ||
+        !this.projection()?.panes.some(pane => pane.preference === preference)) return;
+    const revision = ++this.revision;
+    this.operations.update(count => count + 1);
+    this.saving.set(true);
+    this.notice.set("Updating Overview…");
+    const uncertain = "The change could not be confirmed. Refresh Overview before trying again.";
+    try {
+      const result = await this.native.changeOverviewPreference({ ...preference, dismissed: !preference.dismissed });
+      if (revision !== this.revision) return;
+      if (result.status === "error" && result.error.code !== "conflict") {
+        this.notice.set("");
+        this.failure(result.error);
+        return;
+      }
+      this.notice.set(result.status === "error" ? result.error.message : !result.data.changed ? uncertain :
+        preference.dismissed ? "Restored to Needs attention." : "Moved to History. You can restore it there.");
+      await this.read(this.projection()?.page.number ?? 1, revision);
+    } catch {
+      if (revision === this.revision) this.notice.set(uncertain);
+    } finally {
+      this.operations.update(count => count - 1);
+      this.saving.set(false);
+    }
   }
 
   async operate(request: SessionControlRequest) {
@@ -245,6 +285,7 @@ export class OverviewService {
   private clearProjection(): void {
     this.drafts.set(new Map());
     this.controlNotice.set("");
+    this.notice.set("");
     this.view.set("active");
     this.unlocked.set(false);
     this.projection.set(null);
