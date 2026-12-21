@@ -48,6 +48,7 @@ export type ManagedActivityScope = {
     workspace: string; repository: string; checkout: string; base: string; revision: string;
     profile: string; provider: string; model: string; ownedPaths: string[];
     attemptDetail?: string;
+    workerNotSubmitted?: true;
   };
   ticket?: ActivityTicket;
 };

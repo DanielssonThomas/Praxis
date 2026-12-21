@@ -564,7 +564,11 @@ export class ApprovalService {
         }
       }
     }
-    return { ...observed, ...display, ...(delegationRuntime && { delegationRuntime }), ...(targetName !== undefined && { targetName }),
+    // Keep the original settlement and claim immutable. Only the exact closed preflight can explain this receipt.
+    const failure = observed.state === "uncertain" && request.action.kind === "task.delegate" &&
+      display?.scope.workerNotSubmitted && display.scope.attemptDetail;
+    return { ...observed, ...display, ...(failure && { reason: failure }),
+      ...(delegationRuntime && { delegationRuntime }), ...(targetName !== undefined && { targetName }),
       ...(message && question?.kind === "worker.question" && question.subject.kind === "session" &&
         question.subject.id === record?.sessionId && question.details?.type === "worker_report" && {
         questionReview: { nativeId: message.card, runId: String(message.run), question: question.details.message,
