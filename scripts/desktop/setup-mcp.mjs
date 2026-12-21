@@ -91,7 +91,28 @@ function questionEntry(access, names) {
   return { description: "The question owner is unavailable. Check Activity and reconnect the Manager before trying again." };
 }
 
-export async function readManagedWorkerCatalog({ endpoint, credential, observe, workspaceId }) {
+export async function refreshGatewayCatalog({ activation, build, observe, verify }) {
+  try {
+    if (!activation.catalogPending(build)) return "current";
+    const original = currentOwner(await observe());
+    if (!original || original.build !== build) return "unverified";
+    await activation.refreshCatalog(build, async () => {
+      if (!await verify()) return false;
+      const owner = currentOwner(await observe());
+      return owner?.build === original.build && owner.instance === original.instance && owner.pid === original.pid;
+    });
+    if (!activation.catalogPending(build)) return "current";
+  } catch { /* Leave an interrupted handoff for the next verified startup. */ }
+  return "unverified";
+}
+
+export async function readManagedWorkerCatalog({ endpoint, credential, observe, workspaceId, refresh }) {
+  if (refresh === "pending") return workerCatalog({
+    description: "Praxis is refreshing Manager tools after an update. Wait for the Manager to reconnect, then check /tools.",
+  });
+  if (refresh === "unverified") return workerCatalog({
+    description: "Praxis could not verify the updated Manager tools. Finish any active turn, reopen Praxis and check /tools. Keep the existing conversation.",
+  });
   const unavailable = () => workerCatalog({
     description: "Could not verify the current Praxis service. Check System health, reconnect and refresh /tools after the current turn.",
   });
