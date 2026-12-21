@@ -135,6 +135,27 @@ test('paired held ticket discovery validates pagination and forwards only the se
   }
 });
 
+test('paired stop sends one exact run through the reviewed control and refuses unsafe input locally', async t => {
+  const { clientServer } = await paired();
+  const calls = [];
+  const client = await connect(t, clientServer(require, { credential: 'example-private-value' }, async input => {
+    calls.push(input);
+    return { state: 'review_requested', requestId: 'event_stop_review' };
+  }));
+  const tool = (await client.listTools()).tools.find(item => item.name === 'request_stop');
+  assert.ok(tool);
+  assert.equal(tool.annotations.readOnlyHint, false);
+  const args = { workspaceId, requestId: 'event_delegate_one', runId: '41', submissionId: randomUUID() };
+  for (const invalid of [{ runId: 41 }, { runId: '0' }, { runId: '01' }, { runId: '9007199254740992' },
+    { submissionId: 'x' }, { command: 'cancel' }, { workspaceId: null }]) {
+    assert.ok((await client.callTool({ name: 'request_stop', arguments: { ...args, ...invalid } })).isError);
+  }
+  assert.equal(calls.length, 0);
+  const result = await client.callTool({ name: 'request_stop', arguments: args });
+  assert.equal(JSON.parse(result.content[0].text).requestId, 'event_stop_review');
+  assert.deepEqual(calls, [{ kind: 'request_stop', ...args }]);
+});
+
 test('an independent request rediscovers the host, refuses a redirect and never replays a decision after a lost response', async t => {
   const { clientServer, clientTransport } = await paired();
   let requests = 0, port = 8000;

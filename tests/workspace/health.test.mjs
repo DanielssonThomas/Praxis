@@ -26,6 +26,79 @@ async function listen(server) {
   return "http://127.0.0.1:" + server.address().port;
 }
 
+async function workspaceProofFixture(t) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-health-scope-")));
+  const before = process.env.PRAXIS_KANBAN_HERMES_HOME;
+  process.env.PRAXIS_KANBAN_HERMES_HOME = root;
+  const stats = { id: null, revision: "0", established: false, saved: 0 };
+  const registry = { repositoriesFor: () => [], selectionRevision: () => stats.revision };
+  const workspaces = {
+    async nativeScope() {
+      const workspaceId = stats.id;
+      return { workspaceId, store: { workspaces: registry }, verify() { assert.equal(workspaceId, stats.id); } };
+    },
+    async desktopSelectedForManager() {
+      if (!stats.id || !stats.established) return;
+      return { ready: true, selected: { id: stats.id }, registry, verify() {},
+        workerProfile: () => ({ name: "test" }), checkActivityHistory: () => true };
+    },
+    prepareHealthObservation() { return () => { stats.saved++; }; },
+  };
+  const health = desktopSystemHealth({
+    async managerStatus() { await stats.wait?.(); return "connected"; },
+    workspaces, workers: { matches: () => true },
+    worktreesEnabled: true, approvalsEnabled: true, boardEnabled: false, reportsEnabled: false,
+    settingsFile: join(root, "settings.json"),
+  });
+  const host = createServer((request, response) => void health(request, response));
+  const origin = await listen(host);
+  t.after(async () => {
+    host.closeAllConnections();
+    await new Promise(resolve => host.close(resolve));
+    if (before === undefined) delete process.env.PRAXIS_KANBAN_HERMES_HOME;
+    else process.env.PRAXIS_KANBAN_HERMES_HOME = before;
+    await rm(root, { recursive: true, force: true });
+  });
+  return { stats, read: async () => {
+    const response = await fetch(origin + "/api/desktop/system-health");
+    assert.equal(response.status, 200);
+    const { checks } = await response.json();
+    return Object.fromEntries(checks.map(check => [check.id, check.state]));
+  } };
+}
+
+test("missing workspace proof is unavailable only for a selected workspace and recovers on refresh", async t => {
+  const { read, stats } = await workspaceProofFixture(t);
+  const dependent = ["workers", "repositories", "approvals", "worktrees"];
+  const empty = await read();
+  for (const id of dependent) assert.equal(empty[id], "unconfigured", id);
+  stats.id = "workspace_health";
+  const failed = await read();
+  for (const id of dependent) assert.equal(failed[id], "unavailable", id);
+  assert.equal(stats.saved, 0);
+  stats.established = true;
+  const recovered = await read();
+  assert.equal(recovered.workers, "ready");
+  assert.equal(recovered.approvals, "ready");
+  assert.equal(recovered.repositories, "unconfigured", "An empty repository registry stays unconfigured.");
+  assert.equal(stats.saved, 1);
+});
+
+test("System health discards workspace evidence after switching away and back during another check", async t => {
+  const { read, stats } = await workspaceProofFixture(t);
+  stats.id = "workspace_health";
+  stats.established = true;
+  stats.wait = async () => {
+    await new Promise(resolve => setImmediate(resolve));
+    stats.revision = "2";
+  };
+  const changed = await read();
+  assert.equal(changed.manager, "ready");
+  assert.equal(changed.workers, "unavailable");
+  assert.equal(changed.approvals, "unavailable");
+  assert.equal(stats.saved, 0);
+});
+
 test("the configured Manager reads only current, granted desktop health evidence", { timeout: 20_000 }, async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-workspace-health-")));
   const database = join(root, "operations.sqlite"), authority = join(root, "authority.json");

@@ -47,10 +47,19 @@
     </div>
   </aside>
 }
-@if (review.message(); as notice) {
+@if (review.message() || review.previous()) {
   <div class="notice">
-    <span role="status">{{ notice }}</span>
+    <span role="status" aria-atomic="true">
+      @if (review.previous(); as previous) {
+        <strong>{{ info[previous.action][0] }} · {{ previous.submissionId.slice(0, 8) }}</strong>
+      }
+      {{ review.message() || "Waiting for the desktop result…" }}
+    </span>
     <button type="button" (click)="review.refresh(true)">{{ review.queueOffline() ? "Retry request check" : "Refresh" }}</button>
-    <button type="button" (click)="review.dismiss()">Dismiss</button>
+    @if (review.previous() && review.pending().length) {
+      <button type="button" [disabled]="review.busy() || disabled()" (click)="$event.detail < 2 && review.reviewNext()">Review next request</button>
+    } @else {
+      <button type="button" [disabled]="review.busy()" (click)="review.dismiss()">Dismiss</button>
+    }
   </div>
 }

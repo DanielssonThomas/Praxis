@@ -12,6 +12,8 @@ One new request consumes one unit from the grant. An identical submission, a sta
 
 On a desktop with manual operator access, open **Settings**, choose **Manage workspaces**, enter your operator credential and select **Open workspace preferences**. Pending requests appear on the next check while the window is visible. A locked session hides pending requests. If access changes while a request is visible, restore access and select **Refresh**. Use **Retry request check** for a connection failure.
 
+After a decision, check the action and request reference above its result. If the result is unconfirmed, use **Refresh** to send the same receipt without running the action again. **Review next request** checks the live queue and shows the next pending request for a separate decision.
+
 ## Submit once
 
 Run `state` to confirm the workspace. Use its exact ID, or `null` if no workspace is selected. Generate one UUID for the action. Keep the three identifiers unchanged for the entire request.

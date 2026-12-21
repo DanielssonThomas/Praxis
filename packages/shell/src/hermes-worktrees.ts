@@ -640,6 +640,28 @@ export class HermesWorktreeService implements TaskDelegation {
       nextAction: "Inspect this request in Activity. Review the exact question, answer and active run before deciding." };
   }
 
+  async requestPairedStop(input: Pick<ManagedDelegation, "workspaceId" | "requestId"> & { runId: string; submissionId: string },
+    paired: import("./worker/models/review-scope.model.js").PairedReviewSubmission) {
+    const lookup = () => {
+      if (this.store.workspaces.snapshot().selected?.id !== input.workspaceId || paired.client.delegationId !== input.requestId) return;
+      const managed = this.store.managerDelegations.request(input.requestId);
+      const record = this.lifecycle.findRequest(input.requestId)?.record;
+      const card = record?.native?.taskId;
+      if (!managed || !record || !card || record.dispatch !== "queued" || record.requestId !== input.requestId ||
+          managed.workspaceId !== input.workspaceId || record.source.workspaceId !== input.workspaceId ||
+          managed.sessionId !== record.sessionId || managed.taskId !== record.taskId ||
+          managed.repositoryId !== record.source.repositoryId || managed.checkoutId !== record.source.checkoutId ||
+          record.board !== this.board.worktreeBoard || this.store.sessionControl(record.sessionId)) return;
+      if (!record.adoption && !managed.heldCard) return record;
+      if (record.adoption?.card !== card || managed.heldCard?.card !== card || managed.heldCard.board !== this.board.intakeBoard) return;
+      const adoption = this.store.ticketIntake.confirmedAdoption(this.board.intakeBoard, card, input.workspaceId);
+      if (adoption?.intakeKey === record.adoption.intakeKey) return record;
+    };
+    const record = lookup();
+    if (!record) return;
+    return this.stops.request(record, input.submissionId, input.runId, lookup, undefined, paired);
+  }
+
   readonly requestPreparedWorkerReview: RequestPreparedWorkerReview = async (input, manager, authorize) => {
     const lookup = () => {
       if (this.store.workspaces.snapshot().selected?.id !== input.workspaceId) return;
@@ -1079,7 +1101,7 @@ export class HermesWorktreeService implements TaskDelegation {
   async execute(request: Request, expected: string, authorize?: () => void): Promise<RuntimeSessionSnapshot> {
     authorize?.();
     if (request.action.kind === "task.resume") return this.resumes.execute(request, expected);
-    if (request.action.kind === "task.stop") return this.stops.execute(request, expected);
+    if (request.action.kind === "task.stop") return this.stops.execute(request, expected, authorize);
     if (request.action.kind === "task.message") return this.messages.execute(request, expected);
     if (request.action.kind === "task.archive") {
       const current = this.archiveBinding(request);
@@ -1502,7 +1524,14 @@ export class HermesWorktreeService implements TaskDelegation {
       ...collaborations.plans(workspaceId, preferredPlan).flatMap(({ id }) =>
         collaborations.attempts(id).map(({ requestId }) => requestId)),
     ]);
+    let index = 0;
     for (const requestId of requests) {
+      if (index && index % 8 === 0) {
+        await yieldToHost();
+        await this.grants();
+        if (this.closing) throw new Error("The worker history is closing.");
+      }
+      index++;
       requireScope();
       const current = this.lifecycle.findRequest(requestId);
       const request = delegationRequest(this.store, requestId);
@@ -1701,9 +1730,18 @@ export class HermesWorktreeService implements TaskDelegation {
   }
 
   private async observe() {
-    const grants = await this.grants();
+    let grants = await this.grants();
     const rows = [];
-    for (const initial of this.lifecycle.list()) {
+    // The board uses synchronous SQLite reads, even behind its async API.
+    // Yield between groups and re-read any later allocation before acting.
+    for (const [index, snapshot] of this.lifecycle.list().entries()) {
+      if (index && index % 8 === 0) {
+        await yieldToHost();
+        grants = await this.grants();
+        if (this.closing) throw new Error("The worker history is closing.");
+      }
+      const initial = index < 8 ? snapshot : this.lifecycle.find(snapshot.record.id);
+      if (!initial || initial.record.requestId !== snapshot.record.requestId) continue;
       const prior = initial.record;
       const request = this.store.getEvent(prior.requestId);
       if (request?.details?.type !== "action_request") continue;
