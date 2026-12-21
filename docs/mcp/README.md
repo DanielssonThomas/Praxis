@@ -74,6 +74,7 @@ For native inspection, set `PRAXIS_HERMES_ORIGIN` and `PRAXIS_HERMES_API_KEY` in
 | --- | --- |
 | `inspect_task` | Read a canonical task in the principal's task scope. |
 | `inspect_worker` | Read a scoped worker session and its native runtime snapshot when available. |
+| `inspect_workspace_worker_access` | Managed Manager only. Check the selected workspace and worker question permissions without reading a job, sending a reply or changing permissions. |
 | `list_workspace_workers` | Managed Manager only. Discover `active` prepared sessions by default. Choose `view: "history"` for retired sessions. Continue with `offset` set to `nextOffset` and the same view, including after an empty page. |
 | `inspect_workspace_worker` | Managed Manager only. Use a session ID from discovery to read its assignment, approval, preparation, allowed paths and workspace-relative work location. Returns the exact observed Hermes card and current run when verified. |
 | `inspect_workspace_health` | Configured Manager only. Read explicitly granted checks from the selected workspace’s last System Health observation. |
@@ -85,6 +86,8 @@ For native inspection, set `PRAXIS_HERMES_ORIGIN` and `PRAXIS_HERMES_API_KEY` in
 | `read_desktop_presentation` | Read the bounded receipt for an exact desktop presentation request from this principal. |
 
 Each operational write carries a caller-generated `submissionId` using the event ID format. Retry with the same identifier, timestamp and data to reuse the original record. The server derives the durable identity from the authenticated principal. Reusing the identifier with different content produces a conflict. The caller supplies `occurredAt` as reported event time. Approval enforcement and expiry require their own server-owned time.
+
+After a reconnect, run `/tools` in Manager. The Praxis entries check the current desktop service for the selected workspace. Run the command again when you switch workspaces. A registered tool may still need discovery in the current conversation. Let the active reply finish, then ask Manager to find `list_workspace_workers` and `inspect_workspace_worker` by name and check the latest approved request. Keep the conversation open. If the check fails, use System health and review pending questions in Activity. A missing question grant leaves the answer status unknown.
 
 Manager discovery uses the desktop-configured Manager principal and the selected workspace's approved worktree enrollment. The task and session IDs match Overview worker panes. Use the session ID when issue labels repeat. A live read includes `observedAt`, bounded native attempt history, and verified blocker details when available. A cached receipt carries the recorded card status with no current run or fresh timestamp. After an owner or package change, the configured Hermes board must freshly confirm the exact card, checkout, receiver, and prepared key or adoption receipt. Each page reports how many of its approved earlier attempts could not be verified. The Manager tools provide read-only access. The existing per-session worker reporting grant and Activity approvals still govern writes.
 

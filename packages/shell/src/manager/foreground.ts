@@ -144,6 +144,7 @@ export function managerForegroundFromEnv(
   readManagedSkills?: () => Promise<unknown>, renderManagerSkill?: RenderManagerSkill, initDependencies?: ManagerInitDependencies,
   readResetWorkspace?: ReadManagerResetScope, activation?: ManagedManagerActivation,
   briefing?: ManagerBriefing,
+  readWorkerCatalog?: () => Promise<Awaited<ReturnType<HermesRuntime["readCatalog"]>>>,
 ) {
   const origin = process.env.PRAXIS_HERMES_ORIGIN;
   const apiKey = process.env.PRAXIS_HERMES_API_KEY;
@@ -239,7 +240,12 @@ export function managerForegroundFromEnv(
         return true;
       }
       try {
-        const catalog = await runtime.readCatalog(catalogKind, readManagedSkills);
+        const [native, workers] = await Promise.all([
+          runtime.readCatalog(catalogKind, readManagedSkills),
+          catalogKind === "tools" && readWorkerCatalog ? readWorkerCatalog() : [],
+        ]);
+        const reserved = new Set(workers.map(({ name }) => name.toLowerCase()));
+        const catalog = [...workers, ...native.filter(({ name }) => !reserved.has(name.trim().toLowerCase()))];
         response.writeHead(200, {
           "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
         }).end(JSON.stringify(catalog.filter(({ name }) => !isWorkspaceInitAlias(name))));

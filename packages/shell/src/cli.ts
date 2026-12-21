@@ -46,6 +46,7 @@ const desktopConnection: {
   ready(): Promise<boolean>;
   readManagerContext(sessionId: string): Promise<unknown>;
   readManagerSkills(): Promise<unknown>;
+  readManagerWorkerCatalog?: Parameters<typeof managerForegroundFromEnv>[9];
   renderManagerSkill: RenderManagerSkill;
   workers?: WorkerProfileAuthority;
   jiraAdmission?: ReadHeldJiraAdmission;
@@ -180,7 +181,7 @@ const managerForeground = managerForegroundFromEnv(
     },
     preview: async () => hermesWorktrees?.dailyDispatchPreview(),
     review: overview?.briefingReview,
-  }),
+  }), desktopConnection?.readManagerWorkerCatalog,
 );
 const reports = await reportsRoutesFromEnv(config);
 const projectKnowledge = projectKnowledgeRoutesFromEnv();
