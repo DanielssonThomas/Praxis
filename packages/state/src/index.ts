@@ -700,7 +700,7 @@ export class OperationalStore {
     });
   }
 
-  workerReviewsFor(id: Session["id"], run: number): Event[] {
+  workerReviewsFor(id: Session["id"], run: number, field: "reviewVerdict" | "testOutcome" = "reviewVerdict"): Event[] {
     const sessionId = parseInput(sessionIdSchema, id);
     if (!Number.isSafeInteger(run) || run <= 0) return [];
     // Two records are enough to detect conflicting evidence without reading a session transcript.
@@ -708,7 +708,8 @@ export class OperationalStore {
       SELECT payload FROM operational_records WHERE subject_id = ?
         AND json_extract(payload, '$.kind') = 'worker.result'
         AND json_extract(payload, '$.details.reviewScope.run') = ?
-      ORDER BY sequence DESC LIMIT 2`).all(sessionId, run).map(row => eventSchema.parse(JSON.parse(String(row.payload)))));
+        AND json_type(payload, ?) IS NOT NULL
+      ORDER BY sequence DESC LIMIT 2`).all(sessionId, run, "$.details." + field).map(row => eventSchema.parse(JSON.parse(String(row.payload)))));
   }
 
   eventsOfKind(kind: string): Event[] {

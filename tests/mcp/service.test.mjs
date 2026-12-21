@@ -436,8 +436,31 @@ test("typed worker review requires a current managed result and cannot contradic
   assert.deepEqual(result.event.details.reviewScope, proof);
   assert.equal((await submit()).structuredContent.write, "duplicate");
   assert.ok((await submit({ submissionId: "event_different", reviewVerdict: "approve" })).isError);
+  const counts = { passed: 5, failed: 0, skipped: 0, cancelled: 0 };
+  const failed = { status: "fail", counts: { ...counts, failed: 1 } };
+  const tests = (changes = {}) => ({ ...input, reviewVerdict: undefined, testOutcome: failed,
+    submissionId: "event_checks", ...changes });
+  for (const testOutcome of [
+    { status: "passed" }, { status: "pass", log: "untrusted" }, { status: "fail", counts },
+    { status: "pass", counts: { ...counts, passed: 0 } }, { status: "pass", counts: { ...counts, cancelled: 1 } },
+    { status: "incomplete", counts: { ...counts, failed: 1 } }, { status: "pass", counts: { ...counts, failed: 1 } },
+    { status: "pass", counts: { ...counts, passed: 1_000_001 } }, { status: "pass", counts: { ...counts, passed: 2.5 } },
+    { status: "fail", counts: { ...counts, failed: -1 } }, { status: "pass", counts: { passed: 1 } },
+  ]) assert.ok((await submit(tests({ testOutcome }))).isError);
+  for (const changes of [{ phase: "progress" }, { phase: "question" }, { sessionId: session.id }, { reviewScope: proof }]) {
+    assert.ok((await submit(tests(changes))).isError);
+  }
+  assert.ok((await call(unrelated, "report_worker", tests())).isError);
+  const recorded = (await submit(tests())).structuredContent;
+  assert.equal(recorded?.write, "inserted");
+  assert.deepEqual(recorded.event.details.testOutcome, failed);
+  assert.deepEqual(recorded.event.details.reviewScope, proof);
+  assert.equal((await submit(tests())).structuredContent.write, "duplicate");
+  assert.ok((await submit(tests({ testOutcome: { status: "pass" } }))).isError);
+  assert.ok((await submit(tests({ submissionId: "event_more_checks" }))).isError);
   live = false;
   assert.ok((await submit({ submissionId: "event_stale" })).isError);
+  assert.ok((await submit(tests({ submissionId: "event_stale_checks" }))).isError);
 });
 
 test("read-only clients page recorded worker reports for the exact granted attempt", async (t) => {

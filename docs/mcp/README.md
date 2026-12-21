@@ -100,6 +100,14 @@ For a review assignment, call `report_worker` before completing the native run. 
 
 After the worker exits, use `inspect_workspace_worker` and check `currentAction.reviewVerdict`. Paired clients use `follow` and check `reviewVerdict`. A reported value contains the native run ID and the advisory verdict. If unavailable, check the exact run and ask the operator to review the evidence. Keep verification and review separate. A verdict cannot authorize a merge, an approval or a new assignment.
 
+When assigned tests, report `testOutcome` on a `result` before the run ends. You can include a review verdict in the same submission. Use `fail` if any tests failed, `incomplete` if you could not finish the checks, or `pass` after the required tests pass. If you have counts, include all four as nonnegative integers up to 1,000,000 each. A pass requires at least one passing test and no failures or cancellations when you supply counts.
+
+```json
+{ "testOutcome": { "status": "fail", "counts": { "passed": 718, "failed": 1, "cancelled": 2, "skipped": 21 } } }
+```
+
+After the run settles, Manager can read `currentAction.testOutcome` in `inspect_workspace_worker`. A paired client reads `testOutcome` in `follow`. Check for `availability` of `reported` and the matching run ID. Treat `unavailable` as unknown. Only the assigned worker can submit these advisory results. A successful application check can coexist with failing worker tests. Review failures, unfinished checks and requested changes before integrating.
+
 After a reconnect, run `/tools` in Manager. The Praxis entries check the current desktop service for the selected workspace. Run the command again when you switch workspaces. A registered tool may still need discovery in the current conversation. Let the active reply finish, then ask Manager to find `list_workspace_workers` and `inspect_workspace_worker` by name and check the latest approved request. Keep the conversation open. If the check fails, use System health and review pending questions in Activity. A missing question grant leaves the answer status unknown.
 
 Manager discovery uses the desktop-configured Manager principal and the selected workspace's approved worktree enrollment. The task and session IDs match Overview worker panes. Use the session ID when issue labels repeat. A live read includes `observedAt`, bounded native attempt history, and verified blocker details when available. A cached receipt carries the recorded card status with no current run or fresh timestamp. After an owner or package change, the configured Hermes board must freshly confirm the exact card, checkout, receiver, and prepared key or adoption receipt. Each page reports how many of its approved earlier attempts could not be verified. The Manager tools provide read-only access. The existing per-session worker reporting grant and Activity approvals still govern writes.

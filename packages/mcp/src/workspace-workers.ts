@@ -19,17 +19,16 @@ function fingerprint(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-export function reportedWorkerReview(store: OperationalStore, record: Worktree,
-  live?: NativeWorktreeObservation): WorkspaceWorkerAction["reviewVerdict"] {
-  const unknown = { availability: "unavailable" } as const;
+function reportedEvidence(store: OperationalStore, record: Worktree,
+  live: NativeWorktreeObservation | undefined, field: "reviewVerdict" | "testOutcome") {
   if (!live?.workerSettled || !live.runId || !["done", "archived"].includes(live.status) ||
       live.outcome !== "completed" || record.native?.taskId !== live.taskId ||
-      record.native.runId !== live.runId || record.dispatch !== "settled" || record.retention === "unverified") return unknown;
-  const reports = store.workerReviewsFor(record.sessionId, Number(live.runId));
+      record.native.runId !== live.runId || record.dispatch !== "settled" || record.retention === "unverified") return;
+  const reports = store.workerReviewsFor(record.sessionId, Number(live.runId), field);
   const report = reports[0];
   const details = report?.details;
   if (reports.length !== 1 || report?.subject.kind !== "session" || report.subject.id !== record.sessionId ||
-      details?.type !== "worker_report" || !details.reviewVerdict || !details.reviewScope) return unknown;
+      details?.type !== "worker_report" || !details[field] || !details.reviewScope) return;
   const proof = details.reviewScope;
   const managed = store.managerDelegations.request(record.requestId);
   if (!managed || managed.workspaceId !== store.workspaces.snapshot().selected?.id ||
@@ -38,8 +37,24 @@ export function reportedWorkerReview(store: OperationalStore, record: Worktree,
       managed.repositoryId !== record.source.repositoryId || managed.checkoutId !== record.source.checkoutId ||
       details.actorId !== "principal_managed_" + managed.profile.identity ||
       proof.workspaceId !== managed.workspaceId || proof.requestId !== record.requestId ||
-      proof.workerId !== record.id || !matchesSettledReview(live, proof)) return unknown;
-  return { availability: "reported", verdict: details.reviewVerdict, runId: live.runId };
+      proof.workerId !== record.id || !matchesSettledReview(live, proof)) return;
+  return { details, runId: live.runId };
+}
+
+export function reportedWorkerReview(store: OperationalStore, record: Worktree,
+  live?: NativeWorktreeObservation): WorkspaceWorkerAction["reviewVerdict"] {
+  const report = reportedEvidence(store, record, live, "reviewVerdict");
+  return report?.details.reviewVerdict
+    ? { availability: "reported", verdict: report.details.reviewVerdict, runId: report.runId }
+    : { availability: "unavailable" };
+}
+
+export function reportedWorkerTests(store: OperationalStore, record: Worktree,
+  live?: NativeWorktreeObservation): WorkspaceWorkerAction["testOutcome"] {
+  const report = reportedEvidence(store, record, live, "testOutcome");
+  return report?.details.testOutcome
+    ? { availability: "reported", runId: report.runId, ...report.details.testOutcome }
+    : { availability: "unavailable" };
 }
 
 function recordedApproval(store: OperationalStore, requestId: EventId, taskId: TaskId) {
@@ -385,7 +400,7 @@ export function inspectWorkspaceWorker(store: OperationalStore, board: Board, se
   if (!current) return;
   const { record, enrollment, workLocation, approvalId, approvalState, approvalRecordedAt } = current;
   const currentAction: WorkspaceWorkerAction = { preparation: record.preparation, dispatch: record.dispatch,
-    reviewVerdict: { availability: "unavailable" } };
+    reviewVerdict: { availability: "unavailable" }, testOutcome: { availability: "unavailable" } };
   if (unsubmitted(current)) return { ...summary(store, current), workspaceId: selected.id, workload: "active",
     assignment: { requestId: record.requestId, approvalId, approvalState, approvalRecordedAt, ownerBinding: "unbound" },
     currentAction,
@@ -396,6 +411,7 @@ export function inspectWorkspaceWorker(store: OperationalStore, board: Board, se
   const overview = summary(store, current, observed);
   currentAction.verification = overview.verification;
   currentAction.reviewVerdict = reportedWorkerReview(store, record, live);
+  currentAction.testOutcome = reportedWorkerTests(store, record, live);
   return { ...overview, workspaceId: selected.id, workload: store.workerWorktrees.workload(record, live),
     assignment: { requestId: record.requestId, approvalId, approvalState, approvalRecordedAt,
       ownerBinding: current.currentOwner ? "current" : "previous_verified",

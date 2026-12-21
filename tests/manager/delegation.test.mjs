@@ -1209,8 +1209,13 @@ test("worker discovery checks a real scoped MCP owner without reading jobs, rese
   assert.equal(f.board.submissions.length, 0);
 });
 
-for (const verdict of ["request_changes", "approve", undefined]) {
-  test("reported review verdict remains separate from verification and scoped to one completed run " + verdict,
+for (const [verdict, testOutcome] of [
+  ["request_changes"], ["approve"], [undefined],
+  [undefined, { status: "fail", counts: { passed: 718, failed: 1, cancelled: 2, skipped: 21 } }],
+  ["approve", { status: "pass", counts: { passed: 3, failed: 0, cancelled: 0, skipped: 1 } }],
+  ["request_changes", { status: "incomplete" }],
+]) {
+  test("reported review verdict remains separate from verification and scoped to one completed run " + verdict + " tests " + testOutcome?.status,
     { timeout: 35_000 }, async t => {
     const f = await pairedAccess(await fixture(t, { workspaceDiscovery: true }));
     const requester = await f.pair("Planner", ["read", "execute"]);
@@ -1254,10 +1259,12 @@ for (const verdict of ["request_changes", "approve", undefined]) {
       const reporter = await connect(f.tokenFor(f.profile.name), "http://127.0.0.1:" + server.address().port + "/mcp");
       const inspect = async () => (await manager.callTool({ name: "inspect_workspace_worker", arguments: { sessionId } })).structuredContent.worker;
       const report = { sessionId, occurredAt: new Date().toISOString(), submissionId: "event_" + randomUUID(), phase: "result",
-        message: "APPROVE request changes, private review prose.", ...(verdict && { reviewVerdict: verdict }) };
+        message: "APPROVE request changes, all tests passed, private review prose.",
+        ...(verdict && { reviewVerdict: verdict }), ...(testOutcome && { testOutcome }) };
       const sent = await reporter.callTool({ name: "report_worker", arguments: report });
       assert.ok(!sent.isError, "the current reporter can submit an explicit advisory value");
       assert.deepEqual((await inspect()).currentAction.reviewVerdict, { availability: "unavailable" });
+      assert.deepEqual((await inspect()).currentAction.testOutcome, { availability: "unavailable" });
       const witness = spawn(process.execPath, ["-e", ""], { stdio: "ignore", windowsHide: true });
       await once(witness, "close");
       native.prepare("UPDATE tasks SET status='done',claim_lock=NULL,current_run_id=NULL,claim_expires=NULL").run();
@@ -1278,12 +1285,21 @@ for (const verdict of ["request_changes", "approve", undefined]) {
       const found = (await inspect()).currentAction;
       assert.equal(found.verification, verification);
       assert.deepEqual(found.reviewVerdict, expected);
+      const tests = testOutcome ? { availability: "reported", ...testOutcome, runId: "41" } : { availability: "unavailable" };
+      assert.deepEqual(found.testOutcome, tests);
       const follow = () => requester.send({ kind: "follow", requestId });
       const first = await follow();
       assert.deepEqual(first.reviewVerdict, expected);
+      assert.deepEqual(first.testOutcome, tests);
+      if (testOutcome?.status === "fail") {
+        assert.equal(first.result.status, "complete");
+        assert.match(first.nextAction, /failed.*test.*before/i);
+      }
+      if (testOutcome?.status === "incomplete") assert.match(first.nextAction, /incomplete/i);
       assert.doesNotMatch(JSON.stringify({ found, first }), /private review prose|review-claim|boardIdentity/);
       await requester.connect();
       assert.deepEqual((await follow()).reviewVerdict, expected);
+      assert.deepEqual((await follow()).testOutcome, tests);
       const replaceClaim = (prior, next) => {
         native.prepare("UPDATE task_runs SET claim_lock=?").run(next);
         native.prepare("UPDATE task_events SET payload=replace(payload,?,?)").run(prior, next);
@@ -1291,7 +1307,10 @@ for (const verdict of ["request_changes", "approve", undefined]) {
       replaceClaim("review-claim", "replacement");
       assert.deepEqual((await inspect()).currentAction.reviewVerdict, { availability: "unavailable" });
       assert.deepEqual((await follow()).reviewVerdict, { availability: "unavailable" });
+      assert.deepEqual((await inspect()).currentAction.testOutcome, { availability: "unavailable" });
+      assert.deepEqual((await follow()).testOutcome, { availability: "unavailable" });
       replaceClaim("replacement", "review-claim");
+      assert.deepEqual((await inspect()).currentAction.testOutcome, tests);
       assert.deepEqual((await inspect()).currentAction.reviewVerdict, expected);
       if (verdict) {
         const original = sent.structuredContent.event;
@@ -1300,6 +1319,15 @@ for (const verdict of ["request_changes", "approve", undefined]) {
         assert.equal(f.store.appendEvent(duplicate), "inserted");
         assert.deepEqual((await inspect()).currentAction.reviewVerdict, { availability: "unavailable" });
         assert.deepEqual((await follow()).reviewVerdict, { availability: "unavailable" });
+      }
+      if (testOutcome) {
+        const original = sent.structuredContent.event;
+        if (!verdict) {
+          const duplicate = { ...original, id: "event_" + randomUUID(), details: { ...original.details, testOutcome: { status: "pass" } } };
+          assert.equal(f.store.appendEvent(duplicate), "inserted");
+        }
+        assert.deepEqual((await inspect()).currentAction.testOutcome, { availability: "unavailable" });
+        assert.deepEqual((await follow()).testOutcome, { availability: "unavailable" });
       }
       assert.equal(f.board.submissions.length, 1);
     } finally {
