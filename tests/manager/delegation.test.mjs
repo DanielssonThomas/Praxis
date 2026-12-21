@@ -2466,12 +2466,43 @@ test("Manager readiness follows the selected reporter reservation without releas
   assert.equal((await approveFixtureRequest(f, created.requestId)).state, "resolved");
   const list = await f.request({ kind: "list", workspaceId: f.workspaceId });
   assert.equal(list.body.availability, "profile_required");
-  assert.equal((await select(f.second.name)).body.availability, "ready");
+  assert.equal(list.body.profileIssue, "reporting_reserved");
+  assert.equal(list.body.reporting.requestId, created.requestId);
+  const { reportingIssue } = await import("../../packages/shell/dist/worker/scope.js");
+  const selected = f.store.managerDelegations.profile(f.workspaceId);
+  assert.deepEqual(reportingIssue(selected, f.workers, f.store, "workspace_other"), { reason: "reporter_unavailable" });
+  assert.deepEqual(reportingIssue({ ...selected, identity: "0".repeat(64) }, f.workers, f.store, f.workspaceId),
+    { reason: "reporter_unavailable" });
+  const changed = await select(f.second.name);
+  assert.equal(changed.body.availability, "ready");
+  assert.equal(changed.body.profileIssue, undefined);
+  assert.equal(changed.body.reporting, undefined);
   assert.equal(f.store.workerWorktrees.reporting(hash(f.tokenFor(f.profile.name))).requestId, created.requestId);
   f.workers.reporting = () => ({ token: f.tokenFor(f.second.name), endpoint: "https://example.invalid/mcp" });
   assert.equal((await select(f.second.name)).body.availability, "profile_required");
   f.workers.reporting = () => undefined;
-  assert.equal((await select(f.second.name)).body.availability, "profile_required");
+  const missing = await select(f.second.name);
+  assert.equal(missing.body.availability, "profile_required");
+  assert.equal(missing.body.profileIssue, "reporter_unavailable");
+  assert.equal(missing.body.reporting, undefined);
+});
+
+test("paired discovery distinguishes a busy worker without disclosing the other client's request", async t => {
+  const f = await pairedFixture(t);
+  const observer = await f.pair("Observer", ["read"]);
+  const { body: { created } } = await f.request(f.payload);
+  assert.equal((await approveFixtureRequest(f, created.requestId)).state, "resolved");
+  const check = () => observer.send({ kind: "discover" });
+  const held = await check();
+  assert.equal(held.availability, "profile_required");
+  assert.equal(held.profileIssue, "reporting_reserved");
+  assert.match(held.nextAction, /wait.*another/i);
+  assert.ok(!JSON.stringify(held).includes(created.requestId));
+  assert.equal((await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.second.name })).status, 200);
+  assert.equal((await check()).profileIssue, undefined);
+  f.workers.reporting = () => undefined;
+  assert.equal((await check()).profileIssue, "reporter_unavailable");
+  assert.equal(f.store.workerWorktrees.reporting(hash(f.tokenFor(f.profile.name))).requestId, created.requestId);
 });
 
 test("a prepared approval identifies Hermes only while its current enrollment and authority agree", async t => {

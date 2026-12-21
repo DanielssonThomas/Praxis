@@ -1953,6 +1953,7 @@ export type ManagerDelegationView = ManagerDelegationView_Serialize | ManagerDel
 export type ManagerDelegationView_Deserialize = {
 	workspaceId?: string | null,
 	availability: ManagerDelegationAvailability,
+	profileIssue?: ManagerProfileIssue | null,
 	checkouts: ManagerDelegationCheckout[],
 	profile?: PreparedWorkerProfile | null,
 	requests: ManagerDelegationReceipt_Deserialize[],
@@ -1966,6 +1967,7 @@ export type ManagerDelegationView_Deserialize = {
 export type ManagerDelegationView_Serialize = {
 	workspaceId: string | null,
 	availability: ManagerDelegationAvailability,
+	profileIssue?: ManagerProfileIssue,
 	checkouts: ManagerDelegationCheckout[],
 	profile: PreparedWorkerProfile | null,
 	requests: ManagerDelegationReceipt_Serialize[],
@@ -2016,6 +2018,8 @@ export type ManagerPreferences_Serialize = {
 	profile: string,
 	model: string | null,
 };
+
+export type ManagerProfileIssue = "reporting_reserved" | "reporter_unavailable";
 
 export type ManagerRecovery = "previous" | "unverified" | "reopen" | "repair" | "pending";
 
