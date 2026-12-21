@@ -91,7 +91,11 @@ export function desktopSystemHealth(dependencies: Dependencies) {
     void workspace.then(selection => {
       if (selection?.ready) publish = dependencies.workspaces?.prepareHealthObservation(selection.selected.id, selection.verify);
     }).catch(() => undefined);
-    const boardHealth = () => home && new HermesKanban({ home, executable, runtimeHome, releaseRoot, board }).canReadBoard();
+    const boardHealth = check("board", () => {
+      if (!home || !dependencies.boardEnabled) return observed("unconfigured");
+      const readable = new HermesKanban({ home, executable, runtimeHome, releaseRoot, board }).canReadBoard();
+      return observed(readable ? "ready" : "unavailable");
+    });
     return Promise.all([
       check("manager", async () => {
         const status = await manager;
@@ -108,7 +112,7 @@ export function desktopSystemHealth(dependencies: Dependencies) {
         const status = await manager;
         return observed(status === "unconfigured" ? "unconfigured" : "unverified");
       }),
-      check("board", () => observed(!home || !dependencies.boardEnabled ? "unconfigured" : boardHealth() ? "ready" : "unavailable")),
+      boardHealth,
       check("repositories", async () => {
         const selection = await workspace;
         if (!selection) return observed("unconfigured");
@@ -134,7 +138,8 @@ export function desktopSystemHealth(dependencies: Dependencies) {
         const selection = await workspace;
         if (!selection) return observed("unconfigured");
         if (!selection.ready) return observed("unavailable");
-        return observed(boardHealth() ? "unverified" : "unavailable");
+        const boardState = (await boardHealth).state;
+        return observed(boardState === "ready" ? "unverified" : boardState);
       }),
       check("approvals", async () => {
         if (!dependencies.approvalsEnabled) return observed("unconfigured");

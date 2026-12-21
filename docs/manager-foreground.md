@@ -23,6 +23,14 @@ Foreground reset only advances the local conversation pointer. A separate authen
 Native replacement requires an exact Praxis-managed nonshared multiplexer owner and its live detached MCP issuer. A standalone shared-Codex Manager and an external or unqualified owner return `replacement_unavailable` before starting a replacement. Ordinary foreground reset stays available through its existing route.
 In the desktop Manager, the reply card shows a loading ring and active Hermes tool actions while the Manager works. The left composer button opens context details. Its ring shows how much of the window the latest model request used and changes color at 80% and 100%. The popup shows those context tokens separately from tokens reported for the last turn. The managed setup reads the selected Hermes session's saved usage and indicates when it finds recorded compaction. An estimated model capacity is labeled. The ring stays neutral until it has both a measurement and a capacity.
 
+### When the local Manager stops responding
+
+You can keep working in the other desktop views. Leave the current conversation and any approved worker requests in place. Check **System health** before sending a new request.
+
+While the desktop is open, Praxis checks the gateways of its verified shared Codex setup managed by the Windows Hermes package manager every 30 seconds. When a connection is refused, it checks the local profile, service, runtime and native process ownership under the setup lock. Only a confirmed absence allows a launch. A timeout, authentication failure, pending transfer or unverified owner prevents it. A reviewed dedicated Worker dispatcher starts first.
+
+Praxis waits up to 25 seconds for each launched gateway to respond. It makes one launch attempt until it observes a healthy gateway again. If startup fails, close and reopen Praxis after checking System health. Leave other processes running. Recovery keeps the existing profile and never resends your message. Check the original request and its history before deciding what to do next.
+
 ## Submit and receive output
 
 Use an authenticated `HEAD /api/manager/turn` to check operator access. The valid setup responds with 204 and performs no native operation. Send `POST /api/manager/turn` with the local shell's exact origin, the operator bearer in `Authorization`, and `Content-Type: application/json`. A caller provides a stable turn ID and the prompt.

@@ -81,7 +81,7 @@ export type WorkerWorktreeRecord = {
   source: Source; scopeDigest: string; board: string; assignee: string;
   path: string; branch: string; ownerPid: number;
   preparation: Preparation; dispatch: Dispatch; retention: Retention;
-  admissionFailure?: "reporting" | "scope" | "expired";
+  admissionFailure?: "reporting" | "scope" | "expired" | "checkout";
   staged?: { rootAnchor: string; gitAnchor: string; ownerIdentity?: string };
   projectReadiness?: ProjectReadiness;
   preparedBrief?: string;
