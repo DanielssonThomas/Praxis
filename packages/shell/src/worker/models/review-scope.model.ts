@@ -8,6 +8,9 @@ export type Scope = Pick<WorkerStopRequest, "workspaceId" | "workerId" | "board"
 
 export type ManagerReviewSubmission = { manager: WorkerReviewManager; authorize: () => void };
 
+export type PairedReviewClient = NonNullable<WorkerStopRequest["client"]>;
+export type PairedReviewSubmission = { client: PairedReviewClient; checkAllowance: () => void };
+
 export type ReviewKind = "message" | "stop" | "question" | "storage";
 
 export type ReviewGuard = () => boolean;

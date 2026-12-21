@@ -7,6 +7,13 @@ import { test } from "node:test";
 import { ensureProfile } from "../../scripts/hermes/install-manager.mjs";
 import * as managerProfile from "../../scripts/desktop/setup-manager-profile.mjs";
 
+test("Manager instructions preserve a timed out policy gate and separate it from a question denial", async () => {
+  const guidance = await readFile(new URL("../../scripts/hermes/manager-soul.md", import.meta.url), "utf8");
+  assert.match(guidance, /pre_tool_call.*timed out.*before.*Praxis/i);
+  assert.match(guidance, /one at a time.*inspect_workspace_worker_access.*list_workspace_workers/i);
+  assert.match(guidance, /never.*bypass.*repeat.*write/i);
+});
+
 test("managed Manager skill setup installs /ticket for held intake", async (t) => {
   const profile = await mkdtemp(join(await realpath(tmpdir()), "praxis-ticket-profile-"));
   t.after(() => rm(profile, { recursive: true, force: true }));

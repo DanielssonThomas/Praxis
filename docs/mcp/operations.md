@@ -41,6 +41,8 @@ The Windows stdio adapter exposes the following tools under one full local opera
 | Preferences | `read:settings`, `write:settings`, `write:settings/theme` | Settings owner validates the complete edit or theme patch. Review affected fields and verify saved values after reload. Avoid replaying an obsolete document. |
 | Reports | `read:reports`, `write:reports/preferences`, `write:reports/clear` | Reports owns retention and visible metrics. Clearing needs explicit confirmation. Check the returned report and range after reconnect. Never repeat an uncertain clear. |
 
+If Manager history disconnects, reopen Manager and read `manager/turn` again without resending the message. Praxis can repeat an interrupted history read once within the same ten seconds when it can verify the original owner, workspace and conversation. A rejected or unverifiable response needs a review in System health. If you already submitted a turn, use `manager_turn_status` with its original ID to check the outcome before sending anything else.
+
 For `delegate`, use the registered checkout's full ref or commit hash for `base`. List files or directories such as `apps/desktop/src` in `ownedPaths` without trailing slashes. After a confirmed input refusal, correct the named field and keep the original submission ID. If the response was lost, inspect existing requests before changing any field.
 
 For `manager/delegation`, inspect `list`, `read_profile` and `telemetry` before changing anything. Use `select_profile` and `select_collaboration` for future work. A standalone `create` can require terminal and Git. A team plan uses `create_collaboration`, `request_collaboration_attempt` and `record_collaboration_entry`. A supported hold can use `request_resume` with reviewed guidance. A settled run may offer `retry_verification`. Review the original run before using `review_reporting` and `settle_reporting` to release only its reporting reservation.
@@ -54,6 +56,8 @@ Three host paths have separate handling. Activity exposes `host:activity/operati
 ### Scoped service
 
 For Manager supervision, read both `active` and `history`. Follow `nextOffset` even after an empty page. The newest request comes first in `requestOrder`, which includes both approved requests awaiting checkout confirmation in `admissions` and retained assignments in `workers`. Match the request ID before using the session ID. Refresh from the first page when assignments change and deduplicate by request ID. A title can be shared by several attempts.
+
+During checkout preparation, read the worker's `nextAction` or inspect the original request. The latest recorded step can identify the download check, dependency installation, browser checks, waiting for an application slot or checking the running application. **No submission yet** means the worker has not started. If the current step is unconfirmed, wait and refresh the same request. A delay by itself does not authorize another submission.
 
 If the installation or browser step times out with an unverified process family, leave the retained checkout and temporary files in place. Check for remaining processes and confirm the worker was never submitted before requesting a new checkout and approval. A generic interruption by itself cannot confirm a timeout.
 
@@ -93,6 +97,8 @@ A recording loss degrades the response without resetting the event cursor. A cur
 ## Codex event replay
 
 For live supervision from a new connection, set `source` to `host` and `latest` to `true` for the first page. The response is in ascending sequence order. If `olderAvailable` is true, the returned page omits earlier retained events. For a full audit, start without `latest` or a cursor. For subsequent reads, send the returned cursor and omit `latest`. A fresh starting point cannot establish what happened while disconnected.
+
+If workers, repositories, approvals or worktrees are unavailable, check the selected workspace and refresh state. A missing workspace proof can affect several of these checks at once. Check the original assignment before changing configuration or sending work again.
 
 On a host and stdio adapter with PAX-133, read `state` for the selected workspace and `workers` for an exact request. Call `events` with that `workspaceId` and one of these selections.
 

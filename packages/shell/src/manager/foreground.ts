@@ -11,10 +11,11 @@ import type { HermesAssignment, HermesOutputCursor, ReadHermesTurnReceipt } from
 import { readSettings } from "@praxis/settings";
 import { z } from "zod";
 import { managerReadiness } from "./readiness.js";
+import { ManagerHistoryChanged, managerHistoryError, readManagerHistory } from "./history.js";
 import { ManagerConversation, confirmedManagerTurn } from "./conversation.js";
 import type { WorkspaceInitReceipt } from "./models/conversation.model.js";
 import { briefingConfirmation, type ManagerBriefing } from "./briefing.js";
-import { ManagerInitError, ManagerOnboarding, workspaceInitSkill } from "./onboarding.js";
+import { ManagerInitError, ManagerOnboarding, readManagerInitSettings, workspaceInitSkill } from "./onboarding.js";
 import type { ManagerInitDependencies } from "./models/onboarding.model.js";
 import { splitManagerReferences, unavailableManagerResources } from "./resources.js";
 import type { ReadManagerResources, ReadManagerWorkerCatalog } from "./models/resources.model.js";
@@ -366,10 +367,22 @@ export function managerForegroundFromEnv(
         const session = conversation.current();
         const handover = conversation.resetHandover(session.id)?.handover;
         const suffix = handover ? handoverText(handover) : undefined;
-        const [history, context, entry, scope] = await Promise.all([
-          runtime.readTurnHistory(session, (text) => presentManagerPrompt(suffix && text.endsWith(suffix) ? text.slice(0, -suffix.length) : text)),
+        const credential = activation?.apiKey();
+        const scope = await resetScope(profile).catch(() => undefined);
+        const verify = (retry: boolean) => {
+          try {
+            // Keep a first read available during workspace repair, without a generation or a retry.
+            if (scope) scope.verify();
+            else if (retry || readManagerInitSettings(settingsFile).manager.profile !== profile) throw new ManagerHistoryChanged();
+            if (credential === activation?.apiKey() && conversation.current().id === session.id) return;
+          } catch { /* The original owner or conversation can no longer be confirmed. */ }
+          throw new ManagerHistoryChanged();
+        };
+        const present = (text: string) => presentManagerPrompt(suffix && text.endsWith(suffix) ? text.slice(0, -suffix.length) : text);
+        const [history, context, entry] = await Promise.all([
+          readManagerHistory(runtime, session, present, verify),
           readContext(runtime, session, contextReader),
-          onboarding?.entry(profile).catch(() => null), resetScope(profile).catch(() => undefined),
+          onboarding?.entry(profile).catch(() => null),
         ]);
         const messages = history.map(({ role, text }) => ({
           role, text: role === "assistant" ? splitManagerReferences(text).text : text,
@@ -381,17 +394,15 @@ export function managerForegroundFromEnv(
           }).catch(() => []) : [];
         let workspaceInit = entry?.view ?? null;
         try { entry?.verify(); } catch { workspaceInit = null; }
-        let generation;
-        try {
-          scope?.verify();
-          if (scope) generation = conversation.resetGeneration(scope.binding, session.id);
-        } catch { /* History remains available while workspace selection is being repaired. */ }
+        verify(false);
+        const generation = scope && conversation.resetGeneration(scope.binding, session.id);
         response.writeHead(200, {
           "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
           ...(generation && { [managerGenerationHeader]: generation }),
         }).end(JSON.stringify({ messages, context, workspaceInit, workspaceHistory: workspaceInit ? workspaceHistory : [] }));
-      } catch {
-        sendError(response, 503, "The named manager history is unavailable.");
+      } catch (error) {
+        const { status, message } = managerHistoryError(error);
+        sendError(response, status, message);
       }
       return true;
     }

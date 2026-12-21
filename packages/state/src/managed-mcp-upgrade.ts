@@ -12,7 +12,8 @@ import type {
   WorkerRow,
 } from "./models/managed-mcp-upgrade.model.js";
 
-const candidateLimit = 64;
+// Bound the complete proof by bytes and elapsed time. Never retire on a prefix of history.
+const candidateBytes = 2 * 1024 * 1024;
 const digest = /^[a-f0-9]{64}$/;
 const hash = (value: string[]) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -38,7 +39,7 @@ const pendingDecisions = `SELECT decision.id, decision.subject_id, decision.payl
           AND json_extract(settlement.payload, '$.details.transition.stage') = 'settlement'
           AND json_extract(settlement.payload, '$.details.transition.value.outcome') IN ('resolved', 'invalidated')
       )
-  ORDER BY decision.sequence LIMIT ${candidateLimit + 1}`;
+  ORDER BY decision.sequence`;
 
 function hasTable(database: DatabaseSync, name: string) {
   return Boolean(database.prepare("SELECT 1 FROM sqlite_schema WHERE name=? AND type='table'").get(name));
@@ -168,25 +169,35 @@ function preSubmitCandidate(database: DatabaseSync, row: Record<string, unknown>
 
 function pendingWork(database: DatabaseSync, handoff?: Handoff): HandoffCandidate[] | undefined {
   if (database.prepare(pendingControls).get()) return;
-  const decisions = database.prepare(pendingDecisions).all();
+  const deadline = performance.now() + 6_000;
+  const decisions = database.prepare(pendingDecisions).iterate();
   const workers = hasTable(database, "worker_worktree") ? database.prepare(`SELECT * FROM worker_worktree WHERE
     json_extract(payload, '$.dispatch') IN ('submitting', 'queued', 'uncertain')
     OR json_extract(payload, '$.preparation') = 'preparing' OR json_extract(payload, '$.result.status') = 'verifying'
-    OR json_extract(payload, '$.retention') = 'removing' LIMIT ${candidateLimit + 1}`).all() as WorkerRow[] : [];
+    OR json_extract(payload, '$.retention') = 'removing'`).iterate() as Iterable<WorkerRow> : [];
   if (hasTable(database, "worker_application_lease") && database.prepare(
     "SELECT 1 FROM worker_application_lease WHERE status IN ('active','releasing') LIMIT 1").get()) return;
   if (hasTable(database, "worker_npm_install") && database.prepare(
     "SELECT 1 FROM worker_npm_install WHERE phase='deleting' LIMIT 1").get()) return;
-  if (!decisions.length && !workers.length) return [];
-  if (!handoff || !digest.test(handoff.board) || decisions.length + workers.length > candidateLimit ||
-      !hasTable(database, "worker_application_lease") || !hasTable(database, "worker_npm_install")) return;
+  const eligible = handoff && digest.test(handoff.board) && hasTable(database, "worker_application_lease") &&
+    hasTable(database, "worker_npm_install");
   const candidates: HandoffCandidate[] = [];
-  for (const decision of decisions) {
-    const candidate = preSubmitCandidate(database, decision, handoff);
-    if (!candidate) return;
+  const keys = new Set<string>();
+  let bytes = 2;
+  function collect(candidate: HandoffCandidate) {
+    bytes += Buffer.byteLength(JSON.stringify(candidate)) + 1;
+    if (bytes > candidateBytes || keys.has(candidate.key) || performance.now() > deadline) return false;
+    keys.add(candidate.key);
     candidates.push(candidate);
+    return true;
+  }
+  for (const decision of decisions) {
+    if (!handoff || !eligible) return;
+    const candidate = preSubmitCandidate(database, decision, handoff);
+    if (!candidate || !collect(candidate)) return;
   }
   for (const row of workers) {
+    if (!handoff || !eligible) return;
     const worker = scopedWorker(database, row, handoff);
     const run = worker?.native?.runId;
     if (!worker || worker.dispatch !== "queued" || worker.preparation !== "ready" || worker.result?.status === "verifying" ||
@@ -197,9 +208,9 @@ function pendingWork(database: DatabaseSync, handoff?: Handoff): HandoffCandidat
       const { operation, digest, approval, intakeKey } = worker.adoption;
       candidate.adoption = { operation, digest, approval, intakeKey };
     }
-    candidates.push(candidate);
+    if (!collect(candidate)) return;
   }
-  if (new Set(candidates.map(candidate => candidate.key)).size === candidates.length) return candidates;
+  if (performance.now() <= deadline) return candidates;
 }
 
 // Exceptions remain pending in the store. Only the exact native owner can corroborate them during

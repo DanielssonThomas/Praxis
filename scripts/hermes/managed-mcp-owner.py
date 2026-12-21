@@ -10,6 +10,7 @@ import re
 import runpy
 import sqlite3
 import sys
+import time
 
 import psutil
 
@@ -430,8 +431,10 @@ def retire(request):
     if family != original["board"] or not paths:
         return False
     operations = request.get("operations", [])
-    if not isinstance(operations, list) or len(operations) > 64:
+    count = request.get("operationCount")
+    if not isinstance(operations, list) or type(count) is not int or count != len(operations):
         return False
+    deadline = time.monotonic() + 8
     with ExitStack() as locks:
         for path in sorted(paths):
             locks.enter_context(native["exact_tick_lock"](path))
@@ -443,7 +446,7 @@ def retire(request):
         pid = request["expected"]["pid"]
         with process_handle(pid, terminate=True) as handle:
             owner, busy = checked_owner(request, pid, handle)
-            if owner != request["expected"] or busy:
+            if owner != request["expected"] or busy or time.monotonic() > deadline:
                 return False
             if scope and maintenance_boards(native, physical(board_request["boardHome"], True)) != scope:
                 return False
@@ -469,7 +472,10 @@ if __name__ == "__main__":
         if os.name != "nt":
             raise ValueError("Windows process ownership is unavailable.")
         with redirect_stdout(io.StringIO()):
-            result = run(json.load(sys.stdin))
+            raw = sys.stdin.buffer.read(4 * 1024 * 1024 + 1)
+            if len(raw) > 4 * 1024 * 1024:
+                raise ValueError("The complete maintenance request is too large.")
+            result = run(json.loads(raw))
     except (Exception, SystemExit):
         result = None
     print(json.dumps(result, separators=(",", ":")))

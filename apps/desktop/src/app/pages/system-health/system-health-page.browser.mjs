@@ -30,7 +30,11 @@ function installHealthFixture(initial) {
             version: "1.0.0", channel: "release", canary: "canary-session-secret",
             checks: ids.map(id => ({
               id, checkedAt: 1796350000,
-              state: initial === "evidence" ? (window.healthPhase === "manager-down" && id === "manager" ? "unavailable"
+              state: initial === "board" ? (id === "board" && window.healthPhase === "idle" ? "unavailable"
+                : id === "worktrees" ? "unverified" : "ready")
+                : initial === "workspace" ? (window.healthPhase === "idle" &&
+                  ["workers", "repositories", "worktrees", "approvals"].includes(id) ? "unavailable" : "ready")
+                : initial === "evidence" ? (window.healthPhase === "manager-down" && id === "manager" ? "unavailable"
                 : ["provider", "worktrees", "repositories"].includes(id) ? "unverified" : "ready")
                 : !online || initial === "disconnected" && id === "workers" ? "unavailable" : id === "host" ? "ready" : "unconfigured",
               canary: "canary-login-token",
@@ -46,6 +50,48 @@ function installHealthFixture(initial) {
     },
   };
 }
+
+test("one board observation explains the missing check on narrow screens until a fresh read confirms it", async t => {
+  const page = await open(t, { width: 360, height: 620 }, "system-health-board", "", {
+    workspaceConnected: false, initialize: installHealthFixture, initializeArg: "board",
+  });
+  await page.getByRole("link", { name: "System health", exact: true }).click();
+  const board = page.locator("[aria-labelledby=health-board]");
+  const worktrees = page.locator("[aria-labelledby=health-worktrees]");
+  await board.getByText("Unavailable", { exact: true }).waitFor();
+  assert.doesNotMatch(await worktrees.innerText(), /can read|readable|canary/i);
+  assert.match(await worktrees.innerText(), /board.*run checks/is);
+  await worktrees.scrollIntoViewIfNeeded();
+  assert.ok(await worktrees.evaluate(row => row.getBoundingClientRect().right <= innerWidth));
+  await capture(page, "board-unavailable-360");
+  await page.evaluate(() => { window.healthPhase = "restored"; });
+  await page.getByRole("button", { name: "Run checks" }).click();
+  await board.getByText("Available", { exact: true }).waitFor();
+  await worktrees.getByText(/can read the workspace and board/i).waitFor();
+  assert.match(await worktrees.innerText(), /does not verify worktree creation/);
+});
+
+test("unavailable workspace checks recover without recommending reconfiguration at minimum width", async t => {
+  const page = await open(t, { width: 360, height: 620 }, "system-health-scope", "", {
+    workspaceConnected: false, initialize: installHealthFixture, initializeArg: "workspace",
+  });
+  await page.getByRole("link", { name: "System health", exact: true }).click();
+  const worker = page.locator("[aria-labelledby=health-workers]");
+  await worker.getByText("Unavailable", { exact: true }).waitFor();
+  for (const id of ["workers", "repositories", "worktrees", "approvals"]) {
+    const row = page.locator("[aria-labelledby=health-" + id + "]");
+    const text = await row.innerText();
+    assert.match(text, /workspace.*run checks/is);
+    assert.doesNotMatch(text, /not configured|open setup|canary/i);
+  }
+  await worker.scrollIntoViewIfNeeded();
+  assert.ok(await worker.evaluate(row => row.getBoundingClientRect().right <= innerWidth));
+  await capture(page, "workspace-proof-360");
+  await page.evaluate(() => { window.healthPhase = "restored"; });
+  await page.getByRole("button", { name: "Run checks" }).click();
+  await worker.getByText("Available", { exact: true }).waitFor();
+  assert.doesNotMatch(await worker.innerText(), /unavailable|cannot confirm/i);
+});
 
 test("unverified provider and worktree evidence remains honest while checks run and recover", async t => {
   const page = await open(t, desktop, "system-health-evidence", "", {

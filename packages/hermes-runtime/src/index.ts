@@ -314,12 +314,12 @@ export class HermesRuntime {
   }
 
   async readTurnHistory(
-    sessionValue: unknown, presentUserPrompt: (text: string) => string = (text) => text,
+    sessionValue: unknown, presentUserPrompt: (text: string) => string = (text) => text, signal?: AbortSignal,
   ): Promise<{ role: "user" | "assistant"; text: string }[]> {
     const session = parse(sessionSchema, sessionValue, "invalid_input", "Supply a valid Praxis session.");
     const nativeSession = nativeSessionFor(session.taskId, session.id, this.#profile);
     try {
-      const rows = await this.#readTranscript(nativeSession, 24);
+      const rows = await this.#readTranscript(nativeSession, 24, 0, signal);
       return rows.flatMap(({ role, content }) => {
         if ((role !== "user" && role !== "assistant") || typeof content !== "string") return [];
         const output = normalizeOutput(role === "user" ? presentUserPrompt(content) : content);
