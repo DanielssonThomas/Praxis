@@ -416,6 +416,117 @@ test("preparation diagnostics require proof of no submission and protect uncerta
   assert.doesNotMatch(preparationFailureReason(row), /private/);
 });
 
+test("Manager checks an exact invalidated review without listing unapproved workers or revealing the action", async t => {
+  const f = await fixture(t, { workspaceDiscovery: true });
+  const workspaceId = f.workspaceId;
+  const connect = async () => {
+    const client = new Client({ name: "exact-approval-reader", version: "1" });
+    t.after(() => client.close());
+    await client.connect(new StreamableHTTPClientTransport(new URL(f.mcpUrl), {
+      requestInit: { headers: { authorization: `Bearer ${discoveryToken}` } },
+    }));
+    return (args, name = "inspect_workspace_worker") => client.callTool({ name, arguments: args });
+  };
+  const call = await connect();
+  const select = profile => f.request({ kind: "select_profile", workspaceId, profile });
+  await select(f.profile.name);
+  const { body: { created } } = await f.request(f.payload);
+  const { requestId, sessionId } = created;
+  const args = { workspaceId, requestId };
+  const access = async () => (await call({}, "inspect_workspace_worker_access")).structuredContent;
+  const before = await access();
+  assert.equal((await f.approvals.inspect(requestId)).state, "attention");
+  assert.ok((await call(args)).isError, "a pending request must stay private");
+  await select(f.second.name);
+  const prior = await f.approvals.inspect(requestId);
+  assert.equal(prior.state, "invalidated");
+  const receipt = (await call(args)).structuredContent;
+  assert.equal(receipt?.review?.state, "invalidated");
+  assert.deepEqual(Object.keys(receipt), ["review"]);
+  assert.deepEqual(Object.keys(receipt.review).sort(), ["dispatch", "nextAction", "requestId", "reusable", "state", "workspaceId"]);
+  assert.equal(receipt.review.workspaceId, workspaceId);
+  assert.equal(receipt.review.requestId, requestId);
+  assert.equal(receipt.review.reusable, false);
+  assert.equal(receipt.review.dispatch, "unsubmitted");
+  assert.match(receipt.review.nextAction, /Activity.*new request/);
+  assert.ok(!JSON.stringify(receipt).includes(prior.reason));
+  assert.doesNotMatch(JSON.stringify(receipt), /marker|fixture|session_|action_|approval_|checkout_|worker_|tokenDigest/);
+  assert.deepEqual((await (await connect())(args)).structuredContent, receipt);
+  for (const view of ["active", "history"]) {
+    const list = (await call({ view }, "list_workspace_workers")).structuredContent;
+    assert.ok(!JSON.stringify(list).includes(requestId));
+  }
+  for (const invalid of [{ sessionId }, { requestId }, { workspaceId }, { ...args, sessionId },
+    { ...args, workspaceId: "workspace_other" }, { ...args, requestId: "event_" + "1".repeat(64) }]) {
+    const denied = await call(invalid);
+    assert.ok(denied.isError);
+    assert.ok(!JSON.stringify(denied).includes(prior.reason));
+  }
+  assert.deepEqual(await access(), before);
+  const foreign = await f.addWorkspace("Other");
+  assert.ok((await call(args)).isError);
+  assert.ok((await call({ ...args, workspaceId: foreign })).isError);
+  f.store.workspaces.select(workspaceId);
+  assert.deepEqual((await call(args)).structuredContent, receipt);
+  assert.deepEqual(await f.approvals.inspect(requestId), prior);
+  assert.equal(f.store.workerWorktrees.findRequest(requestId), undefined);
+  assert.equal(f.board.submissions.length, 0);
+});
+
+test("Manager checks an exact invalidated review only with unchanged admission evidence and no reservation", async t => {
+  const f = await fixture(t, { workspaceDiscovery: true });
+  const workspaceId = f.workspaceId;
+  const manager = new Client({ name: "admission-evidence", version: "1" });
+  t.after(() => manager.close());
+  await manager.connect(new StreamableHTTPClientTransport(new URL(f.mcpUrl), {
+    requestInit: { headers: { authorization: `Bearer ${discoveryToken}` } },
+  }));
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId, taskId, sessionId } } } = await f.request(f.payload);
+  const inspect = () => manager.callTool({ name: "inspect_workspace_worker", arguments: { requestId, workspaceId } });
+  assert.equal((await f.approvals.inspect(requestId)).state, "attention");
+  await f.request({ kind: "select_profile", workspaceId, profile: f.second.name });
+  assert.equal((await f.approvals.inspect(requestId)).state, "invalidated");
+  assert.equal((await inspect()).structuredContent?.review?.state, "invalidated");
+  const enrollment = f.store.managerDelegations.request(requestId);
+  const db = new DatabaseSync(f.database);
+  try {
+    const update = db.prepare("UPDATE manager_delegation SET payload=? WHERE request_id=?");
+    for (const change of [{ checkoutIdentity: "f".repeat(64) }, { brief: "untrusted-changed-scope" },
+      { sessionId: "session_other" }, { clientRequest: { id: "another" } }, { workspaceId: "workspace_other" }]) {
+      assert.equal(update.run(JSON.stringify({ ...enrollment, ...change }), requestId).changes, 1);
+      const denied = await inspect();
+      assert.ok(denied.isError);
+      assert.doesNotMatch(JSON.stringify(denied), /untrusted-changed-scope|fixture|private/);
+    }
+    assert.equal(update.run(JSON.stringify(enrollment), requestId).changes, 1);
+
+    const request = f.store.getEvent(requestId);
+    const [evaluation, decision] = f.store.eventsFor(request.details.action.id);
+    const replace = db.prepare("UPDATE operational_records SET payload=? WHERE id=?");
+    for (const [original, edit] of [
+      [request, event => { event.details.actorId = "principal_other"; }],
+      [evaluation, event => { event.details.transition.value.approval.id = "approval_other"; }],
+      [decision, event => { event.details.transition.value.scopeDigest = "0".repeat(64); }],
+      [decision, event => { event.id = "event_other"; }],
+      [decision, event => { event.details.transition.value.kind = "expired"; }],
+    ]) {
+      const changed = structuredClone(original);
+      edit(changed);
+      assert.equal(replace.run(JSON.stringify(changed), original.id).changes, 1);
+      const denied = await inspect();
+      assert.equal(denied.structuredContent?.code, "forbidden");
+      assert.doesNotMatch(JSON.stringify(denied), /principal_other|approval_other|expired|event_other/);
+      assert.equal(replace.run(JSON.stringify(original), original.id).changes, 1);
+    }
+  } finally { db.close(); }
+  assert.equal((await inspect()).structuredContent?.review?.state, "invalidated");
+  assert.ok(f.store.workerWorktrees.reserve({ id: "worker_ambiguous", requestId, taskId, sessionId,
+    board: f.board.worktreeBoard, path: join(f.repository, "ambiguous") }));
+  assert.ok((await inspect()).isError);
+  assert.equal(f.board.submissions.length, 0);
+});
+
 test("Manager discovery distinguishes an approved request awaiting reservation from an active worker", async t => {
   const f = await fixture(t, { workspaceDiscovery: true });
   const manager = new Client({ name: "approval-observer", version: "1" });
