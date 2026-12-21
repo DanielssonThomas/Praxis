@@ -38,8 +38,8 @@ function initialize(input) {
           throw { code: "locked", message: "private details" };
         }
         if (input.kind === "list" && action === "queue_unavailable") {
-          if (window.failedList) return { items: [] };
-          window.failedList = true;
+          window.queueReads = (window.queueReads ?? 0) + 1;
+          if (window.queueAvailable) return { items: [] };
           throw { code: "unavailable", message: "private details" };
         }
         if (input.kind === "list") return { items: request.status === "pending" ? [request] : [] };
@@ -173,9 +173,36 @@ test("an unavailable desktop queue is visible, distinct from Overview refresh an
   await retry.waitFor();
   assert.equal(await notice.getByRole("button", { name: "Refresh", exact: true }).count(), 0);
   assert.equal(await page.evaluate(() => document.querySelector("main").scrollWidth <= document.querySelector("main").clientWidth), true);
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.waitForFunction(() => window.queueReads >= 2);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.ok(await retry.isVisible(), "background polling cannot resolve a persistent outage");
   await capture(page, "desktop-review-retry-mobile");
+  // Keep the outage through any automatic polls, including one during a slow capture.
+  await retry.evaluate(button => button.addEventListener("click", () => {
+    window.readsAtRetry = window.queueReads;
+    window.queueAvailable = true;
+  }, { capture: true, once: true }));
   await retry.click();
   await notice.getByText(/unavailable/i).waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => window.queueReads - window.readsAtRetry), 1);
+  assert.deepEqual(await page.evaluate(() => window.nativeOperations), []);
+});
+
+test("a background refresh recovers a desktop queue without a manual action", async t => {
+  const page = await open(t, { width: 360, height: 620 }, "desktop-reconnected", "#/overview",
+    { initialize, initializeArg: "queue_unavailable" });
+  const notice = page.locator("praxis-desktop-request");
+  await notice.getByRole("button", { name: "Retry request check" }).waitFor();
+  await page.evaluate(() => {
+    window.queueAvailable = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await notice.getByText(/unavailable/i).waitFor({ state: "hidden" });
+  assert.equal(await notice.getByRole("button", { name: "Retry request check" }).count(), 0);
+  assert.ok(await page.evaluate(() => window.queueReads >= 2));
   assert.deepEqual(await page.evaluate(() => window.nativeOperations), []);
 });
 
