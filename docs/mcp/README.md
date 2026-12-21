@@ -83,7 +83,7 @@ For native inspection, set `PRAXIS_HERMES_ORIGIN` and `PRAXIS_HERMES_API_KEY` in
 | --- | --- |
 | `inspect_task` | Read a canonical task in the principal's task scope. |
 | `inspect_worker` | Read a scoped worker session and its native runtime snapshot when available. |
-| `list_workspace_workers` | Managed Manager only. Discover `active` prepared sessions by default. Choose `view: "history"` for retired sessions. Continue with `offset` set to `nextOffset` and the same view, including after an empty page. |
+| `list_workspace_workers` | Managed Manager only. Discover `active` prepared sessions by default. Choose `view: "history"` for retired sessions. Check `nativeAvailability` before reporting a live `stage` or `runId`. The `dispatch` receipt can still say queued after a run starts or blocks. Inspect each unknown session. A matching `verification` applies to that completed run only and gives no review verdict. Continue with `offset` set to `nextOffset` and the same view, including after an empty page. |
 | `inspect_workspace_worker` | Managed Manager only. Use a session ID from discovery to read its assignment, approval, preparation, allowed paths and workspace-relative work location. Returns the exact observed Hermes card and current run when verified. |
 | `inspect_workspace_health` | Configured Manager only. Read explicitly granted checks from the selected workspace’s last System Health observation. |
 | `request_prepared_worker_review` | Managed Manager only. Request operator Activity review for an explicitly granted `message` or `stop` on an exact active prepared run. Returns a pending request ID. |
