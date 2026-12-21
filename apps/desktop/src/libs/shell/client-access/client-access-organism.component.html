@@ -40,9 +40,9 @@
           }
           <div class="limits">
             <label>Access expires
-              <select #expiry [value]="duration()" (change)="duration.set(+expiry.value)">
+              <select #expiry (change)="duration.set(+expiry.value)">
                 @for (period of durations; track period.minutes) {
-                  <option [value]="period.minutes">In {{ period.label }}</option>
+                  <option [value]="period.minutes" [selected]="period.minutes === duration()">In {{ period.label }}</option>
                 }
               </select>
             </label>
