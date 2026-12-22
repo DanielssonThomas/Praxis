@@ -1,4 +1,4 @@
-import { cp, lstat, realpath, rename, writeFile } from "node:fs/promises";
+import { cp, lstat, open, realpath, rename } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { gitDirectoryAnchor, isWithin, readGitMetadata, rejectRedirects } from "../git-layout.js";
@@ -100,8 +100,15 @@ export async function prepareBrowsers(checkout: string, workspaceCache: string, 
     if (!moved) await cp(downloads, target, { recursive: true, force: false, errorOnExist: true });
     if (await realpath(target) !== target || (moved && await gitDirectoryAnchor(target) !== anchor)) return false;
     budget();
-    await writeFile(join(target, browserReceipt), key, { flag: "wx" });
-    budget();
+    const receipt = await open(join(target, browserReceipt), "wx");
+    try {
+      await receipt.writeFile(key);
+      budget();
+    } catch (error) {
+      // Invalidate only the file we just created, even if its path has since changed.
+      await receipt.truncate(0);
+      throw error;
+    } finally { await receipt.close(); }
     return true;
   }, { publish: (completed) => completed, waitMs: budget(45_000) });
 }

@@ -197,3 +197,16 @@ test("cross-volume Windows browser transfer falls back to copying only the verif
     assert.deepEqual(copies[1], [copies[0][1], target.target]);
   } finally { fs.rename = original; syncBuiltinESMExports(); }
 });
+
+test("a deadline crossed while writing a browser receipt cannot leave the failed copy qualified", async t => {
+  const { checkout } = await setup(t);
+  const target = await checkout("write-deadline");
+  const { existsSync } = await import("node:fs");
+  const budget = () => {
+    if (existsSync(target.receipt)) throw Error("deadline at receipt");
+    return 10_000;
+  };
+  await assert.rejects(target.invoke(undefined, budget), /deadline at receipt/);
+  assert.equal(await target.qualified(), undefined);
+  assert.equal(await readFile(join(target.target, "fixture.exe"), "utf8"), "verified");
+});
