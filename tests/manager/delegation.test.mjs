@@ -2153,6 +2153,45 @@ for (const verdict of ["request_changes", "approve", undefined]) {
   });
 }
 
+test("Manager post-work application evidence belongs only to one finished run and source", async () => {
+  const { postWorkApplication: read } = await import("../../packages/mcp/dist/workspace-workers.js");
+  const sourceIdentity = "a".repeat(64), runId = "41";
+  const native = { taskId: "t_example", runId, status: "done", outcome: "completed" };
+  const live = { ...native, workerSettled: true };
+  const application = { stage: "post_work", status: "failed", sourceIdentity, cleanup: "closed",
+    detail: "private application detail", endpoint: "private endpoint", artifactDirectory: "private folder" };
+  const result = { runId, status: "review_required", sourceIdentity, application };
+  const record = { dispatch: "settled", retention: "review", native, result };
+  const missing = { availability: "unavailable" };
+  for (const [status, cleanup] of [["failed", "closed"], ["failed", "unverified"], ["interrupted", "unverified"],
+    ["unavailable", undefined], ["passed", "closed"]]) {
+    const receipt = { ...application, status, cleanup };
+    assert.deepEqual(read({ ...record, result: { ...result, application: receipt } }, live),
+      { availability: "recorded", runId, status, cleanup: cleanup ?? "unknown" });
+  }
+  for (const stale of [undefined, { ...live, workerSettled: false }, { ...live, activeRunId: "42" },
+    { ...live, status: "running" }, { ...live, outcome: "failed" }, { ...live, taskId: "t_other" }, { ...live, runId: "42" }]) {
+    assert.deepEqual(read(record, stale), missing);
+  }
+  for (const id of ["", "0041", "1.2", "9007199254740992", "private run"]) {
+    assert.deepEqual(read({ ...record, native: { ...native, runId: id }, result: { ...result, runId: id } },
+      { ...live, runId: id }), missing);
+  }
+  assert.deepEqual(read({ ...record, native: { ...native, status: "archived" } }, { ...live, status: "archived" }),
+    { availability: "recorded", runId, status: "failed", cleanup: "closed" });
+  for (const change of [{ native: undefined }, { native: { ...native, taskId: "t_other" } },
+    { native: { ...native, status: "running" } }, { native: { ...native, outcome: "failed" } },
+    { dispatch: "queued" }, { retention: "unverified" }, { native: { ...native, runId: "40" } },
+    { result: undefined }, { result: { ...result, application: undefined } }, { result: { ...result, runId: "42" } },
+    { result: { ...result, status: "verifying" } }, { result: { ...result, sourceIdentity: "b".repeat(64) } }]) {
+    assert.deepEqual(read({ ...record, ...change }, live), missing);
+  }
+  for (const bad of [{ stage: "pre_assignment" }, { sourceIdentity: undefined }, { status: "private" },
+    { status: "starting" }, { cleanup: "private" }]) {
+    assert.deepEqual(read({ ...record, result: { ...result, application: { ...application, ...bad } } }, live), missing);
+  }
+});
+
 test("Manager project preparation records only proven mode, status and pre-assignment application evidence", async () => {
   const { projectPreparationEvidence: read } = await import("../../packages/mcp/dist/workspace-workers.js");
   const failed = { stage: "post_work", status: "failed", detail: "private application detail" };
@@ -2392,12 +2431,17 @@ test("the Manager discovers exact approved workers without inheriting their repo
         const completed = f.store.workerWorktrees.find(record.id);
         assert.ok(f.store.workerWorktrees.advance(completed, { dispatch: "settled", retention: "review",
           native: { taskId: record.native.taskId, runId: "41", status: "done", outcome: "completed" },
-          result: { runId: "41", status: "complete", detail: "Fixture verified.", ownerPid: process.pid },
+          result: { runId: "41", status: "complete", detail: "Fixture verified.", ownerPid: process.pid,
+            sourceIdentity: "a".repeat(64), application: { stage: "post_work", status: "passed", cleanup: "closed",
+              sourceIdentity: "a".repeat(64), detail: "Private process detail", endpoint: "Private endpoint" } },
         }));
         assert.deepEqual(await roster("active"), []);
         assert.deepEqual(await roster("history"), [created.sessionId]);
         const verified = (await call(replacement, "inspect_workspace_worker", { sessionId: created.sessionId })).structuredContent.worker;
         assert.equal(verified.currentAction.verification, "complete");
+        assert.deepEqual(verified.currentAction.postWorkApplication,
+          { availability: "recorded", runId: "41", status: "passed", cleanup: "closed" });
+        assert.equal(verified.retention, "review");
         const done = (await call(replacement, "list_workspace_workers", { view: "history" })).structuredContent.workers[0];
         assert.deepEqual([done.stage, done.dispatch, done.nativeAvailability, done.runId, done.verification],
           ["done", "settled", "observed", "41", "complete"]);
@@ -2416,6 +2460,8 @@ test("the Manager discovers exact approved workers without inheriting their repo
         const rebound = (await call(replacement, "list_workspace_workers", { view: "active" })).structuredContent.workers[0];
         assert.equal(rebound.stage, "blocked");
         assert.equal(rebound.verification, undefined, "Only the matching completed native state can attest success.");
+        const stale = (await call(replacement, "inspect_workspace_worker", { sessionId: created.sessionId })).structuredContent.worker;
+        assert.deepEqual(stale.currentAction.postWorkApplication, { availability: "unavailable" });
         const beforeRead = f.store.workerWorktrees.find(record.id);
         const [visibleWorker] = (await overview.list()).panes;
         assert.equal(visibleWorker.session.id, created.sessionId);
@@ -2471,6 +2517,7 @@ test("the Manager discovers exact approved workers without inheriting their repo
           assert.match(pane.runtime.snapshot.output.reason, /has not been submitted/);
           const { worker } = (await call(replacement, "inspect_workspace_worker", { sessionId })).structuredContent;
           assert.equal(worker.dispatch, "unsubmitted");
+          assert.deepEqual(worker.currentAction.postWorkApplication, { availability: "unavailable" });
           if (sessionId === unsubmitted[0].sessionId) {
             assert.match(pane.runtime.snapshot.output.reason, /timed out/);
             assert.equal(worker.runtime.reason, pane.runtime.snapshot.output.reason);

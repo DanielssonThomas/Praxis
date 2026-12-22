@@ -26,6 +26,10 @@ export type WorkspaceWorkerSummary = Pick<Worktree, "dispatch" | "retention"> & 
 type Project = NonNullable<Worktree["projectReadiness"]>;
 
 export type WorkspaceWorkerAction = Pick<Worktree, "preparation" | "dispatch"> & {
+  postWorkApplication: { availability: "unavailable" } | {
+    availability: "recorded"; runId: string; status: "passed" | "failed" | "interrupted" | "unavailable";
+    cleanup: "closed" | "unverified" | "unknown";
+  };
   projectPreparation: { status: "unknown" } | (Pick<Project, "mode" | "status"> & {
     preAssignmentApplication?: NonNullable<Project["application"]>["status"];
   });
