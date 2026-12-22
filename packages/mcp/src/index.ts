@@ -440,7 +440,7 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
         : { availability: "unavailable", reason: "No active question access. Pending questions are unknown. Check the operator's Activity view." } };
     }));
     mcp.registerTool("inspect_workspace_worker", {
-      description: "Read one worker by sessionId from list_workspace_workers. A ready checkout can have deferred dependencies. Check currentAction.projectPreparation separately for project setup. Check currentAction.reviewVerdict for the reported advisory outcome. Passing verification alone cannot establish approval. To check a known local review invalidated before approval, supply only workspaceId and requestId. This receipt never grants access." + readGuidance,
+      description: "Read one worker by sessionId from list_workspace_workers. A ready checkout can have deferred dependencies. Check currentAction.projectPreparation separately for project setup. Check currentAction.postWorkApplication for the final application status and cleanup. Retention refers to the checkout. Check currentAction.reviewVerdict for the reported advisory outcome. Passing verification alone cannot establish approval. To check a known local review invalidated before approval, supply only workspaceId and requestId. This receipt never grants access." + readGuidance,
       inputSchema: z.strictObject({ sessionId: sessionIdSchema.optional(), workspaceId: workspaceIdSchema.optional(),
         requestId: eventIdSchema.optional() }),
       annotations: { readOnlyHint: true },

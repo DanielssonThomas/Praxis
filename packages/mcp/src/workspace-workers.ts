@@ -200,6 +200,30 @@ export function projectPreparationEvidence(value: Worktree["projectReadiness"]):
   return app.success ? { ...project.data, preAssignmentApplication: app.data.status } : project.data;
 }
 
+const recordedPostWork = z.object({
+  stage: z.literal("post_work"),
+  status: z.enum(["passed", "failed", "interrupted", "unavailable"]),
+  cleanup: z.enum(["closed", "unverified"]).optional(),
+  sourceIdentity: z.string().regex(/^[a-f0-9]{64}$/),
+});
+
+// A retained checkout and a finished worker say nothing about the test application's cleanup.
+export function postWorkApplication(record: Worktree,
+  live?: NativeWorktreeObservation): WorkspaceWorkerAction["postWorkApplication"] {
+  const missing = { availability: "unavailable" } as const;
+  const { native, result } = record;
+  if (!live?.workerSettled || live.activeRunId || !live.runId || !/^[1-9][0-9]{0,15}$/.test(live.runId) ||
+      !Number.isSafeInteger(Number(live.runId)) || !["done", "archived"].includes(live.status) ||
+      live.outcome !== "completed" || record.dispatch !== "settled" || record.retention === "unverified" ||
+      !native || native.taskId !== live.taskId || native.runId !== live.runId ||
+      !["done", "archived"].includes(native.status) || native.outcome !== "completed" ||
+      result?.runId !== live.runId || !["complete", "review_required", "interrupted"].includes(result.status)) return missing;
+  const receipt = recordedPostWork.safeParse(result.application);
+  if (!receipt.success || receipt.data.sourceIdentity !== result.sourceIdentity) return missing;
+  const { status, cleanup } = receipt.data;
+  return { availability: "recorded", runId: live.runId, status, cleanup: cleanup ?? "unknown" };
+}
+
 function interruptedInstall(record: Worktree): boolean {
   const readiness = record.projectReadiness;
   if (record.admissionFailure || record.preparedBrief || !record.staged?.rootAnchor || !record.staged.gitAnchor ||
@@ -482,6 +506,7 @@ export function inspectWorkspaceWorker(store: OperationalStore, board: Board, se
   if (!current) return;
   const { record, enrollment, workLocation, approvalId, approvalState, approvalRecordedAt } = current;
   const currentAction: WorkspaceWorkerAction = { preparation: record.preparation, dispatch: record.dispatch,
+    postWorkApplication: postWorkApplication(record, live),
     projectPreparation: projectPreparationEvidence(record.projectReadiness),
     reviewVerdict: { availability: "unavailable" }, testOutcome: { availability: "unavailable" } };
   if (unsubmitted(current)) return { ...summary(store, current), workspaceId: selected.id, workload: "active",
