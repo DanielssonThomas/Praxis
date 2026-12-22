@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { OperationalStore } from "@praxis/state";
+import { workerReplyAcknowledgementId } from "@praxis/mcp";
+import { preparedView } from "../../packages/shell/dist/worker/overview.js";
 import { OverviewService } from "../../packages/shell/dist/overview-server.js";
 
 const workspaceId = "workspace_attempts";
@@ -275,6 +277,68 @@ for (const flag of ["blockedQuestion", "triageQuestionUncertain"]) {
     assert.equal((await f.view.list(1, "history")).counts.history, 2);
   });
 }
+
+function askOnAttempt(f, row, id) {
+  f.store.appendEvent({ schemaVersion: 1, id, kind: "worker.question",
+    subject: { kind: "session", id: row.sessionId }, occurredAt: new Date().toISOString(),
+    details: { type: "worker_report", actorId: "principal_example", message: "Private question about a stop" } });
+}
+
+test("Overview keeps the confirmed outcome beside earlier questions without offering a live reply", async t => {
+  const f = fixture(t);
+  const completed = f.add(1, undefined, true);
+  const stopped = f.add(2);
+  const ordinary = f.add(3);
+  for (const [i, row] of [completed, stopped, ordinary].entries()) {
+    const { record } = f.store.workerWorktrees.findRequest(row.attempt.requestId);
+    row.overview = preparedView(record, row.attempt.live, {
+      retired: row === completed, stopped: row === stopped, stopPending: false,
+    });
+    askOnAttempt(f, row, "event_past_question_" + i);
+  }
+  const attention = await f.view.list(1, "attention");
+  assert.deepEqual(attention.counts, { active: 0, attention: 3, history: 0 });
+  for (const [i, outcome] of [/completed.*verified/i, /stop.*confirmed/i].entries()) {
+    const pane = attention.panes[i];
+    assert.match(pane.reason, outcome);
+    assert.match(pane.reason, /question.*Manager/i);
+    assert.match(pane.reason, /cannot receive replies/i);
+    assert.doesNotMatch(pane.reason, /Private/);
+    assert.equal(pane.preference, undefined);
+  }
+  assert.equal(attention.panes[2].reason, ordinary.overview.reason, "a blocked task is not a confirmed stop");
+  for (const change of [{ taskId: "t_other" }, { runId: "99" }, { activeRunId: "12" }, { workerSettled: false },
+    { blockedQuestion: true }, { triageQuestionUncertain: true }]) {
+    const original = stopped.attempt.live;
+    stopped.attempt.live = { ...original, ...change };
+    const pane = (await f.view.list(1, "attention")).panes[1];
+    assert.match(pane.reason, /question/i);
+    assert.doesNotMatch(pane.reason, /stop.*confirmed|cannot receive|verified/i);
+    stopped.attempt.live = original;
+  }
+});
+
+test("Overview keeps a reply unconfirmed until the exact worker acknowledgement", async t => {
+  const f = fixture(t), row = f.add(1, undefined, true);
+  const questionId = "event_earlier_question", requestId = "event_proposed_answer";
+  askOnAttempt(f, row, questionId);
+  assert.ok(f.store.workerWorktrees.reserveMessage({
+    requestId, workerId: "worker_1", workspaceId, questionId, card: "t_example1", run: 11,
+    board: "fixture", boardIdentity: "c".repeat(64), scopeDigest: "d".repeat(64),
+  }));
+  function acknowledge(id, replyId) {
+    f.store.appendEvent({ schemaVersion: 1, id, kind: "worker.progress",
+      subject: { kind: "session", id: row.sessionId }, occurredAt: new Date().toISOString(),
+      details: { type: "worker_report", actorId: "principal_example", message: "Read.", acknowledgesReply: replyId } });
+  }
+  acknowledge(workerReplyAcknowledgementId("event_other_reply"), "event_other_reply");
+  const pending = (await f.view.list(1, "attention")).panes[0];
+  assert.match(pending.reason, /verified.*reply.*unconfirmed/i);
+  assert.doesNotMatch(pending.reason, /unanswered|Private/);
+  assert.equal(pending.preference, undefined);
+  acknowledge(workerReplyAcknowledgementId(requestId), requestId);
+  assert.equal((await f.view.list(1, "history")).panes[0].reason, row.overview.reason);
+});
 
 test("a fresh question stays actionable even while a verified checkout has a cleanup claim", async t => {
   const f = fixture(t);
