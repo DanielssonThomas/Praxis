@@ -275,6 +275,60 @@ test('wrong workspace or unknown routes cannot submit a decision', async t => {
   assert.deepEqual(paths, ['workspaces']);
 });
 
+test('ordinary Manager turn rejects redundant nested workspace with correction guidance', async t => {
+  const turns = [];
+  const call = await connect(t, async (path, body) => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    assert.equal(path, 'manager/turn');
+    turns.push(body);
+    if (Object.hasOwn(body, 'workspaceId')) throw new Error('Invalid Manager turn input.');
+    return { turnId: 'turn_one', status: 'accepted' };
+  });
+  const input = { prompt: 'Hello Manager', turnId: 'turn_one' };
+  const rejected = await call('operate', {
+    operation: 'manager/turn', workspaceId: 'w', input: { ...input, workspaceId: 'w' },
+  });
+  assert.equal(rejected.isError, true);
+  assert.match(rejected.content[0].text, /remove.*input\.workspaceId/i);
+  assert.match(rejected.content[0].text, /keep.*(outer|top.level).*workspaceId/i);
+  assert.doesNotMatch(rejected.content[0].text, /setup.*fail|initializ.*fail/i);
+  assert.equal(turns.length, 0);
+  const corrected = await call('operate', { operation: 'manager/turn', workspaceId: 'w', input });
+  assert.ok(!corrected.isError, corrected.content[0].text);
+  assert.equal(JSON.parse(corrected.content[0].text).turnId, 'turn_one');
+  assert.deepEqual(turns, [input]);
+});
+
+test('Manager turns keep explicit initialization scoped and separate from ordinary prompts', async t => {
+  const turns = [];
+  const call = await connect(t, async (path, body) => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    assert.equal(path, 'manager/turn');
+    turns.push(body);
+    return { status: 'accepted' };
+  });
+  const send = (input, workspaceId = 'w') => call('operate', { operation: 'manager/turn', workspaceId, input });
+  const init = { prompt: '/init', turnId: 'turn_one', workspaceId: 'w', intent: 'initial' };
+  for (const change of [{ workspaceId: 'other' }, { prompt: 'ordinary' }, { prompt: '/init again' },
+    { prompt: 123 }, { intent: 'wrong' }, { intent: undefined }, { workspaceId: undefined },
+    { returnAfterAcceptance: true }]) {
+    const candidate = { ...init, ...change };
+    for (const key of Object.keys(change)) if (change[key] === undefined) delete candidate[key];
+    const rejected = await send(candidate);
+    assert.equal(rejected.isError, true, JSON.stringify(change));
+    assert.match(rejected.content[0].text, /workspace|\/init/i);
+  }
+  assert.equal((await send(init, 'other')).isError, true);
+  assert.deepEqual(turns, []);
+  const refresh = { ...init, intent: 'refresh' };
+  const lookup = { kind: 'inspect_turn', turnId: 'turn_one' };
+  for (const input of [init, refresh, lookup]) {
+    const accepted = await send(input);
+    assert.ok(!accepted.isError, accepted.content[0].text);
+  }
+  assert.deepEqual(turns, [init, refresh, lookup]);
+});
+
 test('a lost approval response identifies the read-only recovery step without a second write', async () => {
   let calls = 0;
   const request = operator(1234, 'private', async () => { calls++; throw Error('private'); });
