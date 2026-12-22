@@ -655,6 +655,10 @@ export class HermesWorktreeService implements TaskDelegation {
       nextAction: "Inspect this request in Activity. Review the exact question, answer and active run before deciding." };
   }
 
+  pairedStopStatus(record: Allocation) {
+    return this.stops.pairedStatus(record);
+  }
+
   async requestPairedStop(input: Pick<ManagedDelegation, "workspaceId" | "requestId"> & { runId: string; submissionId: string },
     paired: import("./worker/models/review-scope.model.js").PairedReviewSubmission) {
     const lookup = () => {

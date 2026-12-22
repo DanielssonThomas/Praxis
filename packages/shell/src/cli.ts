@@ -147,6 +147,7 @@ const managerDelegation = managerDelegationRoutesFromEnv({
   inspect: activity?.inspect, decide: activity?.decide,
   reportingBoard: hermesWorktrees?.reportingBoard,
   pairedStop: hermesWorktrees && ((input, paired) => hermesWorktrees.requestPairedStop(input, paired)),
+  pairedStopStatus: hermesWorktrees && (record => hermesWorktrees.pairedStopStatus(record)),
   questions: hermesWorktrees && ((input, verify, paired) => hermesWorktrees.operatorQuestions(input, verify, paired)),
   telemetry: hermesWorktrees && ((...args) => hermesWorktrees.telemetry(...args)),
   workers: desktopConnection?.workers,
