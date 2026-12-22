@@ -86,6 +86,7 @@ async function enrolledRuntime(request: Parameters<TaskDelegation["preview"]>[0]
 }
 const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
   authorizesLocal: (request) => hermesWorktrees?.authorizesLocal(request) ?? false,
+  selectedWorkerChanged: (request) => hermesWorktrees?.selectedWorkerChanged(request) ?? false,
   localVisibility: (request) => hermesWorktrees?.localVisibility(request),
   reconcilePreparedAction: (request) => hermesWorktrees?.reconcilePreparedAction(request),
   reconcileReviewedArchive: (request) => hermesWorktrees?.reconcileReviewedArchive(request),

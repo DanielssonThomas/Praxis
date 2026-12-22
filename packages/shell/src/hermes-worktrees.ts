@@ -374,6 +374,19 @@ export class HermesWorktreeService implements TaskDelegation {
     } catch { return false; }
   }
 
+  // Explain a refusal only for an exact local assignment with two verifiable
+  // workers. Missing authorization or a changed credential is a different case.
+  selectedWorkerChanged(request: Request): boolean {
+    try {
+      const managed = this.managed(request);
+      if (!managed || managed.clientRequest || managed.dailyPlan || managed.collaboration) return false;
+      this.store.workspaces.requireSelected(managed.workspaceId);
+      const current = this.store.managerDelegations.profile(managed.workspaceId);
+      return !!current && current.name !== managed.profile.name && current.identity !== managed.profile.identity
+        && this.workers?.matches(managed.profile) === true && this.workers.matches(current);
+    } catch { return false; }
+  }
+
   private admittedScope(request: Request, taskId: TaskId, legacy: Enrollment | undefined, grants: Grants, settings: Settings | undefined,
     insideClaim = false) {
     const managed = this.managed(request);
