@@ -275,6 +275,30 @@ test('wrong workspace or unknown routes cannot submit a decision', async t => {
   assert.deepEqual(paths, ['workspaces']);
 });
 
+test('ordinary Manager turn rejects redundant nested workspace with correction guidance', async t => {
+  const turns = [];
+  const call = await connect(t, async (path, body) => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    assert.equal(path, 'manager/turn');
+    turns.push(body);
+    if (Object.hasOwn(body, 'workspaceId')) throw new Error('Invalid Manager turn input.');
+    return { turnId: 'turn_one', status: 'accepted' };
+  });
+  const input = { prompt: 'Hello Manager', turnId: 'turn_one' };
+  const rejected = await call('operate', {
+    operation: 'manager/turn', workspaceId: 'w', input: { ...input, workspaceId: 'w' },
+  });
+  assert.equal(rejected.isError, true);
+  assert.match(rejected.content[0].text, /remove.*input\.workspaceId/i);
+  assert.match(rejected.content[0].text, /keep.*(outer|top.level).*workspaceId/i);
+  assert.doesNotMatch(rejected.content[0].text, /setup.*fail|initializ.*fail/i);
+  assert.equal(turns.length, 0);
+  const corrected = await call('operate', { operation: 'manager/turn', workspaceId: 'w', input });
+  assert.ok(!corrected.isError, corrected.content[0].text);
+  assert.equal(JSON.parse(corrected.content[0].text).turnId, 'turn_one');
+  assert.deepEqual(turns, [input]);
+});
+
 test('a lost approval response identifies the read-only recovery step without a second write', async () => {
   let calls = 0;
   const request = operator(1234, 'private', async () => { calls++; throw Error('private'); });
