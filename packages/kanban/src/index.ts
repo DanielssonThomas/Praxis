@@ -17,7 +17,7 @@ import {
 import { OperationalStoreError } from "@praxis/state";
 import type { OperationalStore } from "@praxis/state";
 import { z } from "zod";
-import { readWorkerTelemetry } from "@praxis/hermes-runtime";
+import { readClosedWorkerUsage, readWorkerTelemetry } from "@praxis/hermes-runtime";
 import { inspectNativeWorktree, inspectNativeWorktrees, type NativeWorktreeScope } from "./worktree-observer.js";
 import type {
   NativeTask,
@@ -370,6 +370,18 @@ export class HermesKanban {
     const { approval, card, intakeKey, branch } = scope;
     return this.observePreparedWorktree({ key: scope.preparedKey, path: scope.checkout, assignee: scope.receiver,
       adoption: { operation, digest, approval, card, intakeKey, branch } });
+  }
+
+  workerUsage(scope: NativeWorktreeScope, run: { runId: string; startedAt: string; endedAt: string }) {
+    const native = this.observePreparedWorktrees([scope]).get(scope.key);
+    if (!scope.taskId || native?.taskId !== scope.taskId || !native.workerSettled || native.activeRunId) return;
+    // Run boundaries are inclusive whole seconds. A session must not qualify for two retries.
+    const overlapping = native.attempts?.filter(item => !item.endedAt ||
+      (item.startedAt <= run.endedAt && item.endedAt >= run.startedAt));
+    if (overlapping?.length !== 1 || overlapping[0].runId !== run.runId ||
+        overlapping[0].startedAt !== run.startedAt || overlapping[0].endedAt !== run.endedAt) return;
+    return readClosedWorkerUsage({ home: this.#runtimeHome ?? this.#home, profile: scope.assignee, cwd: scope.path,
+      startedAt: run.startedAt, endedAt: run.endedAt });
   }
 
   workerTelemetry(scope: NativeWorktreeScope, after: number, limit: number, runId?: string) {

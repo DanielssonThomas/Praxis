@@ -3457,6 +3457,164 @@ async function approveFixtureRequest(f, requestId) {
   return f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
 }
 
+test("headless accounting retains a missing measurement through partial observations and delay", async t => {
+  const f = await fixture(t);
+  const { workspaceId, board, store, runtime } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
+  const { record } = store.workerWorktrees.findRequest(requestId);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const reads = [];
+  board.workerUsage = (_scope, run) => { reads.push(run.runId); };
+  // Present one interval at a time to model a sparse scan. No real timer or native database.
+  const scan = i => {
+    const runId = String(i);
+    board.observed = { board: "fixture", taskId: record.native.taskId, runId, status: "archived",
+      workerSettled: true, release: true, attempts: [{ runId, startedAt: new Date(i * 5000).toISOString(),
+        endedAt: new Date(i * 5000 + 3000).toISOString() }] };
+    return runtime.collectCompletionActuals();
+  };
+  for (let i = 1; i <= 1025; ++i) await scan(i);
+  assert.equal(reads.length, 1025);
+  await scan(1);
+  assert.equal(reads.length, 1025, "a large history cannot end a delay early");
+  now += 60_000;
+  await scan(1);
+  assert.equal(reads.length, 1026);
+  assert.equal(reads.at(-1), "1");
+});
+
+test("a partial scan after expiry preserves the retry order of missing measurements", async t => {
+  const f = await fixture(t);
+  const { workspaceId, board, store, runtime } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
+  const { record } = store.workerWorktrees.findRequest(requestId);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const reads = [];
+  board.workerUsage = (_scope, run) => { reads.push(run.runId); };
+  const scan = async (...ids) => {
+    board.observed = { board: "fixture", taskId: record.native.taskId, runId: String(ids.at(-1)), status: "archived",
+      workerSettled: true, release: true, attempts: ids.map(i => ({ runId: String(i),
+        startedAt: new Date(i * 5000).toISOString(), endedAt: new Date(i * 5000 + 3000).toISOString() })) };
+    await runtime.collectCompletionActuals();
+    now += 5000;
+  };
+  await scan(1);
+  await scan(2);
+  now += 60_000;
+  await scan(3);
+  await scan(1, 2, 3);
+  assert.deepEqual(reads, ["1", "2", "3", "1"], "a brief omission cannot make the most recent miss look new");
+  await scan(1, 2, 3);
+  assert.equal(reads.at(-1), "2");
+});
+
+test("headless accounting yields within a long retry history and defers missing counters", async t => {
+  const f = await fixture(t);
+  const { workspaceId, board, store, runtime } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
+  const { record } = store.workerWorktrees.findRequest(requestId);
+  const time = i => new Date(i * 1000).toISOString();
+  const attempts = Array.from({ length: 24 }, (_, i) => ({
+    runId: String(i + 1), startedAt: time(i * 10), endedAt: time(i * 10 + 5),
+  }));
+  board.observed = { board: "fixture", taskId: record.native.taskId, runId: "24", status: "archived",
+    workerSettled: true, release: true, attempts };
+  const reads = [];
+  board.workerUsage = (_scope, run) => { reads.push(run.runId); };
+  const history = () => store.completionActuals.history(record.taskId);
+  const turn = new Promise(resolve => setImmediate(() => resolve(history().length)));
+  await runtime.collectCompletionActuals();
+  assert.ok(await turn <= 8, "give pending host requests a turn within eight attempts");
+  assert.equal(history().length, attempts.length);
+  assert.equal(reads.length, 1, "at most one extra native read per card in one pass");
+  await runtime.collectCompletionActuals();
+  assert.equal(new Set(reads).size, 2, "try a different receipt while the first is unavailable");
+  assert.equal(reads.length, 2);
+  for (let i = 2; i < attempts.length; i++) await runtime.collectCompletionActuals();
+  assert.equal(new Set(reads).size, attempts.length, "an older attempt must not starve");
+  await runtime.collectCompletionActuals();
+  assert.equal(reads.length, attempts.length, "do not immediately retry unavailable counters");
+  assert.ok(history().every(row => !row.usage));
+});
+
+test("headless accounting meters closed worker attempts once and Overview displays only this run", async t => {
+  const f = await fixture(t);
+  const { workspaceId, board, store, runtime } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
+  const { record } = store.workerWorktrees.findRequest(requestId);
+  const ticket = { board: "fixture", cardId: record.native.taskId };
+  const base = Math.floor(Date.now() / 1000) - 300;
+  const time = seconds => new Date((base + seconds) * 1000).toISOString();
+  const first = { runId: "78", startedAt: time(100), endedAt: time(110) };
+  const retry = { runId: "79", startedAt: time(130), endedAt: time(150) };
+  board.observed = { board: ticket.board, taskId: ticket.cardId, runId: "79", status: "blocked", outcome: "failed",
+    workerSettled: false, release: false, attempts: [first, retry] };
+  const reads = [];
+  board.workerUsage = (scope, run) => {
+    assert.equal(scope.path, record.path);
+    assert.equal(scope.assignee, f.profile.name);
+    reads.push(run.runId);
+    return { inputTokens: run.runId === "78" ? 11 : 29, outputTokens: 0 };
+  };
+  const history = () => store.completionActuals.history(ticket);
+  await runtime.collectCompletionActuals();
+  assert.equal(history().length, 2);
+  assert.deepEqual(reads, []);
+  board.observed.workerSettled = true;
+  const matches = f.workers.matches;
+  f.workers.matches = () => false;
+  await runtime.collectCompletionActuals();
+  assert.deepEqual(reads, []);
+  f.workers.matches = matches;
+  await runtime.collectCompletionActuals();
+  assert.deepEqual(reads, ["79"], "the newest completed retry is checked first");
+  await runtime.collectCompletionActuals();
+  const [a, b] = history().map(item => item.usage);
+  assert.deepEqual([a?.inputTokens, b?.inputTokens], [11, 29]);
+  assert.notEqual(a.id, b.id);
+  for (const usage of [a, b]) {
+    assert.equal(usage.sessionId, record.sessionId);
+    assert.equal(usage.cost, undefined);
+    assert.equal(usage.outputTokens, 0);
+    assert.equal(store.eventsFor(usage.id).length, 1);
+  }
+  const restart = new HermesWorktreeService(undefined, f.authority, f.database, f.digest, board, f.workers);
+  try {
+    await restart.collectCompletionActuals();
+    assert.deepEqual(reads, ["79", "78"]);
+    const view = new OverviewService({ store, runtime: {}, loadGrants: f.currentGrants,
+      loadWorktrees: () => restart.list(), loadActivity: () => f.approvals.list(), controls: {} });
+    const pane = async () => (await view.list(1, "attention")).panes[0].runtime;
+    assert.deepEqual((await pane()).usage, b);
+    board.observed.runId = "80";
+    assert.equal((await pane()).usage.metering, "unknown");
+    assert.equal(store.eventsFor(b.id).length, 1);
+    const { projectCompletionActuals, projectReports } = await import('../../packages/shell/dist/report-projection.js');
+    assert.deepEqual(projectCompletionActuals(store, ticket).actual.inputTokens, { observed: 40, covered: 2, attempts: 2 });
+    const report = projectReports(store, { collectionEnabled: true, retentionDays: 7 }, 7, new Date());
+    assert.equal(report.buckets.reduce((n, d) => n + (d.metrics.tokens ?? 0), 0), 40);
+    assert.ok(report.buckets.every(d => d.metrics.costUsd == null));
+    const cleared = projectReports(store, { collectionEnabled: true, retentionDays: 7, clearedBefore: retry.endedAt }, 7, new Date());
+    assert.ok(cleared.buckets.every(d => d.metrics.tokens === null));
+    const stored = store.workerWorktrees.findRequest(requestId);
+    assert.ok(store.workerWorktrees.advance(stored, { retention: "removed", dispatch: "settled",
+      native: { ...stored.record.native, runId: "79", status: "archived", outcome: "completed" } }));
+    board.observed = undefined;
+    assert.deepEqual((await restart.list()).find(row => row.sessionId === record.sessionId)?.usage, b,
+      "the exact verified measurement survives normal checkout cleanup");
+  } finally { restart.close(); }
+});
+
 test("Overview preference rechecks a reviewed block without mutating native work or active approval", async t => {
   const f = await fixture(t);
   const { workspaceId, board } = f;

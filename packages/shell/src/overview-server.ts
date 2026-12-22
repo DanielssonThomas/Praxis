@@ -248,10 +248,11 @@ export class OverviewService {
         };
         worker = { runtime: "codex", runId: pane.runId };
       } else if (pane.kind === "worktree") {
-        observed = { availability: "available", snapshot: pane.snapshot, usage: usageSchema.parse({
+        const usage = pane.usage?.sessionId === session.id && pane.usage.metering === "reported" ? pane.usage : usageSchema.parse({
           schemaVersion: 1, id: "usage_" + session.id, sessionId: session.id,
-          metering: "unknown", reason: "This Hermes Kanban worker does not publish metering here.",
-        }) };
+          metering: "unknown", reason: "No verified token counts are available for this worker run yet.",
+        });
+        observed = { availability: "available", snapshot: pane.snapshot, usage };
         control = {
           mode: "read_only", canTakeover: false, canGuide: false, canReturn: false, guidance: "none",
           unavailableReason: "Hermes Kanban owns this worker’s lifecycle.",

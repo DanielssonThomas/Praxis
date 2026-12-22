@@ -5,8 +5,8 @@ import { isAbsolute, join, resolve } from "node:path";
 import { setImmediate as yieldToHost } from "node:timers/promises";
 import { ApprovalError } from "@praxis/approvals";
 import type { ApprovalActivity, TaskDelegation } from "@praxis/approvals";
-import { contractVersion, eventIdSchema, eventSchema, sessionIdSchema, taskIdSchema, workspaceIdSchema } from "@praxis/contracts";
-import type { RuntimeSessionSnapshot, SessionId, TaskId } from "@praxis/contracts";
+import { contractVersion, eventIdSchema, eventSchema, sessionIdSchema, taskIdSchema, usageSchema, workspaceIdSchema } from "@praxis/contracts";
+import type { CompletionAttempt, RuntimeSessionSnapshot, SessionId, TaskId } from "@praxis/contracts";
 import { HermesKanban, KanbanError, ticketIntakeBody } from "@praxis/kanban";
 import type { KanbanTask, ReviewedWorkerRuntime } from "@praxis/kanban";
 import type { TicketExecutionRequest } from "@praxis/kanban/http";
@@ -77,6 +77,11 @@ class HeldJiraRefusal extends ApprovalError {
 }
 
 const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+type PendingMeasurement = {
+  item: Stored; id: string; attempt: CompletionAttempt & { endedAt: string }; last: number;
+};
+const workerUsageId = (record: Allocation, run: { runId: string; startedAt: string; endedAt?: string }) =>
+  "usage_kanban_" + fingerprint([record.board, record.native?.taskId, record.sessionId, run.runId, run.startedAt, run.endedAt]);
 class ScopeChanged extends ApprovalError {}
 class PlanRefusal extends ScopeChanged {
   constructor(message: string) { super("invalidated", message); }
@@ -223,16 +228,23 @@ export class HermesWorktreeService implements TaskDelegation {
     else this.store.close();
   }
 
+  private readonly lastMeterCheck = new Map<string, { allocationId: string; at: number }>();
+
   /** Headless accounting only: no dispatch, verification or checkout cleanup. */
   async collectCompletionActuals() {
     const candidates = this.lifecycle.list().filter(({ record }) => record.native && record.board === this.board.worktreeBoard);
     const batchSize = 8;
+    const pending: PendingMeasurement[] = [];
+    const allocations = new Set(candidates.map(({ record }) => record.id));
+    const retryBefore = Date.now() - 60_000;
+    let remaining = batchSize;
     for (let offset = 0; offset < candidates.length; offset += batchSize) {
       if (offset > 0) await yieldToHost();
       if (this.closing) return;
       const batch = candidates.slice(offset, offset + batchSize);
       const observations = this.board.observePreparedWorktrees(batch.map(({ record }) => scope(record)));
-      for (const { record } of batch) {
+      for (const item of batch) {
+        const { record } = item;
         let observed = observations.get(record.id);
         // The native reader can return a partial batch after its own time limit.
         if (!observed && batch.length > 1) {
@@ -241,12 +253,80 @@ export class HermesWorktreeService implements TaskDelegation {
           observed = this.board.observePreparedWorktrees([scope(record)]).get(record.id);
         }
         if (!observed?.board || observed.taskId !== record.native?.taskId || record.board !== this.board.worktreeBoard) continue;
+        let next: PendingMeasurement | undefined;
         for (const { heartbeatAt: _heartbeat, ...interval } of observed.attempts ?? []) {
-          this.store.completionActuals.observe({ schemaVersion: 1, runtime: "hermes", taskId: record.taskId, sessionId: record.sessionId,
-            ticket: { board: observed.board, cardId: observed.taskId }, attemptId: interval.runId, ...interval });
+          if (!remaining) {
+            await yieldToHost();
+            if (this.closing) return;
+            remaining = batchSize;
+          }
+          remaining--;
+          const attempt: CompletionAttempt = { schemaVersion: 1, runtime: "hermes", taskId: record.taskId, sessionId: record.sessionId,
+            ticket: { board: observed.board, cardId: observed.taskId }, attemptId: interval.runId, ...interval };
+          const { endedAt } = interval;
+          if (endedAt && observed.workerSettled && !observed.activeRunId) {
+            const id = workerUsageId(record, interval);
+            const usage = this.store.getUsage(id);
+            if (usage?.metering === "reported" && usage.sessionId === record.sessionId) attempt.usage = usage;
+            if (usage) this.lastMeterCheck.delete(id);
+            else {
+              const last = this.lastMeterCheck.get(id)?.at ?? 0;
+              if ((!last || last <= retryBefore) && (!next || last <= next.last))
+                next = { item, id, attempt: { ...attempt, endedAt }, last };
+            }
+          }
+          this.store.completionActuals.observe(attempt);
         }
+        if (next) pending.push(next);
       }
     }
+    // A native scan can omit a card or some attempts even after the delay expires.
+    // Forget a miss only after measurement or removal from the local allocation list.
+    for (const [id, { allocationId }] of this.lastMeterCheck) {
+      if (!allocations.has(allocationId)) this.lastMeterCheck.delete(id);
+    }
+    // Probe at most one interval per card. Give new measurements priority over delayed
+    // sessions, then rotate through older misses without rescanning a card per retry.
+    let probes = 0;
+    for (const entry of pending.reverse().sort((a, b) => a.last - b.last)) {
+      if (probes >= batchSize) break;
+      await yieldToHost();
+      if (this.closing) return;
+      const { item: { record, revision }, id, attempt } = entry;
+      const request = delegationRequest(this.store, record.requestId);
+      const managed = request && this.managed(request);
+      if (!managed || managed.workspaceId !== record.source.workspaceId || managed.taskId !== record.taskId ||
+          managed.sessionId !== record.sessionId || managed.profile.name !== record.assignee ||
+          !this.workers?.matches(managed.profile) || record.board !== this.board.worktreeBoard ||
+          this.lifecycle.find(record.id)?.revision !== revision) continue;
+      probes++;
+      const counts = this.board.workerUsage?.(scope(record), attempt);
+      this.lastMeterCheck.delete(id);
+      if (!counts) {
+        this.lastMeterCheck.set(id, { allocationId: record.id, at: Date.now() });
+        continue;
+      }
+      const usage = usageSchema.parse({ schemaVersion: 1, id, sessionId: record.sessionId, metering: "reported", ...counts });
+      // Replaying the interval repairs an interrupted second write without moving
+      // the daily receipt past a history cutoff.
+      this.store.recordUsageObservation(usage, attempt.endedAt);
+      this.store.completionActuals.observe({ ...attempt, usage });
+    }
+  }
+
+  private savedWorkerUsage(record: Allocation, live: NativeEvidence) {
+    if (!record.native || record.board !== this.board.worktreeBoard) return;
+    // Removed checkouts have no live observation. Recover only the final recorded attempt
+    // and recompute its identity before returning any previously verified measurement.
+    const run = record.retention === "removed" && record.dispatch === "settled"
+      ? this.store.completionActuals.history(record.taskId).find(item => item.runtime === "hermes" &&
+        item.sessionId === record.sessionId && item.ticket?.cardId === record.native?.taskId &&
+        item.attemptId === record.native?.runId && item.runId === item.attemptId)
+      : live?.workerSettled && !live.activeRunId && live.taskId === record.native.taskId &&
+        live.attempts?.find(item => item.runId === live.runId);
+    if (!run || !run.endedAt) return;
+    const usage = this.store.getUsage(workerUsageId(record, run));
+    return usage?.sessionId === record.sessionId && usage.metering === "reported" ? usage : undefined;
   }
 
   private parseEnrollment(taskId: TaskId, content: string) {
@@ -1809,6 +1889,9 @@ export class HermesWorktreeService implements TaskDelegation {
         if (this.store.workspaces.snapshot().selected?.id !== prior.source.workspaceId ||
             this.lifecycle.find(record.id)?.revision !== observed.revision) continue;
       }
+      const usage = managed && managed.workspaceId === record.source.workspaceId && managed.taskId === record.taskId &&
+        managed.sessionId === record.sessionId && managed.profile.name === record.assignee
+        ? this.savedWorkerUsage(record, nativeReceipt) : undefined;
       const retired = this.lifecycle.workload(record, nativeReceipt) === "history";
       const stopped = nativeReceipt?.runId && nativeReceipt.workerSettled && this.stops.confirmedStop(record, nativeReceipt.runId);
       const stopPending = Boolean(record.adoption && nativeReceipt?.activeRunId &&
@@ -1818,7 +1901,7 @@ export class HermesWorktreeService implements TaskDelegation {
         ? { view: "attention" as const, reason: "Checkout ownership is unverified. Reconnect and inspect the original approval." }
         : preparedView(record, nativeReceipt, { retired, stopped: Boolean(stopped), stopPending });
       rows.push({ taskId: record.taskId, sessionId: record.sessionId, snapshot: overviewSnapshot(record, nativeReceipt), retired,
-        overview, managedWorkspace: managed ? prior.source.workspaceId : undefined,
+        overview, usage, managedWorkspace: managed ? prior.source.workspaceId : undefined,
         ...(managed && { attempt: attemptObservation(record.requestId, nativeReceipt) }), worktree: {
         preparation: record.preparation, retention: record.retention, revision: record.source.revision, branch: record.branch,
         projectReadiness: record.projectReadiness,
