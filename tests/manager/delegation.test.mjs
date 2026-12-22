@@ -3208,6 +3208,37 @@ async function approveFixtureRequest(f, requestId) {
   return f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
 }
 
+test("headless accounting yields within a long retry history and defers missing counters", async t => {
+  const f = await fixture(t);
+  const { workspaceId, board, store, runtime } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
+  const { record } = store.workerWorktrees.findRequest(requestId);
+  const time = i => new Date(i * 1000).toISOString();
+  const attempts = Array.from({ length: 24 }, (_, i) => ({
+    runId: String(i + 1), startedAt: time(i * 10), endedAt: time(i * 10 + 5),
+  }));
+  board.observed = { board: "fixture", taskId: record.native.taskId, runId: "24", status: "archived",
+    workerSettled: true, release: true, attempts };
+  const reads = [];
+  board.workerUsage = (_scope, run) => { reads.push(run.runId); };
+  const history = () => store.completionActuals.history(record.taskId);
+  const turn = new Promise(resolve => setImmediate(() => resolve(history().length)));
+  await runtime.collectCompletionActuals();
+  assert.ok(await turn <= 8, "give pending host requests a turn within eight attempts");
+  assert.equal(history().length, attempts.length);
+  assert.equal(reads.length, 1, "at most one extra native read per card in one pass");
+  await runtime.collectCompletionActuals();
+  assert.equal(new Set(reads).size, 2, "try a different receipt while the first is unavailable");
+  assert.equal(reads.length, 2);
+  for (let i = 2; i < attempts.length; i++) await runtime.collectCompletionActuals();
+  assert.equal(new Set(reads).size, attempts.length, "an older attempt must not starve");
+  await runtime.collectCompletionActuals();
+  assert.equal(reads.length, attempts.length, "do not immediately retry unavailable counters");
+  assert.ok(history().every(row => !row.usage));
+});
+
 test("headless accounting meters closed worker attempts once and Overview displays only this run", async t => {
   const f = await fixture(t);
   const { workspaceId, board, store, runtime } = f;
@@ -3240,6 +3271,8 @@ test("headless accounting meters closed worker attempts once and Overview displa
   assert.deepEqual(reads, []);
   f.workers.matches = matches;
   await runtime.collectCompletionActuals();
+  assert.deepEqual(reads, ["79"], "the newest completed retry is checked first");
+  await runtime.collectCompletionActuals();
   const [a, b] = history().map(item => item.usage);
   assert.deepEqual([a?.inputTokens, b?.inputTokens], [11, 29]);
   assert.notEqual(a.id, b.id);
@@ -3252,7 +3285,7 @@ test("headless accounting meters closed worker attempts once and Overview displa
   const restart = new HermesWorktreeService(undefined, f.authority, f.database, f.digest, board, f.workers);
   try {
     await restart.collectCompletionActuals();
-    assert.deepEqual(reads, ["78", "79"]);
+    assert.deepEqual(reads, ["79", "78"]);
     const view = new OverviewService({ store, runtime: {}, loadGrants: f.currentGrants,
       loadWorktrees: () => restart.list(), loadActivity: () => f.approvals.list(), controls: {} });
     const pane = async () => (await view.list(1, "attention")).panes[0].runtime;
