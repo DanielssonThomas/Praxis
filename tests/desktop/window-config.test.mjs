@@ -8,6 +8,19 @@ async function config(file) {
   return JSON.parse(await readFile(new URL(file, directory), "utf8"));
 }
 
+test("installed Windows health navigation reacquires the owned window and distinguishes both links",
+  { skip: process.platform !== "win32", timeout: 15_000 }, async () => {
+    const { execFile } = await import("node:child_process");
+    const { join } = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const { promisify } = await import("node:util");
+    const powershell = join(process.env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe");
+    const fixture = fileURLToPath(new URL("../runtime/desktop/windows-health-controls.test.ps1", import.meta.url));
+    const { stdout } = await promisify(execFile)(powershell, ["-NoProfile", "-NonInteractive", "-STA", "-File", fixture],
+      { windowsHide: true, timeout: 12_000 });
+    assert.match(stdout, /Installed health control checks passed\./);
+  });
+
 test("the main window has both desktop update permissions", async () => {
   const [capability, manifest] = await Promise.all([
     config("capabilities/main.json"), readFile(new URL("build.rs", directory), "utf8"),
