@@ -22,6 +22,8 @@ $adapter = Join-Path $directory 'praxis-client.mjs'
 5. The local operator can list requests using `operate` with operation `mcp/clients`, the current outer workspace and input `{kind: "list", workspaceId}`. Match the code and exact client ID. Use `{kind: "update", workspaceId, clientId, version, grant}` to grant, edit or revoke. A grant contains `permissions`, `expiresAt` in UTC epoch milliseconds up to 30 days ahead and `maxRequests` from 1 through 1,000. Use `grant: null` to revoke permanently. Read the updated version before further edits.
 6. Reconnect to confirm the effective permissions and expiry. Changes to requested scopes return the connection to pending. Changing the owner's grant resets its request allowance and invalidates outstanding work on the old version. Use a fresh profile after revocation.
 
+If another operator resolves an open pairing request, the desktop shows **Pairing handled elsewhere**. Check the client and workspace IDs if names match. Choose **Close**. You can check the current grant under **Settings** → **Manage MCP connections**. If the identity or requested permissions changed, refresh the list and compare the new request before deciding.
+
 ## Review a connection in Praxis
 
 Open the selected workspace. For manual access, open **Settings**, choose **Manage workspaces** and unlock the workspace first. New requests open a separate permission review. If the review is deferred, open **Settings → Manage MCP connections** and choose the client. Check the pairing code against the client and expand the IDs to confirm the workspace. A client chooses its own name.

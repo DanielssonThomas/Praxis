@@ -186,6 +186,78 @@ test("cancel leaves no grant and the operator can edit and revoke another client
   assert.deepEqual(await page.evaluate(() => window.state.decisions.map(d => d.grant?.permissions ?? null)), [null, ["read"], null]);
 });
 
+for (const [viewport, status] of [[narrow, "granted"], [wide, "revoked"]]) {
+  test("a pairing handled elsewhere retires the pending decision at " + viewport.width, async t => {
+    const page = await start(t, viewport, "mcp-external-" + status);
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("checkbox", { name: /pairing code matches/i }).check();
+    await dialog.getByRole("checkbox", { name: "Read", exact: true }).check();
+    const grant = dialog.getByRole("button", { name: "Grant access" });
+    await grant.focus();
+    await page.evaluate(outcome => {
+      const [first, second] = window.state.clients;
+      second.name = first.name;
+      Object.assign(first, { status: outcome, version: 2 }, outcome === "granted" &&
+        { permissions: ["read"], expiresAt: Date.now() + 60000, maxRequests: 1 });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, status);
+    await grant.waitFor({ state: "hidden" });
+    const text = await dialog.innerText();
+    assert.match(text, /pairing.*handled elsewhere/i);
+    assert.match(text, status === "granted" ? /access was granted/i : /access (is|was) revoked/i);
+    assert.match(text, /no further action/i);
+    assert.doesNotMatch(text, /review again|refresh connections|914dcde1|5678abcd/i);
+    assert.equal(await dialog.getByRole("button").count(), 1);
+    assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth && document.activeElement === el.querySelector("h1")));
+    await capture(page, "client-external-" + status);
+    const details = dialog.locator("details");
+    await details.locator("summary").press("Enter");
+    assert.match(await details.innerText(), /000000000001/);
+    assert.doesNotMatch(await details.innerText(), /000000000002|914dcde1|5678abcd/);
+    if (status === "granted") {
+      await page.evaluate(() => {
+        Object.assign(window.state.clients[0], { status: "revoked", version: 3, permissions: [], expiresAt: 0 });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await dialog.getByText(/access (is|was) revoked/i).waitFor();
+      assert.doesNotMatch(await dialog.innerText(), /access was granted|914dcde1|5678abcd/i);
+    }
+    await dialog.getByRole("button", { name: "Close", exact: true }).press("Enter");
+    await dialog.waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: "Manage MCP connections" }).press("Enter");
+    await dialog.getByText(/Revoked/).first().waitFor();
+    assert.doesNotMatch(await dialog.innerText(), /handled elsewhere/i);
+    assert.equal(await page.evaluate(() => window.state.decisions.length), 0);
+  });
+}
+
+for (const reason of ["missing", "scope", "workspace", "requested again", "stale version", "mismatched code", "duplicate ID"]) {
+  test("pairing review with " + reason + " never implies an outside decision", async t => {
+    const page = await start(t, narrow, "mcp-pair-change-" + reason.replace(" ", "-"));
+    const dialog = page.getByRole("dialog");
+    const grant = dialog.getByRole("button", { name: "Grant access" });
+    await grant.waitFor();
+    await page.evaluate(change => {
+      const [first, second] = window.state.clients;
+      second.name = first.name;
+      first.status = "granted";
+      first.version++;
+      if (change === "missing") window.state.clients.shift();
+      if (change === "scope") first.requested = ["admin"];
+      if (change === "workspace") window.state.selected.id = "workspace_new";
+      if (change === "requested again") first.status = "pending";
+      if (change === "stale version") first.version--;
+      if (change === "mismatched code") first.code = "22223333";
+      if (change === "duplicate ID") second.id = first.id;
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, reason);
+    await grant.waitFor({ state: "hidden" });
+    assert.match(await dialog.innerText(), /cannot verify|changed.*review again/i);
+    assert.doesNotMatch(await dialog.innerText(), /handled elsewhere|access was granted|914dcde1|5678abcd/i);
+    assert.equal(await page.evaluate(() => window.state.decisions.length), 0);
+  });
+}
+
 test("reconnect stays quiet and a stale grant requires a fresh review", async t => {
   const page = await start(t, wide, "mcp-stale", { existing: true, conflict: true });
   await page.getByRole("button", { name: "Manage MCP connections" }).click();
