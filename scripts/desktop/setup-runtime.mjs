@@ -27,7 +27,7 @@ import { ownsSharedCodexProfile, sharedCodexProfileDirectory } from "./setup-sha
 import { managedManagerActivation } from "./manager-activation.mjs";
 import { checkGateways, gatewayRecovery } from "./setup-gateway-recovery.mjs";
 import { readNativeTurn } from "./setup-manager-receipt.mjs";
-import { managedMcpPackage, observeManagedMcp, readManagedWorkerCatalog, recoverIdleManagedMcp, waitForManagedMcp, withManagedMcpStartup } from "./setup-mcp.mjs";
+import { managedMcpPackage, observeManagedMcp, readManagedWorkerCatalog, refreshGatewayCatalog, recoverIdleManagedMcp, waitForManagedMcp, withManagedMcpStartup } from "./setup-mcp.mjs";
 
 const managerPrincipal = "principal_praxis_manager";
 const workerPrincipal = "principal_praxis_worker";
@@ -482,10 +482,24 @@ export async function restoreDesktopConnection(root, mirrorChanges, onUpgrade) {
   const serviceStartup = restoreService().catch(() => false).finally(() => { starting = false; });
   if (upgrading) await serviceStartup;
   let managerGateway, gatewayFailure;
+  const refreshable = Boolean(sharedOwner && activation && guarded && mcpPackage && dispatcherPlacement.dedicated &&
+    !activating && !dispatcherPlacement.pending);
+  let refresh = refreshable ? "pending" : upgrading ? "unverified" : undefined;
   // These detached services can serve ongoing Hermes work after the window closes.
   void (async () => {
-    if (!await serviceStartup) return;
-    if (activating || desktopDispatcherPlacement(root, state).pending) return;
+    if (!await serviceStartup || activating || desktopDispatcherPlacement(root, state).pending) {
+      if (refreshable) refresh = "unverified";
+      return;
+    }
+    if (refreshable) {
+      refresh = await refreshGatewayCatalog({ activation, build: mcpPackage.build, observe: observeMcp, verify: async () => {
+        const placement = desktopDispatcherPlacement(root, state);
+        return !placement.pending && placement.dedicated && !activation.pending() &&
+          !await readLocalFile(profileConnectionReceipt(root)) && await verifiedStartup();
+      } });
+    }
+    // Never let an ordinary startup race a parked Manager or discard a partial handoff.
+    if (activation?.catalogInFlight()) return;
     const home = (profile, dedicated) => sharedCodex ? sharedCodexProfileDirectory(state, profile) : dedicated;
     const kanbanHome = managerHome(root);
     const startup = { releaseRoot, verify() {
@@ -598,6 +612,7 @@ export async function restoreDesktopConnection(root, mirrorChanges, onUpgrade) {
       const current = activation ? await readConnection(root).catch(() => undefined) : state;
       return readManagedWorkerCatalog({
         workspaceId, endpoint: current && mcpEndpoint(current), credential: current?.manager.mcp,
+        refresh,
         observe: async () => {
           if (!current || activation?.pending() ||
               JSON.stringify(await readConnection(root)) !== JSON.stringify(current)) return { state: "blocked" };
@@ -606,6 +621,7 @@ export async function restoreDesktopConnection(root, mirrorChanges, onUpgrade) {
       });
     },
     ready: async () => {
+      if (refresh === "pending" || activation?.catalogInFlight()) return false;
       if (activation?.pending()) return false;
       const current = activation ? await readConnection(root) : state;
       serviceState = current ? (await observeMcp(current)).state : "blocked";
@@ -618,6 +634,8 @@ export async function restoreDesktopConnection(root, mirrorChanges, onUpgrade) {
       return serviceState === "current";
     },
     managerRecovery() {
+      if (refresh === "pending") return "pending";
+      if (activation?.catalogInFlight()) return "reopen";
       if (activation?.pending() || desktopDispatcherPlacement(root, state).pending) return "pending";
       if (starting) return;
       if (serviceState === "current") return managerGateway?.recovery() ?? gatewayFailure;
