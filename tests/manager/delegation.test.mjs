@@ -41,7 +41,8 @@ const hash = (value) => createHash("sha256").update(value).digest("hex");
 const discoveryToken = "workspace-manager-discovery-fixture";
 
 async function fixture(t, { service = HermesWorktreeService, legacy = false, protectedWorkflow = false, application = false, workspaceChecks = false,
-  routes = managerDelegationRoutesFromEnv, reporting = true, liveReader = true, jiraAdmission, heldJiraProof, workspaceDiscovery = false, managedQuestions = false } = {}) {
+  routes = managerDelegationRoutesFromEnv, reporting = true, liveReader = true, jiraAdmission, heldJiraProof, workspaceDiscovery = false, managedQuestions = false,
+  freshConnections = false } = {}) {
   // Leave room for the nested Windows prepared worktree under the isolated runner.
   const root = await realpath(await mkdtemp(join(tmpdir(), "pm-")));
   const database = join(root, "operations.sqlite");
@@ -138,6 +139,7 @@ async function fixture(t, { service = HermesWorktreeService, legacy = false, pro
   const server = createServer(async (request, response) => {
     if (!await manager.serve(request, response)) response.writeHead(404).end();
   });
+  if (freshConnections) server.maxRequestsPerSocket = 1;
   server.listen(0, "127.0.0.1");
   const listening = once(server, "listening");
   t.after(async () => {
@@ -4403,21 +4405,31 @@ test("Overview keeps ordinary managed verification in its selected workspace", a
 });
 
 test("Manager bounds UTF-8 collaboration projection while keeping ordinary requests and active older plans", { timeout: 30_000 }, async (t) => {
-  const f = await fixture(t);
+  // Synchronous history writes can outlast an idle socket while both ends share the event loop.
+  const f = await fixture(t, { freshConnections: true });
   const active = await selectCollaboration(f);
   assert.equal((await requestRole(f, active)).status, 200);
   const ordinary = await f.request(f.payload);
   assert.equal(ordinary.status, 200);
+  const history = new Set();
   for (let index = 0; index < 20; index++) {
     const plan = collaborationPlan(f);
     const created = await f.request({ ...plan, objective: "Historical plan " + index });
+    assert.equal(created.status, 200);
     const [newest] = created.body.collaborations;
+    history.add(newest.id);
     for (let count = 0; count < 40; count++) {
       f.store.managerCollaborations.addEntry(newest.id, { kind: "message", recordedAt: new Date().toISOString(), text: "界".repeat(500) });
     }
   }
+  assert.equal(history.size, 20);
+  const stored = [...history].flatMap(id => f.store.managerCollaborations.entries(id));
+  assert.equal(stored.length, 800);
+  const limit = 1024 * 1024;
+  assert.ok(Buffer.byteLength(JSON.stringify(stored), "utf8") > limit);
   const response = await f.request({ kind: "list", workspaceId: f.workspaceId });
-  assert.ok(Buffer.byteLength(JSON.stringify(response.body), "utf8") <= 1024 * 1024);
+  assert.equal(response.status, 200);
+  assert.ok(Buffer.byteLength(JSON.stringify(response.body), "utf8") <= limit);
   assert.ok(response.body.requests.some(({ requestId }) => requestId === ordinary.body.created.requestId));
   assert.ok(response.body.collaborations.some(({ id }) => id === active.id));
 });
