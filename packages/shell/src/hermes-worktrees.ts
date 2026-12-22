@@ -176,7 +176,7 @@ function overviewSnapshot(record: Allocation, live: NativeEvidence): RuntimeSess
   }
   if ((live.status === "done" || live.status === "archived") && !live.workerSettled) {
     return { ...view, status: "unknown", output: { availability: "unavailable",
-      reason: "Hermes has a terminal card. Worker exit is awaiting confirmation." } };
+      reason: "Praxis cannot confirm worker exit. Wait and check this run again. Do not repeat the job." } };
   }
   return view;
 }

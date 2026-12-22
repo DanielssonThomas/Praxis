@@ -32,6 +32,14 @@ test("prepared workers need exact dispatch or settlement evidence to leave Needs
     assert.equal(view, "attention");
     assert.ok(reason && !reason.includes("PRIVATE"));
   }
+  for (const status of ["done", "archived"]) {
+    const card = { status, outcome: "completed", workerSettled: false };
+    const pending = classify(card, { result: { status: "complete" } });
+    assert.equal(pending.view, "attention");
+    assert.match(pending.reason, /closed the card.*worker may still be running/i);
+    assert.match(classify({ ...card, workerSettled: true }).reason, /awaiting verification/i);
+    assert.match(classify(card, { retention: "unverified" }).reason, /unverified/i);
+  }
   assert.equal(classify({ status: "blocked" }, {}, { stopped: true }).view, "history");
   assert.equal(classify(null, { retention: "removed" }, { retired: true }).view, "history");
   assert.equal(classify({ status: "done" }, {}, { retired: true }).view, "history");
