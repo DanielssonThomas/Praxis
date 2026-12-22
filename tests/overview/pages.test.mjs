@@ -85,6 +85,39 @@ function prepare(t, beforeInspect, loadCodex, controlMode = () => "read_only", l
 
 const sessionIds = (projection) => projection.panes.map(({ session }) => session.id);
 
+test("an exact lookup returns a retired worktree receipt without restoring it to the workload", async t => {
+  const rows = [];
+  const { overview, assignments, register, calls } = prepare(t, undefined, undefined, undefined, async () => rows);
+  register([]);
+  for (const [i, { taskId, sessionId }] of assignments.entries()) {
+    const retired = i !== 0;
+    rows.push({ taskId, sessionId, retired,
+      snapshot: { schemaVersion: 1, taskId, sessionId, status: retired ? "completed" : "queued",
+        output: { availability: "unavailable", reason: "fixture" } },
+      overview: { view: retired ? "history" : "active", reason: "fixture" },
+      worktree: retired ? { verification: { runId: String(i), status: "complete" },
+        projectReadiness: { application: { status: "passed", cleanup: "closed" } } } : {} });
+  }
+  const exact = taskId => overview.list(1, undefined, taskId);
+  assert.deepEqual(sessionIds(await overview.list()), [rows[0].sessionId]);
+  assert.deepEqual(sessionIds(await exact(rows[0].taskId)), [rows[0].sessionId]);
+  const last = rows.at(-1);
+  const completed = await exact(last.taskId);
+  assert.deepEqual(sessionIds(completed), [last.sessionId]);
+  assert.deepEqual(completed.page, { number: 1, count: 1 });
+  assert.equal(completed.sources.worktrees, "available");
+  assert.deepEqual(completed.panes[0].worktree, last.worktree);
+  const snapshot = last.snapshot;
+  for (const mismatch of [{ taskId: rows[0].taskId }, { sessionId: rows[0].sessionId }]) {
+    last.snapshot = { ...snapshot, ...mismatch };
+    assert.deepEqual(sessionIds(await exact(last.taskId)), [], "reject evidence for another task or session");
+  }
+  last.snapshot = snapshot;
+  assert.deepEqual(sessionIds(await exact("task_missing")), []);
+  assert.deepEqual(sessionIds(await overview.list()), [rows[0].sessionId]);
+  assert.deepEqual(calls, [], "the lookup does not inspect unrelated sessions");
+});
+
 test("Overview selects a task before paging and keeps unrelated runtime cursors", async t => {
   const { overview, calls, assignments, register } = prepare(t);
   const target = id => overview.list(1, undefined, "task_page_" + id);
@@ -198,6 +231,10 @@ test("view counts include worktree projections and honor workspace selection bef
   assert.deepEqual(history.counts, { active: 1, attention: 1, history: 1 });
   assert.deepEqual(sessionIds(history), ["session_view_tree_2"]);
   assert.equal(history.panes[0].reason, "reason 2");
+  const receipt = () => overview.list(1, undefined, rows[1].taskId);
+  assert.deepEqual(sessionIds(await receipt()), ["session_view_tree_2"]);
+  assert.deepEqual(sessionIds(await overview.list(1, undefined, rows[2].taskId)), [],
+    "an exact lookup cannot expose work in a different workspace");
   const attention = await overview.list(1, "attention");
   assert.deepEqual(sessionIds(attention), ["session_view_tree_1"]);
   switchDuringRead = true;
@@ -205,6 +242,7 @@ test("view counts include worktree projections and honor workspace selection bef
   assert.deepEqual(changed.panes, [], "a late response cannot expose a previous workspace attempt");
   assert.equal(changed.counts.attention, 0);
   assert.equal(changed.sources.worktrees, "unavailable");
+  assert.deepEqual(sessionIds(await receipt()), [], "a workspace switch hides the original receipt");
   switchDuringRead = false;
   assert.deepEqual((await overview.list(1, "active")).counts, { active: 2, attention: 0, history: 0 });
 });
