@@ -26,6 +26,70 @@ function message(db, id, sessionId, tool, time = seconds + id, role = 'tool') {
   db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?,?)').run(id, sessionId, role, time, tool, 'SECRET content path', 'SECRET arguments');
 }
 
+test('only a closed, uniquely bound worker session can supply measured tokens', async t => {
+  const { db, input } = fixture(t);
+  const { readClosedWorkerUsage } = await import('../../packages/hermes-runtime/dist/worker-telemetry.js');
+  session(db);
+  message(db, 2, 'a', 'terminal');
+  assert.equal(readClosedWorkerUsage(input), undefined, 'legacy telemetry has no usage columns');
+  db.exec(`ALTER TABLE sessions ADD COLUMN ended_at REAL;
+    ALTER TABLE sessions ADD COLUMN input_tokens INTEGER DEFAULT 0;
+    ALTER TABLE sessions ADD COLUMN output_tokens INTEGER DEFAULT 0;
+    ALTER TABLE sessions ADD COLUMN api_call_count INTEGER DEFAULT 0;
+    ALTER TABLE sessions ADD COLUMN cache_read_tokens INTEGER DEFAULT 7000;
+    UPDATE sessions SET input_tokens=48, api_call_count=1`);
+  assert.equal(readClosedWorkerUsage(input), undefined, 'open native session');
+  db.exec('UPDATE sessions SET ended_at=' + (seconds + 360));
+  assert.deepEqual(readClosedWorkerUsage(input), { inputTokens: 48, outputTokens: 0 });
+  assert.equal(readClosedWorkerUsage({ ...input, endedAt: undefined }), undefined, 'open native run');
+  assert.equal(readClosedWorkerUsage({ ...input, profile: '../worker' }), undefined);
+  assert.equal(readClosedWorkerUsage({ ...input, cwd: 'another' }), undefined);
+  for (const change of ['api_call_count=0', 'input_tokens=-1', 'input_tokens=NULL', 'output_tokens=2.5',
+    'input_tokens=9007199254740992', 'input_tokens=0', 'ended_at=1', "source='cli'"]) {
+    db.exec('UPDATE sessions SET ' + change);
+    assert.equal(readClosedWorkerUsage(input), undefined, change);
+    db.exec(`UPDATE sessions SET api_call_count=1, input_tokens=48, output_tokens=0, source='kanban', ended_at=${seconds + 360}`);
+  }
+  assert.equal(readWorkerTelemetry(input).events.length, 1);
+  db.exec(`INSERT INTO sessions(id,source,cwd,started_at) VALUES ('b','kanban','worktree',${seconds + 60.5})`);
+  assert.equal(readClosedWorkerUsage(input), undefined, 'second session during the terminal second');
+  assert.deepEqual(readClosedWorkerUsage({ ...input, endedAt: new Date((seconds + 60.1) * 1000).toISOString() }),
+    { inputTokens: 48, outputTokens: 0 });
+});
+
+test('Kanban metering requires a settled exact board attempt with no overlapping retry', async t => {
+  const { db, input } = fixture(t);
+  const { HermesKanban } = await import('@praxis/kanban');
+  const board = new HermesKanban({ home: join(input.home, 'board'), runtimeHome: input.home, executable: 'fixture' });
+  session(db);
+  db.exec(`ALTER TABLE sessions ADD COLUMN ended_at REAL;
+    ALTER TABLE sessions ADD COLUMN input_tokens INTEGER DEFAULT 45;
+    ALTER TABLE sessions ADD COLUMN output_tokens INTEGER DEFAULT 2;
+    ALTER TABLE sessions ADD COLUMN api_call_count INTEGER DEFAULT 1;
+    UPDATE sessions SET ended_at=${seconds + 145}`);
+  const scope = { key: 'one', taskId: 't_a', assignee: input.profile, path: input.cwd };
+  const run = { runId: '1', startedAt: start, endedAt: end };
+  const current = { workerSettled: true, taskId: scope.taskId, attempts: [run] };
+  board.observePreparedWorktrees = ([observed]) => {
+    assert.deepEqual(observed, scope);
+    return new Map([[scope.key, current]]);
+  };
+  assert.deepEqual(board.workerUsage(scope, run), { inputTokens: 45, outputTokens: 2 });
+  assert.equal(board.workerUsage(scope, { ...run, runId: '3' }), undefined);
+  assert.equal(board.workerUsage(scope, { ...run, endedAt: start }), undefined);
+  current.activeRunId = '2';
+  assert.equal(board.workerUsage(scope, run), undefined);
+  delete current.activeRunId;
+  current.taskId = 't_wrong';
+  assert.equal(board.workerUsage(scope, run), undefined);
+  current.taskId = scope.taskId;
+  current.workerSettled = false;
+  assert.equal(board.workerUsage(scope, run), undefined);
+  current.workerSettled = true;
+  current.attempts.push({ runId: '2', startedAt: end, endedAt: end });
+  assert.equal(board.workerUsage(scope, run), undefined);
+});
+
 test('scopes to a unique native session and time window; redacts tool names and data', t => {
   const { db, input } = fixture(t);
   session(db); session(db, 'b', 'cli'); session(db, 'c', 'kanban', 'other');

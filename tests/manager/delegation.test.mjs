@@ -3208,6 +3208,74 @@ async function approveFixtureRequest(f, requestId) {
   return f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
 }
 
+test("headless accounting meters closed worker attempts once and Overview displays only this run", async t => {
+  const f = await fixture(t);
+  const { workspaceId, board, store, runtime } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
+  const { record } = store.workerWorktrees.findRequest(requestId);
+  const ticket = { board: "fixture", cardId: record.native.taskId };
+  const base = Math.floor(Date.now() / 1000) - 300;
+  const time = seconds => new Date((base + seconds) * 1000).toISOString();
+  const first = { runId: "78", startedAt: time(100), endedAt: time(110) };
+  const retry = { runId: "79", startedAt: time(130), endedAt: time(150) };
+  board.observed = { board: ticket.board, taskId: ticket.cardId, runId: "79", status: "blocked", outcome: "failed",
+    workerSettled: false, release: false, attempts: [first, retry] };
+  const reads = [];
+  board.workerUsage = (scope, run) => {
+    assert.equal(scope.path, record.path);
+    assert.equal(scope.assignee, f.profile.name);
+    reads.push(run.runId);
+    return { inputTokens: run.runId === "78" ? 11 : 29, outputTokens: 0 };
+  };
+  const history = () => store.completionActuals.history(ticket);
+  await runtime.collectCompletionActuals();
+  assert.equal(history().length, 2);
+  assert.deepEqual(reads, []);
+  board.observed.workerSettled = true;
+  const matches = f.workers.matches;
+  f.workers.matches = () => false;
+  await runtime.collectCompletionActuals();
+  assert.deepEqual(reads, []);
+  f.workers.matches = matches;
+  await runtime.collectCompletionActuals();
+  const [a, b] = history().map(item => item.usage);
+  assert.deepEqual([a?.inputTokens, b?.inputTokens], [11, 29]);
+  assert.notEqual(a.id, b.id);
+  for (const usage of [a, b]) {
+    assert.equal(usage.sessionId, record.sessionId);
+    assert.equal(usage.cost, undefined);
+    assert.equal(usage.outputTokens, 0);
+    assert.equal(store.eventsFor(usage.id).length, 1);
+  }
+  const restart = new HermesWorktreeService(undefined, f.authority, f.database, f.digest, board, f.workers);
+  try {
+    await restart.collectCompletionActuals();
+    assert.deepEqual(reads, ["78", "79"]);
+    const view = new OverviewService({ store, runtime: {}, loadGrants: f.currentGrants,
+      loadWorktrees: () => restart.list(), loadActivity: () => f.approvals.list(), controls: {} });
+    const pane = async () => (await view.list(1, "attention")).panes[0].runtime;
+    assert.deepEqual((await pane()).usage, b);
+    board.observed.runId = "80";
+    assert.equal((await pane()).usage.metering, "unknown");
+    assert.equal(store.eventsFor(b.id).length, 1);
+    const { projectCompletionActuals, projectReports } = await import('../../packages/shell/dist/report-projection.js');
+    assert.deepEqual(projectCompletionActuals(store, ticket).actual.inputTokens, { observed: 40, covered: 2, attempts: 2 });
+    const report = projectReports(store, { collectionEnabled: true, retentionDays: 7 }, 7, new Date());
+    assert.equal(report.buckets.reduce((n, d) => n + (d.metrics.tokens ?? 0), 0), 40);
+    assert.ok(report.buckets.every(d => d.metrics.costUsd == null));
+    const cleared = projectReports(store, { collectionEnabled: true, retentionDays: 7, clearedBefore: retry.endedAt }, 7, new Date());
+    assert.ok(cleared.buckets.every(d => d.metrics.tokens === null));
+    const stored = store.workerWorktrees.findRequest(requestId);
+    assert.ok(store.workerWorktrees.advance(stored, { retention: "removed", dispatch: "settled",
+      native: { ...stored.record.native, runId: "79", status: "archived", outcome: "completed" } }));
+    board.observed = undefined;
+    assert.deepEqual((await restart.list()).find(row => row.sessionId === record.sessionId)?.usage, b,
+      "the exact verified measurement survives normal checkout cleanup");
+  } finally { restart.close(); }
+});
+
 test("Overview preference rechecks a reviewed block without mutating native work or active approval", async t => {
   const f = await fixture(t);
   const { workspaceId, board } = f;

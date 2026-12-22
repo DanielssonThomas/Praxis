@@ -13,7 +13,11 @@ Chart.js shows 7, 30 or 90 days up to the selected retention limit. Days use UTC
 | Reported tokens and reported USD cost | `usage.observed` references to immutable usage records, counted once per usage ID. Token totals require both input and output values on the record. Costs use reported USD amounts. Unknown values are gaps, with explicitly measured zero retained. |
 | Operator interventions | First human approve or deny `action.decision` per request. |
 
-Opening an authorized Overview records available usage from settled Hermes runs. Reports groups those records by the UTC day of their first saved observation. Runs without an observed measurement leave gaps in the chart. The adapter currently reports input and output tokens when Hermes supplies them.
+For Hermes API sessions, opening an authorized Overview records available usage from settled runs. Reports groups those measurements by the UTC day of their first saved observation.
+
+For managed Hermes Kanban workers, Praxis checks for measurements in the background, including while Overview is closed. Open **Overview** and select an attempt to see the last run’s verified input and output tokens. **Reports** groups these measurements by the UTC day the native run ended. A delayed result or restart cannot put an older run back into a cleared period. Each retry has its own measurement.
+
+Praxis waits for confirmed worker exit and a single closed native session matching that profile, checkout and run interval. The session can finish after the board records completion. Praxis uses the runtime’s input and output counters without adding separate cache totals or estimating a price. It leaves gaps when evidence is missing, two attempts might share a session, or all counters still have their default zero values. A measured zero alongside a reported count is preserved. These numbers cover the worker session, excluding separate Manager turns.
 
 Native board issue links verify issue identity. Production PR and ticket-lifecycle ingestion still needs source integration. The deterministic Reports fixture and the live Overview fixture both use the same app and database as the running view.
 
