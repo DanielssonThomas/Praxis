@@ -530,12 +530,24 @@ export function createServer(require, open = connectDesktop) {
       if (!result.created) throw new Failure('Missing receipt. Inspect workers before retrying.');
       return result.created;
     });
-  register('operate', 'Full local operator action using the named Praxis desktop API contract. Inspect a request with activity/inspect {requestId} before activity/decision {requestId,approvalId,decision: approve or deny}. For task.delegate include returnAfterAcceptance:true to follow preparation without waiting for dispatch. Read activity/inspect again with the original requestId until settled. Confirm the exact scope. Never retry a write blindly. Supply null workspaceId only when no workspace is selected.',
+  function checkManagerScope(input) {
+    const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
+    if (Object.hasOwn(input, 'intent') || /^\/(?:init|praxis[-_]workspace[-_]init)(?:\s|$)/i.test(prompt)) {
+      if (prompt.toLowerCase() !== '/init' || !input.workspaceId ||
+          !['initial', 'refresh'].includes(input.intent) || Object.hasOwn(input, 'returnAfterAcceptance'))
+        throw new Failure('For explicit initialization, send /init with matching input.workspaceId and intent (initial or refresh). Omit returnAfterAcceptance. For a regular prompt omit intent and input.workspaceId.');
+    } else if (Object.hasOwn(input, 'workspaceId')) {
+      throw new Failure('For a regular prompt, remove input.workspaceId. Keep the outer workspaceId and send prompt and turnId inside input.');
+    }
+  }
+
+  register('operate', 'Full local operator action using the named Praxis desktop API contract. For manager/turn keep workspaceId outside input and send {prompt, turnId}. Only explicit /init also needs input.workspaceId and intent (initial or refresh). Inspect a request with activity/inspect {requestId} before activity/decision {requestId,approvalId,decision: approve or deny}. For task.delegate include returnAfterAcceptance:true to follow preparation without waiting for dispatch. Read activity/inspect again with the original requestId until settled. Confirm the exact scope. Never retry a write blindly. Supply null workspaceId only when no workspace is selected.',
     { operation: z.enum(writes), workspaceId: workspaceId.nullable(), input: object, generation: z.string().optional(),
       idempotencyKey: z.string().optional(), ...pagination }, false, async (request, args) => {
       await check(request, args.workspaceId);
       if (Object.hasOwn(args.input, 'workspaceId') && args.input.workspaceId !== args.workspaceId)
         throw new Failure('Request workspace does not match the reviewed selection.');
+      if (args.operation === 'manager/turn') checkManagerScope(args.input);
       const result = await request(args.operation, args.input, args);
       return page(result, args.offset, args.limit);
     });
