@@ -50,19 +50,63 @@ async function disposable(t) {
   return { base, workspace, cache };
 }
 
-async function fixture(t, tool) {
-  const { base, workspace, cache } = await disposable(t);
-  const packageRoot = join(base, "package");
-  const profile = join(base, "profile");
-  await Promise.all([mkdir(packageRoot), mkdir(profile)]);
-  const options = { cwd: packageRoot, env: preparationEnvironment(packageRoot, workspace, profile), windowsHide: true, timeout: 15_000 };
-  const manifest = { name: dependency, version, scripts: { install: "node lifecycle.cjs" } };
+test("preparation fixtures pack once but own their lock, registry and download count", { timeout: 35_000 }, async t => {
+  const fixtures = await Promise.all([fixture(t, "npm"), fixture(t, "npm")]);
+  const [first, second] = fixtures;
+  assert.notEqual(first.workspace, second.workspace);
+  assert.notEqual(first.cache, second.cache);
+  const archives = await Promise.all(fixtures.map(async ({ base }) => {
+    const file = join(base, "package", `${dependency}-${version}.tgz`);
+    return lstat(file).then(item => item.isFile(), error => {
+      if (error.code !== "ENOENT") throw error;
+      return false;
+    });
+  }));
+  assert.ok(archives.filter(Boolean).length <= 1, "Only one fixture should have to pack the dependency");
+  const urls = fixtures.map(({ lock, npmrc }) => {
+    const { resolved, integrity } = JSON.parse(lock).packages["node_modules/" + dependency];
+    assert.equal(resolved, new URL(tarballPath, npmrc.split("\n")[0].slice("registry=".length)).href);
+    assert.equal(new URL(resolved).hostname, "127.0.0.1");
+    return { resolved, integrity };
+  });
+  assert.notEqual(urls[0].resolved, urls[1].resolved);
+  assert.deepEqual(fixtures.map(item => item.count()), [0, 0]);
+  for (const [index, { resolved, integrity }] of urls.entries()) {
+    const response = await fetch(resolved, { signal: t.signal });
+    assert.equal(response.status, 200);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    assert.equal(integrity, "sha512-" + createHash("sha512").update(bytes).digest("base64"));
+    assert.deepEqual(fixtures.map(item => item.count()), [1, index]);
+  }
+  assert.equal(urls[0].integrity, urls[1].integrity);
+});
+
+const manifest = { name: dependency, version, scripts: { install: "node lifecycle.cjs" } };
+let packed;
+
+async function packDependency(packageRoot, workspace, options) {
+  await mkdir(packageRoot);
   await writeFile(join(packageRoot, "package.json"), JSON.stringify(manifest));
   await writeFile(join(packageRoot, "lifecycle.cjs"), 'require("node:fs").writeFileSync("ready.txt", "fixture lifecycle");\n');
   const npm = await findManager("npm", packageRoot, workspace);
   assert.ok(npm, "Use the pinned Node distribution with bundled npm");
   await execute(process.execPath, [npm, "pack", "--ignore-scripts"], options);
-  const artifact = await readFile(join(packageRoot, `${dependency}-${version}.tgz`));
+  return readFile(join(packageRoot, `${dependency}-${version}.tgz`));
+}
+
+async function fixture(t, tool) {
+  const { base, workspace, cache } = await disposable(t);
+  const packageRoot = join(base, "package");
+  const profile = join(base, "profile");
+  await mkdir(profile);
+  const options = { cwd: packageRoot, env: preparationEnvironment(packageRoot, workspace, profile), windowsHide: true, timeout: 15_000 };
+  // Only the identical tarball bytes outlive the first fixture. Keep each
+  // registry, generated lockfile, download count and install independent.
+  packed ??= packDependency(packageRoot, workspace, options).catch(error => {
+    packed = undefined;
+    throw error;
+  });
+  const artifact = await packed;
   let origin;
   let downloads = 0;
   const registry = createServer((request, response) => {
