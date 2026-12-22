@@ -77,6 +77,14 @@ test('all registered desktop, operator and scoped operations have an inventory c
   assert.deepEqual([...paths].filter(path => !mapped.has(path)), [], 'Unclassified host routes');
 });
 
+test('the Windows operator quick reference lists each discovered tool exactly once', async t => {
+  const { operator } = await registry(t);
+  const section = read('docs/mcp/README.md').split('## Codex operator connection on Windows')[1]?.split(/^## /m)[0];
+  assert.ok(section, 'Missing the Windows operator setup guide');
+  const tools = names(section, /^\|\s*`([^`]+)`\s*\|/gm);
+  assert.deepEqual(tools.sort(), operator.sort(), 'Refresh the Windows operator tool table');
+});
+
 function listedActions(guide) {
   const table = guide.split('## Actions and outcomes')[1].split('###')[0];
   return table.split(/\r?\n/).filter(row => row.startsWith('| '))
