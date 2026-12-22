@@ -2,7 +2,18 @@
   @let copy = info[request.action];
   <aside aria-label="Desktop request" [attr.aria-busy]="review.busy()">
     <div>
-      <span class="context">MCP request · {{ request.actor === "operator" ? "Local operator" : request.actor }} · {{ request.submissionId.slice(0, 8) }}</span>
+      <span class="context">
+        @if (request.actor === "operator") {
+          MCP request · Local operator · {{ request.submissionId.slice(0, 8) }}
+        } @else {
+          @if (request.requester; as client) {
+            Paired client “{{ client.name }}” · ID {{ client.reference }}
+          } @else {
+            Paired client · ID {{ request.actor }}
+          }
+          · Request {{ request.submissionId.slice(0, 8) }}
+        }
+      </span>
       <strong>{{ copy[0] }}</strong>
       @if (inspection(); as current) {
         @if (current.target; as target) {
