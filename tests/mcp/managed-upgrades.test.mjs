@@ -491,11 +491,13 @@ test("an idle handoff tolerates a short writer but never retires through a held 
   const path = join(root, "operations.sqlite");
   new OperationalStore(path).close();
   const competing = new DatabaseSync(path, { timeout: 0 });
+  competing.exec("CREATE TABLE handoff_fixture (value INTEGER)");
   const writer = new Worker(`
     const { parentPort, workerData } = require("node:worker_threads");
     const { DatabaseSync } = require("node:sqlite");
-    const db = new DatabaseSync(workerData);
-    db.exec("BEGIN IMMEDIATE");
+    // Match OperationalStore so a transient reader cannot abort the fixture's commit.
+    const db = new DatabaseSync(workerData, { timeout: 5_000 });
+    db.exec("BEGIN IMMEDIATE; INSERT INTO handoff_fixture VALUES (1)");
     parentPort.once("message", () => setTimeout(() => { db.exec("COMMIT"); db.close(); }, 100));
     parentPort.postMessage("locked");
   `, { eval: true, workerData: path });
@@ -517,8 +519,12 @@ test("an idle handoff tolerates a short writer but never retires through a held 
   };
   await once(writer, "message");
   assert.equal(fenceIdleManagedMcpOperations(path), undefined, "a probe must still yield immediately");
+  const exited = once(writer, "exit");
   writer.postMessage("release");
-  assert.equal(await fenceIdleManagedMcpOperations(path, handoff), true);
+  const retired = await fenceIdleManagedMcpOperations(path, handoff);
+  assert.deepEqual(await exited, [0]);
+  assert.equal(competing.prepare("SELECT value FROM handoff_fixture").get()?.value, 1);
+  assert.equal(retired, true);
   competing.exec("BEGIN IMMEDIATE");
   try { assert.equal(await fenceIdleManagedMcpOperations(path, handoff), false); }
   finally { competing.exec("ROLLBACK"); }
