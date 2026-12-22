@@ -143,7 +143,8 @@ test('disposable Hermes board retains one held card during recovery', {skip:!pro
     assert.equal(db.prepare('SELECT status FROM tasks').get().status,'blocked');
   } finally { db.close(); }
 });
-test('operator intake rejects dispatch instructions rather than passing the request through', async (t) => {
+
+async function intakeHost(t) {
   const dir = temp();
   const token = 'fixture-token-'.repeat(4);
 
@@ -157,6 +158,56 @@ test('operator intake rejects dispatch instructions rather than passing the requ
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(async () => { await new Promise(resolve => server.close(resolve)); routes.close(); rmSync(dir,{recursive:true,force:true}); });
   const origin = `http://127.0.0.1:${server.address().port}`;
+  return { dir, origin, token };
+}
+
+test('operator recovery accepts the exact intake identifier and never resubmits a held card', async t => {
+  const { dir, origin, token } = await intakeHost(t);
+  const post = (body, route = 'intake-recovery') => fetch(origin + '/api/kanban/' + route, {
+    method: 'POST', headers: { origin, authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const workspaceId = 'workspace_' + 'w'.repeat(128);
+  const store = new OperationalStore(join(dir, 'state.db'));
+  try {
+    const selected = { name: 'Selected', root: dir, kind: 'personal', mode: 'existing' };
+    store.workspaces.register(store.workspaces.beginPreparation(selected), { ...selected, id: workspaceId,
+      schemaVersion: 1, onboarding: { discovery: 'ready', managerInit: 'skipped' } });
+  } finally { store.close(); }
+  const cards = new Map();
+  const create = t.mock.method(HermesKanban.prototype, 'createHeld', async (key, title) => {
+    const nativeId = 't_' + cards.size.toString(16).padStart(8, '0');
+    cards.set(key, { nativeId, status: 'blocked', assignee: null, started: false, task: { id: 'task_' + cards.size, title } });
+    return nativeId;
+  });
+  t.mock.method(HermesKanban.prototype, 'readIntake', key => cards.get(key));
+  const ids = ['release-check.1', 'A', 'a_' + 'b'.repeat(126), '88d9927a-18b5-485a-ae06-25b8c5577ef4'];
+  for (const requestId of ids) {
+    const title = 'Held card', requirements = 'Keep held';
+    const response = await post({ workspaceId, requestId, title, requirements }, 'intake');
+    assert.equal(response.status, 200);
+    const saved = await response.json();
+    assert.equal(saved.status, 'saved');
+    const digest = createHash('sha256').update(JSON.stringify([workspaceId, requestId, title, requirements])).digest('hex');
+    const identity = { action: 'recover', workspaceId, requestId, digest };
+    const recovered = await post(identity);
+    assert.equal(recovered.status, 200, requestId);
+    assert.deepEqual(await recovered.json(), saved);
+    for (const change of [{ workspaceId: 'workspace_other' }, { requestId: 'other' }, { digest: '0'.repeat(64) }]) {
+      assert.equal((await post({ ...identity, ...change })).status, 403);
+    }
+    assert.equal((await post({ ...identity, workspaceId: workspaceId + 'x' })).status, 400);
+    assert.equal((await post({ ...identity, dispatch: true })).status, 400);
+  }
+  for (const requestId of ['', '_start', 'bad id', 'a/b', 'a'.repeat(129)]) {
+    assert.equal((await post({ action: 'recover', workspaceId, requestId, digest: '0'.repeat(64) })).status, 400);
+  }
+  assert.equal(cards.size, ids.length);
+  assert.equal(create.mock.callCount(), ids.length);
+});
+
+test('operator intake rejects dispatch instructions rather than passing the request through', async (t) => {
+  const { origin, token } = await intakeHost(t);
   const post = credential => fetch(origin + '/api/kanban/intake', { method:'POST', headers: { origin, authorization:`Bearer ${credential}`, 'content-type':'application/json' },
     body:JSON.stringify({ workspaceId:'workspace_local', requestId:'click1', title:'Example', requirements:'Keep held', dispatch:true }) });
   assert.equal((await post(token)).status,400);
