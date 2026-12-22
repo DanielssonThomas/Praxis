@@ -143,6 +143,8 @@ On Windows, Praxis requests uncompressed storage for a new, empty `node_modules`
 
 Name an existing application verification script under `praxisPreparation.verify` in `package.json`. Optionally declare `praxisPreparation.browsers` as a list of the project's installed Playwright browsers (`chromium`, `firefox`, or `webkit`). Praxis prepares and launches those browsers using the compatible cache, records that compatibility, and supplies the worker-local browser path in its brief.
 
+On Windows, Praxis requests uncompressed storage for each new private download directory. Existing files and the workspace compression setting stay unchanged. When a compatible Playwright download is already available, Praxis launches the browsers from a private copy and moves that verified directory into the empty checkout location. A cross-volume transfer still uses a separate copy. If preparation stops, inspect the original approval before requesting a fresh checkout.
+
 After the exact Hermes run is archived and releases its worker, Praxis can remove the worker-local Playwright downloads once the application lease closes. Praxis matches the copy to the published compatible download entry before removing each file. The shared copy and checkout evidence stay available. A changed, tracked or redirected browser directory is retained. Restart Praxis to retry interrupted cleanup against the remaining files.
 ### Owned application checks
 

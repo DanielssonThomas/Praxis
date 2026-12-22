@@ -1,7 +1,7 @@
-import { cp, lstat, realpath, writeFile } from "node:fs/promises";
+import { cp, lstat, open, realpath, rename } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { isWithin, readGitMetadata, rejectRedirects } from "../git-layout.js";
+import { gitDirectoryAnchor, isWithin, readGitMetadata, rejectRedirects } from "../git-layout.js";
 import { cacheKey, removeManagedRegistration, validateCacheTree, withDownloadStore } from "./cache.js";
 import { runTool, runtimeLibc } from "./tools.js";
 
@@ -65,22 +65,60 @@ export async function prepareBrowsers(checkout: string, workspaceCache: string, 
   const plan = await browserPlan(checkout, browsers, headlessChromium);
   if (!plan) return false;
   const { cli, key, included } = plan;
-  return withDownloadStore(workspaceCache, key, async (downloads) => {
+  const target = join(checkout, workerBrowserDirectory);
+  const installed = await withDownloadStore(workspaceCache, key, async (downloads, _staging, mode) => {
+    const privateCopy = process.platform === "win32" && mode === "warm";
+    const anchor = privateCopy ? await gitDirectoryAnchor(downloads) : null;
+    if (privateCopy && !anchor) return false;
     const env = { ...environment, PLAYWRIGHT_BROWSERS_PATH: downloads, PLAYWRIGHT_SKIP_BROWSER_GC: "1" };
     await authorize();
     if (!(await runTool(cli, ["install", ...(headlessChromium ? ["--only-shell"] : []), ...included], checkout, env, budget())).ok) return false;
     await authorize();
     if (!(await runTool("-e", [launch, join(dirname(cli), "index.js"), ...included], checkout, env, budget(18_000))).ok) return false;
     // Playwright's link receipts contain the location of the local client package.
+    if (anchor && await gitDirectoryAnchor(downloads) !== anchor) return false;
     await removeManagedRegistration(downloads, ".links");
-    await validateCacheTree(downloads);
     await authorize();
-    const target = join(checkout, workerBrowserDirectory);
+    if (anchor && await gitDirectoryAnchor(downloads) !== anchor) return false;
+    await validateCacheTree(downloads, { entries: 0, privateFiles: privateCopy });
     try { await lstat(target); return false; }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-    await cp(downloads, target, { recursive: true, force: false, errorOnExist: true });
-    await writeFile(join(target, browserReceipt), key, { flag: "wx" });
+    // The warm cache already produced an isolated copy. On Windows a directory
+    // rename cannot replace an existing target. Cold publication still needs its own tree.
     budget();
-    return true;
-  }, { publish: (completed) => completed, waitMs: budget(45_000) });
+    let moved = false;
+    if (anchor) {
+      await rejectRedirects(downloads);
+      if (await realpath(downloads) !== downloads || await gitDirectoryAnchor(downloads) !== anchor) return false;
+      try {
+        await rename(downloads, target);
+        moved = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+      }
+    }
+    if (!moved) await cp(downloads, target, { recursive: true, force: false, errorOnExist: true });
+    const identity = await gitDirectoryAnchor(target);
+    if (!identity || await realpath(target) !== target || (moved && identity !== anchor)) return false;
+    budget();
+    return identity;
+  }, { publish: Boolean, waitMs: budget(45_000) });
+  if (!installed) return false;
+  // Publishing a cold cache entry can take the rest of the preparation window.
+  // Leave the checkout unqualified until publication and cleanup have finished.
+  budget();
+  await authorize();
+  await rejectRedirects(target);
+  if (await realpath(target) !== target || await gitDirectoryAnchor(target) !== installed) return false;
+  budget();
+  const receipt = await open(join(target, browserReceipt), "wx");
+  try {
+    await receipt.writeFile(key);
+    budget();
+  } catch (error) {
+    // Invalidate only the file we just created, even if its path has since changed.
+    await receipt.truncate(0);
+    throw error;
+  } finally { await receipt.close(); }
+  return true;
 }
