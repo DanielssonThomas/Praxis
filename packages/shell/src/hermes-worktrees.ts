@@ -36,6 +36,7 @@ import { WorkerQuestions } from "./worker/questions.js";
 import type { ProveSharedManagerReview } from "./worker/models/review-scope.model.js";
 import { workerKnowledgeFacts } from "./project-knowledge.js";
 import { prepareProject, stoppedReadiness } from "./project-preparation/index.js";
+import { priorNpmRevisions } from "./project-preparation/npm-downloads.js";
 import { workerBrowserDirectory } from "./project-preparation/browser.js";
 import { SettledWorktreeRetention } from "./worktree-retention.js";
 import { applicationBudget, verifyWorkerApplication } from "./worker-application/index.js";
@@ -1216,6 +1217,7 @@ export class HermesWorktreeService implements TaskDelegation {
       let checkedClean = false;
       const readiness = await prepareProject({
         checkout: record.path, workspace: record.source.workspaceRoot, revision: record.source.revision, mode: plan.admission.mode,
+        previousNpmRevisions: () => priorNpmRevisions(record.source, this.lifecycle.list().map(item => item.record)),
         recordNpmInstall: (inventory) => {
           if (!state) throw uncertain();
           this.lifecycle.npmInstalls.record(record.id, state.revision, inventory);

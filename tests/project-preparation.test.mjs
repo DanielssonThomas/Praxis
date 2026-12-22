@@ -113,6 +113,138 @@ async function fixture(t, tool) {
   return { base, workspace, cache, checkout, count: () => downloads, npmrc, lockName, lock, projectManifest };
 }
 
+test("Windows gives a fresh npm tree its own compression choice and preserves existing folders", {
+  skip: process.platform !== "win32", timeout: 60_000,
+}, async t => {
+  const { workspace, checkout } = await fixture(t, "npm");
+  const bin = join(process.env.SystemRoot, "System32");
+  async function compressed(folder) {
+    const { stdout } = await execute(join(bin, "WindowsPowerShell", "v1.0", "powershell.exe"), [
+      "-NonInteractive", "-NoProfile", "-Command",
+      "(Get-Item -LiteralPath $env:PAX_TEST_FOLDER).Attributes.HasFlag([IO.FileAttributes]::Compressed)",
+    ], { windowsHide: true, env: { ...process.env, PAX_TEST_FOLDER: folder } });
+    return stdout.trim() === "True";
+  }
+  const fresh = await checkout("compressed");
+  await execute(join(bin, "compact.exe"), ["/C", "/Q", fresh], { windowsHide: true });
+  if (!await compressed(fresh)) return t.skip("No NTFS compression support in this temporary directory.");
+  const prepare = path => prepareProject({ checkout: path, workspace, mode: "compatible_downloads", revision },
+    async () => {}, () => {});
+  assert.equal((await prepare(fresh)).status, "prepared");
+  assert.equal(await compressed(fresh), true);
+  assert.equal(await compressed(join(fresh, "node_modules")), false);
+  assert.equal(await compressed(join(fresh, "node_modules", dependency)), false);
+  const existing = await checkout("already-present");
+  const root = join(existing, "node_modules");
+  await mkdir(root);
+  await execute(join(bin, "compact.exe"), ["/C", "/Q", root], { windowsHide: true });
+  assert.equal((await prepare(existing)).status, "prepared");
+  assert.equal(await compressed(root), true);
+});
+
+test("a new source revision reuses only locked npm archives and still runs its own frozen install", { timeout: 40_000 }, async t => {
+  const { workspace, checkout, count, cache, lock, lockName, npmrc } = await fixture(t, "npm");
+  const prep = async (path, rev, prior) => prepareProject({
+    checkout: path, workspace, mode: "compatible_downloads", revision: rev,
+    previousNpmRevisions: () => prior,
+  }, async () => {}, () => {});
+  const first = await checkout("first");
+  const second = await checkout("second");
+  assert.equal((await prep(first, revision, [])).status, "prepared");
+  const root = join(cache, "project-preparation-v1");
+  const original = (await readdir(root)).find(name => name.startsWith("complete-"));
+  await writeFile(join(root, original, "downloads", "private-data"), "cannot cross revisions");
+  const another = "2".repeat(40);
+  const fresh = await prep(second, another, [revision]);
+  assert.equal(fresh.status, "prepared", fresh.detail);
+  assert.equal(count(), 1, "do not fetch an identical locked archive for another source commit");
+  assert.match(fresh.phases.find(p => p.id === "downloads").detail, /1 .*archive/);
+  const published = (await readdir(root)).filter(name => name.startsWith("complete-") && name !== original);
+  assert.equal(published.length, 1, "a different source has an independent complete store");
+  await assert.rejects(lstat(join(root, published[0], "downloads", "private-data")), { code: "ENOENT" });
+  assert.deepEqual(await readFile(join(second, lockName)), lock);
+  const firstFile = join(first, "node_modules", dependency, "ready.txt");
+  const nextFile = join(second, "node_modules", dependency, "ready.txt");
+  assert.equal(await readFile(nextFile, "utf8"), "fixture lifecycle");
+  assert.notEqual((await stat(firstFile, { bigint: true })).ino, (await stat(nextFile, { bigint: true })).ino);
+  const otherLock = await checkout("changed-lock");
+  await writeFile(join(otherLock, lockName), Buffer.concat([lock, Buffer.from("\n")]));
+  assert.equal((await prep(otherLock, "3".repeat(40), [revision])).status, "prepared");
+  assert.equal(count(), 2, "a changed lock has independent downloads");
+  const config = await checkout("changed-settings", npmrc + "ignore-scripts=true\n");
+  assert.equal((await prep(config, "4".repeat(40), [revision])).status, "prepared");
+  assert.equal(count(), 3, "different npm settings cannot seed a cache");
+  await assert.rejects(lstat(join(config, "node_modules", dependency, "ready.txt")), { code: "ENOENT" });
+});
+
+test("prior npm seeds require a prepared worker on the same approved checkout", async () => {
+  const { priorNpmRevisions } = await import("../packages/shell/dist/project-preparation/npm-downloads.js");
+  const source = { workspaceId: "workspace_1", repositoryId: "repository_1", checkoutId: "checkout_1",
+    repositoryAnchor: "repo", checkoutAnchor: "checkout", checkoutRootAnchor: "root", revision };
+  const entry = (change = {}, other = {}) => ({
+    source: { ...source, revision: "a".repeat(40), ...change }, preparation: "ready",
+    projectReadiness: { status: "prepared", manager: "npm" }, ...other,
+  });
+  const denied = ["workspaceId", "checkoutId", "repositoryId", "repositoryAnchor", "checkoutAnchor", "checkoutRootAnchor"]
+    .map(field => entry({ [field]: "changed" }));
+  denied.push(entry({ revision }), entry({}, { preparation: "interrupted" }), entry({}, { projectReadiness: { status: "failed" } }),
+    entry({}, { projectReadiness: { manager: "pnpm", status: "prepared" } }));
+  assert.deepEqual(priorNpmRevisions(source, denied), []);
+  assert.deepEqual(priorNpmRevisions(source, [entry(), entry(), entry({ revision: "b".repeat(40) })]),
+    ["b".repeat(40), "a".repeat(40)]);
+});
+
+test("corrupt or redirected npm content from another commit cannot seed the private install", async t => {
+  const { seedNpmDownloads } = await import("../packages/shell/dist/project-preparation/npm-downloads.js");
+  const { base, cache } = await disposable(t);
+  const bytes = Buffer.from("locked contents");
+  const hash = createHash("sha512").update(bytes).digest();
+  const hex = hash.toString("hex");
+  const key = "a".repeat(64);
+  const lock = JSON.stringify({ packages: { "node_modules/example": {
+    resolved: "https://registry.npmjs.org/example/-/example.tgz", integrity: "sha512-" + hash.toString("base64"),
+  } } });
+  const dir = join("_cacache", "content-v2", "sha512", hex.slice(0, 2), hex.slice(2, 4));
+  const filename = hex.slice(4);
+  await withDownloadStore(cache, key, async downloads => {
+    await mkdir(join(downloads, dir), { recursive: true });
+    await writeFile(join(downloads, dir, filename), "incorrect contents");
+  });
+  const target = join(base, "private");
+  await mkdir(target);
+  const seed = () => seedNpmDownloads(cache, target, lock, [key], 4000);
+  assert.equal(await seed(), 0);
+  const root = join(cache, "project-preparation-v1");
+  const name = (await readdir(root)).find(entry => entry.startsWith("complete-"));
+  const parent = join(root, name, "downloads", dir);
+  await filesystem.rename(parent, join(base, "incorrect"));
+  const elsewhere = join(base, "elsewhere");
+  await mkdir(elsewhere);
+  await writeFile(join(elsewhere, filename), bytes);
+  await symlink(elsewhere, parent, "junction");
+  assert.equal(await seed(), 0);
+  assert.deepEqual(await readdir(target), []);
+  assert.deepEqual(await readFile(join(elsewhere, filename)), bytes);
+});
+
+test("npm archive reuse checks authorization again before installation", { timeout: 25_000 }, async t => {
+  const { workspace, checkout, count } = await fixture(t, "npm");
+  const first = await checkout("first");
+  const second = await checkout("second");
+  const mode = "compatible_downloads";
+  const fresh = await prepareProject({ checkout: first, workspace, mode, revision }, async () => {}, () => {});
+  assert.equal(fresh.status, "prepared");
+  let checks = 0;
+  await assert.rejects(prepareProject({
+    checkout: second, workspace, mode, revision: "5".repeat(40), previousNpmRevisions: () => [revision],
+  }, async () => {
+    if (++checks > 1) throw Error("approval changed");
+  }, () => {}), /approval changed/);
+  assert.equal(checks, 2);
+  assert.equal(count(), 1);
+  await assert.rejects(lstat(join(second, "node_modules")), { code: "ENOENT" });
+});
+
 test("a slow install can use the remaining parent budget instead of stopping at 95 seconds", { timeout: 25_000 }, async t => {
   const { workspace, checkout } = await fixture(t, "npm");
   const path = await checkout("slow-worker");

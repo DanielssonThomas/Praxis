@@ -12,6 +12,7 @@ export type Application = NonNullable<Readiness["application"]>;
 
 export type Input = {
   checkout: string; workspace: string; revision: string; mode: ProjectPreparationMode;
+  previousNpmRevisions?: () => string[];
   runApplication?: (authorize: () => Promise<void>, budget: (cap: number) => number,
     progress: (receipt: Application) => void) => Promise<Application>;
   recordNpmInstall?: (inventory: Awaited<ReturnType<typeof captureNpmInventory>>) => void;
