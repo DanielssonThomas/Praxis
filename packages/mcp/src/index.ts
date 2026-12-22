@@ -415,7 +415,7 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
         : { access: canReply && requestPreparedWorkerReview ? "request_review" : "read_only",
           nextAction: "Use list_worker_reports with the workspaceId and sessionId for the active run. Continue with nextBefore." };
     };
-    const readGuidance = " Run worker reads one at a time. If pre_tool_call times out, wait for the check to finish before retrying only the read. Keep permissions unchanged.";
+    const readGuidance = " Run worker reads one at a time. If pre_tool_call times out, wait for the check to finish before retrying only the read. If Hermes reports \"Axiom's shared Hermes check is unavailable.\", pause and retry the same read once with unchanged arguments and full policy checks. Never retry a denial or a write. Keep permissions unchanged.";
     mcp.registerTool("inspect_workspace_worker_access", {
       description: "Check worker tool access in the selected workspace. Does not read jobs, list questions or grant access." + readGuidance,
       inputSchema: z.strictObject({}),

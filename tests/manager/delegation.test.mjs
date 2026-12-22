@@ -1954,6 +1954,10 @@ test("worker discovery checks a real scoped MCP owner without reading jobs, rese
   const catalog = (await manager.listTools()).tools;
   for (const tool of [name, "list_workspace_workers", "inspect_workspace_worker"]) {
     assert.match(catalog.find(item => item.name === tool).description, /one at a time.*pre_tool_call.*wait/i);
+    const read = catalog.find(item => item.name === tool);
+    assert.ok(read.annotations.readOnlyHint);
+    assert.match(read.description, /Axiom's shared Hermes check is unavailable\..*same read once.*unchanged/i);
+    assert.match(read.description, /never retry.*denial.*write/i);
   }
   const state = (await manager.callTool({ name, arguments: {} })).structuredContent;
   assert.equal(state.workspaceId, f.workspaceId);
@@ -1967,6 +1971,7 @@ test("worker discovery checks a real scoped MCP owner without reading jobs, rese
     ["Praxis worker discovery", true], ["Praxis worker questions", false],
   ]);
   assert.match(tools[0].description, /pre_tool_call.*wait.*one at a time/i);
+  assert.match(tools[0].description, /shared Hermes check.*same read once.*Activity/i);
   assert.match(tools[0].description, /inspect_workspace_worker_access/);
   assert.match(tools[0].description, /list_workspace_workers.*inspect_workspace_worker/);
   assert.match(tools[0].description, /session.*unconfirmed|does not confirm.*session/i);

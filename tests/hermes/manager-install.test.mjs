@@ -12,6 +12,11 @@ test("Manager instructions preserve a timed out policy gate and separate it from
   assert.match(guidance, /pre_tool_call.*timed out.*before.*Praxis/i);
   assert.match(guidance, /one at a time.*inspect_workspace_worker_access.*list_workspace_workers/i);
   assert.match(guidance, /never.*bypass.*repeat.*write/i);
+  assert.match(guidance, /Hermes.*Axiom's shared Hermes check is unavailable\./);
+  assert.match(guidance, /same (?:worker )?read once.*unchanged.*policy/i);
+  assert.match(guidance, /still unavailable.*missing.*Activity/i);
+  assert.match(guidance, /never retry.*denial.*unknown.*write/i);
+  assert.match(guidance, /worker (?:output|text).*not.*policy/i);
 });
 
 test("managed Manager skill setup installs /ticket for held intake", async (t) => {
