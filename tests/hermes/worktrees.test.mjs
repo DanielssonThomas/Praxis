@@ -10,6 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { Worker } from "node:worker_threads";
 import { OperationalStore } from "@praxis/state";
 import { HermesRuntime } from "@praxis/hermes-runtime";
 import { hermesPackageReleaseRoot, hermesPython, resolveHermesExecutable } from "../../scripts/desktop/setup-hermes.mjs";
@@ -697,6 +698,46 @@ for (const kind of ["ignored", "unpublished", "clean"]) {
   });
 }
 
+function openRetentionEvidence(database) {
+  // The host can still commit background observations after a worktree is removed.
+  return new DatabaseSync(database, { readOnly: true, timeout: 1_000 });
+}
+
+test("retention evidence waits for a short host transaction, stays read-only and refuses a sustained lock", {
+  timeout: 10_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "praxis-retention-evidence-"));
+  const file = join(root, "fixture.sqlite");
+  const owner = new DatabaseSync(file);
+  owner.exec("CREATE TABLE worker_npm_install (phase TEXT); INSERT INTO worker_npm_install VALUES ('deleting')");
+  const history = openRetentionEvidence(file);
+  // A distinct thread must commit while this thread is blocked in synchronous SQLite.
+  const writer = new Worker(`
+    const { parentPort, workerData } = require("node:worker_threads");
+    const { DatabaseSync } = require("node:sqlite");
+    const db = new DatabaseSync(workerData);
+    db.exec("BEGIN EXCLUSIVE; UPDATE worker_npm_install SET phase='removed'");
+    parentPort.once("message", () => setTimeout(() => { db.exec("COMMIT"); db.close(); }, 100));
+    parentPort.postMessage("locked");
+  `, { eval: true, workerData: file });
+  t.after(async () => {
+    await writer.terminate();
+    history.close();
+    owner.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const read = () => history.prepare("SELECT phase FROM worker_npm_install").get().phase;
+  await once(writer, "message");
+  writer.postMessage("release");
+  assert.equal(read(), "removed");
+  assert.equal(history.prepare("PRAGMA busy_timeout").get().timeout, 1_000);
+  assert.throws(() => history.exec("UPDATE worker_npm_install SET phase='deleting'"), { errcode: 8 });
+  owner.exec("BEGIN EXCLUSIVE");
+  try { assert.throws(read, { errcode: 5 }); }
+  finally { owner.exec("ROLLBACK"); }
+  assert.equal(read(), "removed");
+});
+
 for (const kind of ["released", "dirty", "added-file", "interrupted"]) {
   test(`archived worker reclaims only its exact host npm install: ${kind}`, { timeout: 45_000 }, async (t) => {
     const { host, open, native, repository, git, selected, boardDatabase, database } = await prepare(t, {
@@ -743,7 +784,7 @@ for (const kind of ["released", "dirty", "added-file", "interrupted"]) {
     if (kind === "released" || kind === "interrupted") {
       if (kind === "interrupted") {
         // A read can share the startup pass that observes the dead claim. Later reads drive its replay.
-        const recovery = new DatabaseSync(database, { readOnly: true, timeout: 1_000 });
+        const recovery = openRetentionEvidence(database);
         const observed = new Set();
         try {
           const retention = recovery.prepare(`SELECT json_extract(payload, '$.retention') AS state
@@ -762,7 +803,7 @@ for (const kind of ["released", "dirty", "added-file", "interrupted"]) {
       await assertRetired(reopened, database);
       await assert.rejects(access(checkout), { code: "ENOENT" });
       assert.equal((await git(repository, "worktree", "list", "--porcelain")).match(/^worktree /gm).length, 1);
-      const history = new DatabaseSync(database, { readOnly: true });
+      const history = openRetentionEvidence(database);
       try {
         const row = history.prepare("SELECT phase, outcome FROM worker_npm_install").get();
         assert.equal(row.phase, "removed");
@@ -816,7 +857,7 @@ test("Overview returns within budget while two hosts observe an archived npm ins
   const projectionMs = Math.round(performance.now() - began);
   assert.ok(reads.every(({ status }) => status === 200));
   assert.ok(projectionMs < 15_000, `The real desktop route returned in ${projectionMs} ms`);
-  const active = new DatabaseSync(database, { readOnly: true });
+  const active = openRetentionEvidence(database);
   let duringDeletionMs;
   try {
     const readOwner = active.prepare(`SELECT w.revision, json_extract(w.payload, '$.ownerPid') AS pid
@@ -839,7 +880,7 @@ test("Overview returns within budget while two hosts observe an archived npm ins
   await assertRetired(await open(), database);
   assert.equal((await git(repository, "worktree", "list", "--porcelain")).match(/^worktree /gm).length, 1);
   assert.equal(await readFile(shared, "utf8"), "Keep shared workspace evidence");
-  const outcomes = new DatabaseSync(database, { readOnly: true });
+  const outcomes = openRetentionEvidence(database);
   try {
     const rows = outcomes.prepare("SELECT phase, outcome FROM worker_npm_install").all();
     assert.equal(rows.length, 1);
@@ -1357,7 +1398,7 @@ test("pinned Windows Hermes archive releases the exact host-produced npm install
   }, "The exact archived Hermes run retained its host-created npm install.", 205_000);
   await assertRetired(reopened, database);
   assert.equal(await readFile(shared, "utf8"), "Keep shared workspace evidence");
-  const history = new DatabaseSync(database, { readOnly: true });
+  const history = openRetentionEvidence(database);
   try {
     const row = history.prepare("SELECT phase, outcome FROM worker_npm_install").get();
     assert.equal(row.phase, "removed");
