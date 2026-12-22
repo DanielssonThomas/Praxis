@@ -75,6 +75,15 @@
         <dd><ul>@for (path of ticket.allowedPaths; track path) { <li><code>{{ path }}</code></li> }</ul></dd>
       </div>
     }
+    @if (reviewed().stopReview; as stop) {
+      <div><dt>Worker card</dt><dd><code>{{ stop.nativeId }}</code></dd></div>
+      @if (latest()?.phase?.state === "attention") {
+        <div><dt>Active run to stop</dt><dd><code>{{ stop.runId }}</code></dd></div>
+        <div><dt>After stopping</dt><dd>Praxis retains the checkout. Wait for confirmed exit before reviewing the work.</dd></div>
+      } @else {
+        <div><dt>Worker run</dt><dd><code>{{ stop.runId }}</code></dd></div>
+      }
+    }
     @if (reviewed().questionReview; as reply) {
       @if (!reviewed().heldTicket) {
         <div><dt>Worker card</dt><dd><code>{{ reply.nativeId }}</code></dd></div>

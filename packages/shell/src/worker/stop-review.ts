@@ -4,7 +4,7 @@ import { digestReviewedStop } from "@praxis/hermes-runtime";
 import type { HermesKanban } from "@praxis/kanban";
 import { workerDispatchScope, type OperationalStore, type WorkerReviewManager, type WorkerStopRequest } from "@praxis/state";
 import { confirmedTaskApproval, taskActionRequest } from "../task-approval.js";
-import { currentPairedReview, selectedWorkerReview, workerReviewBoardIdentity as boardIdentity, workerReviewDigest as digest } from "./review-scope.js";
+import { currentPairedReview, selectedWorkerReview, standaloneOperatorWorker, workerReviewBoardIdentity as boardIdentity, workerReviewDigest as digest } from "./review-scope.js";
 import type { ManagerReviewFence, ManagerReviewSubmission, PairedReviewSubmission } from "./models/review-scope.model.js";
 import type { Request, WorkerRecord } from "./models/stop-review.model.js";
 
@@ -12,9 +12,11 @@ const stopActor = principalIdSchema.parse("principal_local_worker_stop");
 const releasableReviews = new Set(["denied", "expired", "invalidated", "refused"]);
 const changed = () => new ApprovalError("invalidated", "The exact active worker stop scope changed. Request a new review.");
 
-const reviewDigest = (record: WorkerRecord, physicalBoard: string, facts: object, manager?: WorkerReviewManager, client?: WorkerStopRequest["client"]) =>
+const reviewDigest = (record: WorkerRecord, physicalBoard: string, facts: object, manager?: WorkerReviewManager,
+  client?: WorkerStopRequest["client"], operatorDelegation?: WorkerStopRequest["operatorDelegation"]) =>
   digest([record.id, record.source.workspaceId, record.scopeDigest, record.adoption, physicalBoard, facts,
-    ...(manager ? [record.sessionId, manager] : []), ...(client ? [record.sessionId, client] : [])]);
+    ...(manager ? [record.sessionId, manager] : []), ...(client ? [record.sessionId, client] : []),
+    ...(operatorDelegation ? [stopActor, record.sessionId, operatorDelegation] : [])]);
 
 export class WorkerStopReview {
   constructor(private readonly store: OperationalStore, private readonly board: HermesKanban,
@@ -42,41 +44,76 @@ export class WorkerStopReview {
     return false;
   }
 
-  runForReview(record: WorkerRecord, runId: string | undefined, client?: WorkerStopRequest["client"]) {
+  async requestOperator(input: Pick<WorkerRecord, "requestId"> & Pick<WorkerStopRequest, "workspaceId"> &
+    { submissionId: string; runId: string }, verify: () => void) {
+    const { workspaceId, requestId, runId, submissionId } = input;
+    const selection = this.store.workspaces.selectionRevision();
+    const lookup = () => {
+      verify();
+      this.checkOperatorAuthority();
+      if (selection !== this.store.workspaces.selectionRevision() ||
+          this.store.workspaces.snapshot().selected?.id !== workspaceId) return;
+      const record = this.store.workerWorktrees.findRequest(requestId)?.record;
+      if (!record || record.requestId !== requestId || record.dispatch !== "queued" || record.adoption ||
+          !record.native?.taskId || record.source.workspaceId !== workspaceId || record.board !== this.board.worktreeBoard ||
+          this.store.sessionControl(record.sessionId) || !standaloneOperatorWorker(this.store, record)) return;
+      const live = this.board.observePreparedWorktrees([workerDispatchScope(record)]).get(record.id);
+      if (live?.taskId === record.native.taskId && live.status === "running" && live.activeRunId === runId) return record;
+    };
+    const record = lookup();
+    if (!record?.native) return;
+    const receipt = await this.request(record, submissionId, runId, lookup, undefined, { operator: verify });
+    verify();
+    if (selection !== this.store.workspaces.selectionRevision()) throw changed();
+    return { status: receipt.existing ? "existing_review" : "review_requested",
+      workspaceId, requestId: receipt.requestId, delegationId: requestId, nativeId: record.native.taskId, runId,
+      nextAction: receipt.existing
+        ? "Check the original review in Activity. If a stop was sent, wait for confirmed exit. Do not send it again."
+        : "Inspect this review in Activity. Check the worker and run before deciding. Stopping retains the checkout." };
+  }
+
+  runForReview(record: WorkerRecord, runId: string | undefined, delegation?: WorkerStopRequest["operatorDelegation"]) {
     if (!runId || record.dispatch !== "queued" || !record.native?.taskId) return;
-    if (record.adoption ? record.native.taskId !== record.adoption.card : client?.delegationId !== record.requestId) return;
+    if (record.adoption ? record.native.taskId !== record.adoption.card : delegation !== record.requestId) return;
     const previous = this.store.workerWorktrees.latestStop(record.id, Number(runId));
     if (!previous || this.reviewReleased(previous)) return runId;
   }
 
   async request(record: WorkerRecord, submissionId: string, runId: string, lookup: () => WorkerRecord | undefined,
-    submitter?: ManagerReviewSubmission, paired?: PairedReviewSubmission) {
+    submitter?: ManagerReviewSubmission, requester?: PairedReviewSubmission | { operator: () => void }) {
     const run = Number(runId);
     const card = record.native?.taskId;
     if (!card || !Number.isSafeInteger(run) || run <= 0) throw changed();
     const manager = submitter?.manager;
+    const paired = requester && "client" in requester ? requester : undefined;
+    const operator = requester && "operator" in requester ? requester.operator : undefined;
+    if (operator && (manager || record.adoption)) throw changed();
+    const operatorDelegation = operator && record.requestId;
     const client = paired?.client;
     if (client && (manager || record.requestId !== client.delegationId)) throw changed();
     const actor = client ? principalIdSchema.parse("principal_paired_" + client.id) : manager?.principalId ?? stopActor;
     const key = client ? digest(["paired", client.id, submissionId]) :
-      digest([record.id, run, submissionId, ...(manager ? [manager] : [])]);
+      digest([record.id, run, submissionId, ...(manager ? [manager] : []),
+        ...(operatorDelegation ? [stopActor, operatorDelegation] : [])]);
     const requestId = eventIdSchema.parse(`event_stop_${key}`);
     const managerCurrent = manager && await this.managerCurrent?.prepare(manager, record.source.workspaceId, "stop");
     const verifySubmitter = () => {
+      operator?.();
       submitter?.authorize();
       this.checkOperatorAuthority();
       if (manager && !managerCurrent?.()) throw changed();
       if (client && !currentPairedReview(this.store, record.source.workspaceId, client)) throw changed();
     };
-    if (submitter || client) verifySubmitter();
+    if (submitter || client || operator) verifySubmitter();
     const prior = this.store.workerWorktrees.stopRequest(requestId);
     if (prior) {
       if (prior.workerId !== record.id || prior.run !== run || prior.card !== card ||
+          prior.operatorDelegation !== operatorDelegation || prior.workspaceId !== record.source.workspaceId ||
           prior.client?.id !== client?.id || prior.client?.version !== client?.version ||
           prior.client?.delegationId !== client?.delegationId) throw changed();
-      return { kind: "stop" as const, requestId };
+      return { kind: "stop" as const, requestId, existing: true };
     }
-    if (!this.runForReview(record, runId, client)) throw changed();
+    if (!this.runForReview(record, runId, client?.delegationId ?? operatorDelegation)) throw changed();
     paired?.checkAllowance();
     if (client) {
       const active = this.board.observePreparedWorktrees([workerDispatchScope(record)]).get(record.id);
@@ -86,11 +123,11 @@ export class WorkerStopReview {
     if (!("card" in base)) throw changed();
     const physicalBoard = boardIdentity(base.board);
     if (!physicalBoard) throw changed();
-    const scopeDigest = reviewDigest(record, physicalBoard, base, manager, client);
+    const scopeDigest = reviewDigest(record, physicalBoard, base, manager, client, operatorDelegation);
     const scope = { ...base, approval: scopeDigest };
     const saved: WorkerStopRequest = { requestId, workerId: record.id, workspaceId: record.source.workspaceId,
       board: this.board.intakeBoard, boardIdentity: physicalBoard, card, run, scopeDigest,
-      ...(manager && { manager }), ...(client && { client }),
+      ...(manager && { manager }), ...(client && { client }), ...(operatorDelegation && { operatorDelegation }),
       admission: { operation: `stop_${key}`, digest: digestReviewedStop(scope), scope } };
     const target = { kind: "task", id: record.taskId };
     const event = eventSchema.parse({ schemaVersion: contractVersion, id: requestId, occurredAt: new Date().toISOString(),
@@ -113,7 +150,7 @@ export class WorkerStopReview {
       return true;
     });
     if (!inserted && !this.store.workerWorktrees.stopRequest(requestId)) throw changed();
-    return { kind: "stop" as const, requestId };
+    return { kind: "stop" as const, requestId, existing: !inserted };
   }
 
   private verify(request: Request, expected?: string, requireCurrentGrant = true) {
@@ -127,7 +164,8 @@ export class WorkerStopReview {
     const { approval, ...facts } = bound.saved.admission.scope;
     if ((expected !== undefined && bound.saved.scopeDigest !== expected) ||
         boardIdentity(facts.board) !== bound.saved.boardIdentity ||
-        approval !== reviewDigest(bound.record, bound.saved.boardIdentity, facts, bound.saved.manager, bound.saved.client)) throw changed();
+        approval !== reviewDigest(bound.record, bound.saved.boardIdentity, facts, bound.saved.manager,
+          bound.saved.client, bound.saved.operatorDelegation)) throw changed();
     return bound;
   }
 

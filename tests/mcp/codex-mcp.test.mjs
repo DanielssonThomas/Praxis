@@ -435,6 +435,55 @@ test('each call observes a new host or revoked connection without replay', async
   assert.equal((await read()).isError, true);
 });
 
+test('standalone operator stop binds a review to the original worker and never approves or retries', async t => {
+  const calls = [];
+  const input = { workspaceId: 'w', requestId: 'event_original', runId: '41', submissionId: crypto.randomUUID() };
+  const expected = { status: 'review_requested', workspaceId: 'w', requestId: 'event_stop_review',
+    delegationId: 'event_original', runId: '41', nativeId: 't_00000042', nextAction: 'Inspect Activity.' };
+  let reply = expected;
+  const call = await connect(t, async (path, body) => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    assert.equal(path, 'manager/delegation');
+    calls.push(body);
+    return reply;
+  });
+  const review = await call('request_stop', input);
+  assert.ok(!review.isError, review.content[0].text);
+  assert.deepEqual(JSON.parse(review.content[0].text), expected);
+  for (const invalid of [{ decision: 'approve' }, { workspaceId: 'other' }, { runId: '041' },
+    { runId: '9007199254740992' }, { submissionId: '' }]) {
+    assert.ok((await call('request_stop', { ...input, ...invalid })).isError);
+  }
+  assert.deepEqual(calls, [{ kind: 'request_stop', ...input }]);
+  for (const change of [{ runId: '42' }, { delegationId: 'event_elsewhere' }, { status: 'stopped' },
+    { workspaceId: 'other' }, { requestId: input.requestId }, { nativeId: '' }]) {
+    reply = { ...expected, ...change };
+    const before = calls.length;
+    const rejected = await call('request_stop', input);
+    assert.ok(rejected.isError);
+    assert.match(rejected.content[0].text, /Activity/);
+    assert.equal(calls.length, before + 1);
+  }
+});
+
+test('standalone operator stop withholds a receipt when the workspace changes during admission', async t => {
+  let selected = 'w', sent = 0;
+  const call = await connect(t, async (path, body) => {
+    if (path === 'workspaces') return { selected: { id: selected } };
+    assert.equal(path, 'manager/delegation');
+    sent++;
+    selected = 'other';
+    return { status: 'review_requested', workspaceId: 'w', requestId: 'event_stop_review',
+      delegationId: body.requestId, runId: body.runId, nativeId: 't_00000042' };
+  });
+  const reply = await call('request_stop', { workspaceId: 'w', requestId: 'event_original',
+    runId: '41', submissionId: crypto.randomUUID() });
+  assert.equal(sent, 1);
+  assert.ok(reply.isError);
+  assert.match(reply.content[0].text, /Activity/);
+  assert.doesNotMatch(reply.content[0].text, /event_stop_review|t_00000042/);
+});
+
 test('questions and request_answer bind each read or proposal to a live workspace and run', async t => {
   const calls = [];
   const call = await connect(t, async (path, body) => {

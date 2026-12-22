@@ -153,6 +153,41 @@ test("Activity keeps an unconfirmed worker explicit until a managed target is kn
   assert.deepEqual(await decisions(page), []);
 });
 
+test("Activity shows the standalone operator stop run, retained work and confirmed exit separately", async t => {
+  const page = await openActivity(t, { width: 360, height: 640 }, "activity-standalone-stop");
+  const stopReview = { nativeId: "t_11223344", runId: "41" };
+  const card = { ...pending(), targetName: "Check the regression",
+    action: { kind: "task.stop", target: { kind: "task", id: "task_fixture_worker" } }, stopReview };
+  await setFeed(page, card);
+  await unlock(page);
+  await inbox(page).getByRole("button", { name: "Review", exact: true }).press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Review request", exact: true });
+  await dialog.waitFor();
+  assert.equal(await dialog.getByText("Active run to stop", { exact: true }).count(), 1);
+  for (const text of Object.values(stopReview)) assert.equal(await dialog.getByText(text, { exact: true }).count(), 1);
+  assert.match(await dialog.innerText(), /retain.*checkout/i);
+  assert.deepEqual(await decisions(page), []);
+  await capture(page, "activity-standalone-stop");
+  const approve = dialog.getByRole("button", { name: "Approve once" });
+  assert.equal(await approve.isEnabled(), true);
+  await setFeed(page, { ...card, stopReview: { ...stopReview, runId: "42" } });
+  await dialog.getByText(/Approval details changed/).waitFor({ timeout: 8000 });
+  assert.equal(await approve.isDisabled(), true);
+  await setFeed(page, card);
+  await page.waitForFunction(() => document.querySelector("dialog [data-action=approve]")?.disabled === false);
+  const settle = status => setFeed(page, { ...card, phase: { state: "resolved", native: { status } } });
+  await settle("stopping");
+  await dialog.getByText("Stop requested", { exact: true }).first().waitFor();
+  assert.doesNotMatch(await dialog.innerText(), /Exit confirmed/);
+  await settle("stopped");
+  await dialog.getByText("Exit confirmed", { exact: true }).first().waitFor();
+  assert.match(await dialog.innerText(), /retained checkout/i);
+  assert.doesNotMatch(await dialog.innerText(), /Active run to stop|Wait for confirmed exit/i);
+  assert.equal(await dialog.getByText("Worker run", { exact: true }).count(), 1);
+  await capture(page, "activity-standalone-stop-confirmed");
+  assert.deepEqual(await decisions(page), []);
+});
+
 test("Activity shows the standalone worker, question and reviewed answer through acknowledgement", async t => {
   const page = await openActivity(t, { width: 390, height: 700 }, "activity-worker-answer");
   const questionReview = { nativeId: "t_11223344", runId: "119", question: "Keep both test cases?",

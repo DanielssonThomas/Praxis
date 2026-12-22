@@ -27,11 +27,20 @@ On an eligible active prepared ticket, use **Worker message** and **Request mess
 
 The current managed Manager can also call `request_prepared_worker_review` when its operator-owned MCP grant includes the selected workspace and requested operation. Use the exact `sessionId` and active `runId` from worker inspection. Supply a `submissionId` for retries and the exact message text when requesting a note. The receipt contains a pending review ID. Activity checks the current Manager grant and native scope before approval and dispatch. A replaced Manager’s unapproved request requires a new review from the current Manager.
 
+## Stop a standalone worker from the local operator MCP
+
+If the submitting client loses access, the local operator can still request a stop. Leave the client revoked.
+
+1. Find the original assignment in `workers`. Verify its workspace, request and current running attempt. For an adopted ticket, use **Request stop review** in Kanban.
+2. Call `request_stop` with that `workspaceId`, original `requestId`, exact `runId` and a new UUID as `submissionId`. Keep the UUID. This opens a review only. A matching request returns the same review while the run is active.
+3. Inspect the returned review ID in Activity. Check the worker card and run, then choose **Approve once** or **Deny**. Never repeat an approval to recover a missing response.
+4. **Stop requested** means the worker may still be running. Reopen the original review until **Exit confirmed**, then inspect the retained checkout. If the run changed or a reply was lost, check Activity and refresh the worker before taking any further action. Manual control must be released by its owner first.
+
 ## Reply to an active prepared worker question
 
 The local operator can use `questions` with the selected `workspaceId`, delegation `requestId` and active native `runId` from worker events. A page may contain only progress reports and show no questions. Continue using `nextBefore` as `before` until the cursor disappears. A refused or unavailable read leaves the question state unknown.
 
-Use `request_answer` with those same identifiers, the exact `questionId`, a new submission UUID and a short `message`. Keep that UUID for retries. Inspect the returned review in Activity before deciding. Check the original question and the complete proposed reply, including the acknowledgement instruction. Workers on standalone assignments can receive a reviewed answer to an authenticated question on that run. Other messages and stop reviews still require an eligible adopted card.
+Use `request_answer` with those same identifiers, the exact `questionId`, a new submission UUID and a short `message`. Keep that UUID for retries. Inspect the returned review in Activity before deciding. Check the original question and the complete proposed reply, including the acknowledgement instruction. Workers on standalone assignments can receive a reviewed answer to an authenticated question on that run. Other messages require an eligible adopted card.
 
 Recheck Activity after any interrupted response. A pending review has no delivery receipt. Only `worker_acknowledged` confirms the worker read the reply. If the run ended, inspect its final outcome and any available recovery review. Do not send the answer to a different attempt.
 

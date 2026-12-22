@@ -129,6 +129,7 @@ async function fixture(t, { service = HermesWorktreeService, legacy = false, pro
     changingActiveProfile: (workspaceId, identity) => runtime.changingActiveProfile(workspaceId, identity),
     activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId),
     requestResume: (input, verify) => runtime.requestResume(input, verify),
+    operatorStop: (input, verify) => runtime.requestOperatorStop(input, verify),
     pairedStop: (input, paired) => runtime.requestPairedStop(input, paired),
     pairedStopStatus: record => runtime.pairedStopStatus(record),
     questions: (input, verify, paired) => runtime.operatorQuestions(input, verify, paired),
@@ -1147,6 +1148,154 @@ test("paired desktop review cannot survive revocation, changed grants or expiry 
     assert.deepEqual(owner({ kind: "list" }).value.items, []);
     if (mode !== "withdraw") assert.equal((await a.send({ ...submit, operation: "status" })).status, mode === "edit" ? 409 : 403);
   }
+});
+
+for (const sent of [false, true]) {
+  test("standalone operator stop respects the revoked client's existing review, sent " + sent, async t => {
+    const { f, owner, reviewer, submit, prepare, stops, settle } = await pairedStop(t);
+    const decision = await prepare();
+    const local = () => f.request({ ...submit, workspaceId: f.workspaceId, submissionId: randomUUID() });
+    assert.equal((await local()).status, 409);
+    if (sent) await reviewer.send(decision);
+    assert.equal((await f.admin({ ...owner.input, grant: null })).status, 200);
+    const next = await local();
+    if (sent) {
+      assert.equal(next.status, 409);
+      const follow = { kind: "follow", requestId: decision.requestId };
+      assert.equal((await reviewer.send(follow)).outcome, "stopping");
+      settle("confirmed");
+      assert.equal((await reviewer.send(follow)).outcome, "confirmed");
+    } else {
+      assert.equal(next.status, 200);
+      assert.notEqual(next.body.requestId, decision.requestId);
+      assert.equal((await reviewer.send(decision)).status, 403);
+      await assert.rejects(f.approvals.decide(decision));
+      const replacement = await f.approvals.inspect(next.body.requestId);
+      assert.equal(replacement.state, "attention");
+      assert.equal(stops(), 0);
+      await f.approvals.decide({ requestId: replacement.requestId, approvalId: replacement.approval.id, decision: "approve" });
+    }
+    assert.equal(stops(), 1);
+    assert.equal((await local()).status, 409);
+  });
+}
+
+async function standaloneStop(t) {
+  const { f, owner, submit: source, record, stops, replace, change, settle } = await pairedStop(t);
+  const { requestId } = source;
+  assert.equal((await f.admin({ ...owner.input, grant: null })).status, 200);
+  assert.equal((await owner.send({ kind: "follow", requestId })).status, 403);
+  const input = { kind: "request_stop", workspaceId: f.workspaceId, requestId, runId: "41", submissionId: randomUUID() };
+  const submit = (changes = {}) => f.request({ ...input, ...changes });
+  return { f, input, submit, owner, record, stops, replace, change, settle: () => settle("confirmed") };
+}
+
+test("standalone operator stop opens one review after revocation and reconciles a lost response without repeating it", async t => {
+  const { f, input, submit, owner, record, stops, settle } = await standaloneStop(t);
+  const review = await submit();
+  assert.equal(review.status, 200);
+  assert.equal(review.body.status, "review_requested");
+  const { requestId } = review.body;
+  assert.notEqual(requestId, input.requestId);
+  assert.equal(review.body.delegationId, input.requestId);
+  assert.equal(review.body.runId, input.runId);
+  assert.equal(review.body.nativeId, record.native.taskId);
+  assert.match(review.body.nextAction, /Activity.*retain/i);
+  assert.equal((await submit()).body.requestId, requestId);
+  assert.equal((await submit({ submissionId: randomUUID() })).status, 409);
+  const action = await f.approvals.inspect(requestId);
+  assert.equal(action.state, "attention");
+  assert.equal(action.action.kind, "task.stop");
+  assert.equal(action.actorId, "principal_local_worker_stop");
+  assert.equal(action.heldTicket, undefined);
+  assert.deepEqual(action.stopReview, { runId: "41", nativeId: record.native.taskId });
+  const approve = { requestId, approvalId: action.approval.id, decision: "approve" };
+  await assert.rejects(f.approvals.decide({ ...approve, approvalId: "approval_unrelated" }));
+  assert.equal(stops(), 0);
+  const stopping = await f.approvals.decide(approve);
+  assert.equal(stopping.native.status, "stopping");
+  assert.match(stopping.native.output.text, /Waiting.*exit/i);
+  assert.equal((await submit()).body.requestId, requestId);
+  assert.equal((await submit({ submissionId: randomUUID() })).status, 409);
+  await assert.rejects(f.approvals.decide(approve), { code: "already_decided" });
+  assert.equal((await owner.send({ kind: "inspect", requestId })).status, 403);
+  settle();
+  const stopped = await f.approvals.inspect(requestId);
+  assert.equal(stopped.native.status, "stopped");
+  assert.match(stopped.native.output.text, /retained checkout/i);
+  assert.equal(f.store.workerWorktrees.stopRequest(requestId).outcome, "confirmed");
+  assert.equal((await f.approvals.inspect(requestId)).native.status, "stopped");
+  assert.equal((await submit({ submissionId: randomUUID() })).status, 409);
+  assert.equal(stops(), 1);
+  assert.equal(f.board.submissions.length, 1);
+  assert.equal((await owner.connect()).status, 403);
+  const admin = await f.admin({ kind: "list" });
+  const revoked = admin.clients.find(client => client.id === owner.client.id);
+  assert.equal(revoked.status, "revoked");
+  assert.deepEqual(revoked.permissions, []);
+});
+
+test("standalone operator stop refuses a non-owner, stale run, wrong workspace or manual control", async t => {
+  const { f, input, submit, owner, record, stops, replace } = await standaloneStop(t);
+  const external = await fetch(f.endpoint, { method: "POST", headers: { origin: f.endpoint.origin,
+    authorization: "Bearer " + owner.token, "content-type": "application/json" }, body: JSON.stringify(input) });
+  assert.equal(external.status, 401);
+  assert.equal((await submit({ workspaceId: "workspace_other" })).status, 409);
+  assert.equal((await submit({ requestId: "event_unrelated" })).status, 409);
+  assert.equal((await submit({ runId: "42" })).status, 409);
+  assert.equal((await submit({ runId: "041" })).status, 400);
+  assert.equal((await submit({ runId: "9007199254740992" })).status, 400);
+  assert.equal((await submit({ extra: true })).status, 400);
+  const control = { mode: "manual", revision: randomUUID(), assignmentDigest: "a".repeat(64) };
+  assert.ok(f.store.compareSessionControl(record.sessionId, undefined, control));
+  assert.equal((await submit()).status, 409);
+  assert.ok(f.store.compareSessionControl(record.sessionId, control.revision, undefined));
+  assert.equal(f.store.workerWorktrees.latestStop(record.id, 41), undefined);
+  const result = await submit();
+  assert.equal(result.status, 200);
+  const review = await f.approvals.inspect(result.body.requestId);
+  replace("42");
+  await assert.rejects(f.approvals.decide({ requestId: review.requestId, approvalId: review.approval.id,
+    decision: "approve" }), { code: "invalidated" });
+  assert.equal((await submit()).status, 409);
+  assert.equal(stops(), 0);
+});
+
+test("standalone operator stop refuses a switched workspace or manual takeover before delivery", async t => {
+  const { f, submit, record, stops } = await standaloneStop(t);
+  const review = await f.approvals.inspect((await submit()).body.requestId);
+  const approval = { requestId: review.requestId, approvalId: review.approval.id, decision: "approve" };
+  await f.addWorkspace("Other");
+  await assert.rejects(f.approvals.decide(approval));
+  assert.equal(stops(), 0);
+  f.store.workspaces.select(f.workspaceId);
+  const next = await f.approvals.inspect(review.requestId);
+  const current = next.state === "attention" ? next :
+    await f.approvals.inspect((await submit({ submissionId: randomUUID() })).body.requestId);
+  assert.equal(current.state, "attention");
+  const control = { mode: "manual", revision: randomUUID(), assignmentDigest: "a".repeat(64) };
+  assert.ok(f.store.compareSessionControl(record.sessionId, undefined, control));
+  await assert.rejects(f.approvals.decide({ requestId: current.requestId, approvalId: current.approval.id, decision: "approve" }));
+  assert.equal(stops(), 0);
+  assert.equal(f.store.sessionControl(record.sessionId).mode, "manual");
+});
+
+test("standalone operator stop preserves denial and rechecks the owner generation at approval", async t => {
+  const { f, submit, change, stops } = await standaloneStop(t);
+  const decide = (review, decision) => f.approvals.decide({ requestId: review.requestId, approvalId: review.approval.id, decision });
+  const denied = await submit();
+  assert.equal(denied.status, 200);
+  const first = await f.approvals.inspect(denied.body.requestId);
+  assert.equal((await decide(first, "deny")).state, "denied");
+  const repeated = (await submit()).body;
+  assert.equal(repeated.requestId, first.requestId);
+  assert.equal(repeated.status, "existing_review");
+  assert.match(repeated.nextAction, /original.*Activity/i);
+  const second = await f.approvals.inspect((await submit({ submissionId: randomUUID() })).body.requestId);
+  assert.notEqual(first.requestId, second.requestId);
+  change();
+  await assert.rejects(decide(second, "approve"), { code: "invalidated" });
+  assert.equal(stops(), 0);
 });
 
 async function heldClientFixture(t, requirements, allowance = 1) {

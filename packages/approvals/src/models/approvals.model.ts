@@ -61,6 +61,7 @@ export type ResumeReview = {
 
 export type ApprovalActivity = ActionRequest & { targetName?: string; resumeReview?: ResumeReview;
   delegationRuntime?: "codex" | "hermes";
+  stopReview?: { nativeId: string; runId: string };
   questionReview?: { nativeId: string; runId: string; text: string; question: string; acknowledgedRunId?: string };
   heldTicket?: {
   nativeId: string; title: string; refName: string; revision: string; allowedPaths: string[];

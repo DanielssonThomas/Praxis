@@ -134,6 +134,7 @@ export type ActivityCard_Deserialize = {
 	delegationRuntime?: ActivityDelegationRuntime | null,
 	heldTicket?: ActivityHeldTicketReview_Deserialize | null,
 	questionReview?: ActivityQuestionReview_Deserialize | null,
+	stopReview?: ActivityStopReview | null,
 	scope?: ActivityBoundScope_Deserialize | null,
 	ticket?: ActivityTicket_Deserialize | null,
 	resumeReview?: ActivityResumeReview_Deserialize | null,
@@ -148,6 +149,7 @@ export type ActivityCard_Serialize = {
 	delegationRuntime?: ActivityDelegationRuntime,
 	heldTicket?: ActivityHeldTicketReview_Serialize,
 	questionReview?: ActivityQuestionReview_Serialize,
+	stopReview?: ActivityStopReview,
 	scope?: ActivityBoundScope_Serialize,
 	ticket?: ActivityTicket_Serialize,
 	resumeReview?: ActivityResumeReview_Serialize,
@@ -241,6 +243,11 @@ export type ActivityResumeReview_Serialize = {
 	guidance: string,
 	jiraIssueId?: string,
 	acknowledgedRunId?: string,
+};
+
+export type ActivityStopReview = {
+	nativeId: string,
+	runId: string,
 };
 
 export type ActivityTarget = {
