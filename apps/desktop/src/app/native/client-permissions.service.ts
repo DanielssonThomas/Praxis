@@ -1,4 +1,4 @@
-import { Injectable, inject, signal } from "@angular/core";
+import { effect, Injectable, inject, signal, untracked } from "@angular/core";
 import type { McpClient, McpClientGrant } from "../../generated/desktop-ipc";
 import { DesktopBridge } from "./desktop-bridge.service";
 import { WorkspaceOperatorService } from "./workspace-operator.service";
@@ -17,13 +17,27 @@ export class ClientPermissions {
   readonly workspace = signal("");
   readonly clients = signal<McpClient[]>([]);
   readonly selected = signal<McpClient | null>(null);
+  readonly resolved = signal<McpClient | null>(null);
   readonly visible = signal(false);
   readonly saving = signal(false);
   readonly message = signal("");
   readonly receipt = signal("");
-  readonly access = this.operator.workspaceAccessRevision.asReadonly();
+  private readonly access = this.operator.workspaceAccessRevision.asReadonly();
+
+  constructor() {
+    let access = this.access();
+    effect(() => {
+      // The scope can become managed after the first refresh. Observe the
+      // connection even when canRead previously short-circuited on that scope.
+      this.operator.managedReady();
+      const current = this.access();
+      if (current !== access || !this.operator.canRead("workspaces")) untracked(() => this.reset());
+      access = current;
+    });
+  }
 
   open(): void {
+    this.resolved.set(null);
     this.visible.set(true);
     this.selected.set(null);
     this.receipt.set("");
@@ -34,6 +48,7 @@ export class ClientPermissions {
     if (this.saving()) return;
     this.visible.set(false);
     this.selected.set(null);
+    this.resolved.set(null);
     this.message.set("");
   }
 
@@ -48,6 +63,7 @@ export class ClientPermissions {
     this.revision++;
     this.reading = false;
     this.selected.set(null);
+    this.resolved.set(null);
     this.workspaceId = undefined;
     this.workspace.set("");
     this.clients.set([]);
@@ -83,10 +99,34 @@ export class ClientPermissions {
         return;
       }
       const clients = result.data.clients;
-      const previous = this.selected();
-      if (previous && !clients.some(c => c.id === previous.id && c.version === previous.version)) {
-        this.clear(changed);
-        return;
+      const selected = this.selected();
+      const resolved = this.resolved();
+      const previous = selected ?? resolved;
+      if (previous) {
+        const matches = clients.filter(c => c.id === previous.id);
+        const next = matches[0];
+        if (matches.length !== 1 || !next || next.workspaceId !== previous.workspaceId ||
+            next.name !== previous.name || next.code !== previous.code ||
+            next.requested.length !== previous.requested.length ||
+            !next.requested.every((permission, index) => permission === previous.requested[index])) {
+          this.clear(changed);
+          return;
+        }
+        // Only a new, terminal pairing decision can retire an open prompt. Never
+        // put a fresh approval or another client's controls under the pointer.
+        if (next.version > previous.version && (selected?.status === "pending" || resolved) &&
+            (next.status === "granted" || next.status === "revoked")) {
+          this.clients.set([]);
+          this.selected.set(null);
+          this.resolved.set(next);
+          this.message.set("");
+          return;
+        }
+        if (next.version !== previous.version || next.status !== previous.status) {
+          this.clear(changed);
+          return;
+        }
+        if (resolved) return;
       }
       if (this.workspaceId && this.workspaceId !== workspace.id) this.receipt.set("");
       this.workspaceId = workspace.id;

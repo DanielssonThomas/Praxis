@@ -33,6 +33,7 @@ export function currentPairedReview(store: OperationalStore, workspace: Workspac
     store.mcpClients.permitted(workspace, id, version, "execute");
 }
 
+
 export function selectedWorkerReview<T extends Scope & { manager?: WorkerReviewManager; client?: PairedReviewClient }>(store: OperationalStore, board: HermesKanban,
   request: Request, actor: Request["actorId"], action: "task.stop" | "task.message", saved?: T) {
   const applicant = saved?.client ? "principal_paired_" + saved.client.id : saved?.manager?.principalId ?? actor;

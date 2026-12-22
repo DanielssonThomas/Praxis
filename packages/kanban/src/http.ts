@@ -148,8 +148,9 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
   const enroll = (cardId: string, selected?: WorkspaceId) => enrollNativeForecast(store,reader,cardId,selected);
 
   type Page = { offset: number; limit: number };
-  const pageFor = (path: string): Page | undefined => {
+  const pageFor = (path: string): Page | "counts" | undefined => {
     if (path === endpoint) return;
+    if (path === endpoint + "?counts=1") return "counts";
     const match = /^offset=(\d{1,16})&limit=(\d{1,2})$/.exec(path.slice(endpoint.length + 1));
     if (!match || !Number.isSafeInteger(Number(match[1])) || Number(match[2]) < 1 || Number(match[2]) > 50) {
       throw new KanbanError("invalid_input", "Use a nonnegative offset and a limit from 1 to 50.");
@@ -163,16 +164,16 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
     }
   }
 
-  async function readBoard(revision: string, page?: Page) {
+  async function readBoard(revision: string, page?: Page | "counts") {
     const view = await board.list();
-    const readEstimate = await estimateReader?.();
+    const readEstimate = page === "counts" ? undefined : await estimateReader?.();
     await checkBoard(revision);
     const selected = store.workspaces.snapshot().selected?.id;
     const execution = selected ? await ticketExecution?.(selected, view.tasks, page) : undefined;
     await checkBoard(revision);
     const tasks = execution?.tasks ?? view.tasks;
-    const from = page?.offset ?? 0;
-    const until = Math.min(tasks.length, from + (page?.limit ?? tasks.length));
+    const from = page && page !== "counts" ? page.offset : 0;
+    const until = Math.min(tasks.length, from + (page && page !== "counts" ? page.limit : tasks.length));
     const visible = tasks.slice(from, until);
     // Forecasts compare against this board's completed cards, including those outside the page.
     const candidates = tasks.filter(task => task.status === "done" || task.status === "archived");
@@ -188,6 +189,11 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
         throw new KanbanError("unauthorized", "Ticket ownership changed while loading the board. Refresh the board.");
       }
     };
+    if (page === "counts") {
+      const counts: Record<string, number> = Object.create(null);
+      for (const { status } of tasks) counts[status] = (counts[status] ?? 0) + 1;
+      return { data: { selectedWorkspaceId: selected, counts }, checkOwners };
+    }
     const scoped = new Map<string, ReturnType<typeof enrollForecast>>();
     const lookup = managedCards(store, reader.worktreeBoard, selected);
     let slice = performance.now();

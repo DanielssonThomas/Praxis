@@ -85,6 +85,24 @@ function prepare(t, beforeInspect, loadCodex, controlMode = () => "read_only", l
 
 const sessionIds = (projection) => projection.panes.map(({ session }) => session.id);
 
+test("Overview selects a task before paging and keeps unrelated runtime cursors", async t => {
+  const { overview, calls, assignments, register } = prepare(t);
+  const target = id => overview.list(1, undefined, "task_page_" + id);
+  const [last, first] = await Promise.all([target(11), target(1)]);
+  assert.deepEqual(sessionIds(last), ["session_page_11"]);
+  assert.deepEqual(sessionIds(first), ["session_page_1"]);
+  assert.deepEqual(last.page, { number: 1, count: 1 });
+  assert.deepEqual(calls.splice(0).map(c => c.runId).sort(), ["run_page_1", "run_page_11"]);
+  assert.deepEqual(sessionIds(await target(99)), []);
+  assert.equal((await target(11)).sources.worktrees, "unconfigured");
+  assert.equal(calls.splice(0)[0].previous.seq, 0);
+  register(assignments.slice(0, 10));
+  assert.deepEqual(sessionIds(await target(11)), []);
+  register(assignments);
+  await target(11);
+  assert.deepEqual(calls, [{ runId: "run_page_11", previous: undefined }]);
+});
+
 test("manual controls expose the exact Needs attention page without another session output", async t => {
   const { overview, assignments, register } = prepare(t, () => "running", undefined, () => "manual");
   const view = await overview.list(1, "active");
@@ -456,6 +474,12 @@ test("Overview paging authenticates before exposing page metadata or validation 
   assert.equal(explicit.status, 200);
   assert.deepEqual((await explicit.json()).page, { number: 1, count: 1 });
   assert.deepEqual((await (await get()).json()).page, { number: 1, count: 1 });
+  const targeted = await get("?page=1&taskId=task_absent");
+  assert.equal(targeted.status, 200);
+  assert.deepEqual((await targeted.json()).panes, []);
+  for (const suffix of ["?taskId=", "?taskId=task_x&taskId=task_y", "?view=active&taskId=task_x", "?taskId=bad%2Fvalue"]) {
+    assert.equal((await get(suffix)).status, 400, suffix);
+  }
   for (const name of ["active", "attention", "history"]) {
     const response = await get(`?view=${name}&page=1`);
     assert.equal(response.status, 200);

@@ -344,7 +344,9 @@ export function managedSharedManagerOwner({ root, boardHome, state, binary, rele
         const owner = await read(expected);
         if (!sameHandoff(owner, expected) || !owner.idle ||
             !["served", "parking"].includes(owner.state)) throw unavailable();
-        if (owner.state === "served") await replaceFile(marker, undefined, pauseBody(intent), verify);
+        if (owner.state === "served" && !(owner.intentOwner && readFile(marker, true) === pauseBody(intent))) {
+          await replaceFile(marker, undefined, pauseBody(intent), verify);
+        }
         if (!await readNative(expected, "stop-manager", verify)) throw unavailable();
       },
       async serve(expected, verify) {

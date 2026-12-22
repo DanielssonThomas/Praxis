@@ -347,7 +347,7 @@ test('a failed first desktop list is visible and the guidance clears on recovery
   let reply = { status: 'error', error: { code: 'unavailable', message: 'private details' } };
   const review = new DesktopReview(async () => reply);
   await review.refresh();
-  assert.match(review.message(), /unavailable.*try again/i);
+  assert.match(review.message(), /pending request list unavailable.*retry.*without running any requests/i);
   assert.doesNotMatch(review.message(), /private/);
   review.dismiss();
   await review.refresh();

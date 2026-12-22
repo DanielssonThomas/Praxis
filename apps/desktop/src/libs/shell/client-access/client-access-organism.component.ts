@@ -1,5 +1,5 @@
 import { DOCUMENT } from "@angular/common";
-import { afterRenderEffect, Component, computed, DestroyRef, effect, ElementRef, inject, input, signal, untracked, viewChild } from "@angular/core";
+import { afterRenderEffect, Component, computed, DestroyRef, effect, ElementRef, inject, input, signal, viewChild } from "@angular/core";
 import { ClientPermissions } from "../../../app/native/client-permissions.service";
 import type { McpClient, McpPermission } from "../../../generated/desktop-ipc";
 import { ButtonAtom } from "../../ui/button";
@@ -42,12 +42,6 @@ export class ClientAccessOrganism {
       this.limit.set(client?.maxRequests || 1);
       this.duration.set(60);
       this.matches.set(false);
-    });
-    let access = this.owner.access();
-    effect(() => {
-      const current = this.owner.access();
-      if (current !== access) untracked(() => this.owner.reset());
-      access = current;
     });
     afterRenderEffect(() => {
       const dialog = this.dialog()?.nativeElement;

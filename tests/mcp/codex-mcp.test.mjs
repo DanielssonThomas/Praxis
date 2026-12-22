@@ -57,6 +57,38 @@ test('reservation guidance follows only the matching profile and changes with cu
   assert.ok((await call('state')).isError);
 });
 
+test('one board observation avoids positive worktree guidance on inconsistent or missing board evidence', async t => {
+  let board = [{ id: 'board', state: 'unavailable', checkedAt: 123, detail: 'private' }];
+  let state = 'unverified';
+  const call = await connect(t, async path => {
+    if (path === 'manager/delegation') return { workspaceId: 'w', availability: 'ready', requests: [] };
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'activity/operations') return { workspaceId: 'w', operations: [] };
+    if (path === 'activity') return [];
+    if (path === 'desktop/system-health') return { checks: [
+      { id: 'worktrees', state, checkedAt: 123 }, ...board,
+    ] };
+    return {};
+  });
+  const read = async () => JSON.parse((await call('state')).content[0].text).checks;
+  const [worktrees, unavailable] = await read();
+  assert.doesNotMatch(JSON.stringify(worktrees), /are readable/);
+  assert.match(worktrees.nextAction, /board/i);
+  assert.match(unavailable.nextAction, /board.*refresh/i);
+  assert.doesNotMatch(JSON.stringify(unavailable), /private/);
+  state = 'unavailable';
+  const [blocked] = await read();
+  assert.match(blocked.nextAction, /workspace.*board.*refresh/i);
+  assert.match(blocked.evidence, /could not confirm.*board/i);
+  state = 'unverified';
+  board = [];
+  assert.doesNotMatch((await read())[0].evidence, /are readable/);
+  board = [{ id: 'board', state: 'ready', checkedAt: 123 }];
+  assert.match((await read())[0].evidence, /board are readable/);
+  board.push({ id: 'board', state: 'unavailable' });
+  assert.doesNotMatch((await read())[0].evidence, /are readable/);
+});
+
 test('operator health cannot infer missing configuration from a failed workspace check', async t => {
   let state = 'unavailable';
   const ids = ['workers', 'repositories', 'approvals', 'worktrees'];
@@ -241,6 +273,60 @@ test('wrong workspace or unknown routes cannot submit a decision', async t => {
   assert.equal((await call('operate', { operation: 'activity/decision', workspaceId: 'other', input: {} })).isError, true);
   assert.equal((await call('operate', { operation: '../outside', workspaceId: 'w', input: {} })).isError, true);
   assert.deepEqual(paths, ['workspaces']);
+});
+
+test('ordinary Manager turn rejects redundant nested workspace with correction guidance', async t => {
+  const turns = [];
+  const call = await connect(t, async (path, body) => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    assert.equal(path, 'manager/turn');
+    turns.push(body);
+    if (Object.hasOwn(body, 'workspaceId')) throw new Error('Invalid Manager turn input.');
+    return { turnId: 'turn_one', status: 'accepted' };
+  });
+  const input = { prompt: 'Hello Manager', turnId: 'turn_one' };
+  const rejected = await call('operate', {
+    operation: 'manager/turn', workspaceId: 'w', input: { ...input, workspaceId: 'w' },
+  });
+  assert.equal(rejected.isError, true);
+  assert.match(rejected.content[0].text, /remove.*input\.workspaceId/i);
+  assert.match(rejected.content[0].text, /keep.*(outer|top.level).*workspaceId/i);
+  assert.doesNotMatch(rejected.content[0].text, /setup.*fail|initializ.*fail/i);
+  assert.equal(turns.length, 0);
+  const corrected = await call('operate', { operation: 'manager/turn', workspaceId: 'w', input });
+  assert.ok(!corrected.isError, corrected.content[0].text);
+  assert.equal(JSON.parse(corrected.content[0].text).turnId, 'turn_one');
+  assert.deepEqual(turns, [input]);
+});
+
+test('Manager turns keep explicit initialization scoped and separate from ordinary prompts', async t => {
+  const turns = [];
+  const call = await connect(t, async (path, body) => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    assert.equal(path, 'manager/turn');
+    turns.push(body);
+    return { status: 'accepted' };
+  });
+  const send = (input, workspaceId = 'w') => call('operate', { operation: 'manager/turn', workspaceId, input });
+  const init = { prompt: '/init', turnId: 'turn_one', workspaceId: 'w', intent: 'initial' };
+  for (const change of [{ workspaceId: 'other' }, { prompt: 'ordinary' }, { prompt: '/init again' },
+    { prompt: 123 }, { intent: 'wrong' }, { intent: undefined }, { workspaceId: undefined },
+    { returnAfterAcceptance: true }]) {
+    const candidate = { ...init, ...change };
+    for (const key of Object.keys(change)) if (change[key] === undefined) delete candidate[key];
+    const rejected = await send(candidate);
+    assert.equal(rejected.isError, true, JSON.stringify(change));
+    assert.match(rejected.content[0].text, /workspace|\/init/i);
+  }
+  assert.equal((await send(init, 'other')).isError, true);
+  assert.deepEqual(turns, []);
+  const refresh = { ...init, intent: 'refresh' };
+  const lookup = { kind: 'inspect_turn', turnId: 'turn_one' };
+  for (const input of [init, refresh, lookup]) {
+    const accepted = await send(input);
+    assert.ok(!accepted.isError, accepted.content[0].text);
+  }
+  assert.deepEqual(turns, [init, refresh, lookup]);
 });
 
 test('a lost approval response identifies the read-only recovery step without a second write', async () => {
@@ -526,8 +612,8 @@ test('the exact blocked attempt carries one diagnostic through state, follow and
   const attemptDetail = 'Worker run 95 blocked. Cause unknown. Review the evidence before requesting another attempt.';
   const call = await connect(t, async (path, body) => {
     if (path === 'workspaces') return { selected: { id: 'w' } };
-    if (path === 'kanban') return { selectedWorkspaceId: 'w', tasks: [] };
-    if (path === 'overview?page=1') return { page: { number: 1, count: 1 }, panes: [] };
+    if (path === 'kanban?counts=1') return { selectedWorkspaceId: 'w', counts: {} };
+    if (path === 'overview?page=1&taskId=t') return { page: { number: 1, count: 1 }, panes: [] };
     if (path === 'activity/operations') return { workspaceId: 'w', operations: [] };
     if (path === 'manager/delegation') {
       const item = { requestId: 'r', taskId: 't', sessionId: 's', stage: 'blocked', attemptDetail };
@@ -636,6 +722,89 @@ test('desktop discovery distinguishes missing app, host, listener and timeout wi
   }
 });
 
+test('targeted follow skips unrelated pages and reads the exact receipt after a failed board observation', async t => {
+  const calls = [];
+  let installed = false, switched = false;
+  const call = await connect(t, async (path, body) => {
+    calls.push([path, body?.kind]);
+    if (path === 'workspaces') return { selected: { id: switched && calls.length > 1 ? 'other' : 'w' } };
+    if (path.startsWith('kanban')) {
+      installed = true;
+      throw Error('private');
+    }
+    if (path === 'manager/delegation') return { workspaceId: 'w', requests: [
+      { taskId: 'task_x', sessionId: 'session_one', requestId: 'event_1', stage: 'preparing',
+        attemptDetail: installed ? 'Checking the browser.' : 'Installing dependencies.' }
+    ] };
+    if (path.startsWith('overview?')) return {
+      page: { number: Number(new URLSearchParams(path.split('?')[1]).get('page')), count: path.includes('taskId=task_x') ? 1 : 7 },
+      panes: [], sources: { codex: 'available', worktrees: 'unavailable', observedAt: new Date().toISOString() }
+    };
+    throw Error('unexpected write');
+  });
+  const result = await call('follow', { taskId: 'task_x' });
+  assert.equal(result.isError, undefined);
+  const view = JSON.parse(result.content[0].text);
+  assert.deepEqual(calls.filter(([path]) => path.startsWith('overview')), [['overview?page=1&taskId=task_x', undefined]]);
+  assert.ok(calls.some(([path]) => path === 'kanban?counts=1'));
+  assert.deepEqual(calls.filter(([,kind]) => kind), [['manager/delegation', 'list']]);
+  assert.equal(view.workers.items[0].reason, 'Checking the browser.');
+  assert.equal(view.status, 'degraded');
+  assert.match(view.warnings.join(' '), /board counts/i);
+  assert.match(view.warnings.join(' '), /worktrees unavailable/i);
+  assert.doesNotMatch(JSON.stringify(view), /private|Installing dependencies/);
+  assert.ok(Date.parse(view.observedAt) <= Date.parse(view.completedAt));
+  calls.length = 0;
+  switched = true;
+  assert.equal((await call('follow', { taskId: 'task_x' })).isError, true);
+});
+
+test('targeted follow bounds slow auxiliary reads and sends no actions when the board is unavailable', async t => {
+  const observed = [];
+  const original = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    observed.push(ms);
+    return original(ms);
+  });
+  const call = await connect(t, operator(1234, 'test-only', async (url, options) => {
+    const path = new URL(url).pathname;
+    const respond = data => Response.json(data);
+    if (path.endsWith('/workspaces')) return respond({ selected: { id: 'w' } });
+    if (path.endsWith('/kanban')) throw Error('offline');
+    if (path.endsWith('/overview')) return respond({ page: { number: 1, count: 1 }, panes: [] });
+    assert.equal(JSON.parse(options.body).kind, 'list');
+    return respond({ workspaceId: 'w', requests: [] });
+  }));
+  const result = await call('follow', { taskId: 'task_missing' });
+  assert.equal(result.isError, undefined);
+  const view = JSON.parse(result.content[0].text);
+  assert.equal(view.status, 'degraded');
+  assert.match(view.warnings.join(' '), /Task absent/);
+  assert.ok(observed.some(ms => ms <= 5000), 'limit the board observation');
+  assert.ok(observed.every(ms => ms <= 20000), 'no write deadline for read-only inspection');
+});
+
+test('targeted follow withholds a partial observation after a scope change', async t => {
+  for (const [source, status] of [['/overview', 409], ['/kanban', 403], ['/manager/delegation', 401]]) {
+    let refused = 0;
+    const call = await connect(t, operator(1234, 'test-only', async url => {
+      const path = new URL(url).pathname;
+      if (path.endsWith(source)) {
+        refused++;
+        return Response.json({ error: 'Changed scope' }, { status });
+      }
+      if (path.endsWith('/workspaces')) return Response.json({ selected: { id: 'w' } });
+      if (path.endsWith('/kanban')) return Response.json({ selectedWorkspaceId: 'w', counts: { running: 1 } });
+      if (path.endsWith('/overview')) return Response.json({ page: { number: 1, count: 1 }, panes: [] });
+      return Response.json({ workspaceId: 'w', requests: [{ taskId: 'task_x', attemptDetail: 'old evidence' }] });
+    }));
+    const response = await call('follow', { taskId: 'task_x' });
+    assert.equal(response.isError, true);
+    assert.equal(refused, 1);
+    assert.doesNotMatch(response.content[0].text, /old evidence/);
+  }
+});
+
 test('targeted follow and workers retain an exact attempt beyond the latest thirty', async t => {
   const receipt = { requestId: 'earlier', taskId: 'task_old', sessionId: 'session_old', stage: 'uncertain',
     attemptDetail: 'No worker started. Verify startup and request a new approval.' };
@@ -645,8 +814,8 @@ test('targeted follow and workers retain an exact attempt beyond the latest thir
       const match = body.kind === 'list' && body.taskId === receipt.taskId && body.workspaceId === 'w';
       return { workspaceId: 'w', requests: match ? [receipt] : [] };
     }
-    if (path === 'kanban') return { selectedWorkspaceId: 'w', tasks: [] };
-    if (path === 'overview?page=1') return { page: { number: 1, count: 1 }, panes: [{
+    if (path === 'kanban?counts=1') return { selectedWorkspaceId: 'w', counts: {} };
+    if (path === 'overview?page=1&taskId=task_old') return { page: { number: 1, count: 1 }, panes: [{
       task: { id: receipt.taskId }, session: { id: receipt.sessionId }, runtime: { snapshot: { status: 'unknown' } },
       worktree: { projectReadiness: { status: 'interrupted', detail: 'Old generic detail.' } }
     }] };
@@ -666,12 +835,12 @@ test('follow retains preparation failure and verification after the pane disappe
   let visible = true;
   const call = await connect(t, async path => {
     if (path === 'workspaces') return { selected: { id: 'w' } };
-    if (path === 'kanban') return { selectedWorkspaceId: 'w', tasks: [] };
+    if (path === 'kanban?counts=1') return { selectedWorkspaceId: 'w', counts: {} };
     if (path === 'manager/delegation') return { workspaceId: 'w', requests: [
       { requestId: 'r', taskId: 't', sessionId: 's', stage: visible ? 'uncertain' : 'done',
         ...(!visible && { result: { status: 'complete', attempt: 2, summary: 'Verified.' } }) }
     ] };
-    if (path === 'overview?page=1') return { page: { number: 1, count: 1 }, panes: visible ? [{
+    if (path === 'overview?page=1&taskId=t') return { page: { number: 1, count: 1 }, panes: visible ? [{
       task: { id: 't' }, session: { id: 's' }, worktree: { projectReadiness: {
         status: 'failed', application: { status: 'failed', detail: 'Application startup timed out.' } } },
       runtime: { snapshot: { status: 'unknown', output: { reason: 'Unsubmitted' } } }
@@ -694,7 +863,7 @@ test('follow refuses a Manager snapshot from another workspace', async t => {
   const call = await connect(t, async path => {
     if (path === 'workspaces') return { selected: { id: 'w' } };
     if (path === 'manager/delegation') return { workspaceId: 'other', requests: [] };
-    if (path === 'kanban') return { selectedWorkspaceId: 'w', tasks: [] };
+    if (path === 'kanban?counts=1') return { selectedWorkspaceId: 'w', counts: {} };
     return { page: { number: 1, count: 1 }, panes: [] };
   });
   assert.equal((await call('follow', { taskId: 't' })).isError, true);
@@ -703,7 +872,7 @@ test('follow refuses a Manager snapshot from another workspace', async t => {
 test('follow marks absent live output and never joins a different session', async t => {
   const call = await connect(t, async path => {
     if (path === 'workspaces') return { selected: { id: 'w' } };
-    if (path === 'kanban') return { selectedWorkspaceId: 'w', tasks: [{ status: 'running' }] };
+    if (path === 'kanban?counts=1') return { selectedWorkspaceId: 'w', counts: { running: 1 } };
     if (path === 'manager/delegation') return { workspaceId: 'w', requests: [
       { taskId: 't', sessionId: 'old', requestId: 'r', stage: 'done', result: { summary: 'old' } }
     ] };
@@ -722,7 +891,7 @@ test('targeted follow isolates another running task while retaining workspace so
   let unavailable = false;
   const call = await connect(t, async path => {
     if (path === 'workspaces') return { selected: { id: 'w' } };
-    if (path === 'kanban') return { selectedWorkspaceId: 'w', tasks: [{ status: 'done' }, { status: 'running' }] };
+    if (path === 'kanban?counts=1') return { selectedWorkspaceId: 'w', counts: { done: 1, running: 1 } };
     if (path === 'manager/delegation') return { workspaceId: 'w', requests: [
       { taskId: 'stopped', sessionId: 's1', requestId: 'r1', stage: 'done' },
       { taskId: 'other', sessionId: 's2', requestId: 'r2', stage: 'running', attemptDetail: 'private other evidence' },

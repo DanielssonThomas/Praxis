@@ -5,6 +5,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { isAbsolute, join } from "node:path";
+import { setTimeout } from "node:timers";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { HermesRuntime } from "@praxis/hermes-runtime";
@@ -24,8 +25,9 @@ import { hermesEnvironment } from "../hermes/profile-setup.mjs";
 import { installedWorkerReporting, profileConnectionReceipt, readLocalFile, workerProfile, writeLocalFile } from "./setup-profiles.mjs";
 import { ownsSharedCodexProfile, sharedCodexProfileDirectory } from "./setup-shared-codex.mjs";
 import { managedManagerActivation } from "./manager-activation.mjs";
+import { checkGateways, gatewayRecovery } from "./setup-gateway-recovery.mjs";
 import { readNativeTurn } from "./setup-manager-receipt.mjs";
-import { managedMcpPackage, observeManagedMcp, readManagedWorkerCatalog, recoverIdleManagedMcp, waitForManagedMcp, withManagedMcpStartup } from "./setup-mcp.mjs";
+import { managedMcpPackage, observeManagedMcp, readManagedWorkerCatalog, refreshGatewayCatalog, recoverIdleManagedMcp, waitForManagedMcp, withManagedMcpStartup } from "./setup-mcp.mjs";
 
 const managerPrincipal = "principal_praxis_manager";
 const workerPrincipal = "principal_praxis_worker";
@@ -199,28 +201,45 @@ function launch(program, args, env) {
   const service = spawn(program, args, { env, detached: true, windowsHide: true, stdio: "ignore" });
   service.once("error", () => {});
   service.unref();
+  return service;
 }
 
-async function gatewayAvailable(profile, credential) {
+async function gatewayUnused(home, python, releaseRoot) {
+  if (!python || !releaseRoot) return false;
+  const script = fileURLToPath(new URL("../hermes/gateway-absence.py", import.meta.url));
+  const operation = run(python, ["-X", "utf8", "-I", "-B", script], {
+    env: { ...hermesEnvironment(home), HERMES_INSTALL_ROOT: releaseRoot },
+    timeout: 8_000, windowsHide: true, maxBuffer: 4096,
+  });
+  operation.child.stdin.on("error", () => {});
+  operation.child.stdin.end(JSON.stringify({ home }));
+  return JSON.parse((await operation).stdout) === true;
+}
+
+async function probeGateway(profile, credential) {
   try {
     const runtime = new HermesRuntime({ origin: `${localhost(credential.port)}/p/${profile}`, apiKey: credential.gateway });
-    return (await runtime.capabilities(AbortSignal.timeout(700))).submission.available;
-  } catch { return false; }
+    return (await runtime.capabilities(AbortSignal.timeout(700))).submission.available ? "ready" : "blocked";
+  } catch (error) {
+    return error.code === "unavailable" && error.cause?.cause?.code === "ECONNREFUSED" ? "absent" : "blocked";
+  }
 }
 
 async function waitForGateway(profile, credential) {
   const deadline = Date.now() + 25_000;
   while (Date.now() < deadline) {
-    if (await gatewayAvailable(profile, credential)) return true;
+    if (await probeGateway(profile, credential) === "ready") return true;
     await delay(250);
   }
   return false;
 }
 
 async function startGateway(binary, home, profile, credential, multiplex, kanbanHome, activation) {
-  if (await gatewayAvailable(profile, credential)) return;
+  const status = await probeGateway(profile, credential);
+  if (status === "ready") return;
+  if (status !== "absent") throw new Error("Cannot verify that the managed gateway is absent.");
   activation?.verify();
-  launch(binary, ["-p", multiplex ? "default" : profile, "gateway", "run"], {
+  await once(launch(binary, ["-p", multiplex ? "default" : profile, "gateway", "run"], {
     ...hermesEnvironment(home),
     PRAXIS_MANAGED_HOME: process.env.PRAXIS_MANAGED_HOME,
     API_SERVER_ENABLED: "true", API_SERVER_HOST: "127.0.0.1", API_SERVER_PORT: String(credential.port),
@@ -229,7 +248,7 @@ async function startGateway(binary, home, profile, credential, multiplex, kanban
     ...(activation?.intent && { PRAXIS_DISPATCHER_TRANSFER_INTENT: activation.intent }),
     ...(activation?.releaseRoot && { HERMES_INSTALL_ROOT: activation.releaseRoot }),
     AXIOM_HERMES_NODE: process.execPath,
-  });
+  }), "spawn");
 }
 
 function workerProfileAuthority(binary, releaseRoot, runtimeHome, dispatcherHome, excluded, gatewayHomes, endpoint) {
@@ -462,15 +481,76 @@ export async function restoreDesktopConnection(root, mirrorChanges, onUpgrade) {
   if (upgrading) onUpgrade?.();
   const serviceStartup = restoreService().catch(() => false).finally(() => { starting = false; });
   if (upgrading) await serviceStartup;
+  let managerGateway, gatewayFailure;
+  const refreshable = Boolean(sharedOwner && activation && guarded && mcpPackage && dispatcherPlacement.dedicated &&
+    !activating && !dispatcherPlacement.pending);
+  let refresh = refreshable ? "pending" : upgrading ? "unverified" : undefined;
   // These detached services can serve ongoing Hermes work after the window closes.
   void (async () => {
-    if (!await serviceStartup) return;
-    if (activating || desktopDispatcherPlacement(root, state).pending) return;
+    if (!await serviceStartup || activating || desktopDispatcherPlacement(root, state).pending) {
+      if (refreshable) refresh = "unverified";
+      return;
+    }
+    if (refreshable) {
+      refresh = await refreshGatewayCatalog({ activation, build: mcpPackage.build, observe: observeMcp, verify: async () => {
+        const placement = desktopDispatcherPlacement(root, state);
+        return !placement.pending && placement.dedicated && !activation.pending() &&
+          !await readLocalFile(profileConnectionReceipt(root)) && await verifiedStartup();
+      } });
+    }
+    // Never let an ordinary startup race a parked Manager or discard a partial handoff.
+    if (activation?.catalogInFlight()) return;
     const home = (profile, dedicated) => sharedCodex ? sharedCodexProfileDirectory(state, profile) : dedicated;
     const kanbanHome = managerHome(root);
     const startup = { releaseRoot, verify() {
       if (desktopDispatcherPlacement(root, state).pending) throw new Error("A reviewed dispatcher transfer is still pending.");
     } };
+    if (sharedCodex && guarded && releaseRoot && mcpPackage) {
+      function supervise(profile, credential, worker) {
+        const directory = sharedCodexProfileDirectory(state, profile);
+        let selected;
+        async function ownsProfile() {
+          const placement = desktopDispatcherPlacement(root, state);
+          return !placement.pending && placement.dedicated === dispatcherPlacement.dedicated &&
+            !activation?.pending() && !await readLocalFile(profileConnectionReceipt(root)) &&
+            Object.entries(access).every(([key, value]) => process.env[key] === value) &&
+            await verifiedStartup() && await ownsSharedCodexProfile(state, profile) &&
+            (await observeMcp()).state === "current";
+        }
+        return gatewayRecovery({
+          probe: () => probeGateway(profile, credential),
+          exclusive: work => withManagedMcpStartup(root, work),
+          async authorize() {
+            if (!await ownsProfile()) return false;
+            const current = await resolveManagedRuntime(root, state);
+            if (current.binary !== binary || current.releaseRoot !== releaseRoot) return false;
+            selected = worker ? approvedDispatcherWorkerRuntime(root, state) : undefined;
+            if (selected === null) return false;
+            const python = await hermesPython(state.sharedCodexHome, [binary]);
+            return await gatewayUnused(directory, python, releaseRoot) && await ownsProfile();
+          },
+          start: () => startSharedGateway(directory, profile, credential, undefined, () => {
+            startup.verify();
+            if (activation?.pending() || desktopDispatcherPlacement(root, state).dedicated !== dispatcherPlacement.dedicated ||
+                (worker && approvedDispatcherWorkerRuntime(root, state)?.identity !== selected?.identity)) {
+              throw new Error("The managed gateway placement changed.");
+            }
+          }, selected),
+          wait: () => waitForGateway(profile, credential),
+        });
+      }
+      managerGateway = supervise(state.managerProfile, state.manager, false);
+      const worker = state.installWorker && state.workerModelReady ? supervise(workerProfile, state.worker, true) : undefined;
+      // The desktop host owns this timer. Polls never post a turn, reset a session or stop a process.
+      const check = async () => {
+        const ready = await checkGateways(managerGateway, worker, dispatcherPlacement.dedicated);
+        if (!ready && dispatcherPlacement.dedicated && !managerGateway.recovery()) {
+          gatewayFailure = await probeGateway(state.managerProfile, state.manager) === "ready" ? undefined : "unverified";
+        } else gatewayFailure = undefined;
+        setTimeout(check, 30_000).unref();
+      };
+      return check();
+    }
     await startGateway(binary, home(state.managerProfile, managerHome(root)), state.managerProfile, state.manager, !sharedCodex, kanbanHome, startup);
     if (state.installWorker && state.workerModelReady) {
       // Hermes checks sibling gateways during startup. Let the Manager publish its profile before starting the Worker.
@@ -487,7 +567,7 @@ export async function restoreDesktopConnection(root, mirrorChanges, onUpgrade) {
         },
       });
     }
-  })().catch(() => {});
+  })().catch(() => { gatewayFailure = "unverified"; });
   Object.assign(process.env, access, kanban, {
     PRAXIS_OPERATOR_TOKEN_DIGEST: operatorDigest,
     PRAXIS_KANBAN_HERMES_RECOVERY_ROOT: root,
@@ -532,6 +612,7 @@ export async function restoreDesktopConnection(root, mirrorChanges, onUpgrade) {
       const current = activation ? await readConnection(root).catch(() => undefined) : state;
       return readManagedWorkerCatalog({
         workspaceId, endpoint: current && mcpEndpoint(current), credential: current?.manager.mcp,
+        refresh,
         observe: async () => {
           if (!current || activation?.pending() ||
               JSON.stringify(await readConnection(root)) !== JSON.stringify(current)) return { state: "blocked" };
@@ -540,14 +621,24 @@ export async function restoreDesktopConnection(root, mirrorChanges, onUpgrade) {
       });
     },
     ready: async () => {
+      if (refresh === "pending" || activation?.catalogInFlight()) return false;
       if (activation?.pending()) return false;
       const current = activation ? await readConnection(root) : state;
       serviceState = current ? (await observeMcp(current)).state : "blocked";
+      // A foreground refresh may clear an obsolete warning. Only the monitor can launch a gateway.
+      if (serviceState === "current" && (gatewayFailure || managerGateway?.recovery()) &&
+          await probeGateway(current.managerProfile, current.manager) === "ready") {
+        gatewayFailure = undefined;
+        managerGateway?.observedReady();
+      }
       return serviceState === "current";
     },
     managerRecovery() {
+      if (refresh === "pending") return "pending";
+      if (activation?.catalogInFlight()) return "reopen";
       if (activation?.pending() || desktopDispatcherPlacement(root, state).pending) return "pending";
-      if (serviceState === "current" || starting) return;
+      if (starting) return;
+      if (serviceState === "current") return managerGateway?.recovery() ?? gatewayFailure;
       if (serviceState === "blocked") return "unverified";
       if (!mcpPackage) return "repair";
       if (serviceState === "absent") return "reopen";

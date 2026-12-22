@@ -91,7 +91,28 @@ function questionEntry(access, names) {
   return { description: "The question owner is unavailable. Check Activity and reconnect the Manager before trying again." };
 }
 
-export async function readManagedWorkerCatalog({ endpoint, credential, observe, workspaceId }) {
+export async function refreshGatewayCatalog({ activation, build, observe, verify }) {
+  try {
+    if (!activation.catalogPending(build)) return "current";
+    const original = currentOwner(await observe());
+    if (!original || original.build !== build) return "unverified";
+    await activation.refreshCatalog(build, async () => {
+      if (!await verify()) return false;
+      const owner = currentOwner(await observe());
+      return owner?.build === original.build && owner.instance === original.instance && owner.pid === original.pid;
+    });
+    if (!activation.catalogPending(build)) return "current";
+  } catch { /* Leave an interrupted handoff for the next verified startup. */ }
+  return "unverified";
+}
+
+export async function readManagedWorkerCatalog({ endpoint, credential, observe, workspaceId, refresh }) {
+  if (refresh === "pending") return workerCatalog({
+    description: "Praxis is refreshing Manager tools after an update. Wait for the Manager to reconnect, then check /tools.",
+  });
+  if (refresh === "unverified") return workerCatalog({
+    description: "Praxis could not verify the updated Manager tools. Finish any active turn, reopen Praxis and check /tools. Keep the existing conversation.",
+  });
   const unavailable = () => workerCatalog({
     description: "Could not verify the current Praxis service. Check System health, reconnect and refresh /tools after the current turn.",
   });
@@ -154,7 +175,7 @@ export async function readManagedWorkerCatalog({ endpoint, credential, observe, 
       return workerCatalog({ description }, { description });
     }
     return workerCatalog({ available: true,
-      description: "The service offers list_workspace_workers and inspect_workspace_worker. Access in this session is unconfirmed. If Hermes reports a pre_tool_call timeout, wait for the pending check. Ask Manager to run these reads one at a time, starting with inspect_workspace_worker_access. Keep this conversation open.",
+      description: "The service offers list_workspace_workers and inspect_workspace_worker. Access in this session is unconfirmed. If Hermes reports a pre_tool_call timeout, wait for the pending check. Ask Manager to run these reads one at a time, starting with inspect_workspace_worker_access. If the shared Hermes check is unavailable, ask Manager to retry the same read once. If it still fails, check Activity. Keep this conversation open.",
     }, questionEntry(access.questions.access, names));
   } catch (error) {
     if (!owner || !await sameOwner().catch(() => false)) return unavailable();

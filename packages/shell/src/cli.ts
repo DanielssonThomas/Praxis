@@ -86,6 +86,7 @@ async function enrolledRuntime(request: Parameters<TaskDelegation["preview"]>[0]
 }
 const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
   authorizesLocal: (request) => hermesWorktrees?.authorizesLocal(request) ?? false,
+  selectedWorkerChanged: (request) => hermesWorktrees?.selectedWorkerChanged(request) ?? false,
   localVisibility: (request) => hermesWorktrees?.localVisibility(request),
   reconcilePreparedAction: (request) => hermesWorktrees?.reconcilePreparedAction(request),
   reconcileReviewedArchive: (request) => hermesWorktrees?.reconcileReviewedArchive(request),
@@ -147,7 +148,7 @@ const managerDelegation = managerDelegationRoutesFromEnv({
   inspect: activity?.inspect, decide: activity?.decide,
   reportingBoard: hermesWorktrees?.reportingBoard,
   pairedStop: hermesWorktrees && ((input, paired) => hermesWorktrees.requestPairedStop(input, paired)),
-  questions: hermesWorktrees && ((input, verify) => hermesWorktrees.operatorQuestions(input, verify)),
+  questions: hermesWorktrees && ((input, verify, paired) => hermesWorktrees.operatorQuestions(input, verify, paired)),
   telemetry: hermesWorktrees && ((...args) => hermesWorktrees.telemetry(...args)),
   workers: desktopConnection?.workers,
   workflows: providerInvestigation?.workflow,

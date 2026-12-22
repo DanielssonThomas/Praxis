@@ -154,6 +154,43 @@ function exactCheckout(store: OperationalStore, scope: { workspaceId: WorkspaceI
   return { ...current, repositoryAnchor: current.repositoryAnchor, checkoutAnchor: current.checkoutAnchor };
 }
 
+// Only preflight reads can recover. Never re-enter the submission, approval or checkout path.
+function registeredGit(store: OperationalStore, scope: Parameters<typeof exactCheckout>[1] & { base: string },
+  verify: () => void, plan = false) {
+  const identity = exactCheckout(store, scope);
+  const selection = store.workspaces.selectionRevision();
+  let recovered = false;
+  function current() {
+    verify();
+    if (store.workspaces.selectionRevision() !== selection || hashDelegation(exactCheckout(store, scope)) !== hashDelegation(identity)) {
+      throw new DelegationError(409, "scope_changed", "The registered checkout or workspace changed. Review the current selection.");
+    }
+  }
+  async function read<T>(probe: () => Promise<T>): Promise<T> {
+    for (;;) {
+      let result: T;
+      try { result = await probe(); }
+      catch (e) {
+        const error = e as NodeJS.ErrnoException & { killed?: boolean; signal?: string };
+        if (!(error?.killed && error.signal === "SIGTERM") && !["ETIMEDOUT", "EAGAIN", "EBUSY"].includes(error?.code ?? "")) throw e;
+        current();
+        if (recovered) throw new DelegationError(503, "git_check_unavailable",
+          "The local Git check was interrupted again. No new review or plan was saved. Refresh Workers and verify the checkout before requesting work.");
+        recovered = true;
+        continue;
+      }
+      current();
+      return result;
+    }
+  }
+  const base = () => read(() => resolveWorkerBase(identity, scope.base)).catch(error => {
+    if (error instanceof DelegationError || error instanceof ClientAccessError || error instanceof WorkspaceRegistryError) throw error;
+    if (plan) throw new ManagerCollaborationError("collaboration_scope", "The selected local Git ref could not be resolved.");
+    throw new DelegationError(409, "scope_changed", "The selected local Git ref could not be resolved in the registered checkout.");
+  });
+  return { identity, base, read };
+}
+
 function displayProfile(profile: PreparedWorkerProfile | undefined) {
   return profile ? { name: profile.name, provider: profile.provider, model: profile.model } : null;
 }
@@ -166,7 +203,8 @@ async function planCollaboration(request: z.infer<typeof createCollaboration>, s
   const { workspaceId, repositoryId: repo, checkoutId: checkout, base, objective, acceptance } = request;
   store.workspaces.requireSelected(workspaceId);
   store.managerCollaborations.requireEnabled(workspaceId);
-  const identity = exactCheckout(store, request);
+  const git = registeredGit(store, request, verify, true);
+  const { identity } = git;
   const normalize = (value: string) => value.normalize("NFC").toLowerCase();
   const names = [request.coordinator, ...request.workers.map(({ name }) => name)].map(normalize);
   const scopes: string[] = [];
@@ -184,9 +222,7 @@ async function planCollaboration(request: z.infer<typeof createCollaboration>, s
       scopes.push(current);
     }
   }
-  const revision = await resolveWorkerBase(identity, base).catch(() => {
-    throw new ManagerCollaborationError("collaboration_scope", "The selected local Git ref could not be resolved.");
-  });
+  const revision = await git.base();
   const workers = request.workers.map((worker, index) => ({ ...worker, id: "worker-" + (index + 1) }));
   return store.recordCollaborationPlan({
     id: "collaboration_" + hashDelegation([workspaceId, request.submissionId]), inputDigest: hashDelegation(request),
@@ -240,10 +276,9 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
     return authority.grants;
   }, process.env.PRAXIS_OPERATOR_TOKEN_DIGEST);
   preflight();
-  const identity = exactCheckout(store, request);
-  const revision = await resolveWorkerBase(identity, base).catch(() => {
-    throw new DelegationError(409, "scope_changed", "The selected local Git ref could not be resolved in the registered checkout.");
-  });
+  const git = registeredGit(store, request, verify);
+  const { identity } = git;
+  const revision = await git.base();
   if (daily && (revision !== daily.revision || profile.name !== daily.planned.hold.workerId || !heldCard ||
       (plannedLane && profile.identity !== daily.planned.profileIdentity))) {
     throw new ApprovalError("invalidated", "The daily plan checkout, selected worker or original held ticket changed.");
@@ -251,7 +286,7 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
   if (collaborative && (revision !== collaborative.plan.revision || hashDelegation(identity) !== collaborative.plan.checkoutIdentity)) {
     throw new ManagerCollaborationError("collaboration_scope", "The collaboration base or registered checkout changed.");
   }
-  const instructions = await workerInstructions(identity, revision, request.ownedPaths);
+  const instructions = await git.read(() => workerInstructions(identity, revision, request.ownedPaths));
   const currentFacts = () => readManagerInitSettings(settingsPath()).memory.enabled
     ? workerKnowledgeFacts(store.workspaces, workspaceId, repo, checkout, revision) : [];
   const facts = currentFacts();
@@ -295,7 +330,7 @@ async function createDelegation(request: z.infer<typeof create>, store: Operatio
   ].join("\n\n");
   if (client) requireReviewableBrief(brief);
   const originalDigest = client && heldCard ? pairedTicket(store, workspaceId, heldCard).digest : undefined;
-  if (await resolveWorkerBase(identity, base) !== revision || !workers?.matches(profile)) {
+  if (await git.base() !== revision || !workers?.matches(profile)) {
     throw new DelegationError(409, "scope_changed", "The worker profile or approved Git revision changed. Review the task again.");
   }
   const target = { kind: "task" as const, id: taskId };
@@ -489,11 +524,12 @@ function summarize(delegation: ManagedDelegation, store: OperationalStore, datab
     : native?.retention === "unverified" ? "unverified" : native?.native?.status ?? native?.dispatch ?? "pending_approval";
   const result = native?.result && native.native?.runId === native.result.runId && (stage === "done" || stage === "archived")
     ? native.result : undefined;
-  const unverifiedInstall = native?.projectReadiness?.status === "interrupted" && !native.projectReadiness.application &&
-    native.projectReadiness.phases.some(p => p.id === "install" && p.status === "failed") &&
+  const interruptedInstall = native?.projectReadiness?.status === "interrupted" && !native.projectReadiness.application &&
+    native.projectReadiness.phases.some(p => p.id === "install" && p.status === "failed");
+  const unverifiedPreparation = (native?.admissionFailure === "checkout" || interruptedInstall) &&
     (activity?.state !== "uncertain" || !activity.scope?.workerNotSubmitted);
-  const preparationReason = native && activity?.state === "uncertain" && !unverifiedInstall ? preparationFailureReason(native) : undefined;
-  const detail = native && !unverifiedInstall ? attemptDetail(native) : undefined;
+  const preparationReason = native && activity?.state === "uncertain" && !unverifiedPreparation ? preparationFailureReason(native) : undefined;
+  const detail = native && !unverifiedPreparation ? attemptDetail(native) : undefined;
   const approvalReason = preparationReason ?? (recovered ? "Hermes confirmed this task after the original dispatch response was lost."
     : activity && "reason" in activity ? activity.reason : undefined);
   return { requestId, title, taskId, sessionId, base, revision, branch: native?.branch ?? null, nativeId: native?.native?.taskId ?? null,

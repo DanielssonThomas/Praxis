@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { HermesKanban } from "@praxis/kanban";
 import { createPraxisMcpServer } from "@praxis/mcp";
 import { OperationalStore } from "@praxis/state";
 import { desktopSystemHealth } from "../../packages/shell/dist/system-health.js";
@@ -26,7 +27,7 @@ async function listen(server) {
   return "http://127.0.0.1:" + server.address().port;
 }
 
-async function workspaceProofFixture(t) {
+async function workspaceProofFixture(t, boardEnabled = false) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-health-scope-")));
   const before = process.env.PRAXIS_KANBAN_HERMES_HOME;
   process.env.PRAXIS_KANBAN_HERMES_HOME = root;
@@ -47,7 +48,7 @@ async function workspaceProofFixture(t) {
   const health = desktopSystemHealth({
     async managerStatus() { await stats.wait?.(); return "connected"; },
     workspaces, workers: { matches: () => true },
-    worktreesEnabled: true, approvalsEnabled: true, boardEnabled: false, reportsEnabled: false,
+    worktreesEnabled: true, approvalsEnabled: true, boardEnabled, reportsEnabled: false,
     settingsFile: join(root, "settings.json"),
   });
   const host = createServer((request, response) => void health(request, response));
@@ -66,6 +67,46 @@ async function workspaceProofFixture(t) {
     return Object.fromEntries(checks.map(check => [check.id, check.state]));
   } };
 }
+
+test("one board observation informs both System health rows and refreshes on the next read", async t => {
+  const { read, stats } = await workspaceProofFixture(t, true);
+  stats.id = "workspace_health";
+  stats.established = true;
+  const results = [false, true, new Error("private board failure"), true];
+  let probes = 0;
+  t.mock.method(HermesKanban.prototype, "canReadBoard", () => {
+    const next = results[probes++];
+    if (next instanceof Error) throw next;
+    return next;
+  });
+  const first = await read();
+  assert.equal(first.board, "unavailable");
+  assert.equal(first.worktrees, "unavailable");
+  assert.equal(probes, 1);
+  const ready = await read();
+  assert.equal(ready.board, "ready");
+  assert.equal(ready.worktrees, "unverified");
+  assert.equal(probes, 2);
+  const interrupted = await read();
+  assert.equal(interrupted.board, "unavailable");
+  assert.equal(interrupted.worktrees, "unavailable");
+  stats.established = false;
+  const changed = await read();
+  assert.equal(changed.board, "ready");
+  assert.equal(changed.worktrees, "unavailable");
+  assert.equal(probes, 4);
+});
+
+test("one board observation never probes a disabled board on behalf of worktree health", async t => {
+  const { read, stats } = await workspaceProofFixture(t);
+  stats.id = "workspace_health";
+  stats.established = true;
+  const probe = t.mock.method(HermesKanban.prototype, "canReadBoard", () => true);
+  const observed = await read();
+  assert.equal(observed.board, "unconfigured");
+  assert.equal(observed.worktrees, "unconfigured");
+  assert.equal(probe.mock.callCount(), 0);
+});
 
 test("missing workspace proof is unavailable only for a selected workspace and recovers on refresh", async t => {
   const { read, stats } = await workspaceProofFixture(t);

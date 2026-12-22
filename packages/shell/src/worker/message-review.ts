@@ -4,16 +4,16 @@ import { digestReviewedMessage, reviewedWorkerMessageText } from "@praxis/hermes
 import type { HermesKanban } from "@praxis/kanban";
 import { workerDispatchScope, type OperationalStore, type WorkerMessageRequest, type WorkerReviewManager } from "@praxis/state";
 import { confirmedTaskApproval, taskActionRequest } from "../task-approval.js";
-import { selectedWorkerReview, workerReviewBoardIdentity as boardIdentity, workerReviewDigest as digest } from "./review-scope.js";
-import type { ManagerReviewFence, ManagerReviewSubmission } from "./models/review-scope.model.js";
+import { currentPairedReview, selectedWorkerReview, workerReviewBoardIdentity as boardIdentity, workerReviewDigest as digest } from "./review-scope.js";
+import type { ManagerReviewFence, ManagerReviewSubmission, PairedReviewSubmission } from "./models/review-scope.model.js";
 import { exactWorkerQuestion } from "./questions.js";
 import type { Request, WorkerRecord } from "./models/message-review.model.js";
 
 const messageActor = principalIdSchema.parse("principal_local_worker_message");
 const changed = () => new ApprovalError("invalidated", "The exact active worker message scope changed. Request a new review.");
-const reviewedScope = (record: WorkerRecord, physicalBoard: string, facts: object, manager?: WorkerReviewManager) =>
+const reviewedScope = (record: WorkerRecord, physicalBoard: string, facts: object, manager?: WorkerReviewManager, client?: WorkerMessageRequest["client"]) =>
   digest([record.id, record.sessionId, record.source.workspaceId, record.scopeDigest, record.adoption, physicalBoard, facts,
-    ...(manager ? [manager] : [])]);
+    ...(manager ? [manager] : []), ...(client ? [client] : [])]);
 
 export class WorkerMessageReview {
   constructor(private readonly store: OperationalStore, private readonly board: HermesKanban,
@@ -25,14 +25,16 @@ export class WorkerMessageReview {
   }
 
   async request(record: WorkerRecord, submissionId: string, runId: string, text: string, lookup: () => WorkerRecord | undefined,
-    submitter?: ManagerReviewSubmission, questionId?: EventId) {
+    submitter?: ManagerReviewSubmission, questionId?: EventId, paired?: PairedReviewSubmission) {
     const run = Number(runId);
     const card = record.native?.taskId;
     if (!card || !Number.isSafeInteger(run) || run <= 0 || !reviewedWorkerMessageText.safeParse(text).success) throw changed();
     const manager = submitter?.manager;
-    const actor = manager?.principalId ?? messageActor;
-    // Both the local operator and a currently authorized Manager must use the same exact question proof.
-    const key = digest([record.id, run, submissionId, ...(manager ? [manager] : []), ...(questionId ? [questionId] : [])]);
+    const client = paired?.client;
+    if (client && (manager || !questionId || record.requestId !== client.delegationId)) throw changed();
+    const actor = client ? principalIdSchema.parse("principal_paired_" + client.id) : manager?.principalId ?? messageActor;
+    // Each submitter needs a separate idempotency key and the same exact question proof.
+    const key = digest([record.id, run, submissionId, ...(manager ? [manager] : []), ...(client ? [client] : []), ...(questionId ? [questionId] : [])]);
     const requestId = eventIdSchema.parse(`event_message_${key}`);
     if (questionId) {
       text = `Reply to worker question ${questionId}. After reading the answer, acknowledge it with report_worker (phase progress, replyId ${requestId}).\n\n${text}`;
@@ -46,10 +48,11 @@ export class WorkerMessageReview {
     if (!base || !physicalBoard) throw changed();
     if (questionId && !exactWorkerQuestion(this.store, questionId, record, base, physicalBoard)) throw changed();
     const facts = { ...base, author: actor, text };
-    const scopeDigest = reviewedScope(record, physicalBoard, facts, manager);
+    const scopeDigest = reviewedScope(record, physicalBoard, facts, manager, client);
     const managerCurrent = manager && await this.managerCurrent?.prepare(manager, record.source.workspaceId, "message");
     const verifySubmitter = () => {
       submitter?.authorize();
+      if (client && !currentPairedReview(this.store, record.source.workspaceId, client)) throw changed();
       this.checkOperatorAuthority();
       if (manager && !managerCurrent?.()) throw changed();
     };
@@ -63,10 +66,12 @@ export class WorkerMessageReview {
     if (questionId && !this.canReserveReply(questionId)) {
       throw new ApprovalError("invalidated", "This question already has a reply request. Inspect its Activity review before retrying.");
     }
+    paired?.checkAllowance();
     const scope = { ...facts, approval: scopeDigest };
     const saved: WorkerMessageRequest = { requestId, workerId: record.id, workspaceId: record.source.workspaceId,
       board: this.board.intakeBoard, boardIdentity: physicalBoard, card, run, scopeDigest,
       ...(manager && { manager }),
+      ...(client && { client }),
       ...(questionId && { questionId }),
       admission: { operation: `message_${key}`, digest: digestReviewedMessage(scope), scope } };
     const target = { kind: "task", id: record.taskId };
@@ -78,10 +83,15 @@ export class WorkerMessageReview {
       const current = lookup();
       const live = current && this.board.reviewedMessageClaim(workerDispatchScope(current), run);
       if (current?.id !== record.id || current.dispatch !== "queued" || !live || boardIdentity(live.board) !== physicalBoard ||
-          reviewedScope(current, physicalBoard, { ...live, author: actor, text }, manager) !== scopeDigest) throw changed();
+          reviewedScope(current, physicalBoard, { ...live, author: actor, text }, manager, client) !== scopeDigest) throw changed();
       if (questionId && (!exactWorkerQuestion(this.store, questionId, current, live, physicalBoard) ||
           !this.canReserveReply(questionId))) throw changed();
-      return this.store.workerWorktrees.reserveMessage(saved);
+      if (!this.store.workerWorktrees.reserveMessage(saved)) return false;
+      if (paired) {
+        paired.checkAllowance();
+        this.store.mcpClients.bind(saved.workspaceId, requestId, paired.client.id, paired.client.version);
+      }
+      return true;
     });
     if (!inserted && this.store.workerWorktrees.messageRequest(requestId)?.admission.digest !== saved.admission.digest) throw changed();
     return { kind: "message" as const, requestId };
@@ -100,7 +110,9 @@ export class WorkerMessageReview {
     const decision = decisions[0]?.value;
     if (decisions.length === 1 && decision?.scopeDigest === prior.scopeDigest &&
         (decision.kind === "deny" || decision.kind === "expired" || decision.kind === "invalidated")) return true;
-    return decisions.length === 0 && prior.manager !== undefined && !this.managerCurrent?.current(prior.manager, prior.workspaceId, "message");
+    if (decisions.length !== 0) return false;
+    if (prior.client) return !currentPairedReview(this.store, prior.workspaceId, prior.client);
+    return prior.manager !== undefined && !this.managerCurrent?.current(prior.manager, prior.workspaceId, "message");
   }
 
   private verify(request: Request, expected?: string) {
@@ -110,7 +122,7 @@ export class WorkerMessageReview {
     const { approval, ...facts } = bound.saved.admission.scope;
     if ((expected !== undefined && bound.saved.scopeDigest !== expected) ||
         boardIdentity(facts.board) !== bound.saved.boardIdentity ||
-        approval !== reviewedScope(bound.record, bound.saved.boardIdentity, facts, bound.saved.manager)) throw changed();
+        approval !== reviewedScope(bound.record, bound.saved.boardIdentity, facts, bound.saved.manager, bound.saved.client)) throw changed();
     return bound;
   }
 
@@ -118,10 +130,11 @@ export class WorkerMessageReview {
     const bound = this.verify(request, expected);
     const { saved, record } = bound;
     if (saved.manager && !managerCurrent?.()) throw changed();
+    if (saved.client && !currentPairedReview(this.store, saved.workspaceId, saved.client)) throw changed();
     if (this.store.sessionControl(record.sessionId)) throw changed();
     const current = this.board.reviewedMessageClaim(workerDispatchScope(record), saved.run);
     const { approval, author, text } = saved.admission.scope;
-    if (!current || approval !== reviewedScope(record, saved.boardIdentity, { ...current, author, text }, saved.manager)) throw changed();
+    if (!current || approval !== reviewedScope(record, saved.boardIdentity, { ...current, author, text }, saved.manager, saved.client)) throw changed();
     if (saved.questionId && (this.store.workerWorktrees.latestQuestionReply(saved.questionId)?.requestId !== saved.requestId ||
       !exactWorkerQuestion(this.store, saved.questionId, record, current, saved.boardIdentity))) throw changed();
     return bound;
@@ -138,10 +151,12 @@ export class WorkerMessageReview {
     return { scopeDigest: saved.scopeDigest, sessionId: record.sessionId };
   }
 
-  async execute(request: Request, expected: string) {
+  async execute(request: Request, expected: string, authorize?: () => void) {
     const managerCurrent = await this.prepareManager(request, expected);
     const { saved, record } = this.requireActive(request, expected, managerCurrent);
+    authorize?.();
     const receipt = await this.board.triageOwner.appendMessage(saved.admission, () => {
+      authorize?.();
       this.requireActive(request, expected, managerCurrent);
       if (!confirmedTaskApproval(this.store, request.requestId, expected, Date.now(), "task.message")) throw changed();
     });

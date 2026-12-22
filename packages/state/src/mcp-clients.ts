@@ -111,6 +111,17 @@ export class McpClients {
       const changed = this.get(id)!; this.append(workspace, changed, grant === null ? "revoke" : "grant"); return changed;
     });
   }
+  desktopRequester(workspace: WorkspaceId, id: string, version: number) {
+    this.selected(workspace);
+    const client = this.get(id);
+    if (!client || client.workspaceId !== workspace || client.version !== version || client.status !== "granted" ||
+        client.expiresAt <= Date.now() || !client.permissions.includes("read") || !client.permissions.includes("execute") ||
+        !/^[\x20-\x7e]{1,64}$/.test(client.name) || !client.name.trim()) return;
+    const prefix = id.slice(0, 8);
+    const collision = this.db.prepare("SELECT 1 FROM mcp_clients WHERE id GLOB ? AND id != ? AND workspace = ? LIMIT 1")
+      .get(prefix + "*", id, workspace);
+    return { name: client.name, reference: collision ? id : prefix };
+  }
   consumeDesktopRequest(workspace: WorkspaceId, id: string, version: number): boolean {
     if (!this.db.isTransaction) throw new Error("Desktop review requires a transaction");
     if (!this.permitted(workspace, id, version, "execute")) return false;

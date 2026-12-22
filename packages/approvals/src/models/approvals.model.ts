@@ -27,6 +27,7 @@ export type Binding = { assignment: HermesAssignment; scopeDigest: string };
 
 export interface TaskDelegation {
   authorizesLocal?(request: ActionRequest): boolean;
+  selectedWorkerChanged?(request: ActionRequest): boolean;
   localVisibility?(request: ActionRequest): boolean | undefined;
   sessionForDisplay?(request: ActionRequest): Promise<SessionId | undefined>;
   codexSessionForDisplay?(request: ActionRequest): Promise<SessionId | undefined>;

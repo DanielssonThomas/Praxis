@@ -1,11 +1,24 @@
 @if (owner.visible()) {
   @let client = owner.selected();
+  @let resolved = owner.resolved();
   <dialog #dialog aria-labelledby="access-heading" (cancel)="close($event)" (keydown.escape)="$event.stopPropagation()">
     <header>
       <p class="workspace">MCP connections · {{ owner.workspace() || "Workspace access" }}</p>
-      <h1 #title id="access-heading" tabindex="-1">{{ client ? 'Permissions for ' + client.name : 'Manage connections' }}</h1>
+      <h1 #title id="access-heading" tabindex="-1">{{
+        resolved ? 'Pairing handled elsewhere' : client ? 'Permissions for ' + client.name : 'Manage connections'
+      }}</h1>
     </header>
-    @if (client) {
+    @if (resolved) {
+      <div class="content">
+        <p role="status"><strong>{{ resolved.name }}</strong> · {{ resolved.status === "granted" ? "Access was granted." : "Access is revoked." }}</p>
+        <p>No further action is needed. Choose Close to continue.</p>
+        <p>To check current permissions, open Settings and choose Manage MCP connections.</p>
+        <details><summary>Client and workspace IDs</summary><code>{{ resolved.id }}</code><code>{{ resolved.workspaceId }}</code></details>
+      </div>
+      <footer class="buttons">
+        <button type="button" praxisButton (click)="close()">Close</button>
+      </footer>
+    } @else if (client) {
       @let pending = client.status === 'pending';
       <div class="content" tabindex="0" role="region" aria-label="Connection details">
         @if (pending) {
