@@ -571,13 +571,21 @@ export function createServer(require, open = connectDesktop) {
   }
 
   register('operate', 'Full local operator action using the named Praxis desktop API contract. For manager/turn keep workspaceId outside input and send {prompt, turnId}. Only explicit /init also needs input.workspaceId and intent (initial or refresh). Inspect a request with activity/inspect {requestId} before activity/decision {requestId,approvalId,decision: approve or deny}. For task.delegate include returnAfterAcceptance:true to follow preparation without waiting for dispatch. Read activity/inspect again with the original requestId until settled. Confirm the exact scope. Never retry a write blindly. Supply null workspaceId only when no workspace is selected.',
-    { operation: z.enum(writes), workspaceId: workspaceId.nullable(), input: object, generation: z.string().optional(),
+    { operation: z.enum(writes), workspaceId: workspaceId.nullable(),
+      input: object.describe('For provider-investigation/jira/mirror send only {enabled: true} to resume or {enabled: false} to pause. Read provider-investigation/jira to verify mirrorEnabled.'),
+      generation: z.string().optional(),
       idempotencyKey: z.string().optional(), ...pagination }, false, async (request, args) => {
       await check(request, args.workspaceId);
       if (Object.hasOwn(args.input, 'workspaceId') && args.input.workspaceId !== args.workspaceId)
         throw new Failure('Request workspace does not match the reviewed selection.');
       if (args.operation === 'manager/turn') checkManagerScope(args.input);
-      const result = await request(args.operation, args.input, args);
+      let body = args.input;
+      if (args.operation === 'provider-investigation/jira/mirror') {
+        const setting = z.strictObject({ enabled: z.boolean() }).safeParse(args.input);
+        if (!setting.success) throw new Failure('For the Jira mirror send only enabled with a boolean value of true or false.');
+        body = setting.data.enabled;
+      }
+      const result = await request(args.operation, body, args);
       return page(result, args.offset, args.limit);
     });
   return server;
