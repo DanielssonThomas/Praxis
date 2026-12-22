@@ -83,7 +83,7 @@ try {
       "agent-import.py", "codex-models.py", "dispatcher-transfer.py", "install-manager.mjs",
       "install-worker.mjs", "managed-mcp-owner.py", "manager-context.py", "manager-owner.py",
       "manager-skill-ticket.md", "manager-skills.py", "manager-soul.md", "profile-setup.mjs",
-      "worker-qualification.py", "worker-soul.md", "workspace-init.md",
+      "gateway-absence.py", "worker-qualification.py", "worker-soul.md", "workspace-init.md",
     ],
     desktop: [
       "dispatcher-transfer.mjs", "jira-codex.mjs", "jira-import.mjs", "jira-mirror.mjs",
@@ -91,7 +91,7 @@ try {
       "setup-downloads.mjs", "setup-guided-worker.mjs", "setup-hermes.mjs", "setup-import.mjs",
       "setup-manager-profile.mjs", "setup-mcp.mjs", "setup-models.mjs", "setup-policy.mjs",
       "setup-profiles.mjs", "setup-providers.mjs", "setup-recovery.mjs", "setup-runtime-destination.mjs",
-      "setup-manager-receipt.mjs", "setup-runtime.mjs", "setup-shared-codex.mjs", "setup.mjs",
+      "setup-gateway-recovery.mjs", "setup-manager-receipt.mjs", "setup-runtime.mjs", "setup-shared-codex.mjs", "setup.mjs",
     ],
   };
   for (const [group, files] of Object.entries(setupFiles)) {
